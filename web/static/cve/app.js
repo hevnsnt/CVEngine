@@ -1893,6 +1893,8 @@ function renderFinding(d, cfg, row) {
     fix,
     ...[checkFold, advisoryFold, seenFold, notesFold, aiHasDetail ? aiFold : null, requestFold, jobFold].filter(Boolean).map((x) => x.root),
   );
+  // an OpenVAS result is output based on the Greenbone Community Feed: its ODbL notice, word for word as the server sends it
+  if (d.data_notice) out.push(el("p", "note data-notice", d.data_notice));
   return out;
 }
 
@@ -4463,6 +4465,9 @@ const pages = {
       if (issuesNote) header.append(`. ${issuesNote}`);
       if (truncatedNote) header.append(" ", el("strong", "group-truncated", truncatedNote));
       if (truncated) header.append(` (the list shows the first ${count}; narrow the filters to see the rest)`);
+      // the list holds OpenVAS results: the Greenbone Community Feed's ODbL notice, once, under the counts
+      const notice = (data.results || []).map((r) => r.data_notice).find(Boolean);
+      if (notice) header.append(el("br"), el("span", "data-notice", notice));
     }
     // a group row: how many hosts (or CVEs, grouped by product), their own statuses, and the members themselves (each opens its own finding here)
     const groupHosts = (f) => {

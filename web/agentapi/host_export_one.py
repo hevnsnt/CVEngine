@@ -394,6 +394,9 @@ class HostExport:
             lines.append(f'{len(left)} screenshot(s) were left out; host.json says which and why (screenshots, left_out).')
         else:
             lines.append('Every stored screenshot is included.')
+        notices = self.record.get('data_notices') or []
+        if notices:  # OpenVAS findings are output based on the Greenbone Community Feed
+            lines += ['', 'Third-party data', '', *notices]
         return '\r\n'.join(lines) + '\r\n'
 
     def chunks(self):
@@ -510,6 +513,8 @@ def build(ctx, slug, host_id):
                 'served_from': row.get('served_from'), 'subdirectory_apps': row.get('subdirectory_apps'), 'routes': routes, 'certificates': certificates},
         'findings': findings,
         'finding_counts': {kind: len(rows) for kind, rows in findings.items()},
+        # the Greenbone Community Feed's ODbL notice when any finding came from OpenVAS (each such finding also carries it as data_notice)
+        'data_notices': sorted({r['data_notice'] for rows in findings.values() for r in rows if r.get('data_notice')}),
         'secrets': _secrets(project, names),
         'history': {'changes': history},
         'inventory': {'report': inventory_report, 'java_runtimes': row.get('java_runtimes') or [], 'version_sources': row.get('version_sources') or [],

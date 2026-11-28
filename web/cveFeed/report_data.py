@@ -22,7 +22,7 @@ from datetime import timedelta
 from django.db.models import Count, Max, Min, Q
 from django.utils import timezone
 
-from cveFeed import closure
+from cveFeed import closure, feed_notice
 from targetApp.alias_note import ALIAS_MAX, NOTE_MAX
 
 HEAT_NAMES = {3: 'fire', 2: 'smoke', 1: 'ice'}
@@ -1252,4 +1252,6 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
                  'issue_hosts_cut': sum(1 for i in detailed if i['hosts_more'])},
         'levels': [{'level': k, 'label': LEVEL_LABELS[k]} for k in LEVELS],
         'method': method,
+        # the Greenbone Community Feed's ODbL notice when any finding in the report came from OpenVAS (cveFeed.feed_notice)
+        'data_notices': feed_notice.notices_for(sources),
     }

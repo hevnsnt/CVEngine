@@ -5,6 +5,8 @@ mean what the Findings page and the PDF mean, and ``report_data.host_pages`` for
 worker has no request scope. Every cell goes through ``agentapi.host_export.cell``, so a value a spreadsheet would run as a formula (a banner, a
 finding title or a host name from a scanned machine) gets an apostrophe in front and stays text. Nothing here contacts a host.
 
+A findings file that holds OpenVAS results ends with one line, the Greenbone Community Feed's ODbL notice (cveFeed.feed_notice).
+
 A file holds at most ``CVENGINE_REPORT_CSV_MAX_ROWS`` rows (hottest first); ``write`` says how many rows it wrote and how many the cap left out.
 """
 import os
@@ -12,7 +14,7 @@ from datetime import datetime, timezone as dt_timezone
 
 from agentapi import services as svc
 from agentapi.host_export import BOM, cell
-from cveFeed import report_data
+from cveFeed import feed_notice, report_data
 from cveFeed.report_data import HEAT_NAMES, clean
 
 DEFAULT_MAX_ROWS, CEILING_ROWS = 20000, 100000
@@ -114,14 +116,18 @@ def _rows_hosts(scope_obj, cap, organization):
 
 def write(scope_obj, kind, include_closed, path, now=None, organization=''):
     """Write the CSV of the scope to ``path`` (a path the caller chose) and return ``{'rows': n, 'omitted': n}``. ``organization``: the organization's name."""
+    notices = []
     if kind == 'hosts':
         columns, (rows, omitted) = HOST_COLUMNS, _rows_hosts(scope_obj, max_rows(), organization)
     else:
         sources, _ = report_data._sources(scope_obj, include_closed)
         columns, (rows, omitted) = FINDING_COLUMNS, _rows_findings(scope_obj, sources, max_rows())
+        notices = feed_notice.notices_for(sources)
     with open(path, 'w', encoding='utf-8', newline='') as fh:
         fh.write(BOM + _line(columns))
         for row in rows:
             fh.write(_line(row))
+        for notice in notices:  # OpenVAS findings are output based on the Greenbone Community Feed: its ODbL notice closes the file, one cell
+            fh.write(_line([f'Notice: {notice}']))
     os.chmod(path, 0o600)
     return {'rows': len(rows), 'omitted': omitted}

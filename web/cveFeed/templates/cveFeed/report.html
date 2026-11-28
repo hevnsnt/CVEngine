@@ -261,6 +261,8 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <tr><td>Completed scans</td><td>{{ r.method.scans }}{% if r.method.first_scan %} (first {{ r.method.first_scan }}, latest {{ r.method.last_scan }}){% endif %}</td></tr>
     <tr><td>Report generated</td><td>{{ r.generated }}</td></tr>
   </table>
+  {% if r.data_notices %}<h3>Third-party data</h3>
+  {% for n in r.data_notices %}<p class="data-notice">{{ n }}</p>{% endfor %}{% endif %}
   <h3>Approach</h3>
   <p>cvENGINE assesses hosts from the outside, the way an unauthenticated attacker on the internet would see them. It discovers hosts and subdomains, finds open ports and identifies the services and versions behind them, runs read-only template checks against web services, and reviews TLS certificates and mail records. Scans run from cvENGINE itself or from Sentinels, small scanning agents the client deploys; a Sentinel placed inside a network sees that network&rsquo;s hosts the same outside-in way.</p>
   <p>Each detected product and version is compared with the CVE advisories that name it. A version inside an advisory&rsquo;s affected range is a <b>version match</b>: a strong lead, not proof, because vendors and Linux distributions often fix a flaw without changing the version number. Where a safe check exists, cvENGINE runs it to reproduce the issue on the host; a reproduced issue is <b>confirmed</b>, and the exact command is printed under its evidence so it can be repeated. An AI model helps triage findings and drafts the impact and remediation text; it never sets severity, CVSS or exploitation data, and candidates it classed as a likely false positive are left out of this report.</p>
@@ -389,6 +391,8 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <li><b>One row per machine.</b> Names that point at the same addresses are one host. The score is 0 to 100 and adds up the reasons shown in the host&rsquo;s detail in cvENGINE.</li>
     <li><b>Point in time.</b> Results are as of the scan dates above.</li>
   </ul>
+  {% if r.data_notices %}<h3>Third-party data</h3>
+  {% for n in r.data_notices %}<p class="data-notice">{{ n }}</p>{% endfor %}{% endif %}
   <h3>Limits of this report</h3>
   <p>Up to {{ r.caps.host_cap }} hosts are printed in one report, highest score first. {% if r.caps.hosts_omitted %}In this report the limit left out {{ r.caps.hosts_omitted }} host{{ r.caps.hosts_omitted|pluralize }}.{% else %}Nothing was left out of this report by that limit.{% endif %}</p>
 </section>{% endif %}
