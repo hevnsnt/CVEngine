@@ -1221,6 +1221,10 @@ def ops_checks(now=None, templates_release=None, _out=None):
                              f"{waited} task(s) waited for a Sentinel slot in the last six hours ({', '.join(str(r['n']) + ' ' + r['kind'] for r in held[:5])}); "
                              f'their targets stay due and are asked again. {where} {advice}', facts,
                              severity='info' if fleet['live_sentinels'] and not not_claiming else 'warning'))
+    else:
+        # fewer waits than the threshold in six hours is a verdict too: without this 'ok' an alert raised by a burst (the first scan of a new server,
+        # before its Sentinel came up) was never resolved, and the Overview kept saying tasks wait for a slot while every slot was free
+        checks.append(_check('sentinel_waiting', 'ok', 'Sentinel tasks find a free slot', '', {'waited': waited}))
 
     # the maintainer's checks (cveFeed/maintainer_checks.py): what the signals say about memory, starved queues and refused claims. A part that could not be read is
     # no verdict ('unknown'): it neither raises an alert nor resolves one.
