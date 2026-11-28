@@ -277,6 +277,28 @@ def wordpress_summary(rows):
     return {'status': state, 'core': core, 'plugins': plugins[:40], 'themes': themes[:10]}
 
 
+# the WordPress states that say the site runs WordPress by themselves: the scan read it, or WPScan refused it as a wordpress.com site
+WORDPRESS_FOUND_STATES = ('scanned', 'detected', 'not_scannable')
+
+
+def wordpress_found(summary):
+    """True when ``summary`` (``wordpress_summary``) shows WordPress was found on the host: a state that says so, a positive probe, a core
+    version read (kept through a later blocked or failed run) or a plugin or theme. A negative result (not WordPress, signs that were never
+    confirmed, a site that did not answer before anything was read) is False."""
+    if not summary:
+        return False
+    status = summary.get('status') or {}
+    return bool(status.get('state') in WORDPRESS_FOUND_STATES or status.get('detected_how') or summary.get('core')
+                or summary.get('plugins') or summary.get('themes'))
+
+
+def wordpress_panel(rows):
+    """The host page's WordPress panel: ``wordpress_summary`` only when WordPress was found (``wordpress_found``), else None. A probe or scan
+    that found no WordPress stays in the probe rows and in ``host_context`` for the AI reviewer, never as a panel for a product the host does not run."""
+    summary = wordpress_summary(rows)
+    return summary if wordpress_found(summary) else None
+
+
 def host_context(sub, project_id=None, focus=None, pre=None):
     """The host's context dict (see the module docstring). ``sub`` is a Subdomain with ``technologies``, ``ip_addresses__ports`` and
     ``waf`` ideally prefetched; ``focus`` (a product name) puts that product's leads and probe rows first. Pure reads, bounded. ``pre``: what

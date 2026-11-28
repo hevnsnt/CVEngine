@@ -218,7 +218,7 @@ class AgentApiTests(TestCase):
 		ProbeObservation.objects.create(project=self.pa, domain=self.da, host='www.a.example', probe='error-page', kind='version', product='nginx',
 			version='1.24.0', outcome='found', source='body:nginx-error-page', confidence=0.95)
 		ProbeObservation.objects.create(project=self.pa, domain=self.da, host='www.a.example', probe='wpscan', kind='wordpress', product='WordPress',
-			outcome='challenged', evidence={'state': 'blocked', 'reason': 'the edge challenged the scanner'})
+			version='6.4.2', outcome='challenged', evidence={'state': 'blocked', 'reason': 'the edge challenged the scanner'})  # WordPress read before: a panel
 		ProbeObservation.objects.create(project=self.pb, domain=self.db, host='www.a.example', probe='error-page', kind='version', product='nginx',
 			version='9.9.9', outcome='found')  # another project that happens to scan the same name
 		host = call(self.t_alice, 'GET', '/api/v1/projects/proj-a/hosts')[1]['results'][0]
