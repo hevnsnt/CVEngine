@@ -66,6 +66,7 @@
         </td></tr>{% endfor %}
       </table>
       <p style="margin:6px 0 0 0;font-size:14px"><a class="plain" href="{{ d.links.findings }}" style="color:#0a0a0b;font-weight:600">Browse all findings in cvENGINE</a></p>
+      {% for n in d.data_notices %}<p class="soft" style="margin:6px 0 0 0;font-size:12px;color:#68686f">{{ n }}</p>{% endfor %}
       {% else %}<p class="ink" style="margin:0;font-size:14px;color:#2e2e32">No open findings. Nothing needs action right now.</p>{% endif %}
 
       <p class="soft" style="margin:26px 0 8px 0;font:700 11px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:1.4px;text-transform:uppercase;color:#68686f">New hosts</p>

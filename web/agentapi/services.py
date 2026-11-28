@@ -17,7 +17,7 @@ from django.contrib.postgres.expressions import ArraySubquery
 from django.db.models import AutoField, Lookup
 from django.utils import timezone
 
-from cveFeed import match_policy, result_cuts
+from cveFeed import feed_notice, match_policy, result_cuts
 from cveFeed.counts import running_window
 from cveFeed.discovery import NUCLEI_SCAN_ACTIVITY_NAMES
 from cvengine.state_machines import SCAN
@@ -3538,7 +3538,7 @@ def _vuln(v):
     return {'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)),
             'url': v.http_url, 'host': v.subdomain.name if v.subdomain else None, 'open': v.open_status,
             'cves': [c.name for c in v.cve_ids.all()], 'cve_matches': _cve_match_ids(v), 'discovered': _iso(v.discovered_date),
-            'description': v.description, 'remediation': v.remediation, 'source': v.source,
+            'description': v.description, 'remediation': v.remediation, 'source': v.source, **feed_notice.row_fields(v.source),
             'remediation_status': v.remediation_status, 'remediation_note': v.remediation_note,
             'remediation_updated': _iso(v.remediation_updated_at),
             'status_changed_at': _iso(v.remediation_updated_at), 'status_changed_by': _user_brief(v.remediation_by),
@@ -4224,7 +4224,7 @@ def _match(m):
             'version_proven': match_policy.version_proven(m), 'heat_reason': heat_reason(m, cve['tier']),
             'heat_override': _heat_override(_triage_of(m)),
             'product': m.matched_product, 'version': m.matched_version, 'in_affected_range': m.version_in_range,
-            'confidence': m.confidence, 'source': m.source, 'host_reported': m.source == 'host',
+            'confidence': m.confidence, 'source': m.source, 'host_reported': m.source == 'host', **feed_notice.row_fields(m.source),
             'ai_verdict': m.ai_verdict, 'ai_reason': m.ai_reason,
             'assessment_status': ('closed_not_applicable' if m.ai_verdict == 'not_affected' and
                                   (m.ai_reason or '').startswith('Closed automatically:')
@@ -4586,7 +4586,7 @@ def _finding_row(kind, obj):
             'heat_override': _heat_override(_triage_of(obj)) if kind != 'hygiene' else None, 'triage': _triage_brief(_triage_of(obj)),
             'retest': _retest_of(obj),
             'ai_review': None, '_triage_id': getattr(_triage_of(obj), 'pk', None), '_review_read': hasattr(obj, 'review_row'),
-            '_review': _review_from_row(obj), **extra}
+            '_review': _review_from_row(obj), **(feed_notice.row_fields(obj.source) if kind != 'hygiene' else {}), **extra}
 
 
 def _review_from_row(obj):
@@ -5981,6 +5981,7 @@ def finding_detail(ctx, slug, kind, finding_id):
         'heat_override': _heat_override(t) if kind in HEAT_KINDS else None,
         'confidence': obj.confidence if kind == 'match' else None,  # the rules' match score; the detail pane no longer needs the list row for it
         'host_reported': kind == 'match' and obj.source == 'host', 'assessment_status': assessment_status,
+        **(feed_notice.row_fields(obj.source) if kind in ('match', 'vulnerability') else {}),  # the Community Feed's ODbL notice
         'assessment_reason': obj.ai_reason if assessment_status == 'closed_not_applicable' else '',
         'automatic_validation': automatic,
         'ai_review': _review_of(t),

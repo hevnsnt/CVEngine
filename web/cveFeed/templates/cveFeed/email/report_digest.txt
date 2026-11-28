@@ -32,7 +32,8 @@ TOP FINDINGS
 {% endif %}  {{ f.link }}
 {% empty %}No open findings. Nothing needs action right now.
 {% endfor %}{% if d.top_findings %}Browse all findings in cvENGINE: {{ d.links.findings }}
-{% endif %}
+{% endif %}{% for n in d.data_notices %}{{ n }}
+{% endfor %}
 NEW HOSTS
 {% if d.new_hosts.count %}{{ d.new_hosts.count }} new host{{ d.new_hosts.count|pluralize }} this {{ period_word }}: {% for n in d.new_hosts.names %}{{ n.host }}{% if n.project %} ({{ n.project }}){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}{% if d.new_hosts.more %} and {{ d.new_hosts.more }} more{% endif %}.{% else %}No new hosts this {{ period_word }}.{% endif %}{% if d.new_hosts.gone %} {{ d.new_hosts.gone }} host{{ d.new_hosts.gone|pluralize }} went away.{% endif %}
 

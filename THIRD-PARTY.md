@@ -34,10 +34,20 @@ Some tools and data sources below are free only for testing your own systems or 
 | [openvas-scanner](https://github.com/greenbone/openvas-scanner) | GPL-2.0 (its Rust parts GPL-2.0-or-later) | The scan engine and the notus service of the `openvas` profile |
 | [pg-gvm](https://github.com/greenbone/pg-gvm) | GPL-3.0 | The PostgreSQL database image of the `openvas` profile (PostgreSQL itself is under the PostgreSQL License) |
 | Redis, in Greenbone's `redis-server` image | The license of the Redis version Greenbone ships (check it in the image before redistributing) | The scanner's cache in the `openvas` profile; a separate container |
-| Greenbone feed data (`vulnerability-tests`, `notus-data`, `scap-data`, `cert-bund-data`, `dfn-cert-data`, `data-objects`, `report-formats` images, and `gpg-data`, the signing keys) | Its own terms, printed by the data containers when they start | Vulnerability tests and advisory data for the `openvas` profile. The data images follow a moving tag on purpose (the definitions must keep updating), so what they contain changes without a cvENGINE release; `gpg-data` follows Greenbone's `stable` tag |
+| Greenbone Community Feed data (`vulnerability-tests`, `notus-data`, `scap-data`, `cert-bund-data`, `dfn-cert-data`, `data-objects`, `report-formats` images, and `gpg-data`, the signing keys) | ODbL-1.0 for the feed as a database ([Greenbone's ODbL page](https://www.greenbone.net/en/gcf-odbl-license/)); the vulnerability tests GPL-2.0-only, GPL-2.0-or-later or GPL-3.0-only (each file's header decides); the gvmd data objects and report formats AGPL-3.0 | Vulnerability tests and advisory data for the `openvas` profile. The data images follow a moving tag on purpose (the definitions must keep updating), so what they contain changes without a cvENGINE release; `gpg-data` follows Greenbone's `stable` tag |
 | [python-gvm](https://github.com/greenbone/python-gvm) (in the Sentinel image, pinned in the Sentinel `requirements.txt`; the server image no longer installs it) | GPL-3.0-or-later (its dependencies: `httpx` and `httpcore` BSD-3-Clause, `lxml` BSD-3-Clause, `paramiko` LGPL-2.1, `PyNaCl` and `bcrypt` Apache-2.0, `invoke` BSD-2-Clause, `h2`, `hpack` and `hyperframe` MIT) | The GMP client library behind the OpenVAS add-on; installed in the cvENGINE image (it is linked, which is why its license must fit the GPL-3.0) |
 | [aardwolf](https://github.com/skelsec/aardwolf) | MIT | The headless RDP client behind the login-screen screenshot, in the Sentinel image (pinned in the Sentinel `requirements.txt`; the server image no longer installs it) |
 | [node2shell-scanner](https://github.com/assetnote/node2shell-scanner) by Assetnote | MIT | Read-only detection of CVE-2026-111497; vendored (trimmed to its detection core) as `client/vendor/node2shell.py` in the Sentinel repository ([cvENGINE-sentinel](https://github.com/hevnsnt/cvENGINE-sentinel)), with the exact source commit in that file's header; the server's `web/cveFeed/node2shell_scan.py` only queues the work |
+
+## Greenbone Community Edition and the Community Feed
+
+The optional OpenVAS add-on runs Greenbone Community Edition (gvmd and ospd-openvas, AGPL-3.0-or-later; openvas-scanner, GPL-2.0; pg-gvm, GPL-3.0) as separate containers on a Sentinel, from the images Greenbone publishes at `registry.community.greenbone.net`, unmodified. Nothing of it is linked into cvENGINE: the Sentinel talks to gvmd over GMP. Each Sentinel records the version, license and registry digest of every Greenbone image it runs at each install, update and feed refresh (`greenbone-images.json`, written by the Sentinel's `scripts/greenbone-record.sh`). Source: [github.com/greenbone](https://github.com/greenbone). cvENGINE uses OpenVAS; Greenbone and OpenVAS did not make, approve or certify cvENGINE.
+
+The vulnerability tests come from the Greenbone Community Feed. Every finding, report and export that holds an OpenVAS result carries this notice:
+
+> Contains information from OPENVAS COMMUNITY FEED (GCF, https://www.greenbone.net/en/gcf-odbl-license/) which is made available here under the Open Database License (ODbL, https://opendatacommons.org/licenses/odbl/odbl-10.txt).
+
+cvENGINE uses only the Community Feed, never a Greenbone Enterprise Feed or trial key, and never hands out the feed, a feed file or a database built from it: a finding holds only what a test reported about one of your own hosts.
 
 ## Data sources
 
@@ -64,7 +74,7 @@ Some tools and data sources below are free only for testing your own systems or 
 | [GitHub API](https://docs.github.com/rest) | The in-app update check |
 | [badkeys.info](https://badkeys.info) | Known-weak SSH host keys, downloaded by the Sentinel (see sshamble above) |
 | [nuclei-templates releases](https://github.com/projectdiscovery/nuclei-templates/releases) | The reviewer's check for a release newer than the one the Sentinels pin |
-| [Greenbone Community feed](https://greenbone.github.io/docs/latest/) | The OpenVAS add-on's vulnerability tests, from `registry.community.greenbone.net` |
+| [Greenbone Community Feed](https://www.greenbone.net/en/gcf-odbl-license/) (ODbL-1.0) | The OpenVAS add-on's vulnerability tests, from `registry.community.greenbone.net`. See [Greenbone Community Edition and the Community Feed](#greenbone-community-edition-and-the-community-feed) |
 | [HackerOne API](https://api.hackerone.com) | Submitting a report you wrote, with your own API token |
 | Slack, Discord, Telegram and Lark webhooks | Notifications to the webhook or bot you configure |
 | [Internet Archive CDX index](https://web.archive.org) | Saved URLs, as passive evidence of what a host once ran (access granted for scholarship and research; off with `CVENGINE_ARCHIVE_LOOKUP=0` or `CVENGINE_HOSTED_LICENSE_SAFE=1`) |

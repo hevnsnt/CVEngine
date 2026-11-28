@@ -118,9 +118,11 @@ TOOLS = [
     tool('greenbone-redis', 'Redis (Greenbone redis-server image)', 'https://greenbone.github.io/docs/latest/', 'greenbone', 'stable (latest, not pinned)',
          'Unknown (the license of the Redis version Greenbone ships; not read from the image)', 'The scanner\'s cache', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
     tool('greenbone-feed', 'Greenbone feed data',
-         'https://greenbone.github.io/docs/latest/', 'greenbone', 'community (moving tag); gpg-data follows stable', 'Its own terms, printed by the data containers when they start',
+         'https://greenbone.github.io/docs/latest/', 'greenbone', 'community (moving tag); gpg-data follows stable',
+         'ODbL-1.0 (the Greenbone Community Feed as a database; its vulnerability tests GPL-2.0-only, GPL-2.0-or-later or GPL-3.0-only, each file as its header says; its gvmd data objects AGPL-3.0)',
          'Vulnerability tests and advisory data, refreshed by the data containers', optional='COMPOSE_PROFILES=openvas on a Sentinel',
-         notes='Data sets: vulnerability-tests, notus-data, scap-data, cert-bund-data, dfn-cert-data, data-objects, report-formats, gpg-data'),
+         notes='Data sets: vulnerability-tests, notus-data, scap-data, cert-bund-data, dfn-cert-data, data-objects, report-formats, gpg-data. '
+               'Every finding, report and export that holds an OpenVAS result carries the Community Feed notice shown under OpenVAS add-on on this page'),
     # -- Platform -----------------------------------------------------------------------------------------------------------------------------------
     tool('ubuntu', 'Ubuntu', 'https://ubuntu.com', 'platform', '26.04', 'Free software, each package under its own license', 'The base of the server and Sentinel images',
          where='both', pins=[('web/Dockerfile', r'(?m)^FROM ubuntu:([0-9.]+)@sha256:[0-9a-f]{64}$'), (SENTINEL_DOCKERFILE, r'(?m)^FROM ubuntu:([0-9.]+)@')]),
@@ -255,7 +257,7 @@ DATA_SOURCES = [
            'research; off with CVENGINE_ARCHIVE_LOOKUP=0 or CVENGINE_HOSTED_LICENSE_SAFE=1', used_by='cveFeed/archive_urls.py'),
     source('nuclei-templates releases', 'https://github.com/projectdiscovery/nuclei-templates/releases', 'The reviewer\'s check for a release newer than the one the Sentinels pin (the server downloads no templates)', used_by='reviewer/cvengine_reviewer/server.py'),
     source('badkeys blocklist', 'https://badkeys.info', 'Known-weak SSH host keys, downloaded by `sshamble badkeys-update` on the Sentinel, daily. Turn that off with CVENGINE_BADKEYS_REFRESH=0 on an air-gapped Sentinel', used_by='cvENGINE-sentinel client/badkeys.py'),
-    source('Greenbone Community feed', 'https://greenbone.github.io/docs/latest/', 'Vulnerability tests and advisory data for the OpenVAS add-on, from registry.community.greenbone.net', 'the OpenVAS add-on', used_by='docker-compose.yml, the openvas-* data services'),
+    source('Greenbone Community Feed (ODbL-1.0)', 'https://www.greenbone.net/en/gcf-odbl-license/', 'Vulnerability tests and advisory data for the OpenVAS add-on, from registry.community.greenbone.net (notice: see OpenVAS add-on above)', 'the OpenVAS add-on', used_by='docker-compose.yml, the openvas-* data services'),
     source('GitHub', 'https://docs.github.com/rest', 'The in-app update check (the releases API)', used_by='cveFeed/updater.py'),
     source('bounty-targets-data', 'https://github.com/arkadiyt/bounty-targets-data', 'Public scope of bug bounty programs, read at run time (MIT)', used_by='cveFeed/bounty_data.py'),
     source('Bugcrowd Vulnerability Rating Taxonomy', 'https://github.com/bugcrowd/vulnerability-rating-taxonomy', 'Bundled as cveFeed/data/vrt.json for report categories and priority (Apache-2.0)', used_by='cveFeed/bounty_playbook.py'),

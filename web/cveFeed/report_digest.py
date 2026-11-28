@@ -28,7 +28,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 
 from agentapi import services as svc
-from cveFeed import mailer, overview, report_data, report_schedule, report_threats, situations
+from cveFeed import feed_notice, mailer, overview, report_data, report_schedule, report_threats, situations
 from cveFeed.report_data import HEAT_NAMES, clean
 
 TOP_FINDINGS = 5  # grouped rows of the top findings
@@ -258,6 +258,7 @@ def build(scope, start, end, cadence, now, tz='UTC'):
         'threats_empty': '' if (threats or not ok) else (f"None of this {period_word}'s newly exploited or critical vulnerabilities were found on your hosts." + (f' We checked {checked}.' if checked else '')
                                                            if checked else f'No newly exploited or critical vulnerabilities were announced this {period_word}.'),
         'top_findings': _top_findings(scope, sources, base, now),
+        'data_notices': feed_notice.notices_for(sources),  # the Greenbone Community Feed's ODbL notice when OpenVAS results are among the findings
         'new_hosts': _new_hosts(scope, start, end), 'hygiene': hygiene, 'links': _links(scope, base),
         'instance': mailer._instance(mailer.row()), 'as_of': f'{local_end:%b} {local_end.day}, {local_end:%H:%M} ({tz})',
     }

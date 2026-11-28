@@ -20,7 +20,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET, require_POST
 from rolepermissions.decorators import has_permission_decorator
 
-from cveFeed import snapshot_cache
+from cveFeed import feed_notice, snapshot_cache
 from cveFeed.discovery import NUCLEI_SCAN_ACTIVITY_NAMES
 from cveFeed.models import (AgentActivity, AutoFireRun, CVEEntry, CVEMatch, DiscoveryEvent, GeneratedTemplate, HygieneFinding,
                             TlsCertificate)
@@ -862,7 +862,7 @@ def about_page(request):
     groups = software.inventory()
     from agentapi import sentinel_source
     context = {'inventory': groups, 'inventory_count': sum(g['count'] for g in groups), 'source_groups': software.source_groups(),
-               'sentinel_contract_line': sentinel_source.contract_line()}
+               'sentinel_contract_line': sentinel_source.contract_line(), 'openvas_feed_notice': feed_notice.OPENVAS_ODBL_NOTICE}
     return render(request, 'cveFeed/about.html', {**ui_context(request, 'about'), **context, 'no_scanner_bar': True})  # reference text: no scanner status strip
 
 
