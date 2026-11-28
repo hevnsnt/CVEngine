@@ -1685,7 +1685,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
             # what version and identity probes and the WordPress scan found, and where a WordPress candidate stands (detected how, scanned when, or why not)
             'probes': [{'probe': r.probe, 'kind': r.kind, 'product': r.product, 'version': r.version, 'variant': r.variant, 'outcome': r.outcome,
                         'confidence': r.confidence, 'source': r.source, 'observed_at': r.observed_at.isoformat()}
-                       for r in probe_rows if r.kind in ('version', 'identity', 'edge')][:40],
+                       for r in probe_rows if r.kind in ('version', 'identity', 'edge') and r.outcome != 'absent'][:40],  # a product a probe did not find is no panel row
             'also_served': _also_served(sub, ips, shared),
             'served_from': [{'address': r.product, 'status': (r.evidence or {}).get('answer', {}).get('status'), 'title': (r.evidence or {}).get('answer', {}).get('title', '')}
                             for r in probe_rows if r.kind == 'vhost' and r.outcome == 'found'][:10],
@@ -1696,10 +1696,11 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
             'version_sources': ((shared or {}).get('versions') or {}).get(host_key) or [],
             # what Shodan's InternetDB reported for the host's address: leads for our own checks, never products seen on the host (cveFeed.source_versions.leads_of);
             # each says whether our probe ruled it out or the address is a shared edge, whose data is about another site
-            'shodan_leads': _shodan_leads(sub, probe_rows),
+            # a lead our own check ruled out names a product the host does not run: it stays in the data (leads_of), not on the host page
+            'shodan_leads': [lead for lead in _shodan_leads(sub, probe_rows) if lead.get('state') != 'ruled_out'],
             # what Sentinels read about the features of the host's services (cveFeed.service_features): HTTP/2 per TLS port, with when and how
             'service_features': ((shared or {}).get('features') or {}).get(host_key) or [],
-            'wordpress': host_context.wordpress_summary(probe_rows), 'heat': _host_heat_merged(sub, others, reasons), 'heat_reasons': reasons[:12], 'host': sub.name,
+            'wordpress': host_context.wordpress_panel(probe_rows), 'heat': _host_heat_merged(sub, others, reasons), 'heat_reasons': reasons[:12], 'host': sub.name,
             'target': sub.target_domain.name if sub.target_domain else None, 'target_id': sub.target_domain_id,
             'http_status': http['status'], 'title': http['title'], 'score': display_score, 'score_detail': score_detail, 'zombie': False,
             **_screenshot_fields(sub, http, ips, (shared or {}).get('shots', {}).get(host_key, []), (shared or {}).get('legacy_shots', {}).get(host_key), network),
