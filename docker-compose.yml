@@ -486,8 +486,8 @@ services:
       - SYS_CHROOT
       - "${CVENGINE_SCANNER_EXTRA_CAP:-SYS_CHROOT}"
     # Chromium's sandbox for the web screenshots (kind web_screenshot, docs/PIPELINE.md, "Web screenshots") needs user namespaces, which Docker's default
-    # seccomp profile refuses. This is Playwright's own profile for running Chromium with its sandbox in Docker (Docker's default plus clone, setns and
-    # unshare), vendored unchanged from microsoft/playwright v1.64.1 (see THIRD-PARTY.md). The browser runs in this container and nowhere else; without
+    # seccomp profile refuses. The profile is Docker's current default (config/seccomp/moby-default.json, vendored unchanged) plus Playwright's rule
+    # for clone, setns and unshare (see THIRD-PARTY.md), so runc starts this container as it starts any default one (issue #898). The browser runs in this container and nowhere else; without
     # the profile the scanner's sandbox proof fails and it takes no picture, with the reason shown. `make up` and the update scripts recreate this
     # container, so an upgrade applies it with no manual step.
     # On a host whose AppArmor refuses user namespaces (Ubuntu 24.04+, recent Debian and Kali) the browser still cannot start: load
