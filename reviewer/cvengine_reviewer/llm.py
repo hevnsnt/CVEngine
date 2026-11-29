@@ -36,6 +36,10 @@ DEFAULT_BASES = {'openai': 'https://api.openai.com/v1', 'openrouter': 'https://o
 # fallback model instead of being lost. Haiku has none.
 FALLBACK_MODELS = ('claude-sonnet-5-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-1')
 MAX_REPLY_BYTES = 200_000
+# Sent on every provider request made with the standard library. Without it urllib says ``Python-urllib/3.x``, which Cloudflare's browser
+# integrity check refuses with HTTP 403 (error code 1010) before the request reaches a gateway behind it (the cvengine.live AI gateway is one),
+# and the reviewer then reads that 403 as a refused API key.
+USER_AGENT = 'cvengine-reviewer'
 
 
 class ModelError(RuntimeError):
@@ -130,7 +134,7 @@ def _anthropic(provider, system, user, schema, max_tokens, effort):
 
 def _post(url, headers, body, timeout):
     request = urllib.request.Request(url, data=json.dumps(body).encode(), method='POST',
-                                     headers={'Content-Type': 'application/json', **headers})
+                                     headers={'Content-Type': 'application/json', 'User-Agent': USER_AGENT, **headers})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - the URL is the provider the admin configured
             raw = response.read(MAX_REPLY_BYTES + 1)
@@ -312,7 +316,8 @@ def _http(name, url, headers, body, timeout, connect_timeout, limit):
     """One request (POST when ``body`` is given, else GET); the parsed JSON answer. Raises ModelError with the server's categories."""
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, method='POST' if data is not None else 'GET',
-                                     headers={'Accept': 'application/json', **({'Content-Type': 'application/json'} if data else {}), **headers})
+                                     headers={'Accept': 'application/json', 'User-Agent': USER_AGENT,
+                                              **({'Content-Type': 'application/json'} if data else {}), **headers})
     opener = urllib.request.build_opener(_HTTPHandler(connect_timeout), _HTTPSHandler(connect_timeout))
     try:
         with opener.open(request, timeout=timeout) as response:  # noqa: S310 - the provider the admin configured
