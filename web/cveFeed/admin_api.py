@@ -608,6 +608,29 @@ def audit_list(request, actor):
                          'at': a.created_at.isoformat()} for a in qs[:200]]}
 
 
+def api_calls_list(request, actor):
+    """The REST call log (``agentapi.api_log``), newest first, at most 200 rows: App Admins only, because a key's calls span organizations.
+    ``?token=<id>`` narrows it to one key and ``?refused=1`` to refused requests (status 400 and above, 403, 404 and 429 among them)."""
+    from cveFeed.models import ApiCall
+    from agentapi import api_log, token_limit
+    if not actor.is_superuser:
+        raise AdminError(403, 'App Admins only: the REST call log spans every organization')
+    qs = ApiCall.objects.all()
+    token = request.GET.get('token', '').strip()
+    if token:
+        if not token.isdecimal() or len(token) > 18:
+            raise AdminError(400, 'token must be a key id')
+        qs = qs.filter(token_id=int(token))
+    if request.GET.get('refused') == '1':
+        qs = qs.filter(status__gte=400)
+    window, seconds, daily = token_limit.limits()
+    return {'results': [{'id': c.id, 'at': c.at.isoformat(), 'token_id': c.token_id, 'token_name': c.token_name, 'username': c.username,
+                         'method': c.method, 'path': c.path, 'status': c.status, 'duration_ms': c.duration_ms}
+                        for c in qs.order_by('-at', '-id')[:200]],
+            'retention_days': api_log.retention_days(),
+            'read_limit': {'window_limit': window, 'window_seconds': seconds, 'daily_limit': daily}}
+
+
 def _safe_activity_text(value):
     """Keep a useful short line while suppressing common credential shapes in older activity."""
     value = str(value or '')[:500]
@@ -1007,6 +1030,7 @@ ROUTES = [
     ('DELETE', r'projects/(?P<project_id>\d+)', projects_delete),
     ('GET', r'timings', timings_get), ('PUT', r'timings', timings_put),
     ('GET', r'audit', audit_list),
+    ('GET', r'api-calls', api_calls_list),
     ('GET', r'activity', activity_list),
     ('GET', r'health', scheduler_health),
     ('GET', r'scan-control', scan_control_get), ('POST', r'scan-control', scan_control_set),

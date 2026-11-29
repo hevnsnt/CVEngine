@@ -379,6 +379,12 @@ Spend is the AI usage ledger priced at the rates entered on the AI usage page, c
 
 To fill the CVE store faster on a fresh install or after a factory reset: `docker compose exec celery python3 manage.py sync_cve_now --max-new 3000 --catch-up-after 500`.
 
+## API key read limit
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CVENGINE_TOKEN_READ_LIMIT`, `CVENGINE_TOKEN_READ_WINDOW_SECONDS`, `CVENGINE_TOKEN_DAILY_READ_LIMIT` | `600`, `600`, `20000` | How many reads one API key may make: every REST `GET` or `HEAD` on `/api/v1/` and every MCP tool call that does not write, at most the first number in each window of the second (seconds) and the third in a day (UTC). Over either, the answer is 429 with `Retry-After`. `0` turns that limit off. Only keys of scope `full` are counted: the web interface, Sentinel and AI reviewer keys and the agent heartbeats are not. The counters are in Redis; when Redis cannot answer, reads go ahead (`agentapi/token_limit.py`). |
+
 ## Retention and cleanup
 
 | Variable | Default | Purpose |
@@ -386,6 +392,7 @@ To fill the CVE store faster on a fresh install or after a factory reset: `docke
 | `CVENGINE_CHANGES_RETENTION_DAYS` | `90` | Days the Changes log is kept. |
 | `CVENGINE_ACTIVITY_RETENTION_DAYS`, `_TRIAGE_CALL_RETENTION_DAYS`, `_AI_USAGE_RETENTION_DAYS` | `30`, `90`, `400` | Days the activity feed, AI call leases, and AI usage ledger are kept. Each Sunday older rows are archived to `cvengine-logs-<time>.tar.gz` before deletion, and nothing is deleted if the archive cannot be written. |
 | `CVENGINE_VALIDATION_QUEUED_HOURS`, `CVENGINE_VALIDATION_RUNNING_HOURS` | `6`, `2` | How old a queued, or a running, validation may get before the stuck-job reaper ends it as failed (see [Restarts and stuck jobs](PIPELINE.md#restarts-and-stuck-jobs)). The same reaper's `CVENGINE_ASSESSMENT_QUEUED_HOURS` and `_RUNNING_HOURS` are `12` and `6`. |
+| `CVENGINE_API_CALL_LOG_RETENTION_DAYS` | `90` | Days the REST call log (`ApiCall`, every request an API key made on `/api/v1/`, refused ones included) is kept. Never less than `CVENGINE_ABUSE_RETENTION_DAYS` and never less than 90: the table refuses deleting a younger row. Each Sunday older rows are archived to `cvengine-logs-<time>.tar.gz` before deletion. |
 | `CVENGINE_SENTINEL_AUDIT_RETENTION_DAYS` | `14` | Days the routine audit rows of the Sentinel queue (`sentinel.task.claim`, `sentinel.task.accept`, `sentinel.task.complete`, and `sentinel.task.expire` for a task that ended on its own: one each per task, nearly all of the audit log on an instance with Sentinels, about 10,000 rows a day) are kept. Each Sunday older ones are archived to the same `cvengine-logs-<time>.tar.gz` (`AuditLog.jsonl`) before deletion, in batches of 5,000. Only these four actions are ever deleted. Every other audit action is kept: logins, account, role, token and setting changes, agent suspends and deletes, expiry sweeps, cancels, late and adopted results, secret reads. |
 | `CVENGINE_LOG_ARCHIVE_DIR`, `CVENGINE_LOG_ARCHIVE_DAYS` | `/usr/src/scan_results/.log-archives`, `365` | Where archives go (superusers can download them) and how long they are kept. |
 | `CVENGINE_STAGE_RUN_RETENTION_DAYS`, `CVENGINE_ABUSE_RETENTION_DAYS`, `CVENGINE_HOST_ASSESSMENT_RETENTION_DAYS` | `30`, `90`, `90` | Days kept by the same Sunday run, deleted in batches of 5000 ids with no archive: ended asynchronous stage runs (a sweep's run has no scan, so scan retention never removed it); input guard strikes, and bans that are over (an address ban that expired that long ago, or a lifted ban made that long ago; a disabled account's ban and any ban still in force are kept); finished host assessments, except the newest of each host and any a host's archive decision names. Expired login sessions are deleted in the same run (what `manage.py clearsessions` does). |

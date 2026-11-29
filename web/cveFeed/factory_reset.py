@@ -102,6 +102,9 @@ def reset(actor, keep_session_key=None):
     from dashboard.models import AuditLog, Org, Project, SystemTimings, UserProfile
     removed = plan(actor)
     with transaction.atomic():
+        from django.db import connection
+        with connection.cursor() as cursor:  # the REST call log refuses deleting young rows, except in a factory reset (cveFeed 0197)
+            cursor.execute("SET LOCAL cvengine.factory_reset = 'on'")
         _wipe(_models_to_wipe())
         User.objects.exclude(pk=actor.pk).delete()
         sessions = Session.objects.all()

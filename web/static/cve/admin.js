@@ -922,11 +922,8 @@ async function timingsTab(panel) {
 // ---------------------------------------------------------------------------- audit
 async function auditTab(panel) {
   const rows = (await api("GET", `${A}/audit`)).results;
-  if (!rows.length) {
-    panel.append(el("p", "empty", "Nothing has been changed yet."));
-    return;
-  }
-  panel.append(
+  if (!rows.length) panel.append(el("p", "empty", "Nothing has been changed yet."));
+  else panel.append(
     table(
       [
         { label: "When", render: (r) => shortDate(r.at) },
@@ -937,6 +934,44 @@ async function auditTab(panel) {
       rows,
     ),
   );
+  if (me.is_superuser) await apiCallsSection(panel);
+}
+
+// The REST call log (App Admins): every request an API key made on /api/v1/, refused ones included. No query strings or bodies are kept.
+async function apiCallsSection(panel) {
+  const box = el("div");
+  const key = el("input", "", null, { type: "number", min: "1", placeholder: "Key ID", "aria-label": "API key ID" });
+  const refused = el("input", "", null, { type: "checkbox", "aria-label": "Refused only" });
+  const refusedLabel = el("label", "note", "Refused only ");
+  refusedLabel.prepend(refused);
+  const output = el("div");
+  async function load() {
+    const params = new URLSearchParams();
+    if (key.value.trim()) params.set("token", key.value.trim());
+    if (refused.checked) params.set("refused", "1");
+    const data = await api("GET", `${A}/api-calls?${params}`);
+    if (!panel.isConnected) return;
+    output.textContent = "";
+    const limit = data.read_limit;
+    output.append(el("p", "note", `Kept ${data.retention_days} days. Read limit per key: ${limit.window_limit || "no limit"} in ${limit.window_seconds} seconds, ${limit.daily_limit || "no limit"} a day.`));
+    if (!data.results.length) {
+      output.append(el("p", "empty", "No API key requests yet."));
+      return;
+    }
+    output.append(table([
+      { label: "When", render: (r) => shortDate(r.at) },
+      { label: "Key", render: (r) => `${r.token_name || "-"} (#${r.token_id ?? "-"})` },
+      { label: "Who", render: (r) => r.username || "-" },
+      { label: "Request", render: (r) => `${r.method} ${r.path}` },
+      { label: "Status", render: (r) => badge(String(r.status), r.status >= 400 ? "failed" : "") },
+      { label: "Time", render: (r) => `${r.duration_ms} ms` },
+    ], data.results));
+  }
+  box.append(el("h3", "", "API key requests"), el("div", "tools"));
+  box.lastChild.append(key, refusedLabel, button("Apply filters", () => load(), "btn sm"));
+  box.append(output);
+  panel.append(box);
+  await load();
 }
 
 async function activityTab(panel) {

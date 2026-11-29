@@ -11,7 +11,7 @@ from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.core.exceptions import RequestDataTooBig
 
-from agentapi import db_timeout, mcp_log, storage_safe
+from agentapi import db_timeout, mcp_log, storage_safe, token_limit
 from agentapi import agent_broker as broker
 from agentapi import host_export
 from agentapi import host_export_one
@@ -768,6 +768,10 @@ def _rpc_result(rpc_id, result):
     return {'jsonrpc': '2.0', 'id': rpc_id, 'result': result}
 
 
+RATE_LIMITED_CODE = -32029  # a server-defined JSON-RPC error: the key is over its read limit (HTTP 429 with Retry-After on a single message)
+RATE_LIMITED_ERROR = 'rate limited'
+
+
 def _rpc_error(rpc_id, code, message):
     return {'jsonrpc': '2.0', 'id': rpc_id, 'error': {'code': code, 'message': message}}
 
@@ -857,6 +861,13 @@ def handle_message(ctx, msg):
             return _rpc_error(rpc_id, -32602, f"unknown tool {params['name'][:80]!r}")  # the spec: an unknown tool is a protocol error
         name, started = params['name'], time.monotonic()
         writes = BY_NAME[name][4]
+        if token_limit.counts_tool(ctx.token, name, writes):  # the key's read limit, as for a REST read (agentapi.token_limit)
+            over = token_limit.check(ctx.token)
+            if over is not None:
+                wait, message = over
+                ctx.retry_after = max(wait, getattr(ctx, 'retry_after', 0) or 0)  # the endpoint answers 429 with Retry-After
+                mcp_log.record(ctx, name, params.get('arguments'), ok=False, error=f'{RATE_LIMITED_ERROR}: {message}', writes=writes)
+                return {'jsonrpc': '2.0', 'id': rpc_id, 'error': {'code': RATE_LIMITED_CODE, 'message': message, 'data': {'retry_after_seconds': wait}}}
         try:
             data = call_tool(ctx, name, params.get('arguments'))
         except ApiError as e:
@@ -1023,6 +1034,17 @@ def endpoint(request):
             response = _internal_error(ctx, _without_waiting(message))
             if response is not None:
                 responses.append(_bounded_result(response, item_limit))
-        return HttpResponse(b'[' + b','.join(responses) + b']', content_type='application/json') if responses else HttpResponse(status=202)
+        if not responses:
+            return HttpResponse(status=202)
+        out = HttpResponse(b'[' + b','.join(responses) + b']', content_type='application/json')
+        if getattr(ctx, 'retry_after', 0):  # some calls were over the key's read limit: their own errors say so, the rest answered
+            out['Retry-After'] = str(ctx.retry_after)
+        return out
     response = _internal_error(ctx, payload)
-    return HttpResponse(_bounded_result(response, MAX_RESPONSE_BYTES), content_type='application/json') if response is not None else HttpResponse(status=202)
+    if response is None:
+        return HttpResponse(status=202)
+    out = HttpResponse(_bounded_result(response, MAX_RESPONSE_BYTES), content_type='application/json')
+    if getattr(ctx, 'retry_after', 0):
+        out.status_code = 429
+        out['Retry-After'] = str(ctx.retry_after)
+    return out

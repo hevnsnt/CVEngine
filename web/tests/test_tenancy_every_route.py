@@ -383,7 +383,7 @@ class EveryRouteTenancyTests(TestCase):
 		return rows
 
 	# tables a refused call still writes: who asked, the guard's strikes, the MCP history, token and agent stamps, the session
-	LOG_TABLES = {'dashboard_auditlog', 'cveFeed_mcpcall', 'dashboard_abusestrike', 'dashboard_apitoken', 'django_session', 'agentapi_agent'}
+	LOG_TABLES = {'dashboard_auditlog', 'cveFeed_mcpcall', 'cveFeed_apicall', 'dashboard_abusestrike', 'dashboard_apitoken', 'django_session', 'agentapi_agent'}
 
 	def _victim_keys(self):
 		"""The victim's own rows by model."""

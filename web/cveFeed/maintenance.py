@@ -28,6 +28,8 @@ RETENTION = {
     'TriageCall': ('CVENGINE_TRIAGE_CALL_RETENTION_DAYS', 90, 'started_at'),
     'AIUsage': ('CVENGINE_AI_USAGE_RETENTION_DAYS', 400, 'started_at'),  # a year of cost history for the AI usage page
     'McpCall': ('CVENGINE_MCP_LOG_RETENTION_DAYS', 90, 'at'),  # the MCP page's History of tool calls
+    # the REST call log: append only, kept api_log.retention_days() (90 at least, never less than the input guard's retention)
+    'ApiCall': ('CVENGINE_API_CALL_LOG_RETENTION_DAYS', 90, 'at'),
 }
 # The routine audit rows of the Sentinel queue: one claim, accept and completion per task, and one expiry per task that ended on its own, nearly all of
 # the audit log on an instance with Sentinels (about 10,000 rows a day, a million rows in a few weeks at 3000 targets). They are archived and deleted
@@ -45,6 +47,13 @@ def _days(name, default):
         return max(1, int(os.environ.get(name, '')))
     except ValueError:
         return default
+
+
+def _retention(name, setting, default):
+    if name == 'ApiCall':  # never less than the input guard keeps, and never less than the database trigger allows (90)
+        from agentapi import api_log
+        return api_log.retention_days()
+    return _days(setting, default)
 
 
 def archive_dir():
@@ -232,7 +241,7 @@ def run(now=None):
         with tarfile.open(partial, 'w:gz') as tar:
             for name, (setting, default, field) in RETENTION.items():
                 model = apps.get_model('cveFeed', name)
-                qs = model.objects.filter(**{f'{field}__lt': now - datetime.timedelta(days=_days(setting, default))})
+                qs = model.objects.filter(**{f'{field}__lt': now - datetime.timedelta(days=_retention(name, setting, default))})
                 top = qs.aggregate(top=Max('id'))['top']
                 if top is None:
                     continue
