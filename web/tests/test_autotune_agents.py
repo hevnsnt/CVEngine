@@ -357,7 +357,7 @@ class AuditTests(AgentBase):
         self.assertEqual({r.action for r in rows}, {'autotune.change', 'tunable.set'})
         for r in rows:
             self.assertEqual(r.actor_name, 'agent_root')
-            self.assertEqual(r.detail['via_token'], {'name': 'maintenance bot', 'agent_id': self.agent.pk, 'agent_name': 'fixer-7'}, r.action)
+            self.assertEqual(r.detail['via_token'], {'name': 'maintenance bot', 'agent_id': self.agent.pk, 'agent_name': 'fixer-7', 'id': self.token.pk}, r.action)
         change = next(r for r in rows if r.action == 'autotune.change')
         self.assertEqual((change.detail['source'], change.detail['after']), ('agent', 12))
 
@@ -366,7 +366,7 @@ class AuditTests(AgentBase):
         error, _ = tool_call(raw, 'change_setting', {'name': 'tunables', 'values': {'values': {'triage_max_per_day': 100}}})
         self.assertFalse(error)
         row = AuditLog.objects.get(action='tunable.set', target='triage_max_per_day')
-        self.assertEqual(row.detail['via_token'], {'name': 'plain token'})
+        self.assertEqual(row.detail['via_token'], {'name': 'plain token', 'id': other.pk})
         send(client_for(self.root), 'PUT', 'tunables', {'values': {'triage_max_per_project_day': 100}})
         person = AuditLog.objects.get(action='tunable.set', target='triage_max_per_project_day')
         self.assertNotIn('via_token', person.detail)

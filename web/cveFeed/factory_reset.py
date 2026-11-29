@@ -100,6 +100,9 @@ def reset(actor, keep_session_key=None):
     from django.contrib.sessions.models import Session
     from django_celery_beat.models import PeriodicTask
     from dashboard.models import AuditLog, Org, Project, SystemTimings, UserProfile
+    from cveFeed.models import LegalHold
+    if LegalHold.objects.filter(cleared_at__isnull=True).exists():
+        raise RuntimeError('a legal hold is in force: a factory reset would delete the log rows it keeps (manage.py legal_hold list)')
     removed = plan(actor)
     with transaction.atomic():
         from django.db import connection

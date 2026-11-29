@@ -1376,6 +1376,8 @@ class ApiCall(models.Model):
     path = models.CharField(max_length=200)  # the route template, /api/v1/projects/{slug}/findings
     status = models.PositiveSmallIntegerField()
     duration_ms = models.PositiveIntegerField(default=0)
+    # the project slug a /projects/{slug}/ route named, '' for any other route: what a legal hold on a project keeps (cveFeed.legal_holds)
+    project = models.CharField(max_length=100, blank=True, default="", db_default="")
 
     objects = ApiCallQuerySet.as_manager()
 
@@ -1390,6 +1392,33 @@ class ApiCall(models.Model):
 
     def __str__(self):
         return f"{self.username} {self.method} {self.path} {self.status}"
+
+
+class LegalHold(models.Model):
+    """A legal hold on one project or one API key (``cveFeed.legal_holds``): while it is in force, the REST call log (``ApiCall``), the MCP call
+    log (``McpCall``) and the audit log rows of that project or key are kept past their normal retention, live and in the weekly archives, and a
+    lawful erasure refuses them. Placed and cleared by ``manage.py legal_hold``; each step writes an audit row (``legal.hold.place``,
+    ``legal.hold.clear``). The project and key are plain values, not foreign keys, so deleting the project or the key never ends the hold."""
+
+    KINDS = (("project", "project"), ("token", "API key"))
+    kind = models.CharField(max_length=10, choices=KINDS)
+    project = models.CharField(max_length=100, blank=True, default="")  # the project slug, for kind project
+    token_id = models.BigIntegerField(null=True, blank=True)  # the API key id, for kind token
+    token_name = models.CharField(max_length=100, blank=True, default="")
+    reason = models.CharField(max_length=500)
+    reference = models.CharField(max_length=200)  # the court order, case or request reference
+    placed_by = models.CharField(max_length=150)
+    placed_at = models.DateTimeField(default=timezone.now)
+    cleared_at = models.DateTimeField(null=True, blank=True)  # null while the hold is in force
+    cleared_by = models.CharField(max_length=150, blank=True, default="")
+    clear_reason = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        ordering = ["-id"]
+
+    def __str__(self):
+        what = self.project if self.kind == "project" else f"key {self.token_id}"
+        return f"hold {self.pk} on {what}{' (cleared)' if self.cleared_at else ''}"
 
 
 class AIUsage(models.Model):

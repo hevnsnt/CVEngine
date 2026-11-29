@@ -775,6 +775,8 @@ def dispatch(request, path):
         if method != request.method:
             continue
         request.api_route = TEMPLATES[index][2]  # the REST call log keeps the template, not the path
+        if '/projects/{slug}' in request.api_route:  # and the project it named, for a legal hold on that project (cveFeed.legal_holds)
+            request.api_project = str(match.groupdict().get('slug') or '')[:100]
         if any(len(v) > MAX_ID_DIGITS for k, v in match.groupdict().items() if k.endswith('id') and v.isdigit()):
             return JsonResponse({'error': 'not found'}, status=404)  # no such id: and int() of thousands of digits is refused by Python
         not_modified = _live_304(request, ctx, path)

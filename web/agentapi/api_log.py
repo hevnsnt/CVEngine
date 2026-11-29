@@ -1,7 +1,8 @@
 """The REST call log: one ``cveFeed.ApiCall`` row per request an API key makes on ``/api/v1/``, for the Audit log tab of Administration.
 
 What is kept: when, the key (its id and name), its user, the method, the route's template (``/api/v1/projects/{slug}/findings``, never the
-path as sent, so no host name, search word or id the caller typed is kept), the HTTP status and how long it took. Never the query string, the
+path as sent, so no host name, search word or id the caller typed is kept), the project slug a ``/projects/{slug}/`` route named (what a legal
+hold on a project keeps, ``cveFeed.legal_holds``), the HTTP status and how long it took. Never the query string, the
 body or the answer. Refused requests are kept like the others: a 403 or 404 on another project's rows, a key refused for its scope, and a
 read over the key's limit (429, ``agentapi.token_limit``). MCP calls have their own log (``agentapi.mcp_log``); a key refused on ``/mcp/``
 before any tool runs is kept here.
@@ -11,8 +12,8 @@ which call every few seconds all day; the same keys are kept when they are refus
 key to name and is answered 401 before this runs.
 
 The rows are append only: the model refuses an update, and the database refuses an UPDATE of any row and a DELETE of a row younger than
-``MIN_RETENTION_DAYS`` (migration cveFeed 0197). The weekly maintenance archives and deletes rows older than the retention
-(``retention_days``). Recording never fails a request: a database error here is logged and the caller still gets its answer.
+``MIN_RETENTION_DAYS`` (migration cveFeed 0197), except inside a lawful erasure (``manage.py erase_log_rows``, cveFeed 0198). The weekly
+maintenance archives and deletes rows older than the retention (``retention_days``), except rows under a legal hold. Recording never fails a request: a database error here is logged and the caller still gets its answer.
 """
 import logging
 import os
@@ -76,6 +77,7 @@ def record(request, token, status, duration_ms):
     values = dict(token_id=getattr(token, 'pk', None), token_name=str(getattr(token, 'name', '') or '')[:100],
                   user_id=getattr(user, 'pk', None), username=str(getattr(user, 'username', '') or '')[:150],
                   method=str(request.method or '')[:8], path=template[:200], status=int(status),
+                  project=str(getattr(request, 'api_project', '') or '')[:100],
                   duration_ms=max(0, min(int(duration_ms), 2_000_000_000)))
 
     def write():

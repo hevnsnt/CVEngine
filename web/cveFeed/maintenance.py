@@ -38,6 +38,13 @@ RETENTION = {
 # person's decision that expires tasks (suspending, deleting or unregistering an agent) has its own row (agent.status, agent.delete, agent.unregister).
 ROUTINE_AUDIT_ACTIONS = ('sentinel.task.claim', 'sentinel.task.accept', 'sentinel.task.complete', 'sentinel.task.expire')
 ROUTINE_AUDIT_RETENTION = ('CVENGINE_SENTINEL_AUDIT_RETENTION_DAYS', 14)
+# Every other audit row, once older than this many days (``prune_audit``). 0, the default, keeps the audit log for good (a self-hosted install);
+# a cvengine.live hosted server sets 365. Legal records (``legal_holds.LEGAL_RECORD_ACTIONS`` and every ``legal.*`` action) and rows under a legal
+# hold are never deleted by it. These rows are deleted without an archive, so no copy outlives the retention.
+AUDIT_RETENTION_SETTING = 'CVENGINE_AUDIT_RETENTION_DAYS'
+# The tables a legal hold can keep (cveFeed.legal_holds). A row of theirs past its retention plus the archive window exists only because a hold
+# kept it; once the hold is cleared it is deleted without a new archive, so a cleared hold does not start a second archive year.
+HOLDABLE = ('ApiCall', 'McpCall')
 ARCHIVE_PREFIX = 'cvengine-logs-'
 DELETE_CHUNK = 5000
 
@@ -54,6 +61,26 @@ def _retention(name, setting, default):
         from agentapi import api_log
         return api_log.retention_days()
     return _days(setting, default)
+
+
+def audit_retention_days():
+    """``CVENGINE_AUDIT_RETENTION_DAYS``: 0 (keep for good) when unset, empty, not a number or not above 0."""
+    try:
+        return max(0, int(os.environ.get(AUDIT_RETENTION_SETTING, '') or 0))
+    except ValueError:
+        return 0
+
+
+def prune_audit(now, holds=None):
+    """Delete the audit rows older than ``CVENGINE_AUDIT_RETENTION_DAYS``, except legal records and rows under a legal hold, in id batches.
+    Returns how many; 0 when the setting keeps the log for good."""
+    from cveFeed import legal_holds
+    from dashboard.models import AuditLog
+    days = audit_retention_days()
+    if not days:
+        return 0
+    qs = AuditLog._base_manager.filter(created_at__lt=now - datetime.timedelta(days=days)).exclude(legal_holds.legal_record_q())
+    return keyset_delete(legal_holds.exclude_held(qs, 'AuditLog', holds))
 
 
 def archive_dir():
@@ -86,7 +113,7 @@ def _delete(qs):
         deleted += qs.model.objects.filter(id__in=ids).delete()[0]
 
 
-def _routine_audit(now):
+def _routine_audit(now, holds=None):
     """The routine Sentinel task audit rows older than ``CVENGINE_SENTINEL_AUDIT_RETENTION_DAYS`` (``ROUTINE_AUDIT_ACTIONS``), in id order, or None
     when there are none. Bounded by the newest routine id older than the cutoff, so rows written while this runs wait for next week. Every read is a
     range of ``auditlog_action_id_idx`` (action, id), one action at a time."""
@@ -99,7 +126,9 @@ def _routine_audit(now):
     tops = [top for top in tops if top is not None]
     if not tops:
         return None
-    return AuditLog.objects.filter(id__lte=max(tops), created_at__lt=cutoff, action__in=ROUTINE_AUDIT_ACTIONS).order_by('id')
+    from cveFeed import legal_holds
+    qs = AuditLog.objects.filter(id__lte=max(tops), created_at__lt=cutoff, action__in=ROUTINE_AUDIT_ACTIONS)
+    return legal_holds.exclude_held(qs, 'AuditLog', holds).order_by('id')
 
 
 def _delete_routine_audit(qs):
@@ -214,16 +243,21 @@ def prune_operational(now):
     return out
 
 
-def prune_archives(directory, now):
+def prune_archives(directory, now, holds=None):
+    """Remove the weekly archives older than ``CVENGINE_LOG_ARCHIVE_DAYS``, first copying the rows a legal hold covers into that hold's own
+    archive (``legal_holds.keep_held_rows``), and remove the hold archives of holds that were cleared."""
+    from cveFeed import legal_holds
+    holds = legal_holds.active_holds() if holds is None else holds
     keep = datetime.timedelta(days=_days('CVENGINE_LOG_ARCHIVE_DAYS', 365))
     removed = 0
     for name in os.listdir(directory):
         path = os.path.join(directory, name)
         if name.startswith(ARCHIVE_PREFIX) and name.endswith('.tar.gz') and os.path.isfile(path) \
                 and now - datetime.datetime.fromtimestamp(os.path.getmtime(path), tz=datetime.timezone.utc) > keep:
+            legal_holds.keep_held_rows(path, holds, directory, now)
             os.unlink(path)
             removed += 1
-    return removed
+    return removed + legal_holds.prune_hold_archives(directory, holds)
 
 
 def run(now=None):
@@ -231,24 +265,34 @@ def run(now=None):
     'archives_removed': n}. Nothing is deleted unless its archive was written completely."""
     from django.apps import apps
     from django.db.models import Max
+
+    from cveFeed import legal_holds
     now = now or timezone.now()
+    holds = legal_holds.active_holds()
     directory = archive_dir()
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, f'{ARCHIVE_PREFIX}{now:%Y%m%dT%H%M%SZ}.tar.gz')
     partial = path + '.partial'
-    plan, archived = {}, {}
+    plan, archived, past_window = {}, {}, {}
+    window = datetime.timedelta(days=_days('CVENGINE_LOG_ARCHIVE_DAYS', 365))
     try:
         with tarfile.open(partial, 'w:gz') as tar:
             for name, (setting, default, field) in RETENTION.items():
                 model = apps.get_model('cveFeed', name)
-                qs = model.objects.filter(**{f'{field}__lt': now - datetime.timedelta(days=_retention(name, setting, default))})
+                cutoff = now - datetime.timedelta(days=_retention(name, setting, default))
+                qs = model.objects.filter(**{f'{field}__lt': cutoff})
+                if name in HOLDABLE:
+                    qs = legal_holds.exclude_held(qs, name, holds)
                 top = qs.aggregate(top=Max('id'))['top']
                 if top is None:
                     continue
                 qs = qs.filter(id__lte=top)  # rows that age past the cutoff while this runs wait for next week, unarchived and kept
+                if name in HOLDABLE:  # kept by a hold now cleared, past the archive window too: deleted with no new archive
+                    past_window[name] = qs.filter(**{f'{field}__lt': cutoff - window})
+                    qs = qs.filter(**{f'{field}__gte': cutoff - window})
                 plan[name] = qs
                 archived[name] = _export(tar, name, qs.order_by('id').values().iterator(chunk_size=2000))
-            routine = _routine_audit(now)
+            routine = _routine_audit(now, holds)
             if routine is not None:
                 plan['AuditLog'] = routine
                 archived['AuditLog'] = _export(tar, 'AuditLog', routine.values().iterator(chunk_size=2000))
@@ -263,10 +307,13 @@ def run(now=None):
         os.unlink(partial)
         path = ''
     deleted = {name: (_delete_routine_audit if name == 'AuditLog' else _delete)(qs) for name, qs in plan.items()}
+    for name, qs in past_window.items():
+        deleted[name] = deleted.get(name, 0) + _delete(qs)
     from agentapi import agent_broker
     from agentapi import sentinel_broker
     from cveFeed import report_export
-    return {'archive': path, 'archived': archived, 'deleted': deleted, 'archives_removed': prune_archives(directory, now),
+    return {'archive': path, 'archived': archived, 'deleted': deleted, 'archives_removed': prune_archives(directory, now, holds),
+            'audit_deleted': prune_audit(now, holds), 'legal_holds': len(holds),
             'agent_tasks_deleted': agent_broker.prune_tasks(now), 'sentinel_tasks_deleted': sentinel_broker.prune_tasks(now),
             'sentinel_enrollments_deleted': sentinel_broker.prune_enrollments(now),
             'reports_removed': report_export.prune_expired(now), 'pruned': prune_operational(now)}
