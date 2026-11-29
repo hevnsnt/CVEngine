@@ -747,6 +747,13 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
     elif outcome == 'disputed':
         activity.log('remediation', f'AI reviewer disputes {triage.kind} finding #{finding.pk} on {triage.host or "?"} (kept open: {held})',
                      project=triage.project, finding_kind=AUDIT_KIND[triage.kind], finding_id=finding.pk, review_id=review.pk)
+    elif host_review is None:
+        # A verdict that keeps the finding open is work too: without this line the AI activity feed showed only closures and disputes, so a
+        # reviewer that confirmed every finding it read looked idle. The host review writes its own one line per host, not one per finding.
+        activity.log('confirm', f'AI reviewer checked {triage.kind} finding #{finding.pk} on {triage.host or "?"}: '
+                     f'{FEED_WORDS.get(parsed["verdict"], parsed["verdict"])}, kept open',
+                     project=triage.project, finding_kind=AUDIT_KIND[triage.kind], finding_id=finding.pk, review_id=review.pk,
+                     verdict=parsed['verdict'], confidence=parsed['confidence'], outcome=outcome)
     return {'outcome': outcome, 'reason': held, 'review_id': review.pk, 'echo_marker': 'echo_marker' in injection}
 
 
@@ -801,6 +808,15 @@ VERDICT_WORDS = {
     'uncertain': 'The AI reviewer could not decide.',
 }
 REAL_VERDICTS = tuple(v for v in VERDICTS if v.startswith('true_'))
+# The verdict as a few words for the AI activity feed line of a finding review that kept the finding open.
+FEED_WORDS = {
+    'false_positive': 'likely a false positive',
+    'true_open': 'real',
+    'true_in_progress': 'real, being worked on',
+    'true_fixed': 'real but looks fixed',
+    'true_accepted_risk': 'real, risk accepted',
+    'uncertain': 'undecided',
+}
 
 
 def outcome_words(outcome, held_reason=''):
