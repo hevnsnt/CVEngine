@@ -4,6 +4,7 @@ import { detailDrawer, mountGraph } from "/staticfiles/cve/graph.js";
 import { cveHref, hostAnchor, ipAnchor, linkify } from "/staticfiles/cve/links.js";
 import { sinceLastVisit } from "/staticfiles/cve/seen.js";
 import { issuesNote } from "/staticfiles/cve/finding-groups-logic.js";
+import { aiBadge } from "/staticfiles/cve/overview-logic.js";
 import { fmtDateTime, fmtTime } from "/staticfiles/cve/prefs.js";
 import { activityMatrix, displayZone, sparkline } from "/staticfiles/cve/charts.js";
 import { reportButton } from "/staticfiles/cve/report-export.js";
@@ -74,8 +75,20 @@ let online = true;
 const setOnline = (ok) => {
   online = ok;
   $("live").className = ok ? "live" : "live off";
-  $("ai-live").className = ok ? "live" : "live off";
 };
+// The AI card's own badge follows the AI feed, not the page: working, idle or offline (aiBadge in overview-logic.js).
+let aiOnline = true;
+let aiNewest = null; // the newest time a line of the feed was written or settled
+const noteAiTime = (iso) => {
+  if (typeof iso === "string" && (!aiNewest || Date.parse(iso) > Date.parse(aiNewest))) aiNewest = iso;
+};
+function renderAiBadge() {
+  const badge = $("ai-live");
+  if (!badge) return;
+  const b = aiBadge({ online: aiOnline, running: running.size, newest: aiNewest });
+  badge.className = b.cls;
+  badge.textContent = b.text;
+}
 
 // --- KPIs ---------------------------------------------------------------------------
 // Numbers count up to their new value and flash when they change, so a change is noticed without staring.
@@ -845,6 +858,7 @@ setInterval(() => {
   document.querySelectorAll("#agent time[datetime]").forEach((t) => {
     t.textContent = ago(t.getAttribute("datetime"));
   });
+  renderAiBadge(); // "working" turns to "idle" once the newest line is old enough
 }, 10000);
 
 async function pollAgent() {
@@ -856,8 +870,10 @@ async function pollAgent() {
       `/cve/api/activity?after=${lastActivity}&running=${ids}&since=${encodeURIComponent(activityNow)}${projParam ? "&" + projParam : ""}`,
     );
     setOnline(true);
+    aiOnline = true;
     if (d === null) return; // 304: the same lines, the same cursor
     activityNow = d.now || activityNow;
+    [...d.items, ...d.settled, ...(d.bumped || [])].forEach((a) => noteAiTime(a.finished || a.created));
     const list = $("agent");
     const note = $("agent-backlog");
     if (note) {
@@ -898,8 +914,10 @@ async function pollAgent() {
     $("agent-empty").style.display = list.children.length ? "none" : "";
   } catch (_) {
     setOnline(false);
+    aiOnline = false;
   } finally {
     activityPollActive = false;
+    renderAiBadge();
   }
 }
 

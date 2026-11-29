@@ -263,6 +263,7 @@ Size of each system prompt, in characters (about 3.5 characters a token), before
 - **The daily cap counts the finding reviewer's own reviews.** `review_daily_max` counts the reviews the finding reviewer wrote today, refusals
   included; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
   up the finding reviewer's day.
+- **Every review shows in the AI activity feed.** A closure and a dispute write their own lines; any other verdict writes one `confirm` line that names the finding, the verdict in a few words and that it was kept open. A host review writes one line per host, not one per finding.
 - **Once per state.** A review is keyed by the finding's evidence key and its host's state fingerprint (`HostState.fingerprint`: IPs, ports
   with service and version, technologies, HTTP status and title). The same key is never reviewed twice. A new port, a new version or new
   evidence makes a new key, and the finding is read again.

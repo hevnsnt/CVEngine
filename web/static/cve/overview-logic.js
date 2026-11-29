@@ -116,3 +116,14 @@ export function changesHref(slug, since) {
   const day = typeof since === "string" && /^\d{4}-\d{2}-\d{2}/.test(since) ? since.slice(0, 10) : "";
   return `/cve/${slug}/changes/${day ? `?since=${day}` : ""}`;
 }
+
+// The AI activity card's badge says what the feed shows. "working" while a step is running or a line landed in the last AI_RECENT_MS, "idle" when
+// the feed answers and nothing is happening, "offline" when the feed cannot be read. It used to read "working" whenever the page was connected,
+// so an empty card showed a green "working" beside "The engine is idle".
+export const AI_RECENT_MS = 15 * 60 * 1000;
+export function aiBadge({ online = true, running = 0, newest = null, now = Date.now() } = {}) {
+  if (!online) return { text: "offline", cls: "live off" };
+  const at = typeof newest === "string" ? Date.parse(newest) : NaN;
+  if (running > 0 || (Number.isFinite(at) && now - at >= 0 && now - at < AI_RECENT_MS)) return { text: "working", cls: "live" };
+  return { text: "idle", cls: "live off" };
+}
