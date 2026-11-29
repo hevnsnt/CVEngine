@@ -69,6 +69,7 @@ ENTRIES = {
     'scan_control': ('admin', 'scan-control', 'The scanning pause (and its reason).', None),
     'watchdog': ('admin', 'watchdog', 'The watchdog: what it watches, what it changed, its switches. A POST changes a switch or asks for an action.', None),
     'audit': ('admin', 'audit', 'The audit log of administrative changes (last 200).', None),
+    'api_calls': ('admin', 'api-calls', 'App Admin: the REST call log, newest first (last 200): each request an API key made, with the route template, status and time, refused ones included; token=<key id> and refused=1 in the query narrow it.', None),
     'activity': ('admin', 'activity', 'Retained activity and errors (paged; page and page_size in the query).', None),
     'health': ('admin', 'health', 'Scheduler detail.', None),
     'org_api_keys': ('admin', 'orgs/(?P<org_id>\\d+)/api-keys', 'The API keys saved for one organization (never their values). The id is the organization id.', 'org_id'),
