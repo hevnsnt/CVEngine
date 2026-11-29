@@ -30,7 +30,7 @@ def token_detail():
     token = _token.get()
     if token is None or getattr(token, 'scope', 'full') == 'sentinel':  # a Sentinel's own routine rows already name it (``agent_id``); the mark is for an agent acting as a user
         return {}
-    return {'via_token': describe_token(token)}
+    return {'via_token': {**describe_token(token), 'id': getattr(token, 'pk', None)}}  # the id: what a legal hold on the key keeps
 
 
 def describe_token(token):
