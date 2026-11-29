@@ -436,6 +436,12 @@ def _cache_url():
     return urlunsplit((parts.scheme, parts.netloc, f'/{db}', '', ''))
 
 
+# The read limit of each API key over REST and MCP (agentapi.token_limit): at most CVENGINE_TOKEN_READ_LIMIT reads in
+# CVENGINE_TOKEN_READ_WINDOW_SECONDS and CVENGINE_TOKEN_DAILY_READ_LIMIT in a day (UTC). 0 turns a limit off. Sessions, Sentinels and the AI reviewer are not counted.
+CVENGINE_TOKEN_READ_LIMIT = env.int('CVENGINE_TOKEN_READ_LIMIT', default=600)
+CVENGINE_TOKEN_READ_WINDOW_SECONDS = env.int('CVENGINE_TOKEN_READ_WINDOW_SECONDS', default=600)
+CVENGINE_TOKEN_DAILY_READ_LIMIT = env.int('CVENGINE_TOKEN_DAILY_READ_LIMIT', default=20000)
+
 # `manage.py test --parallel` gives every worker Redis databases of its own (see cvengine/test_runner.py)
 TEST_RUNNER = 'cvengine.test_runner.IsolatedRedisRunner'
 

@@ -1355,6 +1355,43 @@ class McpCall(models.Model):
         return f"{self.username} {self.tool} {self.at:%Y-%m-%d %H:%M}"
 
 
+class ApiCallQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise TypeError('ApiCall rows are append only: they are never changed (agentapi.api_log)')
+
+
+class ApiCall(models.Model):
+    """One REST request an API key made on ``/api/v1/`` (``agentapi.api_log``): the key, its user, the method, the route's template (never the
+    path as sent, the query string or the body), the status and the time it took. Refused requests are kept too (403, 404, 429). Append only:
+    never updated (the model and a database trigger refuse it) and deleted only by age, in the weekly maintenance, after
+    ``api_log.retention_days()`` (90 at least, and never less than the input guard's retention). The key and user are plain ids, not foreign
+    keys, so deleting a key or a person never rewrites a row. Read by the Audit log tab of Administration (App Admins)."""
+
+    at = models.DateTimeField(default=timezone.now, db_index=True)
+    token_id = models.BigIntegerField(null=True, blank=True)
+    token_name = models.CharField(max_length=100, blank=True, default="")
+    user_id = models.BigIntegerField(null=True, blank=True)
+    username = models.CharField(max_length=150, blank=True, default="")
+    method = models.CharField(max_length=8)
+    path = models.CharField(max_length=200)  # the route template, /api/v1/projects/{slug}/findings
+    status = models.PositiveSmallIntegerField()
+    duration_ms = models.PositiveIntegerField(default=0)
+
+    objects = ApiCallQuerySet.as_manager()
+
+    class Meta:
+        indexes = [models.Index(fields=["token_id", "-at"], name="apicall_token_at"),
+                   models.Index(fields=["user_id", "-at"], name="apicall_user_at")]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise TypeError('ApiCall rows are append only: they are never changed (agentapi.api_log)')
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.username} {self.method} {self.path} {self.status}"
+
+
 class AIUsage(models.Model):
     """One provider completion attempt; no prompt, response, URL, or credential content."""
 

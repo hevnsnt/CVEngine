@@ -12,7 +12,7 @@ from cvengine.usage_stamps import durable_commit
 from django.http.response import HttpResponseBase
 
 from agentapi import agent_broker as broker
-from agentapi import db_timeout, storage_safe
+from agentapi import api_log, db_timeout, storage_safe
 from agentapi import host_manage as hosts
 from agentapi import host_export
 from agentapi import host_export_one
@@ -698,6 +698,8 @@ MAX_ID_DIGITS = 18  # an id in a path longer than this cannot exist (the keys ar
 READ_ONLY_POSTS =re.compile(r'^(projects|orgs)/[-\w]+/reports$')  # asking for a report changes nothing a read-only token protects
 SELF_GATED_POSTS = re.compile(r'^sentinel/tasks/\d+/secret$')  # refuses a read-only token itself, so that the refusal is audited (sentinel_broker.read_secret)
 COMPILED = [(m, re.compile(f'^{pat}/?$'), summary, fn) for m, pat, summary, fn in ROUTES]
+# (method, regex, template) for the REST call log (agentapi.api_log): the route a request took, never the path as sent
+TEMPLATES = [(m, regex, api_log.template_of(pat)) for (m, regex, _, _), (_, pat, _, _) in zip(COMPILED, ROUTES)]
 
 
 def openapi_spec():
@@ -765,13 +767,14 @@ def dispatch(request, path):
         return JsonResponse(openapi_spec())
     ctx = Ctx(user=request.user, token=getattr(request, 'api_token', None), org=roles.scope_org(request))
     allowed = []
-    for method, regex, _, fn in COMPILED:
+    for index, (method, regex, _, fn) in enumerate(COMPILED):
         match = regex.match(path)
         if not match:
             continue
         allowed.append(method)
         if method != request.method:
             continue
+        request.api_route = TEMPLATES[index][2]  # the REST call log keeps the template, not the path
         if any(len(v) > MAX_ID_DIGITS for k, v in match.groupdict().items() if k.endswith('id') and v.isdigit()):
             return JsonResponse({'error': 'not found'}, status=404)  # no such id: and int() of thousands of digits is refused by Python
         not_modified = _live_304(request, ctx, path)

@@ -2,6 +2,7 @@
 import hashlib
 import re
 import secrets
+import time
 from datetime import timedelta
 
 from django.db.models import Q
@@ -128,14 +129,35 @@ class AgentTokenMiddleware:
             token = authenticate(raw)
             if not token:
                 return JsonResponse({'error': 'invalid, expired or revoked token'}, status=401)
-            if not request_allowed(token, request):
-                return JsonResponse({'error': DENIED_MESSAGE}, status=403)
-            request.user = token.user
-            request.api_token = token
-            request._dont_enforce_csrf_checks = True
-            stamp_last_used(token)
-        elif not request.user.is_authenticated:
+            from agentapi import api_log
+            started = time.monotonic()
+            response = self._with_token(request, token)  # a streamed download (a host export ZIP) is timed to its first byte
+            api_log.record(request, token, response.status_code, (time.monotonic() - started) * 1000)
+            return response
+        if not request.user.is_authenticated:
             return JsonResponse({'error': 'authentication required (Authorization: Bearer <token>)'}, status=401)
+        return self._checked(request)
+
+    def _with_token(self, request, token):
+        """The rest of a request made with a valid key: its scope, its read limit (``agentapi.token_limit``), then the route. The caller writes
+        every answer from here on to the REST call log, refusals included."""
+        if not request_allowed(token, request):
+            return JsonResponse({'error': DENIED_MESSAGE}, status=403)
+        request.user = token.user
+        request.api_token = token
+        request._dont_enforce_csrf_checks = True
+        stamp_last_used(token)
+        from agentapi import token_limit
+        if token_limit.counts_rest(token, request):
+            over = token_limit.check(token)
+            if over is not None:
+                wait, message = over
+                response = JsonResponse({'error': message, 'retry_after_seconds': wait}, status=429)
+                response['Retry-After'] = str(wait)
+                return response
+        return self._checked(request)
+
+    def _checked(self, request):
         # /api/v1/ and /mcp/ are exempt from the tenancy MFA redirect, so enforce the same rule here, for
         # sessions and for tokens owned by a user who still has to enrol (tokens work again once they do)
         from tenancy import snapshot

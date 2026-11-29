@@ -22,7 +22,7 @@ from tests.test_tenancy import client_for
 
 PATH_ARG = re.compile(r'\(\?P<(\w+)>[^)]*\)')
 # tables a request may write whatever it does: the session (saved on every request), usage stamps, the guard's and the audit log, the MCP history
-LOG_TABLES = {'django_session', 'dashboard_apitoken', 'dashboard_abusestrike', 'dashboard_auditlog', 'cveFeed_mcpcall', 'agentapi_agent'}
+LOG_TABLES = {'django_session', 'dashboard_apitoken', 'dashboard_abusestrike', 'dashboard_auditlog', 'cveFeed_mcpcall', 'cveFeed_apicall', 'agentapi_agent'}
 
 # Every view of the URL configuration (by its dotted name): how it is reached. 'csrf': its non-GET methods are in the lists below and are
 # CSRF-checked. 'get': it only reads (any method other than GET and HEAD changes nothing). 'exempt': refuses CSRF on purpose, with the reason.
