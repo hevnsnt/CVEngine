@@ -83,10 +83,16 @@ def finding_held(finding):
     return any(tag.name == UNSCREENED_TAG for tag in finding.tags.all())
 
 
+def match_is_open(match):
+    """A CVE match not ruled out by the AI and not closed (fixed, accepted risk or false positive), whether or not it waits in the review queue:
+    what a check or a person can still settle (``match_explain.validate_plan``)."""
+    return match.ai_verdict != RULED_OUT and match.remediation_status not in CLOSED
+
+
 def match_is_live(match):
-    """A CVE match that still counts toward a host's heat, score and exposure: not ruled out by the AI, not closed (fixed, accepted
-    risk or false positive) and not in the review queue (``match_held``: no affected version range)."""
-    return match.ai_verdict != RULED_OUT and match.remediation_status not in CLOSED and not match_held(match)
+    """A CVE match that still counts toward a host's heat, score and exposure: open (``match_is_open``) and not in the review queue
+    (``match_held``: no affected version range)."""
+    return match_is_open(match) and not match_held(match)
 
 
 def finding_is_live(finding):

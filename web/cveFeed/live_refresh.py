@@ -70,7 +70,7 @@ def fingerprint_tables(name):
     from cveFeed.models import (AutoFireRun, CVEEntry, CVEMatch, DiscoveryEvent, GeneratedTemplate, HostProfile, HostState, HygieneFinding, InternalRange,
                                 TlsCertificate, Triage, TunableSettings)
     from dashboard.models import ApiToken, Org, Project, SystemTimings
-    from startScan.models import IpAddress, Port, ScanActivity, ScanHistory, Subdomain, Vulnerability
+    from startScan.models import IpAddress, Port, ScanActivity, ScanHistory, Subdomain, Vulnerability, VulnerabilityTags
     from targetApp.models import Domain
     if name == 'graph-version':  # views.graph_version: what it aggregates, and the tables its scoped managers join to reach the project
         return sorted({m._meta.db_table for m in (Subdomain, Subdomain.ip_addresses.through, Vulnerability, ScanActivity, ScanHistory, DiscoveryEvent,
@@ -80,7 +80,9 @@ def fingerprint_tables(name):
     if name == 'discovery-counts':
         return sorted({m._meta.db_table for m in hosts})
     return sorted({m._meta.db_table for m in hosts + (AutoFireRun, CVEEntry, CVEMatch, GeneratedTemplate, HygieneFinding, InternalRange, TlsCertificate, Triage,
-                                                      Vulnerability, Org, SystemTimings, TunableSettings, Agent, ApiToken, User)})
+                                                      Vulnerability, Org, SystemTimings, TunableSettings, Agent, ApiToken, User,
+                                                      # a nuclei hit's tags: one the screen could not check is in the review queue (counts.held_q)
+                                                      VulnerabilityTags, Vulnerability.tags.through)})
 
 
 def fingerprints():
