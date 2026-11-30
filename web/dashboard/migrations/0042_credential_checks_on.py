@@ -19,7 +19,7 @@ def turn_on(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    """Default logins are among the most used ways in, so the checks that try them (Nuclei's default-login and bruteforce templates) are on by default.
+    """Default logins are among the most used ways in, so the checks that try them (the default-login and bruteforce templates) are on by default.
     A new install starts on; an upgraded install is turned on unless a person turned them off (``turn_on``)."""
     dependencies = [('dashboard', '0041_oidc_identity')]
     operations = [
