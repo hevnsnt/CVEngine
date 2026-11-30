@@ -440,15 +440,20 @@ class ScannerFindingHeatTests(Base):
 							  classification='confirmed', status='triaged', validation_status='hit')
 		self.assertEqual(self.heats()[exposure.pk], (FIRE, FIRE))  # a validation reproduced the template's match
 
-	def test_a_template_confirmed_cve_that_is_not_hot_leaves_the_host_ice(self):
+	def test_a_template_confirmed_cve_that_is_not_hot_makes_the_host_fire(self):
+		# audit item 3: cvENGINE's own template reproduced it on the host, which is a known exploit there, KEV or not
 		cve = self.entry('CVE-2099-6611', [], kev=False, exploit_db=False, cvss=9.8)
 		self.match_for(cve, version='1.20.1', in_range=True, template_result='vulnerable', ai_verdict='uncertain')
-		self.finding('CVE-2099-6611: template', 4, 'nuclei-cve', ['CVE-2099-6611'])
-		self.assertEqual(services._host_heat(self.sub), ICE)
+		v = self.finding('CVE-2099-6611: template', 4, 'nuclei-cve', ['CVE-2099-6611'])
+		self.assertEqual(services._host_heat(self.sub), FIRE)
 		node = {n['label']: n for n in graph_payload(self.domain.id)['nodes'] if n['kind'] == 'subdomain'}[self.sub.name]
-		self.assertEqual(node['heat'], ICE)
+		self.assertEqual(node['heat'], FIRE)
 		facets = services._finding_sources(self.project, {})
+		# the scanner finding kept no response: nothing shows what its check saw, so a CVE that is not hot leaves it ice
 		self.assertEqual(set(facets['scanner'].values_list('heat_rank', flat=True)), {HEAT_RANK[ICE]})
+		self.assertEqual(self.heats()[v.pk], (ICE, ICE))
+		Vulnerability.objects.filter(pk=v.pk).update(response='HTTP/1.1 200 OK\r\n\r\nuid=0(root)')  # the exchange that showed the flaw
+		self.assertEqual(self.heats()[v.pk], (FIRE, FIRE))
 		CVEEntry.objects.filter(pk=cve.pk).update(kev=True)
 		self.assertEqual(services._host_heat(self.sub), FIRE)
 		node = {n['label']: n for n in graph_payload(self.domain.id)['nodes'] if n['kind'] == 'subdomain'}[self.sub.name]
