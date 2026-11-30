@@ -6171,11 +6171,71 @@ def finding_audit(ctx, slug, kind, finding_id, params=None):
 MAX_SLA_DAYS = 3650
 
 
+def _emergency_settings(project):
+    """The project's emergency emails (cveFeed.emergency_email): the switch (on by default), the extra addresses, how many addresses used the
+    unsubscribe link, and whether outgoing mail is set up."""
+    from cveFeed import mailer
+    from cveFeed.models import ProjectSettings
+    row = ProjectSettings.objects.filter(project=project).first()
+    return {'enabled': True if row is None else bool(row.emergency_email), 'recipients': list((row.emergency_recipients if row else None) or []),
+            'opted_out': len((row.emergency_opted_out if row else None) or []), 'mail_ready': mailer.ready()}
+
+
+def _set_emergency(ctx, project, value):
+    """Change the emergency emails of ``project``: ``{enabled, recipients, confirm_opted_out}``, each optional. ``recipients`` replaces the extra
+    addresses (at most ``emergency_email.MAX_EXTRA``); an address that used the unsubscribe link is added back only with ``confirm_opted_out``. A token
+    (any API key or MCP call) may switch the emails off and remove addresses, never switch them on or add an address: what is sent, and to whom, is
+    widened only by a person in the web interface."""
+    from cveFeed import emergency_email, mailer
+    from cveFeed.models import ProjectSettings
+    if not isinstance(value, dict):
+        raise ApiError(400, 'emergency_email must be an object: {enabled, recipients}')
+    unknown = [k for k in value if k not in ('enabled', 'recipients', 'confirm_opted_out')]
+    if unknown:
+        raise ApiError(400, f'emergency_email does not take: {", ".join(map(str, unknown))}')
+    row, _created = ProjectSettings.objects.get_or_create(project=project)
+    fields = ['updated_by', 'updated_at']
+    if 'enabled' in value:
+        if not isinstance(value['enabled'], bool):
+            raise ApiError(400, 'emergency_email.enabled must be true or false')
+        if ctx.token is not None and value['enabled'] and not row.emergency_email:
+            raise ApiError(403, 'only a person switches emergency emails on, in the web interface; an API key may only switch them off')
+        row.emergency_email = value['enabled']
+        fields.append('emergency_email')
+    if 'recipients' in value:
+        given = value['recipients']
+        if not isinstance(given, list) or not all(isinstance(e, str) for e in given):
+            raise ApiError(400, 'emergency_email.recipients must be a list of email addresses')
+        emails = list(dict.fromkeys(e.strip() for e in given if e.strip()))
+        bad = [e for e in emails if not mailer.EMAIL_RE.match(e)]
+        if bad:
+            raise ApiError(400, f'not an email address: {bad[0][:80]}')
+        if len(emails) > emergency_email.MAX_EXTRA:
+            raise ApiError(400, f'at most {emergency_email.MAX_EXTRA} extra addresses')
+        current = {e.lower() for e in row.emergency_recipients or []}
+        added = [e for e in emails if e.lower() not in current]
+        if ctx.token is not None and added:
+            raise ApiError(403, 'only a person adds an address, in the web interface; an API key may only remove one')
+        opted = {str(e).lower() for e in row.emergency_opted_out or []}
+        back = [e for e in added if e.lower() in opted]
+        if back and value.get('confirm_opted_out') is not True:
+            raise ApiError(409, f'{back[0][:80]} used the unsubscribe link; send confirm_opted_out to add it back')
+        row.emergency_recipients = emails
+        row.emergency_opted_out = [e for e in row.emergency_opted_out or [] if str(e).lower() not in {b.lower() for b in back}]
+        fields += ['emergency_recipients', 'emergency_opted_out']
+    row.updated_by = ctx.user
+    row.save(update_fields=fields)
+    from tenancy import audit
+    audit.record(ctx.user, 'project.emergency_email', project.name, org=project.org_id, project=project.slug, enabled=row.emergency_email,
+                 recipients=len(row.emergency_recipients or []))
+
+
 def _project_settings(project, sla):
     from agentapi.inventory import project_policy
     from cveFeed import host_review
     from cveFeed.models import DEFAULT_SLA_DAYS
-    return {'sla_days': sla, 'sla_defaults': DEFAULT_SLA_DAYS, 'inventory': project_policy(project), 'host_review_mode': host_review.mode_of(project)}
+    return {'sla_days': sla, 'sla_defaults': DEFAULT_SLA_DAYS, 'inventory': project_policy(project), 'host_review_mode': host_review.mode_of(project),
+            'emergency_email': _emergency_settings(project)}
 
 
 def get_project_settings(ctx, slug):
@@ -6196,6 +6256,10 @@ def set_project_settings(ctx, slug, body):
     only proposes it, ``off`` stops reviewing hosts here."""
     from cveFeed.models import DEFAULT_SLA_DAYS, ProjectSettings
     project, _ = get_one_project(ctx, slug, write=True)
+    if isinstance(body, dict) and 'emergency_email' in body:  # the emergency emails (cveFeed.emergency_email), alone or beside the rest
+        _set_emergency(ctx, project, body['emergency_email'])
+        if not any(k in body for k in ('host_review_mode', 'inventory', 'sla_days')):
+            return _project_settings(project, ProjectSettings.sla_for(project))
     if isinstance(body, dict) and 'host_review_mode' in body:
         mode = body['host_review_mode']
         if mode not in ProjectSettings.HOST_REVIEW_MODES:

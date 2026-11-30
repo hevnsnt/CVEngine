@@ -2863,6 +2863,21 @@ def sync_zero_wire():
     return zero_wire.sync()
 
 
+@app.task(name="send_emergency_emails", bind=False, queue="report_queue", time_limit=900, soft_time_limit=840)
+def send_emergency_emails():
+    """Every minute: send the emergency emails whose short hold has passed (cveFeed.emergency_email). One run at a time; each event is claimed
+    before it is sent, so a repeated run never sends it twice."""
+    from django.core.cache import cache
+
+    from cveFeed import emergency_email
+    if not cache.add("cvengine:emergency-emails", 1, timeout=900):
+        return {"skipped": "another run is sending"}
+    try:
+        return emergency_email.send_due()
+    finally:
+        cache.delete("cvengine:emergency-emails")
+
+
 @app.task(name="send_report_digests", bind=False, queue="report_queue", time_limit=3600, soft_time_limit=3300)
 def send_report_digests():
     """Every 15 minutes: send the email reports whose time has come (cveFeed.report_digests), retry transient failures and expire sends a dead worker left

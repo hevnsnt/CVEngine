@@ -83,6 +83,7 @@ SCOPES = {
     'cveFeed.StatsSnapshot': 'project_id',
     'cveFeed.ProjectSettings': 'project_id',
     'cveFeed.RunZeroSync': 'project_id',
+    'cveFeed.EmergencyAlert': 'project_id',  # a fire event waiting for its emergency email (cveFeed.emergency_email), read by the sender with no scope
     'cveFeed.SecretFinding': 'project_id',  # the exposed-secrets inventory (cveFeed.secrets_inventory)
     'cveFeed.SecretOccurrence': 'project_id',
     'cveFeed.ResourceRef': 'project_id',

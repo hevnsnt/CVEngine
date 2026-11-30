@@ -15,7 +15,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
-from cveFeed import report_digests
+from cveFeed import emergency_email, report_digests
 from cveFeed.models import ReportSubscription
 from tenancy import throttle
 
@@ -42,6 +42,19 @@ def _limited(request):
     return throttle.exceeded(key, PER_MINUTE + 1)
 
 
+def _emergency(request, token):
+    """A person's link turns their emergency emails off for every project; an extra address's link takes it off that project's list."""
+    found = emergency_email.read_token(token)
+    if found is None:
+        return _page(request, 'invalid', status=404)
+    kind, owner, email = found
+    scope = 'every project' if kind == 'user' else owner.name
+    if request.method == 'GET':
+        return _page(request, 'confirm', name='Emergency emails', scope=scope, masked=_mask(email))
+    emergency_email.unsubscribe(found)
+    return _page(request, 'done', name='Emergency emails', scope=scope)
+
+
 @csrf_exempt
 @never_cache
 @require_http_methods(['GET', 'POST'])
@@ -50,6 +63,8 @@ def unsubscribe(request, token):
         return HttpResponse('Too many requests. Try again in a minute.', status=429, content_type='text/plain; charset=utf-8')
     if token == 'test':  # the link of a test send explains itself and changes nothing
         return _page(request, 'test')
+    if token.startswith(emergency_email.TOKEN_PREFIX):  # an emergency email's link (cveFeed.emergency_email): same page, same rules
+        return _emergency(request, token)
     found = report_digests.read_unsubscribe_token(token)
     if found is None:
         return _page(request, 'invalid', status=404)
