@@ -109,6 +109,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/hygiene': (200, 10), 'projects/(?P<slug>[-\\w]+)/changes': (200, 10),
     'projects/(?P<slug>[-\\w]+)/activity-days': (200, 9), 'projects/(?P<slug>[-\\w]+)/stats/history': (200, 9),
     'projects/(?P<slug>[-\\w]+)/activity': (200, 10), 'projects/(?P<slug>[-\\w]+)/secrets': (200, 11),
+    'projects/(?P<slug>[-\\w]+)/secrets/export': (200, 17), 'orgs/(?P<org>[-\\w]+)/secrets/export': (200, 19),
     'projects/(?P<slug>[-\\w]+)/secrets/settings': (200, 12), 'projects/(?P<slug>[-\\w]+)/secrets/(?P<secret_id>\\d+)': (200, 16),
     'projects/(?P<slug>[-\\w]+)/api-keys': (200, 10), 'projects/(?P<slug>[-\\w]+)/runzero': (200, 11),
     'projects/(?P<slug>[-\\w]+)/suppliers': (200, 10), 'projects/(?P<slug>[-\\w]+)/suppliers/hosts': (200, 9),
@@ -168,7 +169,7 @@ MCP_CREDENTIAL = {'list_my_assignments': 'agent', 'get_task': 'agent', 'get_sent
 MCP_ARGS = {
     'get_secret': {'id': 'secret_id'}, 'get_finding': {'kind': 'match', 'id': 'match_id'}, 'list_finding_comments': {'kind': 'match', 'id': 'match_id'},
     'get_finding_retest': {'kind': 'match', 'id': 'match_id'}, 'finding_audit': {'kind': 'match', 'id': 'match_id'}, 'get_setting': {'name': 'tunables'},
-    'export_hosts': {'project': 'slug'}, 'export_report': {'project': 'slug'}, 'get_threat_digest': {'project': 'slug'},
+    'export_hosts': {'project': 'slug'}, 'export_secrets': {'project': 'slug'}, 'export_report': {'project': 'slug'}, 'get_threat_digest': {'project': 'slug'},
 }
 
 # a query string a dispatcher's GET routes need (the bounty views answer 400 "pick a project" without one)
@@ -179,7 +180,7 @@ MCP = {
     'whoami': (200, 11), 'list_projects': (200, 10), 'get_system_status': (200, 98), 'list_engines': (200, 10),
     'describe_states': (200, 9), 'list_targets': (200, 18), 'get_host_review': (200, 19), 'get_host_screenshots': (200, 14),
     'list_scans': (200, 16), 'get_scan': (200, 16), 'list_scan_subdomains': (200, 15), 'list_scan_endpoints': (200, 13),
-    'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24),
+    'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24), 'export_secrets': (200, 19),
     'export_host': (200, 112), 'list_saved_searches': (200, 12), 'list_hosts': (200, 60), 'list_exclusions': (200, 12),
     'list_excluded_addresses': (200, 12), 'list_auth_credentials': (200, 11), 'tailscale_status': (200, 11), 'list_tailscale_devices': (200, 12),
     'list_findings': (200, 23), 'list_situations': (200, 12), 'get_situation': (200, 19), 'export_report': (200, 14),
