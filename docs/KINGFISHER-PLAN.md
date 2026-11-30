@@ -1,16 +1,19 @@
-# Kingfisher, used fully: live secrets as Fire, access mapping, and code and storage targets
+# Kingfisher, used fully: credential triage (built) and connected sources (design for the owner)
 
-Status: **plan for the owner to read**. Phase A is built (see "Phase A as built" at the end); phases B, C and D are design only. This document
-extends [SECRETS-PLAN.md](SECRETS-PLAN.md) (the 1.4 inventory, the `secrets_scan` Sentinel kind and the three validation locks) and does not
-repeat it. It follows the legal view of 2026-11-29 (counsel's draft "Kingfisher: validation, access mapping and connected accounts"; a copy is
-kept outside the repository with the owner's records). Counsel's view is not legal advice to anyone else, and each legal gate below is a setting the
-owner can turn on or off.
+Status: **credential triage is built** (section 3, shipped with the credential exposure triage pull request; how it works for users is in
+[SECRETS.md](SECRETS.md)). **Connected sources** (section 4: GitHub, GitLab, Azure Repos, Bitbucket, Gitea, Hugging Face, Docker, Jira,
+Confluence, S3, GCS, Azure Blob) is a **design for the owner to review**; nothing of it is built. This document extends
+[SECRETS-PLAN.md](SECRETS-PLAN.md) (the 1.4 inventory and the `secrets_scan` Sentinel kind) and does not repeat it.
 
-Sources read for this plan: `mongodb/kingfisher` release **v2.20.0** (published 2026-11-22, the newest release on the day of writing; earlier
-releases v2.19.1 2026-11-17, v2.18.1, v2.17.0, v2.16.0), its README, `docs/USAGE.md`, `docs/INTEGRATIONS.md`, `docs/BLAST_RADIUS.md`,
-`docs/ALERTS.md` and `CHANGELOG.md` at the `v2.20.0` tag, and the `--help` text of the v2.20.0 linux x64 release binary (sha256 checked against
-its `CHECKSUM.txt`; only `--help` and `--version` were run). cvENGINE: `hevnsnt/CVEngine` develop at `86158455` (Kingfisher 2.20.0 accepted
-beside 2.19.1, PR #969) and `hevnsnt/cvENGINE-sentinel` main at `d0b145e` (v1.5.0).
+The owner's stance decides the design: cvENGINE is run by defenders against their own organisation's internet-facing systems, so an exposed
+credential found there is checked, its reach mapped and its value kept, by default, with engineering hygiene only (encryption at rest, a rate
+limit, a log of every check), and no opt-in ticks, confirmations or "not tested" default states. Counsel's draft of 2026-11-29 is kept in
+section 6 as information for the owner, not as gates in the code.
+
+Sources read for this plan: `mongodb/kingfisher` release **v2.20.0** (published 2026-11-22; earlier releases v2.19.1 2026-11-17, v2.18.1,
+v2.17.0, v2.16.0), its README, `docs/USAGE.md`, `docs/INTEGRATIONS.md`, `docs/BLAST_RADIUS.md`, `docs/ALERTS.md` and `CHANGELOG.md` at the
+`v2.20.0` tag, `src/reporter.rs` (the `access_map` entry of a JSON report) at v2.19.1 and v2.20.0, the synthetic investigation report
+`docs/viewer/investigation-demo.json`, and the `--help` text of the v2.19.1 and v2.20.0 linux x64 release binaries.
 
 ---
 
@@ -99,129 +102,60 @@ use it (alerts come from cvENGINE, which knows the project's people and settings
 `kingfisher revoke` exists for supported providers. cvENGINE never calls it: the Sentinel refuses any argv containing `revoke` or
 `self-update` (`cvengine_scanner.secrets.check_argv`), and that stays.
 
-## 2. What cvENGINE uses today, and the gaps
+## 2. What cvENGINE used before, and the gaps the triage closes
 
-Used today (develop `86158455`, Sentinel v1.5.0):
+Before (develop `86158455`, Sentinel v1.5.0): detection of HTTP bodies only (the `secrets_scan` kind), the inventory (`SecretFinding`,
+`SecretOccurrence`) with the value never stored, and validation off by default behind a project switch with an attestation, the built-in
+scanner only, a reviewed allow-list of 7 rules, once per host per 7 days. A host's heat ignored secrets, nothing alerted on a live key, a dead
+or restricted key still counted, and nobody could copy a value to hand to its owner.
 
-- **Detection** of HTTP bodies only: the `secrets_scan` Sentinel kind fetches up to 20 known URLs per host, 8 same-origin scripts and their source
-  maps, and runs `kingfisher scan DIR --no-validate --no-update-check --no-dedup --git-history none --no-extract-archives --no-binary ...` on them.
-- **Inventory**: `SecretFinding` (one row per project and value, keyed HMAC fingerprint, mask, class P/S/I, severity, status) and
-  `SecretOccurrence` (URL, line, masked context). Nuclei token templates, bbot badsecrets and the route check feed the same rows.
-- **Validation**: off by default, three locks (project opt-in with attestation by an Org Admin or App Admin; never in a bug bounty project and
-  `Gate.refusal` per host; a reviewed allow-list of 7 rules with sha256 of each validator block, on reviewed Kingfisher versions 2.19.1 and
-  2.20.0). Built-in scanner only, a second pass with `--validation-rps 1 --validation-timeout 10 --validation-retries 0 --tls-mode strict`, at
-  most once per host per 7 days. Outcome kept only for an allow-listed rule on a task told to validate, run by the named version.
-- **Scoring**: a host scores its worst counting secret (server secret 25 points, medium 10, low or browser key 5).
-
-Gaps against what the owner asked for:
-
-| # | Gap |
-|---|---|
-| K1 | A validated live key is rated critical, but **secrets have no heat**: a host's fire, smoke or ice comes only from CVE matches and scanner findings, so a host whose only problem is a live AWS key reads as clean in lists, the map and the host card. |
-| K2 | **No alert** for a live key: the emergency email path knows only CVE fire events. |
-| K3 | An untested secret has no visible verdict: nothing says "found, not tested, rotate it". |
-| K4 | The allow-list includes the **Google API key**, a publishable browser key; counsel says never validate publishable keys. |
-| K5 | Validation repeats every 7 days for the same host, so one credential can be sent to its provider many times. No per-provider kill switch. The audit line of a result does not name the provider. |
-| K6 | **No identity or permission mapping** (blast radius), by design in 1.4. |
-| K7 | **Only web bodies are scanned**: no repositories, Git history, containers, archives, issue trackers, wikis or buckets, and no way to add such a target or store its token. |
-| K8 | Findings attach only to a host and URL; there is no repository, image or bucket as the place a secret lives. |
-| K9 | **No SARIF or JSON export** of the inventory. |
-
-## 3. Phase A: live secrets become Fire, with evidence and an alert (built)
-
-Inside the existing safety line: Kingfisher's own read-only validators, on the customer's own in-scope hosts, from the built-in scanner only.
-
-**A1. Heat.** A secret now carries a heat of its own, shown wherever a host's heat is (host card and its reasons, host lists and their heat
-chips, the attack-surface map):
-
-| Secret | Heat | Words on the host |
+| # | Gap | Now |
 |---|---|---|
-| Validated active (`live`), server secret or credential | **Fire** | "Live credential: <kind> <mask>, validated active by Kingfisher <rule> on <date>, found at <URL> line <n>" |
-| Validated active, browser key (P) | not validated any more (A3); an older outcome keeps its catalogue level | |
-| Not tested (validation off, rule not allow-listed, provider switched off, or a publishable key), server secret or credential | **Smoke** | "Found, not tested. Rotate it." |
-| Not tested, browser key or identifier | **Ice** | "Found, not tested. Rotate it." |
-| Validated inactive or invalid | Ice | "The provider no longer accepts it. Rotate and remove it anyway." |
-| Inconclusive (timeout, rate limit) | as not tested | "Found, not tested. Rotate it." |
-| A person's decision (public by design, accepted, revoked, false positive) or no live occurrence | none | |
+| K1 | Secrets had no heat | Active with broad access is Fire, other active is smoke (section 3) |
+| K2 | No alert for a live key | Fire goes out through the emergency email (masked value and a link) |
+| K3 | An untested secret had no verdict | Every secret is checked by default; the rest say "Not confirmed by its provider yet" |
+| K4 | Publishable and restricted keys counted | Closed as false positives, kept in history |
+| K5 | Built-in scanner only, a project switch, one host a week | Any Sentinel, no switch, a host when it serves an unanswered secret or once a week |
+| K6 | No identity or permission mapping | Kingfisher's access summary on every active credential |
+| K7, K8 | Web bodies only; findings attach to a host | Section 4 (design) |
+| K9 | No SARIF or JSON export | Section 4.6 (design) |
 
-The evidence shown is the rule ID, where it was found (URL and line), the validator outcome and when it was checked, and the mask. The value is
-never shown, stored, logged or sent anywhere.
+## 3. Credential triage (built)
 
-**A2. Validation setting.** One project setting, **"Test found credentials with the service that issued them"**, separate from every scope
-setting, off by default. The default is one named constant, `secrets_validation.DEFAULT_ON = False`, which the owner can flip; a project where
-nobody has decided follows it, and a person's on or off always wins. Switching on still needs an Org Admin or App Admin and the attestation; a bug
-bounty project never validates. Counsel's checkbox A wording (section 7) replaces the attestation text when the owner approves it.
+- **Checked by default, on any Sentinel.** Every project except a bug bounty one; no switch, no attestation. A `secrets_scan` task carries
+  `validate: true` and any Sentinel that takes the kind runs Kingfisher once with its validators on (contract 12, Sentinel pull request #147)
+  for every rule that has a validator. An outcome is kept only from a reviewed Kingfisher version; a custom rule never validates.
+- **Access summary.** The validating pass runs `--blast-radius`; each credential validated active comes back with `access`: provider,
+  account, identity, access type, permission counts per Kingfisher level (admin, privilege escalation, risky, read only) with up to ten names
+  per level, the number of resources it reaches (never their names), Kingfisher's capability risk and the token's scopes. `--aws-region`,
+  `--gcp-project` and the standalone `blast-radius` command are refused, so the map never widens beyond the credential's own default scope.
+- **Priority** (`cveFeed/secret_triage.py`): active with broad access (admin or privilege escalation, risky permissions, capability risk high
+  or critical, or an unrestricted Google API key that reaches a billable API) is **Fire**, rated critical, and emailed once; any other active
+  credential is **high**; a restricted or unusable one (revoked or expired, a Google API key limited to its owner's referrer, address or app, an
+  expired token, a publishable key with nothing to check) is **closed as a false positive**: never shown in the open list, counted, scored, put
+  in Situations or emailed, kept in history with the reason. A person's decision is never changed; a later check that finds a closed key active
+  and unrestricted reopens it.
+- **The value.** Stored encrypted at rest (`SecretFinding.value`, the field key), shown with a Copy button to anyone who can see the finding,
+  with the URL, line and the text around it with the key highlighted; returned by `GET .../secrets/{id}` and `get_secret`, each read audited
+  (`secrets.reveal`). Emails, reports and exports show the mask and a link to the finding.
+- **Hygiene.** One validation request a second per scan, no retry, strict TLS, no internal address; every request and answer is in the audit log
+  with project, secret ID, provider, rule, outcome and who asked.
+- **After the update.** The update step `recheck_secrets` runs once: it closes what is already known to be restricted or unusable, re-rates the
+  rest, and queues a validating scan of every host that still serves an open secret (25 hosts a task, one a minute), which stores each value,
+  maps active credentials and closes the restricted ones (for one owner's server, about 100 Google API keys).
 
-**A3. Small allow-list, never publishable keys.** `betterleaks.gcp-api-key` leaves the list. Any rule whose catalogue class is P (Google and
-Firebase browser keys, Stripe `pk_`, Mapbox `pk.`, Algolia search keys, Sentry DSNs, reCAPTCHA site keys, OAuth client IDs) is refused by code,
-whatever the list says, and a test fails if a P rule is ever listed. The list is AWS key pair (STS GetCallerIdentity), GitHub PAT (`GET /user`),
-GitLab PAT (`GET .../personal_access_tokens/self`), Slack bot and user tokens (`auth.test`), SendGrid (`GET /v3/scopes`).
+## 4. Connected sources (design for the owner to review)
 
-**A4. One call per credential, a kill switch per provider, a call log.**
-
-- A host is validated only while it serves an allow-listed secret that was never validated, and the pass loads only the rules of those secrets.
-  A secret validated once is not sent again on a schedule. A person's "Validate now" is the only re-check. The Sentinel's pass already makes one
-  try (`--validation-retries 0`) at one request a second, and Kingfisher checks each distinct value once per run.
-- Residual, stated plainly: if one host serves a validated and an unvalidated secret of the same rule, the pass sends both. Exact per-value
-  exclusion needs the Sentinel to drop already-checked values by a keyed tag (a Sentinel change, A6).
-- Instance settings, one per provider, **on** by default, under Settings, configMaxxing, "Secret checks": `secrets_check_aws`,
-  `secrets_check_github`, `secrets_check_gitlab`, `secrets_check_slack`, `secrets_check_sendgrid`. 0 removes that provider's rules from every
-  validating pass at once. An API token may switch one off, never on.
-- Every result writes `secrets.validation.result` with project, secret ID, mask, provider, rule, outcome, time and who asked (the person who
-  pressed "Validate now", or the person who switched the project on).
-
-**A5. Emergency email.** When a secret turns live (it was not live before), one `EmergencyAlert` of kind `secret` is recorded for its project
-and goes through the existing path (hold, digest, hourly limit, unsubscribe, per-project switch). It names the kind, the hosts and the time
-checked, links to the Secrets page, and never carries a value or a mask.
-
-**A6 (not built, Sentinel).** Exact once-per-value validation: the task carries the keyed tags of values already validated, and the Sentinel's
-validating pass skips them with `--skip-regex` of the literal value. Needs a Sentinel release, which the owner gates.
-
-Effort: about 1,400 lines with tests on the server (built); A6 about 300 lines in the Sentinel.
-
-## 4. Phase B: identity and permission mapping (design)
-
-Counsel's conditions are the design. Each is a gate in code, in this order:
-
-1. **Instance switch** `secrets_access_map` (off). The owner turns mapping on or off for the whole server.
-2. **Declared accounts.** A project lists the accounts it owns: AWS account IDs, GCP project numbers and organization IDs, Azure tenant IDs, GitHub
-   and GitLab organizations and user names, Slack workspace IDs, email domains. Each declaration records who, when and the full IP. New model
-   `DeclaredAccount(project, provider, identifier, declared_by, declared_at, ip)`.
-3. **Second opt-in.** Checkbox B (section 7), shown only after A is on and at least one account is declared, Org Admin or App Admin only,
-   recorded like A.
-4. **Identity first and only.** For a live, allow-listed credential, the validator's identity answer (AWS `GetCallerIdentity` account and ARN,
-   GitHub login and orgs, GitLab user, Slack team ID) is the only call until it matches a declared account. Kingfisher's validator metadata
-   carries it; the Sentinel returns the identity fields only, allow-listed per provider.
-5. **No match: stop.** The secret is marked **"Belongs to another party"**, nothing more is called, and the page says to rotate it or tell the
-   issuer.
-6. **Match: map, read-only and bounded.** A separate built-in-scanner task `secrets_access_map` runs `kingfisher blast-radius <provider> FILE`
-   (the credential written to a task temp file, removed when the task ends) with `--no-update-check`, no `--aws-region` or `--gcp-project`
-   expansion unless the declared accounts name them, never audit credentials, a 120 s process limit (Kingfisher has no overall budget), one
-   mapping per credential per 30 days. The Sentinel refuses any argv that is not `blast-radius` for an allow-listed provider (AWS, GCP, GitHub,
-   GitLab, Slack first).
-7. **Short retention.** `AccessMap(secret, identity, summary JSON, capability categories, resource count, mapped_at, expires_at)`, encrypted,
-   deleted after 30 days (counsel: short fixed period; the number is the owner's), shown only to the project's own members, never to the AI,
-   never in exports except the project's own export, excluded from report emails.
-8. **Fire stays Fire**; the map adds "can read: S3 objects in 4 buckets" style lines (from `assessment`, never resource names beyond counts in
-   emails).
-
-Self-hosted: the same gates, plus counsel's warning on screen. Hosted: mapping only for verified accounts (step 4); never for unverified ones.
-
-Effort: server about 1,800 lines (models, gates, task, page, REST and MCP, tests); Sentinel about 500 (task kind, argv guard, file lifecycle,
-identity extraction per provider, tests with recorded Kingfisher output).
-
-## 5. Phase C: code and storage targets (design)
-
-### 5.1 What a user adds
+### 4.1 What a user adds
 
 A **connected source** of one kind: `github`, `gitlab`, `azure_repos`, `bitbucket`, `gitea`, `huggingface`, `docker` (registry and image
 names, or an uploaded `docker save` archive), `jira`, `confluence`, `s3`, `gcs`, `azure_blob`, `git_url` (one repository with its history) and
 `archive` (an uploaded file). UI: a "Code and storage" tab under the project's Targets page with an "Add source" dialog: kind, then the
-kind's fields (organization or group, repositories to exclude, bucket and prefix, JQL or CQL, image names), then the connection (section 5.2),
-then checkbox C. API: `POST /cve/api/projects/<slug>/sources/` and MCP `add_source`, `list_sources`, `remove_source`, `scan_source`; the token
-field is write-only on both and never returned.
+kind's fields (organization or group, repositories to exclude, bucket and prefix, JQL or CQL, image names), then the connection (section 4.2),
+then the account identity the provider returns, shown for the person to confirm it is theirs. API: `POST /cve/api/projects/<slug>/sources/`
+and MCP `add_source`, `list_sources`, `remove_source`, `scan_source`; the token field is write-only on both and never returned.
 
-### 5.2 Connection and token storage
+### 4.2 Connection and token storage
 
 - **Prefer provider connections**: a cvENGINE GitHub App (Contents: read, Metadata: read; installation tokens minted per task, one hour), GitLab
   and Bitbucket and Atlassian OAuth apps with read scopes, an AWS role the customer creates with an external ID (cvENGINE assumes it per task),
@@ -230,58 +164,58 @@ field is write-only on both and never returned.
 - **Stored** encrypted (`EncryptedTextField`, the field key), write-only, with its scope list as the provider reports it, its expiry, and only a
   masked value plus where it came from on screen. Before saving, one call reads the token's own scopes (GitHub `X-OAuth-Scopes` or the App's
   permissions, GitLab `personal_access_tokens/self`, AWS `GetCallerIdentity` plus a dry list) and **refuses a token with write scope**.
-- **Deleted** on disconnect, on expiry, and when the source is removed. Counsel's checkbox C is recorded per connection with the account
-  identity the provider returns, the user, time, full IP, wording and its version.
-- A token reaches a Sentinel only through the existing secure read (`agentapi/signin_delivery.decision`), once per task, built-in scanner by
-  default; an external Sentinel only when the project sends it signed-in work.
+- **Deleted** on disconnect, on expiry, and when the source is removed. The connection records the account identity the provider returns, the
+  user and the time.
+- A token reaches a Sentinel only through the existing secure read (`agentapi/signin_delivery.decision`), once per task, on any Sentinel of the
+  project that reads one (section 7 asks the owner to confirm).
 
-### 5.3 Which scanner runs it
+### 4.3 Which scanner runs it
 
-A new Sentinel kind `source_scan` runs `kingfisher scan <kind> ... --format json --no-update-check --no-dedup --no-validate` (the
-detection pass, as today; `--redact` is not passed because the server needs the value once for its fingerprint, then drops it), and a
-validating pass under phase A's rules. Per kind, a
-fixed argv builder with only the flags in 1.4, caps (`--max-file-size 8`, `--repo-clone-limit 200`, `--git-repo-timeout 1800`, `--max-results`
+A new Sentinel kind `source_scan` runs `kingfisher scan <kind> ... --format json --no-update-check --no-dedup` in one pass with Kingfisher's
+validators and `--blast-radius` on, as the `secrets_scan` kind does since contract 12 (`--redact` is not passed: the server fingerprints the
+value and stores it encrypted), and files what it finds under the triage of section 3. Per kind, a fixed argv builder with only the flags in 1.4, caps (`--max-file-size 8`, `--repo-clone-limit 200`, `--git-repo-timeout 1800`, `--max-results`
 for Jira and Confluence, a 4 GB object budget for storage, `--object-cache-dir` in the task temp), and `--list-only` first so the server can show
 and confirm what will be read. Server policy: a source is scanned weekly (`CVENGINE_TTL_SOURCE_SCAN`), one task per source at a time, one
 `source_scan` per Sentinel at a time; GitHub pacing uses `KF_GITHUB_MAX_RETRY_WAIT_SECS=300`. Git history is `full` on the first scan and
 `--since-commit <last scanned head>` after.
 
-### 5.4 Scope rules
+### 4.4 Scope rules
 
-The user asserts ownership of each source the way a domain is asserted, through checkbox C, and the provider's own answer (the org the App is
-installed on, the account the role belongs to) is recorded beside it. A public repository or bucket that the user does not own cannot be added
+The user adds each source the way a domain is added, and the provider's own answer (the org the App is installed on, the account the role
+belongs to) is recorded beside it. A public repository or bucket that the user does not own cannot be added
 on the hosted service. Contributor repositories (`--include-contributors`), `--all-organizations`, `--all-groups`, `--all-workspaces` and
-`--public-events` are never passed. A secret found in a source is validated only under phase A's rules and the source's own project setting.
+`--public-events` are never passed. A secret found in a source is checked and triaged as in section 3.
 
-### 5.5 Where findings attach
+### 4.5 Where findings attach
 
 `SecretOccurrence` gains `source FK null` (to the connected source), `locator` (repository path, commit, file and line; image digest and layer;
 bucket and key; issue key and field), and `host` becomes optional. The Secrets page groups by place (host, repository, image, bucket). A
-source has no heat of its own; a live secret in a source is Fire on the Sources tab and in the project's counts, and emails like A5.
+source has no heat of its own; an active credential with broad access in a source is Fire on the Sources tab and in the project's counts, and
+emails like section 3; a restricted one closes as a false positive.
 
-### 5.6 Export
+### 4.6 Export
 
 `GET /cve/api/projects/<slug>/secrets/export?format=sarif|json` and MCP `export_secrets`: SARIF 2.1.0 (one `result` per occurrence,
-`ruleId`, `locations` with the repository URI and line, `properties` with class, status, validation outcome and checked-at; masked value only)
-and cvENGINE JSON. Kingfisher's own reports are never passed through, because they hold the value.
+`ruleId`, `locations` with the repository URI and line, `properties` with class, status, validation outcome, permission level and checked-at;
+the masked value and a link to the finding, as every export) and cvENGINE JSON. Kingfisher's own reports are never passed through, because
+they hold the value.
 
 Effort: about 6,500 lines over several PRs (models and API 1,500; UI 1,500; connections and token handling 1,500; Sentinel kind and argv
-builders 1,500; export 500), plus counsel's text before it ships hosted.
+builders 1,500; export 500), plus the owner's choices in section 7.
 
-## 6. Phase D: data model, API, MCP, UI, tests, effort
+## 5. Data model, API, MCP, UI and effort
 
-| Phase | Models and migrations | API and MCP | UI | Tests | Effort |
+| Part | Models and migrations | API and MCP | UI | Tests | Effort |
 |---|---|---|---|---|---|
-| A (built) | `ProjectSettings.secrets_validation` kept; no new column (an unset project is one with no decision time). `EmergencyAlert` kind `secret` (no schema change) | `secrets/validation` reports the default and the providers switched off; agent lower-only rules for the five provider switches | heat reasons and chips; "Found, not tested. Rotate it."; Settings card "Secret checks" | heat (Python and SQL paths agree), allow-list refuses P rules, kill switch, once-per-credential planning, emergency event once per secret, call log fields | 1,400 lines |
-| A6 | none | task field `validated_tags` | none | Sentinel skip test | 300 lines (Sentinel) |
-| B | `DeclaredAccount`, `AccessMap`, `ProjectSettings.secrets_access_map(_by,_at,_attestation,_ip)`; `SecretFinding.owner_match` | REST and MCP `declared_accounts`, `request_access_map`, `get_access_map` | Accounts section on the project's settings; map panel in the secret panel | gate order (identity only until match; stop on no match), retention purge, Sentinel argv guard | 2,300 lines |
-| C | `SourceConnection`, `SourceAuthorization`, `SecretOccurrence.source/locator`, nullable host | sources CRUD (token write-only), `scan_source`, `export_secrets` | Code and storage tab, Add source dialog, Sources column on Secrets | token scope refusal, delete on disconnect, per-kind argv, SARIF schema | 6,500 lines |
+| Triage (built) | `SecretFinding.value` (encrypted, nullable) and `access` (`cveFeed` 0200); `EmergencyAlert` kind `secret` | `GET .../secrets/{id}` and `get_secret` carry `value`, `access`, `snippet`; `PUT .../secrets/settings` answers 410 | value with Copy, access, highlighted snippet; "Checks: on" | `tests/test_secret_triage.py` and the secrets modules; Sentinel contract 12 tests | about 1,500 lines server, 300 Sentinel |
+| Connected sources | `SourceConnection`, `SecretOccurrence.source/locator`, nullable host | sources CRUD (token write-only), `scan_source`, `export_secrets` | Code and storage tab, Add source dialog, Sources column on Secrets | token scope refusal, delete on disconnect, per-kind argv, SARIF schema | 6,500 lines |
 
 Every new page and route goes into the guard tables (CSRF, query ceilings, tenancy, settings bridge, nav reachability, docs parity).
 
-## 7. Dependencies: counsel's drafted wording (needed before anything ships hosted)
+## 6. Counsel's draft of 2026-11-29 (information for the owner)
 
-From counsel's draft of 2026-11-29, to be placed by the owner. Each one is a dependency of the hosted service, not of self-hosted builds:
+Counsel's draft wording, kept as information. None of it is a gate in the code: the owner decided that checks and access mapping are on by
+default and that no tick or confirmation stands in front of them. The owner may still use the wording in the terms of a hosted service:
 
 1. **Checkbox A** (project setting, validation, unticked by default): "I want cvENGINE to test whether credentials it finds on my in-scope assets
    are active, by sending each one to the service that issued it. I confirm that I am authorized to do this for credentials issued to my
@@ -302,22 +236,14 @@ From counsel's draft of 2026-11-29, to be placed by the owner. Each one is a dep
 Counsel's open points that block hosted: provider terms per allow-listed provider, Kingfisher's licence text read in full (Apache-2.0 per its
 README), insurer cover for customer source code and credentials, and platform terms for service accounts and PATs.
 
-Note on checkbox A: its promise "will not test credentials that it cannot match to my organization" is only true once phase B's identity match
-runs **before** validation results are used. Phase A validates a credential to learn whether it is live; the identity in the answer is not yet
-compared with declared accounts. Until B, the attestation text stays the current one, and the owner decides whether A's wording waits for B.
+Note: checkbox A's promise "will not test credentials that it cannot match to my organization" does not describe the built behaviour, which
+checks every credential found on the customer's own in-scope hosts and records the identity it belongs to on the finding.
 
-## 8. Decisions for the owner
+## 7. Decisions for the owner (connected sources)
 
-1. **DEFAULT_ON** stays `False` (counsel). Flip it only after the hosted wording is placed.
-2. Whether checkbox A's wording replaces the attestation now or with phase B (section 7 note).
-3. Whether "Validate now" (a person's re-check) is allowed under "one call per credential". Built: allowed, logged with the person's name.
-4. Access-map retention period (counsel: short and fixed; plan proposes 30 days).
-5. Whether to register a cvENGINE GitHub App and OAuth apps (Atlassian, GitLab, Bitbucket) for phase C, which needs accounts the owner holds.
-6. Whether phase C sources may run on external Sentinels or only on the built-in scanner (plan: built-in by default).
-
-## Phase A as built
-
-See the CHANGELOG and the pull requests named there. Files: `cveFeed/secrets_validation.py` (default constant, P refusal, provider switches,
-once-per-credential plan), `cveFeed/secret_heat.py` (heat and evidence), `agentapi/services.py` and `cveFeed/views.py` (heat on host
-surfaces), `cveFeed/emergency_email.py` (kind `secret`), `cveFeed/tunables.py` (Secret checks card), `cveFeed/data/secrets_validation_allowlist.json`
-(Google API key removed).
+1. Whether to register a cvENGINE GitHub App and OAuth apps (Atlassian, GitLab, Bitbucket) for connected sources, which needs accounts the
+   owner holds; a pasted read-only token is the fallback.
+2. Whether connected sources run on any Sentinel (as the triage does) or on the built-in scanner by default (the plan: any Sentinel of the
+   project, since a token reaches a Sentinel through the existing secure read).
+3. The scan cadence of a source (the plan: weekly, `CVENGINE_TTL_SOURCE_SCAN`) and the first full Git history scan.
+4. Whether the SARIF and JSON export (4.6) ships first, ahead of the sources themselves.
