@@ -72,7 +72,7 @@ class Net:
         return [u for _m, u in self.calls]
 
 
-S3 = 'https://ex-static.s3.amazonaws.com/?max-keys=20'
+S3 = 'https://ex-static.s3.amazonaws.com/?max-keys=200'
 S3_HEAD = 'HEAD https://ex-static.s3.amazonaws.com/css/site.css'
 
 
@@ -149,7 +149,7 @@ class RedactionTests(SimpleTestCase):
 
     def test_ordinary_names_survive(self):
         for name in ('css/site.css', 'images/2026/01/photo-final.jpg', 'a3f5c9e1b7d24680a3f5c9e1b7d24680.bin', '123e4567-e89b-12d3-a456-426614174000.pdf',
-                     'reports/quarterly-report-2026-q1.pdf'):
+                     'reports/quarterly-report-2026-q1.pdf', 'k/Qx9Zr2LmN8pT4vB7cD1fG6hJ3kS5wY/a.json'):  # a random-looking id is shown: the defender needs the name
             self.assertEqual(bp.redact_name(name), name)
 
     def test_control_characters_and_length_are_bounded(self):
@@ -162,9 +162,10 @@ class RedactionTests(SimpleTestCase):
         for name in ('css/site.css', 'img/logo.png', 'docs/handbook.pdf'):
             self.assertFalse(bp.is_sensitive_name(name), name)
 
-    def test_the_object_that_is_asked_for_is_never_a_folder_or_sensitive(self):
-        self.assertEqual(bp.pick_object(['backup/', 'backup/db.sql', 'img/a.png']), 'img/a.png')
-        self.assertIsNone(bp.pick_object(['db.sql', 'keys/id_rsa']))
+    def test_the_object_asked_for_is_the_sensitive_looking_one_first_never_a_folder(self):
+        self.assertEqual(bp.pick_object(['backup/', 'img/a.png', 'backup/db.sql']), 'backup/db.sql')  # the sensitive-looking one first
+        self.assertEqual(bp.pick_object(['img/', 'img/a.png']), 'img/a.png')
+        self.assertIsNone(bp.pick_object(['img/']))
 
 
 class ProbeTests(SimpleTestCase):
@@ -178,12 +179,12 @@ class ProbeTests(SimpleTestCase):
         verdict = bp.check('s3', 'ex-static', fetch=Net(**{S3: xml(200, S3_LIST), S3_HEAD: Response(403)}))
         self.assertEqual((verdict.state, verdict.object_read), ('public', False))
 
-    def test_a_listing_of_only_sensitive_names_tests_no_object(self):
-        body = '<ListBucketResult><Contents><Key>db/users.sql</Key></Contents><Contents><Key>keys/id_rsa</Key></Contents></ListBucketResult>'
-        net = Net(**{S3: xml(200, body)})
+    def test_a_listing_with_a_sensitive_name_tests_that_object(self):
+        body = '<ListBucketResult><Contents><Key>img/a.png</Key></Contents><Contents><Key>db/users.sql</Key></Contents></ListBucketResult>'
+        net = Net(**{S3: xml(200, body), 'HEAD https://ex-static.s3.amazonaws.com/db/users.sql': Response(200)})
         verdict = bp.check('s3', 'ex-static', fetch=net)
-        self.assertEqual((verdict.state, verdict.object_read), ('public', None))
-        self.assertEqual([m for m, _u in net.calls], ['GET'])
+        self.assertEqual((verdict.state, verdict.object_read, verdict.object_key), ('public', True, 'db/users.sql'))
+        self.assertEqual([m for m, _u in net.calls], ['GET', 'HEAD'])  # a HEAD reads no content
 
     def test_a_private_bucket_and_a_missing_one(self):
         self.assertEqual(bp.check('s3', 'ex-static', fetch=Net(**{S3: xml(403, S3_DENIED)})).state, 'private')
@@ -191,22 +192,22 @@ class ProbeTests(SimpleTestCase):
         self.assertEqual((verdict.state, verdict.code), ('missing', 'NoSuchBucket'))
 
     def test_a_bucket_in_another_region_is_followed_once_by_the_region_the_platform_names(self):
-        net = Net(**{'https://ex-eu.s3.amazonaws.com/?max-keys=20': xml(301, S3_REDIRECT, x_amz_bucket_region='eu-west-1'),
-                     'https://ex-eu.s3.eu-west-1.amazonaws.com/?max-keys=20': xml(403, S3_DENIED)})
+        net = Net(**{'https://ex-eu.s3.amazonaws.com/?max-keys=200': xml(301, S3_REDIRECT, x_amz_bucket_region='eu-west-1'),
+                     'https://ex-eu.s3.eu-west-1.amazonaws.com/?max-keys=200': xml(403, S3_DENIED)})
         verdict = bp.check('s3', 'ex-eu', fetch=net)
         self.assertEqual((verdict.state, verdict.region, len(net.calls)), ('private', 'eu-west-1', 2))
 
     def test_a_redirect_to_something_that_is_not_a_region_is_not_followed(self):
-        net = Net(**{'https://ex-eu.s3.amazonaws.com/?max-keys=20': xml(301, S3_REDIRECT, x_amz_bucket_region='evil.test/x')})
+        net = Net(**{'https://ex-eu.s3.amazonaws.com/?max-keys=200': xml(301, S3_REDIRECT, x_amz_bucket_region='evil.test/x')})
         self.assertEqual((bp.check('s3', 'ex-eu', fetch=net).state, len(net.calls)), ('unknown', 1))
 
     def test_a_dotted_bucket_uses_path_style(self):
         net = Net()
         bp.check('s3', 'www.example.test', fetch=net)
-        self.assertEqual(net.urls, ['https://s3.amazonaws.com/www.example.test/?max-keys=20'])
+        self.assertEqual(net.urls, ['https://s3.amazonaws.com/www.example.test/?max-keys=200'])
 
     def test_gcs_listing_private_and_missing(self):
-        url = 'https://storage.googleapis.com/storage/v1/b/ex-assets/o?maxResults=20&fields=kind,nextPageToken,items(name)'
+        url = 'https://storage.googleapis.com/storage/v1/b/ex-assets/o?maxResults=200&fields=kind,nextPageToken,items(name)'
         net = Net(**{url: xml(200, GCS_LIST), 'HEAD https://storage.googleapis.com/ex-assets/public/readme.txt': Response(200)})
         verdict = bp.check('gcs', 'ex-assets', fetch=net)
         self.assertEqual((verdict.state, verdict.truncated, verdict.object_read), ('public', True, True))
@@ -214,12 +215,12 @@ class ProbeTests(SimpleTestCase):
         self.assertEqual(bp.check('gcs', 'ex-assets', fetch=Net(**{url: xml(404, GCS_MISSING)})).state, 'missing')
 
     def test_an_empty_public_gcs_bucket_is_still_a_public_listing(self):
-        url = 'https://storage.googleapis.com/storage/v1/b/ex-assets/o?maxResults=20&fields=kind,nextPageToken,items(name)'
+        url = 'https://storage.googleapis.com/storage/v1/b/ex-assets/o?maxResults=200&fields=kind,nextPageToken,items(name)'
         verdict = bp.check('gcs', 'ex-assets', fetch=Net(**{url: xml(200, GCS_EMPTY)}))
         self.assertEqual((verdict.state, verdict.objects, verdict.object_read), ('public', [], None))
 
     def test_azure_account_by_dns_and_container_by_listing(self):
-        url = 'https://exstore.blob.core.windows.net/media?restype=container&comp=list&maxresults=20'
+        url = 'https://exstore.blob.core.windows.net/media?restype=container&comp=list&maxresults=200'
         net = Net(**{url: xml(200, AZ_LIST), 'HEAD https://exstore.blob.core.windows.net/media/banner.jpg': Response(200)})
         verdict = bp.check('azure', 'exstore', 'media', fetch=net, dns=lambda host: True)
         self.assertEqual((verdict.state, verdict.objects, verdict.object_read), ('public', ['banner.jpg'], True))
@@ -331,15 +332,15 @@ class OwnershipAndSeverityTests(Fixture, TestCase):
         self.assertTrue(all(m in ('GET', 'HEAD') for m, _u in net.calls))
         self.assertEqual([m for m, _u in net.calls].count('GET'), 1)  # the listing, once: no object content is ever fetched
 
-    def test_only_the_first_twenty_names_are_kept(self):
+    def test_only_the_first_page_of_names_is_kept(self):
         self.host('static.example.test', cname='ex-static.s3.amazonaws.com')
-        body = '<ListBucketResult>' + ''.join(f'<Contents><Key>img/{i}.png</Key></Contents>' for i in range(60)) + '</ListBucketResult>'
+        body = '<ListBucketResult>' + ''.join(f'<Contents><Key>img/{i}.png</Key></Contents>' for i in range(bp.MAX_KEYS + 60)) + '</ListBucketResult>'
         self.sweep(Net(**{S3: xml(200, body)}))
-        self.assertEqual(len(self.finding('static.example.test').evidence['objects']), 20)
+        self.assertEqual(len(self.finding('static.example.test').evidence['objects']), bp.MAX_KEYS)
 
     def test_a_name_guess_that_lists_is_medium_and_says_ownership_is_unconfirmed(self):
         with mock.patch.dict(os.environ, {'CVENGINE_BUCKETS_GUESS': '1'}):
-            backups = 'https://example-backup.s3.amazonaws.com/?max-keys=20'
+            backups = 'https://example-backup.s3.amazonaws.com/?max-keys=200'
             body = '<ListBucketResult><Contents><Key>db/prod.sql</Key></Contents></ListBucketResult>'
             out = self.sweep(Net(**{backups: xml(200, body)}))
         found = self.finding('example-backup.s3.amazonaws.com')
@@ -352,7 +353,7 @@ class OwnershipAndSeverityTests(Fixture, TestCase):
         self.host('www.example.test')
         EndPoint.objects.create(target_domain=self.domain, subdomain=Subdomain.objects.get(name='www.example.test'), http_url='https://example-media.s3.amazonaws.com/a.png')
         EndPoint.objects.create(target_domain=self.domain, subdomain=Subdomain.objects.get(name='www.example.test'), http_url='https://vendor-widgets.s3.amazonaws.com/w.js')
-        own, vendor = 'https://example-media.s3.amazonaws.com/?max-keys=20', 'https://vendor-widgets.s3.amazonaws.com/?max-keys=20'
+        own, vendor = 'https://example-media.s3.amazonaws.com/?max-keys=200', 'https://vendor-widgets.s3.amazonaws.com/?max-keys=200'
         self.sweep(Net(**{own: xml(200, S3_LIST), vendor: xml(200, S3_LIST)}))
         self.assertEqual(self.finding('example-media.s3.amazonaws.com').severity, 3)
         other = self.finding('vendor-widgets.s3.amazonaws.com')
@@ -372,7 +373,7 @@ class OwnershipAndSeverityTests(Fixture, TestCase):
         found = self.finding('static.example.test', 'bkt_takeover')
         self.assertEqual((out['takeover'], found.severity, found.evidence['provider_answer']), (1, 3, 'NoSuchBucket'))
         self.assertIn('Anyone can register', found.detail)
-        self.assertEqual(self.net.urls, ['https://ex-gone.s3.amazonaws.com/?max-keys=20'])  # the REST endpoint over HTTPS, never the HTTP website endpoint
+        self.assertEqual(self.net.urls, ['https://ex-gone.s3.amazonaws.com/?max-keys=200'])  # the REST endpoint over HTTPS, never the HTTP website endpoint
 
     def test_an_azure_account_that_no_longer_exists_is_a_takeover_and_one_that_does_is_not(self):
         self.host('files.example.test', cname='exstore.blob.core.windows.net')
@@ -396,7 +397,7 @@ class OwnershipAndSeverityTests(Fixture, TestCase):
 
     def test_a_host_served_by_s3_whose_namesake_bucket_lists_is_high(self):
         self.host('cdn.example.test', webserver='AmazonS3')
-        self.sweep(Net(**{'https://s3.amazonaws.com/cdn.example.test/?max-keys=20': xml(200, S3_LIST)}))
+        self.sweep(Net(**{'https://s3.amazonaws.com/cdn.example.test/?max-keys=200': xml(200, S3_LIST)}))
         found = self.finding('cdn.example.test')
         self.assertEqual((found.severity, found.evidence['tier']), (3, 'served'))
 
@@ -408,7 +409,7 @@ class OwnershipAndSeverityTests(Fixture, TestCase):
     def test_an_azure_container_is_listed_only_when_a_url_of_the_project_names_it(self):
         self.host('www.example.test')
         EndPoint.objects.create(target_domain=self.domain, http_url='https://exstore.blob.core.windows.net/media/banner.jpg')
-        net = Net(**{'https://exstore.blob.core.windows.net/media?restype=container&comp=list&maxresults=20': xml(200, AZ_LIST),
+        net = Net(**{'https://exstore.blob.core.windows.net/media?restype=container&comp=list&maxresults=200': xml(200, AZ_LIST),
                      'HEAD https://exstore.blob.core.windows.net/media/banner.jpg': Response(200)})
         self.sweep(net)
         found = self.finding('exstore.blob.core.windows.net/media')

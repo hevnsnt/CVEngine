@@ -5826,7 +5826,19 @@ def _how_found_route(r):
     steps = [_kv('URL', r.url), _kv('Anonymous GET answered', f'{r.http_status} ({r.auth_state.replace("_", " ")})'),
              _kv('Markers', ', '.join(ev.get('markers') or [])), _kv('Cookies set', ', '.join(ev.get('cookies') or [])),
              _kv('Sensitive data', ', '.join(f'{k}: {(v or {}).get("count", 0)}' for k, v in (r.sensitive or {}).items()))]
-    return {'steps': [s for s in steps if s['value']], 'excerpts': {}}
+    listed = sensitive_lines(r)
+    return {'steps': [s for s in steps if s['value']], 'excerpts': {'response': _cap_text('\n'.join(listed))} if listed else {}}
+
+
+def sensitive_lines(route):
+    """One line per value the route serves (``RouteAuth.sensitive_items``): ``email, line 12: jo@example.com``, in the stored order. Only the finding
+    detail shows them; lists, exports and emails keep the counts and the masked sample."""
+    out = []
+    for kind, listed in (route.sensitive_items or {}).items():
+        for item in listed if isinstance(listed, list) else ():
+            if isinstance(item, dict) and item.get('value'):
+                out.append(f'{kind.replace("_", " ")}' + (f', line {item["line"]}' if item.get('line') else '') + f': {item["value"]}')
+    return out
 
 
 def _rating_text(evidence):
