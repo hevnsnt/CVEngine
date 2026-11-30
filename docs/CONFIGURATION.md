@@ -312,6 +312,7 @@ The built-in scanner is a Sentinel that runs next to the server as the `scanner`
 | `CVENGINE_SENTINEL_UPDATE_GRACE_MINUTES` | `90` | How long a Sentinel that was asked to update (Settings, Sentinels, Keep Sentinels on the newest version) has to report a new version before the Sentinels page flags it and the server stops asking, unless its updater keeps reporting progress on the request (then up to 12 hours). 5 to 1440. |
 | `SCANNER_MEM_LIMIT` | `3g` | Memory limit of the `scanner` container, read by compose. The installer writes `1g` on a host with less than about 7 GB of memory. The workers' own limit is `CELERY_MEM_LIMIT` ([DEPLOYMENT.md](DEPLOYMENT.md#memory)). |
 | `CVENGINE_WEB_HOST_PORT` | `8000` | Only with `docker-compose.hostnet.yml` or `docker-compose.webport.yml`: the loopback port the web service is published on, where the built-in scanner (on the host network) or your own reverse proxy reaches the server. Without either overlay `web` publishes no port. |
+| `CVENGINE_WEB_IMAGE`, `CVENGINE_REVIEWER_IMAGE` | unset | Only with `docker-compose.release.yml`: the published release images to run instead of building them, by digest (`ghcr.io/hevnsnt/cvengine-web@sha256:...`, `ghcr.io/hevnsnt/cvengine-reviewer@sha256:...`, from the release's `images.json`). The overlay refuses to start without them. See [Deployment](DEPLOYMENT.md#running-the-published-release-images). |
 
 ## AI reviewer
 
