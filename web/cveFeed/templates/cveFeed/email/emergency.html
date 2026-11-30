@@ -1,6 +1,6 @@
 {% include 'cveFeed/email/_head.html' %}
 <body class="page" style="margin:0;padding:0;background:#f4f4f5">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f4f4f5">{{ headline }} in {{ project }}. Open the finding in cvENGINE.</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f4f4f5">{{ headline }} in {{ project }}. Open every finding it counts in cvENGINE.</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="page" style="background:#f4f4f5">
 <tr><td align="center" class="wrap" style="padding:32px 16px">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px">
@@ -15,10 +15,12 @@
 
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="box" style="background:#f7f7f8;border:1px solid #e4e4e7;border-radius:10px;margin:0 0 24px 0">
         <tr><td style="padding:14px 18px">
-          <div class="soft" style="font:700 11px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:1.4px;text-transform:uppercase;color:#68686f;margin:0 0 7px 0">{% if secret %}Credential{{ cves|length|pluralize }}{% else %}CVE{{ cves|length|pluralize }}{% endif %}</div>
-          <div class="ink" style="font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0a0a0b;margin:0 0 12px 0">{{ cves|join:", " }}{% if more_cves %} and {{ more_cves }} more{% endif %}</div>
+          {% if cves %}<div class="soft" style="font:700 11px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:1.4px;text-transform:uppercase;color:#68686f;margin:0 0 7px 0">{% if secret %}Credential{{ cves|length|pluralize }}{% else %}CVE{{ cves|length|pluralize }}{% endif %}</div>
+          <div class="ink" style="font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0a0a0b;margin:0 0 12px 0">{{ cves|join:", " }}{% if more_cves %} and <a class="plain" href="{{ link }}" style="color:#0a0a0b">{{ more_cves }} more</a>{% endif %}</div>{% endif %}
+          {% if findings %}<div class="soft" style="font:700 11px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:1.4px;text-transform:uppercase;color:#68686f;margin:0 0 7px 0">Finding{{ findings|length|pluralize }}</div>
+          <div class="ink" style="font:600 15px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b;margin:0 0 12px 0">{% for f in findings %}{{ f }}<br>{% endfor %}{% if more_findings %}and <a class="plain" href="{{ link }}" style="color:#0a0a0b">{{ more_findings }} more</a>{% endif %}</div>{% endif %}
           <div class="soft" style="font:700 11px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:1.4px;text-transform:uppercase;color:#68686f;margin:0 0 7px 0">Affected hosts</div>
-          <div class="ink" style="font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0a0a0b;word-break:break-all">{{ hosts|join:", " }}{% if more_hosts %} and {{ more_hosts }} more{% endif %}</div>
+          <div class="ink" style="font:600 15px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#0a0a0b;word-break:break-all">{{ hosts|join:", " }}{% if more_hosts %} and <a class="plain" href="{{ link }}" style="color:#0a0a0b">{{ more_hosts }} more</a>{% endif %}</div>
         </td></tr>
       </table>
 
@@ -34,7 +36,7 @@
       </td></tr></table>
     </td></tr>
     <tr><td style="padding:18px 8px 0 8px;text-align:center">
-      <p class="soft" style="margin:0 0 4px 0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE or a live credential turns fire on one of its hosts. Turn them off under <a class="plain" href="{{ account }}" style="color:#68686f">My account</a>, or <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">unsubscribe</a>.{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">Unsubscribe</a>.{% endif %}</p>
+      <p class="soft" style="margin:0 0 4px 0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE or a live credential turns fire on one of its hosts, or a check proves a high-risk exposure. Turn them off under <a class="plain" href="{{ account }}" style="color:#68686f">My account</a>, or <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">unsubscribe</a>.{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">Unsubscribe</a>.{% endif %}</p>
       <p class="soft" style="margin:0;font:400 12px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#8e8e98">Sent by cvENGINE · {{ instance }}</p>
     </td></tr>
   </table>
