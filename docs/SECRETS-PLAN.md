@@ -24,9 +24,12 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
   `CVENGINE_TTL_SECRETS_VALIDATE` (the ledger derives the variable from the service name).
 - **Validating tasks.** A `secrets_scan` task with `validate: true` is held to the built-in scanner the same way signed-in work is
   (`sentinel_broker.validating`): refused to any other Sentinel, left out of its queue, and not counted against another Sentinel's slots. The task
-  also names the Kingfisher version the allow-list was reviewed against (`validate_kingfisher`); a scanner running another version detects only.
-- **Validation outcomes.** The server keeps an outcome only for an allow-listed rule of a task that was told to validate
-  (`secrets_validation.allowed_outcome`); any other finding is `not_attempted`, whatever the Sentinel says.
+  also names a Kingfisher version the allow-list was reviewed for (`validate_kingfisher`): the one the built-in scanner reports in its
+  `tool_versions` when that is a reviewed version (`kingfisher_versions` in the allow-list holds more than one, so a scanner that has not updated
+  yet keeps validating), otherwise the pinned Sentinel's. A scanner running another version detects only.
+- **Validation outcomes.** The server keeps an outcome only for an allow-listed rule of a task that was told to validate, and only when the
+  result's `stats.kingfisher_version` is the reviewed version the task named (`secrets_validation.ran_reviewed_version`,
+  `secrets_validation.allowed_outcome`); any other finding is `not_attempted`, whatever the Sentinel says.
 - **Scoring.** By the inventory row's severity: critical or high 25, medium 10, low or info 5. A browser key alone is therefore 5, a server secret
   25 (8.2); a host the inventory covers no longer scores its routes' credential samples, but still scores their personal data.
 - **Contract version.** `secrets_scan` is `kind_since: 3`, and `min_supported_contract_version` stays 1.
@@ -193,9 +196,11 @@ Existing safety machinery this plan reuses:
 2. **Gates.** A project in a bug-bounty engagement **never** validates, whatever its confirmation. Program rules almost always forbid using found
    credentials, and cvENGINE cannot read a program's exceptions reliably. `Gate.refusal(project, host)` must also pass for the host where the secret was found.
 3. **Per-rule allow-list.** Only Kingfisher rule IDs whose validator is a read-only identity or metadata call are listed in
-   `web/cveFeed/data/secrets_validation_allowlist.json` as `{rule_id: sha256(validator block)}`. A CI test extracts the validator blocks from the pinned
-   Kingfisher rule bundle (`kingfisher-rule-bundle.tgz`, attested like the binary). If a hash changes, the rule leaves the allow-list until a person
-   re-reviews it.
+   `web/cveFeed/data/secrets_validation_allowlist.json` as `{rule_id: sha256(validator block)}`. The same file lists each reviewed Kingfisher version
+   with the sha256 of its rule bundle (`kingfisher_versions`) and what changed in validation from the version before (`reviewed_changes`). A CI test
+   extracts the validator blocks from every reviewed version's rule bundle (`kingfisher-rule-bundle.tgz`, attested like the binary). If a hash
+   changes in any of them, the rule leaves the allow-list until a person re-reviews it. A new Kingfisher version is added here after a review of its
+   release notes and its validation source diff, before the Sentinel pin moves to it; until then a Sentinel on that version detects only.
 
    Rules for the list: no POST except named identity endpoints (for example Slack `auth.test`), no billable method, no write. The first list covers AWS
    access key + secret (`sts:GetCallerIdentity`), GitHub PAT (`GET /user`), GitLab PAT (`GET /user`), Slack (`auth.test`), the Google API key (Kingfisher's

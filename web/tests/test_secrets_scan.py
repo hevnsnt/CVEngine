@@ -45,12 +45,14 @@ class ContractTests(SimpleTestCase):
         schema = Draft202012Validator(contract.target_schema('secrets_scan'))
         self.assertEqual(list(schema.iter_errors(json.loads(TARGET.read_text()))), [])
         rows = {HOST: {'urls': [f'https://{HOST}/'], 'script_urls': [f'https://{HOST}/a.js'], 'domain_id': 1}}
-        with mock.patch('cveFeed.secret_rules.current', return_value=mock.Mock(skip_words=['EXAMPLE'], skip_regex=[], rules_yaml='')):
+        with mock.patch('cveFeed.secret_rules.current', return_value=mock.Mock(skip_words=['EXAMPLE'], skip_regex=[], rules_yaml='')), \
+                mock.patch.object(secrets_validation, 'builtin_reported_version', return_value=''):  # no database here: no built-in scanner
             for validate in (False, True):
                 target = secrets_scan.build_target([HOST], rows, {'excluded.example.test'}, validate=validate)
                 self.assertEqual(list(schema.iter_errors(target)), [], validate)
         self.assertEqual(target['validate_rules'], secrets_validation.rule_ids())
-        self.assertEqual(target['validate_kingfisher'], '2.19.1')
+        self.assertEqual(target['validate_kingfisher'], secrets_validation.validate_version(''))
+        self.assertIn(target['validate_kingfisher'], secrets_validation.reviewed_versions())
 
     def test_the_bounds_equal_the_servers(self):
         target = contract.load()['$defs']['targets']['secrets_scan']['properties']
@@ -119,7 +121,12 @@ class StageBase(NoScannerBase):
                                  auth_state='open', http_status=200, content_type='image/png', checked_at=now, evidence={})
 
     def responder(self, **kw):
-        return lambda task: result_for(HOST, **kw)
+        def respond(task):
+            body = result_for(HOST, **kw)
+            if (task.get('target') or {}).get('validate'):  # the Sentinel validates on the version the task names, and its stats say which ran
+                body['stats']['kingfisher_version'] = task['target']['validate_kingfisher']
+            return body
+        return respond
 
 
 class StageTests(StageBase):
@@ -246,6 +253,35 @@ class ValidationLockTests(StageBase):
         self.assertEqual((result.detail['rule_id'], result.detail['outcome']), ('betterleaks.github-pat', 'verified_active'))
         self.assertNotIn('ghp_', json.dumps(list(AuditLog.objects.values('detail'))))
         self.assertTrue(ledger.fresh(secrets_validation.LEDGER, [HOST], self.project.id))
+
+    def test_an_older_reviewed_kingfisher_on_the_built_in_scanner_still_validates(self):
+        """A built-in scanner that has not updated yet (Kingfisher 2.19.1) is told to validate on its own version, and its outcomes are kept."""
+        self.opt_in()
+        findings = [{'rule_id': 'betterleaks.github-pat', 'url': f'https://{HOST}/', 'secret': 'ghp_' + 'D' * 36,
+                     'validation': {'outcome': 'verified_active'}}]
+        with mock.patch.object(secrets_validation, 'builtin_reported_version', return_value='2.19.1'), \
+                FakeScanner(kinds=['secrets_scan'], responders={'secrets_scan': self.responder(findings=findings)}) as fake:
+            secrets_scan.run_for_scan(self.scan.id)
+        self.assertEqual(fake.served[0]['target']['validate_kingfisher'], '2.19.1')
+        self.assertEqual(SecretFinding.objects.get(kind='github-token').validation_outcome, 'verified_active')
+
+    def test_a_result_from_another_kingfisher_keeps_no_outcome(self):
+        """The Sentinel validates only on the version the task names; a result whose stats name another version (or none) is detection only."""
+        self.opt_in()
+        findings = [{'rule_id': 'betterleaks.github-pat', 'url': f'https://{HOST}/', 'secret': 'ghp_' + 'E' * 36,
+                     'validation': {'outcome': 'verified_active'}}]
+
+        def respond(task):
+            body = result_for(HOST, findings=findings)
+            body['stats']['kingfisher_version'] = '9.9.9'
+            return body
+        with FakeScanner(kinds=['secrets_scan'], responders={'secrets_scan': respond}) as fake:
+            secrets_scan.run_for_scan(self.scan.id)
+        self.assertTrue(fake.served[0]['target']['validate'])
+        row = SecretFinding.objects.get()
+        self.assertEqual(row.status, 'unverified')
+        self.assertNotEqual(row.validation_outcome, 'verified_active')
+        self.assertFalse(AuditLog.objects.filter(action='secrets.validation.result').exists())
 
     def test_an_external_sentinel_is_never_offered_a_validating_task(self):
         task = SentinelTask(kind='secrets_scan', project=self.project, target={'validate': True})

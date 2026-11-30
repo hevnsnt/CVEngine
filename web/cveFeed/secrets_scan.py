@@ -261,7 +261,7 @@ def _persist(project, domain, scan_id, target, result, now=None):
     if result.get('values_scrubbed'):  # a result read again after its values were filed and dropped (``sentinel_broker.scrub_values``): nothing left to file
         return {'findings': 0, 'secrets': 0, 'validated': False}
     now = now or timezone.now()
-    validating = bool(target.get('validate'))
+    validating = bool(target.get('validate')) and secrets_validation.ran_reviewed_version(target, result)
     findings = list(result.get('findings') or [])
     pairs = _aws_pairs(findings)
     paired_keys = {id(k) for k in pairs.values()}
