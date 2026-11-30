@@ -1046,7 +1046,7 @@ def correlate_cves(scan_history_id=None, project_slug=None, min_confidence=0.4, 
     from cveFeed import library_reopen
     library_reopen.reopen_once()  # once after the upgrade: library matches an earlier build closed on the page's own files are reopened
     from cveFeed import module_line_recheck
-    module_line_recheck.recheck_once()  # once after the upgrade: matches an open Go module range put in range are correlated again (#987)
+    module_line_recheck.recheck_once()  # once after the upgrade: matches a package registry's entry put in range are judged again (#987)
     from cveFeed import locality
     locality.refresh()  # new or changed CVEs: which are only usable from the host itself
     locality.close_local_matches()  # ...never a finding, so any open match on one is closed

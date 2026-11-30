@@ -1267,10 +1267,47 @@ def is_language_ecosystem(item):
     return str((item or {}).get("ecosystem") or "").strip().lower() in LANGUAGE_ECOSYSTEMS
 
 
-def fingerprint_entries(hit):
-    """The affected entries ``hit`` (``[(index, item), ...]``) that a version read from a product fingerprint (a web probe, a banner, nmap) can
-    be compared with (#987). The application's release number is not a version of its Go module, so:
+# The package registries whose entries describe one published package's own release line, and only that: a NuGet package named ``curl``
+# (a .NET packaging of the library, numbered 7.30.0.1 and 7.30.0.2) says nothing about curl the command line tool or libcurl. An entry of one
+# of these is compared only with a version read from that registry's own package or lock files (``read_from``), never with a version a web
+# probe, a banner, nmap or an operating system package states.
+PACKAGE_ONLY_ECOSYSTEMS = frozenset(("nuget", "npm", "pypi", "go", "maven", "crates.io"))
 
+
+def entry_ecosystem(item):
+    """The registry an affected entry names, lower case, without a release suffix (``Debian:12`` is ``debian``), or ''."""
+    return str((item or {}).get("ecosystem") or "").split(":")[0].strip().lower()
+
+
+def own_packaging(item, library):
+    """True when ``item`` is a packaging of the client-side library ``library`` (a ``detection.library_key``) under that library's own
+    version numbers (``npm jquery``, ``NuGet jQuery``, ``maven org.webjars.npm:jquery``). The version a page's script file states is that
+    package's version: the file is what the package ships."""
+    if not library:
+        return False
+    from cveFeed.detection_classes import library_of
+    return any(library_of(item.get(field), (library,)) == library for field in ("product", "package") if isinstance(item.get(field), str))
+
+
+def foreign_package_entry(item, read_from=None, library=""):
+    """True for an entry of a ``PACKAGE_ONLY_ECOSYSTEMS`` registry that a version read from ``read_from`` (the registry the version came
+    from: ``npm`` for a package-lock.json, None for a fingerprint) must not be compared with. A client-side library's own packagings stay
+    (``own_packaging``)."""
+    ecosystem = entry_ecosystem(item)
+    if ecosystem not in PACKAGE_ONLY_ECOSYSTEMS:
+        return False
+    if read_from and str(read_from).strip().lower() == ecosystem:
+        return False
+    return not own_packaging(item, library)
+
+
+def fingerprint_entries(hit, read_from=None, library=""):
+    """The affected entries ``hit`` (``[(index, item), ...]``) that a version read from a product fingerprint (a web probe, a banner, nmap,
+    an operating system package) can be compared with (#987). The application's release number is not a version of its Go module, so:
+
+    0. an entry of a package registry (``PACKAGE_ONLY_ECOSYSTEMS``: NuGet, npm, PyPI, Go, Maven, crates.io) is compared only with a version
+       read from that registry's own files (``read_from``), or with a client-side library (``library``) it packages under the library's
+       own numbers (``foreign_package_entry``);
     1. a range on the Go module's own version line (``+incompatible``, a pseudo-version) is never compared, and an entry left with no
        range by that is not this version's entry;
     2. a language ecosystem entry (``LANGUAGE_ECOSYSTEMS``) with no upper bound at all (the Go database's ``introduced 0`` for a module
@@ -1278,6 +1315,7 @@ def fingerprint_entries(hit):
        entry, not an open module range, says which releases are affected. An open entry that is the only word on the product stays.
 
     Entries are returned as given (same index) or as a copy with the module-line ranges removed."""
+    hit = [(index, item) for index, item in hit if not foreign_package_entry(item, read_from, library)]
     kept = []
     for index, item in hit:
         ranges = [r for r in item.get("ranges") or [] if isinstance(r, dict)]
@@ -1297,7 +1335,7 @@ def fingerprint_entries(hit):
     return out
 
 
-def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, details=None, raw=None, cpe_derived=False):
+def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, details=None, raw=None, cpe_derived=False, read_from=None):
     """Yield (cve, matched_product, in_range) for CVEs plausibly affecting a
     discovered product `token` (normalized) at version `ver` (tuple or None).
 
@@ -1309,11 +1347,15 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
     range decided the result (the evidence stored on the match). ``raw`` is the version text ``ver`` was read from: with it a version is
     also compared with the exact builds an entry lists (``item_verdict``).
 
+    ``read_from`` is the package registry the version was read from (``npm`` for a lock file), None for a fingerprint: an entry of a
+    package registry is compared only with a version of its own registry (``fingerprint_entries``).
+
     Reads only the pre-built product_index / cve_by_id; shared by the technology
     fingerprint path and the nmap/Port service path so both score identically.
     """
     from cveFeed.version_catalogue import line_conflict, product_line
     line = product_line(name)  # a SharePoint or Exchange line the host's name states: an entry for another line is not this product's
+    library = None  # the client-side library the fingerprint is, read on the first hit that needs it
     for cve, hit in named_hits(token, product_index, cve_by_id, cpe, cpe_derived=cpe_derived):
         # Every hit names the same product (see name_matches_token): a wrapper or repackaging with its own version numbers
         # ("jquery-rails", "ingress-nginx") is another product and was never a hit, so its ranges are never compared.
@@ -1322,7 +1364,12 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
             if not hit:
                 continue  # every entry names another line (a 2019-only record for a 2016 farm): not this product's CVE
         if ver is not None:
-            hit = fingerprint_entries(hit)  # a Go module's version line, or an open module range beside the product's bounded ones (#987)
+            if library is None and any(entry_ecosystem(item) in PACKAGE_ONLY_ECOSYSTEMS for _i, item in hit):
+                from cveFeed.detection import library_key
+                library = library_key(name) or ""
+            # another registry's package of the same name, a Go module's version line, or an open module range beside the product's bounded
+            # ones (#987)
+            hit = fingerprint_entries(hit, read_from, library or "")
             if not hit:
                 continue
         in_range, matched_product = None, name
