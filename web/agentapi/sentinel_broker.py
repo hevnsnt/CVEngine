@@ -4092,11 +4092,12 @@ def _live_overview(ctx):
             'contract_version': (agent.info or {}).get('contract_version'), 'contract_state': sentinel_contract.state((agent.info or {}).get('contract_version')),
             'contract_note': sentinel_contract.note((agent.info or {}).get('contract_version')), 'version_since': (agent.info or {}).get('version_since'),
             'version': (agent.info or {}).get('version'), 'version_label': (agent.info or {}).get('version') or 'unknown (built without the updater)',
+            'release': (agent.info or {}).get('release'), 'release_label': (agent.info or {}).get('release') or 'not reported',  # the release number beside the commit, display only
             'version_state': sentinel_version.state(agent, sentinel_settings.explicit(agent).get('self_update') or instance_update),
             'tools_state': sentinel_tools.state(agent),  # "tools behind" next to "version behind": the tool versions it reports against the ones this release ships
             'auto_update': sentinel_autoupdate.view(agent, now, keep=keep_newest, instance_update=instance_update),  # "running abc1234, newest def5678, update requested 10:42"
             # moves when what the Sentinel's detail card shows (settings, version, update request) can have: the page refreshes the detail only then
-            'revision': '|'.join(str(x) for x in (svc._iso(agent.updated_at), svc._iso(agent.update_requested_at), (agent.info or {}).get('version'), (agent.info or {}).get('auto_update', {}).get('status'), json.dumps((agent.info or {}).get('tool_versions') or {}, sort_keys=True))),
+            'revision': '|'.join(str(x) for x in (svc._iso(agent.updated_at), svc._iso(agent.update_requested_at), (agent.info or {}).get('version'), (agent.info or {}).get('release'), (agent.info or {}).get('auto_update', {}).get('status'), json.dumps((agent.info or {}).get('tool_versions') or {}, sort_keys=True))),
             'current': [_live_task(t, allowed, since=svc._iso(t.accepted_at or t.claimed_at), lease_expires_at=svc._iso(t.lease_expires_at))
                         for t in mine],
             'recent': [_live_task(t, allowed, finished=svc._iso(t.finished_at), outcome=task_outcome(t),

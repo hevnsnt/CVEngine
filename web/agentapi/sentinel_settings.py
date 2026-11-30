@@ -424,8 +424,11 @@ UPDATE_STATUSES = ('idle', 'waiting', 'draining', 'updating', 'done', 'failed')
 FEATURES = ('secret_read', 'vantage', 'bbot_keys', 'credential_filter', 'secret_read_external')
 
 
+RELEASE_RE = re.compile(r'[0-9]+(\.[0-9]+){1,3}((a|b|rc)[0-9]+)?')  # 1.5.0, 1.5, 1.5.0rc1 (the tag without its v); a dev build or a commit is not a release number
+
+
 def clean_info(raw):
-    """What a Sentinel reports about itself, validated: its client ``version``, the ``contract_version`` it speaks (cvengine_scanner/contract/sentinel_contract.json), its updater's ``update`` state, whether its own GVM stack can scan (``openvas``), for the built-in scanner image ``builtin`` and its ``features``, and ``waiting`` (kinds held back for memory, tasks still stopping: ``clean_waiting``), and optionally ``spool`` (results held on disk for cvENGINE: ``clean_spool``) and ``machine`` (its CPU, load, memory and out-of-memory kills: ``sentinel_machine.clean_machine``). Anything else is dropped."""
+    """What a Sentinel reports about itself, validated: its client ``version`` (the commit), its ``release`` number (display only), the ``contract_version`` it speaks (cvengine_scanner/contract/sentinel_contract.json), its updater's ``update`` state, whether its own GVM stack can scan (``openvas``), for the built-in scanner image ``builtin`` and its ``features``, and ``waiting`` (kinds held back for memory, tasks still stopping: ``clean_waiting``), and optionally ``spool`` (results held on disk for cvENGINE: ``clean_spool``) and ``machine`` (its CPU, load, memory and out-of-memory kills: ``sentinel_machine.clean_machine``). Anything else is dropped."""
     if not isinstance(raw, dict):
         raise ApiError(400, 'info must be an object')
     out = {}
@@ -434,6 +437,9 @@ def clean_info(raw):
         if not isinstance(version, str) or len(version) > 64 or not all(c.isalnum() or c in '.-_+' for c in version):
             raise ApiError(400, 'version must be at most 64 letters, digits and . - _ +')
         out['version'] = version
+    release = raw.get('release')  # the release number (1.5.0) of a Sentinel built from a tagged release: display only, never a gate. A value that is not one is dropped, never an error, so a heartbeat is not refused over a label.
+    if isinstance(release, str) and len(release) <= 32 and RELEASE_RE.fullmatch(release):
+        out['release'] = release
     contract = raw.get('contract_version')
     if contract is not None:
         if isinstance(contract, bool) or not isinstance(contract, int) or not 1 <= contract <= 1000:

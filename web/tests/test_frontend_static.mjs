@@ -290,6 +290,13 @@ test('a Sentinel card has Update now, the built-in scanner does not and says why
   assert.doesNotMatch(sentinelText(external), /follows the newest published/);
 });
 
+test('a card shows the release number beside the commit, and nothing for a build that reports none', () => {
+  const tagged = versionBlock({id: 7, name: 'edge-1', version: 'abc1234def56', release: '1.5.0', update: {}, settings: {}}, {onChange() {}});
+  assert.match(sentinelText(tagged), /Version\s*abc1234def56\s*Release\s*1\.5\.0/);
+  const untagged = versionBlock({id: 7, name: 'edge-1', version: 'abc1234def56', update: {}, settings: {}}, {onChange() {}});
+  assert.doesNotMatch(sentinelText(untagged), /Release/);
+});
+
 test('Update now stays usable while a Manual updater reports waiting for an administrator, and not while it drains or updates', () => {
   const updateNow = (status, requested_at = null) => {
     const find = (node) => (node.tag === 'button' && node.text === 'Update now' ? node : node.children.filter((c) => typeof c !== 'string').map(find).find(Boolean));
