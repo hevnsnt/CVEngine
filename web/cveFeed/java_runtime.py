@@ -391,7 +391,9 @@ def file_jdwp_exposure(scan, sub, address, port, evidence=''):
         remediation=('Remove -agentlib:jdwp (or -Xrunjdwp, or JAVA_TOOL_OPTIONS/JPDA settings such as catalina.sh jpda) from the production start '
                      'options and restart, or bind it to 127.0.0.1 (address=127.0.0.1:PORT) and reach it through an SSH tunnel. Block the port at the '
                      'firewall meanwhile.'),
-        extracted_results=[evidence] if evidence else [], tags=['java', 'jdwp', 'exposure'])
+        extracted_results=[evidence] if evidence else [], tags=['java', 'jdwp', 'exposure'],
+        request=f'JDWP-Handshake (14 bytes) sent to {address}:{port}',
+        response=evidence or 'JDWP-Handshake (the debug agent echoed the handshake)')
     return 1 if created else 0
 
 
