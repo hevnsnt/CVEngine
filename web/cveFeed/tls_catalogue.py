@@ -20,7 +20,8 @@ from cveFeed import confirm_guide
 
 CRITICAL, HIGH, MEDIUM, LOW = 4, 3, 2, 1
 UNPROVEN_CEILING = MEDIUM  # a result that is not proven is never rated above Medium, whatever testssl.sh says of it
-STARTTLS_PORTS = {25: 'smtp', 587: 'smtp', 143: 'imap', 110: 'pop3', 21: 'ftp', 389: 'ldap'}  # as tls_audit.STARTTLS_PORTS
+STARTTLS_PORTS = {25: 'smtp', 587: 'smtp', 143: 'imap', 110: 'pop3', 21: 'ftp', 389: 'ldap', 5222: 'xmpp', 5269: 'xmpp-server',
+                  5432: 'postgres', 3306: 'mysql', 119: 'nntp', 4190: 'sieve', 24: 'lmtp', 6667: 'irc'}  # as tls_audit.STARTTLS_PORTS
 NO_HANDSHAKE = 'no_handshake'  # catalogue id of the listener that completes no handshake (check tlsa_no_handshake)
 SEVERITY_WORDS = {0: 'info', 1: 'low', 2: 'medium', 3: 'high', 4: 'critical'}
 
@@ -316,6 +317,53 @@ CATALOGUE = {
          _s('Read the group size', '{nmap} --script ssl-dh-params {host}', 'Under 2048 bits is weak.')),
         'Use a unique 2048-bit or larger group (openssl dhparam 2048), a standard ffdhe2048 or larger group, or only ECDHE suites.', HIGH, ('CVE-2015-4000',),
         read=('The group is under 2048 bits.', 'The group is 2048 bits or more, or no DHE suite is offered.')),
+    # ------------------------------------------------------------------------------------------------ the certificate (testssl.sh -S)
+    'cert_chain_of_trust': Entry(
+        'Untrusted certificate chain',
+        'The certificate chain does not lead to a root that browsers and operating systems trust: self-signed, signed by a private CA, missing an '
+        'intermediate, or signed by a CA the root stores removed. Clients either refuse the site or teach their users to click through warnings, which '
+        'is what a man-in-the-middle needs.',
+        (_s('Run the certificate test', '{ts} -S {target}', 'Read the "Chain of trust" line.'),
+         _s('Ask OpenSSL to verify the chain', 'openssl s_client -connect {target} -servername {host} -verify_return_error </dev/null',
+            '"Verify return code: 0 (ok)" is a trusted chain; anything else names the break.')),
+        'Serve a certificate from a publicly trusted CA with its full intermediate chain (fullchain.pem), or keep a private-CA service off the internet.',
+        HIGH, read=('testssl.sh says "failed" or "NOT ok".', 'testssl.sh says "passed".')),
+    'cert_trust': Entry(
+        'Certificate does not match the host name',
+        'The certificate the server presents for this name does not list it (neither in the subject alternative names nor as a wildcard). Clients warn '
+        'or refuse, and a stale name pointing at someone else\'s server looks like this too.',
+        (_s('Run the certificate test', '{ts} -S {target}', 'Read the "Trust (hostname)" line.'),
+         _s('Read the names on the certificate', 'openssl s_client -connect {target} -servername {host} </dev/null | openssl x509 -noout -ext subjectAltName',
+            'The host name must be one of the DNS names listed.')),
+        'Issue a certificate that names this host (or remove the DNS name that points at a server that does not serve it).', HIGH,
+        read=('testssl.sh says the certificate does not match.', 'testssl.sh says "Ok via SAN" or "Ok via CN".')),
+    'cert_ocspRevoked': Entry(
+        'Certificate is revoked (OCSP)',
+        'The CA\'s OCSP responder says the certificate the server presents is revoked: its key was reported compromised, or it was issued in error. '
+        'Clients that check revocation refuse the site; the others trust a certificate its own CA withdrew.',
+        (_s('Run the certificate test', '{ts} -S {target}', 'Read the "Certificate Revocation" lines.'),),
+        'Replace the certificate (and its key, when the revocation reason is a key compromise) now.', HIGH,
+        read=('testssl.sh says "revoked".', 'testssl.sh says "not revoked".')),
+    'cert_crlRevoked': Entry(
+        'Certificate is revoked (CRL)',
+        'The CA\'s revocation list names the certificate the server presents: its key was reported compromised, or it was issued in error.',
+        (_s('Run the certificate test', '{ts} -S {target}', 'Read the "Certificate Revocation" lines.'),),
+        'Replace the certificate (and its key, when the revocation reason is a key compromise) now.', HIGH,
+        read=('testssl.sh says "revoked".', 'testssl.sh says "not revoked".')),
+    'cert_revocation': Entry(
+        'Certificate has no revocation information',
+        'The certificate names neither a CRL nor an OCSP URI, so no client can learn that it was revoked. Public CAs always include one; a certificate '
+        'without is usually from a private CA or self-made.',
+        (_s('Run the certificate test', '{ts} -S {target}', 'Read the "Certificate Revocation List" and "OCSP URI" lines.'),),
+        'Use a certificate from a CA that publishes revocation information.', LOW,
+        read=('testssl.sh says "Neither CRL nor OCSP URI provided".', 'A CRL or OCSP URI is listed.')),
+    'cert_signatureAlgorithm': Entry(
+        'Certificate signed with a weak hash (MD5 or SHA-1)',
+        'The certificate is signed with MD5 or SHA-1, for which collisions can be computed: a forged certificate with the same signature is within reach, '
+        'and browsers no longer accept such certificates.',
+        (_s('Run the certificate test', '{ts} -S {target}', 'Read the "Signature Algorithm" line.'),),
+        'Reissue the certificate with a SHA-256 or stronger signature.', MEDIUM,
+        read=('testssl.sh names MD5 or SHA1.', 'testssl.sh names SHA256 or stronger.')),
     NO_HANDSHAKE: Entry(
         'TLS listener does not negotiate',
         'The port accepts a connection but completes no TLS handshake with any protocol version for this server name, so no cipher or forward-secrecy result '
@@ -333,6 +381,8 @@ TEST_LABELS = {  # "testssl.sh <label> test", as the finding page names the test
     'SSLv2': 'SSLv2 protocol', 'SSLv3': 'SSLv3 protocol', 'cipherlist_NULL': 'NULL cipher', 'cipherlist_aNULL': 'anonymous cipher',
     'cipherlist_EXPORT': 'export cipher', 'cipherlist_LOW': 'low-strength cipher', 'cipherlist_3DES_IDEA': '3DES and IDEA cipher',
     'secure_renego': 'secure renegotiation', 'FS': 'forward secrecy', 'fallback_SCSV': 'TLS fallback SCSV', 'DH_groups': 'Diffie-Hellman group',
+    'cert_chain_of_trust': 'chain of trust', 'cert_trust': 'certificate host name', 'cert_ocspRevoked': 'OCSP revocation',
+    'cert_crlRevoked': 'CRL revocation', 'cert_revocation': 'revocation information', 'cert_signatureAlgorithm': 'certificate signature',
     NO_HANDSHAKE: 'protocol',
 }
 CHECK_ENTRY = {}  # tlsa_* check name -> catalogue id (filled below, as ``tls_audit.check_name`` makes them)
@@ -502,6 +552,16 @@ def describe_result(test_id, text):
             return 'The server answered a downgrade attempt with a handshake failure instead of the "inappropriate fallback" alert, so TLS_FALLBACK_SCSV is not implemented correctly.'
     if test_id == 'FS' and 'no ciphers supporting forward secrecy' in lower:
         return 'The server offers no cipher suite with forward secrecy (ECDHE or DHE).'
+    if test_id == 'cert_chain_of_trust':
+        return f'The certificate chain is not trusted: {text[:200]}.'.replace('..', '.')
+    if test_id == 'cert_trust':
+        return f'The certificate does not match the host name: {text[:200]}.'.replace('..', '.')
+    if test_id in ('cert_ocspRevoked', 'cert_crlRevoked'):
+        return 'The certificate\'s own CA says it is revoked' + (' (OCSP).' if test_id == 'cert_ocspRevoked' else ' (CRL).')
+    if test_id == 'cert_revocation':
+        return 'The certificate names neither a CRL nor an OCSP URI, so a revocation could not reach any client.'
+    if test_id == 'cert_signatureAlgorithm':
+        return f'The certificate is signed with {text[:60]}, a hash for which collisions can be computed.'
     if test_id == 'DH_groups':
         bits = _BITS.search(text)
         return f'The server uses the Diffie-Hellman group "{text}", which testssl.sh rates as weak' + (f' ({bits.group(1)} bits)' if bits else '') + '.'

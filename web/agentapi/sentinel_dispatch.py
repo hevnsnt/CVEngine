@@ -45,7 +45,7 @@ DEFAULT_CEILING = 900
 PERSON_PRIORITY = 4  # a Sentinel task of a host run a person asked for (Rescan host): above fire (3), smoke (2), ice (1) and the planner (0)
 # Added to a kind's ceiling for each target beyond the first (an address of a chunk, a template-pass target): a chunk of 64 addresses takes longer than one.
 # Only the kinds that take a chunk of targets are listed; any other adds nothing.
-PER_TARGET_SECONDS = {'nmap': 90, 'naabu': 150, 'nuclei_light': 20, 'nuclei_targeted': 30, 'nuclei_deep': 60, 'nuclei_validate': 15, 'ssh_probe': 20}
+PER_TARGET_SECONDS = {'nmap': 90, 'naabu': 150, 'nuclei_light': 20, 'nuclei_targeted': 30, 'nuclei_deep': 60, 'nuclei_validate': 15, 'ssh_probe': 75}  # ssh_probe: the host key and pre-authentication bypass checks, up to 75 s an endpoint (Sentinel 1.5.0)
 # A Sentinel limits its own nmap run to min(3600, max(600, 90 x addresses)) seconds (client/tools.py) and its naabu run to max(900, 150 x addresses): the stage waits for at least as
 # long, or it gives a chunk up while the Sentinel is still working and the late result is thrown away (``tests.test_sentinel_capacity`` pins the relation).
 # The cap keeps the wait finite for a chunk of 64 addresses.

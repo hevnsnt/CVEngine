@@ -24,6 +24,8 @@ runtime rules of ``cveFeed.version_sources``):
                  ``VERSION 1.6.21``, ``cluster x, version 8.11.1``), per port.
   vsrc:panel     the version an info-level panel template result (tag ``panel``) extracted, under the product the template names, with its
                  CPE (``cveFeed.panel_versions``), per port. Never stored over a version another source states for the product.
+  vsrc:openvas   the application CPEs gvmd's detection NVTs recorded in an OpenVAS report's Host Details (a Sentinel's ``host_details``), per
+                 port where the detail says one (``openvas_scan.store_host_details``): a second software inventory, read by its own scanner.
   vsrc:ssh       the banner the Sentinel's SSH inspection read (``cveFeed.ssh_scan``), through Recog's SSH database or the OpenSSH reader
                  (``ssh_readings``), per port, less what the port row states at the same version.
   identities     a product a source names with no version (``cveFeed.identity_readings``: shown, searched, a lead, never a technology): what
@@ -112,7 +114,9 @@ RECOG_PROBE = 'vsrc:recog'
 NTLM_PROBE = 'vsrc:ntlm'  # cveFeed.windows_builds.PROBE: the Windows release an NTLM challenge states
 NUCLEI_PROBE = 'vsrc:nuclei'  # cveFeed.network_detection: a versioned product a network detection template read on a port whose own row names another product
 SSH_PROBE = 'vsrc:ssh'  # cveFeed.ssh_scan: the SSH banner the Sentinel's SSH inspection read, through Recog and the OpenSSH reader
-FIRST_PARTY_PROBES = (NMAP_PROBE, WEBSERVER_PROBE, TESTSSL_PROBE, WPSCAN_PROBE, DB_PROBE, PANEL_PROBE, RECOG_PROBE, NUCLEI_PROBE, SSH_PROBE)
+OPENVAS_PROBE = 'vsrc:openvas'  # cveFeed.openvas_scan.store_host_details: the application CPEs in gvmd's Host Details
+FIRST_PARTY_PROBES = (NMAP_PROBE, WEBSERVER_PROBE, TESTSSL_PROBE, WPSCAN_PROBE, DB_PROBE, PANEL_PROBE, RECOG_PROBE, NUCLEI_PROBE, SSH_PROBE,
+                      OPENVAS_PROBE)
 REPORTED_PROBES = (SHODAN_PROBE, RUNZERO_PROBE)
 # the Windows release is first-party, but a release with no patch level never makes a third-party reading of the same system give way (a runZero
 # operating system version names the update revision the NTLM challenge does not): it is kept out of FIRST_PARTY_PROBES
@@ -779,6 +783,23 @@ def _same_product(token, tokens):
 
 
 # ----------------------------------------------------------------------------- storing
+
+def store_openvas(sub, cpes_by_port, os_cpe=''):
+    """After an OpenVAS scan of ``sub``: store the application CPEs gvmd's Host Details recorded (``{port: [cpe, ...]}``, port 0 where the
+    detail named no port) under ``vsrc:openvas``, and drop what a port no longer states. Returns whether anything moved."""
+    from cveFeed.models import ProbeObservation
+    changed = False
+    if sub.target_domain_id is not None:  # a port the details no longer name loses its readings
+        stored = set(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=_host(sub), probe=OPENVAS_PROBE)
+                     .values_list('port', flat=True))
+        for port in stored - set(cpes_by_port):
+            changed = store_port(sub, OPENVAS_PROBE, port, []) or changed
+    for port, cpes in sorted(cpes_by_port.items()):
+        said = f'OpenVAS Host Details{f" (OS {os_cpe[:120]})" if os_cpe else ""}'
+        readings = [cpe_reading(c, 'openvas', evidence=f'{said}: {c}') for c in dict.fromkeys(cpes) if isinstance(c, str)]
+        changed = store_port(sub, OPENVAS_PROBE, port, readings) or changed
+    return changed
+
 
 def _host(sub):
     return sub.name.lower().rstrip('.')
