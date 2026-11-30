@@ -207,7 +207,9 @@ def _record_exposures(scan, sub, ip, port):
             target_domain=scan.domain, scan_history=scan, subdomain=sub, http_url=f'{scheme}://{ip.address}:{port.number}',
             name=proof.name, severity=proof.severity, source='nmap', template_id=proof.check, type=scheme,
             description=proof.description + ' nmap read: ' + '; '.join(proof.lines[:3]), remediation=proof.remediation,
-            extracted_results=proof.lines, tags=proof.tags)
+            extracted_results=proof.lines, tags=proof.tags,
+            request=f'nmap exposure scripts against {ip.address}:{port.number} (check {proof.check})',
+            response='\n'.join(proof.lines)[:5000] or None)
         new += int(created)
     return new
 

@@ -411,7 +411,9 @@ def _file_bypass(scan, sub, address, port, row):
         remediation='Take the SSH service off the internet now, then update the SSH server or device firmware to a release that fixes the bypass (RouterOS '
                     '7.24.2, 7.23.4 or 6.49.21 for the RouterOS checks; OpenSSH 10.6p2 or a patched musl build for sshhole), and review the server for '
                     'signs of use.',
-        extracted_results=lines, references=refs, tags=['ssh', 'auth-bypass'])
+        extracted_results=lines, references=refs, tags=['ssh', 'auth-bypass'],
+        request=f'SSH pre-authentication bypass checks against {address}:{port} (session opened, nothing typed)',
+        response='\n'.join(lines)[:5000] or None)
     return 1 if created else 0
 
 
