@@ -1696,7 +1696,7 @@ function renderFinding(d, cfg, row) {
       : scriptOnly
         ? fold("Script read", "The library file cvENGINE fetched and read itself")
         : fold("Request and response", "The exact exchange the scanner matched (excerpts)");
-    const EXCERPT_LABEL = { request: "Request (excerpt)", response: "Response (excerpt)", script_url: "Script fetched", banner: "Banner (excerpt)", testssl_output: "testssl.sh output" };
+    const EXCERPT_LABEL = { request: "Request (excerpt)", response: "Response (excerpt)", script_url: "Script fetched", banner: "Banner (excerpt)", testssl_output: "testssl.sh output", curl_command: "Reproduce with curl (credentials redacted)", oast_request: "Out-of-band callback the target made", oast_response: "Interactsh answer to the callback" };
     excerpts.forEach(([k, v]) => requestFold.body.append(excerpt(EXCERPT_LABEL[k] || k, v)));
   }
 

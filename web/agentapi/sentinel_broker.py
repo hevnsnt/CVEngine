@@ -3001,6 +3001,59 @@ def _evidence(item):
     return out
 
 
+_CWE_ID = re.compile(r'CWE-[0-9]{1,6}')
+_CVSS_VECTOR = re.compile(r'CVSS:[0-9.]{1,4}/[A-Za-z0-9:/.]{1,180}')
+MAX_CWE_IDS = 20
+MAX_INTERACTION_TEXT = 2048  # each of an out-of-band callback's raw request and response (cvengine_scanner.parsers.INTERACTION_LIMIT)
+_INTERACTION_FIELDS = {'protocol': 20, 'unique_id': 100, 'full_id': 255, 'q_type': 20, 'remote_address': 100, 'timestamp': 40}
+
+
+def _interaction(value):
+    """The out-of-band proof of a Sentinel nuclei finding (its ``interaction``: the call the target made back to the interactsh server), clipped and typed,
+    or None. A callback with no protocol is no callback."""
+    from cveFeed.nuclei_fp import bounded
+    if not isinstance(value, dict):
+        return None
+    out = {k: _text(value[k], n).strip() for k, n in _INTERACTION_FIELDS.items() if isinstance(value.get(k), str) and value[k].strip()}
+    for key in ('raw_request', 'raw_response'):
+        if isinstance(value.get(key), str) and value[key]:
+            out[key] = bounded(value[key], MAX_INTERACTION_TEXT)
+    return out if out.get('protocol') else None
+
+
+def _nuclei_extras(item):
+    """The optional fields a newer Sentinel adds to a nuclei finding (audit N1 and N3): the one-line reproduction (``curl_command``, already redacted
+    there), the address and port nuclei reached, the CWE ids, the CVSS vector, the template's verified flag and the out-of-band ``interaction``. Each is
+    kept only when well formed; a client that sends none gets none."""
+    from cveFeed.nuclei_fp import bounded
+    out = {}
+    if isinstance(item.get('curl_command'), str) and item['curl_command'].strip():
+        out['curl_command'] = bounded(item['curl_command'], MAX_EVIDENCE)
+    ip = item.get('ip')
+    if isinstance(ip, str):
+        try:
+            out['ip'] = str(ipaddress.ip_address(ip.strip()))
+        except ValueError:
+            pass
+    port = item.get('port')
+    if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:
+        out['port'] = port
+    cwe = item.get('cwe_ids')
+    if isinstance(cwe, list):
+        ids = list(dict.fromkeys(v.strip().upper() for v in cwe[:MAX_CWE_IDS] if isinstance(v, str) and _CWE_ID.fullmatch(v.strip().upper())))
+        if ids:
+            out['cwe_ids'] = ids
+    vector = item.get('cvss_metrics')
+    if isinstance(vector, str) and _CVSS_VECTOR.fullmatch(vector.strip()):
+        out['cvss_metrics'] = vector.strip()
+    if isinstance(item.get('verified'), bool):
+        out['verified'] = item['verified']
+    interaction = _interaction(item.get('interaction'))
+    if interaction:
+        out['interaction'] = interaction
+    return out
+
+
 def _clean_findings(findings):
     """``(findings, dropped)`` for a nuclei result: at most ``MAX_FINDINGS`` findings, strongest first. A pass over many hosts can legitimately
     report more than that (most of them informational), and rejecting the whole result for it lost every finding and sent the stage back to run
@@ -3026,7 +3079,7 @@ def _clean_findings(findings):
                     'matcher_name': _clip(item.get('matcher_name'), 'matcher_name'),
                     'extracted_results': [_text(v, 300) for v in extracted[:MAX_EXTRACTED] if isinstance(v, str)],
                     'tags': [_clip(v, 'tag') for v in tags[:MAX_TAGS] if isinstance(v, str)],
-                    **_evidence(item)}
+                    **_evidence(item), **_nuclei_extras(item)}
         # the CVEs the template names (nuclei's ``classification.cve-id``), when the client reports them: optional (only when the client sent the
         # field, so a client that does not send them gets its result back unchanged, as the contract's pass-through tests hold), and only
         # well-formed ids are kept

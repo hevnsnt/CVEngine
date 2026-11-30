@@ -401,7 +401,8 @@ def finding_confirmed(vuln):
     """Whether a scanner finding is a confirmation of its flaw: a validation reproduced it, or the scanner itself checked the flaw (not an
     OpenVAS result below its quality bar, not a version-reading scanner such as the WordPress scan). Reads prefetched ``tags`` and ``triage`` when loaded."""
     from cveFeed.match_policy import _validation_status
-    if _validation_status(vuln) == "hit":
+    from cveFeed.nuclei_priority import oast_proven
+    if _validation_status(vuln) == "hit" or oast_proven(vuln):  # an out-of-band callback is the flaw shown, not inferred
         return True
     if (getattr(vuln, "source", "") or "") in VERSION_READ_SOURCES:
         return False
@@ -570,8 +571,10 @@ def _finding_validation(obj):
 
 def _flaw_shown(obj):
     """Whether a check already showed the flaw itself, which a pending or needs_validation triage does not hold back: a template hit on a CVE
-    match (nuclei, a confirmed OpenVAS test, a TLS audit result). A scanner finding's own confirmed check is passed by its caller."""
-    return (getattr(obj, "template_result", "") or "") == "vulnerable"
+    match (nuclei, a confirmed OpenVAS test, a TLS audit result), or a scanner finding whose template saw the target call back
+    (``nuclei_priority.oast_proven``). A scanner finding's own confirmed check is passed by its caller."""
+    from cveFeed.nuclei_priority import oast_proven
+    return (getattr(obj, "template_result", "") or "") == "vulnerable" or oast_proven(obj)
 
 
 def triage_cap(obj, flaw_shown=None):
@@ -614,7 +617,7 @@ def triage_clean_q(prefix="", match=False):
     """The database form of "``triage_cap`` is ice". ``match``: over CVEMatch rows, where a template hit is not lowered (``_flaw_shown``)."""
     from django.db.models import Q
     clean = Q(**{prefix + "triage__validation_status": VALIDATION_CLEAN})
-    return clean & ~Q(**{prefix + "template_result": "vulnerable"}) if match else clean
+    return clean & ~Q(**{prefix + "template_result": "vulnerable"}) if match else clean & ~oast_proven_q(prefix)
 
 
 def triage_held_q(prefix="", match=False):
@@ -624,18 +627,26 @@ def triage_held_q(prefix="", match=False):
     p = prefix + "triage__"
     held = ((Q(**{p + "status": TRIAGE_PENDING}) | Q(**{p + "classification": TRIAGE_NEEDS_VALIDATION}))
             & ~Q(**{p + "validation_status": VALIDATION_HIT}))
-    return held & ~Q(**{prefix + "template_result": "vulnerable"}) if match else held
+    return held & ~Q(**{prefix + "template_result": "vulnerable"}) if match else held & ~oast_proven_q(prefix)
+
+
+def oast_proven_q(prefix=""):
+    """The database form of ``nuclei_priority.oast_proven`` over Vulnerability rows: an out-of-band callback with a protocol is stored."""
+    from django.db.models import Q
+    return Q(**{prefix + "oast_interaction__has_key": "protocol"})
 
 
 def validation_gated(vuln):
-    """Whether a scanner finding rated by its severity needs a validation hit before it shows fire: every source but cvENGINE's own checks."""
-    return (getattr(vuln, "source", "") or "") not in SELF_CHECKED_SOURCES
+    """Whether a scanner finding rated by its severity needs a validation hit before it shows fire: every source but cvENGINE's own checks, and no
+    finding whose template saw the target call back (``nuclei_priority.oast_proven``): that callback already reproduced it."""
+    from cveFeed.nuclei_priority import oast_proven
+    return (getattr(vuln, "source", "") or "") not in SELF_CHECKED_SOURCES and not oast_proven(vuln)
 
 
 def validation_gated_q(prefix=""):
-    """The database form of ``validation_gated`` (a finding with no source is gated)."""
+    """The database form of ``validation_gated`` (a finding with no source is gated; one with an out-of-band callback is not)."""
     from django.db.models import Q
-    return Q(**{prefix + "source__isnull": True}) | ~Q(**{prefix + "source__in": SELF_CHECKED_SOURCES})
+    return (Q(**{prefix + "source__isnull": True}) | ~Q(**{prefix + "source__in": SELF_CHECKED_SOURCES})) & ~oast_proven_q(prefix)
 
 
 def exploit_db_alone(cve, ai_verdict=None):

@@ -508,6 +508,9 @@ services:
       CVENGINE_SENTINEL_BUILTIN: "1"
       CVENGINE_SENTINEL_BLOB_FILE: /bootstrap/blob  # the enrollment the server writes (agentapi/builtin_scanner.py); read again whenever it re-enrols
       CVENGINE_SENTINEL_ALLOW_INSECURE: "1"  # it talks to the server over the compose network, in plain http
+      # where nuclei's out-of-band templates call back (docs/CONFIGURATION.md, "Out-of-band checks"): unset, nuclei's public interactsh pool; off, none
+      CVENGINE_INTERACTSH_SERVER: "${CVENGINE_INTERACTSH_SERVER:-}"
+      CVENGINE_INTERACTSH_TOKEN: "${CVENGINE_INTERACTSH_TOKEN:-}"
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
       HTTP_PROXY: "${HTTP_PROXY:-}"
       NO_PROXY: "${NO_PROXY:-},web,localhost,127.0.0.1"  # the server is never reached through a host proxy

@@ -1144,20 +1144,29 @@ def _bare_host(target):
 def _finding_to_nuclei_line(finding):
     """One Sentinel-reported template finding, reshaped into the same dict ``cvengine.tasks.parse_nuclei_result`` and
     ``cveFeed.nuclei_scan.host_of`` read from the scanner's own ``-jsonl`` output. Fields the full output carries
-    that a Sentinel's typed, clipped result does not carry (a curl command; the request/response transcript, ``type`` from a client that
+    that a Sentinel's typed, clipped result does not carry (the curl command, the request/response transcript and ``type`` from a client that
     does not send these optional fields) are left out, not guessed: the untyped result line already tolerates them being absent, and a
     finding without ``type`` reads as ``http`` as before. ``matcher-name`` is carried through from
     the Sentinel's own ``matcher_name`` field so a tech-detect template hit names a technology
     (``cveFeed.nuclei_scan.tech_name_from``)."""
-    return {'host': finding.get('host') or finding.get('matched_at') or '', 'matched-at': finding.get('matched_at') or '',
+    classification = {'cve-id': list(finding.get('cve_ids') or []), **({'cvss-score': finding['cvss_score']} if 'cvss_score' in finding else {}),
+                      **({'cwe-id': list(finding['cwe_ids'])} if finding.get('cwe_ids') else {}),
+                      **({'cvss-metrics': finding['cvss_metrics']} if finding.get('cvss_metrics') else {})}
+    line = {'host': finding.get('host') or finding.get('matched_at') or '', 'matched-at': finding.get('matched_at') or '',
             'type': finding.get('type') or 'http', 'template': finding.get('template_id') or '', 'template-id': finding.get('template_id') or '',
-            'template-url': [], 'matcher-name': finding.get('matcher_name') or '', 'curl-command': None, 'request': finding.get('request'),
+            'template-url': [], 'matcher-name': finding.get('matcher_name') or '', 'curl-command': finding.get('curl_command'), 'request': finding.get('request'),
             'response': finding.get('response'), 'extracted-results': finding.get('extracted_results') or [],
             'info': {'name': finding.get('name') or '', 'severity': finding.get('severity') or 'unknown',
                      'description': finding.get('description') or '',
-                     'classification': {'cve-id': list(finding.get('cve_ids') or []), **({'cvss-score': finding['cvss_score']} if 'cvss_score' in finding else {})},
+                     'classification': classification,
                      'reference': list(finding.get('references') or []), 'remediation': finding.get('remediation') or '',
-                     'tags': finding.get('tags') or []}}
+                     'tags': finding.get('tags') or [],
+                     **({'metadata': {'verified': finding['verified']}} if isinstance(finding.get('verified'), bool) else {})}}
+    # what a newer Sentinel adds (audit N1 and N3): the address and port nuclei reached and the out-of-band callback, under nuclei's own names
+    for key in ('ip', 'port', 'interaction'):
+        if finding.get(key):
+            line[key] = finding[key]
+    return line
 
 
 def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False):
