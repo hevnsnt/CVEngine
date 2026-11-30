@@ -1243,6 +1243,60 @@ def named_hits(token, product_index, cve_by_id, cpe=None, cpe_derived=False):
             yield cve, hit
 
 
+# The package registries of programming languages, as OSV and GitHub name them in an affected entry's ``ecosystem``. An entry of one of these
+# describes a library or module release line, which for an application published as a module (Grafana's github.com/grafana/grafana) is not
+# its release numbering. Bitnami, Linux and the distributions package the product itself under its own numbers and are not listed.
+LANGUAGE_ECOSYSTEMS = frozenset(("go", "npm", "pypi", "maven", "packagist", "nuget", "crates.io", "hex", "rubygems", "pub", "hackage", "cran",
+                                 "swifturl", "github actions", "conan"))
+# A Go module version that is not a release number of the application: ``+incompatible`` (a v2+ release of a module without a /vN path) and
+# a pseudo-version (``0.0.0-20250122165010-4ed702ccff4e``, ``8.0.0-rc1.0.20240101000000-abcdef123456``), a commit time and hash.
+_GO_MODULE_LINE = re.compile(r"\+incompatible$|\d{14}-[0-9a-f]{12}$", re.IGNORECASE)
+
+
+def _module_line_range(rng):
+    """True for a range with a bound on a Go module's own version line (``_GO_MODULE_LINE``)."""
+    return any(_GO_MODULE_LINE.search(str(rng.get(key) or "").strip()) for key in ("introduced", "fixed", "lastAffected", "limit"))
+
+
+def _upper_bounded(rng):
+    """True for a range that ends somewhere (a fix, a last affected version or a limit)."""
+    return any(str(rng.get(key) or "").strip() not in ("", "*") for key in ("fixed", "lastAffected", "limit"))
+
+
+def is_language_ecosystem(item):
+    return str((item or {}).get("ecosystem") or "").strip().lower() in LANGUAGE_ECOSYSTEMS
+
+
+def fingerprint_entries(hit):
+    """The affected entries ``hit`` (``[(index, item), ...]``) that a version read from a product fingerprint (a web probe, a banner, nmap) can
+    be compared with (#987). The application's release number is not a version of its Go module, so:
+
+    1. a range on the Go module's own version line (``+incompatible``, a pseudo-version) is never compared, and an entry left with no
+       range by that is not this version's entry;
+    2. a language ecosystem entry (``LANGUAGE_ECOSYSTEMS``) with no upper bound at all (the Go database's ``introduced 0`` for a module
+       whose releases are not valid module versions) is dropped when another entry of the CVE for the product has an upper bound: that
+       entry, not an open module range, says which releases are affected. An open entry that is the only word on the product stays.
+
+    Entries are returned as given (same index) or as a copy with the module-line ranges removed."""
+    kept = []
+    for index, item in hit:
+        ranges = [r for r in item.get("ranges") or [] if isinstance(r, dict)]
+        module = [r for r in ranges if _module_line_range(r)]
+        if module:
+            rest = [r for r in ranges if not _module_line_range(r)]
+            if not rest and not item.get("builds"):
+                continue
+            item = {**item, "ranges": rest}
+            ranges = rest
+        kept.append((index, item, any(_upper_bounded(r) for r in ranges)))
+    out = []
+    for index, item, bounded in kept:
+        if not bounded and is_language_ecosystem(item) and any(other_bounded for other, _i, other_bounded in kept if other != index):
+            continue
+        out.append((index, item))
+    return out
+
+
 def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, details=None, raw=None, cpe_derived=False):
     """Yield (cve, matched_product, in_range) for CVEs plausibly affecting a
     discovered product `token` (normalized) at version `ver` (tuple or None).
@@ -1267,6 +1321,10 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
             hit = [(index, item) for index, item in hit if not line_conflict(line, item)]
             if not hit:
                 continue  # every entry names another line (a 2019-only record for a 2016 farm): not this product's CVE
+        if ver is not None:
+            hit = fingerprint_entries(hit)  # a Go module's version line, or an open module range beside the product's bounded ones (#987)
+            if not hit:
+                continue
         in_range, matched_product = None, name
         if ver is not None:
             in_range, unknown = False, False
