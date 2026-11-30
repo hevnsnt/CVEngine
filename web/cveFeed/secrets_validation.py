@@ -6,9 +6,11 @@ Off by default, with three locks, all of which must open for a secret to be chec
    and the text are stored on ``ProjectSettings`` and written to the audit log (``secrets.validation.enabled`` and ``.disabled``).
 2. **The gates.** A project with any bug bounty engagement never validates, whatever its confirmation (program rules forbid using found credentials,
    and cvENGINE cannot read a program's exceptions reliably). Each host must also pass ``bounty_gate.Gate.refusal``.
-3. **The allow-list.** Only the Kingfisher rules in ``data/secrets_validation_allowlist.json`` are run with their validator, and only while the
-   sha256 of each one's validation block in the pinned rule bundle is the one a person reviewed (``tests.test_secrets_validation`` recomputes them
-   in CI from the attested bundle).
+3. **The allow-list.** Only the Kingfisher rules in ``data/secrets_validation_allowlist.json`` are run with their validator, only on a Kingfisher
+   version whose validation code and rule bundle a person reviewed (``kingfisher_versions``), and only while the sha256 of each rule's validation
+   block in every one of those bundles is the one a person reviewed (``tests.test_secrets_validation`` recomputes them in CI from each attested
+   bundle). More than one version is listed so a scanner that has not updated yet keeps validating: a task names the version the built-in
+   scanner reports (``validate_kingfisher``) when it is a reviewed one, and a scanner on any other version detects only.
 
 Validation happens in the built-in scanner only, at detection time, while it holds the value: a ``secrets_scan`` task that carries
 ``validate: true`` is never offered to another Sentinel (``agentapi.sentinel_broker``), and the scanner runs a second Kingfisher pass over the same
@@ -20,6 +22,7 @@ ID, rule ID, outcome) for each answer. Never the value, never the provider's res
 """
 import hashlib
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,8 +34,52 @@ ATTESTATION = ('The targets of this project and the cloud and SaaS accounts behi
 
 @lru_cache(maxsize=1)
 def allowlist():
-    """The reviewed allow-list: ``{'kingfisher_version', 'rule_bundle_sha256', 'rules': {rule_id: sha256}, 'helpers': [rule_id]}``."""
+    """The reviewed allow-list: ``{'kingfisher_versions': {version: rule_bundle_sha256}, 'rules': {rule_id: sha256}, 'helpers': [rule_id]}``."""
     return json.loads(ALLOWLIST_PATH.read_text())
+
+
+_VERSION = re.compile(r'\d+\.\d+\.\d+')
+
+
+def _version_key(version):
+    return tuple(int(p) for p in version.split('.'))
+
+
+def reviewed_versions():
+    """The Kingfisher versions the allow-list was reviewed for, oldest first."""
+    return sorted(allowlist()['kingfisher_versions'], key=_version_key)
+
+
+def version_of(text):
+    """The ``x.y.z`` in a reported Kingfisher version (``'2.20.0'``, ``'kingfisher 2.20.0'``), or ``''``."""
+    found = _VERSION.search(text) if isinstance(text, str) else None
+    return found.group(0) if found else ''
+
+
+def pinned_version():
+    """The Kingfisher the pinned Sentinel image ships (``cveFeed.software``), ``''`` when it is not listed."""
+    from cveFeed import software
+    return next((version_of(t.get('version')) for t in software.TOOLS if t.get('key') == 'kingfisher'), '')
+
+
+def builtin_reported_version():
+    """The Kingfisher version the built-in scanner last reported (``info.tool_versions``), ``''`` when there is no built-in scanner or it reports none."""
+    from agentapi import builtin_scanner
+    agent = builtin_scanner.builtin_agent()
+    versions = ((agent.info or {}).get('tool_versions') if agent is not None else None) or {}
+    return version_of(versions.get('kingfisher')) if isinstance(versions, dict) else ''
+
+
+def validate_version(reported=None):
+    """The ``validate_kingfisher`` of a validating task: the version the built-in scanner reports when it is a reviewed one (so a scanner still on
+    an older reviewed version keeps validating), else the pinned Sentinel's when it is reviewed, else the newest reviewed version. A scanner whose
+    Kingfisher is not the one named detects only (the Sentinel compares the two), so an unreviewed version never validates."""
+    reviewed = reviewed_versions()
+    reported = builtin_reported_version() if reported is None else version_of(reported)
+    if reported in reviewed:
+        return reported
+    pinned = pinned_version()
+    return pinned if pinned in reviewed else reviewed[-1]
 
 
 def rule_ids():
@@ -149,7 +196,7 @@ def target_fields(validate):
     """The validation half of a ``secrets_scan`` target."""
     if not validate:
         return {'validate': False, 'validate_rules': [], 'validate_kingfisher': None}
-    return {'validate': True, 'validate_rules': rule_ids(), 'validate_kingfisher': allowlist()['kingfisher_version']}
+    return {'validate': True, 'validate_rules': rule_ids(), 'validate_kingfisher': validate_version()}
 
 
 def audit_requested(project, hosts, user=None):
@@ -162,6 +209,14 @@ def audit_result(project, row, rule_id, outcome):
     from tenancy import audit
     audit.record(None, 'secrets.validation.result', f'secret #{row.pk}', org=project.org_id, project=project.slug, secret_id=row.pk,
                  rule_id=rule_id, outcome=outcome)
+
+
+def ran_reviewed_version(target, result):
+    """Whether the Kingfisher a ``secrets_scan`` result reports (``stats.kingfisher_version``) is the reviewed version the task named. The Sentinel
+    validates only on that version; a result that says otherwise (an older client, a changed binary) keeps no validation outcome."""
+    named = (target or {}).get('validate_kingfisher')
+    ran = version_of(((result or {}).get('stats') or {}).get('kingfisher_version'))
+    return bool(ran) and ran == named and ran in reviewed_versions()
 
 
 def allowed_outcome(rule_id, outcome, validating):
