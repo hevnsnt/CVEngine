@@ -189,7 +189,7 @@ class GroupingTests(IssueBase):
         text = ' '.join(data['executive']['paragraphs'])
         self.assertIn('The external security posture needs urgent attention.', text)
         self.assertIn('The most serious issue is CVE-2098-0001 in PHP (Critical, on 4 hosts), confirmed by a check on web0.south.test.', text)
-        self.assertIn('they are 5 issues (1 critical, 2 high, 1 medium, 1 low). The 4 issues that are proven, likely or rated medium or higher are '
+        self.assertIn('they are 5 issues (1 critical, 2 high, 1 medium, 1 low). The 4 issues that are confirmed by a check, likely, or rated medium or higher are '
                       'written up in order of risk, highest first; the other one is listed in Appendix A.', text)
         self.assertIn('Upgrade PHP on 4 hosts to 8.1.29 or later (1 issue in this report).', data['actions'])
         self.assertNotIn('No CVE listed in CISA', ' '.join(data['executive']['positives']))  # one is: no such positive note

@@ -131,7 +131,7 @@ class AgreesWithTheEmailTests(RiskScene):
         text = data['executive']['paragraphs'][0]
         self.assertIn(f'cvENGINE found {h["open_findings"]:,} open findings', text)
         self.assertIn(f'they are {len(issues)} issues (', text)
-        self.assertIn(f'The {len(data["major"])} issues that are proven, likely or rated medium or higher are written up', text)
+        self.assertIn(f'The {len(data["major"])} issues that are confirmed by a check, likely, or rated medium or higher are written up', text)
         minor = data['minor_total']
         self.assertIn('the other one is listed in Appendix A.' if minor == 1 else f'the other {minor} are listed in Appendix A.', text)
         self.assertIn(f'count the same {h["open_findings"]:,} findings once per host instead, as {h["open_issues"]} distinct issues.', text)

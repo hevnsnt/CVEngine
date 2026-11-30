@@ -1063,8 +1063,8 @@ def _executive(issues, summary, scope, method, host):
         minor = len(issues) - len(serious)
         text = (f'{posture} cvENGINE found {_plural(findings, "open finding")} on {where}. Grouped by weakness, however many hosts each one is on, '
                 f'they are {_plural(len(issues), "issue")} ({levels}). ')
-        text += (f'{"The" if minor else "All"} {_plural(len(serious), "issue")} that {"is" if len(serious) == 1 else "are"} proven, likely or rated medium or '
-                 f'higher {"is" if len(serious) == 1 else "are"} written up in order of risk, highest first' if serious else 'None of them is proven, likely or rated medium or higher')
+        text += (f'{"The" if minor else "All"} {_plural(len(serious), "issue")} that {"is" if len(serious) == 1 else "are"} confirmed by a check, likely, or rated medium '
+                 f'or higher {"is" if len(serious) == 1 else "are"} written up in order of risk, highest first' if serious else 'None of them is confirmed by a check, likely, or rated medium or higher')
         text += ('; the other one is listed in Appendix A.' if minor == 1 else f'; the other {minor} are listed in Appendix A.' if minor else '.')
         if summary.get('distinct_issues') and summary['distinct_issues'] != len(issues):
             text += (f' The Overview and the weekly email count the same {findings:,} findings once per host instead, '
