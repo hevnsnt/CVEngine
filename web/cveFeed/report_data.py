@@ -724,7 +724,7 @@ def _risk_tiers(rows, ids):
     if not rows or not ids:
         return
     from cveFeed import situations
-    tiers = dict(situations._hygiene(sorted(ids)).filter(pk__in=sorted({r['_obj'].pk for r in rows})).values_list('pk', 'tier'))
+    tiers = situations.hygiene_tiers(ids, [r['_obj'].pk for r in rows])
     for r in rows:
         r['tier'] = tiers.get(r['_obj'].pk, 0) or 0
 
@@ -754,10 +754,15 @@ def risk_sort_key(tier, heat, sev, hosts):
     return (-(tier or 0), -(heat or 0), -(sev or 0), -(hosts or 0))
 
 
+def risk_order_key(tier, heat, sev, hosts, title):
+    """``risk_sort_key`` with the title as the last key, so two findings that tie on every risk figure come in one order on every surface (the
+    PDF's issues and the email's top findings): a tie broken by how each surface happened to read its rows would let the two lists disagree."""
+    return (*risk_sort_key(tier, heat, sev, hosts), ' '.join(str(title or '').split()).lower())
+
+
 def risk_key(issue):
-    """The order of the issues: ``risk_sort_key``, then the strength of the basis, CVSS and the title so the order is total."""
-    return (*risk_sort_key(issue['tier'], issue['heat_n'], issue['sev'], issue['host_count']), BASIS.index(issue['basis']), -(issue['cvss'] or 0),
-            issue['title'].lower())
+    """The order of the issues: ``risk_order_key``, then the strength of the basis and CVSS so the order is total."""
+    return (*risk_order_key(issue['tier'], issue['heat_n'], issue['sev'], issue['host_count'], issue['title']), BASIS.index(issue['basis']), -(issue['cvss'] or 0))
 
 
 def _issues(rows):
