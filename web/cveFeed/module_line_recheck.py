@@ -1,6 +1,6 @@
 """Once after the upgrade: correlate again the matches an open Go module range decided (#987).
 
-Builds before #987 compared a version read from a product fingerprint (Grafana 12.3.3 from a web probe, a banner, nmap) with every
+Builds before #987 compared a version read from a product fingerprint (Grafana 12.3.3 from a web probe or a service banner) with every
 affected entry that names the product, the language ecosystem entries included. The Go vulnerability database lists an application
 published as a Go module (``github.com/grafana/grafana``) as affected from ``0``, from a ``+incompatible`` version or from a
 pseudo-version, with no fix, because the application's releases are not valid versions of its module. That open range put every Grafana
