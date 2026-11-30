@@ -21,7 +21,7 @@ from datetime import datetime
 from urllib.parse import quote
 
 from cveFeed import overview, situations
-from cveFeed.report_data import clean
+from cveFeed.report_data import clean, finding_title
 
 HOSTS_SHOWN = 5  # hosts listed under each count; the rest are "and N more" with a link to the Situations page
 ITEMS_SHOWN = 2  # distinct findings named for one host
@@ -82,15 +82,13 @@ def _when(value):
     return f'{day:%b} {day.day}, {day.year}'
 
 
-KNOWN_IMPACT = ' with known impact'  # a check's suffix the email leaves out, as its top findings do (report_digest._short_finding_title)
-
-
 def _text(item):
     if item['kind'] == 'match':
         product = ' '.join(x for x in (item.get('product') or '', item.get('version') or '') if x)
         return f"{item['title']} in {product}" if product else item['title']
-    title = item['title']
-    return title[:-len(KNOWN_IMPACT)].rstrip() if title.lower().endswith(KNOWN_IMPACT) else title
+    if item['kind'] == 'vulnerability':
+        return finding_title(item['title'])  # the name the PDF and the email's top findings print (report_data.finding_title)
+    return item['title']
 
 
 def _on(item, host):

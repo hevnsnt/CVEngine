@@ -14,18 +14,20 @@ One **host** of a project together with everything open on it that needs a perso
 
 | Tier | What is in it |
 | --- | --- |
-| **Proven** | A CVE match or scanner finding that one of cvENGINE's own checks reproduced (the validation hit behind the "Proven on this host" card). |
+| **Proven** | A CVE match or scanner finding that one of cvENGINE's own checks reproduced (the validation hit behind the "Proven on this host" card), and an exposure cvENGINE **observed directly** rather than inferred from a version: a **database that answered without credentials**, a **dangling DNS record or storage reference anyone can claim** (rated high or critical), a **bucket or Firebase database that lists or reads anonymously** (rated high or critical), and a **secret validation showed live** (rated high or critical). |
 | **Likely** | A CVE match or scanner finding that shows fire or smoke, that no check has proven yet, and that the AI reviewer has not called a false positive. |
-| **Hygiene, high** | The slips that cost something now, and an exposed secret: an **expired certificate**, a certificate that **expires within 7 days**, a **mail domain anyone can spoof**, a **dangling DNS record someone could take over**, and an **exposed secret** that counts. |
-| **Exposed** | An open database (a check connected with no credentials), a dangling DNS record nobody is known to be able to claim, or an open admin or cleartext service (Telnet, FTP, rlogin and the like, or a tailnet admin port). |
+| **Hygiene, high** | The slips that cost something now, and an exposed secret: an **expired certificate**, a certificate that **expires within 7 days**, a **mail domain anyone can spoof**, and an **exposed secret** that counts and that no validation has shown live. |
+| **Exposed** | A dangling DNS record nobody is known to be able to claim, or an open admin or cleartext service (Telnet, FTP, rlogin and the like, or a tailnet admin port). |
 | **Minor** | Everything else still open: the rest of hygiene (certificates that expire in a week or more, SPF and DMARC that are set but weak, TLS) and findings or CVE matches that show ice. |
 
 How high hygiene is read from the data (`cveFeed/situations.py`):
 
 - *Certificates*: the `tls_expired` and `tls_expiring` checks at high severity or worse. That is how the hygiene sweep rates a certificate that has expired or has under 7 days left; the hygiene rating lowers an expired certificate of a development host and one served by a vendor's own endpoint, and those stay **Minor**, as do certificates with a week or more left.
 - *Spoofable mail*: `dmarc_missing` at high severity (the domain receives mail and has no DMARC record), or `spf_allow_all` (an SPF record that ends in `+all` and so authorises every sender). A DMARC policy of `p=none`, a soft-fail or neutral SPF and a missing SPF with a DMARC policy in place are **Minor**.
-- *Dangling DNS*: a dangling-NS or dangling-CNAME finding that the dangling-DNS check rated high or critical, which means its target is one anyone can claim ([the rating](PIPELINE.md)). A stale record nobody can claim stays **Exposed**.
-- *Secrets*: every exposed secret that counts (they were **Exposed** before; they are at least this high now).
+- *Dangling DNS*: a dangling-NS or dangling-CNAME finding that the dangling-DNS check rated high or critical, which means its target is one anyone can claim ([the rating](PIPELINE.md)), is **Proven**: the check observed it. A stale record nobody can claim stays **Exposed**.
+- *Secrets*: every exposed secret that counts is at least this high; one whose validation showed it live, rated high or critical, is **Proven**.
+
+What is proven by direct observation is read in `situations._observed_q` (scanner findings), `_observed_hygiene_q` (`bkt_listing`, `bkt_firebase_read`, `bkt_takeover`) and `_secrets` (status `live`).
 
 Not part of a situation: findings that are fixed, an accepted risk or a false positive; CVE matches the AI ruled out; scanner findings the scans no longer see; informational findings; secrets that are public by design, accepted, revoked or false positives.
 
@@ -42,12 +44,13 @@ Position 1 is the first thing to look at. A situation sorts by these, in order:
 1. **Lead**: the first of these that the host has: proven; likely with a known-exploited CVE; high hygiene; any other likely; exposed; minor. Proof beats likelihood, a known-exploited likely finding beats a hygiene slip, and a hygiene slip beats the other likely findings.
 2. **Known exploited**: a proven or likely CVE match whose CVE is on the KEV list, yes before no. Known exploited beats severity alone. (Only CVE matches carry this; a scanner finding does not.)
 3. **Internet-facing** before inside a declared internal network.
-4. **Worst severity** among its items (a CVE by its CVSS band, as the Findings list bands it).
-5. **How many** proven, likely, high-hygiene and exposed items it has, more first.
-6. **Age**: the oldest open item first.
-7. The host name, then the project, so the order is total and the same data always gives the same list.
+4. **Business criticality** as a person set it on the host (`HostProfile.criticality`, `set_host_profile`): critical, high, medium, then low; a host with none set ranks as medium.
+5. **Worst severity** among its items (a CVE by its CVSS band, as the Findings list bands it).
+6. **How many** proven, likely, high-hygiene and exposed items it has, more first.
+7. **Age**: the oldest open item first.
+8. The host name, then the project, so the order is total and the same data always gives the same list.
 
-Each row says why in one short phrase, `rank_reason`, built from the same facts: `Proven by a check, known exploited, internet-facing`, `Likely real, internal`, `Lower priority only, internet-facing`, with `, heat set by you` added when a person's heat is in play.
+Each row says why in one short phrase, `rank_reason`, built from the same facts: `Proven by a check, known exploited, internet-facing`, `Likely real, internal`, `Lower priority only, internet-facing`, with `, critical criticality host` (or high, or low) added when a person set one and `, heat set by you` added when a person's heat is in play. Each row also carries `criticality`.
 
 ## The narrative
 
@@ -92,6 +95,7 @@ Each row of `results` has:
 | `host`, `also_known_as`, `host_id`, `host_link`, `internal` | The host as the Hosts page names it, its other names, its host row id (null for a name with no scanned record), the Hosts page link that opens it (for a name with no scanned record, the link of its first finding), and whether it is inside a declared internal network. |
 | `headline` | One short line: `Proven: CVE-2099-1 and 2 more`. |
 | `rank_reason` | Why it is where it is, one short phrase. |
+| `criticality` | The business criticality a person set on the host (critical, high, medium, low or unknown): ranks hosts inside a lead. |
 | `counts` | `{proven, likely, hygiene, exposure, minor}`: items open in each tier. |
 | `lead` | The tier that decides the row's rank (see the rank rule): `proven`, `likely`, `hygiene`, `exposure` or `minor`. A host with a known-exploited likely finding and an expired certificate leads with `likely`; one with the certificate and only other likely findings leads with `hygiene`. |
 | `first_action` | What to do first, one phrase. |
