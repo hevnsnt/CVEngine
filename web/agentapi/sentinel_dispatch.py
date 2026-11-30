@@ -1162,7 +1162,7 @@ def _finding_to_nuclei_line(finding):
                      'reference': list(finding.get('references') or []), 'remediation': finding.get('remediation') or '',
                      'tags': finding.get('tags') or [],
                      **({'metadata': {'verified': finding['verified']}} if isinstance(finding.get('verified'), bool) else {})}}
-    # what a newer Sentinel adds (audit N1 and N3): the address and port nuclei reached and the out-of-band callback, under nuclei's own names
+    # what a newer Sentinel adds (audit N1 and N3): the address and port the template scanner reached and the out-of-band callback, under the scanner's own key names
     for key in ('ip', 'port', 'interaction'):
         if finding.get(key):
             line[key] = finding[key]

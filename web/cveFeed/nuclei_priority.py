@@ -1,4 +1,4 @@
-"""What nuclei says beside a match that moves a scanner finding up or down the list (audit N1 and N3).
+"""What the template scanner says beside a match that moves a scanner finding up or down the list (audit N1 and N3).
 
 - **Out-of-band proof.** An out-of-band (OAST) template matches only when the target called back to the interactsh server: the blind flaw was shown,
   not inferred. Such a finding counts as confirmed by the scanner (``cveFeed.threat.finding_confirmed``), and its fire does not wait for a validation
@@ -19,7 +19,7 @@ def cvss_band(score):
 
 
 def effective_severity(severity, cvss_score=None, verified=None):
-    """The severity a nuclei finding is filed at: the template's, lifted to its CVSS band when the template is verified and the band is higher."""
+    """The severity a template finding is filed at: the template's, lifted to its CVSS band when the template is verified and the band is higher."""
     band = cvss_band(cvss_score) if verified is True else None
     return band if band is not None and band > severity else severity
 
