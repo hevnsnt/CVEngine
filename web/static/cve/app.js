@@ -4360,17 +4360,17 @@ const pages = {
     // ?alert=12 (or 12,13): the link of an emergency email or a chat message, which opens exactly the findings that alert named (cveFeed.alert_links)
     let alertFilter = /^\d{1,18}(,\d{1,18}){0,19}$/.test(wanted.get("alert") || "") ? wanted.get("alert") : "";
     const alertNote = el("div", "tools");
+    const alertWords = el("span", "note");
+    const alertClear = el("button", "btn ghost sm", "Show all findings", { type: "button" });
+    alertNote.append(alertWords, alertClear);
     const paintAlertNote = () => {
-      alertNote.textContent = "";
       alertNote.hidden = !alertFilter;
-      if (!alertFilter) return;
-      const clear = el("button", "btn ghost sm", "Show all findings", { type: "button" });
-      clear.onclick = () => {
-        alertFilter = "";
-        paintAlertNote();
-        reload();
-      };
-      alertNote.append(el("span", "note", alertFilter.includes(",") ? "Only the findings these alerts named" : "Only the findings this alert named"), clear);
+      alertWords.textContent = alertFilter.includes(",") ? "Only the findings these alerts named" : "Only the findings this alert named";
+    };
+    alertClear.onclick = () => {
+      alertFilter = "";
+      paintAlertNote();
+      reload();
     };
     const filtersNow = () => ({ type: type.value, severity: sev.value, status: status.value, host: q.value, ...(scope.value ? { internal: scope.value } : {}), ...(kev.value ? { kev: kev.value } : {}), ...(ai.value ? { ai: ai.value } : {}), ...(alertFilter ? { alert: alertFilter } : {}) });
     const params = () => FG.listParams(filtersNow(), groupMode);
