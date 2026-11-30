@@ -101,7 +101,9 @@ def run_db_exposure_checks(scan_id, checks=None):
                             + (f' The server replied: {reply}' if reply else ''),
                 impact=f'Anyone who can reach {host}:{number} has the same access as a fully authenticated client.',
                 remediation=f'Require authentication on this {label} instance and restrict network access to trusted hosts only.',
-                extracted_results=[reply] if reply else [], http_url=f'{label.lower()}://{host}:{number}')
+                extracted_results=[reply] if reply else [], http_url=f'{label.lower()}://{host}:{number}',
+                request=f'{label} connection to {host}:{number} with no user name and no password',
+                response=reply or f'{label} accepted the connection without asking for credentials (the server sent no version text)')
             if created:
                 activity.log('validate', f'{label} on {host}:{number} has no authentication required'
                              + (f' (reply: {reply})' if reply else ''), project=project, severity='critical')
