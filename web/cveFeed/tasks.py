@@ -2876,14 +2876,16 @@ def sync_zero_wire():
 
 @app.task(name="send_emergency_emails", bind=False, queue="report_queue", time_limit=900, soft_time_limit=840)
 def send_emergency_emails():
-    """Every minute: send the emergency emails whose short hold has passed (cveFeed.emergency_email). One run at a time; each event is claimed
-    before it is sent, so a repeated run never sends it twice."""
+    """Every minute: page the proven exposures not alerted yet (cveFeed.exposure_alerts), then send the emergency emails whose short hold has
+    passed (cveFeed.emergency_email). One run at a time; each event is claimed before it is sent, so a repeated run never sends it twice."""
     from django.core.cache import cache
 
     from cveFeed import emergency_email
     if not cache.add("cvengine:emergency-emails", 1, timeout=900):
         return {"skipped": "another run is sending"}
     try:
+        from cveFeed import exposure_alerts
+        exposure_alerts.sweep()  # proven exposures that are not CVEs (an open database, a takeover, ...) become events first; never raises
         return emergency_email.send_due()
     finally:
         cache.delete("cvengine:emergency-emails")
