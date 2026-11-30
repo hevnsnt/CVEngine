@@ -65,6 +65,8 @@ REASONS = {
     'takeover': 'A DNS record or a storage reference points at a cloud resource nobody owns: anyone can claim it and serve content under your name.',
     'bucket': 'Cloud storage of yours answers anyone without credentials, and what it holds looks sensitive (backups, dumps or keys).',
     'admin': 'A remote administration service answers where it should not (Telnet or rlogin on a public address, or a tailnet admin port).',
+    'secret': ('A credential these hosts serve was validated active by the service that issued it, with broad access (admin, writes or reads of '
+               'sensitive data): anyone who reads the page can use it. Rotate it at the provider now, then remove it from what the site serves.'),
 }
 EXPOSURE_KINDS = ('db_exposure', 'takeover', 'bucket', 'admin')  # cveFeed.exposure_alerts; the others are CVE fire events
 EXPOSURE_WORDS = {'db_exposure': ('open database', 'open databases'), 'takeover': ('subdomain takeover', 'subdomain takeovers'),
@@ -98,7 +100,7 @@ def _store(kind, triples, matches_by_project=None):
     by_project = {}
     for project_id, cve, host in triples:
         if project_id and cve and host:
-            by_project.setdefault(project_id, []).append((str(cve).upper(), str(host)))
+            by_project.setdefault(project_id, []).append((str(cve) if kind == 'secret' else str(cve).upper(), str(host)))
     projects = _enabled_projects(list(by_project))
     if not projects:
         return 0
@@ -162,6 +164,18 @@ def record_hits(hits):
         return 0
 
 
+def record_secrets(project_id, secrets):
+    """Record credentials that just turned Fire (active with broad access, ``cveFeed.secret_triage``; ``secrets``: (inventory row, hosts) each, from
+    ``cveFeed.secrets_scan``) as one event of kind ``secret`` for the project. ``cve_ids`` then holds one line per credential: its kind, its masked
+    value and ``#<inventory id>`` (the link to the finding), never the value. A credential turns Fire once, so it is emailed once. Never raises."""
+    try:
+        triples = [(project_id, f'{row.kind} {row.masked} #{row.pk}'[:120], host) for row, hosts in secrets or () for host in hosts or ()]
+        return _store('secret', triples)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
+        return 0
+
+
 def record_exposures(kind, project_id, items):
     """Record the exposure findings ``cveFeed.exposure_alerts`` just claimed for one project and kind as one event. ``items`` are dicts with
     ``source`` (vulnerability or hygiene), ``id``, ``host`` and ``label``, worst first. Never raises."""
@@ -180,6 +194,9 @@ def record_exposures(kind, project_id, items):
     except Exception as exc:  # noqa: BLE001 - an emergency email never stops the sweep it rides on
         logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
         return 0
+
+
+_SECRET_ID = re.compile(r'#(\d+)$')
 
 
 # Who gets it.
@@ -308,7 +325,14 @@ def content(project, events):
     name = _label(project.name)
     hosts_word = f'{host_total} host{"" if host_total == 1 else "s"}'
     exposure = events[0].kind in EXPOSURE_KINDS
-    if len(events) > 1:
+    secret = all(e.kind == 'secret' for e in events)
+    if secret:  # each line is "<kind> <masked value> #<id>": the mask and a link to the finding, never the value
+        first = _label(_SECRET_ID.sub('', cves[0]).strip(), 100) if cves else 'credential'
+        kinds = f'{cve_total} live credentials with broad access' if cve_total != 1 else f'a live {first} with broad access'
+        subject = f'Emergency: {kinds} on {hosts_word} in {name}'
+        headline = f'{kinds[:1].upper() + kinds[1:]} on {hosts_word}'
+        reasons = [REASONS['secret']]
+    elif len(events) > 1:
         what = 'fire events' if not any(e.kind in EXPOSURE_KINDS for e in events) else 'emergency events'
         subject = f'Emergency: {len(events)} {what} in {name}'
         headline = f'{len(events)} {what} in {name}'
@@ -327,26 +351,29 @@ def content(project, events):
         headline = f'{cve_total} fire-tier CVEs on {hosts_word}'
         reasons = [REASONS.get(events[0].kind, '')]
     flags = [text for on, text in ((any(e.kev for e in events), 'On the CISA KEV list'), (any(e.exploit for e in events), 'Known exploit')) if on]
-    shown_cves, more_cves = _more([_clean(c) for c in cves], cve_total)
+    shown_cves, more_cves = _more([_label(_SECRET_ID.sub('', c).strip(), 100) if secret else _clean(c) for c in cves], cve_total)
     shown_hosts, more_hosts = _more([_clean(h, 200) for h in hosts], host_total)
     shown_labels, more_labels = _more(labels, label_total)
     from urllib.parse import quote
 
-    from cveFeed import alert_links
+    from cveFeed import alert_links, secret_triage
     base = mailer.base_url()
     # exactly what the email counts: the Findings list filtered to the events' own matches and findings (an event written before the links
-    # existed has none and falls back to the match list, narrowed to its CVE when there is one)
+    # existed has none and falls back to the match list, narrowed to its CVE when there is one). A credential event links to its secret
+    # (``secret_triage.link``), or to the project's secrets when it names several.
     link_ids, link = [e.link_id for e in events if e.link_id], None
-    if link_ids and len(link_ids) == len(events):  # every event knows its findings
+    if not secret and link_ids and len(link_ids) == len(events):  # every event knows its findings
         if len(link_ids) > alert_links.MAX_IDS:  # a long summary: one link row holding every event's findings, so the address stays short
             link_ids = [alert_links.merge(link_ids, project.pk)]
         link = alert_links.url(link_ids, project, base)
     if link is None:
-        link = f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else '')
+        found = _SECRET_ID.search(cves[0]) if secret and cve_total == 1 else None
+        link = (secret_triage.link(project.slug, int(found.group(1)), base) if found else f'{base}/cve/{quote(project.slug)}/secrets/' if secret else
+                f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else ''))
     return {'subject': _label(subject, 200), 'headline': headline, 'project': name, 'reasons': [r for r in reasons if r], 'flags': flags,
             'cves': shown_cves, 'more_cves': more_cves, 'hosts': shown_hosts, 'more_hosts': more_hosts, 'link': link,
             'findings': shown_labels, 'more_findings': more_labels,
-            'summary': len(events) > 1, 'events': len(events), 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
+            'summary': len(events) > 1, 'events': len(events), 'secret': secret, 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
 
 
 def _messages(cfg, project, events, people_):

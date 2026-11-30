@@ -11,7 +11,6 @@ from agentapi import mcp, secrets_api
 from agentapi.auth import create_token
 from agentapi.services import ApiError, Ctx, search_hosts
 from cveFeed import secrets_inventory as inv
-from cveFeed import secrets_validation
 from cveFeed.models import SecretFinding
 from dashboard.models import AuditLog, Org, OrgMembership, Project, ProjectMembership
 from scanEngine.models import EngineType
@@ -44,14 +43,17 @@ class Base(TestCase):
 
 
 class ApiTests(Base):
-    def test_lists_and_details_carry_the_mask_and_never_the_value(self):
+    def test_the_list_carries_the_mask_and_the_detail_the_full_value(self):
         page = secrets_api.list_secrets(self.ctx(self.member), self.project.slug, {})
         self.assertEqual(page['count'], 1)
+        self.assertNotIn(GITHUB[4:], json.dumps(page, default=str))
         detail = secrets_api.get_secret(self.ctx(self.member), self.project.slug, self.row.pk)
         self.assertEqual((detail['masked'], detail['class'], detail['severity']), ('ghp_…J3i2', 'S', 'high'))
         self.assertEqual(detail['occurrence_list'][0]['url'], 'https://www.example.com/app.js')
-        for answer in (page, detail):
-            self.assertNotIn(GITHUB[4:], json.dumps(answer, default=str))
+        self.assertEqual(detail['value'], GITHUB)  # anyone who can see the finding can copy it
+        self.assertEqual(AuditLog.objects.filter(action='secrets.reveal').count(), 1)
+        auditor = secrets_api.get_secret(self.ctx(self.auditor), self.project.slug, self.row.pk)  # a read-only role sees it too
+        self.assertEqual(auditor['value'], GITHUB)
 
     def test_filters(self):
         get = lambda **p: secrets_api.list_secrets(self.ctx(self.member), self.project.slug, p)['count']  # noqa: E731
@@ -76,23 +78,21 @@ class ApiTests(Base):
         with self.assertRaises(ApiError):
             secrets_api.set_secret_status(self.ctx(self.member), self.project.slug, self.row.pk, {'status': 'live'})
 
-    def test_validation_settings_and_requests_are_for_admins_of_opted_in_projects(self):
+    def test_checks_are_always_on_with_no_switch_and_any_write_role_may_ask_again(self):
+        state = secrets_api.secrets_settings(self.ctx(self.member), self.project.slug)
+        self.assertEqual((state['validation']['enabled'], state['validation']['always_on']), (True, True))
         with self.assertRaises(ApiError) as caught:
-            secrets_api.set_secrets_settings(self.ctx(self.member), self.project.slug, {'validation': {'enabled': True}})
-        self.assertEqual(caught.exception.status, 403)
-        admin = User.objects.create_user('o-api', password='x')
-        OrgMembership.objects.create(user=admin, org=self.org, role='admin')
+            secrets_api.set_secrets_settings(self.ctx(self.member), self.project.slug, {'validation': {'enabled': False}})
+        self.assertEqual(caught.exception.status, 410)
         with self.assertRaises(ApiError) as caught:
-            secrets_api.request_validation(self.ctx(admin), self.project.slug, self.row.pk)
-        self.assertEqual(caught.exception.status, 409)  # off for this project
-        state = secrets_api.set_secrets_settings(self.ctx(admin), self.project.slug,
-                                                 {'validation': {'enabled': True, 'attestation': secrets_validation.ATTESTATION}})
-        self.assertTrue(state['validation']['enabled'])
-        with mock.patch('agentapi.sentinel_broker.any_scanner_for', return_value=True), \
+            secrets_api.request_validation(self.ctx(self.auditor), self.project.slug, self.row.pk)
+        self.assertEqual(caught.exception.status, 403)  # a read-only role
+        with mock.patch('agentapi.sentinel_broker.any_scanner_for', return_value=True) as any_scanner, \
                 mock.patch('cveFeed.tasks.secrets_validate_hosts.apply_async') as queued:
-            out = secrets_api.request_validation(self.ctx(admin), self.project.slug, self.row.pk)
+            out = secrets_api.request_validation(self.ctx(self.member), self.project.slug, self.row.pk)
         self.assertEqual(out['hosts'], ['www.example.com'])
-        queued.assert_called_once_with(args=[self.project.pk, ['www.example.com'], admin.pk])
+        queued.assert_called_once_with(args=[self.project.pk, ['www.example.com'], self.member.pk])
+        self.assertNotIn('builtin_only', any_scanner.call_args.kwargs)  # any Sentinel validates
 
     def test_search_finds_the_hosts_that_serve_a_counting_secret(self):
         admin = User.objects.create_superuser('root-api', password='x')
@@ -104,11 +104,12 @@ class ApiTests(Base):
             inv.set_status(SecretFinding.objects.get(), 'false_positive', admin)
         self.assertEqual(hits('secret:any'), [])
 
-    def test_the_mcp_tools_are_listed_and_say_no_value_is_returned(self):
+    def test_the_mcp_tools_are_listed_and_say_where_the_value_is(self):
         tools = {name: (desc, write) for name, desc, _schema, _fn, write in mcp.TOOLS}
         for name in ('list_secrets', 'get_secret', 'set_secret_status', 'request_secret_validation'):
             self.assertIn(name, tools)
-            self.assertRegex(tools[name][0], r'[Nn]ever returns? (a|the) value')
+        self.assertRegex(tools['list_secrets'][0], r'[Nn]ever returns? (a|the) value')
+        self.assertIn('full value', tools['get_secret'][0])
         self.assertFalse(tools['list_secrets'][1])
         self.assertTrue(tools['set_secret_status'][1])
 

@@ -183,6 +183,12 @@ class BuiltinScannerComposeTests(unittest.TestCase):
         self.assertIn('scanner_bootstrap:/bootstrap:ro', self.scanner['volumes'])
         self.assertNotIn('entrypoint', self.scanner)
 
+    def test_the_interactsh_setting_reaches_the_scanner(self):
+        # audit N1: the out-of-band templates call back to the server .env names, or to nuclei's public pool when it names none
+        env = self.scanner['environment']
+        self.assertEqual(env['CVENGINE_INTERACTSH_SERVER'], '${CVENGINE_INTERACTSH_SERVER:-}')
+        self.assertEqual(env['CVENGINE_INTERACTSH_TOKEN'], '${CVENGINE_INTERACTSH_TOKEN:-}')
+
     def test_the_health_check_and_restart_policy_restart_a_wedged_scanner(self):
         self.assertEqual(self.scanner['healthcheck']['test'], ['CMD', 'python3', '-m', 'client.control', 'health'])
         self.assertEqual(self.scanner['healthcheck']['start_period'], '10m')

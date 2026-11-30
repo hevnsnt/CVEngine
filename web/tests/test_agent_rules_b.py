@@ -515,19 +515,14 @@ class PersonOnlyCapabilitiesTests(TestCase):
         reset_rates(self.tokens)
         self.root_token = self.tokens['root']
 
-    def test_secret_validation_cannot_be_switched_on_by_a_token_but_can_be_switched_off(self):
-        from cveFeed import secrets_validation
-        from cveFeed.models import ProjectSettings
+    def test_secret_checks_have_no_switch_for_a_token_or_a_person(self):
+        """Every found credential is checked by default (cveFeed.secrets_validation): there is nothing for a token to switch on, or a person."""
         from tests.test_agentapi import call
         url = '/api/v1/projects/sen-a/secrets/settings'
-        on = {'validation': {'enabled': True, 'attestation': secrets_validation.ATTESTATION}}
-        status, out = call(self.root_token, 'PUT', url, on)
-        self.assertEqual(status, 403, out)
-        self.assertIn('person', json.dumps(out))
-        self.assertFalse(ProjectSettings.objects.filter(project=self.pa, secrets_validation=True).exists())
-        self.assertEqual(call(self.root, 'PUT', url, on)[0], 200)  # a person
-        self.assertEqual(call(self.root_token, 'PUT', url, {'validation': {'enabled': False}})[0], 200)
-        self.assertFalse(ProjectSettings.objects.get(project=self.pa).secrets_validation)
+        for who in (self.root_token, self.root):
+            self.assertEqual(call(who, 'PUT', url, {'validation': {'enabled': False}})[0], 410)
+        status, out = call(self.root_token, 'GET', url)
+        self.assertEqual((status, out['validation']['enabled']), (200, True))
 
     def test_an_internal_range_cannot_be_declared_by_a_token_but_can_be_removed(self):
         from cveFeed.models import InternalRange

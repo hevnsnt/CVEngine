@@ -78,7 +78,9 @@ class VersionTests(SimpleTestCase):
             self.assertEqual(secrets_validation.builtin_reported_version(), '')
         self.assertEqual(secrets_validation.target_fields(False)['validate_kingfisher'], None)
 
-    def test_a_result_keeps_its_outcomes_only_from_the_version_the_task_named(self):
+    def test_a_result_keeps_its_outcomes_only_from_a_reviewed_version(self):
+        """A Sentinel validates on the version the task names or on its own image's pin, so any reviewed version's outcomes are kept, and only
+        those."""
         for version in self.versions:
             target = {'validate': True, 'validate_kingfisher': version}
             self.assertTrue(secrets_validation.ran_reviewed_version(target, {'stats': {'kingfisher_version': version}}))
@@ -86,7 +88,7 @@ class VersionTests(SimpleTestCase):
             self.assertFalse(secrets_validation.ran_reviewed_version(target, {'stats': {}}))
             self.assertFalse(secrets_validation.ran_reviewed_version(target, {}))
         old, new = self.versions[0], self.versions[-1]
-        self.assertFalse(secrets_validation.ran_reviewed_version({'validate_kingfisher': old}, {'stats': {'kingfisher_version': new}}))
+        self.assertTrue(secrets_validation.ran_reviewed_version({'validate_kingfisher': old}, {'stats': {'kingfisher_version': new}}))
         self.assertFalse(secrets_validation.ran_reviewed_version({'validate_kingfisher': '9.9.9'}, {'stats': {'kingfisher_version': '9.9.9'}}))
 
 

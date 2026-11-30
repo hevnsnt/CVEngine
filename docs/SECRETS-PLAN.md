@@ -7,6 +7,28 @@ credential, the shared code lives in `cvengine_scanner`, and the server decides 
 Slice S0 is a data-handling bug fix, not a Kingfisher feature, and is not part of this branch's work: its first half (stop secrets reaching the AI provider,
 gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its at-rest masking half is planned for 1.3.3 or 1.4 (section 12).
 
+### Since the credential triage change (supersedes 5.2, 5.3 and 5.5, and the notes on `value_enc` and validating tasks below)
+
+The owner decided on 2026-11-30 that cvENGINE checks and keeps what it finds, for the defenders who run it on their own organisation. What
+holds now is in [SECRETS.md](SECRETS.md); in short:
+
+- **Validation is on by default** for every project except a bug bounty one, with no project switch and no attestation, on **any Sentinel**
+  (the broker no longer holds a validating task to the built-in scanner). The Sentinel runs Kingfisher once with its validators on (contract 12)
+  for every rule that has a validator; an outcome is kept only from a reviewed Kingfisher version, never for a custom rule. The per-rule
+  allow-list remains as the list an older Sentinel's second pass loads and as the reviewed hashes CI recomputes.
+- **The access map is in**: the validating pass runs `--blast-radius`, and a credential validated active carries Kingfisher's access summary
+  (account, identity, permission counts by level, resource count, never resource names). The fourth lock of 5.2 is not built.
+- **Triage** (`cveFeed/secret_triage.py`): active with broad access is Fire (critical, emergency email); other active is high; restricted or
+  unusable (revoked or expired, a Google API key limited to its owner's referrer, address or app, an expired token, a publishable key with
+  nothing to check) is closed as a false positive: not shown, counted, scored, put in Situations or emailed, kept in history. `inactive` is now a
+  quiet status too.
+- **The value is stored** (`SecretFinding.value`, `EncryptedTextField`, the field key), with no purge, and shown with a Copy button to anyone who
+  can see the finding, and in the REST and MCP detail (each read audited as `secrets.reveal`). Emails, reports and exports show the mask and a
+  link to the finding. 5.5's "masked everywhere else" now applies to those surfaces only.
+- **Rate limit and log**: one validation request a second per scan, no retry; a host is validated when it serves an unanswered secret, else at
+  most once per `CVENGINE_TTL_SECRETS_VALIDATE`; every request and answer is in the audit log.
+- The update step `recheck_secrets` re-triages the stored rows and queues a validating scan of every host that serves an open secret.
+
 ### Built in 1.4: where the code differs from the plan
 
 - **Where the code is.** Server: `cveFeed/secrets_catalog.py` (mapping, masks, severity), `secrets_inventory.py` (fingerprint key, `record`,
@@ -14,7 +36,7 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
   locks), `secret_rules.py` (custom rules and skip lists), `agentapi/secrets_api.py` (REST and MCP), `static/cve/secrets.js` (the Secrets page),
   the backfill `backfill_secrets_inventory` and migration `cveFeed.0147`. Sentinel: `cvengine_scanner/secrets.py` and `client/tools.py
   run_secrets_scan`.
-- **No `value_enc`.** Re-validation from a stored value is deferred to 1.5 (section 12), and validation happens in the built-in scanner while it
+- **No `value_enc` (superseded: the value is stored now, see above).** Re-validation from a stored value is deferred to 1.5 (section 12), and validation happens in the built-in scanner while it
   holds the value (5.2), so nothing in 1.4 would read a stored copy. Storing one anyway would only add exposure; the column is left out, and
   with it the 30-day purge. 1.5 adds it with the feature that reads it.
 - **The 7-day validation limit is per host, not per secret.** The scanner cannot compute the inventory's keyed fingerprint (it has no install
@@ -22,7 +44,7 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
   a person's "Validate now" ignores the window. Kingfisher itself validates each distinct value once per run.
 - **Settings names.** The ledger services are `secrets-scan` and `secrets-validate`, so the windows are `CVENGINE_TTL_SECRETS_SCAN` and
   `CVENGINE_TTL_SECRETS_VALIDATE` (the ledger derives the variable from the service name).
-- **Validating tasks.** A `secrets_scan` task with `validate: true` is held to the built-in scanner the same way signed-in work is
+- **Validating tasks (superseded: any Sentinel validates now, see above).** A `secrets_scan` task with `validate: true` is held to the built-in scanner the same way signed-in work is
   (`sentinel_broker.validating`): refused to any other Sentinel, left out of its queue, and not counted against another Sentinel's slots. The task
   also names a Kingfisher version the allow-list was reviewed for (`validate_kingfisher`): the one the built-in scanner reports in its
   `tool_versions` when that is a reviewed version (`kingfisher_versions` in the allow-list holds more than one, so a scanner that has not updated
@@ -188,7 +210,7 @@ Existing safety machinery this plan reuses:
   - `sourceMappingURL` targets on the same origin as their script.
   Caps: 8 scripts per host, 2 MB per script, 8 MB per map, 32 MB in total per task.
 
-### 5.2 Validation (off by default; three locks)
+### 5.2 Validation (as planned for 1.4: off by default, three locks; superseded, see the top of this document)
 
 1. **Project opt-in** `secrets_validation`. Only an Org Owner or App Admin can turn it on. The switch shows the attestation "the targets of this project and
    the cloud and SaaS accounts behind them are ours, and we authorise read-only credential checks against them". Who accepted it and the attestation text are

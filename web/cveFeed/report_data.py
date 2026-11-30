@@ -724,7 +724,7 @@ def _risk_tiers(rows, ids):
     if not rows or not ids:
         return
     from cveFeed import situations
-    tiers = dict(situations._hygiene(sorted(ids)).filter(pk__in=sorted({r['_obj'].pk for r in rows})).values_list('pk', 'tier'))
+    tiers = situations.hygiene_tiers(ids, [r['_obj'].pk for r in rows])
     for r in rows:
         r['tier'] = tiers.get(r['_obj'].pk, 0) or 0
 
@@ -754,10 +754,15 @@ def risk_sort_key(tier, heat, sev, hosts):
     return (-(tier or 0), -(heat or 0), -(sev or 0), -(hosts or 0))
 
 
+def risk_order_key(tier, heat, sev, hosts, title):
+    """``risk_sort_key`` with the title as the last key, so two findings that tie on every risk figure come in one order on every surface (the
+    PDF's issues and the email's top findings): a tie broken by how each surface happened to read its rows would let the two lists disagree."""
+    return (*risk_sort_key(tier, heat, sev, hosts), ' '.join(str(title or '').split()).lower())
+
+
 def risk_key(issue):
-    """The order of the issues: ``risk_sort_key``, then the strength of the basis, CVSS and the title so the order is total."""
-    return (*risk_sort_key(issue['tier'], issue['heat_n'], issue['sev'], issue['host_count']), BASIS.index(issue['basis']), -(issue['cvss'] or 0),
-            issue['title'].lower())
+    """The order of the issues: ``risk_order_key``, then the strength of the basis and CVSS so the order is total."""
+    return (*risk_order_key(issue['tier'], issue['heat_n'], issue['sev'], issue['host_count'], issue['title']), BASIS.index(issue['basis']), -(issue['cvss'] or 0))
 
 
 def _issues(rows):
@@ -1291,21 +1296,23 @@ def _secrets(project, names, include_closed):
     """``(total, rows)``: the project's exposed secrets (cveFeed.secrets_inventory), worst first, at most MAX_SECRETS. Masked values only: the
     report never holds a secret. For a host report, the ones that host serves."""
     from agentapi import services as svc
-    from cveFeed import secrets_catalog, secrets_inventory
+    from cveFeed import mailer, secret_triage, secrets_catalog, secrets_inventory
     from cveFeed.models import SecretFinding
-    qs = svc._scoped(SecretFinding.objects.all(), project, 'project')
+    qs = svc._scoped(SecretFinding.objects.all(), project, 'project').select_related('project')
     if not include_closed:
         qs = qs.exclude(status__in=secrets_catalog.QUIET_STATUSES)
     if names is not None:
         qs = qs.filter(occurrences__host__in=sorted(names), occurrences__retired_at__isnull=True).distinct()
     total = qs.count()
     rows = []
+    base = mailer.base_url() if total else ''
     for s in qs.order_by('-severity', '-last_seen', 'id')[:MAX_SECRETS]:
         kind = secrets_inventory.kind_of(s)
         hosts = sorted(set(s.occurrences.filter(retired_at__isnull=True).values_list('host', flat=True)))
         rows.append({'severity': secrets_catalog.LEVELS[max(0, min(4, s.severity))], 'label': clean(kind.label, 120), 'masked': clean(s.masked, 80),
                      'class': secrets_catalog.CLASS_WORDS.get(s.klass, ''), 'status': s.status.replace('_', ' '), 'basis': clean(s.severity_basis, 300),
-                     'remediation': clean(kind.remediation, 400), 'hosts': ', '.join(clean(h, 120) for h in hosts[:5]) + (f' and {len(hosts) - 5} more' if len(hosts) > 5 else '')})
+                     'remediation': clean(kind.remediation, 400), 'hosts': ', '.join(clean(h, 120) for h in hosts[:5]) + (f' and {len(hosts) - 5} more' if len(hosts) > 5 else ''),
+                     'link': secret_triage.link(s.project.slug, s.pk, base)})  # the mask and a link to the finding, never the value
     return total, rows
 
 
