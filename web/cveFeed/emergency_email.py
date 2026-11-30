@@ -1,0 +1,406 @@
+"""Emergency emails: an email to a project's people when a CVE turns fire on one of its hosts (docs/NOTIFICATIONS.md).
+
+The events are the fire pages of ``cveFeed.notify``: a new fire-tier match, a match that evidence confirmed (``fire_confirmed``), a proven match whose
+CVE joined the KEV or gained a known exploit (``cves_turned_hot``), and a template test that confirmed a host vulnerable (``template_hits``). Each
+page claims its matches once per heat rule before it sends, and ``record`` is called with what that page claimed, so a rescan, a heat policy switch
+or a backlog never makes a second email about the same match. A match a person re-rated by hand is not emailed: the person who raised it knows.
+
+``record`` only writes an ``EmergencyAlert`` row per project (it never sends and never raises). The beat task ``send_emergency_emails`` runs
+``send_due`` every minute:
+
+- an event waits until its project has had no new event for ``HOLD`` (at most ``MAX_WAIT`` after the first), so a burst becomes one email;
+- up to ``DIGEST_AFTER`` waiting events of a project go as one email each; more than that go as one summary;
+- a project gets at most ``MAX_PER_HOUR`` emails an hour; what arrives beyond that waits and goes as one summary when the hour allows.
+
+Who gets it: the project's people (its members and the members of its organization), active, with an email address, who have not turned
+emergency emails off (``AlertPreference``), plus the extra addresses set for the project that have not unsubscribed. An App Admin is emailed
+only for a project with no people of its own, so a server run by one person still hears about its hosts. Nothing is sent while outgoing mail
+is off (Settings, Email) or the project has switched emergency emails off; such events are marked skipped and never sent later.
+
+Each message names one project's CVEs and hosts only, goes to one address, and carries its own unsubscribe link (``/unsubscribe/em.<token>/``,
+the page of the email reports) and the List-Unsubscribe headers.
+"""
+import hashlib
+import logging
+import re
+from datetime import timedelta
+
+from django.core import signing
+from django.db import transaction
+from django.db.models import Q
+from django.template.loader import render_to_string
+from django.urls import reverse
+from django.utils import timezone
+
+from cveFeed import mailer
+
+logger = logging.getLogger(__name__)
+
+HOLD = timedelta(minutes=2)  # a project's events wait until it has been quiet this long, so a burst becomes one email
+MAX_WAIT = timedelta(minutes=10)  # ...but never longer than this after the first of them
+DIGEST_AFTER = 3  # more waiting events than this in one project go as one summary
+MAX_PER_HOUR = 4  # emails per project per hour; the rest wait and go as one summary
+MAX_RECIPIENTS = 50  # addresses one email goes to
+MAX_EXTRA = 10  # extra addresses a project may add beside its people
+MAX_ATTEMPTS = 3  # sends of an event that reached nobody for a passing reason (the mail server was down)
+KEEP = 20  # CVEs and hosts stored per event
+SHOWN = 5  # CVEs and hosts named in an email; the count says the rest
+KEEP_DAYS = 30  # events are deleted after this many days
+STUCK_AFTER = timedelta(hours=1)  # a send still running after this lost its worker: it is never retried, so nobody gets it twice
+SALT = 'cvengine.emergency-unsubscribe'
+TOKEN_PREFIX = 'em.'
+REASONS = {
+    'new': 'A new match puts this on your hosts at fire: the CVE is exploited or has a known exploit, and the scan found evidence of the flaw.',
+    'confirmed': 'New evidence confirmed the flaw on these hosts, so they are now fire.',
+    'turned_hot': 'The CVE just joined the CISA KEV list or gained a known exploit, and it was already proven on these hosts.',
+    'template': 'A template test confirmed these hosts are vulnerable.',
+}
+_SAFE = re.compile(r'[^A-Za-z0-9.:_-]')
+_LABEL = re.compile(r'[\x00-\x1f\x7f]+')
+
+
+def _clean(value, limit=100):
+    return _SAFE.sub('?', str(value))[:limit]
+
+
+def _label(value, limit=80):
+    return _LABEL.sub(' ', str(value)).strip()[:limit]
+
+
+# Recording an event.
+
+def _enabled_projects(project_ids):
+    from cveFeed.models import ProjectSettings
+    off = set(ProjectSettings.objects.filter(project_id__in=project_ids, emergency_email=False).values_list('project_id', flat=True))
+    return [p for p in project_ids if p not in off]
+
+
+def _store(kind, triples):
+    """One ``EmergencyAlert`` per project from ``triples`` of (project id, CVE id, host name). Returns how many were written."""
+    from cveFeed.models import CVEEntry, EmergencyAlert
+    by_project = {}
+    for project_id, cve, host in triples:
+        if project_id and cve and host:
+            by_project.setdefault(project_id, []).append((str(cve).upper(), str(host)))
+    projects = _enabled_projects(list(by_project))
+    if not projects:
+        return 0
+    wanted = {cve for p in projects for cve, _h in by_project[p]}
+    info = {c: (cvss or 0, bool(kev), bool(exploit)) for c, cvss, kev, exploit in
+            CVEEntry.objects.filter(cve_id__in=wanted).values_list('cve_id', 'cvss', 'kev', 'exploit_db')}
+    written = 0
+    for project_id in projects:
+        pairs = list(dict.fromkeys(by_project[project_id]))
+        pairs.sort(key=lambda pair: (-float(info.get(pair[0], (0, False, False))[0] or 0), pair[0], pair[1]))
+        cves = list(dict.fromkeys(c for c, _h in pairs))
+        hosts = list(dict.fromkeys(h for _c, h in pairs))
+        EmergencyAlert.objects.create(project_id=project_id, kind=kind, cve_ids=cves[:KEEP], hosts=hosts[:KEEP],
+                                      kev=any(info.get(c, (0, False, False))[1] for c in cves),
+                                      exploit=any(info.get(c, (0, False, False))[2] for c in cves),
+                                      match_count=len(pairs), host_count=len(hosts))
+        written += 1
+    return written
+
+
+def record(kind, match_ids):
+    """Record the CVE matches a fire page just claimed (``match_ids``) as one event per project. Never raises."""
+    try:
+        from cveFeed.models import CVEMatch
+        ids = sorted({int(i) for i in match_ids or () if i})
+        if not ids:
+            return 0
+        rows = (CVEMatch.objects.filter(pk__in=ids, subdomain__isnull=False)
+                .values_list('subdomain__target_domain__project_id', 'cve_entry__cve_id', 'subdomain__name'))
+        return _store(kind, rows)
+    except Exception as exc:  # noqa: BLE001 - an emergency email never stops the page it rides on
+        logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
+        return 0
+
+
+def record_hits(hits):
+    """Record template hits, each (CVE id, host, project id), as one event per project. Never raises."""
+    try:
+        from cveFeed.models import EmergencyAlert
+        triples = [(project, str(cve).upper(), str(host)) for cve, host, project in hits or () if project]
+        if not triples:
+            return 0
+        # a template hit is not claimed like a match: a re-test of the same CVE on the same host must not email again within KEEP_DAYS
+        seen = set()
+        for project, cves, hosts in (EmergencyAlert.objects.filter(kind='template', project_id__in={p for p, _c, _h in triples},
+                                                                   created_at__gte=timezone.now() - timedelta(days=KEEP_DAYS))
+                                     .values_list('project_id', 'cve_ids', 'hosts')):
+            if len(cves) == 1:
+                seen |= {(project, cves[0], h) for h in hosts}
+            elif len(hosts) == 1:
+                seen |= {(project, c, hosts[0]) for c in cves}
+        return _store('template', [t for t in triples if t not in seen])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
+        return 0
+
+
+# Who gets it.
+
+def _hash(email):
+    return hashlib.sha256(email.strip().lower().encode('utf-8')).hexdigest()[:20]
+
+
+def people(project):
+    """The active users who may receive the project's emergency emails before any opt-out: its members and its organization's members, or the
+    App Admins when it has none."""
+    from django.contrib.auth.models import User
+    members = Q(project_memberships__project=project)
+    if project.org_id:
+        members |= Q(org_memberships__org_id=project.org_id)
+    users = list(User.objects.filter(members, is_active=True).distinct().order_by('pk'))
+    if not users:
+        users = list(User.objects.filter(is_active=True, is_superuser=True).order_by('pk'))
+    return users
+
+
+def recipients(project, settings_row=None):
+    """``[(email, user or None)]``: who an emergency email of ``project`` goes to now, at most MAX_RECIPIENTS, one entry per address."""
+    from cveFeed.models import AlertPreference, ProjectSettings
+    row = settings_row if settings_row is not None else ProjectSettings.objects.filter(project=project).first()
+    users = people(project)
+    off = set(AlertPreference.objects.filter(user__in=users, emergency_email=False).values_list('user_id', flat=True))
+    out = {}
+    for user in users:
+        email = (user.email or '').strip()
+        if user.pk not in off and mailer.EMAIL_RE.match(email) and email.lower() not in out:
+            out[email.lower()] = (email, user)
+    opted_out = {str(e).lower() for e in ((row.emergency_opted_out if row else None) or [])}
+    for email in (row.emergency_recipients if row else None) or []:
+        email = str(email).strip()
+        if mailer.EMAIL_RE.match(email) and email.lower() not in out and email.lower() not in opted_out:
+            out[email.lower()] = (email, None)
+    return list(out.values())[:MAX_RECIPIENTS]
+
+
+# Unsubscribe links.
+
+def unsubscribe_token(project, email, user=None):
+    """A person's link turns their emergency emails off everywhere (My account turns them back on); an extra address's link takes it off the
+    project's list. The token names the address by a hash, so a changed account address voids old links."""
+    data = {'u': user.pk, 'r': _hash(email)} if user is not None else {'p': project.pk, 'r': _hash(email)}
+    return TOKEN_PREFIX + signing.dumps(data, salt=SALT, compress=True)
+
+
+def unsubscribe_url(project, email, user=None):
+    return f'{mailer.base_url()}{reverse("report_unsubscribe", args=[unsubscribe_token(project, email, user)])}'
+
+
+def read_token(token):
+    """``('user', user, email)`` or ``('extra', project, email)`` for a valid token, else None."""
+    from django.contrib.auth.models import User
+
+    from cveFeed.models import ProjectSettings
+    if not str(token).startswith(TOKEN_PREFIX):
+        return None
+    try:
+        data = signing.loads(str(token)[len(TOKEN_PREFIX):600], salt=SALT)
+        if 'u' in data:
+            user = User.objects.filter(pk=int(data['u'])).first()
+            if user is None or not user.email or _hash(user.email) != data.get('r'):
+                return None
+            return 'user', user, user.email
+        row = ProjectSettings.objects.select_related('project').filter(project_id=int(data['p'])).first()
+    except (signing.BadSignature, KeyError, TypeError, ValueError):
+        return None
+    if row is None:
+        return None
+    email = next((e for e in row.emergency_recipients or [] if _hash(str(e)) == data.get('r')), None)
+    return ('extra', row.project, email) if email else None
+
+
+def unsubscribe(found):
+    """Apply a valid token's opt-out. Returns the sentence the page shows."""
+    from cveFeed.models import AlertPreference, ProjectSettings
+    kind, owner, email = found
+    if kind == 'user':
+        AlertPreference.objects.update_or_create(user=owner, defaults={'emergency_email': False})
+        _audit(None, 'emergency_email.unsubscribe', email, who='member')
+        return 'You will not get emergency emails any more. You can turn them back on under My account.'
+    with transaction.atomic():
+        row = ProjectSettings.objects.select_for_update().get(project=owner)
+        if email in (row.emergency_recipients or []):
+            row.emergency_recipients = [e for e in row.emergency_recipients if e != email]
+            row.emergency_opted_out = [*(row.emergency_opted_out or []), email][-50:]
+            row.save(update_fields=['emergency_recipients', 'emergency_opted_out', 'updated_at'])
+    _audit(owner, 'emergency_email.unsubscribe', email, who='extra address')
+    return f'This address will not get the emergency emails of {owner.name} any more.'
+
+
+def _audit(project, action, email, **detail):
+    try:
+        from dashboard.models import AuditLog
+        AuditLog.objects.create(actor=None, actor_name=email[:150], action=action, target=(project.name if project else 'emergency emails')[:300],
+                                org_id=project.org_id if project else None, detail={'project': project.pk if project else None, **detail})
+    except Exception as exc:  # noqa: BLE001 - the opt-out itself is saved; the trail is best effort
+        logger.warning('could not audit an emergency email opt-out (%s)', type(exc).__name__)
+
+
+# The email.
+
+def _more(items, total):
+    shown = [str(i) for i in items[:SHOWN]]
+    rest = max(0, total - len(shown))
+    return shown, rest
+
+
+def content(project, events):
+    """The words of one email about ``events`` (one event, or several as a summary): a dict for the templates, with ``subject``."""
+    cves = list(dict.fromkeys(c for e in events for c in e.cve_ids))
+    hosts = list(dict.fromkeys(h for e in events for h in e.hosts))
+    host_total = events[0].host_count if len(events) == 1 else len(hosts)  # a summary counts the hosts its events name
+    cve_total = len(cves)
+    name = _label(project.name)
+    hosts_word = f'{host_total} host{"" if host_total == 1 else "s"}'
+    if len(events) > 1:
+        subject = f'Emergency: {len(events)} fire events in {name}'
+        headline = f'{len(events)} fire events in {name}'
+        reasons = list(dict.fromkeys(REASONS.get(e.kind, '') for e in events))
+    elif cve_total == 1:
+        subject = f'Emergency: {_clean(cves[0])} on {hosts_word} in {name}'
+        headline = f'{_clean(cves[0])} is fire on {hosts_word}'
+        reasons = [REASONS.get(events[0].kind, '')]
+    else:
+        subject = f'Emergency: {cve_total} fire-tier CVEs on {hosts_word} in {name}'
+        headline = f'{cve_total} fire-tier CVEs on {hosts_word}'
+        reasons = [REASONS.get(events[0].kind, '')]
+    flags = [text for on, text in ((any(e.kev for e in events), 'On the CISA KEV list'), (any(e.exploit for e in events), 'Known exploit')) if on]
+    shown_cves, more_cves = _more([_clean(c) for c in cves], cve_total)
+    shown_hosts, more_hosts = _more([_clean(h, 200) for h in hosts], host_total)
+    from urllib.parse import quote
+    base = mailer.base_url()
+    link = f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else '')
+    return {'subject': _label(subject, 200), 'headline': headline, 'project': name, 'reasons': [r for r in reasons if r], 'flags': flags,
+            'cves': shown_cves, 'more_cves': more_cves, 'hosts': shown_hosts, 'more_hosts': more_hosts, 'link': link,
+            'summary': len(events) > 1, 'events': len(events), 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
+
+
+def _messages(cfg, project, events, people_):
+    words = content(project, events)
+    list_id = f'"cvENGINE emergency emails" <emergency-{project.pk}.{words["instance"].replace(":", ".")}>'
+    out = []
+    for email, user in people_:
+        url = unsubscribe_url(project, email, user)
+        ctx = {**words, 'unsubscribe_url': url, 'member': user is not None}
+        message = mailer.digest_message(cfg, email, words['subject'], render_to_string('cveFeed/email/emergency.txt', ctx),
+                                        render_to_string('cveFeed/email/emergency.html', ctx), url, list_id)
+        message.extra_headers['X-Priority'] = '1'
+        out.append(message)
+    return out
+
+
+# The beat.
+
+def _due(rows, now):
+    """True when a project's waiting events (oldest first) should go now: quiet for HOLD, or the first has waited MAX_WAIT."""
+    return rows[-1].created_at <= now - HOLD or rows[0].created_at <= now - MAX_WAIT
+
+
+def _sent_last_hour(project_id, now):
+    """Emails the project got in the last hour: one per event sent alone, one per summary (its events share one ``sent_at``)."""
+    from cveFeed.models import EmergencyAlert
+    recent = EmergencyAlert.objects.filter(project_id=project_id, sent_at__gte=now - timedelta(hours=1))
+    return recent.filter(status__in=('sent', 'sending')).count() + recent.filter(status='digested').values('sent_at').distinct().count()
+
+
+def _finish(ids, status, now, detail='', recipients_=0, sent_at=None):
+    from cveFeed.models import EmergencyAlert
+    EmergencyAlert.objects.filter(pk__in=ids).update(status=status, detail=detail[:200], recipients=recipients_, sent_at=sent_at)
+
+
+def _send_group(cfg, project, rows, status, now):
+    """Send one email about ``rows`` (claimed as ``sending``) to every recipient and record the outcome. Returns the status written."""
+    from cveFeed.models import EmergencyAlert
+    ids = [r.pk for r in rows]
+    people_ = recipients(project)
+    if not people_:
+        _finish(ids, 'skipped', now, 'no one to send to: every person turned emergency emails off or has no email address')
+        return 'skipped'
+    results = mailer.send_many(_messages(cfg, project, rows, people_), cfg)
+    sent = sum(1 for ok, _e, _t in results if ok)
+    if sent:
+        failed = len(results) - sent
+        detail = '' if not failed else f'{failed} of {len(results)} addresses failed: {next(e for ok, e, _t in results if not ok)}'
+        _finish(ids, status, now, detail, sent, now)
+        _activity(project, rows, sent)
+        return status
+    error = next((e for ok, e, _t in results if not ok), 'the message could not be sent')
+    transient = any(t for ok, _e, t in results if not ok)
+    attempts = max(r.attempts for r in rows) + 1
+    if transient and attempts < MAX_ATTEMPTS:  # nothing was delivered: put them back, the next run tries again
+        EmergencyAlert.objects.filter(pk__in=ids).update(status='pending', attempts=attempts, detail=error[:200], sent_at=None)
+        return 'retry'
+    EmergencyAlert.objects.filter(pk__in=ids).update(attempts=attempts)
+    _finish(ids, 'failed', now, error)
+    return 'failed'
+
+
+def _activity(project, rows, sent):
+    try:
+        from cveFeed import activity
+        what = 'summary' if len(rows) > 1 else 'email'
+        activity.log('emergency_email', f'Emergency {what} sent to {sent} address{"" if sent == 1 else "es"}', project=project.pk)
+    except Exception:  # noqa: BLE001 - the activity line is a courtesy
+        pass
+
+
+def _claim(rows, now):
+    """Move ``rows`` from pending to sending (with ``sent_at`` now, which also counts them against the hourly limit). Returns the rows this call took."""
+    from cveFeed.models import EmergencyAlert
+    ids = [r.pk for r in rows]
+    EmergencyAlert.objects.filter(pk__in=ids, status='pending').update(status='sending', sent_at=now)
+    return [r for r in EmergencyAlert.objects.filter(pk__in=ids, status='sending', sent_at=now).order_by('created_at', 'id')]
+
+
+def send_due(now=None):
+    """Send the emergency emails whose time has come. Returns counts by outcome. One run at a time (the task holds a cache lock)."""
+    from dashboard.models import Project
+
+    from cveFeed.models import EmergencyAlert, ProjectSettings
+    now = now or timezone.now()
+    out = {'sent': 0, 'digested': 0, 'skipped': 0, 'failed': 0, 'retry': 0, 'waiting': 0}
+    EmergencyAlert.objects.filter(created_at__lt=now - timedelta(days=KEEP_DAYS)).delete()
+    EmergencyAlert.objects.filter(status='sending', sent_at__lt=now - STUCK_AFTER).update(
+        status='failed', detail='interrupted while sending; not retried so nobody gets it twice')
+    cfg = mailer.row()
+    ready = mailer.ready(cfg)
+    project_ids = list(EmergencyAlert.objects.filter(status='pending').values_list('project_id', flat=True).distinct())
+    for project_id in project_ids:
+        rows = list(EmergencyAlert.objects.filter(status='pending', project_id=project_id).order_by('created_at', 'id'))
+        if not rows:
+            continue
+        ids = [r.pk for r in rows]
+        if not ready:
+            _finish(ids, 'skipped', now, 'outgoing mail is not set up (Settings, Email)')
+            out['skipped'] += len(ids)
+            continue
+        setting = ProjectSettings.objects.filter(project_id=project_id).first()
+        if setting is not None and not setting.emergency_email:
+            _finish(ids, 'skipped', now, 'emergency emails are off for this project')
+            out['skipped'] += len(ids)
+            continue
+        if not _due(rows, now):
+            out['waiting'] += len(ids)
+            continue
+        budget = MAX_PER_HOUR - _sent_last_hour(project_id, now)
+        if budget <= 0:
+            out['waiting'] += len(ids)
+            continue
+        project = Project.objects.filter(pk=project_id).first()
+        if project is None:
+            continue
+        rows = _claim(rows, now)
+        if not rows:
+            continue
+        if len(rows) > DIGEST_AFTER or len(rows) > budget:
+            result = _send_group(cfg, project, rows, 'digested', now)
+            out[result] = out.get(result, 0) + len(rows)
+        else:
+            for row in rows:
+                result = _send_group(cfg, project, [row], 'sent', now)
+                out[result] = out.get(result, 0) + 1
+    return out

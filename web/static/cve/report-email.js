@@ -328,6 +328,61 @@ function threatsCard(env) {
   return box;
 }
 
+// Emergency emails.
+
+/** The project's emergency emails (docs/NOTIFICATIONS.md): on or off, and extra addresses beside the project's people. Read from and saved to the
+ * project settings; a person without a write role sees the state only. */
+function emergencyCard(env, canManage) {
+  const box = el("div", "card report-emergency");
+  box.append(el("h2", "", `Emergency emails for ${env.scope.name}`),
+    el("p", "note", "An email to this project's people when a CVE turns fire on one of its hosts: exploited or with a known exploit, and proven on the host. One email per event, a summary when several arrive together, at most four an hour. Each person can turn them off under My account."));
+  const status = el("p", "note");
+  box.append(status);
+  const path = `/api/v1/projects/${encodeURIComponent(env.scope.slug)}/settings`;
+  api("GET", path).then((data) => {
+    const cfg = data.emergency_email || {};
+    const on = el("input", "", null, { type: "checkbox", id: "emergency-on" });
+    on.checked = !!cfg.enabled;
+    on.disabled = !canManage;
+    const row = el("label", "plan-opt", null, { for: "emergency-on" });
+    row.append(on, el("span", "", "Send emergency emails for this project"));
+    const extra = el("input", "", null, { type: "text", id: "emergency-extra", value: (cfg.recipients || []).join(", "), placeholder: "oncall@example.com", autocomplete: "off" });
+    extra.disabled = !canManage;
+    box.insertBefore(row, status);
+    box.insertBefore(field("Extra addresses (comma separated, at most 10)", extra), status);
+    const notes = [];
+    if (!cfg.mail_ready) notes.push(env.mailNote || "Outgoing mail is not set up, so nothing is sent.");
+    if (cfg.opted_out) notes.push(`${cfg.opted_out} extra address${cfg.opted_out === 1 ? "" : "es"} used the unsubscribe link.`);
+    if (!canManage) notes.push("Only project members with write access can change this.");
+    status.textContent = notes.join(" ");
+    if (!canManage) return;
+    const save = el("button", "btn sm", "Save", { type: "button" });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      const parsed = parseRecipients(extra.value, 10);
+      if (parsed.invalid.length || parsed.over.length) {
+        toast(parsed.invalid.length ? `Not an email address: ${parsed.invalid[0]}` : "At most 10 extra addresses.", true);
+        save.disabled = false;
+        return;
+      }
+      const recipients = parsed.valid;
+      try {
+        await api("PUT", path, { emergency_email: { enabled: on.checked, recipients } });
+        toast(on.checked ? "Emergency emails are on for this project." : "Emergency emails are off for this project.");
+      } catch (err) {
+        if (/used the unsubscribe link/.test(err.message) && (await ask("An address you added used the unsubscribe link before. Add it back?", { title: "Add the address back?", ok: "Add it back", danger: false }))) {
+          await api("PUT", path, { emergency_email: { enabled: on.checked, recipients, confirm_opted_out: true } }).then(() => toast("Saved")).catch((e) => toast(e.message, true));
+        } else {
+          toast(err.message, true);
+        }
+      }
+      save.disabled = false;
+    });
+    box.insertBefore(save, status);
+  }).catch((err) => { status.textContent = err.message; });
+  return box;
+}
+
 /**
  * Draws the tab into ``panel``. ``env``: {scopes, scope (the selected scope of the page), me_email, isAppAdmin, limits (from the scopes route)}.
  */
@@ -350,6 +405,7 @@ export async function emailTab(panel, env) {
     root.append(threatsCard(env));
     const mailNote = env.isAppAdmin ? "Outgoing mail is not set up. Set it up in Settings, Email." : "Outgoing mail is not set up. Ask an App Admin to set it up; email reports are kept and start sending once it is.";
     const local = { ...env, mail_ready: data.mail_ready, limits: data.limits || env.limits, mailNote, done: draw };
+    if (env.scope.kind === "project") root.append(emergencyCard({ ...env, mailNote }, !!data.can_create));
     if (!data.mail_ready) {
       root.append(emptyState({ icon: "report", tone: "warn", title: "Outgoing mail is not set up", body: mailNote.replace(/^Outgoing mail is not set up\. /, ""),
         actions: env.isAppAdmin ? [{ label: "Open Settings, Email", href: "/cve/settings/#email" }] : [] }));
