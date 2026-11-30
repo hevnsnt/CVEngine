@@ -234,7 +234,13 @@ class TopFindingTests(Base):
         _, text, html = report_digest.render(self.digest(), None, 'a@example.org', 'https://x/u/')
         self.assertIn('Dangling NS Records (NS records without SOA)', html)
         self.assertIn(': 7 hosts</span>', html)
-        self.assertIn(', +2 more', html)
+        self.assertIn('+2 more</a>', html)
+        # the row names five of seven hosts: its "+2 more" opens the Findings list holding all seven findings of the row
+        more = row['more_link']
+        self.assertIn('/cve/acme-web/vulns/?ids=', more)
+        self.assertEqual(len(more.split('ids=')[1].split('&')[0].split(',')), 7)
+        self.assertIn(f'href="{more}"', html.replace('&amp;', '&'))
+        self.assertIn(f'+2 more: {more}', text)
         self.assertIn('Dangling NS Records (NS records without SOA): 7 hosts\n  ns0.acme-web.test, ns1.acme-web.test', text)
         self.assertNotIn('with known impact', html)
 
