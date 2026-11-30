@@ -116,9 +116,9 @@ def tokens_create(request, ctx, **_):
             raise ApiError(409, f'You already have an API key named "{name}". Pick another name, or revoke the old one first.')
         if scope == auth.SCOPE_INVENTORY:  # a host reporter's token: one project, inventory reports only
             return inventory.create_token(ctx, str(data.get('project') or ''), name), 201
-        token, raw = create_token(ctx.user, name, read_only=bool(data.get('read_only')))
-        audit.record_for_user(ctx.user, 'token.create', ctx.user, token=token.prefix, read_only=token.read_only)
-        return {'id': token.id, 'name': token.name, 'read_only': token.read_only,
+        token, raw = create_token(ctx.user, name, read_only=bool(data.get('read_only')), scope=scope)
+        audit.record_for_user(ctx.user, 'token.create', ctx.user, token=token.prefix, read_only=token.read_only, scope=token.scope)
+        return {'id': token.id, 'name': token.name, 'read_only': token.read_only, 'scope': token.scope,
                 'token': raw, 'note': 'Store this now. It is not shown again.'}, 201
 
 
@@ -690,7 +690,7 @@ ROUTES = [
     ('POST', r'projects/(?P<slug>[-\w]+)/sentinel-tasks/(?P<task_id>\d+)/cancel', 'Cancel a queued or leased SentinelTask',
      lambda r, c, slug, task_id, **k: sentinels.cancel_task(c, slug, task_id)),
     ('GET', r'tokens', 'Your API tokens (session only)', tokens_list),
-    ('POST', r'tokens', 'Create an API token (session only); body {name, read_only} or {name, scope: "inventory", project} for a host reporter token that can only post that project\'s inventory', tokens_create),
+    ('POST', r'tokens', 'Create an API token (session only); body {name, read_only} or {name, scope: "inventory", project} for a host reporter token that can only post that project\'s inventory, or {name, scope: "findings", read_only} for an integration token that can only read findings and hosts and set remediation status and notes', tokens_create),
     ('DELETE', r'tokens/(?P<token_id>\d+)', 'Revoke a token (session only)', tokens_revoke),
 ]
 NO_TOKEN_ROUTES = ('sentinels/bootstrap',)  # authenticated by their own one-time secret, not a bearer token
