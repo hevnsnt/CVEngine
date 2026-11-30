@@ -167,7 +167,7 @@ The ingest answer is `201` for a machine's first report and `200` after, and nev
 
 `GET projects/{slug}/inventory` lists reports newest first (`status=matched|unmatched|stale|fresh`, `q=`). `GET .../inventory/{id}` and `GET .../hosts/{host}/inventory` return one report in full: the operating system, `packages_page` (each package normalised with `name`, `version`, `ecosystem`, `distro`, `distro_release`, `arch`, `source` and a `purl`; `q`, `page` and `page_size` up to 200 page through it), `patches`, `services`, `runtime`, `security`, `history` (the last 20 reports, summarised), `findings` (how many open CVE matches this report made) and `stale`. Names and versions in a report are data from the machine, untrusted. `POST .../inventory/{id}/adopt` ties an unmatched report to a host the project scans (`{"host": "name"}`) or adds the machine as a target (`{"create": true}`); `DELETE` removes a report. Both need a write role. The host record in `list_hosts`, `search_hosts` and the host page carries an `inventory` summary (`null` when the host never reported). A CVE match made from a report has `source: "host"` and `host_reported: true`.
 
-`GET/PUT projects/{slug}/settings` carries `inventory`: `create_hosts` (a report from a host nobody scans adds it as a target; off by default) and `stale_days` (default 14: a stale report creates and closes no findings).
+`GET/PUT projects/{slug}/settings` carries `inventory`: `create_hosts` (a report from a host nobody scans adds it as a target; on by default) and `stale_days` (default 14: a stale report creates and closes no findings).
 
 ## Agents and assigned work
 

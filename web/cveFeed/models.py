@@ -2010,9 +2010,10 @@ class ProjectSettings(models.Model):
 
     project = models.OneToOneField("dashboard.Project", on_delete=models.CASCADE, related_name="cve_settings")
     sla_days = models.JSONField(default=dict, blank=True)  # only the severities changed from DEFAULT_SLA_DAYS
-    # host inventory reports (cveFeed.host_inventory): whether a report from a host nobody scans yet may add it to the project (off:
-    # it waits for an administrator to adopt it), and how old a report may get before it stops creating findings
-    inventory_create_hosts = models.BooleanField(default=False, db_default=False)
+    # host inventory reports (cveFeed.host_inventory): whether a report from a host nobody scans yet may add it to the project (on by default since
+    # 0200, within ``agentapi.inventory._may_create``'s checks; off: it waits for an administrator to adopt it), and how old a report may get before
+    # it stops creating findings. A project with no row reads the default.
+    inventory_create_hosts = models.BooleanField(default=True, db_default=True)
     inventory_stale_days = models.PositiveSmallIntegerField(default=14, db_default=14)
     # opt-in secret validation (cveFeed.secrets_validation): read-only identity checks of found credentials, by the built-in scanner only, never for a
     # project in a bug bounty engagement. Who switched it on, when, and the attestation they accepted, word for word
@@ -2186,7 +2187,7 @@ class TailscaleLink(models.Model):
     ROUTING_CHOICES = (("auto", "this server's tailscale sidecar"), ("host", "already routed (the Docker host is on the tailnet)"))
     routing = models.CharField(max_length=8, choices=ROUTING_CHOICES, default="auto")  # how scans reach the tailnet; "host" is the operator's word
     scan_reachable = models.BooleanField(default=False)  # the scanner can reach this tailnet (checked at each sync); only then may its devices be scanned
-    auto_scan = models.BooleanField(default=False)  # queue the normal pipeline for new and changed devices
+    auto_scan = models.BooleanField(default=True, db_default=True)  # queue the normal pipeline for new and changed devices; only ever when scan_reachable (on by default since 0200)
     max_devices = models.PositiveIntegerField(default=100)  # most devices one sync imports or queues; the rest follow on the next run
     only_tags = models.JSONField(default=list, blank=True)  # import only devices carrying one of these tags (empty: any)
     skip_tags = models.JSONField(default=list, blank=True)  # never import devices carrying one of these tags

@@ -15,11 +15,14 @@ INCONCLUSIVE = {'vulnerable': None, 'verdict': 'INCONCLUSIVE', 'error': 'valid B
 
 
 class EnabledTests(TestCase):
-	def test_disabled_unless_explicitly_turned_on(self):
+	def test_on_by_default_and_off_only_when_turned_off(self):
 		with mock.patch.dict('os.environ', {}, clear=False):
 			import os
 			os.environ.pop('CVENGINE_NODE2SHELL', None)
-			self.assertFalse(node2shell_scan.enabled())
+			self.assertTrue(node2shell_scan.enabled())
+		for off in ('off', 'false', 'no'):
+			with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': off}):
+				self.assertFalse(node2shell_scan.enabled(), off)
 		with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '1'}):
 			self.assertTrue(node2shell_scan.enabled())
 		with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '0'}):
@@ -128,9 +131,9 @@ class RunForScanTests(RouteFixture, TestCase):
 		with mock.patch('cveFeed.node2shell_scan.enabled', return_value=True), node2shell_dispatch(self.checker):
 			return node2shell_scan.run_for_scan(self.scan_obj.id, **kw)
 
-	def test_disabled_by_default(self):
+	def test_turned_off_it_never_runs(self):
 		self.result = VULNERABLE
-		with node2shell_dispatch(self.checker):
+		with node2shell_dispatch(self.checker), mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '0'}):
 			out = node2shell_scan.run_for_scan(self.scan_obj.id)
 		self.assertEqual(out, {'checked': 0, 'skipped': 'disabled'})
 		self.assertEqual(self.calls, [])
@@ -202,12 +205,12 @@ class PipelineWiringTests(RouteFixture, TestCase):
 		from startScan.models import ScanActivity
 		self.assertTrue(ScanActivity.objects.filter(scan_of=scan, name='node2shell').exists())
 
-	def test_disabled_by_default_the_stage_never_starts(self):
+	def test_turned_off_the_stage_never_starts(self):
 		scan = self.scan(names=('api.rt.test',), ports=((443, 'https'),))
 		sub = Subdomain.objects.get(scan_history=scan)
 		sub.technologies.add(Technology.objects.create(name='Express:4.18.2'))
 		from startScan.models import ScanActivity
-		with mock.patch('cveFeed.discovery.stopped', return_value=False):
+		with mock.patch('cveFeed.discovery.stopped', return_value=False), mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '0'}):
 			discovery._run_stages(scan.id, {'scan_id': scan.id, 'status': discovery.SUCCESS}, hygiene=False,
 								  port_stage_run=port_double(), db_exposure_checks={}, provider=None,
 								  light_stream=lambda path, **k: iter([]), targeted_stream=lambda path, **k: iter([]))
