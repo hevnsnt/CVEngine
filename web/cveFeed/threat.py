@@ -618,7 +618,7 @@ def _flaw_shown(obj):
 def _evidence_stands(obj):
     """Whether a CVEMatch already has the hard evidence fire needs (``match_policy.has_hard_evidence``): a triage still queued or one that
     asks for validation does not hold it, because the AI can only lower a finding and the evidence is already there (audit item 18)."""
-    if not hasattr(obj, "cve_entry_id"):
+    if not hasattr(obj, "cve_entry"):  # a scanner finding: its caller passes ``proves_itself``
         return False
     from cveFeed import match_policy
     return not match_policy.is_version_only(obj)
@@ -689,7 +689,7 @@ def triage_held_q(prefix="", match=False):
 # reads a version or names a technology: a nuclei hit with its response stored, from a template that is not a detection template, that the
 # catch-all screen did not flag; an OpenVAS result at or above its quality bar (tagged qod-confirmed). Such a finding is not held at smoke
 # until a second check runs, nor while its triage is queued.
-NUCLEI_SOURCE = "nuclei"
+NUCLEI_SOURCES = ("nuclei", "nuclei-cve")  # a nuclei scan, and cvENGINE's own CVE template pass (cveFeed.templategen files behaviour hits only)
 OPENVAS_SOURCE = "openvas"
 OPENVAS_CONFIRMED_TAG = "qod-confirmed"
 UNSCREENED_TAG = "unscreened-same-body"  # cveFeed.nuclei_fp.UNSCREENED_TAG: a hit the catch-all screen could not rule out
@@ -704,7 +704,7 @@ def finding_proves_itself(vuln):
     source = getattr(vuln, "source", "") or ""
     if source in SELF_CHECKED_SOURCES:
         return True
-    if source not in (NUCLEI_SOURCE, OPENVAS_SOURCE):
+    if source not in (*NUCLEI_SOURCES, OPENVAS_SOURCE):
         return False
     tags = {t.name or "" for t in vuln.tags.all()}
     if source == OPENVAS_SOURCE:
@@ -725,7 +725,7 @@ def finding_proves_itself_q(prefix=""):
     detection_template = Q(**{p + "template_id__icontains": DETECTION_TEMPLATE_WORDS[0]})
     for word in DETECTION_TEMPLATE_WORDS[1:]:
         detection_template |= Q(**{p + "template_id__icontains": word})
-    nuclei = (Q(**{p + "source": NUCLEI_SOURCE, p + "response__isnull": False}) & ~Q(**{p + "response": ""})
+    nuclei = (Q(**{p + "source__in": NUCLEI_SOURCES, p + "response__isnull": False}) & ~Q(**{p + "response": ""})
               & ~tagged(UNSCREENED_TAG, *DETECTION_TAGS) & ~detection_template)
     return Q(**{p + "source__in": SELF_CHECKED_SOURCES}) | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
 

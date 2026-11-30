@@ -87,17 +87,21 @@ EVIDENCE = {
 
 # the evidence kinds that prove the flaw on the host (hard evidence), not only its version: what fire needs since 1.3.5
 HARD = {'template hit', 'distribution tracker: vulnerable', 'host inventory', 'runZero report', 'validation hit'}
+# the evidence kinds where cvENGINE's own check reproduced the flaw on the host: a known exploit for that host, KEV or not (audit item 3)
+REPRODUCED = {'template hit', 'validation hit'}
 
 
-def owner_rule(cve, hard):
+def owner_rule(cve, hard, reproduced=False):
 	"""The owner's rule, written out independently of the code under test."""
+	if reproduced:
+		return FIRE
 	if not HOT[cve]:
 		return ICE
 	return FIRE if hard else SMOKE
 
 
 def rule_for(evidence, cve):
-	return owner_rule(cve, evidence in HARD)
+	return owner_rule(cve, evidence in HARD, evidence in REPRODUCED)
 
 
 def fake(evidence, cve):
@@ -155,8 +159,17 @@ class OwnerRuleTests(Policy, SimpleTestCase):
 				self.assertEqual(threat.validation_heat(m), FIRE, (evidence, cve))  # validated first: proof is what makes it fire
 				self.assertEqual(threat.heat_reason(m), ('on the KEV' if CVES[cve]['kev'] else 'a public exploit is known') + '; version not proven')
 
+	def test_reproduced_on_the_host_is_fire_even_when_not_hot(self):
+		# cvENGINE's own check reproduced it: that is a known exploit for this host, whatever the KEV and Exploit-DB say (audit item 3)
+		for evidence, cve in itertools.product(sorted(REPRODUCED), [c for c, hot in HOT.items() if not hot]):
+			m = fake(evidence, cve)
+			self.assertEqual((threat.match_heat(m), threat.validation_heat(m)), (FIRE, FIRE), (evidence, cve))
+			self.assertIn(threat.REASON_REPRODUCED, threat.heat_reason(m))
+			m.distro_status = 'patched'  # the distribution's patch still wins, as for a hot CVE
+			self.assertEqual(threat.match_heat(m), ICE)
+
 	def test_not_hot_is_ice_even_with_a_critical_score_epss_and_proof(self):
-		for evidence, cve in itertools.product(EVIDENCE, [c for c, hot in HOT.items() if not hot]):
+		for evidence, cve in itertools.product([e for e in EVIDENCE if e not in REPRODUCED], [c for c, hot in HOT.items() if not hot]):
 			m = fake(evidence, cve)
 			self.assertEqual(threat.match_heat(m), ICE, (evidence, cve))
 			self.assertEqual(threat.validation_heat(m), ICE, (evidence, cve))
@@ -263,7 +276,7 @@ class DatabaseFormTests(Policy, Fixture):
 				self.assertEqual(pk in proven, EVIDENCE[evidence][2])
 				self.assertEqual(ranks[pk], HEAT_RANK[want])
 				self.assertEqual(threat.match_heat(loaded[pk]), want)
-				self.assertEqual(raw[pk], HEAT_RANK[FIRE if HOT[cve] else ICE])
+				self.assertEqual(raw[pk], HEAT_RANK[FIRE if HOT[cve] or evidence in REPRODUCED else ICE])
 
 	def test_legacy_database_form_matches_the_python_form(self):
 		with mock.patch.dict(os.environ, LEGACY):
@@ -287,16 +300,17 @@ class DatabaseFormTests(Policy, Fixture):
 		self.assertEqual(payload['heat_reason'], 'on the KEV; version not proven')
 		self.assertTrue(payload['version_proven'] is False)
 
-	def test_the_validation_lane_puts_a_hot_unproven_match_first_and_a_cold_proven_one_last(self):
+	def test_the_validation_lane_puts_a_hot_unproven_match_first_and_a_cold_unreproduced_one_last(self):
 		smoke = CVEMatch.objects.select_related('cve_entry').get(pk=next(pk for pk, v in self.rows.items()
 																		  if v == ('technology detection (Wappalyzer)', 'kev, medium score')))
 		cold = CVEMatch.objects.select_related('cve_entry').get(pk=next(pk for pk, v in self.rows.items()
-																		 if v == ('template hit', 'critical score and epss, not hot')))
+																		 if v == ('distribution tracker: vulnerable', 'critical score and epss, not hot')))
 		self.assertEqual(hot_validation.tier_for(SimpleNamespace(kind='cve_match', match_id=smoke.pk, match=smoke)), FIRE)
 		self.assertEqual(hot_validation.tier_for(SimpleNamespace(kind='cve_match', match_id=cold.pk, match=cold)), ICE)
 
 	def test_an_ice_host_is_not_an_openvas_candidate(self):
 		CVEMatch.objects.exclude(cve_entry__cve_id='CVE-2099-9302').delete()  # only the critical, EPSS, not-hot CVE is left: every match ice
+		CVEMatch.objects.filter(threat.reproduced_q()).delete()  # but a reproduced one, which is fire KEV or not
 		self.assertEqual(set(openvas_scan.hot_names(self.project.id)), set())
 		self.assertEqual(openvas_scan.host_heat(self.project.id, [self.sub.name])[self.sub.name.lower()][0], ICE)
 		with mock.patch.dict(os.environ, LEGACY):  # the old rule rated them fire or smoke
