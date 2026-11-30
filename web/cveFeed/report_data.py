@@ -9,9 +9,11 @@ reaches the PDF as inert text.
 
 The findings report reads like a penetration test report. The open findings are grouped into ISSUES (``_issues``): one CVE on five hosts
 is one issue that lists the five hosts, a scanner finding is grouped by its template and title, a hygiene finding by its check. Each issue
-gets one of five professional severities (``rate``, documented there and on the report's methodology page), the issues are numbered and
-ordered by severity and then by how many hosts they affect, and only the critical, high and medium ones get a full write-up; low and
-informational issues are one line each in an appendix. The caps (``limits``) bound the write-ups, the host rows of one issue, the appendix
+gets one of five professional severities (``rate``, documented there and on the report's methodology page), and the issues are numbered and
+ordered by RISK, the order of the weekly email's top findings and of the Situations page (``risk_sort_key``): proven by a check first (and, where the
+ranking calls them proven, exposures cvENGINE observed directly), then likely, then high-priority hygiene, then exposures, then the rest; heat,
+severity and hosts affected break ties. A severity label alone never decides the order. The critical, high and medium issues, and any issue that is
+proven or likely, get a full write-up; the other low and informational issues are one line each in an appendix. The caps (``limits``) bound the write-ups, the host rows of one issue, the appendix
 tables and the rows read; the counts always cover every finding read, and the report says what the caps left out.
 """
 import os
@@ -59,6 +61,10 @@ HYGIENE_CEILING = 'high'  # a configuration finding is at most High, whatever it
 
 # what a finding rests on, strongest first
 BASIS = ('Confirmed', 'Likely', 'Detected', 'Version match')
+# the Situations tiers (cveFeed.situations), highest risk first, as the report's priority column names them: the tier of an issue is the highest of its
+# findings', read from the same expressions the email's top findings sort by (``_risk_tiers``)
+RISK_ORDER = (4, 3, 2, 1, 0)  # situations.PROVEN, LIKELY, HYGIENE, EXPOSURE, MINOR
+RISK_LABELS = {4: 'Proven', 3: 'Likely', 2: 'Hygiene', 1: 'Exposure', 0: 'Other'}
 BASIS_TEXT = {
     'Confirmed': 'Confirmed: a check on the host reproduced it.',
     'Likely': 'Likely: the version was proven on the host (its own inventory, its distribution or the component itself), but the flaw was not reproduced.',
@@ -482,13 +488,101 @@ CHECK_TEXT = {
 }
 
 
-def _hygiene_title(check, titles):
+def _hygiene_title(check, titles, hosts=()):
+    """The title of a hygiene issue: the check's own words when it has them (``CHECK_TEXT``, ``ISSUE_TITLES``), the members' one title when they
+    agree, else the members' titles with each one's host taken out when that leaves one title ("BREACH, HTTP compression (CVE-2013-3587): precondition
+    present, not confirmed exploitable"). Never the check's code name ("Tlsa breach" read as a garbled title)."""
     if check in CHECK_TEXT:
         return CHECK_TEXT[check][0]
+    if check in ISSUE_TITLES:
+        return ISSUE_TITLES[check]
     distinct = {t for t in titles if t}
     if len(distinct) == 1:
         return next(iter(distinct))
-    return clean(check.replace('_', ' ').strip().capitalize() or 'Configuration finding', 120)
+    stripped = {_without_host(t, h) for t, h in zip(titles, hosts or [''] * len(titles)) if t}
+    if len(stripped) == 1 and next(iter(stripped)):
+        return next(iter(stripped))
+    words = check.replace('_', ' ').strip()
+    return clean(f'Configuration check {words}' if words else 'Configuration finding', 120)
+
+
+# the checks whose titles name the host or a value that differs from host to host, in an issue's words (the host is in the issue's table)
+ISSUE_TITLES = {
+    'tlsa_cipherlist_3des_idea': 'TLS service offers 3DES or IDEA ciphers',
+    'tlsa_cipherlist_anull': 'TLS service offers anonymous ciphers (no authentication)',
+    'tlsa_fallback_scsv': 'TLS service does not support TLS_FALLBACK_SCSV',
+    'tlsa_fs': 'TLS service does not offer forward secrecy',
+    'tlsa_no_handshake': 'TLS listener does not negotiate',
+    'tlsa_secure_client_renego': 'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed',
+    'tlsa_breach': 'BREACH, HTTP compression (CVE-2013-3587): precondition present, not confirmed exploitable',
+    'tlsa_beast': 'BEAST (CVE-2011-3389): precondition present, not confirmed exploitable',
+    'tlsa_lucky13': 'Lucky Thirteen (CVE-2013-0169): precondition present, not confirmed exploitable',
+    'tlsa_sweet32': 'SWEET32, 64-bit block ciphers (CVE-2016-2183, CVE-2016-6329): precondition present, not confirmed exploitable',
+    'tlsa_ccs': 'Possible OpenSSL CCS injection (CVE-2014-0224), not confirmed',
+    'dkim_short_key': 'DKIM key of 1024 bits or less',
+    'arc_short_key': 'ARC key of 1024 bits or less',
+    'spf_too_many_lookups': 'SPF record needs too many DNS lookups',
+    'dmarc_report_unauthorized': 'DMARC reports go to a domain that has not authorised them',
+    'portflood_many_ports': 'Host answers on an unusually large number of ports',
+    'src_sourcemap_public': 'Source map served with the original sources',
+    'bkt_takeover': 'Dangling storage reference: the bucket it points at does not exist',
+}
+
+
+def _without_host(title, host):
+    """``title`` without the host it names (``host`` as the finding stores it, with or without its port): "X on h:443, not confirmed" becomes
+    "X, not confirmed", "h:443 offers Y" becomes "TLS service offers Y"."""
+    text = title or ''
+    names = [n for n in {host or '', (host or '').rsplit(':', 1)[0]} if n]
+    for name in sorted(names, key=len, reverse=True):
+        port = r'(?::\d+)?'
+        text = re.sub(r'\s+(?:on|for)\s+' + re.escape(name) + port + r'(?=[\s,.;:)]|$)', '', text, flags=re.I)
+        text = re.sub(r'^' + re.escape(name) + port + r':?\s+', '', text, flags=re.I)
+    text = ' '.join(text.split()).strip(' ,;:')
+    if text and text[0].islower():
+        text = f'Service {text}'
+    return text
+
+
+# the field labels a discovery module (bbot, baddns) writes after a finding's name, which an ingest that cut the description at the first colon left
+# on the end of the name: "Dangling NS Records (NS records without SOA). Confidence", "Weak Cipher Suites Detection Original Event"
+_NAME_TAIL = re.compile(r'(?:[.\s]+(?:Confidence|Original Event|Potentially Vulnerable Method/Techniques|Signature|Indicator|Trigger))+\s*$', re.I)
+KNOWN_IMPACT = ' with known impact'  # a check's suffix: the Fire badge and the priority already say it
+
+
+def finding_title(name):
+    """A scanner finding's name as every report surface prints it (the PDF, the email's top findings, the Needs you now list): without a field label
+    the discovery left on its end and without the check's "with known impact". One function, so the PDF and the email name a finding alike."""
+    text = clean(name, 200)
+    text = _NAME_TAIL.sub('', text).rstrip(' .')
+    if text.lower().endswith(KNOWN_IMPACT):
+        text = text[:-len(KNOWN_IMPACT)].rstrip(' .')
+    return text or clean(name, 200)
+
+
+def _ownership(row, title):
+    """``(title, text)`` for a storage finding whose bucket cvENGINE only guessed from a domain name (``cveFeed.bucket_scan``, tier ``guess``): the
+    title says plainly that ownership is not settled, and ``text`` says what cvENGINE's data shows and what to check, so the reader is not handed
+    "name guess, ownership unconfirmed". ``(title, '')`` for any other finding. Ownership is settled when a host of the project has a CNAME to the
+    bucket, serves from it, or a page, script or crawled URL refers to it; the bucket check records which (its ``tier``), so a guess means none of
+    those was found when it ran."""
+    obj = row.get('_obj')
+    ev = getattr(obj, 'evidence', None) if obj is not None else None
+    check = getattr(obj, 'check_name', '') or ''
+    if not isinstance(ev, dict) or not check.startswith('bkt_') or ev.get('tier') != 'guess':
+        return title, ''
+    bucket = clean(ev.get('bucket') or ev.get('database'), 120)
+    kind = str(ev.get('provider') or '')
+    provider = {'gcs': 'Google Cloud Storage', 's3': 'AWS S3', 'azure': 'Azure Blob storage', 'firebase': 'Firebase'}.get(kind, 'cloud storage')
+    via = re.sub(r'^name guess from\s+', 'from ', clean(ev.get('via'), 160))
+    base = re.sub(r'\s*\(name guess, ownership unconfirmed\)\s*$', '', title)
+    how = {'gcs': f'gcloud storage buckets describe gs://{bucket}', 's3': f'aws s3api get-bucket-location --bucket {bucket}',
+           'azure': f'az storage account show --name {bucket}'}.get(kind, '')
+    text = (f'Not settled. cvENGINE found no host of this project that points at {bucket} (no CNAME), serves from it, or has a page, script or crawled '
+            f'URL that refers to it; the name was guessed{f" {via}" if via.startswith("from ") else f" ({via})" if via else ""}. Check whether {bucket} is in your {provider} account'
+            + (f" (run {how} signed in to your organization's account: if it answers, the bucket is yours; a permission error means another account holds it)" if how else '')
+            + '. If it is yours, block public access and review what was listed. If it is not, mark this finding not applicable.')
+    return clean(f'{base}: ownership not confirmed, check whether it is yours', 200), clean(text, 700)
 
 
 def _hygiene_entry(f):
@@ -561,26 +655,34 @@ def _instance(kind, obj, everywhere):
         basis = 'Confirmed' if confirmed else 'Detected'
         base = SCANNER_LEVELS.get(obj.severity, 'info')
         level = rate('scanner', heat, base, confirmed=confirmed)
-        key = ('scanner', (obj.template_id or '').strip().lower(), ' '.join((obj.name or '').split()).lower())
-        title = clean(obj.name, 200)
+        title = finding_title(obj.name)
+        # by template and the name as printed: the same check's name with and without a field label the discovery left on it is one issue
+        key = ('scanner', (obj.template_id or '').strip().lower(), ' '.join(title.split()).lower())
         detail = clean(obj.http_url, 160)
         cvss = obj.cvss_score
         first = svc._seen(obj, 'first_seen', obj.discovered_date)
         product_key = ''
+        cve_ids = sorted({clean(c.name, 40).upper() for c in obj.cve_ids.all() if c.name})
     else:
-        confirmed = False
-        basis = 'Detected'
+        ev = obj.evidence if isinstance(obj.evidence, dict) else {}
+        # a configuration check that itself proved the condition (testssl's VULNERABLE, recorded as proven) is confirmed, as its own title says
+        confirmed = ev.get('proven') is True or ev.get('state') == 'proven'
+        basis = 'Confirmed' if confirmed else 'Detected'
         base = SCANNER_LEVELS.get(obj.severity, 'info')
         level = rate('hygiene', heat, base)
         key = ('hygiene', obj.check_name)
         title = clean(obj.title, 200)
-        ev = obj.evidence if isinstance(obj.evidence, dict) else {}
         detail = clean('; '.join(f'{k}: {v}' for k, v in list(ev.items())[:2]), 160)
         first = obj.first_seen
         product_key = ''
+        cve_ids = sorted({clean(c, 40).upper() for c in (ev.get('cve') or []) if isinstance(c, str)}) if isinstance(ev.get('cve'), list) else []
     row = {'kind': kind, 'key': key, 'title': title, 'host': host, 'host_alias': '', 'level': level, 'base': base, 'heat': heat, 'basis': basis,
            'confirmed': confirmed, 'detail': detail, 'cvss': cvss, 'kev': kev, 'exploit': exploit, 'cves': cve_ids, 'product_key': product_key,
-           'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj}
+           'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
+           # the risk the email and the Situations page give it (``_risk_tiers``), and what breaks ties there: heat, then the raw severity
+           'tier': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
+           # a scanner or configuration finding about exactly one CVE joins that CVE's issue when there is one (``_issues``)
+           'fold': ('cve', cve_ids[0]) if kind != 'cve' and len(cve_ids) == 1 else None}
     if kind == 'scanner' and not obj.open_status and obj.remediation_status == 'open':
         row['tracking']['status'] = 'No longer detected'
     if kind == 'hygiene' and obj.status == 'resolved' and obj.remediation_status == 'open':
@@ -591,24 +693,49 @@ def _instance(kind, obj, everywhere):
     return row
 
 
-def _read(sources, cap, everywhere):
+def _read(sources, cap, everywhere, ids=None):
     """Every finding of ``sources`` as an instance row, at most ``cap`` of each kind (hottest first). Returns ``(rows, cut)``: ``cut`` is how
-    many the read cap left out."""
+    many the read cap left out. ``ids``: the projects, for the risk tier of the hygiene findings (``_risk_tiers``)."""
+    from cveFeed import report_digest, situations
+    disputed = situations.disputed_ids()
     rows, cut = [], 0
     for kind in ('cve', 'scanner', 'hygiene'):
         qs = sources[kind]
         if kind == 'scanner':
             qs = qs.prefetch_related('cve_ids')
+        if kind != 'hygiene':
+            # the tier the email's top findings sort by (report_digest._tier: the Situations tier over the Findings page's heat), in the same query
+            qs = qs.annotate(risk_tier=report_digest._tier(kind, disputed))
         got = list(qs[:cap + 1])
         if len(got) > cap:
             cut += qs.count() - cap
             got = got[:cap]
-        rows.extend(_instance(kind, obj, everywhere) for obj in got)
+        for obj in got:
+            row = _instance(kind, obj, everywhere)
+            row['tier'] = getattr(obj, 'risk_tier', 0) or 0
+            rows.append(row)
+    _risk_tiers([r for r in rows if r['kind'] == 'hygiene'], ids)
     return rows, cut
 
 
+def _risk_tiers(rows, ids):
+    """Set the Situations tier of each hygiene row from the Situations page's own reading of it (``situations._hygiene``: an exposed admin or cleartext
+    service, high-priority hygiene, or what the ranking calls proven), one query. A finding the Situations page does not hold stays at the lowest tier."""
+    if not rows or not ids:
+        return
+    from cveFeed import situations
+    tiers = dict(situations._hygiene(sorted(ids)).filter(pk__in=sorted({r['_obj'].pk for r in rows})).values_list('pk', 'tier'))
+    for r in rows:
+        r['tier'] = tiers.get(r['_obj'].pk, 0) or 0
+
+
 def _host_key(row):
-    return (row.get('project_slug', ''), row['host'].lower())
+    """One host of an issue: its project and its name without a port (a configuration finding names ``host:443``, a CVE match the bare host), so
+    a weakness found on two ports of one host, or by a CVE match and a configuration check, is one host."""
+    host = (row.get('host') or '').lower()
+    if re.fullmatch(r'[^:\[\]]+:\d+', host):
+        host = host.rsplit(':', 1)[0]
+    return (row.get('project_slug', ''), host)
 
 
 def _basis_summary(members):
@@ -620,35 +747,71 @@ def _basis_summary(members):
     return best, note
 
 
+def risk_sort_key(tier, heat, sev, hosts):
+    """The one order of findings by risk that the PDF's issues and the email's top findings both sort by: the Situations tier (proven, likely,
+    high-priority hygiene, exposure, the rest), then the hottest heat, then the worst raw severity (a CVE by its CVSS band), then the hosts affected.
+    The report's severity label is not part of it; a confirmed medium comes before a likely high."""
+    return (-(tier or 0), -(heat or 0), -(sev or 0), -(hosts or 0))
+
+
+def risk_key(issue):
+    """The order of the issues: ``risk_sort_key``, then the strength of the basis, CVSS and the title so the order is total."""
+    return (*risk_sort_key(issue['tier'], issue['heat_n'], issue['sev'], issue['host_count']), BASIS.index(issue['basis']), -(issue['cvss'] or 0),
+            issue['title'].lower())
+
+
 def _issues(rows):
-    """The open instance rows grouped into issues, in report order (severity, then hosts affected, then the strength of the basis, CVSS
-    and title), numbered from 1. Each issue is a dict with its members (hottest first)."""
+    """The open instance rows grouped into issues, in risk order (``risk_key``). Each issue is a dict with its members (strongest first: the issue's
+    own kind, then severity, then basis). A scanner or configuration finding about one CVE joins that CVE's issue when the CVE is open here (the
+    same weakness is one issue, not one per kind of evidence). Numbered by ``_number``."""
     groups = {}
     for row in rows:
         if row['open']:
             groups.setdefault(row['key'], []).append(row)
+    for key in [k for k in groups if k[0] != 'cve']:
+        moved = [m for m in groups[key] if m['fold'] in groups and m['fold'][0] == 'cve']
+        for m in moved:
+            groups[m['fold']].append(m)
+        groups[key] = [m for m in groups[key] if m not in moved]
+        if not groups[key]:
+            del groups[key]
     issues = []
     for key, members in groups.items():
-        members.sort(key=lambda m: (-LEVEL_RANK[m['level']], BASIS.index(m['basis']), m['host']))
+        kind = key[0]
+        members.sort(key=lambda m: (m['kind'] != kind, -LEVEL_RANK[m['level']], BASIS.index(m['basis']), m['host']))
         top = members[0]
-        level = top['level']
+        level = max((m['level'] for m in members), key=lambda name: LEVEL_RANK[name])
         basis, basis_note = _basis_summary(members)
         hosts = {_host_key(m) for m in members}
         title = top['title']
-        if top['kind'] == 'hygiene':
-            title = _hygiene_title(key[1], [m['title'] for m in members])
-        elif top['kind'] == 'cve':
+        if kind == 'hygiene':
+            title = _hygiene_title(key[1], [m['title'] for m in members], [m['host'] for m in members])
+            title = _ownership(top, title)[0]
+        elif kind == 'cve':
             products = Counter(m['product_key'] for m in members if m['product_key'])
             title = clean(f'{key[1]} in {products.most_common(1)[0][0]}' if products else key[1], 200)
         cvss = max((m['cvss'] for m in members if m['cvss'] is not None), default=None)
-        issues.append({'kind': top['kind'], 'key': key, 'title': title, 'level': level, 'level_label': LEVEL_LABELS[level],
+        issues.append({'kind': kind, 'key': key, 'title': title, 'level': level, 'level_label': LEVEL_LABELS[level],
                        'basis': basis, 'basis_note': basis_note, 'host_count': len(hosts), 'instances': len(members),
-                       'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members})
-    issues.sort(key=lambda i: (-LEVEL_RANK[i['level']], -i['host_count'], BASIS.index(i['basis']), -(i['cvss'] or 0), i['title'].lower()))
-    for n, issue in enumerate(issues, 1):
+                       'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members,
+                       'tier': max(m['tier'] for m in members), 'heat_n': max(m['heat_n'] for m in members), 'sev': max(m['sev'] for m in members),
+                       'confirmed_hosts': sorted({m['host'] for m in members if m['confirmed']}, key=str.lower)})
+        issues[-1]['risk'] = RISK_LABELS.get(issues[-1]['tier'], RISK_LABELS[0])
+    issues.sort(key=risk_key)
+    return issues
+
+
+def writes_up(issue):
+    """Whether an issue gets a full write-up: critical, high or medium, or proven, likely or confirmed by a check whatever its label (the appendix says
+    its rows are neither proven nor likely)."""
+    return issue['level'] in DETAILED or issue['tier'] >= RISK_ORDER[1] or issue['basis'] == 'Confirmed'
+
+
+def _number(major, minor):
+    """Number the written-up issues from 1 in risk order, then the appendix's after them in risk order, so each section reads 1, 2, 3."""
+    for n, issue in enumerate(list(major) + list(minor), 1):
         issue['number'] = n
         issue['anchor'] = f'issue-{n}'
-    return issues
 
 
 KIND_LABELS = {'cve': 'Known vulnerability (CVE)', 'scanner': 'Scanner finding', 'hygiene': 'Configuration'}
@@ -685,7 +848,7 @@ def _rating_reason(issue):
         cvss = f'CVSS {top["cvss"]:.1f}' if top['cvss'] is not None else 'no CVSS score'
         exploited = ('listed by CISA as exploited in the wild' if top['kev'] else 'a public exploit exists' if top['exploit']
                      else 'not known to be exploited and no public exploit is recorded')
-        proof = {'Confirmed': f'a check reproduced it on {_plural(sum(1 for m in issue["members"] if m["confirmed"]), "host")}',
+        proof = {'Confirmed': f'a check reproduced it on {_plural(len({_host_key(m) for m in issue["members"] if m["confirmed"]}), "host")}',
                  'Likely': 'the version is proven on the host but the flaw was not reproduced',
                  'Version match': 'it rests on the detected version only'}.get(issue['basis'], '')
         by_score = LEVEL_LABELS[cve_base(top['cvss'], False)] if top['cvss'] is not None else ''
@@ -748,25 +911,51 @@ def _writeup(issue, caps):
             description = f'Found on {_plural(issue["host_count"], "host")}. For example, on {rep["host"]}: {description}'
         out.update(description=description, impact=entry['impact'], remediation=entry['remediation'], upgrade='',
                    evidence=entry['evidence'], subtitle=_hygiene_group(obj.check_name))
+        out['ownership'] = _ownership(rep, issue['title'])[1]
+        if out['ownership']:  # the check's own words for it, now said plainly in the Ownership row
+            out['description'] = re.sub(r'name guess, ownership unconfirmed: verify the bucket is yours', 'ownership is not confirmed (see Ownership)', out['description'] or '')
     if not out['remediation'] and not out['upgrade']:
         out['remediation'] = 'No remediation text is recorded for this issue. Review the affected hosts and correct the condition described above.'
-    # the proof each confirmed host has (the exact command that showed it), a few hosts at most
-    if kind != 'hygiene':
-        from agentapi import services as svc
-        seen = {p['command'] for p in out['proof']}
-        for m in members:
-            if len(out['proof']) >= PROOF_HOSTS + 2:
+    # the proof each confirmed host has (the exact command that showed it, or the configuration check's own verdict), a few hosts at most
+    from agentapi import services as svc
+    seen = {p['command'] for p in out['proof']}
+    for m in members:
+        if len(out['proof']) >= PROOF_HOSTS + 2:
+            break
+        if not m['confirmed']:
+            continue
+        found = _check_proof(m) if m['kind'] == 'hygiene' else _proof(svc._triage_of(m['_obj']))
+        for p in found:
+            if p['proved'] and (p['command'] not in seen or not p['command']):
+                out['proof'].append({**p, 'host': m['host']})
+                seen.add(p['command'])
                 break
-            if not m['confirmed']:
-                continue
-            for p in _proof(svc._triage_of(m['_obj'])):
-                if p['proved'] and p['command'] not in seen:
-                    out['proof'].append({**p, 'host': m['host']})
-                    seen.add(p['command'])
-                    break
-    out['hosts_more'] = max(0, len(members) - caps['issue_hosts'])
+    out['proven_on'] = _proven_on(issue, out['proof'])
+    out['hosts_more'] = max(0, issue['host_count'] - caps['issue_hosts'])
     out['mixed_basis'] = len({m['basis'] for m in members}) > 1
     issue.update(out)
+
+
+def _check_proof(row):
+    """The proof a configuration check recorded on its finding (testssl's verdict on the host), as ``_proof`` gives a validation's steps."""
+    ev = row['_obj'].evidence if isinstance(row['_obj'].evidence, dict) else {}
+    label = ' '.join(x for x in (clean(ev.get('source'), 40), clean(ev.get('test'), 60)) if x) or 'configuration check'
+    return [{'label': f'{label} check', 'command': '', 'result': clean(ev.get('result') or 'proven', 60), 'proved': True, 'when': '',
+             'summary': ''}]
+
+
+def _proven_on(issue, proof):
+    """One line for the write-up's header when a check confirmed the issue: on which hosts, by which check and when (the full command is under the
+    evidence), so a confirmed finding reads as confirmed where its rating is given, not only in the evidence below it."""
+    if issue['basis'] != 'Confirmed':
+        return ''
+    hosts = sorted({m['host'] for m in issue['members'] if m['confirmed']}, key=str.lower)
+    shown = ', '.join(hosts[:PROOF_HOSTS]) + (f' and {len(hosts) - PROOF_HOSTS} more' if len(hosts) > PROOF_HOSTS else '')
+    first = proof[0] if proof else None
+    how = ''
+    if first:
+        how = f" by {first['label'] or 'a cvENGINE check'}" + (f", {first['when']}" if first['when'] else '')
+    return clean(f"Confirmed on {shown}{how}. cvENGINE's own check reproduced it there" + ('; the check is under Evidence.' if first else '.'), 400)
 
 
 # --- the executive summary -----------------------------------------------------------------------------------------------------
@@ -796,28 +985,28 @@ def _fix_for(detected, fixed):
 
 
 def _key_actions(issues):
-    """The top actions, built from the critical, high and medium issues: CVE issues of one product become one upgrade ("Upgrade PHP on 5
-    hosts to 8.3.37 or later"), the others take their issue's recommendation. Strongest severity first, then the most hosts."""
+    """The top actions, built from the written-up issues (``writes_up``) in risk order: CVE issues of one product become one upgrade ("Upgrade PHP on 5
+    hosts to 8.3.37 or later") placed where its riskiest issue is, the others take their issue's recommendation. The order is the issues' order, so the
+    first action fixes the first issue, never a severity label's."""
     from agentapi import services as svc
     products, others = {}, []
-    for issue in issues:
-        if issue['level'] not in DETAILED:
+    for position, issue in enumerate(issues):
+        if not writes_up(issue):
             continue
-        if issue['kind'] == 'cve' and issue['members'][0]['product_key']:
-            name = issue['members'][0]['product_key']
-            p = products.setdefault(name.lower(), {'name': name, 'hosts': set(), 'issues': 0, 'level': issue['level'], 'fix': [], 'likely': True})
+        cves = [m for m in issue['members'] if m['kind'] == 'cve']
+        if issue['kind'] == 'cve' and cves and cves[0]['product_key']:
+            name = cves[0]['product_key']
+            p = products.setdefault(name.lower(), {'name': name, 'hosts': set(), 'issues': 0, 'position': position, 'fix': [], 'likely': True})
             p['issues'] += 1
-            p['hosts'] |= {_host_key(m) for m in issue['members']}
-            if LEVEL_RANK[issue['level']] > LEVEL_RANK[p['level']]:
-                p['level'] = issue['level']
+            p['hosts'] |= {_host_key(m) for m in cves}
             p['likely'] = p['likely'] and issue['basis'] == 'Version match'
-            for m in issue['members']:
+            for m in cves:
                 obj = m['_obj']
                 fix = _fix_for(obj.matched_version, svc._fixed_versions(obj.cve_entry, obj.matched_product))
                 if fix:
                     p['fix'].append(fix)
         else:
-            others.append(issue)
+            others.append((position, issue))
     actions = []
     for p in products.values():
         hosts = len(p['hosts'])
@@ -825,30 +1014,34 @@ def _key_actions(issues):
         text = (f'Upgrade {p["name"]} on {_plural(hosts, "host")} to {fix} or later' if fix else
                 f'Upgrade {p["name"]} on {_plural(hosts, "host")} to a supported, patched release')
         text += f' ({_plural(p["issues"], "issue")} in this report' + (', based on the detected version' if p['likely'] else '') + ').'
-        actions.append((LEVEL_RANK[p['level']], hosts, text))
-    for issue in others:
+        actions.append((p['position'], text))
+    for position, issue in others:
         hosts = issue['host_count']
         rec = _first_sentence(issue.get('remediation') or '', 200) if issue.get('remediation') else ''
         text = f'{issue["title"]} ({_plural(hosts, "host")}): {rec[0].lower() + rec[1:] if rec else "correct it on each affected host."}'
-        actions.append((LEVEL_RANK[issue['level']], hosts, clean(text, 300)))
-    actions.sort(key=lambda a: (-a[0], -a[1]))
-    out = [a[2] for a in actions[:TOP_ACTIONS]]
-    if any(i['level'] in DETAILED and i['basis'] == 'Version match' for i in issues) and len(out) < TOP_ACTIONS + 1:
+        actions.append((position, clean(text, 300)))
+    actions.sort(key=lambda a: a[0])
+    out = [a[1] for a in actions[:TOP_ACTIONS]]
+    if any(writes_up(i) and i['basis'] == 'Version match' for i in issues) and len(out) < TOP_ACTIONS + 1:
         out.append('Confirm the findings that rest on a version match (each write-up says how) and record fixes the vendor or the '
                    'distribution backported, so the list reflects real exposure.')
     return out
 
 
 def _basis_words(issue):
-    return {'Confirmed': 'confirmed by a check', 'Likely': 'likely: the version is proven on the host but the flaw was not reproduced',
+    if issue['basis'] == 'Confirmed':
+        hosts = issue.get('confirmed_hosts') or []
+        return 'confirmed by a check' + (f' on {hosts[0]}' if len(hosts) == 1 else f' on {len(hosts)} hosts' if hosts else '')
+    return {'Likely': 'likely: the version is proven on the host but the flaw was not reproduced',
             'Detected': 'detected by a scanner or configuration check', 'Version match': 'likely, based on the detected version only; not proven'}[issue['basis']]
 
 
 def _executive(issues, summary, scope, method, host):
-    """The executive summary in plain sentences: the posture, the most serious issues with how many hosts each affects and how sure we are,
-    and the positive notes the data supports. Deterministic: no AI model writes it."""
+    """The executive summary in plain sentences: the posture, the counts (in one unit each, so no two figures contradict), the most serious issues in
+    risk order (``risk_key``, the order of the summary of findings and of the email) with how many hosts each affects and how sure we are, and the
+    positive notes the data supports. Deterministic: no AI model writes it."""
     counts = Counter(i['level'] for i in issues)
-    serious = [i for i in issues if i['level'] in DETAILED]
+    serious = [i for i in issues if writes_up(i)]
     where = 'this host' if host else _plural(scope['hosts_total'], 'host') + ' in scope'
     paragraphs = []
     if not issues:
@@ -856,20 +1049,26 @@ def _executive(issues, summary, scope, method, host):
                           ('No CVE match, scanner finding or configuration finding is open at the time of this report.'))
         posture = 'No open issues.'
     else:
+        proven = any(i['tier'] >= RISK_ORDER[0] or i['basis'] == 'Confirmed' for i in issues)
         if counts['critical']:
             posture = 'The external security posture needs urgent attention.'
-        elif counts['high']:
+        elif counts['high'] or proven:
             posture = 'The external security posture needs attention: some issues should be fixed promptly.'
         elif counts['medium']:
             posture = 'The external security posture is fair: no critical or high issues were found, but some medium issues should be planned for.'
         else:
             posture = 'The external security posture is good: no critical, high or medium issues were found.'
-        levels = ', '.join(f'{counts[k]} {LEVEL_LABELS[k].lower()}' for k in DETAILED if counts[k]) or 'none of them critical, high or medium'
-        minor = counts['low'] + counts['info']
-        text = (f'{posture} cvENGINE grouped {_plural(summary["findings"] + summary["hygiene"], "open finding")} on {where} into '
-                f'{_plural(len(issues), "distinct issue")}: {levels}.')
-        if minor:
-            text += f' A further {_plural(minor, "low or informational issue", "low or informational issues")} {"is" if minor == 1 else "are"} listed in Appendix A.'
+        levels = ', '.join(f'{counts[k]} {LEVEL_LABELS[k].lower()}' for k in LEVELS if counts[k])
+        findings = summary['findings'] + summary['hygiene']
+        minor = len(issues) - len(serious)
+        text = (f'{posture} cvENGINE found {_plural(findings, "open finding")} on {where}. Grouped by weakness, however many hosts each one is on, '
+                f'they are {_plural(len(issues), "issue")} ({levels}). ')
+        text += (f'{"The" if minor else "All"} {_plural(len(serious), "issue")} that {"is" if len(serious) == 1 else "are"} proven, likely or rated medium or '
+                 f'higher {"is" if len(serious) == 1 else "are"} written up in order of risk, highest first' if serious else 'None of them is proven, likely or rated medium or higher')
+        text += ('; the other one is listed in Appendix A.' if minor == 1 else f'; the other {minor} are listed in Appendix A.' if minor else '.')
+        if summary.get('distinct_issues') and summary['distinct_issues'] != len(issues):
+            text += (f' The Overview and the weekly email count the same {findings:,} findings once per host instead, '
+                     f'as {_plural(summary["distinct_issues"], "distinct issue")}.')
         paragraphs.append(text)
         sentences = []
         on = (lambda i: 'on this host') if host else (lambda i: f'on {_plural(i["host_count"], "host")}')
@@ -886,8 +1085,7 @@ def _executive(issues, summary, scope, method, host):
             sentences.append('Other issues that need attention include ' + (', '.join(named[:-1]) + ' and ' + named[-1] if len(named) > 1 else named[0]) + '.')
         if len(serious) > TOP_ISSUES:
             more = len(serious) - TOP_ISSUES
-            sentences.append(f'{_plural(more, "further critical, high or medium issue", "further critical, high or medium issues")} '
-                             f'{"is" if more == 1 else "are"} listed in the summary of findings.')
+            sentences.append(f'{_plural(more, "further issue")} {"is" if more == 1 else "are"} written up; the summary of findings lists every one in the same order.')
         if sentences:
             paragraphs.append(' '.join(sentences))
         likely = sum(1 for i in serious if i['basis'] == 'Version match')
@@ -1116,6 +1314,18 @@ def _public(row):
     return {k: v for k, v in row.items() if k != '_obj'}
 
 
+def _host_rows(members):
+    """The affected-hosts rows of an issue: one per host (``_host_key``), its strongest finding, so a host that two scans or two kinds of evidence
+    recorded is listed once, as the issue's host count counts it."""
+    seen, out = set(), []
+    for m in members:
+        key = _host_key(m)
+        if key not in seen:
+            seen.add(key)
+            out.append(m)
+    return out
+
+
 def _severity_table(issues):
     """``[{level, label, issues, hosts, findings}]`` for the five levels: issues, distinct hosts and findings at each."""
     out = []
@@ -1194,10 +1404,12 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
     if hosts_report:
         _label_hosts(project, hosts, [])
     else:
-        rows, rows_cut = _read(sources, caps['rows'], everywhere)
+        rows, rows_cut = _read(sources, caps['rows'], everywhere, ids=sorted(project.ids) if everywhere else [project.pk])
         _label_hosts(project, hosts, rows)
         issues = _issues(rows)
-        major = [i for i in issues if i['level'] in DETAILED]
+        major = [i for i in issues if writes_up(i)]
+        _number(major, [i for i in issues if not writes_up(i)])
+        issues.sort(key=lambda i: i['number'])
         for issue in major[:caps['writeups']]:
             _writeup(issue, caps)
             issue['detailed'] = True
@@ -1215,8 +1427,8 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
         project_line = clean(project.name, 200)
     scope = {**_scope(project, host), 'hosts_total': host_total, 'hosts_listed': len(hosts)}
     method = _method(project, names, [a for h in hosts for a in h.get('address_list', [])])
-    major = [i for i in issues if i['level'] in DETAILED]
-    minor = [i for i in issues if i['level'] not in DETAILED]
+    major = [i for i in issues if writes_up(i)]
+    minor = [i for i in issues if not writes_up(i)]
     detailed = [i for i in major if i.get('detailed')]
     letters, appendices = _appendices(secrets_total, include_closed and not hosts_report, host)
     summary = {'findings': total, 'heat': heat, 'heat_policy': _heat_policy(), 'severity': severity, 'by_kind': opened['by_kind'], 'hygiene': hygiene_total,
@@ -1240,7 +1452,7 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
     for issue in issues:
         issue['members'] = [_public(m) for m in issue['members']]
         if issue.get('detailed'):
-            issue['hosts'] = issue['members'][:caps['issue_hosts']]
+            issue['hosts'] = _host_rows(issue['members'])[:caps['issue_hosts']]
             issue['tracking'] = [m for m in issue['members'] if m['tracking']['assignee'] or m['tracking']['note']][:TRACKING_ROWS]
     findings = [_public(r) for r in rows]
     closed = [_public(r) for r in closed]
