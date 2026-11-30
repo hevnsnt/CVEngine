@@ -102,6 +102,23 @@ Heat says how bad a finding is; two facts about its host order findings of the s
 - **Remediation.** The work list for agents and teams comes fire first.
 - **API.** `GET cves?tier=fire` lists the CVEs of one tier ([AGENT-API.md](AGENT-API.md)). A match carries `cve.tier` (its heat on the host), `cve.feed_tier` (the CVE's own tier), `cve.validation_tier` (the heat once proven), `cve.heat_capped` (held below it), `cve.kev`, `cve.exploit_db`, `version_only`, `version_proven` and `heat_reason`; a Findings row carries `heat`, `heat_reason`, `kev`, `exploit`, `version_only`, `version_proven` and `heat_capped`, and a host's reasons carry `heat_reason`.
 
+## Exposed secrets
+
+An exposed secret (the Secrets page) carries a heat of its own, and a host shows the hottest of its CVE matches, its scanner findings and its
+secrets (`cveFeed/secret_heat.py`, decided by `cveFeed/secret_triage.py`). Every credential a scan finds is checked with the service that issued
+it, by default ([SECRETS.md](SECRETS.md)):
+
+| The check says | Heat | Severity | On the Secrets page |
+|---|---|---|---|
+| Active, with broad access (admin or privilege escalation permissions, writes or reads of sensitive data, Kingfisher's capability risk high or critical, or a Google API key with no restriction that reaches a billable API) | **Fire** | critical | open; an emergency email goes out |
+| Active, any other access (read only, or the access could not be mapped) | Smoke | high | open |
+| Not confirmed by its provider yet ("Not confirmed by its provider yet: rotate it.") | smoke for a server secret, ice for a browser key or an identifier | by its kind | open |
+| Restricted or unusable: revoked or expired, a Google API key limited to its owner's referrer, address or app, an expired token, a publishable key with nothing to check | none | | closed as a false positive: not shown in the open list, not counted, not scored, not in Situations, not emailed; kept in the closed list with the reason |
+
+A person's decision (public by design, accepted, revoked, false positive) and a secret no longer served add nothing. The host's reasons name the
+rule, the URL and line it was found at, the check's outcome and when it ran, the permission level, and the mask; the value is on the secret's
+page, behind its Copy button.
+
 ## Setting a heat by hand
 
 The rule is a rule: a person who has looked at a finding can know better. On a CVE match or a scanner finding, the detail pane's **Heat** control (or `set_finding_heat`, `POST .../findings/{kind}/{id}/heat`, [AGENT-API.md](AGENT-API.md)) sets the heat it shows to fire, smoke or ice, with a reason; **Clear** goes back to the derived heat. The heat set wins everywhere, under either policy: lists, the heat facet and counts, host heat and scores, dashboards, reports, the graph, the validation and OpenVAS order, and alerts (a match raised to fire is paged once, like any match that turns fire; lowering never pages). The reason reads "Heat set to Smoke by alice on <date>: <reason>", and the change is in the finding's audit trail. Triage, AI review and validation never undo it; a rescan keeps it while the match's evidence is the same.

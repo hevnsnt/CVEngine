@@ -1291,21 +1291,23 @@ def _secrets(project, names, include_closed):
     """``(total, rows)``: the project's exposed secrets (cveFeed.secrets_inventory), worst first, at most MAX_SECRETS. Masked values only: the
     report never holds a secret. For a host report, the ones that host serves."""
     from agentapi import services as svc
-    from cveFeed import secrets_catalog, secrets_inventory
+    from cveFeed import mailer, secret_triage, secrets_catalog, secrets_inventory
     from cveFeed.models import SecretFinding
-    qs = svc._scoped(SecretFinding.objects.all(), project, 'project')
+    qs = svc._scoped(SecretFinding.objects.all(), project, 'project').select_related('project')
     if not include_closed:
         qs = qs.exclude(status__in=secrets_catalog.QUIET_STATUSES)
     if names is not None:
         qs = qs.filter(occurrences__host__in=sorted(names), occurrences__retired_at__isnull=True).distinct()
     total = qs.count()
     rows = []
+    base = mailer.base_url() if total else ''
     for s in qs.order_by('-severity', '-last_seen', 'id')[:MAX_SECRETS]:
         kind = secrets_inventory.kind_of(s)
         hosts = sorted(set(s.occurrences.filter(retired_at__isnull=True).values_list('host', flat=True)))
         rows.append({'severity': secrets_catalog.LEVELS[max(0, min(4, s.severity))], 'label': clean(kind.label, 120), 'masked': clean(s.masked, 80),
                      'class': secrets_catalog.CLASS_WORDS.get(s.klass, ''), 'status': s.status.replace('_', ' '), 'basis': clean(s.severity_basis, 300),
-                     'remediation': clean(kind.remediation, 400), 'hosts': ', '.join(clean(h, 120) for h in hosts[:5]) + (f' and {len(hosts) - 5} more' if len(hosts) > 5 else '')})
+                     'remediation': clean(kind.remediation, 400), 'hosts': ', '.join(clean(h, 120) for h in hosts[:5]) + (f' and {len(hosts) - 5} more' if len(hosts) > 5 else ''),
+                     'link': secret_triage.link(s.project.slug, s.pk, base)})  # the mask and a link to the finding, never the value
     return total, rows
 
 
