@@ -54,7 +54,7 @@ class StatusAndTileTests(Base):
         self.assertEqual(tiles['Needs attention']['value'], '0')
         self.assertEqual(tiles['New issues worth a look']['value'], '0')
         self.assertNotIn('Open findings', tiles)
-        self.assertTrue(report_digest.totals_line(digest).startswith('30 lower-priority items are tracked in cvENGINE ('))
+        self.assertEqual(report_digest.totals_line(digest), '30 lower-priority items are tracked in cvENGINE: 30 CVE matches and scanner findings.')
         self.assertTrue(report_digest.subject(digest).endswith(': nothing needs you'))
         pre = report_digest._preheader(digest)
         self.assertIn('Nothing needs you right now', pre)

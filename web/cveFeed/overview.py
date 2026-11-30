@@ -231,23 +231,26 @@ def exposure_sentence(tile):
     return f"Hosts with open findings went from {was:,} to {tile['value']:,} since {since_words(base_day, ref)}."
 
 
+HOST_CLASSES = ((situations.PROVEN, 'proven'), (situations.LIKELY, 'likely'), (situations.HYGIENE, 'hygiene'), (situations.EXPOSURE, 'exposure'),
+                (situations.MINOR, 'minor'))
+NEEDS_CLASSES = ('proven', 'likely', 'hygiene')  # the hosts that need a person soon
+
+
+def host_class(n):
+    """What a host of the ranking is counted as, from its items per tier ``n``: the first of proven, likely, hygiene, exposure and minor it has, or None.
+    The one rule behind ``host_counts`` and the hosts the email lists under each count (``cveFeed.needs_now``), so a count and its list never differ."""
+    return next((name for tier, name in HOST_CLASSES if n[tier]), None)
+
+
 def host_counts(groups):
-    """Hosts of the ranking by what leads them, counted once each: ``proven``, ``likely`` (findings that look real, none proven), ``hygiene`` (high hygiene only),
-    ``exposure`` and ``minor``. ``needs`` is the first three: the hosts that need a person soon."""
-    c = {'proven': 0, 'likely': 0, 'hygiene': 0, 'exposure': 0, 'minor': 0}
+    """Hosts of the ranking by what leads them, counted once each (``host_class``): ``proven``, ``likely`` (findings that look real, none proven), ``hygiene``
+    (high hygiene only), ``exposure`` and ``minor``. ``needs`` is the first three: the hosts that need a person soon."""
+    c = {name: 0 for _, name in HOST_CLASSES}
     for g in groups:
-        n = g['n']
-        if n[situations.PROVEN]:
-            c['proven'] += 1
-        elif n[situations.LIKELY]:
-            c['likely'] += 1
-        elif n[situations.HYGIENE]:
-            c['hygiene'] += 1
-        elif n[situations.EXPOSURE]:
-            c['exposure'] += 1
-        elif n[situations.MINOR]:
-            c['minor'] += 1
-    c['needs'] = c['proven'] + c['likely'] + c['hygiene']
+        name = host_class(g['n'])
+        if name:
+            c[name] += 1
+    c['needs'] = sum(c[k] for k in NEEDS_CLASSES)
     return c
 
 

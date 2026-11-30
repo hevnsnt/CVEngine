@@ -188,12 +188,15 @@ def _takeover_q():
 
 
 def _vuln_rows(ids):
-    """The actionable scanner findings of the projects' current hosts, annotated with ``pid``, ``lname``, ``sev``, ``heat`` and ``first`` (no tier)."""
+    """The actionable scanner findings of the projects (the Findings page's own set), annotated with ``pid``, ``lname``, ``sev``, ``heat`` and ``first``
+    (no tier). A scanner finding stays on the host row of the scan that first reported it while later scans keep seeing it, so it is read by its host's
+    name, not by its row: a filter to the current scan's rows left out an open Smoke finding the Findings page, the heat line and the email's top
+    findings all show (a live install counted 9 of its 399 open scanner findings). A name gone from the inventory is left out by ``_gone``."""
     from cveFeed.threat import finding_heat_rank_expr
     from startScan.models import Vulnerability
     qs = counts.actionable_findings(Vulnerability.objects.filter(subdomain__isnull=False, target_domain__project_id__in=ids)).filter(
         ~counts.archived_host_q('subdomain__')).order_by()
-    return qs.filter(counts_latest('subdomain__')).annotate(
+    return qs.annotate(
         pid=F('target_domain__project_id'), lname=Lower('subdomain__name'), heat=finding_heat_rank_expr(), sev=F('severity'),
         first=Coalesce('triage__first_seen', 'discovered_date'))
 
@@ -205,11 +208,6 @@ def _vulns(ids, disputed=None):
     manual_hot = Q(triage__heat_override__in=(FIRE, SMOKE))
     return qs.annotate(tier=_tier_case(Q(triage__validation_status=VALIDATION_HIT), Q(triage__heat_override=ICE), manual_hot,
                                        Q(disputed=False, heat__gte=HEAT_RANK[SMOKE]), exposure=_exposure_q(), hygiene=_takeover_q())), Q(triage__heat_override__in=(FIRE, SMOKE, ICE))
-
-
-def counts_latest(prefix):
-    from cveFeed.correlation import latest_scan_q
-    return latest_scan_q(prefix)
 
 
 def _high_hygiene_q():
@@ -247,7 +245,8 @@ def _archived_named(project):
 
 MANUAL_HEAT = (FIRE, SMOKE, ICE)  # a heat a person set: the ``set_by_you`` of an item and the ``manual`` count of a host
 FIELDS = {  # what one row of each source carries: enough to count its host (``_aggregate``) and to draw it as an item (``ITEM_OF``)
-    'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'matched_product', 'triage__heat_override', 'triage__id'),
+    'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'matched_product', 'matched_version', 'triage__heat_override',
+              'triage__id'),
     'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'triage__heat_override', 'triage__id'),
     'hygiene': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'title', 'check_name'),
     'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first'),
@@ -398,8 +397,8 @@ def _is_internal(pid, names):
 def _build_groups(ids):
     """``(groups, hosts)``: every situation of the projects (not yet in rank order) and the number of hosts of the inventory. A finding is grouped
     under the host the Hosts page lists for its name (``host_resolver``): ``name:443`` under ``name``, an alias under the host it is folded into. A name
-    that was a host and is not in the current inventory any more (gone from the latest full scan) has no situation: its findings close by themselves
-    (``archive_closure.close_gone``). A name that never was a host (a DNS record, a mail domain) keeps one, linked to its first finding.
+    that was a host and is gone from the current inventory (``_gone``: missed long enough that its findings close, ``archive_closure.close_gone``) has
+    no situation; one only absent for now keeps it, because its findings are still open. A name that never was a host (a DNS record, a mail domain) keeps one, linked to its first finding.
 
     One pass: each source is read once, row by row (``_sources``), and the same rows give each host's counts and its first ``LIST_ITEMS`` items
     (``items``, what a list row shows), so a list page reads no items of its own."""
@@ -455,8 +454,10 @@ def _build_groups(ids):
 
 
 def _gone(groups):
-    """``{(project id, name)}`` of the groups with no host that name a host row of their project all the same: hosts gone from the current
-    inventory. One query, only when such a group exists."""
+    """``{(project id, name)}`` of the groups with no host that name a host row of their project and are gone from it: missed by enough full scans for
+    long enough that their findings close (``host_resolver.gone_names``, the rule of ``archive_closure.close_gone``). A name only absent for now (one
+    lighter scan, a target still scanning, a target's own name) keeps its situation, because its findings stay open and every list counts them. One
+    query, plus the absence reads only when such a group names a host row."""
     from cveFeed import host_resolver
     from startScan.models import Subdomain
     unresolved = defaultdict(set)
@@ -468,7 +469,12 @@ def _gone(groups):
     q = Q(pk__in=[])
     for pid, names in unresolved.items():
         q |= Q(target_domain__project_id=pid, name__in=sorted(names))
-    return {(pid, host_resolver.normalize(name)) for pid, name in Subdomain.objects.filter(q).values_list('target_domain__project_id', 'name').distinct()}
+    hosts = defaultdict(set)
+    for pid, name in Subdomain.objects.filter(q).values_list('target_domain__project_id', 'name').distinct():
+        hosts[pid].add(host_resolver.normalize(name))
+    if not hosts:
+        return set()
+    return set(host_resolver.gone_names(sorted(hosts), hosts))
 
 
 def lead_of(n, kev):
@@ -537,7 +543,7 @@ def _item(kind, pk, title, tier, sev, heat, first, what, **extra):
 
 def _match_item(r):
     return _item('match', r['pk'], r['cve_entry__cve_id'], r['tier'], r['sev'], r['heat'], r['first'], 'cve', kev=bool(r['cve_entry__kev']),
-                 product=product(r['matched_product']), manual=bool(r['triage__heat_override']), triage=r['triage__id'])
+                 product=product(r['matched_product']), version=clean(r.get('matched_version'), 40), manual=bool(r['triage__heat_override']), triage=r['triage__id'])
 
 
 def _vulnerability_item(r):
@@ -573,7 +579,7 @@ def _items_from_rows(rows, cap, keys=None):
         out = []
         for kind, rows_ in by_kind.items():
             rows_.sort(key=_secret_order if kind == 'secret' else _row_order)
-            out += [ITEM_OF[kind](r) for r in rows_[:cap]]
+            out += [{**ITEM_OF[kind](r), 'on': r['lname']} for r in rows_[:cap]]  # ``on``: the name the finding is stored under (``name:443``, an alias)
         out.sort(key=_item_key)
         items[key] = out
     return items

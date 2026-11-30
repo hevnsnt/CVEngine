@@ -1140,6 +1140,17 @@ def _appendices(secrets_total, include_closed, host):
 REPORT_TITLES = {'findings': 'External Attack Surface Assessment', 'host': 'Host Security Assessment', 'hosts': 'Discovered Hosts Report'}
 
 
+def _needs_now(project, everywhere, org, now):
+    """The status sentence of the Overview and the weekly email ("1 host has a confirmed vulnerability, ...") with the hosts behind each of its counts
+    (``cveFeed.needs_now``), for the findings report of a project or an organization: the same ranking, the same rule and the same words as the email."""
+    from cveFeed import mailer, needs_now, overview, situations
+    ids = sorted(project.ids) if everywhere else [project.pk]
+    ranking, inventory = situations.ranked(ids)
+    status = overview.status_block(inventory, overview.host_counts(ranking), situations.last_scan(ids) if inventory else None, now)
+    return {'headline': clean(status['headline'], 400), 'sub': clean(status['sub'], 400),
+            **needs_now.build(ids, mailer.base_url(), ranking, org_slug=org.slug if everywhere and org is not None else None)}
+
+
 def collect(project, host=None, include_closed=False, now=None, kind='findings', org=None, whole=True):
     """Everything one report prints, for the whole project or for one host (``host``: its exact name). Raises LookupError for a host the
     project's current inventory does not hold.
@@ -1218,6 +1229,7 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
                'finding_issues_text': counts_lib.issues_text(total, finding_issues),
                'distinct_issues_text': counts_lib.issues_text(total + hygiene_total, finding_issues + hygiene_total), 'issues_note': counts_lib.ISSUES_NOTE}
     executive = None if hosts_report else _executive(issues, summary, scope, method, host)
+    needs = None if hosts_report or host else _needs_now(project, everywhere, org, now)
     actions = [] if hosts_report else _key_actions(issues)
     if host:
         client = organization or project_line
@@ -1239,7 +1251,7 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
         'host_alias': hosts[0]['alias'] if host and hosts else '', 'host_label': hosts[0].get('host_label', '') if host and hosts else '', 'host_note': hosts[0].get('note', '') if host and hosts else '',
         'generated': _stamp(now), 'generated_date': _date(now), 'report_date': _long_date(now),
         'include_closed': False if hosts_report else include_closed, 'branding': _branding(),
-        'scope': scope, 'summary': summary, 'executive': executive,
+        'scope': scope, 'summary': summary, 'executive': executive, 'needs_now': needs,
         'hosts_summary': _hosts_overview(raw, hosts, _new_hosts(project, now)) if hosts_report else None,
         'hosts': hosts, 'findings': findings, 'issues': issues, 'major': major[:SUMMARY_ROWS], 'major_more': max(0, len(major) - SUMMARY_ROWS),
         'detailed': detailed, 'minor': minor[:caps['minor']], 'minor_more': max(0, len(minor) - caps['minor']), 'minor_total': len(minor),
