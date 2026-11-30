@@ -1343,6 +1343,7 @@ def apply_validation(row, check, result, now=None, save=True):
     if check['kind'] == 'script_read' and (status == 'reaffirmed' or result.get('in_range')) and save and row.match_id:
         _reopen_on_script_read(row, result, now)  # an earlier script read closed it; this one reads an affected copy again: open again
     hit_before = row.validation_status == 'hit'
+    status_before = row.validation_status
     step = {'kind': check['kind'], 'label': check['label'], 'display': check['display'], 'target': check['target'],
             'ran_at': now.isoformat(), 'result': status, 'summary': _trim(result.get('summary'), 300),
             'output_excerpt': _trim(result.get('output_excerpt'), OUTPUT_CAP), 'error': _trim(result.get('error'), 200)}
@@ -1402,6 +1403,11 @@ def apply_validation(row, check, result, now=None, save=True):
             row.refresh_from_db()
         if close_reason:
             _close_on_script_read(row, close_reason)
+        if row.match_id and 'clean' in (status_before, row.validation_status) and status_before != row.validation_status:
+            # a check that did not reproduce a version-only match closes it as not reproduced, and one that stops being clean reopens
+            # what that closed (cveFeed.fp_rules)
+            from cveFeed import fp_rules
+            fp_rules.apply_ids([row.match_id])
     return row
 
 

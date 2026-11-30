@@ -2826,19 +2826,21 @@ class ReviewerSettings(models.Model):
     chooses a model per job ('' = ``claude-sonnet-5-5`` / ``claude-haiku-5-5`` on Anthropic, else the provider's own model), whether a false
     positive is closed or only recorded, the daily review cap and the UTC hours of the operations check. Instance-wide.
 
-    Both switches ship OFF: the review and the operations check are billed by the AI provider and ``auto_close`` lets the model close findings, so an
-    update never starts them. An administrator answers "Do you want AI validation?" (``cveFeed.setup_questions``) or changes them in Settings."""
+    The review ships OFF: the review and the operations check are billed by the AI provider, so an update never starts them. An administrator answers
+    "Do you want AI validation?" (``cveFeed.setup_questions``) or changes them in Settings. ``auto_close`` and ``host_review_auto_close`` ship ON (since
+    migration 0200): once the review runs, a high-confidence false positive that passes the server's own checks (``reviewer.close_gate``: no hard
+    evidence, nobody worked it, no planted text, no earlier real verdict) is closed, with its reason, and a person can reopen it. A person turns them off."""
 
     enabled = models.BooleanField(default=False)
     review_model = models.CharField(max_length=100, blank=True, default="")
     ops_model = models.CharField(max_length=100, blank=True, default="")
-    auto_close = models.BooleanField(default=False)
+    auto_close = models.BooleanField(default=True)
     review_daily_max = models.PositiveIntegerField(default=300)
     ops_hours = models.JSONField(default=list, blank=True)  # UTC hours; [] = the default (3, 9, 15, 21)
     last_ops_at = models.DateTimeField(null=True, blank=True)  # when the operations job last reported
     # the host review (cveFeed.host_review): one call per host state instead of one per finding. db_default: old code still inserting rows during an update
     host_review_enabled = models.BooleanField(default=False, db_default=False)  # OFF until a person switches it on in Settings: every review is a billed AI call
-    host_review_auto_close = models.BooleanField(default=False, db_default=False)  # a host review's false positive closes the finding by itself: off, a person decides (HV-1)
+    host_review_auto_close = models.BooleanField(default=True, db_default=True)  # a host review's high-confidence false positive closes the finding through close_gate (0200)
     host_review_daily_max = models.PositiveIntegerField(default=100, db_default=100)  # hosts reviewed a day, for the whole install
     host_review_auto_per_project_day = models.PositiveIntegerField(default=50, db_default=50)  # next steps a project's reviews start by themselves a day
     # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft

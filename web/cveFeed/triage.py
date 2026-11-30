@@ -1463,9 +1463,22 @@ def track(findings):
     """One host's context is read once per call (a host with fifty matches is one read). See ``_track``."""
     token = _CONTEXT_MEMO.set({})
     try:
-        return _track(findings)
+        pairs = _track(findings)
+        _known_false_positives(findings, pairs)
+        return pairs
     finally:
         _CONTEXT_MEMO.reset(token)
+
+
+def _known_false_positives(findings, pairs):
+    """Close the tracked CVE matches a rule of cvENGINE's own says are not real, and reopen the ones such a rule closed that it no longer
+    holds for (``cveFeed.fp_rules``), with the validation status each Triage row holds now. Inside ``track``, so the host contexts it read
+    answer the CDN rule. Never fatal."""
+    from cveFeed import fp_rules
+    from cveFeed.models import CVEMatch
+    matches = [f for f in findings if isinstance(f, CVEMatch)]
+    if matches:
+        fp_rules.apply(matches, {row.match_id: row.validation_status for row, _ in pairs if row.match_id})
 
 
 def _track(findings):
@@ -2443,7 +2456,7 @@ def run_triage(pairs, provider=False, scan_id=None):
     stats = {'rows': len(pairs), 'asked': 0, 'cached': 0, 'queued': 0, 'not_triaged': 0, 'errors': 0, 'stopped': False}
     # A product identity that never matched the advisory is a bad correlation, not a
     # question worth charging the AI provider for. Retain a deterministic, auditable closure.
-    from cveFeed import correlation
+    from cveFeed import correlation, fp_rules
     matches = {m.pk: m for m in CVEMatch.objects.filter(pk__in=[row.match_id for row, _ in pairs if row.match_id])
                .select_related('cve_entry', 'subdomain__target_domain', 'triage')}
     eligible = []
@@ -2453,6 +2466,8 @@ def run_triage(pairs, provider=False, scan_id=None):
     try:
         for row, described in pairs:
             match = matches.get(row.match_id) if row.match_id else None
+            if match is not None and fp_rules.closed_by(match):
+                continue  # closed by a rule of cvENGINE's own (cveFeed.fp_rules): no question is paid for until the rule stops holding
             reason = correlation.invalid_identity_reason(match) if match else ''
             if reason:
                 correlation.close_invalid_correlation(match, reason)
