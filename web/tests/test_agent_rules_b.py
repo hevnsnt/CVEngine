@@ -583,6 +583,7 @@ class PersonOnlyCapabilitiesTests(TestCase):
         from cveFeed.models import ProjectSettings
         from tests.test_agentapi import call
         url = '/api/v1/projects/sen-a/settings'
+        ProjectSettings.objects.create(project=self.pa, inventory_create_hosts=False)  # a person turned the default off
         self.assertEqual(call(self.root_token, 'PUT', url, {'inventory': {'create_hosts': True}})[0], 403)
         self.assertFalse(ProjectSettings.objects.filter(project=self.pa, inventory_create_hosts=True).exists())
         self.assertEqual(call(self.root, 'PUT', url, {'inventory': {'create_hosts': True}})[0], 200)  # a person

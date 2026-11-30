@@ -189,7 +189,7 @@ class CredentialChecksQuestionTests(Base):
     def test_the_question_no_longer_applies_and_names_the_switch(self):
         from dashboard.models import ScanPolicy
         question = self.question('credential_checks')
-        self.assertEqual((question['state'], question['applies'], question['current']), ('not_applicable', False, 'on'))
+        self.assertEqual((question['state'], question['applies']), ('not_applicable', False))
         self.assertIn('Settings > Scan policy', question['why_not'])
         self.assertTrue(ScanPolicy.current().allow_credential_checks)
 

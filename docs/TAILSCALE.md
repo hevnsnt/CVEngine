@@ -97,7 +97,7 @@ Settings > Tailscale > **Connect a tailnet**:
 - **Project**: the project the devices become targets of. One tailnet per project.
 - **OAuth client id and secret** (or an access token): stored encrypted, never shown again. A blank field keeps the stored value.
 - **Test connection** reads the device list and the policy without saving anything and says which part failed (credentials, a missing scope, no node).
-- **Auto-scan** queues the normal pipeline for new and changed online devices. Off by default: devices are imported and checked, and the conductor scans them in its turn like any target.
+- **Auto-scan** queues the normal pipeline for new and changed online devices. On by default (since cveFeed 0200), and only ever while the scanner can reach the tailnet (`scan_reachable`, checked at each sync). Turned off, devices are imported and checked, and the conductor scans them in its turn like any target.
 - **Most devices one sync imports or queues** (default 100): the cap. New devices beyond it follow on the next sync; devices already imported are always kept up to date.
 - **Filters**: only devices with these tags, never devices with these tags, only these operating systems.
 

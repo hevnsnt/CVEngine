@@ -144,7 +144,7 @@ class CredentialInATemplateTests(TestCase):
 		listed = login.replace("tags: 'default-login,vendor'", "tags: [vendor, default-login]").replace('id: dl', 'id: dl2')
 		for everything in (False, True):
 			ScanPolicy.objects.all().delete()
-			ScanPolicy.objects.create(nuclei_all_templates=everything)
+			ScanPolicy.objects.create(nuclei_all_templates=everything, allow_credential_checks=False)
 			for text in (login, brute, listed):
 				self.assertIn('check that sends credentials', validation.installed_template_problem(text), everything)
 			self.assertEqual(validation.installed_template_problem(GET_TEMPLATE), '')
@@ -155,7 +155,7 @@ class CredentialInATemplateTests(TestCase):
 	def test_the_approved_set_leaves_out_a_default_login_template_that_posts_a_body_password_until_the_switch_is_on(self):
 		"""FA-2a: the approved set a Sentinel builds from the template index (the server keeps no template files)."""
 		from dashboard.models import ScanPolicy
-		ScanPolicy.objects.create(nuclei_all_templates=True)
+		ScanPolicy.objects.create(nuclei_all_templates=True, allow_credential_checks=False)
 		posting = "id: dl\ninfo: {name: x, severity: high, tags: 'default-login,vendor'}\nhttp:\n  - method: POST\n    path: [\"{{BaseURL}}/login\"]\n    body: 'user=admin&password=admin'\n    matchers:\n      - type: word\n        words: [ok]\n"
 		with using_index({'http/plain.yaml': GET_TEMPLATE, 'http/login.yaml': posting}):
 			self.assertEqual(approved_paths(), ['http/plain.yaml'])
@@ -168,7 +168,7 @@ class CredentialInATemplateTests(TestCase):
 		hostile = self.HOSTILE['basic']
 		for everything in (False, True):
 			ScanPolicy.objects.all().delete()
-			ScanPolicy.objects.create(nuclei_all_templates=everything)
+			ScanPolicy.objects.create(nuclei_all_templates=everything, allow_credential_checks=False)
 			self.assertTrue(validation.installed_template_problem(hostile), everything)
 			self.assertEqual(validation.installed_template_problem(self.FINE['placeholder']), '')
 			ScanPolicy.objects.update(allow_credential_checks=True)
@@ -176,7 +176,7 @@ class CredentialInATemplateTests(TestCase):
 
 	def test_the_approved_set_leaves_such_a_template_out_until_the_switch_is_on(self):
 		from dashboard.models import ScanPolicy
-		ScanPolicy.objects.create(nuclei_all_templates=True)
+		ScanPolicy.objects.create(nuclei_all_templates=True, allow_credential_checks=False)
 		with using_index({'http/plain.yaml': GET_TEMPLATE, 'http/basic.yaml': self.HOSTILE['basic']}):
 			self.assertEqual(approved_paths(), ['http/plain.yaml'])
 			ScanPolicy.objects.update(allow_credential_checks=True)
@@ -192,7 +192,7 @@ class CredentialInATemplateTests(TestCase):
 	def test_a_builtin_check_with_every_template_allowed_still_needs_the_switch(self):
 		from agentapi import ai_checks
 		from dashboard.models import ScanPolicy
-		ScanPolicy.objects.create(nuclei_all_templates=True)
+		ScanPolicy.objects.create(nuclei_all_templates=True, allow_credential_checks=False)
 		hostile = self.HOSTILE['basic']
 		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
 		self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
