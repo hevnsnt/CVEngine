@@ -8,7 +8,7 @@ class Migration(migrations.Migration):
     repositories, email addresses and networks, which were only lines of the live feed before. A new table, so the previous release ignores it."""
 
     dependencies = [
-        ('cveFeed', '0202_routeauth_sensitive_items'),
+        ('cveFeed', '0203_reviewer_closes_by_default'),
         ('dashboard', '0041_oidc_identity'),
         ('startScan', '0037_subdomain_lower_name_idx'),
         ('targetApp', '0009_domain_display_name_printer'),
