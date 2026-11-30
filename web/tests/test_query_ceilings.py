@@ -200,6 +200,12 @@ MCP = {
 
 # routes and tools that are not measured here, each with the reason
 UNMEASURED = {
+    'projects/(?P<slug>[-\\w]+)/sources': 'the scale fixture holds no connected source: one query of the project sources and one count of their secrets',
+    'mcp:list_sources': 'the scale fixture holds no connected source: one query of the project sources and one count of their secrets',
+    'projects/(?P<slug>[-\\w]+)/sources/(?P<source_id>\\d+)': 'the scale fixture holds no connected source: a read of one row by id',
+    'projects/(?P<slug>[-\\w]+)/sources/(?P<source_id>\\d+)/aws-template': 'the scale fixture holds no connected source: a read of one row by id',
+    'projects/(?P<slug>[-\\w]+)/sources/github-app/created': 'a GitHub redirect that needs a one-time state from the cache: it reads no table without one',
+    'projects/(?P<slug>[-\\w]+)/sources/github-app/installed': 'a GitHub redirect that needs a one-time state from the cache: it reads no table without one',
     'bounty/programs/(?P<program_id>\\d+)': 'the scale fixture holds no bug bounty program or report: a read of one row by id',
     'bounty/reports/(?P<report_id>\\d+)': 'the scale fixture holds no bug bounty program or report: a read of one row by id',
     'bounty/reports/(?P<report_id>\\d+)/export': 'the scale fixture holds no bug bounty program or report: a read of one row by id',

@@ -209,7 +209,7 @@ def check_docker(config, token):
     base = config.get('base_url') or 'https://registry-1.docker.io'
     head, _, last = config['images'][0].split('@')[0].rpartition('/')
     image = f'{head}/{last.split(":")[0]}' if head else last.split(':')[0]
-    if base.endswith('registry-1.docker.io') and '/' not in image:
+    if urlsplit(base).hostname == 'registry-1.docker.io' and '/' not in image:  # Docker Hub's official images live under library/
         image = f'library/{image}'
     user = config.get('username') or ''
     probe = _send('GET', f'{base}/v2/')

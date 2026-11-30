@@ -44,6 +44,11 @@ REVIEW = [
     ('allow', 'adds or removes a target or what a write role may do to its own project: the role and project scope were chosen by the person who made the token', [
         'add_target', 'add_targets', 'add_targets_by_org', 'POST P/targets', 'POST P/targets/bulk', 'POST targets/bulk-org',
     ]),
+    ('allow', 'adds, removes, disconnects or scans a connected source of its own project, as a write role adds a target; the credential is write-only, '
+     'checked with its provider and refused when it reports any write scope (agentapi.sources_api)', [
+        'add_source', 'POST P/sources', 'remove_source', 'DELETE P/sources/{source_id}', 'POST P/sources/{source_id}/disconnect', 'scan_source',
+        'POST P/sources/{source_id}/scan', 'POST P/sources/{source_id}/role', 'POST P/sources/github-app',
+    ]),
     ('allow', 'only narrows what is scanned or removes data', [
         'delete_targets', 'POST P/targets/delete', 'exclude_host', 'POST P/hosts/{host}/exclude', 'archive_host', 'POST P/hosts/{host}/archive', 'delete_host',
         'POST P/hosts/{host}/delete', 'stop_scan', 'stop_all_scans', 'POST P/scans/stop', 'POST P/scans/{scan_id}/stop', 'stop_host_assessment',
