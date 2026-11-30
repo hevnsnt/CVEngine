@@ -42,7 +42,7 @@ Paths are relative to `/api/v1/`. `{slug}` is a project slug.
 | rescan | `POST projects/{slug}/targets/{id}/rescan-hosts` (`hosts`) | `rescan_hosts` |
 | stop | `POST projects/{slug}/scans/{id}/stop`, `POST projects/{slug}/scans/stop` | `stop_scan`, `stop_all_scans` |
 | tokens | `GET/POST tokens`, `DELETE tokens/{id}` (session only; a token cannot create tokens), `GET assets` | none |
-| scan detail | `GET .../scans/{id}/subdomains`, `endpoints`, `vulnerabilities`, `activity` | `list_scan_subdomains`, `list_scan_endpoints`, `list_scan_vulnerabilities`, `get_scan_activity` |
+| scan detail | `GET .../scans/{id}/subdomains`, `endpoints`, `vulnerabilities`, `inventory`, `activity` | `list_scan_subdomains`, `list_scan_endpoints`, `list_scan_vulnerabilities`, `list_scan_inventory`, `get_scan_activity` |
 | inventory | `GET projects/{slug}/hosts` | `list_hosts` |
 | search | `GET projects/{slug}/search?q=...` (`page_size=0`: the count alone; `facets=none`: no facets) | `search_hosts` |
 | host list file (for a penetration test) | `GET projects/{slug}/hosts/export`, `GET orgs/{org}/hosts/export` (`format=csv\|txt`, `scope=external\|all`, `archived=0\|1`) | `export_hosts` |

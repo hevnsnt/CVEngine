@@ -11,8 +11,8 @@ per the "Setup soft-failed: No API key set" lines the scanner already logs).
 SERVICES = {
     'shodan': ('Shodan', [('api_key', 'API key', True)],
                [('modules.shodan_dns.api_key', 'api_key')]),  # shodan_idb is the free InternetDB: it has no key option
-    # the Censys module talks to the legacy Search API (search.censys.io) with the API ID and secret. censys_ip is not mapped:
-    # none of the scan modes enables it, so a key for it would be stored and never used.
+    # the Censys module talks to the legacy Search API (search.censys.io) with the API ID and secret. censys_ip (a lookup of every address) has
+    # its own entry, censys_hosts, because it spends credits per address.
     'censys': ('Censys (legacy Search API: API ID and secret; Censys is retiring that API)', [('api_id', 'API ID', False), ('api_secret', 'API secret', True)],
                [('modules.censys_dns.api_key', ('api_id', 'api_secret'))]),
     'virustotal': ('VirusTotal', [('api_key', 'API key', True)], [('modules.virustotal.api_key', 'api_key')]),
@@ -21,13 +21,32 @@ SERVICES = {
     'leakix': ('LeakIX', [('api_key', 'API key', True)], [('modules.leakix.api_key', 'api_key')]),
     'hunterio': ('Hunter.io', [('api_key', 'API key', True)], [('modules.hunterio.api_key', 'api_key')]),
     'chaos': ('Chaos (ProjectDiscovery)', [('api_key', 'API key', True)], [('modules.chaos.api_key', 'api_key')]),
-    'github': ('GitHub (code search)', [('api_key', 'Personal access token', True)],
-               [('modules.github_codesearch.api_key', 'api_key'), ('modules.github_org.api_key', 'api_key')]),
+    'github': ('GitHub (code search, organization repositories, members and workflows)', [('api_key', 'Personal access token', True)],
+               [('modules.github_codesearch.api_key', 'api_key'), ('modules.github_org.api_key', 'api_key'),
+                ('modules.github_usersearch.api_key', 'api_key'), ('modules.github_workflows.api_key', 'api_key')]),
     'otx': ('AlienVault OTX', [('api_key', 'API key', True)], [('modules.otx.api_key', 'api_key')]),
     'c99': ('C99', [('api_key', 'API key', True)], [('modules.c99.api_key', 'api_key')]),
     'bevigil': ('BeVigil', [('api_key', 'API key', True)], [('modules.bevigil.api_key', 'api_key')]),
     'builtwith': ('BuiltWith', [('api_key', 'API key', True)], [('modules.builtwith.api_key', 'api_key')]),
     'bufferoverrun': ('BufferOver.run', [('api_key', 'API key', True)], [('modules.bufferoverrun.api_key', 'api_key')]),
+    # Keyed modules no default preset runs: a stored key turns the module on in every mode (the Sentinel adds it by name, agentapi.sentinel_stream
+    # KEY_ADDS_MODULE), so a customer who adds the key gets the module.
+    'dehashed': ('DeHashed (breached credentials of the organization\'s staff)', [('api_key', 'API key', True)], [('modules.dehashed.api_key', 'api_key')]),
+    'credshed': ('Credshed (breached credentials, your own Credshed server)', [('credshed_url', 'Server URL', False), ('username', 'Username', False),
+                                                                                ('password', 'Password', True)],
+                 [('modules.credshed.credshed_url', 'credshed_url'), ('modules.credshed.username', 'username'), ('modules.credshed.password', 'password')]),
+    'postman': ('Postman (public API collections and the secrets in them)', [('api_key', 'API key', True)],
+                [('modules.postman.api_key', 'api_key'), ('modules.postman_download.api_key', 'api_key')]),
+    'trickest': ('Trickest', [('api_key', 'API key', True)], [('modules.trickest.api_key', 'api_key')]),
+    'subdomainradar': ('SubDomainRadar', [('api_key', 'API key', True)], [('modules.subdomainradar.api_key', 'api_key')]),
+    'dnsdumpster': ('DNSDumpster', [('api_key', 'API key', True)], [('modules.dnsdumpster.api_key', 'api_key')]),
+    'otilabs': ('OTI Labs Domain Intelligence (a RapidAPI key)', [('api_key', 'RapidAPI key', True)], [('modules.otilabs.api_key', 'api_key')]),
+    'censys_hosts': ('Censys host lookup (API ID and secret; every in-scope address is looked up)', [('api_id', 'API ID', False), ('api_secret', 'API secret', True)],
+                     [('modules.censys_ip.api_key', ('api_id', 'api_secret'))]),
+    'shodan_enterprise': ('Shodan Enterprise (bulk host data; an enterprise plan key)', [('api_key', 'API key', True)],
+                          [('modules.shodan_enterprise.api_key', 'api_key')]),
+    'ip2location': ('IP2Location.io (where each address is)', [('api_key', 'API key', True)], [('modules.ip2location.api_key', 'api_key')]),
+    'ipstack': ('ipstack (where each address is)', [('api_key', 'API key', True)], [('modules.ipstack.api_key', 'api_key')]),
     # Used by the WordPress scan a Sentinel runs on sites this server found (see cveFeed.wpscan_scan), not through the discovery.
     'wpscan': ('WordPress vulnerability data', [('api_key', 'API token for the WordPress vulnerability data service', True)], []),
     # Retired, see RETIRED: kept only so a key someone already saved stays visible and removable.

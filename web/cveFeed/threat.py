@@ -706,13 +706,21 @@ DETECTION_TAGS = ("tech", "detect", "version", "fingerprint")  # nuclei tags of 
 DETECTION_TEMPLATE_WORDS = ("detect", "version", "fingerprint")  # in a template id: tech-detect, apache-version, ...
 
 
+# bbot states how sure it is of each finding (cvengine.tasks._persist_bbot_findings keeps it as a tag): a discovery finding is cvENGINE's own check
+# and shows fire at its severity, except one bbot itself rates LOW, which waits for a validation like any other scanner's guess.
+BBOT_CONFIDENCE_TAG = "bbot-confidence-"
+BBOT_LOW_CONFIDENCE_TAG = BBOT_CONFIDENCE_TAG + "low"
+
+
 def finding_proves_itself(vuln):
-    """Whether a scanner finding is its own proof: cvENGINE's own checks (``SELF_CHECKED_SOURCES``), a finding whose template saw the target call
+    """Whether a scanner finding is its own proof: cvENGINE's own checks (``SELF_CHECKED_SOURCES``; a bbot finding bbot rated LOW is not), a finding whose template saw the target call
     back (``nuclei_priority.oast_proven``), a nuclei hit with its stored response from a
     template that is not a detection or version template and that the catch-all screen did not flag, or a confirmed OpenVAS result. Reads
     prefetched ``tags`` when loaded."""
     from cveFeed.nuclei_priority import oast_proven
     source = getattr(vuln, "source", "") or ""
+    if source == "bbot":  # a discovery finding, unless bbot itself rated it LOW confidence
+        return BBOT_LOW_CONFIDENCE_TAG not in {t.name or "" for t in vuln.tags.all()}
     if source in SELF_CHECKED_SOURCES or oast_proven(vuln):  # an out-of-band callback is the flaw shown (audit N1)
         return True
     if source not in (*NUCLEI_SOURCES, OPENVAS_SOURCE):
@@ -738,7 +746,8 @@ def finding_proves_itself_q(prefix=""):
         detection_template |= Q(**{p + "template_id__icontains": word})
     nuclei = (Q(**{p + "source__in": NUCLEI_SOURCES, p + "response__isnull": False}) & ~Q(**{p + "response": ""})
               & ~tagged(UNSCREENED_TAG, *DETECTION_TAGS) & ~detection_template)
-    return (Q(**{p + "source__in": SELF_CHECKED_SOURCES}) | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
+    self_checked = Q(**{p + "source__in": SELF_CHECKED_SOURCES}) & ~(Q(**{p + "source": "bbot"}) & tagged(BBOT_LOW_CONFIDENCE_TAG))
+    return (self_checked | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
             | oast_proven_q(p))
 
 

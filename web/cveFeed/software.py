@@ -31,7 +31,7 @@ def tool(key, name, url, group, version, license, purpose, where='sentinel', opt
 # The Sentinel commit the Sentinel versions below were read from (its Dockerfile and requirements.txt). tests/test_about_page.py holds it equal to
 # the floor commit of scanner.lock.json and to the sha web/requirements.txt pins: raising the floor means reading the Sentinel's pins again, then changing this line.
 # (The built-in scanner image follows the newest published build; the page says what it was read at, not that it runs exactly this.)
-SENTINEL_PINS_COMMIT = 'd0b145e28d9bfd051d58431c3b501321f70f6c51'
+SENTINEL_PINS_COMMIT = 'aa09b227984ec5befee1c189c0d74cfcced66572'
 
 GH = 'https://github.com/'
 # NPSL section 6: a system that runs Nmap for its users says so, with a link to nmap.org (the About page, the How it works page, THIRD-PARTY.md, README.md)
@@ -76,12 +76,20 @@ TOOLS = [
     tool('badsecrets', 'badsecrets', GH + 'blacklanternsecurity/badsecrets', 'scanners', '1.3.0', 'AGPL-3.0 (the license file it ships; its package metadata says GPL-3.0; a separate program, never imported)',
          'bbot\'s known-weak-secret module (web framework signing keys), installed with bbot', pins=[(SENTINEL_DOCKERFILE, r'ARG BADSECRETS_VERSION=([0-9.]+)')]),
     tool('gowitness', 'gowitness', GH + 'sensepost/gowitness', 'scanners', '3.2.2', 'GPL-3.0',
-         'Older discovery-time screenshots, run by bbot; built from source with current Go dependencies (the host page falls back to them)',
+         'Older discovery-time screenshots, run by bbot; built from source with current Go dependencies, and rendering with the same pinned '
+         'Chromium headless shell as the screenshot stage (the host page falls back to them)',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOWITNESS_VERSION=([0-9.]+)')]),
+    tool('trufflehog', 'TruffleHog', GH + 'trufflesecurity/trufflehog', 'scanners', '3.100.1', 'AGPL-3.0 (a separate program bbot starts)',
+         'Checks every page discovery fetches, and the code repositories, container images and Postman collections it downloads, for secrets, and '
+         'confirms each with its issuer; run by bbot in the standard and deep discoveries, built from source with current Go dependencies',
+         pins=[(SENTINEL_DOCKERFILE, r'ARG TRUFFLEHOG_VERSION=([0-9.]+)')]),
+    tool('fingerprintx', 'fingerprintx', GH + 'praetorian-inc/fingerprintx', 'scanners', '1.1.19', 'Apache-2.0',
+         'Names the service on an open port that is not a web port (RDP, SSH, databases and the like), run by bbot in the standard and deep '
+         'discoveries; built from source with current Go dependencies', pins=[(SENTINEL_DOCKERFILE, r'ARG FINGERPRINTX_VERSION=([0-9.]+)')]),
     tool('trajan', 'Trajan', GH + 'praetorian-inc/trajan', 'scanners', '1.0.2', 'Apache-2.0',
          'Looks for CI/CD pipeline misconfigurations in deep (kitchen-sink) discovery, run by bbot; built from source with current Go dependencies',
          pins=[(SENTINEL_DOCKERFILE, r'ARG TRAJAN_VERSION=([0-9.]+)')]),
-    tool('kingfisher', 'Kingfisher', GH + 'mongodb/kingfisher', 'scanners', '2.19.1', 'Apache-2.0',
+    tool('kingfisher', 'Kingfisher', GH + 'mongodb/kingfisher', 'scanners', '2.20.0', 'Apache-2.0',
          'Finds exposed secrets in pages and scripts, on the Sentinel only (the `secrets_scan` kind)', pins=[(SENTINEL_DOCKERFILE, r'ARG KINGFISHER_VERSION=([0-9.]+)')]),
     tool('sshamble', 'sshamble', GH + 'runZeroInc/sshamble', 'scanners', '0.5.1', 'BSD-2-Clause',
          'Reads an SSH service\'s own handshake (banner, host keys, algorithms), checks the host keys against the badkeys blocklist, and runs the '
@@ -94,7 +102,7 @@ TOOLS = [
          '(a supply-chain inventory), in the Sentinel image',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^playwright==([0-9.]+)')]),
     tool('chromium', 'Chromium (Playwright headless shell)', 'https://www.chromium.org/', 'scanners', '159.0.8154.6',
-         'BSD-3-Clause, plus the licenses of what it bundles', 'The browser behind the screenshots, pinned to the build Playwright 1.65.1 drives',
+         'BSD-3-Clause, plus the licenses of what it bundles', 'The browser behind the screenshots, pinned to the build Playwright 1.65.1 drives; bbot\'s gowitness renders with it too',
          pins=[(SENTINEL_DOCKERFILE, r'ARG PLAYWRIGHT_CHROMIUM_VERSION=([0-9.]+)')]),
     tool('aardwolf', 'aardwolf', GH + 'skelsec/aardwolf', 'scanners', '0.2.17', 'MIT', 'The headless RDP client behind the login-screen screenshot',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^aardwolf==([0-9.]+)')]),
@@ -106,7 +114,7 @@ TOOLS = [
          'The GMP client library behind the OpenVAS add-on, in the Sentinel image (the server image no longer installs it)',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^python-gvm==([0-9.]+)')]),
     tool('go', 'Go toolchain', 'https://go.dev', 'scanners', '1.27.4', 'BSD-3-Clause',
-         'Builds nuclei, naabu, sshamble, gowitness and trajan from source in a build stage of the Sentinel image, every Go module at or above a '
+         'Builds nuclei, naabu, sshamble, gowitness, trajan, trufflehog and fingerprintx from source in a build stage of the Sentinel image, every Go module at or above a '
          'fixed-CVE floor (the ARG GO_DEPENDENCY_FLOOR= list); no Go is in the final image',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOVERSION=([0-9.]+)')]),
     tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.104.7', 'BSD-3-Clause',

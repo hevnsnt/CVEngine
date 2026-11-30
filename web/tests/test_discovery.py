@@ -301,7 +301,7 @@ class DiscoveryApiCredentialWiringTests(TestCase):
 
 
 class TrufflehogBountyTests(TestCase):
-	"""CVENGINE_BBOT_TRUFFLEHOG=1 lets a project's discovery use bbot's live-verifying trufflehog module, except a bug bounty project's."""
+	"""bbot's live-verifying trufflehog module runs in every project's discovery by default (CVENGINE_BBOT_TRUFFLEHOG=0 turns it off), except a bug bounty project's."""
 
 	def setUp(self):
 		self.org = Org.objects.create(name='T', slug='truffle')
@@ -324,13 +324,18 @@ class TrufflehogBountyTests(TestCase):
 		program = BountyProgram.objects.create(platform='hackerone', handle='acme-t', name='Acme')
 		BountyEngagement.objects.create(project=self.project, program=program, status='active')
 
-	def test_off_by_default(self):
+	def test_on_by_default_with_the_downloads_it_reads(self):
 		target = self.run_with('')
-		self.assertEqual((target['trufflehog'], target['exclude_modules']), (False, ['trufflehog']))
+		self.assertTrue(target['trufflehog'])
+		self.assertNotIn('trufflehog', target['exclude_modules'])
+		for module in ('trufflehog', 'git_clone', 'gitdumper', 'docker_pull', 'dockerhub'):
+			self.assertIn(module, target['modules'], module)
 
-	def test_opt_in_reaches_the_task_for_an_ordinary_project(self):
-		target = self.run_with('1')
-		self.assertEqual((target['trufflehog'], target['exclude_modules']), (True, []))
+	def test_the_operator_can_turn_it_off(self):
+		target = self.run_with('0')
+		self.assertEqual(target['trufflehog'], False)
+		self.assertIn('trufflehog', target['exclude_modules'])
+		self.assertNotIn('trufflehog', target['modules'])
 
 	def test_a_bug_bounty_project_never_gets_it_even_with_the_setting_on(self):
 		from cvengine.discovery_events import trufflehog_allowed
@@ -339,6 +344,7 @@ class TrufflehogBountyTests(TestCase):
 			self.assertFalse(trufflehog_allowed(self.project.id))
 			self.assertTrue(trufflehog_allowed(None))
 		self.assertFalse(self.run_with('1')['trufflehog'])
+		self.assertFalse(self.run_with('')['trufflehog'])
 
 
 class ActivityTests(TestCase):

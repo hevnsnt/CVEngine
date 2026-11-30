@@ -281,6 +281,8 @@ ROUTES = [
      lambda r, c, slug, scan_id, **k: svc.list_scan_endpoints(c, slug, int(scan_id), r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/scans/(?P<scan_id>\d+)/vulnerabilities', 'Findings from a scan',
      lambda r, c, slug, scan_id, **k: svc.list_scan_vulnerabilities(c, slug, int(scan_id), r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/scans/(?P<scan_id>\d+)/inventory', 'The organization\'s inventory items discovery found for the scan\'s target (Azure tenant, affiliate domains, buckets, repositories, emails, ASNs); kind= and q= narrow it',
+     lambda r, c, slug, scan_id, **k: svc.list_scan_inventory(c, slug, int(scan_id), r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/scans/(?P<scan_id>\d+)/activity', 'Task timeline of a scan',
      lambda r, c, slug, scan_id, **k: svc.scan_activity(c, slug, int(scan_id), r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/hosts', 'Inventory: hosts with IPs, ports, product/version, a score, highest score first (sort=name), and check_coverage (which of the checks that apply to the host have run); archived hosts are left out unless archived=1 (include them) or archived=only',
