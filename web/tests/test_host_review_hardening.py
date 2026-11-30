@@ -49,13 +49,14 @@ class DemotionTests(Base):
         self.assertEqual((row.verdict, row.confidence, row.outcome), ('false_positive', 'low', 'held'))
         self.assertEqual(self.tier_of(match), (situations.LIKELY, False))
 
-    def test_a_high_confidence_false_positive_refused_for_hard_evidence_keeps_the_finding_likely(self):
+    def test_a_high_confidence_false_positive_refused_for_hard_evidence_does_not_demote_the_finding(self):
+        # a template hit that showed the flaw is reproduced, so proven (reproduced is fire); the refused verdict must not demote it
         match = self.kev_match(template_result='vulnerable')
-        self.assertEqual(self.tier_of(match)[0], situations.LIKELY)
+        self.assertEqual(self.tier_of(match)[0], situations.PROVEN)
         review, _ = self.reply(self.queue(), self.fp())
         row = FindingReview.objects.get(host_review=review)
         self.assertEqual((row.verdict, row.outcome), ('false_positive', 'disputed'))
-        self.assertEqual(self.tier_of(match), (situations.LIKELY, False))
+        self.assertEqual(self.tier_of(match), (situations.PROVEN, False))
 
     def test_a_high_confidence_false_positive_held_for_planted_text_keeps_the_finding_likely(self):
         match = self.kev_match()
