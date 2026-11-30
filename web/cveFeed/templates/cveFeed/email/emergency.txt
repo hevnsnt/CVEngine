@@ -3,10 +3,11 @@
 {% for reason in reasons %}{{ reason }}
 {% endfor %}{% if flags %}{{ flags|join:", " }}
 {% endif %}
-CVE{{ cves|length|pluralize }}: {{ cves|join:", " }}{% if more_cves %} and {{ more_cves }} more{% endif %}
-Affected hosts: {{ hosts|join:", " }}{% if more_hosts %} and {{ more_hosts }} more{% endif %}
+{% if cves %}CVE{{ cves|length|pluralize }}: {{ cves|join:", " }}{% if more_cves %} and {{ more_cves }} more{% endif %}
+{% endif %}{% if findings %}Finding{{ findings|length|pluralize }}: {{ findings|join:"; " }}{% if more_findings %} and {{ more_findings }} more{% endif %}
+{% endif %}Affected hosts: {{ hosts|join:", " }}{% if more_hosts %} and {{ more_hosts }} more{% endif %}
 
-Open in cvENGINE: {{ link }}
+Every finding this email counts, in cvENGINE: {{ link }}
 
-{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE turns fire on one of its hosts. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
+{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE turns fire on one of its hosts or a check proves a high-risk exposure. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
 {% endautoescape %}

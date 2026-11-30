@@ -2058,12 +2058,16 @@ class EmergencyAlert(models.Model):
     matches (cveFeed.notify), so a match is in at most one event per heat rule; sent by the beat task ``send_emergency_emails`` after a short hold,
     one email per event, or one summary when several events of the project arrive together or the project's hourly limit is reached."""
 
-    KINDS = ("new", "confirmed", "turned_hot", "template")
+    KINDS = ("new", "confirmed", "turned_hot", "template", "db_exposure", "takeover", "bucket", "admin")
     STATUSES = ("pending", "sending", "sent", "digested", "skipped", "failed")
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     kind = models.CharField(max_length=12)
-    cve_ids = models.JSONField(default=list, blank=True)  # the CVEs, most severe first (at most emergency_email.KEEP)
-    hosts = models.JSONField(default=list, blank=True)  # the host names, in the same order (at most emergency_email.KEEP)
+    cve_ids = models.JSONField(default=list, blank=True)  # the CVEs, most severe first (all of them, up to emergency_email.KEEP)
+    hosts = models.JSONField(default=list, blank=True)  # the host names, in the same order (all of them, up to emergency_email.KEEP)
+    # an exposure event (db_exposure, takeover, bucket, admin): one line per finding, worst first ("Open MongoDB on db.example.com")
+    labels = models.JSONField(default=list, blank=True, db_default=Value([], output_field=models.JSONField()))
+    # the findings view of exactly this event's items (cveFeed.alert_links); null for an event written before it existed
+    link = models.ForeignKey("cveFeed.AlertLink", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     kev = models.BooleanField(default=False)  # one of the CVEs is on the KEV
     exploit = models.BooleanField(default=False)  # one of the CVEs has a known exploit
     match_count = models.PositiveIntegerField(default=0)
@@ -2078,6 +2082,35 @@ class EmergencyAlert(models.Model):
     class Meta:
         indexes = [models.Index(fields=["status", "created_at"], name="emergencyalert_status_idx"),
                    models.Index(fields=["project", "sent_at"], name="emergencyalert_sent_idx")]
+
+
+class AlertLink(models.Model):
+    """The exact findings one alert named (cveFeed.alert_links): an emergency email or a chat message links to the Findings list filtered to
+    these ids (``?alert=<id>``), not to the whole list. ``project_id`` is null for a chat message that spans projects (the all-projects view
+    opens it). The row holds ids only, never a finding's text: the list it filters is the reader's own scoped Findings list, so an id of a
+    project the reader cannot see shows nothing. Deleted after ``alert_links.KEEP_DAYS``."""
+
+    project_id = models.BigIntegerField(null=True, blank=True)
+    kind = models.CharField(max_length=16)
+    match_ids = models.JSONField(default=list, blank=True)  # CVEMatch ids, all of them
+    vulnerability_ids = models.JSONField(default=list, blank=True)  # scanner finding (Vulnerability) ids
+    hygiene_ids = models.JSONField(default=list, blank=True)  # HygieneFinding ids
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class ExposureAnnounced(models.Model):
+    """A high-risk exposure finding that has been alerted once (cveFeed.exposure_alerts): an open database, a takeover, a public bucket with
+    sensitive objects, an exposed admin service. A finding is alerted at most once; the unique key makes the claim safe between workers."""
+
+    source = models.CharField(max_length=13)  # "vulnerability" or "hygiene": the table of item_id
+    item_id = models.BigIntegerField()
+    kind = models.CharField(max_length=12)  # the emergency kind (EmergencyAlert.KINDS)
+    project_id = models.BigIntegerField(null=True)
+    announced_at = models.DateTimeField(default=timezone.now)
+    sent = models.BooleanField(default=False)  # False: marked when alerts started (the backlog), never sent
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "item_id"], name="exposure_announced_uniq")]
 
 
 class RunZeroSync(models.Model):

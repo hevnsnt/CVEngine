@@ -1,9 +1,16 @@
-"""Emergency emails: an email to a project's people when a CVE turns fire on one of its hosts (docs/NOTIFICATIONS.md).
+"""Emergency emails: an email to a project's people when a CVE turns fire on one of its hosts, or a check proves a high-risk exposure
+(docs/NOTIFICATIONS.md).
 
 The events are the fire pages of ``cveFeed.notify``: a new fire-tier match, a match that evidence confirmed (``fire_confirmed``), a proven match whose
 CVE joined the KEV or gained a known exploit (``cves_turned_hot``), and a template test that confirmed a host vulnerable (``template_hits``). Each
 page claims its matches once per heat rule before it sends, and ``record`` is called with what that page claimed, so a rescan, a heat policy switch
 or a backlog never makes a second email about the same match. A match a person re-rated by hand is not emailed: the person who raised it knows.
+Proven exposures that are not CVEs (an open database, a takeover, a public bucket with sensitive files, an exposed admin service) come from
+``cveFeed.exposure_alerts`` through ``record_exposures``, claimed once per finding the same way, and go through the same hold, limits and
+unsubscribe.
+
+Each event stores every match or finding it is about (``AlertLink``, ``cveFeed.alert_links``), and the email's link opens the Findings list filtered
+to exactly those, a summary to the findings of all its events. The email names ``SHOWN`` of each list and counts the rest.
 
 ``record`` only writes an ``EmergencyAlert`` row per project (it never sends and never raises). The beat task ``send_emergency_emails`` runs
 ``send_due`` every minute:
@@ -43,7 +50,7 @@ MAX_PER_HOUR = 4  # emails per project per hour; the rest wait and go as one sum
 MAX_RECIPIENTS = 50  # addresses one email goes to
 MAX_EXTRA = 10  # extra addresses a project may add beside its people
 MAX_ATTEMPTS = 3  # sends of an event that reached nobody for a passing reason (the mail server was down)
-KEEP = 20  # CVEs and hosts stored per event
+KEEP = 5000  # CVEs and hosts stored per event: all of them (one page claims at most notify.MAX_MARK matches)
 SHOWN = 5  # CVEs and hosts named in an email; the count says the rest
 KEEP_DAYS = 30  # events are deleted after this many days
 STUCK_AFTER = timedelta(hours=1)  # a send still running after this lost its worker: it is never retried, so nobody gets it twice
@@ -54,7 +61,15 @@ REASONS = {
     'confirmed': 'New evidence confirmed the flaw on these hosts, so they are now fire.',
     'turned_hot': 'The CVE just joined the CISA KEV list or gained a known exploit, and it was already proven on these hosts.',
     'template': 'A template test confirmed these hosts are vulnerable.',
+    'db_exposure': 'A check logged in to this database without any credentials: anyone who can reach it can read it.',
+    'takeover': 'A DNS record or a storage reference points at a cloud resource nobody owns: anyone can claim it and serve content under your name.',
+    'bucket': 'Cloud storage of yours answers anyone without credentials, and what it holds looks sensitive (backups, dumps or keys).',
+    'admin': 'A remote administration service answers where it should not (Telnet or rlogin on a public address, or a tailnet admin port).',
 }
+EXPOSURE_KINDS = ('db_exposure', 'takeover', 'bucket', 'admin')  # cveFeed.exposure_alerts; the others are CVE fire events
+EXPOSURE_WORDS = {'db_exposure': ('open database', 'open databases'), 'takeover': ('subdomain takeover', 'subdomain takeovers'),
+                  'bucket': ('public bucket with sensitive files', 'public buckets with sensitive files'),
+                  'admin': ('exposed admin service', 'exposed admin services')}
 _SAFE = re.compile(r'[^A-Za-z0-9.:_-]')
 _LABEL = re.compile(r'[\x00-\x1f\x7f]+')
 
@@ -75,8 +90,10 @@ def _enabled_projects(project_ids):
     return [p for p in project_ids if p not in off]
 
 
-def _store(kind, triples):
-    """One ``EmergencyAlert`` per project from ``triples`` of (project id, CVE id, host name). Returns how many were written."""
+def _store(kind, triples, matches_by_project=None):
+    """One ``EmergencyAlert`` per project from ``triples`` of (project id, CVE id, host name), each with the link to its matches
+    (``matches_by_project``: {project id: [match ids]}). Returns how many were written."""
+    from cveFeed import alert_links
     from cveFeed.models import CVEEntry, EmergencyAlert
     by_project = {}
     for project_id, cve, host in triples:
@@ -94,7 +111,8 @@ def _store(kind, triples):
         pairs.sort(key=lambda pair: (-float(info.get(pair[0], (0, False, False))[0] or 0), pair[0], pair[1]))
         cves = list(dict.fromkeys(c for c, _h in pairs))
         hosts = list(dict.fromkeys(h for _c, h in pairs))
-        EmergencyAlert.objects.create(project_id=project_id, kind=kind, cve_ids=cves[:KEEP], hosts=hosts[:KEEP],
+        link = alert_links.create(kind, project_id, (matches_by_project or {}).get(project_id, ()))
+        EmergencyAlert.objects.create(project_id=project_id, kind=kind, cve_ids=cves[:KEEP], hosts=hosts[:KEEP], link=link,
                                       kev=any(info.get(c, (0, False, False))[1] for c in cves),
                                       exploit=any(info.get(c, (0, False, False))[2] for c in cves),
                                       match_count=len(pairs), host_count=len(hosts))
@@ -109,9 +127,12 @@ def record(kind, match_ids):
         ids = sorted({int(i) for i in match_ids or () if i})
         if not ids:
             return 0
-        rows = (CVEMatch.objects.filter(pk__in=ids, subdomain__isnull=False)
-                .values_list('subdomain__target_domain__project_id', 'cve_entry__cve_id', 'subdomain__name'))
-        return _store(kind, rows)
+        rows = list(CVEMatch.objects.filter(pk__in=ids, subdomain__isnull=False)
+                    .values_list('subdomain__target_domain__project_id', 'cve_entry__cve_id', 'subdomain__name', 'pk'))
+        by_project = {}
+        for project_id, _cve, _host, pk in rows:
+            by_project.setdefault(project_id, []).append(pk)
+        return _store(kind, [row[:3] for row in rows], by_project)
     except Exception as exc:  # noqa: BLE001 - an emergency email never stops the page it rides on
         logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
         return 0
@@ -133,8 +154,30 @@ def record_hits(hits):
                 seen |= {(project, cves[0], h) for h in hosts}
             elif len(hosts) == 1:
                 seen |= {(project, c, hosts[0]) for c in cves}
-        return _store('template', [t for t in triples if t not in seen])
+        fresh = [t for t in triples if t not in seen]
+        from cveFeed import alert_links
+        return _store('template', fresh, alert_links.matches_of_hits([(c, h, p) for p, c, h in fresh]))
     except Exception as exc:  # noqa: BLE001
+        logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
+        return 0
+
+
+def record_exposures(kind, project_id, items):
+    """Record the exposure findings ``cveFeed.exposure_alerts`` just claimed for one project and kind as one event. ``items`` are dicts with
+    ``source`` (vulnerability or hygiene), ``id``, ``host`` and ``label``, worst first. Never raises."""
+    try:
+        from cveFeed import alert_links
+        from cveFeed.models import EmergencyAlert
+        if kind not in EXPOSURE_KINDS or not items or not _enabled_projects([project_id]):
+            return 0
+        hosts = list(dict.fromkeys(str(i['host']) for i in items if i.get('host')))
+        labels = [f"{_label(i['label'], 120)} on {_clean(i['host'], 200)}" for i in items][:KEEP]
+        link = alert_links.create(kind, project_id, vulnerabilities=[i['id'] for i in items if i['source'] == 'vulnerability'],
+                                  hygiene=[i['id'] for i in items if i['source'] == 'hygiene'])
+        EmergencyAlert.objects.create(project_id=project_id, kind=kind, hosts=hosts[:KEEP], labels=labels, link=link,
+                                      match_count=len(items), host_count=len(hosts))
+        return 1
+    except Exception as exc:  # noqa: BLE001 - an emergency email never stops the sweep it rides on
         logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
         return 0
 
@@ -248,18 +291,33 @@ def _more(items, total):
     return shown, rest
 
 
+def _exposure_words(event):
+    one, many = EXPOSURE_WORDS.get(event.kind, ('exposure', 'exposures'))
+    count = event.match_count or len(event.labels or ())
+    return f'{"an" if one[0] in "aeiou" else "a"} {one}' if count == 1 else f'{count} {many}'
+
+
 def content(project, events):
     """The words of one email about ``events`` (one event, or several as a summary): a dict for the templates, with ``subject``."""
     cves = list(dict.fromkeys(c for e in events for c in e.cve_ids))
+    labels = [label for e in events for label in (e.labels or ())]
     hosts = list(dict.fromkeys(h for e in events for h in e.hosts))
     host_total = events[0].host_count if len(events) == 1 else len(hosts)  # a summary counts the hosts its events name
     cve_total = len(cves)
+    label_total = sum(max(e.match_count, len(e.labels or ())) for e in events if e.kind in EXPOSURE_KINDS)
     name = _label(project.name)
     hosts_word = f'{host_total} host{"" if host_total == 1 else "s"}'
+    exposure = events[0].kind in EXPOSURE_KINDS
     if len(events) > 1:
-        subject = f'Emergency: {len(events)} fire events in {name}'
-        headline = f'{len(events)} fire events in {name}'
+        what = 'fire events' if not any(e.kind in EXPOSURE_KINDS for e in events) else 'emergency events'
+        subject = f'Emergency: {len(events)} {what} in {name}'
+        headline = f'{len(events)} {what} in {name}'
         reasons = list(dict.fromkeys(REASONS.get(e.kind, '') for e in events))
+    elif exposure:
+        words = _exposure_words(events[0])
+        subject = f'Emergency: {words} on {hosts_word} in {name}'
+        headline = f'{words[0].upper()}{words[1:]} on {hosts_word}'
+        reasons = [REASONS.get(events[0].kind, '')]
     elif cve_total == 1:
         subject = f'Emergency: {_clean(cves[0])} on {hosts_word} in {name}'
         headline = f'{_clean(cves[0])} is fire on {hosts_word}'
@@ -271,11 +329,23 @@ def content(project, events):
     flags = [text for on, text in ((any(e.kev for e in events), 'On the CISA KEV list'), (any(e.exploit for e in events), 'Known exploit')) if on]
     shown_cves, more_cves = _more([_clean(c) for c in cves], cve_total)
     shown_hosts, more_hosts = _more([_clean(h, 200) for h in hosts], host_total)
+    shown_labels, more_labels = _more(labels, label_total)
     from urllib.parse import quote
+
+    from cveFeed import alert_links
     base = mailer.base_url()
-    link = f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else '')
+    # exactly what the email counts: the Findings list filtered to the events' own matches and findings (an event written before the links
+    # existed has none and falls back to the match list, narrowed to its CVE when there is one)
+    link_ids, link = [e.link_id for e in events if e.link_id], None
+    if link_ids and len(link_ids) == len(events):  # every event knows its findings
+        if len(link_ids) > alert_links.MAX_IDS:  # a long summary: one link row holding every event's findings, so the address stays short
+            link_ids = [alert_links.merge(link_ids, project.pk)]
+        link = alert_links.url(link_ids, project, base)
+    if link is None:
+        link = f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else '')
     return {'subject': _label(subject, 200), 'headline': headline, 'project': name, 'reasons': [r for r in reasons if r], 'flags': flags,
             'cves': shown_cves, 'more_cves': more_cves, 'hosts': shown_hosts, 'more_hosts': more_hosts, 'link': link,
+            'findings': shown_labels, 'more_findings': more_labels,
             'summary': len(events) > 1, 'events': len(events), 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
 
 
@@ -364,6 +434,8 @@ def send_due(now=None):
     now = now or timezone.now()
     out = {'sent': 0, 'digested': 0, 'skipped': 0, 'failed': 0, 'retry': 0, 'waiting': 0}
     EmergencyAlert.objects.filter(created_at__lt=now - timedelta(days=KEEP_DAYS)).delete()
+    from cveFeed import alert_links
+    alert_links.prune(now)
     EmergencyAlert.objects.filter(status='sending', sent_at__lt=now - STUCK_AFTER).update(
         status='failed', detail='interrupted while sending; not retried so nobody gets it twice')
     cfg = mailer.row()
