@@ -1,4 +1,4 @@
-"""Findings that nmap's industrial, medical and exposure scripts prove, read from the script output the fingerprint pass stored.
+"""Findings that the Sentinel's industrial, medical and exposure scripts prove, read from the script output the fingerprint pass stored.
 
 The Sentinel's fingerprint pass runs these scripts on the ports whose service matches (``cvengine_scanner.flags.OT_NSE_SCRIPTS``,
 ``DICOM_NSE_SCRIPTS`` and ``EXPOSURE_NSE_SCRIPTS``); each one only reads what the service says about itself. A finding needs the script's own
