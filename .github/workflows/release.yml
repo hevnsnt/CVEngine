@@ -4,6 +4,7 @@ name: 🏷️ Release
 #  - push a tag such as v1.0 (publishes a GitHub release from that version's CHANGELOG.md section; a patch such as v1.0.1 keeps the v1.0 notes and adds its own at the end), or
 #  - run this workflow manually (Actions tab / workflow_dispatch): it creates the tag from master's web/.version
 #    (or the tag you type) and then publishes. The manual path exists because a cloud session cannot push tags.
+# Either way, the images job then builds and pushes the release's application and reviewer images (release-images.yml).
 on:
   push:
     tags:
@@ -36,6 +37,8 @@ jobs:
   release:
     name: 🏷️ Publish the GitHub release
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: 📥 Checkout  # zizmor: ignore[artipacked] the token is kept in .git/config on purpose: this job pushes the release tag with it
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
@@ -210,3 +213,18 @@ jobs:
           python3 scripts/generate_sbom.py --output "$RUNNER_TEMP/assets/cvengine-$TAG.sbom.cdx.json"
           (cd "$RUNNER_TEMP/assets" && sha256sum cvengine-"$TAG".zip cvengine-"$TAG".tar.gz cvengine-"$TAG".sbom.cdx.json > SHA256SUMS)
           gh release upload "$TAG" "$RUNNER_TEMP"/assets/* --clobber
+
+  # The application and reviewer images of the release, pushed to GHCR with an SBOM, provenance and a signed attestation, their digests recorded
+  # in the release (release-images.yml). A separate workflow called from here, because a tag or release made with the workflow token starts no
+  # workflow by itself.
+  images:
+    name: 📦 Release images
+    needs: release
+    uses: ./.github/workflows/release-images.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write

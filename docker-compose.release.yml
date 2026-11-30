@@ -1,0 +1,31 @@
+# Run the published images of a release instead of building them from this checkout. Add it after docker-compose.yml, for example
+# CVENGINE_COMPOSE_FILES=docker-compose.yml,docker-compose.release.yml in .env, and set the two images to the digests the release records
+# (its images.json asset, or the Images section of its notes):
+#
+#   CVENGINE_WEB_IMAGE=ghcr.io/hevnsnt/cvengine-web@sha256:...
+#   CVENGINE_REVIEWER_IMAGE=ghcr.io/hevnsnt/cvengine-reviewer@sha256:...
+#
+# Then `docker compose pull` and start as usual. Every service that runs the application image (web, celery, celery-beat, migrate, ownership)
+# runs the same one, and nothing is built. The checkout must be the same release as the images: its compose file, scripts and config come from
+# the checkout, the code from the image. The in-app updater moves the checkout but not these settings, so an install on this layout changes
+# version by setting the new digests and checking out the new tag together (docs/DEPLOYMENT.md, "Running the published release images").
+# Verify an image with `gh attestation verify oci://IMAGE@DIGEST --repo hevnsnt/CVEngine`. Needs Docker Compose 2.24 or later (!reset).
+services:
+  ownership:
+    image: "${CVENGINE_WEB_IMAGE:?set CVENGINE_WEB_IMAGE to the release image digest (docker-compose.release.yml)}"
+    build: !reset null
+  migrate:
+    image: "${CVENGINE_WEB_IMAGE:?set CVENGINE_WEB_IMAGE to the release image digest (docker-compose.release.yml)}"
+    build: !reset null
+  celery:
+    image: "${CVENGINE_WEB_IMAGE:?set CVENGINE_WEB_IMAGE to the release image digest (docker-compose.release.yml)}"
+    build: !reset null
+  celery-beat:
+    image: "${CVENGINE_WEB_IMAGE:?set CVENGINE_WEB_IMAGE to the release image digest (docker-compose.release.yml)}"
+    build: !reset null
+  web:
+    image: "${CVENGINE_WEB_IMAGE:?set CVENGINE_WEB_IMAGE to the release image digest (docker-compose.release.yml)}"
+    build: !reset null
+  reviewer:
+    image: "${CVENGINE_REVIEWER_IMAGE:?set CVENGINE_REVIEWER_IMAGE to the release image digest (docker-compose.release.yml)}"
+    build: !reset null
