@@ -138,4 +138,7 @@ def _record_finding(scan, sub, url, result):
         description=(f"A read-only, no-exploitation probe (Assetnote's node2shell detector) found this host "
                      f'vulnerable to {CVE_ID}: {result.get("reason", "")}'),
         remediation='Update Node.js to a version that fixes this issue, and restart the affected service.',
-        extracted_results=[evidence] if evidence else [], tags=['node2shell', CVE_ID.lower()])
+        extracted_results=[evidence] if evidence else [], tags=['node2shell', CVE_ID.lower()],
+        request=f'GET {url} with two small control bodies, then one Brotli-encoded body (about 23 MB) (Assetnote node2shell detector)',
+        response='\n'.join(part for part in (f'HTTP {result["status_code"]}' if result.get('status_code') else '', f'Verdict: {result.get("verdict")}' if result.get('verdict') else '',
+                                              evidence) if part) or None)

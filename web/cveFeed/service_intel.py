@@ -106,6 +106,11 @@ def apply_host_facts(ip_obj):
     return bool(changed)
 
 
+def _script_text(port, name):
+    """The output nmap's ``name`` script wrote for ``port``, as stored: the proof of a finding it raised (``None`` when there is none)."""
+    return (((port.extra or {}).get('scripts') or {}).get(name) or '')[:5000] or None
+
+
 def anonymous_ftp(port):
     """The listing lines nmap read when this FTP port lets anyone in, ``None`` when it does not (or nmap did not say)."""
     text = ((port.extra or {}).get('scripts') or {}).get('ftp-anon', '')
@@ -167,7 +172,8 @@ def record_service_findings(scan):
                                      'screen and the pre-authentication protocol are exposed to anyone who can reach the port. Security '
                                      'layers accepted without CredSSP: ' + ', '.join(layers) + '.'),
                         remediation='Require Network Level Authentication, and keep RDP off the internet behind a VPN or gateway.',
-                        extracted_results=[f'{name}: SUCCESS' for name in layers], tags=['rdp', 'misconfiguration'])
+                        extracted_results=[f'{name}: SUCCESS' for name in layers], tags=['rdp', 'misconfiguration'],
+                        request=f'nmap rdp-enum-encryption against {ip.address}:{port.number}', response=_script_text(port, 'rdp-enum-encryption'))
                     new += int(created)
                 new += _record_exposures(scan, sub, ip, port)
                 listing = anonymous_ftp(port) if port.number == 21 or (port.service_name or '') == 'ftp' else None
@@ -179,7 +185,9 @@ def record_service_findings(scan):
                     description=('The FTP server accepts the anonymous account, so anyone on the internet can read what it serves '
                                  'and may be able to write to it. nmap signed in without credentials and listed the top level.'),
                     remediation='Disable anonymous access, or serve only files that are meant to be public from a read-only area.',
-                    extracted_results=listing, tags=['ftp', 'misconfiguration'])
+                    extracted_results=listing, tags=['ftp', 'misconfiguration'],
+                    request=f'nmap ftp-anon against {ip.address}:{port.number}: USER anonymous, then a listing of the top level',
+                    response=_script_text(port, 'ftp-anon') or '\n'.join(listing)[:5000])
                 new += int(created)
     return new
 
