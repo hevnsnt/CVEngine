@@ -61,6 +61,7 @@ Paths are relative to `/api/v1/`. `{slug}` is a project slug.
 | triage (`?status=`, `classification=`, `validation=`, `kind=`, and `current=true` for the current inventory only: a match a later scan replaced, or a finding closed since, can stay `pending` for good and waits for nothing) | `GET projects/{slug}/triage`, `POST .../findings/{kind}/{id}/retriage` | `list_triage`, `retriage_finding` |
 | hygiene (`?status=` `open`, the default, `resolved`, or `pending`: a missing SPF or DMARC record only one resolver saw, held back until two resolvers or the next run agree) | `GET projects/{slug}/hygiene`, `certificates`, `POST .../hygiene/run` | `list_hygiene_findings`, `list_certificates`, `run_hygiene_checks` |
 | exposed secrets (the list is masked; `GET .../secrets/{id}` adds the full `value` for anyone who can see the secret, audited as `secrets.reveal`, with `access`, its access summary when active, `access_level`, `verdict`, `link`, and each place's `snippet` `{before, key, after}`; `?status=` `open`, the default, `quiet` (closed: false positives, including the restricted or unusable credentials the triage closed, public, accepted, revoked), `all` or one status, `class=P|S|I`, `provider=`, `severity=`, `host=`, `q=`; see [SECRETS.md](SECRETS.md)) | `GET projects/{slug}/secrets`, `GET .../secrets/{id}`, `POST .../secrets/{id}/status` (a write role, audited), `POST .../secrets/{id}/assign` (`{assignee: <user id from members>|null}`, REST only, a write role, audited), `POST .../secrets/{id}/validate` (a write role, never a bug bounty project; any Sentinel; 202) | `list_secrets`, `get_secret`, `set_secret_status`, `request_secret_validation` |
+| exposed secrets as a file (SARIF 2.1.0 or cvENGINE JSON, masked values; see [Export secrets](#export-secrets)) | `GET projects/{slug}/secrets/export`, `GET orgs/{org}/secrets/export` | `export_secrets` |
 | whether found credentials are checked (always, except a bug bounty project; `PUT` answers 410: there is no switch) | `GET projects/{slug}/secrets/settings` | none |
 | secrets scan rules (App Admin: custom Kingfisher rules, detection only, and skip words) | `GET/PUT secrets/rules` | none |
 | CVEs | `GET cves?tier=fire`, `GET cves/{id}`, `GET cves/{id}/detection` | `list_cves`, `get_cve`, `get_cve_detection` |
@@ -481,6 +482,33 @@ Each probe is independent: one that fails or times out comes back as `{"error": 
 - `POST tuning/release` (`release_tuning_pin`; a signed-in App Admin only, 403 for a token), `auto` only: `{"setting": "<key>"}` removes the saved value of a pinned setting and gives the same number to the tuner.
 
 
+
+### Export secrets
+
+`GET projects/{slug}/secrets/export` downloads a project's exposed secrets as a file, streamed with no row cap. `projects/_all/secrets/export`
+holds every project you can see, and `GET orgs/{org}/secrets/export` every project of an organization **that you can access** (a project you
+cannot see is never in it, and an organization or project you cannot see is a 404). Any role that can read the project may export. The MCP tool
+`export_secrets` (`project` or `org`, not both) returns `{filename, format, secrets, results, projects, content}`; a file over 3 MiB is a 413
+that points at the download.
+
+| Parameter | Values | Meaning |
+| --- | --- | --- |
+| `format` | `sarif` (default), `json` | `sarif`: SARIF 2.1.0 (`application/sarif+json`, `cvengine-secrets-<scope>-<date>.sarif`). `json`: cvENGINE JSON, `schema: cvengine.secrets-export/1` (`application/json`). |
+| `status`, `class`, `provider`, `severity`, `host`, `q` | as for `GET projects/{slug}/secrets` | The secrets the list would show; `status` is `open` by default. |
+
+Each file has one result per place a secret was seen, the places that serve it now first; a secret with no recorded place gets one result
+without a location. A SARIF result has `ruleId` (the rule that found it, listed in `tool.driver.rules` with the catalogue's description and
+remediation), `level` from the secret's heat (Fire `error`, Smoke `warning`, Ice `note`, closed `none` with an accepted suppression), a
+`physicalLocation` with the URL as `artifactLocation.uri` and the line as `region.startLine`, `partialFingerprints.cvengineSecretPlace/v1`
+(stable for the same secret, URL and rule), `hostedViewerUri` (the finding) and `properties`. The JSON file's `results` hold the same fields as
+those properties: `secret_id`, `project`, `project_name`, `organization`, `rule_id`, `provider`, `kind`, `label`, `class`, `masked`,
+`severity`, `heat`, `level`, `verdict`, `status`, `validation_outcome`, `permission_level` (an active credential's: `admin`, `sensitive`,
+`read_only` or `unknown`), `identity`, `checked_at`, `link`, `host`, `url`, `line`, `source`, `served_now`, `retired_at`, `first_seen`,
+`last_seen` and `finding_id`, plus `fingerprint`.
+
+The file carries the masked value and the link to the finding, never the value: the value stays on `GET projects/{slug}/secrets/{id}`, where
+each read is audited (`secrets.reveal`). The answer carries `X-Export-Secrets` and `X-Export-Results`, and each export is written to the
+audit log (`secrets.export`). A findings token is refused, and for any other API key an export counts against the read limit like any read.
 
 ### Notes on findings and hosts
 

@@ -44,6 +44,25 @@ The page also shows each place it was found: the URL, the line, and a short stre
 The list, emails, reports and exports show the masked value (`AIza…x7Qz`) and a link to the finding, never the value. A secret found before
 values were kept takes its value at its next sighting.
 
+## Export: SARIF and JSON
+
+**Export secrets** in the Secrets page head downloads the secrets the list shows (its status, class and search filters) as a file. The dialog
+asks for the format; in All projects it also offers one organization instead of every project you can access. The same file comes from
+`GET projects/{slug}/secrets/export` (`_all` for every project you can see), `GET orgs/{org}/secrets/export` (the projects of the organization
+you can read) and the MCP tool `export_secrets`; see [Export secrets](AGENT-API.md#export-secrets).
+
+- `format=sarif` (the default) is SARIF 2.1.0, checked against the official OASIS schema in the tests. `format=json` is cvENGINE JSON
+  (`schema: cvengine.secrets-export/1`) with the same fields.
+- There is one result per place a secret was seen (an occurrence: its URL and line), the places that serve it now first. A secret with no
+  recorded place still gets one result, without a location.
+- `ruleId` is the rule that found it. `level` follows its heat: Fire is `error`, Smoke `warning`, Ice `note`, and a closed secret `none`, with
+  an accepted SARIF suppression naming why it was closed.
+- Each result's properties hold the secret's `kind`, `status`, `validation_outcome`, `permission_level` (for an active credential),
+  `identity` (the account the access summary names), `checked_at`, the masked value and `link`, the address of the finding.
+- The file holds the masked value only, never the value. The value stays on the finding page and `GET projects/{slug}/secrets/{id}`, where
+  each read is audited (`secrets.reveal`). Each export is written to the audit log (`secrets.export`), and API keys count it against their
+  read limit like any other read.
+
 ## After the update: the one-time re-check
 
 The update runs the step `recheck_secrets` once (`cveFeed/upgrade_backfills.py`, by itself when a worker starts; `python3 manage.py

@@ -33,6 +33,7 @@ from agentapi import tech_coverage_api
 from agentapi import authcheck
 from agentapi import reports
 from agentapi import reviewer_api
+from agentapi import secret_export
 from agentapi import secrets_api
 from agentapi import internal_ranges, sentinel_settings, tailscale
 from agentapi import auth
@@ -394,6 +395,10 @@ ROUTES = [
      lambda r, c, slug, **k: secrets_api.list_secrets(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Whether the project\'s found credentials are checked with their provider: {validation: {enabled, always_on, blocked_reason, bounty_project, any_sentinel}} (always, except a bug bounty project)',
      lambda r, c, slug, **k: secrets_api.secrets_settings(c, slug)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/secrets/export', 'Download the project\'s exposed secrets as a file (_all: every project you can see), streamed with no row cap: ?format=sarif|json (default sarif: SARIF 2.1.0; json: schema cvengine.secrets-export/1), one result per place a secret was seen with the rule, a level from its heat, the URL and line, and kind, status, validation outcome, permission level, identity, checked_at and the link to the finding. The masked value only, never the value (it stays on the finding, where each read is audited). ?status= (open by default), class=, provider=, severity=, host= and q= as for the list. Any role that can read the project. The answer carries X-Export-Secrets and X-Export-Results and is written to the audit log (secrets.export)',
+     lambda r, c, slug, **k: secret_export.response(c, r.GET, slug=slug)),
+    ('GET', r'orgs/(?P<org>[-\w]+)/secrets/export', 'The same download for every project of the organization that you can access (never a project you cannot see); the same parameters as projects/{slug}/secrets/export',
+     lambda r, c, org, **k: secret_export.response(c, r.GET, org=org)),
     ('PUT', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Refused (410) to a person, and a token is refused too: secret checks are always on, so there is no switch',
      lambda r, c, slug, **k: secrets_api.set_secrets_settings(c, slug, _body(r))),
     ('GET', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)', 'One secret: its full value (audited as secrets.reveal), its access summary when active, where it was seen (URL, line, the text around it with the value marked), why it is rated as it is, how to fix it, the findings it came from',
