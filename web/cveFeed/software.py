@@ -31,7 +31,7 @@ def tool(key, name, url, group, version, license, purpose, where='sentinel', opt
 # The Sentinel commit the Sentinel versions below were read from (its Dockerfile and requirements.txt). tests/test_about_page.py holds it equal to
 # the floor commit of scanner.lock.json and to the sha web/requirements.txt pins: raising the floor means reading the Sentinel's pins again, then changing this line.
 # (The built-in scanner image follows the newest published build; the page says what it was read at, not that it runs exactly this.)
-SENTINEL_PINS_COMMIT = 'e4df3e81cd151bf535f8f9f8233d805b3df29c46'
+SENTINEL_PINS_COMMIT = 'd0b145e28d9bfd051d58431c3b501321f70f6c51'
 
 GH = 'https://github.com/'
 # NPSL section 6: a system that runs Nmap for its users says so, with a link to nmap.org (the About page, the How it works page, THIRD-PARTY.md, README.md)
@@ -49,7 +49,7 @@ TOOLS = [
     tool('nuclei', 'nuclei', GH + 'projectdiscovery/nuclei', 'scanners', '3.11.1', 'MIT',
          'Vulnerability scanning, CVE tests and the syntax check of AI-written templates, on the Sentinel only',
          pins=[(SENTINEL_DOCKERFILE, r'ARG NUCLEI_VERSION=([0-9.]+)')]),
-    tool('nuclei-templates', 'nuclei-templates', GH + 'projectdiscovery/nuclei-templates', 'scanners', 'v10.5.2', 'MIT',
+    tool('nuclei-templates', 'nuclei-templates', GH + 'projectdiscovery/nuclei-templates', 'scanners', 'v10.5.3', 'MIT',
          'The community template library, a pinned release baked into the Sentinel image. A Sentinel runs only the files the template index of its library '
          'records with their sha256 and approves under the policy; the server keeps no copy and reads that index', pins=[(SENTINEL_DOCKERFILE, r'ARG NUCLEI_TEMPLATES_VERSION=(v[0-9.]+)')]),
     tool('testssl', 'testssl.sh', GH + 'testssl/testssl.sh', 'scanners', '3.2.5', 'GPL-2.0 (a separate program, never linked)',
@@ -154,7 +154,7 @@ LIBRARY_NOTE = ('Python libraries are pinned in web/requirements.txt (server) an
 # Python packages only the Sentinel image installs (the server ones come from web/requirements.txt, read below).
 SENTINEL_LIBRARIES = (
     ('aardwolf', '0.2.17', 'MIT'), ('h11', '0.16.0', 'MIT'), ('Pillow', '>=13.0.0,<14', 'MIT-CMU'), ('PyMySQL', '1.2.4', 'MIT'),
-    ('pymongo', '4.20.1', 'Apache-2.0'), ('playwright', '1.65.2', 'Apache-2.0'),
+    ('pymongo', '4.20.2', 'Apache-2.0'), ('playwright', '1.65.2', 'Apache-2.0'),
 )
 
 
