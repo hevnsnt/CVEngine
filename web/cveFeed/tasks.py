@@ -952,6 +952,15 @@ def retriage_cve_strategy(cve_entry_id):
         return {'error': str(exc)[:200]}
 
 
+@app.task(name='apply_fp_rules', bind=False, queue='cve_feed_queue')
+def apply_fp_rules(match_ids):
+    """Apply cvENGINE's own false-positive rules (``cveFeed.fp_rules``) to these CVE matches once a validation or a template outcome that may
+    close or reopen them is committed (``fp_rules.apply_after_commit``)."""
+    from cveFeed import fp_rules
+    ids = [int(pk) for pk in (match_ids or [])][:2000]
+    return fp_rules.apply_ids(ids)
+
+
 @app.task(name='retriage_matches', bind=False, queue='cve_feed_queue')
 def retriage_matches(match_ids):
     """Track and triage CVE matches a correlation outside a scan created or changed (``correlation.retriage_after_commit``): their Triage row takes the

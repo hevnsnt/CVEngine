@@ -66,7 +66,8 @@ class MigrationTests(Base):
     def test_an_upgrade_leaves_the_new_ai_features_off_even_with_a_key_saved(self):
         self.connect_ai()
         row = ReviewerSettings.current()  # the row is made on first use, as on an upgraded install
-        self.assertEqual((row.enabled, row.auto_close), (False, False))
+        # the review stays off; closing a high-confidence false positive is on by default once a person turns the review on (cveFeed 0200)
+        self.assertEqual((row.enabled, row.auto_close), (False, True))
         self.assertFalse(reviewer.enabled())
         self.assertFalse(reviewer.config()['enabled'])
 
@@ -329,7 +330,8 @@ class AnswerTests(Base):
         self.assertIn('the host helper is not reachable', out.json()['error'])
         self.assertFalse(SetupAnswer.objects.exists())
         row = ReviewerSettings.current()
-        self.assertEqual((row.enabled, row.auto_close, row.host_review_enabled, row.template_validation_enabled), (False, False, False, False))
+        # nothing the refused answer asked for was kept: the row holds its shipped defaults (closing on since cveFeed 0200, everything billed off)
+        self.assertEqual((row.enabled, row.auto_close, row.host_review_enabled, row.template_validation_enabled), (False, True, False, False))
         self.assertFalse(AuditLog.objects.filter(action__in=('setup.question', 'settings.reviewer')).exists())
         self.assertFalse(os.path.exists(os.path.join(self.dir, '.scanner-plan-wanted')))
 

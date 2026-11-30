@@ -9,7 +9,7 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
 
 ### Since the credential triage change (supersedes 5.2, 5.3 and 5.5, and the notes on `value_enc` and validating tasks below)
 
-The owner decided on 2026-11-30 that cvENGINE checks and keeps what it finds, for the defenders who run it on their own organisation. What
+cvENGINE checks and keeps the credentials it finds, for the defenders who run it on their own organisation. What
 holds now is in [SECRETS.md](SECRETS.md); in short:
 
 - **Validation is on by default** for every project except a bug bounty one, with no project switch and no attestation, on **any Sentinel**
