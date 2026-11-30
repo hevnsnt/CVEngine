@@ -162,9 +162,11 @@ class TriageStateTests(Base):
 
 	def test_each_state(self):
 		for (classification, status, validation), want, reason in (
-				(('needs_validation', 'pending', 'none'), SMOKE, threat.REASON_TRIAGE_PENDING),
-				(('', 'pending', 'none'), SMOKE, threat.REASON_TRIAGE_PENDING),
-				(('needs_validation', 'triaged', 'no_check'), SMOKE, threat.REASON_TRIAGE_NEEDS_VALIDATION),
+				# audit item 18: a triage still queued or asking for validation never holds a match whose hard evidence (runZero here)
+				# already justifies fire: the AI queue being behind is process, not risk
+				(('needs_validation', 'pending', 'none'), FIRE, None),
+				(('', 'pending', 'none'), FIRE, None),
+				(('needs_validation', 'triaged', 'no_check'), FIRE, None),
 				(('likely', 'triaged', 'clean'), ICE, threat.REASON_VALIDATION_CLEAN),
 				(('needs_validation', 'triaged', 'hit'), FIRE, None),  # a validation hit is proof: no cap
 				(('likely', 'triaged', 'observed'), FIRE, None),
@@ -188,12 +190,20 @@ class TriageStateTests(Base):
 		self.assertEqual(self.heat(m), (FIRE, FIRE))
 
 	def test_the_host_and_its_score_follow(self):
+		self.case('likely', 'triaged', 'clean')
+		sub = Subdomain.objects.prefetch_related('cve_matches__cve_entry', 'cve_matches__triage').get(pk=self.sub.pk)
+		from agentapi import services
+		self.assertEqual(services._host_heat(sub), ICE)
+		scoring.rescore_hosts(self.project.id, [self.sub.name])
+		self.assertIn('Ice CVE match', Subdomain.objects.get(pk=self.sub.pk).score_detail[0]['label'])
+
+	def test_a_queued_triage_holds_nothing_the_evidence_proves(self):
 		self.case('needs_validation', 'pending', 'none')
 		sub = Subdomain.objects.prefetch_related('cve_matches__cve_entry', 'cve_matches__triage').get(pk=self.sub.pk)
 		from agentapi import services
-		self.assertEqual(services._host_heat(sub), SMOKE)
+		self.assertEqual(services._host_heat(sub), FIRE)
 		scoring.rescore_hosts(self.project.id, [self.sub.name])
-		self.assertIn('Smoke CVE match', Subdomain.objects.get(pk=self.sub.pk).score_detail[0]['label'])
+		self.assertIn('Fire CVE match', Subdomain.objects.get(pk=self.sub.pk).score_detail[0]['label'])
 
 
 class ScannerFindingTests(Base):
