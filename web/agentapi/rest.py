@@ -34,6 +34,7 @@ from agentapi import authcheck
 from agentapi import reports
 from agentapi import reviewer_api
 from agentapi import secrets_api
+from agentapi import sources_api
 from agentapi import internal_ranges, sentinel_settings, tailscale
 from agentapi import auth
 from tenancy import roles
@@ -388,7 +389,7 @@ ROUTES = [
      lambda r, c, slug, **k: svc.stats_history(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/activity', 'What the AI engine did, newest first: this project, plus the system-wide entries (no project) for an App Admin only (?kind=). Each entry has a status: running, done, failed, waiting (back-pressure), notice (said once, nothing wrong), skipped (refused on purpose) or deferred (put off and retried); only failed is a failure',
      lambda r, c, slug, **k: svc.list_activity(c, slug, r.GET)),
-    ('GET', r'projects/(?P<slug>[-\w]+)/secrets', 'Exposed secrets, worst first, masked (the full value is in GET .../secrets/{id}) (status=open|quiet|all|<status>, class=P|S|I, provider=, severity=, host=, q=, paged)',
+    ('GET', r'projects/(?P<slug>[-\w]+)/secrets', 'Exposed secrets, worst first, masked (the full value is in GET .../secrets/{id}) (status=open|quiet|all|<status>, class=P|S|I, provider=, severity=, host=, source= (a connected source id), q=, paged); each says where it is now and every place it is in (places: a host, or a repository, image, bucket, issues or pages of a connected source)',
      lambda r, c, slug, **k: secrets_api.list_secrets(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Whether the project\'s found credentials are checked with their provider: {validation: {enabled, always_on, blocked_reason, bounty_project, any_sentinel}} (always, except a bug bounty project)',
      lambda r, c, slug, **k: secrets_api.secrets_settings(c, slug)),
@@ -404,6 +405,28 @@ ROUTES = [
      lambda r, c, slug, secret_id, **k: (secrets_api.request_validation(c, slug, secret_id), 202)),
     ('POST', r'projects/(?P<slug>[-\w]+)/hygiene/run', 'Run the hygiene checks now (all targets, or {target_id})',
      lambda r, c, slug, **k: (svc.run_hygiene_checks(c, slug, _body(r).get('target_id')), 202)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/sources', 'Connected sources (code hosts, trackers, registries, buckets the secrets scan reads): kind, fields, the identity and scopes the provider reported, expiry, state, how many open secrets each holds; never a credential (kind=); also lists every kind with its fields',
+     lambda r, c, slug, **k: sources_api.list_sources(c, slug, r.GET)),
+    ('POST', r'projects/(?P<slug>[-\w]+)/sources', 'Add a source {kind: gitlab|bitbucket|azure_repos|gitea|huggingface|docker|jira|confluence|s3|gcs|azure_blob, label?, the kind\'s fields, token | sas_url | key (write-only) | role_arn}; a write role. The credential is checked with its provider first and refused when it reports any write scope; never returned. GitHub connects through sources/github-app. Audited',
+     lambda r, c, slug, **k: sources_api.add_source(c, slug, _body(r))),
+    ('POST', r'projects/(?P<slug>[-\w]+)/sources/github-app', 'Start connecting GitHub {organization, account_type?: organization|user}: {action, manifest, state}; post manifest in a form to action to create your own read-only GitHub App (contents and metadata read) on GitHub; a write role',
+     lambda r, c, slug, **k: sources_api.github_app_start(r, c, slug, _body(r))),
+    ('GET', r'projects/(?P<slug>[-\w]+)/sources/github-app/created', 'GitHub sends the browser here after the app is created (?code, state): the app is stored and the browser goes on to install it',
+     lambda r, c, slug, **k: sources_api.github_app_created(r, c, slug)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/sources/github-app/installed', 'GitHub sends the browser here after the app is installed (?installation_id, state): the installation becomes a source, then back to the Targets page',
+     lambda r, c, slug, **k: sources_api.github_app_installed(r, c, slug)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/sources/(?P<source_id>\d+)', 'One connected source (never its credential)',
+     lambda r, c, slug, source_id, **k: sources_api.get_source(c, slug, source_id)),
+    ('DELETE', r'projects/(?P<slug>[-\w]+)/sources/(?P<source_id>\d+)', 'Remove a source and delete its credential; the secrets found in it stay with their place; a write role. Audited',
+     lambda r, c, slug, source_id, **k: sources_api.remove_source(c, slug, source_id)),
+    ('POST', r'projects/(?P<slug>[-\w]+)/sources/(?P<source_id>\d+)/disconnect', 'Delete a source\'s credential now and keep the source; a write role. Audited',
+     lambda r, c, slug, source_id, **k: sources_api.disconnect_source(c, slug, source_id)),
+    ('POST', r'projects/(?P<slug>[-\w]+)/sources/(?P<source_id>\d+)/scan', 'Ask for a scan of the source now (202); a write role. Audited',
+     lambda r, c, slug, source_id, **k: sources_api.scan_source(c, slug, source_id)),
+    ('POST', r'projects/(?P<slug>[-\w]+)/sources/(?P<source_id>\d+)/role', 'Give an S3 source the RoleArn of the role made from its template {role_arn}; a write role. Audited',
+     lambda r, c, slug, source_id, **k: sources_api.set_role(c, slug, source_id, _body(r))),
+    ('GET', r'projects/(?P<slug>[-\w]+)/sources/(?P<source_id>\d+)/aws-template', 'The CloudFormation template of an S3 source\'s read-only role, with its external ID (trusted_principal= the AWS identity the scanner runs as)',
+     lambda r, c, slug, source_id, **k: sources_api.aws_template(c, slug, source_id, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/api-keys', 'External-service API keys configured for this project (never the secrets)',
      lambda r, c, slug, **k: svc.list_api_credentials(c, slug)),
     ('PUT', r'projects/(?P<slug>[-\w]+)/api-keys/(?P<service>[-\w]+)', "Set this project's own key for a service; a person only: a token (any API token or MCP call) is refused with 403, removing a key stays open to it",

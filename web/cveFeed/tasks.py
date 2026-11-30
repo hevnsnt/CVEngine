@@ -3014,3 +3014,11 @@ def rescore_all_hosts(force=False):
         except Exception:  # noqa: BLE001 - one project failing must not stop the others
             logger.exception("rescore failed for project %s", project_id)
     return {"hosts": total}
+
+
+@app.task(name="expire_source_tokens", bind=False, queue="report_queue", time_limit=300, soft_time_limit=240)
+def expire_source_tokens():
+    """Every 15 minutes: delete the stored credential of every connected source whose expiry has passed (cveFeed.sources.expire_due). A read
+    of a credential deletes an expired one too, so none is ever handed out between two runs."""
+    from cveFeed import sources
+    return {"deleted": sources.expire_due()}

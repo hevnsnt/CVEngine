@@ -87,6 +87,8 @@ SCOPES = {
     'cveFeed.SecretFinding': 'project_id',  # the exposed-secrets inventory (cveFeed.secrets_inventory)
     'cveFeed.SecretOccurrence': 'project_id',
     'cveFeed.ResourceRef': 'project_id',
+    'cveFeed.SourceConnection': 'project_id',  # a connected source of the project (cveFeed.sources)
+    'cveFeed.GitHubAppRegistration': 'project_id',  # a GitHub App the customer created from this project (cveFeed.github_app)
     'dashboard.ApiCredential': 'project_id',  # an organization's own credential has no project (NULLABLE)
 }
 NULLABLE = {'dashboard.ApiCredential', 'cveFeed.AIJob', 'agentapi.StageRun',

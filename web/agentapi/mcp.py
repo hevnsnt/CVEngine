@@ -19,6 +19,7 @@ from agentapi import host_manage as hosts
 from agentapi import report_subscriptions as subscriptions
 from agentapi import saved_search as saved
 from agentapi import secrets_api
+from agentapi import sources_api
 from agentapi import inventory
 from agentapi import reports
 from agentapi import sentinel_broker as sentinels
@@ -405,9 +406,11 @@ TOOLS = [
                      'q': {'type': 'string', 'description': 'part of the host name'}}), ['project']),
      lambda c, a: svc.list_hygiene(c, a.get('project'), a), False),
     ('list_secrets', 'Exposed secrets (API keys, tokens, private keys) the scans found, worst first. Never returns a value: only the mask (AIza…x7Qz), '
-     'provider, kind, class (P browser key, S server secret, I identifier), severity and where it was seen. status: open|quiet|all|<status>; class: P|S|I.',
+     'provider, kind, class (P browser key, S server secret, I identifier), severity, where it was seen and every place it is in (a host, or a '
+     'repository, image, bucket, issues or pages of a connected source). status: open|quiet|all|<status>; class: P|S|I; source: a connected source id.',
      _schema(_page_props({'project': SLUG_OR_ALL, 'status': {'type': 'string'}, 'class': {'type': 'string'}, 'provider': {'type': 'string'},
-                          'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}), ['project']),
+                          'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'source': {'type': ['integer', 'string']},
+                          'q': {'type': 'string'}}), ['project']),
      lambda c, a: secrets_api.list_secrets(c, a.get('project'), a), False),
     ('get_secret', 'One exposed secret: its full value (to hand to the credential\'s owner; audited as secrets.reveal), its access summary when it is active, each place it was found with the URL, line and the text around it (value marked), severity basis, remediation and linked findings.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: secrets_api.get_secret(c, a.get('project'), a.get('id')), False),
@@ -419,6 +422,28 @@ TOOLS = [
      'Sentinel that runs the secrets scan. Audited.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']),
      lambda c, a: secrets_api.request_validation(c, a.get('project'), a.get('id')), True),
+    ('list_sources', 'The connected sources of a project (code hosts, issue trackers, model hubs, container registries, storage buckets the secrets '
+     'scan reads): kind, label, fields, the identity and scopes the provider reported, expiry, state and how many open secrets each holds. Never a '
+     'credential, only its mask. Also lists every kind with its fields and the credential it takes.',
+     _schema({'project': SLUG, 'kind': {'type': 'string'}}, ['project']), lambda c, a: sources_api.list_sources(c, a.get('project'), a), False),
+    ('add_source', 'A write role: connect a source so the secrets scan reads it. kind is gitlab, bitbucket, azure_repos, gitea, huggingface, docker, '
+     'jira, confluence (token), gcs (key: the service account JSON key), azure_blob (sas_url: a container SAS with sp=rl and an expiry) or s3 '
+     '(role_arn, or none yet: the answer carries the CloudFormation template and external ID to create the role with). The credential is '
+     'write-only: it is checked with its provider first and refused when the provider reports any write scope, stored encrypted and never '
+     'returned. GitHub connects through your own GitHub App from the Targets page (Code and storage, Add source). Audited.',
+     _schema({'project': SLUG, 'kind': {'type': 'string'}, 'label': {'type': 'string'}, 'token': {'type': 'string'}, 'sas_url': {'type': 'string'},
+              'key': {'type': ['string', 'object']}, 'role_arn': {'type': 'string'}, 'trusted_principal': {'type': 'string'},
+              'organization': {'type': 'string'}, 'group': {'type': 'string'}, 'workspace': {'type': 'string'}, 'owner': {'type': 'string'},
+              'devops_project': {'type': 'string'}, 'base_url': {'type': 'string'}, 'username': {'type': 'string'},
+              'images': {'type': ['array', 'string'], 'items': {'type': 'string'}}, 'exclude_repos': {'type': ['array', 'string'], 'items': {'type': 'string'}},
+              'jql': {'type': 'string'}, 'cql': {'type': 'string'}, 'bucket': {'type': 'string'}, 'prefix': {'type': 'string'},
+              'region': {'type': 'string'}}, ['project', 'kind']),
+     lambda c, a: sources_api.add_source(c, a.get('project'), a)[0], True),
+    ('remove_source', 'A write role: remove a connected source and delete its credential. The secrets found in it stay in the inventory with the '
+     'place they were found. Audited.',
+     _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: sources_api.remove_source(c, a.get('project'), a.get('id')), True),
+    ('scan_source', 'A write role: ask for a scan of one connected source now. Audited.',
+     _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: sources_api.scan_source(c, a.get('project'), a.get('id'))[0], True),
     ('list_changes', 'Inventory changes since a time (ISO or 24h/7d/30d): hosts appearing or retiring, ports opened or closed, product/version, technology, certificate and auth-state changes.', _schema(
         _page_props({'project': SLUG_OR_ALL, 'since': {'type': 'string'}, 'kind': {'type': 'string'}, 'host': {'type': 'string'},
                      'target_id': {'type': ['integer', 'string']}, 'scan_id': {'type': ['integer', 'string']}}), ['project']),

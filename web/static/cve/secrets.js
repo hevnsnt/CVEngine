@@ -5,6 +5,7 @@ import { api, badge, disclosure, el, selectOf, shortDate, table, whatIs } from "
 import { openSecret } from "/staticfiles/cve/secret-panel.js";
 import { pageAnchor, pageUrl } from "/staticfiles/cve/links.js";
 import { STATUS_WORDS } from "/staticfiles/cve/secret-detail-logic.js";
+import { groupByPlace, PLACE_WORDS } from "/staticfiles/cve/sources-logic.js";
 
 const SEV_BADGE = { critical: "critical", high: "high", medium: "medium", low: "low", info: "info" };
 const CLASS_WORDS = { P: "Browser key", S: "Server secret", I: "Identifier" };
@@ -70,6 +71,8 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
   async function load() {
     const p = bar.params();
     const qs = new URLSearchParams({ page_size: "200", status: p.status });
+    const source = new URLSearchParams(location.search).get("source"); // ?source=ID from the Code and storage tab: the secrets of one source
+    if (source && /^\d+$/.test(source)) qs.set("source", source);
     if (p.class) qs.set("class", p.class);
     if (p.q) qs.set("q", p.q);
     try {
@@ -80,7 +83,12 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
         list.append(el("p", "note", p.status === "open" ? "No open secrets. The secrets scan reads the web hosts' pages and scripts once a week." : "Nothing matches."));
         return;
       }
+      // grouped by place: each host, repository, image or bucket a secret is in, hosts first; a secret in two places is under both. The place
+      // is named on its first row only, so the groups cost no extra lines on the first screen.
+      const rows = [];
+      groupByPlace(data.results).forEach((g) => g.rows.forEach((s, i) => rows.push({ ...s, _place: i === 0 ? g : null })));
       const cols = [
+        { label: "Place", cls: "clip", render: (s) => (s._place ? `${PLACE_WORDS[s._place.type] || s._place.type}: ${s._place.name}` : "") },
         { label: "Severity", render: (s) => badge(s.severity, SEV_BADGE[s.severity] || "info") },
         { label: "Provider", render: (s) => s.provider || "(none)" },
         { label: "Kind", cls: "clip", render: (s) => `${s.kind}${s.catalogued ? "" : " (uncatalogued)"}` },
@@ -103,7 +111,7 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
           return b;
         },
       });
-      list.append(table(cols, data.results));
+      list.append(table(cols, rows));
     } catch (err) {
       list.textContent = "";
       list.append(el("p", "msg err", `Could not load secrets: ${err.message}`));
