@@ -150,6 +150,24 @@ class UserProfile(models.Model):
 		return f'profile of {self.user}'
 
 
+class OidcIdentity(models.Model):
+	"""A person's account at an OpenID Connect provider, linked to one user (tenancy.oidc). The provider's issuer and subject identify it,
+	never the email: an address can change hands, the subject cannot. A link is made on a first sign-in whose verified email matches the
+	user (with CVENGINE_OIDC_MATCH_EMAIL on), when single sign-on creates the user, or by an administrator (manage.py oidc_link)."""
+	user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='oidc_identities')
+	issuer = models.CharField(max_length=300)
+	subject = models.CharField(max_length=255)
+	email = models.CharField(max_length=254, blank=True, default='')  # the verified address at the last sign-in, for the admin's eyes only
+	created_at = models.DateTimeField(auto_now_add=True)
+	last_login_at = models.DateTimeField(null=True, blank=True)
+
+	class Meta:
+		constraints = [models.UniqueConstraint(fields=['issuer', 'subject'], name='uniq_oidc_issuer_subject')]
+
+	def __str__(self):
+		return f'{self.issuer} {self.subject} for {self.user}'
+
+
 class ApiToken(models.Model):
 	"""Bearer token for agents (REST /api/v1 and MCP /mcp/). Only a hash is stored.
 

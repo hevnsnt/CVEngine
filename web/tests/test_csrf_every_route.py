@@ -45,6 +45,9 @@ VIEWS = {
 	'startScan.views.create_report': 'get', 'startScan.views.export_subdomains': 'get', 'startScan.views.export_endpoints': 'get',
 	'startScan.views.export_urls': 'get',
 	'tenancy.views.invite_view': 'csrf',
+	# single sign-on (tenancy/oidc_views.py): GETs by the OpenID Connect specification. The start link writes only the session; the provider's return signs
+	# in only with the state this browser's own session holds, so a link from another site finishes nothing
+	'tenancy.oidc_views.start': 'get', 'tenancy.oidc_views.callback': 'get',
 	'cveFeed.report_digest_views.unsubscribe': 'exempt',  # RFC 8058 one-click: the mail client POSTs with no cookie; the signed token is the credential
 	'cvengine.client_probe.probe': 'get',
 	'tenancy.views.MFALoginView': 'csrf', 'tenancy.views.SignOutView': 'csrf', 'cvengine.views.serve_protected_media': 'get',
