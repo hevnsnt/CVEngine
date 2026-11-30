@@ -1295,7 +1295,7 @@ class HygieneCheckStageTests(TestCase):
         self.assertEqual(sorted((t['host'], t['port']) for t in target['tls']), [('example.test', 443), ('www.example.test', 443), ('www.example.test', 8443)])
         self.assertEqual(target['mail'], [{'name': 'example.test', 'always': True}, {'name': 'www.example.test', 'always': False}])
         self.assertIn('mta-sts.example.test', target['scope']['hosts'])
-        self.assertEqual((target['confirm_resolvers'], target['rdap']), ([], True))
+        self.assertEqual((target['confirm_resolvers'], target['rdap']), (['1.1.1.1', '8.8.8.8'], True))  # the default public resolvers
         self.assertEqual(counts['tls_hosts'], 2)
         self.assertEqual(TlsCertificate.objects.get(host='www.example.test', port=443).days_left, 4)
         self.assertEqual(self.open_checks(), {'tls_expiring', 'dmarc_none'})  # the certificate rule is the server's; the DMARC finding is the scanner's

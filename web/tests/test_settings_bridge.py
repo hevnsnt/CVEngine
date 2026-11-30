@@ -119,14 +119,15 @@ class CredentialChecksThroughTheBridgeTests(TestCase):
 
     def test_an_agent_cannot_switch_credential_checks_on_but_can_switch_them_off_and_change_the_other_switch(self):
         from dashboard.models import ScanPolicy
+        ScanPolicy.objects.create(allow_credential_checks=False)  # a person turned the default off
         for values in ({'allow_credential_checks': True}, {'allow_credential_checks': True, 'nuclei_all_templates': False}):
             with self.assertRaises(ApiError) as caught:
                 bridge.change_setting(ctx(self.root), 'scan_policy', values)
             self.assertEqual(caught.exception.status, 403, values)
         self.assertFalse(ScanPolicy.current().allow_credential_checks)
-        self.assertFalse(ScanPolicy.current().nuclei_all_templates is False and ScanPolicy.objects.exists())  # nothing was half applied
+        self.assertTrue(ScanPolicy.current().nuclei_all_templates)  # nothing was half applied
         self.assertIs(bridge.get_setting(ctx(self.root), 'scan_policy')['allow_credential_checks'], False)
-        ScanPolicy.objects.create(allow_credential_checks=True)  # a person turned it on in the web interface
+        ScanPolicy.objects.update(allow_credential_checks=True)  # a person turned it on in the web interface
         self.assertIs(bridge.change_setting(ctx(self.root), 'scan_policy', {'allow_credential_checks': False})['allow_credential_checks'], False)
         self.assertEqual(bridge.change_setting(ctx(self.root), 'scan_policy', {'nuclei_all_templates': False})['nuclei_all_templates'], False)
 

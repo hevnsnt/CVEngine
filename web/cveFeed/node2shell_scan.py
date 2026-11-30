@@ -8,8 +8,9 @@ This check's network footprint is much larger than every other check in the pipe
 requests it uploads one Brotli-encoded body, about 23 MB on the wire, to see whether the target's HTTP handling
 reaches the same response class for it as for an ordinary small one. It never executes a command and never sends
 a credential; a target is reported vulnerable only when two earlier control requests first establish distinct,
-stable response classes and the large body still lands in the valid one. Because of that footprint this check is
-opt-in (``CVENGINE_NODE2SHELL=1``), bounded per scan (``CVENGINE_NODE2SHELL_MAX_HOSTS``), and run at most once per
+stable response classes and the large body still lands in the valid one. It is on by default for the fingerprinted runtimes
+(``CVENGINE_NODE2SHELL=0`` turns it off), because a remote code execution flaw in the runtime is worth one large request a
+day, and that footprint is held down instead: bounded per scan (``CVENGINE_NODE2SHELL_MAX_HOSTS``), and run at most once per
 host per window (``CVENGINE_TTL_NODE2SHELL``, the service ledger), the same shape as ``cveFeed.wpscan_scan``.
 """
 import logging
@@ -28,7 +29,8 @@ NODE_NAME_RE = re.compile(r'^(express|node\.?js|bun|envoy|istio|next\.?js|nuxt|n
 
 
 def enabled():
-    return os.environ.get('CVENGINE_NODE2SHELL', '0').strip().lower() not in ('0', 'false', 'no', 'off')
+    """On unless ``CVENGINE_NODE2SHELL`` is ``0``, ``false``, ``no`` or ``off``."""
+    return os.environ.get('CVENGINE_NODE2SHELL', '1').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def scope():

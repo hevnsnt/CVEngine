@@ -3260,7 +3260,22 @@ def _clean_openvas_result(body):
     unreached = body.get('unreached_hosts')
     if isinstance(unreached, list):  # hosts gvmd listed but that never answered (offline, firewalled): not scanned, whatever the report says
         cleaned['unreached_hosts'] = [ov_clean(a, 60) for a in unreached[:MAX_ADDRESSES] if isinstance(a, str)]
-    return cleaned  # a scan stopped at its time budget: what it found is kept, nothing earlier is resolved by it
+    details = body.get('host_details')
+    if isinstance(details, list):  # contract 12: the OS and application CPEs of gvmd's Host Details, per scanned host
+        cleaned['host_details'] = [d for d in (_openvas_detail(item, _CPE_RE, ov_clean) for item in details[:MAX_ADDRESSES]) if d]
+    return cleaned
+
+
+def _openvas_detail(item, cpe_re, ov_clean):
+    """One host of an OpenVAS result's ``host_details``, clipped: CPEs that are not CPEs are dropped, at most 100 applications."""
+    if not isinstance(item, dict) or not isinstance(item.get('address'), str) or _address(item['address']) is None:
+        return None
+    apps = []
+    for app in (item.get('apps') if isinstance(item.get('apps'), list) else [])[:100]:
+        if isinstance(app, dict) and isinstance(app.get('cpe'), str) and cpe_re.match(app['cpe']):
+            apps.append({'cpe': app['cpe'][:200], 'location': ov_clean(app.get('location'), 200)})
+    os_cpe = item.get('os_cpe') if isinstance(item.get('os_cpe'), str) and cpe_re.match(item.get('os_cpe') or '') else ''
+    return {'address': ov_clean(item['address'], 60), 'os_cpe': os_cpe[:200], 'os': ov_clean(item.get('os'), 200), 'apps': apps}  # a scan stopped at its time budget: what it found is kept, nothing earlier is resolved by it
 
 
 def _clean_waf_result(body):

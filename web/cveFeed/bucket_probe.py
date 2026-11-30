@@ -2,7 +2,7 @@
 
 The checks only ever issue HTTPS ``GET`` and ``HEAD`` to the documented storage endpoints of AWS S3, Google Cloud Storage and Azure Blob
 (never to a project host, never on a port other than 443), with no credentials and no signature. The listing is read once (the first
-page, 20 keys at most) and one listed object is asked for with ``HEAD``: no object content is ever downloaded. A Sentinel makes the
+page, 200 keys at most) and one listed object, a sensitive-looking one first, is asked for with ``HEAD``: no object content is ever downloaded. A Sentinel makes the
 requests (the ``bucket_check`` kind, ``cvengine_scanner.probes.buckets``): this server carries no request code, only the readers of what comes
 back, which take the ``fetch`` and ``dns`` functions that answer (tests inject them).
 
@@ -23,8 +23,8 @@ logger = logging.getLogger(__name__)
 S3, GCS, AZURE, FIREBASE = 's3', 'gcs', 'azure', 'firebase'
 PROVIDER_LABELS = {S3: 'AWS S3', GCS: 'Google Cloud Storage', AZURE: 'Azure Blob Storage', FIREBASE: 'Firebase Realtime Database'}
 
-MAX_KEYS = 20  # the first listing page, never more: also the most object names kept
-MAX_BODY = 256 * 1024  # a 20-key listing is a few KB; a body past this is cut and still parsed
+MAX_KEYS = 200  # the first listing page (one request), never more: also the most object names kept and shown
+MAX_BODY = 512 * 1024  # a 200-key listing is about 100 KB; a body past this is cut and still parsed
 TIMEOUT = 10
 DEFAULT_RPS = 2.0
 REGION = re.compile(r'^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$')  # us-east-1, eu-central-1, us-gov-west-1, ap-southeast-2
@@ -65,6 +65,7 @@ class Verdict:
     truncated: bool = False  # the listing says there is more than the first page
     region: str = ''
     object_read: object = None  # True/False when one listed object was asked for with HEAD, None when none was
+    object_key: str = ''  # the listed object HEAD asked for (a Sentinel that reports it: a sensitive-looking one first)
     status: int = 0
     code: str = ''  # the provider's error code (AccessDenied, NoSuchBucket, ...), a short token
     request_count: int = 0
@@ -261,19 +262,13 @@ REDACTED = '[redacted]'
 MAX_NAME = 200
 
 
-def _random_token(segment):
-    base = segment.rsplit('.', 1)[0] if re.search(r'\.[A-Za-z0-9]{1,5}$', segment) else segment
-    return len(base) >= 24 and bool(re.fullmatch(r'[A-Za-z0-9+_=-]+', base)) and all(
-        re.search(p, base) for p in ('[a-z]', '[A-Z]', '[0-9]'))
-
-
 def redact_name(name):
-    """An object name as it may be stored: every path segment that looks like a secret (a provider key id or token, a JWT, ``key=value``
-    with a secret word, a long random mixed-case token) is replaced by ``[redacted]``; the rest is kept, at most MAX_NAME characters.
-    Hex digests and UUIDs are not secrets and stay."""
+    """An object name as it is stored and shown: as listed, except a path segment that holds a credential (a provider key id or token, a JWT,
+    ``key=value`` with a secret word), which is replaced by ``[redacted]``, at most MAX_NAME characters. A long random-looking segment is kept:
+    it is almost always an object id, and the defender needs the name to find the object."""
     out = []
     for segment in str(name).split('/'):
-        if any(p.search(segment) for p in _SECRET_SEGMENT) or _random_token(segment):
+        if any(p.search(segment) for p in _SECRET_SEGMENT):
             out.append(REDACTED)
         else:
             out.append(segment)
@@ -285,9 +280,10 @@ def is_sensitive_name(name):
 
 
 def pick_object(names):
-    """The one listed object a HEAD may ask for: the first that is a file (not a folder marker) and not sensitive-looking. A bucket whose
-    every object looks sensitive gets no read test at all: the listing alone is the finding."""
-    return next((n for n in names if n and not n.endswith('/') and not is_sensitive_name(n)), None)
+    """The one listed object a HEAD asks for: the first sensitive-looking file (a dump, a ``.env``, a backup, a key), since whether that one reads
+    is the proof that matters, else the first file (not a folder marker). A HEAD reads no content. The same rule as the Sentinel's library."""
+    files = [n for n in names if n and not n.endswith('/')]
+    return next((n for n in files if is_sensitive_name(n)), None) or next(iter(files), None)
 
 
 def head_object(url, fetch):
@@ -346,6 +342,7 @@ def check(provider, name, container='', fetch=None, dns=None, read_object=True):
         if key:
             url = (s3_object_url(name, verdict.region, key) if provider == S3 else gcs_object_url(name, key) if provider == GCS
                    else azure_object_url(name, container, key))
+            verdict.object_key = key
             try:
                 verdict.request_count += 1
                 verdict.object_read = head_object(url, fetch)

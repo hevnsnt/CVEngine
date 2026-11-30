@@ -211,7 +211,7 @@ In order, within the report's own project, against the hosts of the current inve
 
 A host that matches nothing is recorded as **unmatched** and listed in the Host inventory dialog, where an administrator ties it to a host
 already scanned, or adds the machine as a target (which starts discovery). The project setting *A report from a host nobody scans yet adds it
-as a target* (`inventory.create_hosts`, off by default) does that automatically, with extra checks, because a report only says what the
+as a target* (`inventory.create_hosts`, on by default since cveFeed 0200) does that automatically, with extra checks, because a report only says what the
 machine claims to be: the name must be inside a domain the project already has or must resolve to the address the report came from (a machine
 reporting by address alone must come from that address), and at most 20 hosts a day are added per project. A name or domain the organization
 excluded is refused (the report itself is a `409`, nothing is stored), and an address the scanner refuses (private ranges unless
@@ -293,12 +293,12 @@ nuclei web pass on ports 80, 443 and 631 and CVE correlation: no TLS audit, UDP 
 
 ## Settings
 
-Per project (the Host inventory dialog, `GET/PUT projects/{slug}/settings` `{"inventory": {"create_hosts": false, "stale_days": 14}}`, MCP
+Per project (the Host inventory dialog, `GET/PUT projects/{slug}/settings` `{"inventory": {"create_hosts": true, "stale_days": 14}}`, MCP
 `set_project_settings`):
 
 | Setting | Default | |
 | --- | --- | --- |
-| `create_hosts` | off | add an unknown reporting host as a target and start discovery |
+| `create_hosts` | on | add an unknown reporting host as a target and start discovery, within the checks above |
 | `stale_days` | 14 | a report older than this creates no findings and closes none |
 
 ## Exit codes of the scripts
