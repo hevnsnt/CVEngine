@@ -156,16 +156,17 @@ def clip_certificate(info):
 
 
 # A DNS finding that says a record is missing opens only when two resolvers agree it is, or when the next run sees the same thing: a
-# one-off timeout or SERVFAIL is not a missing record. By default only the system resolver is asked, so a missing record needs two
-# consecutive observations, and no client name leaves for a third party. CVENGINE_HYGIENE_CONFIRM_RESOLVERS (comma-separated resolver
-# addresses, e.g. "1.1.1.1,8.8.8.8") opts in to confirming in one run: those resolvers are then sent the names whose record seems missing.
-CONFIRM_RESOLVERS = ()
+# one-off timeout or SERVFAIL is not a missing record. By default two public resolvers are asked as well, so a missing SPF or DMARC record (a
+# domain anyone can spoof) opens in the same run; they are sent only the names whose record seems missing, which are public DNS names.
+# CVENGINE_HYGIENE_CONFIRM_RESOLVERS (comma-separated resolver addresses) replaces them, and an empty value asks only the system resolver (an
+# air-gapped install): a missing record then needs two consecutive observations.
+CONFIRM_RESOLVERS = ('1.1.1.1', '8.8.8.8')
 CONFIRM_TIMEOUT = 3
 ABSENCE_CHECKS = ('spf_missing', 'dmarc_missing')
 
 
 def confirm_resolvers():
-    """The extra resolvers asked to confirm an absence: none unless CVENGINE_HYGIENE_CONFIRM_RESOLVERS lists some."""
+    """The extra resolvers asked to confirm an absence: ``CONFIRM_RESOLVERS`` unless CVENGINE_HYGIENE_CONFIRM_RESOLVERS is set (empty: none)."""
     import os
     raw = os.environ.get('CVENGINE_HYGIENE_CONFIRM_RESOLVERS')
     return CONFIRM_RESOLVERS if raw is None else tuple(x.strip() for x in raw.split(',') if x.strip())

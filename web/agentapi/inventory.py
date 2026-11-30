@@ -168,7 +168,7 @@ def post_report(ctx, slug, request):
             _audit_refusal(ctx, project, report, e.why)
         raise ApiError(e.status, str(e))
     from cveFeed.models import ProjectSettings
-    allowed = ProjectSettings.objects.filter(project=project, inventory_create_hosts=True).exists()
+    allowed = not ProjectSettings.objects.filter(project=project, inventory_create_hosts=False).exists()  # no row: the default, on
     created = bool(not inv.host and allowed and _may_create(project, inv, source_ip) and _create_host(ctx, project, inv))
     if created:
         throttle.count(f'inventory-create:{project.pk}', 86400)
@@ -294,7 +294,7 @@ def project_policy(project):
     """The inventory settings of one project, as the settings API shows them."""
     from cveFeed.models import ProjectSettings
     row = ProjectSettings.objects.filter(project=project).first()
-    return {'create_hosts': bool(row and row.inventory_create_hosts), 'stale_days': row.inventory_stale_days if row else store.DEFAULT_STALE_DAYS}
+    return {'create_hosts': row.inventory_create_hosts if row else ProjectSettings._meta.get_field('inventory_create_hosts').default, 'stale_days': row.inventory_stale_days if row else store.DEFAULT_STALE_DAYS}
 
 
 def set_policy(ctx, project, changes):

@@ -15,11 +15,14 @@ INCONCLUSIVE = {'vulnerable': None, 'verdict': 'INCONCLUSIVE', 'error': 'valid B
 
 
 class EnabledTests(TestCase):
-	def test_disabled_unless_explicitly_turned_on(self):
+	def test_on_by_default_and_off_only_when_turned_off(self):
 		with mock.patch.dict('os.environ', {}, clear=False):
 			import os
 			os.environ.pop('CVENGINE_NODE2SHELL', None)
-			self.assertFalse(node2shell_scan.enabled())
+			self.assertTrue(node2shell_scan.enabled())
+		for off in ('off', 'false', 'no'):
+			with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': off}):
+				self.assertFalse(node2shell_scan.enabled(), off)
 		with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '1'}):
 			self.assertTrue(node2shell_scan.enabled())
 		with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '0'}):

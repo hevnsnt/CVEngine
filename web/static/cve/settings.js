@@ -1373,7 +1373,7 @@ const sections = {
       el(
         "p",
         "note",
-        "Off by default. Some templates try a product's default username and password against a login form. Scans never run them unless you turn this on, and the targeted pass never picks them. Turn it on only for hosts you are allowed to try logins against.",
+        "On by default. Some templates try a product's vendor default username and password against its login form, so a panel, router or console still on its factory login is found. Turn this off and scans never run them, and the targeted pass never picks them.",
       ),
       credentials.wrap,
       button("Save", async () => {

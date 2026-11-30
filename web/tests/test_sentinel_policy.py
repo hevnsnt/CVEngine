@@ -78,11 +78,14 @@ class LightNucleiPolicyTests(DispatchBase):
                 self.assertEqual(target['etags'], ['dos', 'default-login', 'bruteforce'], kind)  # the tags no run runs: dos always, the credential tags unless a person allowed them
                 self.assertEqual(target['template_policy'], {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': 'index'}, kind)  # the Sentinel builds the set from the template index
 
-    def test_a_task_carries_allow_credential_checks_only_when_a_person_turned_it_on(self):
+    def test_a_task_carries_allow_credential_checks_only_while_the_switch_is_on(self):
         from dashboard.models import ScanPolicy
         for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
+            self.assertIs(dispatch._nuclei_target(kind, ['www.example.test'], {})['allow_credential_checks'], True, kind)  # the default: on
+        ScanPolicy.objects.create(allow_credential_checks=False)
+        for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
             self.assertNotIn('allow_credential_checks', dispatch._nuclei_target(kind, ['www.example.test'], {}), kind)  # off: absent, an older Sentinel is the same
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
             self.assertIs(dispatch._nuclei_target(kind, ['www.example.test'], {})['allow_credential_checks'], True, kind)
         ScanPolicy.objects.update(allow_credential_checks=False)
