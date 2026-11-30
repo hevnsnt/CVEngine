@@ -166,7 +166,7 @@ class StatementCountTests(Batching, FallbackTestCase):
 		ctmonitor.reserve_slot(500)
 		with mock.patch.object(ctmonitor.requests, 'get'), self.assertRaises(ctmonitor.CtBusy):
 			ctmonitor.run_ct_watch(self.domain.id)
-		def fails_after_noting(name):
+		def fails_after_noting(name, **_kw):  # run_ct_watch also asks for the raw entries (entries_out)
 			ctmonitor._note(ctmonitor.CRTSH, 'failed', name, error='x')
 			raise RuntimeError('a reply it cannot read')
 		with mock.patch.object(ctmonitor, 'lookup', side_effect=fails_after_noting), self.assertRaises(RuntimeError):
