@@ -88,7 +88,8 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
         { label: "Found at", cls: "clip", render: (s) => foundAt(s.where) },
         { label: "Class", render: (s) => CLASS_WORDS[s.class] || s.class },
         { label: "Status", render: (s) => STATUS_WORDS[s.status] || s.status },
-        { label: "Verdict", render: (s) => s.verdict || "" },
+        // one line, so a row stays one line tall and five fit the first screen; the cell's tooltip and the secret's panel say it in full
+        { label: "Verdict", cls: "clip", render: (s) => s.verdict || "" },
         { label: "Hosts", render: (s) => String(s.hosts) },
         { label: "Places", render: (s) => String(s.occurrences) },
         { label: "Last seen", render: (s) => shortDate(s.last_seen) },
