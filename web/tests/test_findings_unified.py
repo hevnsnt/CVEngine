@@ -127,13 +127,21 @@ class UnifiedFindingsTests(TestCase):
 		self.assertIsNotNone(row['status_changed_at'])
 		self.assertEqual(row['status_changed_by'], {'id': self.alice.id, 'username': 'uf-alice', 'name': 'uf-alice'})
 
-	def test_the_cap_bounds_the_pages_not_the_counts(self):
-		from unittest import mock
-		with mock.patch('agentapi.services.MAX_FINDINGS', 3):
-			body = self.get(page_size=2, page=2)
-			beyond = self.get(page_size=2, page=3)
-		self.assertEqual((body['count'], body['total'], body['truncated'], len(body['results'])), (3, 5, True, 1))
-		self.assertEqual(beyond['results'], [])
+	def test_every_row_is_reachable_page_by_page(self):
+		"""No cap on the rows a page can reach (it stopped at 2,000): each page says whether more follow, and the pages together hold every row once."""
+		first, second, third = (self.get(page_size=2, page=n) for n in (1, 2, 3))
+		self.assertEqual((second['count'], second['total'], second['truncated'], len(second['results'])), (5, 5, False, 2))
+		self.assertEqual([(b['has_more'], b['next_page']) for b in (first, second, third)], [(True, 2), (True, 3), (False, None)])
+		seen = [(r['type'], r['id']) for b in (first, second, third) for r in b['results']]
+		self.assertEqual(len(seen), 5)
+		self.assertEqual(len(set(seen)), 5)
+		self.assertEqual(seen, [(r['type'], r['id']) for r in self.get(page_size=50)['results']])
+
+	def test_grouped_pages_reach_every_row_too(self):
+		pages = [self.get(page_size=2, page=n, group='cve') for n in (1, 2, 3)]
+		seen = [(r['type'], r['id']) for b in pages for r in b['results']]
+		self.assertEqual(seen, [(r['type'], r['id']) for r in self.get(page_size=50, group='cve')['results']])
+		self.assertFalse(pages[-1]['has_more'])
 
 	def test_a_page_of_scanner_findings_costs_no_query_per_row(self):
 		# DB-3: the scanner rows read their domain's project; a page of 50 used to ask for the domain 50 times
