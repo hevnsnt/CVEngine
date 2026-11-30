@@ -4995,6 +4995,23 @@ pages.activity = function activity(mount) {
   list.start();
 };
 
+const INVENTORY_KIND = {
+  azure_tenant: "Azure tenant",
+  affiliate_domain: "Affiliate domain",
+  storage_bucket: "Storage bucket",
+  code_repository: "Code repository",
+  email: "Email address",
+  asn: "Network (ASN)",
+};
+
+// One line from an inventory item's detail: the names and domains of a tenant, a bucket's provider, a repository's type, an ASN's name and ranges.
+function inventoryDetail(detail) {
+  return Object.entries(detail || {})
+    .filter(([, v]) => (Array.isArray(v) ? v.length : v))
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.slice(0, 5).join(", ") + (v.length > 5 ? ` and ${v.length - 5} more` : "") : v}`)
+    .join("; ");
+}
+
 pages.scan = async function scanDetail(mount) {
   const scanBase = `${base}/scans/${root.dataset.scan}`;
   const tabs = el("div", "tools", null, { role: "tablist" });
@@ -5028,6 +5045,18 @@ pages.scan = async function scanDetail(mount) {
         ], [["Export endpoints", "endpoints"]]),
     },
     findings: { label: "Findings", open: findings },
+    inventory: {
+      // what discovery learned about the organization that is not a host: its tenant, affiliate domains, buckets, repositories, emails, ASNs
+      label: "Inventory",
+      open: (m) =>
+        listTab(m, "inventory", "Search inventory", [
+          { label: "Kind", render: (r) => INVENTORY_KIND[r.kind] || r.kind },
+          { label: "Value", render: (r) => r.value },
+          { label: "Detail", render: (r) => inventoryDetail(r.detail) || "-" },
+          { label: "Found by", render: (r) => r.module || "-" },
+          { label: "Last seen", render: (r) => shortDate(r.last_seen) },
+        ]),
+    },
     activity: {
       label: "Activity",
       open: (m) =>

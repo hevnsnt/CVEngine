@@ -399,7 +399,9 @@ def _persist_bbot_findings(result, ctx, subdomains):
 			severity=severity, description=description, source='bbot', type='bbot', template_id=f['module'],  # a finding with a port is filed against host:port
 			matcher_name=finding_key(f['description']),
 			request=f"bbot {f['module']} event on {f['host']}" + (f" at {f['url']}" if f['url'] else ''),
-			extracted_results=[x[:5000] for x in (f['host'], f['url'], f"port {f['port']}" if f.get('port') else '') if x])
+			extracted_results=[x[:5000] for x in (f['host'], f['url'], f"port {f['port']}" if f.get('port') else '') if x],
+			# bbot's certainty, kept for the ranking: a finding it rates LOW waits for a validation before it shows fire (cveFeed.threat.validation_gated)
+			tags=[f"bbot-confidence-{f['confidence'].lower()}"] if f.get('confidence') else [])
 
 
 	# with open(self.output_path, 'w') as f:

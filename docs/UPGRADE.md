@@ -18,7 +18,7 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 - writes this server's own addresses for the self exclusion ([The update writes this server's own addresses](#the-update-writes-this-servers-own-addresses));
 - generates `CVENGINE_UPSTREAM_SECRET`, creates `proxy_network` and enables again the accounts the old abuse guard disabled;
 - sizes the database memory settings for the host and recreates `db` and `redis` once (their data is kept);
-- runs the migrations (`cveFeed` 0178 to 0199, `agentapi` 0026 and 0027, `dashboard` 0038 to 0041, `startScan` 0029 to 0037, `scanEngine` 0009, `targetApp` 0009), after a database dump.
+- runs the migrations (`cveFeed` 0178 to 0200, `agentapi` 0026 and 0027, `dashboard` 0038 to 0041, `startScan` 0029 to 0037, `scanEngine` 0009, `targetApp` 0009), after a database dump.
 
 **Two things the update may show you afterwards.**
 

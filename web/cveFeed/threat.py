@@ -627,15 +627,28 @@ def triage_held_q(prefix="", match=False):
     return held & ~Q(**{prefix + "template_result": "vulnerable"}) if match else held
 
 
+# bbot states how sure it is of each finding (cvengine.tasks._persist_bbot_findings keeps it as a tag): a discovery finding is cvENGINE's own check
+# and shows fire at its severity, except one bbot itself rates LOW, which waits for a validation like any other scanner's guess.
+BBOT_CONFIDENCE_TAG = "bbot-confidence-"
+BBOT_LOW_CONFIDENCE_TAG = BBOT_CONFIDENCE_TAG + "low"
+
+
 def validation_gated(vuln):
-    """Whether a scanner finding rated by its severity needs a validation hit before it shows fire: every source but cvENGINE's own checks."""
-    return (getattr(vuln, "source", "") or "") not in SELF_CHECKED_SOURCES
+    """Whether a scanner finding rated by its severity needs a validation hit before it shows fire: every source but cvENGINE's own checks, and a
+    discovery finding bbot itself rated LOW confidence."""
+    source = getattr(vuln, "source", "") or ""
+    if source == "bbot":
+        return BBOT_LOW_CONFIDENCE_TAG in {t.name for t in vuln.tags.all()}
+    return source not in SELF_CHECKED_SOURCES
 
 
 def validation_gated_q(prefix=""):
     """The database form of ``validation_gated`` (a finding with no source is gated)."""
-    from django.db.models import Q
-    return Q(**{prefix + "source__isnull": True}) | ~Q(**{prefix + "source__in": SELF_CHECKED_SOURCES})
+    from django.db.models import Exists, OuterRef, Q
+
+    from startScan.models import VulnerabilityTags
+    low = Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef(prefix + "pk"), name=BBOT_LOW_CONFIDENCE_TAG))
+    return Q(**{prefix + "source__isnull": True}) | ~Q(**{prefix + "source__in": SELF_CHECKED_SOURCES}) | (Q(**{prefix + "source": "bbot"}) & Q(low))
 
 
 def exploit_db_alone(cve, ai_verdict=None):

@@ -29,6 +29,7 @@ SCOPES = {
     'startScan.ScanActivity': 'scan_of__domain__project_id',
     'cveFeed.CVEMatch': 'subdomain__target_domain__project_id',
     'cveFeed.DiscoveryEvent': 'domain__project_id',
+    'cveFeed.DiscoveredAsset': 'project_id',  # the organization's inventory items from discovery (tenant, affiliate domains, buckets, repositories, emails, ASNs)
     'cveFeed.AgentActivity': 'project_id',
     'cveFeed.TlsCertificate': 'domain__project_id',
     'cveFeed.ServiceFeature': 'domain__project_id',

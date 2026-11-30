@@ -87,8 +87,10 @@ class ModuleTests(KeysBase):
     def test_a_module_the_task_does_not_run_is_sent_no_key(self):
         target = stream.bbot_target(self.da, 'standard', 3600)
         self.assertNotIn('shodan_dns', stream.modules_for({**target, 'exclude_modules': ['shodan_dns']}))
-        self.assertEqual(stream.modules_for({**target, 'presets': ['web', 'web-screenshots']}), set())
-        self.assertEqual(stream.modules_for({**target, 'presets': ['subdomain-enum'], 'require_flags': ['code-enum']}), {'github_codesearch', 'github_org'})
+        # a keyed module no preset runs is turned on by its key in every mode (the Sentinel adds it by name), so it is sent its key
+        self.assertEqual(stream.modules_for({**target, 'presets': ['web', 'web-screenshots']}), set(stream.KEY_ADDS_MODULE))
+        self.assertEqual(stream.modules_for({**target, 'presets': ['subdomain-enum'], 'require_flags': ['code-enum']}),
+                         {'github_codesearch', 'github_org', 'github_usersearch', 'github_workflows', 'postman', 'postman_download'})
         ApiCredential.objects.create(project=self.pa, service='shodan', value={'api_key': PROJECT_KEY})
         ApiCredential.objects.create(project=self.pa, service='virustotal', value={'api_key': ORG_KEY})
         task = self.keyed(self.builtin)
