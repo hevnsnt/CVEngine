@@ -320,6 +320,25 @@ def _urls(references):
     return [u for u in (references or {}).get('url') or [] if isinstance(u, str)][:10]
 
 
+FIX_RE = re.compile(r'(Fixed in [^ ]+\.\s*)?Remediation:\s*(.+?)$', re.S)
+
+
+def _item_text(item):
+    """The scanner's own entry for one vulnerability (title, fixed in, references, CVSS), as JSON: the proof shown with the finding."""
+    import json
+    keep = {k: item.get(k) for k in ('title', 'fixed_in', 'cvss', 'references', 'vuln_type', 'introduced_in') if item.get(k)}
+    return json.dumps(keep, indent=1, sort_keys=True, default=str)[:5000] if keep else ''
+
+
+def remediation_of(description):
+    """The fix a row's description names: \"Fixed in X.\" with the step after \"Remediation:\" (``None`` when it names none)."""
+    found = FIX_RE.search((description or '').split(' Reported by the WordPress scan', 1)[0])
+    if not found:
+        return None
+    step = found.group(2).strip()
+    return ((found.group(1) or '') + step[:1].upper() + step[1:]).strip()[:2000]
+
+
 def _vuln_rows(report, base):
     """``[(name, severity, description, cves, references, component)]`` from one WordPress scan report: the vulnerabilities of the core, the main
     theme, every plugin and theme, what the scan found exposed, users, and components it calls outdated. Each says what to do."""
@@ -333,7 +352,8 @@ def _vuln_rows(report, base):
             note = f'Fixed in {fixed}. Remediation: update {component} to {fixed} or later.' if fixed else (
                 'No fixed version is listed. Remediation: remove or replace the component, or restrict access to it.')
             rows.append((f'{label}: {v.get("title", "known vulnerability")}'[:500], severity_from_score(cvss.get('score')),
-                         f'{note} Reported by the WordPress scan for {label}.', _cves(v.get('references')), _urls(v.get('references')), component))
+                         f'{note} Reported by the WordPress scan for {label}.', _cves(v.get('references')), _urls(v.get('references')), component,
+                         _item_text(v)))
 
     def outdated(component, info):
         latest = info.get('latest_version')
@@ -422,11 +442,12 @@ def persist_report(scan, sub, url, report):
     from cveFeed import finding_lifecycle, tech_rows
     from cvengine.tasks import save_vulnerability
     new, seen = 0, {}
-    for name, severity, description, cves, refs, component in _vuln_rows(report, url):
+    for name, severity, description, cves, refs, component, *item in _vuln_rows(report, url):
         vuln, created = save_vulnerability(
             target_domain=scan.domain, scan_history=scan, subdomain=sub, http_url=url, name=name, severity=severity,
             description=description, source='wpscan', template_id='wpscan:' + component[:150], type='wpscan', cve_ids=cves,
-            references=refs, tags=['wordpress', 'wpscan'])
+            references=refs, tags=['wordpress', 'wpscan'], remediation=remediation_of(description),
+            request=f'WPScan against {url}', response=(item[0] if item and item[0] else description)[:5000])
         new += int(created)
         if vuln is not None:
             seen[vuln.name] = vuln.pk

@@ -339,6 +339,8 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
         vuln, created = save_vulnerability(
             target_domain=domain, scan_history=scan, subdomain=sub,
             http_url=line.get('matched-at') or line.get('host') or host, **data)
+        if not created and not screen.is_unscreened(line):
+            nuclei_fp.screened(vuln)  # a hit an earlier run could not screen passed the screen now: it leaves the review queue
         panels.offer(line, sub)
         sev = line.get('info', {}).get('severity', 'unknown')
         counts[sev if sev in counts else 'unknown'] += 1

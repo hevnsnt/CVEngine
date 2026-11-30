@@ -314,6 +314,19 @@ The built-in scanner is a Sentinel that runs next to the server as the `scanner`
 | `CVENGINE_WEB_HOST_PORT` | `8000` | Only with `docker-compose.hostnet.yml` or `docker-compose.webport.yml`: the loopback port the web service is published on, where the built-in scanner (on the host network) or your own reverse proxy reaches the server. Without either overlay `web` publishes no port. |
 | `CVENGINE_WEB_IMAGE`, `CVENGINE_REVIEWER_IMAGE` | unset | Only with `docker-compose.release.yml`: the published release images to run instead of building them, by digest (`ghcr.io/hevnsnt/cvengine-web@sha256:...`, `ghcr.io/hevnsnt/cvengine-reviewer@sha256:...`, from the release's `images.json`). The overlay refuses to start without them. See [Deployment](DEPLOYMENT.md#running-the-published-release-images). |
 
+### Out-of-band checks
+
+About 640 nuclei templates of the pinned release (nuclei-templates v10.5.3: 541 of them approved under the default template policy, 424 CVE checks and
+144 tagged `kev` among those) find blind remote code execution, SSRF, XXE and Log4Shell class flaws by making the target call back to an interactsh
+server. The finding is raised only when that call arrives, and it keeps the call as its proof (**Out-of-band proof** under How it was found, the
+callback's own request and response, and the `oast-confirmed` tag). Because the callback shows the flaw, such a finding does not wait for a validation
+before it shows fire.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CVENGINE_INTERACTSH_SERVER` | unset: nuclei's public pool | Where the out-of-band templates call back to. Unset, nuclei uses ProjectDiscovery's public interactsh servers (oast.pro, oast.live, oast.site, oast.online, oast.fun, oast.me): it works without setup, and those servers see the random names the targets look up and the calls they make. To keep the callbacks on a machine you run, start [interactsh-server](https://github.com/projectdiscovery/interactsh) on a domain whose NS records point at it, with `-token`, and set its address here (`oast.example.com` or `https://oast.example.com`, several separated by commas). `off` turns the out-of-band templates off (`nuclei -ni`). A value that is not a host name or an http(s) URL turns them off too, logged once by the scanner, and never falls back to the public pool. Passed to the built-in scanner by compose; set the same variable in an external Sentinel's own `.env` (its README, "Out-of-band checks"). |
+| `CVENGINE_INTERACTSH_TOKEN` | unset | The token of your own interactsh server (`interactsh-server -token`). Needs `CVENGINE_INTERACTSH_SERVER`. It stays in the scanner's environment: it is never stored in the database, sent in a task or logged. |
+
 ## AI reviewer
 
 The AI reviewer is its own container, the `reviewer` compose service, which reviews open findings and checks the server's operations ([AI-REVIEWER.md](AI-REVIEWER.md)). Its models are chosen in Settings, AI model, in the table **Which model does which job** (drop-downs filled from the provider's list; empty follows the default model, or on Anthropic the built-in `claude-sonnet-5-5` for finding review and `claude-haiku-5-5` for the operations check); the Nuclei tag choice has its own row, **Nuclei targeting and tag selection**: empty is the cheapest haiku the provider lists, else the default model, and a refusal is retried once on that haiku, see [AI-REVIEWER.md](AI-REVIEWER.md); its daily cap and schedule are in the same tab. The list comes from `POST /cve/api/settings/ai/models` (superuser only): it uses the key typed on the page, else the saved key for that provider and address, never returns or logs a key, refuses link-local and metadata addresses like saving does, caches the list for five minutes and a failure for thirty seconds in Redis (keyed by provider, address and a hash of the key), and returns at most 500 models. It does nothing until an AI provider is configured there.

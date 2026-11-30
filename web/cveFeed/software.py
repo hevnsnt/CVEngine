@@ -47,7 +47,8 @@ TOOLS = [
     tool('naabu', 'naabu', GH + 'projectdiscovery/naabu', 'scanners', '2.7.0', 'MIT', 'Full-port discovery ahead of nmap',
          pins=[(SENTINEL_DOCKERFILE, r'ARG NAABU_VERSION=([0-9.]+)')]),
     tool('nuclei', 'nuclei', GH + 'projectdiscovery/nuclei', 'scanners', '3.11.1', 'MIT',
-         'Vulnerability scanning, CVE tests and the syntax check of AI-written templates, on the Sentinel only',
+         'Vulnerability scanning, CVE tests and the syntax check of AI-written templates, on the Sentinel only. Out-of-band (OAST) templates are on: they '
+         'call back to ProjectDiscovery\'s public interactsh servers by default, or to your own with CVENGINE_INTERACTSH_SERVER',
          pins=[(SENTINEL_DOCKERFILE, r'ARG NUCLEI_VERSION=([0-9.]+)')]),
     tool('nuclei-templates', 'nuclei-templates', GH + 'projectdiscovery/nuclei-templates', 'scanners', 'v10.5.3', 'MIT',
          'The community template library, a pinned release baked into the Sentinel image. A Sentinel runs only the files the template index of its library '

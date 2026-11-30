@@ -9,7 +9,10 @@ from agentapi.models import SentinelTask
 from cveFeed import threat
 from cveFeed.discovery import persist_assets
 from cveFeed.models import DiscoveredAsset, HostExclusion
-from startScan.models import Vulnerability, VulnerabilityTags
+from cveFeed.models import SecretFinding, SecretOccurrence
+from cvengine.discovery_events import BbotResult
+from cvengine.tasks import _persist_bbot_findings
+from startScan.models import Subdomain, Vulnerability, VulnerabilityTags
 from tests.test_sentinel_stream import TARGET
 from tests.test_sentinels import build_world
 
@@ -90,3 +93,27 @@ class ConfidenceRankingTests(TestCase):
         self.assertEqual([threat.validation_gated(v) for v in (low, confirmed, plain)], [True, False, False])
         gated = set(Vulnerability.objects.filter(threat.validation_gated_q()).values_list('pk', flat=True))
         self.assertEqual(gated & {low.pk, confirmed.pk, plain.pk}, {low.pk})
+
+
+class TrufflehogSecretsTests(TestCase):
+    """A secret trufflehog verified during discovery joins the secrets pipeline: it is filed in the secrets inventory, and the stored finding (its
+    description and the exchange beside it) keeps only the mask."""
+
+    @classmethod
+    def setUpTestData(cls):
+        build_world(cls)
+
+    def test_a_verified_secret_is_filed_and_the_finding_keeps_only_the_mask(self):
+        value = 'ghp_' + 'Zq7' * 12
+        sub = Subdomain.objects.create(name='www.a.example', target_domain=self.da, scan_history=self.scan)
+        result = BbotResult(findings=[{'name': 'Verified Secret Found', 'informational': False, 'severity': 3, 'host': 'www.a.example',
+                                       'url': 'https://www.a.example/app.js', 'module': 'trufflehog', 'confidence': 'CONFIRMED',
+                                       'description': f'Verified Secret Found. Secret Type: [Github] Raw result: [{value}] Details: []'}])
+        _persist_bbot_findings(result, {'scan_history_id': self.scan.id, 'domain_id': self.da.id, 'subscan_id': None}, {'www.a.example': sub})
+        vuln = Vulnerability.objects.get(source='bbot', template_id='trufflehog')
+        self.assertNotIn(value, vuln.description)
+        self.assertNotIn(value, vuln.response or '')
+        self.assertEqual(set(vuln.tags.values_list('name', flat=True)) & {'bbot-confidence-confirmed'}, {'bbot-confidence-confirmed'})
+        self.assertFalse(threat.validation_gated(vuln))
+        self.assertEqual(SecretFinding.objects.filter(project_id=self.pa.pk).count(), 1)
+        self.assertEqual(set(SecretOccurrence.objects.values_list('source', flat=True)), {'bbot'})
