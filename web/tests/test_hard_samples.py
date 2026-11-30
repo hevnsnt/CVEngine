@@ -45,9 +45,12 @@ class CredentialSampleTests(SimpleTestCase):
 		found = sv.scan_text(f'{EMAIL} {AWS_KEY} {GITHUB} {PEM}')
 		self.assertEqual(found['aws_key']['sample'], 'AWS access key, 20 chars (AKIA...)')
 		self.assertEqual(found['email']['sample'], 'jo**@****.io')
-		blob = json.dumps(found)
+		counts, listed = sv.split_items(found)
+		blob = json.dumps(counts)  # what lists, exports and emails read
 		for secret in (AWS_KEY, GITHUB, 'IOSFODNN7', 'johndoe'):
 			self.assertNotIn(secret, blob)
+		for secret in (AWS_KEY, GITHUB, 'IOSFODNN7'):  # a credential is never listed; personal data is, for the encrypted column
+			self.assertNotIn(secret, json.dumps(listed))
 
 	def test_a_value_with_no_known_prefix_still_shows_nothing_of_itself(self):
 		self.assertEqual(sv.sample('abcdefghij', 'github_token'), 'GitHub token, 10 chars')

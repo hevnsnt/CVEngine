@@ -69,10 +69,11 @@ class SettingsApiTests(TestCase):
 		self.assertTrue(AuditLog.objects.filter(action='scan_policy.nuclei_all_templates', target='off').exists())
 		self.assertTrue(send(self.c, 'PUT', 'scan_policy', {'nuclei_all_templates': True})[1]['nuclei_all_templates'])
 
-	def test_checks_that_send_credentials_are_off_until_a_superuser_turns_them_on(self):
+	def test_checks_that_send_credentials_are_on_by_default_and_a_superuser_switches_them(self):
 		from dashboard.models import AuditLog, ScanPolicy
-		self.assertIs(send(self.c, 'GET', 'scan_policy')[1]['allow_credential_checks'], False)
-		self.assertIs(ScanPolicy.objects.create().allow_credential_checks, False)  # a new install, and a row an upgrade added
+		self.assertIs(send(self.c, 'GET', 'scan_policy')[1]['allow_credential_checks'], True)  # no row: the default
+		self.assertIs(ScanPolicy.objects.create().allow_credential_checks, True)  # a new install's row
+		ScanPolicy.objects.update(allow_credential_checks=False)
 		self.assertEqual(send(client_for(self.admin), 'PUT', 'scan_policy', {'allow_credential_checks': True})[0], 403)
 		self.assertEqual(send(self.c, 'PUT', 'scan_policy', {'allow_credential_checks': 'yes'})[0], 400)
 		self.assertIs(send(self.c, 'PUT', 'scan_policy', {'allow_credential_checks': True})[1]['allow_credential_checks'], True)

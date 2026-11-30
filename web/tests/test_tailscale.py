@@ -1033,7 +1033,7 @@ class SyncTests(SyncBase):
         self.assertEqual(tailscale_sync.sync_link(999999)['status'], 'missing')
 
     def test_sync_all_isolates_a_failing_link(self):
-        other = TailscaleLink.objects.create(project=self.sibling, credentials={'access_token': TOKEN}, use_local=False)
+        other = TailscaleLink.objects.create(project=self.sibling, credentials={'access_token': TOKEN}, use_local=False, auto_scan=False)
         real = tailscale_sync.sync_link
 
         def flaky(link_id, scan=True):

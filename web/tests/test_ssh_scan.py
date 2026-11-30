@@ -36,6 +36,14 @@ def host_row(address, port, state='clear'):
     elif state == 'hit':
         observations.append(observation('badkeys_blocklist_hit', 'badkeys-blocklist-ssh-rsa proof', severity=4))
         hits = [{'check': 'badkeys-blocklist', 'id': 'badkeys-blocklist-ssh-rsa', 'ref': 'https://badkeys.info', 'proof': 'proof'}]
+    elif state == 'bypass':  # contract 12: a pre-authentication bypass check opened a session (the key itself checked clean)
+        observations.append(observation('badkeys_blocklist_clear', 'checked'))
+        observations.append(observation('ssh_auth_bypass', 'skip-auth-none: session opened by skip-auth-none as root; the server printed: # ', severity=4))
+        hits = [{'check': 'auth-bypass', 'id': 'skip-auth-none', 'ref': 'https://github.com/runZeroInc/sshamble',
+                 'proof': 'session opened by skip-auth-none as root; the server printed: # '}]
+    elif state == 'bypass_clear':  # contract 12: every bypass check ran and none opened a session
+        observations.append(observation('badkeys_blocklist_clear', 'checked'))
+        observations.append(observation('ssh_auth_bypass_clear', 'checks run: skip-auth, ...'))
     else:
         observations.append(observation('badkeys_not_checked', 'no blocklist data', False))
     return {'address': address, 'port': port, 'reached': True, 'observations': observations, 'check_hits': hits}
@@ -258,6 +266,30 @@ class StorageTests(SshFixture, TestCase):
         self.go(self.scan_obj, self.sentinel({(self.ADDRESS, 22): 'clear'}), force=True)
         self.assertFalse(Vulnerability.objects.get(source='ssh-probe').open_status)
         self.assertNotIn('badkeys_blocklist_hit', self.observations())
+
+    def test_an_authentication_bypass_is_one_critical_finding_with_the_session_as_proof_and_not_a_host_key_finding(self):
+        for _ in range(2):  # a rescan updates the row
+            self.go(self.scan_obj, self.sentinel({(self.ADDRESS, 22): 'bypass'}), force=True)
+        found = Vulnerability.objects.filter(source='ssh-probe')
+        self.assertEqual(found.count(), 1)
+        vuln = found.get()
+        self.assertEqual((vuln.severity, vuln.template_id, vuln.http_url), (4, 'ssh-auth-bypass', f'ssh://{self.ADDRESS}:22'))
+        self.assertIn('skip-auth-none', ' '.join(vuln.extracted_results))
+        self.assertIn('the server printed', ' '.join(vuln.extracted_results))
+
+    def test_a_bypass_closes_only_on_a_read_that_says_every_bypass_check_ran(self):
+        self.go(self.scan_obj, self.sentinel({(self.ADDRESS, 22): 'bypass'}))
+        self.go(self.scan_obj, self.sentinel({(self.ADDRESS, 22): 'clear'}), force=True)  # an older Sentinel: no bypass checks, closes nothing
+        self.assertTrue(Vulnerability.objects.get(template_id='ssh-auth-bypass').open_status)
+        self.go(self.scan_obj, self.sentinel({(self.ADDRESS, 22): 'bypass_clear'}), force=True)
+        self.assertFalse(Vulnerability.objects.get(template_id='ssh-auth-bypass').open_status)
+
+    def test_the_cleaner_keeps_bypass_hits_and_drops_unknown_checks(self):
+        row = host_row(self.ADDRESS, 22, 'bypass')
+        row['check_hits'].append({'check': 'password-any', 'id': 'password-any', 'ref': '', 'proof': 'x'})
+        cleaned = probe_results.clean_ssh_probe({'hosts': [row]})['hosts'][0]
+        self.assertEqual([h['check'] for h in cleaned['check_hits']], ['auth-bypass'])
+        self.assertFalse(ssh_scan.compromised(cleaned))  # a bypass hit is not a blocklisted host key
 
     def test_an_unchecked_key_is_unverified_not_clean_and_is_asked_again_soon(self):
         result = self.go(self.scan_obj, self.sentinel({(self.ADDRESS, 22): 'unchecked'}))

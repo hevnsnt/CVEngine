@@ -10,6 +10,9 @@ discovery's ``certspotter`` module), under its own pacing, an hourly budget belo
 (``CIRCUIT_FAILURES`` failed lookups in a row and a source is left alone for ``CIRCUIT_SECONDS``). The fallback is on by default;
 Settings, Timings switches it off, and ``CVENGINE_CT_FALLBACK=0`` turns it off whatever the page says. A host the fallback found is
 recorded with the module ``ct-monitor:certspotter``; a crt.sh find keeps ``ct-monitor``.
+
+Each crt.sh entry also names its issuer: ``cveFeed.ct_issuers`` keeps the issuing authorities per target and alerts on a new one that no host
+serves certificates from, and on one the domain's CAA records do not allow.
 """
 import json
 import logging
@@ -480,7 +483,7 @@ def _note(source, outcome, domain, names=0, new=0, error=''):
     ct_health.record(source, outcome, names=names, new=new, error=error)  # the daily rollup per source: System status, Settings, the stalled notice
 
 
-def lookup(domain, sleep=None):
+def lookup(domain, sleep=None, entries_out=None):
     """``(names, source)`` for ``domain``: crt.sh first, Cert Spotter when crt.sh could not answer (and the fallback is on), or None when no
     source could (a failure, as before the fallback). ``CtBusy`` when the lookup should be asked again later with no worker slot held."""
     sleep = sleep or time.sleep
@@ -501,6 +504,8 @@ def lookup(domain, sleep=None):
             if entries is not None:
                 _circuit_result(CRTSH, True)
                 _not_busy(CRTSH)
+                if entries_out is not None:  # the raw entries, for the issuer check (cveFeed.ct_issuers)
+                    entries_out.extend(entries)
                 return parse_ct_entries(entries, domain), CRTSH
             _circuit_result(CRTSH, False)
             _note(CRTSH, 'failed', domain, error=last_failure())
@@ -533,14 +538,20 @@ def run_ct_watch(domain_id, fetch=fetch_ct_names):
         return {'checked': 0, 'new': 0, 'skipped': 'exact host'}
     known = set(Subdomain.objects.filter(target_domain=domain).values_list('name', flat=True))
     source = CRTSH
+    entries = []
     if fetch is fetch_ct_names:  # the real lookup: tell "unreachable" apart from "nothing found" so the task can try again later
-        answer = lookup(domain.name)
+        answer = lookup(domain.name, entries_out=entries)
         if answer is None:
             return {'checked': 0, 'new': 0, 'failed': True}
         found, source = answer
     else:
         found = fetch(domain.name)
     out = _store(domain, found, known, source)
+    if entries:  # crt.sh names each certificate's issuer: an unexpected authority or one the CAA record does not allow is an alert
+        from cveFeed import ct_issuers
+        alerts = ct_issuers.record(domain, entries)
+        if alerts:
+            out['issuer_alerts'] = alerts
     if fetch is fetch_ct_names:
         _note(source, 'ok', domain.name, names=out['checked'], new=out['new'])
     if source != CRTSH:

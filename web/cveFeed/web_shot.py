@@ -767,6 +767,9 @@ def _apply_task(items, result, summary):
         except ValueError:
             image = b''
         _count(summary, apply_result(row, page, image=image))
+        if page.get('script_origins'):  # the scripts the page loads, by origin: a supply-chain inventory (cveFeed.script_inventory)
+            from cveFeed import script_inventory
+            script_inventory.record(row, page['script_origins'])
 
 
 def process(rows, summary=None):
