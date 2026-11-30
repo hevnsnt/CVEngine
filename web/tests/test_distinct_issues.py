@@ -214,7 +214,7 @@ class EmailAndPdfTests(World):
         s = data['summary']
         self.assertEqual((s['findings'], s['hygiene'], s['distinct_issues'], s['finding_issues']), (18, 1, 7, 6))
         html = report_pdf.build_html(data)
-        self.assertIn('Counted per host as the Findings page and the Overview count them: 19 findings in 7 distinct issues.', html)
+        self.assertIn('The Overview, the Findings page and the weekly email count issues once per host instead: 19 findings in 7 distinct issues.', html)
         self.assertIn(counts.ISSUES_NOTE, html)
         hosts = report_data.collect(self.project, kind='hosts')
         self.assertIn('that is 18 findings in 6 distinct issues.', report_pdf.build_html(hosts))

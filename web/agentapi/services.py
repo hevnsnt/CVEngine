@@ -4585,6 +4585,7 @@ def _finding_row(kind, obj):
                   'hygiene': lambda o: o.domain.project_id}[kind](obj)
     return {'type': kind, 'kind': FINDING_TYPES[kind], 'id': obj.id, 'title': title, 'host': host, 'note': note,
             'internal': _internal_row(project_id, host or ''), 'host_label': _host_label(project_id, host),
+            **({'reach': REACH_NAMES.get(obj.reach, 'unobserved')} if hasattr(obj, 'reach') else {}),
             'heat': heat, 'severity': SEVERITY_NAMES.get(obj.sev, str(obj.sev)), 'status': status,
             'remediation_note': getattr(obj, 'remediation_note', ''),
             'status_changed_at': _iso(getattr(obj, 'remediation_updated_at', None)),
@@ -4636,6 +4637,35 @@ def _finding_project(kind, obj):
             'hygiene': lambda o: o.domain.project}[kind](obj)
 
 
+CRITICALITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 1}  # cveFeed.situations.CRITICALITY_RANK: unknown ranks as medium
+REACH_NAMES = {2: 'observed', 1: 'unobserved', 0: 'internal'}
+
+
+def _with_priority(key, qs):
+    """A Findings source annotated with ``reach`` and ``crit`` and ordered by them inside a heat: ``reach`` 2 when a scan observed the host answer on
+    a public address (its stored score has an observed exposure line, ``scoring.exposure_line``), 0 inside a declared internal network, else 1;
+    ``crit`` the host's business criticality as a person set it (``HostProfile``, ``CRITICALITY_ORDER``). The order is heat, then
+    internet-reachable first, then criticality, then severity, newest and id (audit items 5 and 6)."""
+    from django.db.models import Case, F, IntegerField, OuterRef, Subquery, Value, When
+    from django.db.models.functions import Coalesce, Lower
+
+    from cveFeed import internal_view
+    from cveFeed.models import HostProfile
+    rank = Case(*[When(criticality=level, then=Value(n)) for level, n in CRITICALITY_ORDER.items()], default=Value(2), output_field=IntegerField())
+    if key == 'hygiene':
+        internal = internal_view.internal_q('', 'host', 'domain__project_id')
+        reach = Case(When(internal, then=Value(0)), default=Value(1), output_field=IntegerField())
+        profile = HostProfile.objects.filter(project_id=OuterRef('domain__project_id'), host=Lower(OuterRef('host')))
+    else:
+        internal = internal_view.internal_q('subdomain__')
+        reach = Case(When(internal, then=Value(0)), When(subdomain__score_detail__contains=[{'kind': 'exposure', 'observed': True}], then=Value(2)),
+                     default=Value(1), output_field=IntegerField())
+        project = 'subdomain__target_domain__project_id' if key == 'cve' else 'target_domain__project_id'
+        profile = HostProfile.objects.filter(project_id=OuterRef(project), host=Lower(OuterRef('subdomain__name')))
+    crit = Coalesce(Subquery(profile.annotate(n=rank).values('n')[:1]), Value(2), output_field=IntegerField())
+    return qs.annotate(reach=reach, crit=crit).order_by('-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
+
+
 GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on sibling hosts is one row (cveFeed.finding_groups); group=product: the CVE
 # matches of one product version on one host (its names) are one row (cveFeed.version_groups)
 
@@ -4661,12 +4691,13 @@ def list_findings(ctx, slug, params):
     total = sum(counts.values())
     start, stop = (page - 1) * size, page * size  # every row is reachable: only the ordering columns of the rows above this page are read
     merged = []
+    sources = {key: _with_priority(key, qs) for key, qs in sources.items()}  # inside a heat: internet-reachable, then criticality (items 5, 6)
     for key, qs in sources.items():  # the top ``stop`` of each source holds the top ``stop`` of the merged order
         # the order is cut on the ordering columns alone, and only the page's rows are loaded whole (``page_slice``): the wide related rows of the top
         # ``stop`` of every source were joined and sorted before
-        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'sev', 'when')[:stop] if stop > start else [])]
+        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)  # not now().replace(year=1970): that raises on 29 February
-    merged.sort(key=lambda row: (row[2], row[3], row[4] or epoch, row[1]), reverse=True)
+    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6] or epoch, row[1]), reverse=True)
     wanted = merged[start:stop]
     loaded = {key: {obj.pk: obj for obj in sources[key].filter(pk__in=[row[1] for row in wanted if row[0] == key])} for key in {row[0] for row in wanted}}
     everywhere = _is_all(project)

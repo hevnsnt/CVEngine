@@ -93,9 +93,9 @@ def _in_period(qs, field, start, end):
 
 
 def _short_finding_title(title):
-    """A finding's name as the email's row says it: without the check's trailing "with known impact" (the Fire badge already says that)."""
-    text = clean(title, 160)
-    return text[:-len(' with known impact')].rstrip() if text.lower().endswith(' with known impact') else text
+    """A finding's name as the email's row says it: ``report_data.finding_title``, the PDF's own (without the check's trailing "with known impact",
+    which the Fire badge already says, and without a field label a discovery module left on the end of the name)."""
+    return clean(report_data.finding_title(title), 160)
 
 
 def _tier(kind, disputed):
@@ -118,13 +118,13 @@ def _group_rows(qs, keys, host_expr, project_field, tier):
     return list(qs.order_by().annotate(g_row_tier=tier).values(*keys, pid=F(project_field))
                 .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'),
                           g_since=Min('when'))
-                .order_by('-g_tier', '-g_heat', '-g_hosts', '-g_sev')[:TOP_FINDINGS])
+                .order_by('-g_tier', '-g_heat', '-g_sev', '-g_hosts')[:TOP_FINDINGS])  # report_data.risk_sort_key, in SQL
 
 
 def _top_findings(scope, sources, base, now):
     """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
     (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by Situations tier (confirmed, then likely: what the status sentence
-    counts), then by heat, then by how many hosts, then by severity. ``proven`` marks a row a check confirmed."""
+    counts), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed."""
     disputed = situations.disputed_ids()
     everywhere = scope.kind == 'org'
     names = {p.pk: p.name for p in scope.projects}
@@ -138,7 +138,8 @@ def _top_findings(scope, sources, base, now):
         groups.append(('cve', row, cve.filter(**where), cve_host))
     for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed)):
         groups.append(('scanner', row, scanner.filter(name=row['name'], target_domain__project_id=row['pid']), scanner_host))
-    groups.sort(key=lambda g: (g[1]['g_tier'], g[1]['g_heat'], g[1]['g_hosts'], g[1]['g_sev']), reverse=True)
+    # the PDF's own order (report_data.risk_sort_key), so the email's top findings and the PDF's issues come in the same order
+    groups.sort(key=lambda g: report_data.risk_sort_key(g[1]['g_tier'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts']))
     out = []
     for kind, row, qs, host_expr in groups[:TOP_FINDINGS]:
         rep = qs.order_by('-heat_rank', '-sev', '-id').first()
