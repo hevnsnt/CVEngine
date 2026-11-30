@@ -386,3 +386,69 @@ class SurfaceTests(MatchBase):
 		host = call(self.t_alice, 'GET', '/api/v1/projects/proj-a/hosts')[1]['results'][0]
 		self.assertEqual(host['cve_matches'], 1)
 		self.assertIsNotNone(host['inventory'])
+
+
+# CVE-2018-1000120 as the feed stores it: no product from the CNA, and GHSA-674j-7m97-j2p9's NuGet package "curl" (a .NET packaging
+# numbered 7.30.0.1 and 7.30.0.2) open from 7.12.3. An Ubuntu 24.04 host reports libcurl4t64 8.5.0-2ubuntu10.16, built from curl.
+CURL_NUGET = [{'vendor': 'n/a', 'product': 'n/a', 'ranges': []},
+	{'package': 'curl', 'advisory': 'GHSA-674J-7M97-J2P9', 'ecosystem': 'NuGet', 'versions': ['7.30.0.1', '7.30.0.2'], 'ranges': [{'introduced': '7.12.3'}]}]
+CURL_OWN = [{'vendor': 'curl', 'product': 'curl', 'ranges': [{'introduced': '8.5.0', 'lastAffected': '8.6.0'}]},
+	{'package': 'curl', 'ecosystem': 'NuGet', 'ranges': [{'introduced': '7.12.3'}]}]
+NOBLE = {'family': 'linux', 'id': 'ubuntu', 'id_like': ['debian'], 'name': 'Ubuntu', 'version': '24.04', 'pretty': 'Ubuntu 24.04.1 LTS',
+	'kernel': '6.8.0-147-generic', 'arch': 'x86_64'}
+
+
+class PackageRegistryEntryTests(MatchBase):
+	"""A host's operating system package is never read against a package registry's entry of the same name (NuGet ``curl``)."""
+
+	def setUp(self):
+		super().setUp()
+		self.nuget = CVEEntry.objects.create(cve_id='CVE-2018-1000120', status='PUBLISHED', published_at=timezone.now(), cvss=9.8, cvss_vector=NETWORK,
+			original_description='x', affected=CURL_NUGET)
+		self.own = CVEEntry.objects.create(cve_id='CVE-2024-2398', status='PUBLISHED', published_at=timezone.now(), cvss=8.6, cvss_vector=NETWORK,
+			original_description='x', affected=CURL_OWN)
+		self.inv = self.inventory(report(os=NOBLE, packages=[{'n': 'libcurl4t64', 'v': '8.5.0-2ubuntu10.16', 'e': 'dpkg', 'a': 'amd64', 's': 'curl'},
+			{'n': 'curl', 'v': '8.5.0-2ubuntu10.16', 'e': 'dpkg', 'a': 'amd64'}]))
+
+	def open_ids(self):
+		return set(self.host_matches(version_in_range=True).exclude(ai_verdict='not_affected').values_list('cve_entry__cve_id', flat=True))
+
+	def test_the_nuget_entry_makes_no_match_and_the_products_own_entry_does(self):
+		self.refresh(self.inv)
+		self.assertEqual(self.open_ids(), {'CVE-2024-2398'})
+
+	def test_the_one_time_pass_closes_the_match_the_old_reading_made(self):
+		from cveFeed import module_line_recheck
+		with mock.patch.object(correlation, 'fingerprint_entries', side_effect=lambda hit, *_a, **_k: hit):
+			self.refresh(self.inv)
+		self.assertEqual(self.open_ids(), {'CVE-2018-1000120', 'CVE-2024-2398'})  # what the owner saw: curl 8.5.0 inside the NuGet range
+		old = self.host_matches(cve_entry=self.nuget).get()
+		self.assertEqual(old.evidence['affected_index'], 1)
+		self.assertEqual(module_line_recheck.recheck(apply=False)['candidates'], 1)
+		counts = module_line_recheck.recheck(apply=True)
+		self.assertEqual((counts['candidates'], counts['closed'], counts['projects']), (1, 1, {self.project.id: 1}))
+		self.assertEqual(self.open_ids(), {'CVE-2024-2398'})
+		closed = self.host_matches(cve_entry=self.nuget).get()
+		self.assertEqual((closed.ai_verdict, closed.ai_model, closed.confidence), ('not_affected', 'deterministic-inventory', 0.0))
+		self.assertIn('the NuGet package curl', closed.ai_reason)
+		self.assertEqual(module_line_recheck.recheck(apply=True)['closed'], 0)  # idempotent
+		self.refresh(self.inv)  # the next report neither reopens it nor makes it again
+		self.assertEqual(self.open_ids(), {'CVE-2024-2398'})
+
+	def test_an_older_scans_host_row_is_closed_too(self):
+		from cveFeed import module_line_recheck
+		with mock.patch.object(correlation, 'fingerprint_entries', side_effect=lambda hit, *_a, **_k: hit):
+			self.refresh(self.inv)
+		first = self.sub
+		self.sub = self.scanned('web01.example.test', ['192.0.2.10'])  # a later scan: a new current row, the first one is history
+		self.assertNotEqual(first.id, self.sub.id)
+		module_line_recheck.recheck(apply=True)
+		self.assertEqual(self.host_matches(cve_entry=self.nuget, subdomain=first).get().ai_verdict, 'not_affected')
+		self.assertEqual(self.host_matches(cve_entry=self.own, subdomain=first).get().ai_verdict, '')
+
+	def test_still_in_range_reads_the_hosts_own_evidence(self):
+		from cveFeed import module_line_recheck
+		with mock.patch.object(correlation, 'fingerprint_entries', side_effect=lambda hit, *_a, **_k: hit):
+			self.refresh(self.inv)
+		self.assertFalse(module_line_recheck.host_still_in_range(self.host_matches(cve_entry=self.nuget).get()))
+		self.assertTrue(module_line_recheck.host_still_in_range(self.host_matches(cve_entry=self.own).get()))
