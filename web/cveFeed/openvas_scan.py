@@ -960,7 +960,8 @@ def apply_observations(sub):
             severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None,
             remediation=ev.get('solution') or None, source=SOURCE, template_id=template_id, type='openvas', cvss_score=ev['severity'] or None,
             cvss_metrics=ev.get('cvss_vector') or None, extracted_results=[ev['result']] if ev.get('result') else None, cve_ids=list(ev['cves']),
-            references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'])
+            references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'],
+            request=f'OpenVAS NVT {ev["oid"]} ({ev["name"]}) against {where}'[:2000], response=ev.get('result') or None)
         # The OID and port stay the match's key (``matched_product``, one row per NVT and port, as resolve_missing reads it); what the NVT
         # identified (the detected product and the installed version it printed) is recorded beside it, so the version is the row's own
         # and the product is not a guess (correlation.invalid_identity_reason never compares an OpenVAS match's name: the NVT tested it).

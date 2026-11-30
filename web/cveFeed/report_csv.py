@@ -19,7 +19,7 @@ from cveFeed.report_data import HEAT_NAMES, clean
 
 DEFAULT_MAX_ROWS, CEILING_ROWS = 20000, 100000
 LOOKUP_CHUNK = 500  # findings loaded by id at a time
-FINDING_COLUMNS = ('Kind', 'Heat', 'Severity', 'Title', 'CVE', 'CVSS', 'Known exploited', 'Host', 'Host alias', 'Project', 'Organization', 'Status',
+FINDING_COLUMNS = ('Kind', 'Heat', 'Severity', 'Title', 'CVE', 'CVSS', 'Known exploited', 'Host', 'Port', 'URL', 'Host alias', 'Project', 'Organization', 'Status',
                    'Assignee', 'Basis', 'Fixed in', 'First seen', 'Last seen', 'Link')
 HOST_COLUMNS = ('Host', 'Alias', 'Also answers to', 'IP addresses', 'Open ports', 'Technologies', 'Heat', 'Score', 'Open findings', 'Owner',
                 'Criticality', 'Project', 'Organization')
@@ -49,7 +49,8 @@ def _entry(source, obj, base):
         cve, sub = obj.cve_entry, obj.subdomain
         product = ' '.join(x for x in (obj.matched_product, obj.matched_version) if x)
         project = sub.target_domain.project
-        values = {'Kind': 'CVE match', 'Title': f'{cve.cve_id} in {product}' if product else cve.cve_id, 'CVE': cve.cve_id, 'CVSS': cve.cvss if cve.cvss is not None else '',
+        port, protocol, url = svc.match_location(obj)
+        values = {'Port': f'{port}/{protocol}' if port else '', 'URL': url or '', 'Kind': 'CVE match', 'Title': f'{cve.cve_id} in {product}' if product else cve.cve_id, 'CVE': cve.cve_id, 'CVSS': cve.cvss if cve.cvss is not None else '',
                   'Known exploited': 'yes' if cve.kev else 'no', 'Host': sub.name if sub else '', 'Basis': report_data.match_basis(obj)[0],
                   'Fixed in': ', '.join(svc._fixed_versions(cve, obj.matched_product)[:6]),
                   'First seen': report_data._date(svc._seen(obj, 'first_seen', obj.created_at)), 'Last seen': report_data._date(svc._seen(obj, 'last_seen', obj.updated_at))}
@@ -57,14 +58,15 @@ def _entry(source, obj, base):
         sub = obj.subdomain
         project = obj.target_domain.project
         confirmed = bool(svc._triage_of(obj) and svc._triage_of(obj).validation_status == 'hit')
-        values = {'Kind': 'Scanner finding', 'Title': obj.name, 'CVE': ', '.join(c.name for c in obj.cve_ids.all()[:8]), 'CVSS': obj.cvss_score or '',
+        port, url = svc.scanner_location(obj)
+        values = {'Port': port or '', 'URL': url or '', 'Kind': 'Scanner finding', 'Title': obj.name, 'CVE': ', '.join(c.name for c in obj.cve_ids.all()[:8]), 'CVSS': obj.cvss_score or '',
                   'Known exploited': '', 'Host': sub.name if sub else (obj.target_domain.name if obj.target_domain else ''),
                   'Basis': 'Confirmed: a check on the host reproduced it' if confirmed else 'Detected by the scanner template (a response matched); not independently reproduced',
                   'Fixed in': '', 'First seen': report_data._date(svc._seen(obj, 'first_seen', obj.discovered_date)),
                   'Last seen': report_data._date(svc._seen(obj, 'last_seen', obj.discovered_date))}
     else:
         project = obj.domain.project
-        values = {'Kind': 'Hygiene finding', 'Title': obj.title, 'CVE': '', 'CVSS': '', 'Known exploited': '', 'Host': obj.host, 'Basis': 'Configuration check', 'Fixed in': '',
+        values = {'Port': '', 'URL': '', 'Kind': 'Hygiene finding', 'Title': obj.title, 'CVE': '', 'CVSS': '', 'Known exploited': '', 'Host': obj.host, 'Basis': 'Configuration check', 'Fixed in': '',
                   'First seen': report_data._date(obj.first_seen), 'Last seen': ''}
     tracking = report_data._tracking(obj)
     values.update({'Heat': HEAT_NAMES.get(obj.heat_rank, ''), 'Severity': svc.SEVERITY_NAMES.get(obj.sev, ''), 'Project': project.name,

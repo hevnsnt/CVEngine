@@ -787,7 +787,8 @@ def file_exposure(scan, sub, source, url, readings=(), severity=None):
         target_domain=scan.domain, scan_history=scan, subdomain=sub, source=FINDING_SOURCE, template_id=exposure.template, name=exposure.name,
         severity=exposure.severity if severity is None else severity, http_url=url[:2000], type='exposure',
         description=detail + (f' It said: {said}' if said else ''), impact=exposure.impact, remediation=exposure.remediation,
-        extracted_results=[said] if said else [], tags=['exposure', 'version-source', source.id])
+        extracted_results=[said] if said else [], tags=['exposure', 'version-source', source.id],
+        request=f'GET {url[:2000]} (no credentials)', response='\n'.join(r['evidence'] for r in readings if r.get('evidence'))[:5000] or None)
     return 1 if created else 0
 
 

@@ -353,9 +353,12 @@ def _file_finding(scan, sub, address, port, row):
     proof = '; '.join(f"{h['id']}{(' ' + h['proof']) if h['proof'] else ''}" for h in row['check_hits'][:5])
     if not proof:
         proof = '; '.join(o['evidence'] for o in row['observations'] if o['id'] == HIT_ID and o['verified'])[:300]
+    banner = next((o['evidence'] for o in row['observations'] if o['id'] == BANNER_ID and o['verified']), '')
     _vuln, created = save_vulnerability(
         target_domain=scan.domain, scan_history=scan, subdomain=sub, source=SOURCE, template_id=TEMPLATE_ID, name=FINDING_NAME,
         severity=SEVERITY_HIGH, http_url=f'ssh://{address}:{port}', type='ssh',
+        request=f'SSH key exchange with {address}:{port} (no sign-in), host key compared with the badkeys blocklist',
+        response='\n'.join(part for part in (f'Banner: {banner}' if banner else '', f'Blocklist hit: {proof}' if proof else '') if part) or None,
         description=f'A Sentinel read the SSH host key of {address}:{port} and it is on the badkeys blocklist of compromised or weak keys ({proof}). '
                     'Anyone who holds the published private key can impersonate this server to the people and systems that trust it.',
         impact='The server cannot prove its identity: a person in the network path can pose as it and read or change what its users send.',
