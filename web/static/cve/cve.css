@@ -2485,7 +2485,7 @@ a.score-label:hover{text-decoration-color:var(--ink)}
 .sd-url{font:var(--fw-medium) var(--fs-2)/1.4 var(--mono);overflow-wrap:anywhere;color:var(--ink)}
 .sd-meta{margin:var(--s-1) 0 0!important;font-size:var(--fs-1)!important}
 .sd-context{margin:var(--s-2) 0 0;padding:var(--s-2) var(--s-3);border-radius:var(--r-s);background:var(--sunk);font:var(--fs-2)/1.5 var(--mono);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:9em;overflow:auto}
-.sd-context .sd-key{background:var(--fire-soft,#ffe1d6);color:inherit;font-weight:var(--fw-semi);border-radius:2px;padding:0 1px}
+.sd-context .sd-key{background:var(--fire-bg);color:var(--fire-ink);font-weight:var(--fw-semi);border-radius:var(--r-s)}
 .sd-value{display:flex;align-items:flex-start;gap:var(--s-2)}
 .sd-secret{flex:1;min-width:0;font:var(--fw-semi) var(--fs-3) var(--mono);padding:var(--s-2);border-radius:var(--r-s);background:var(--sunk);color:var(--ink);overflow-wrap:anywhere;white-space:pre-wrap;max-height:12em;overflow:auto}
 .sd-verdict{margin:var(--s-2) 0;font-weight:var(--fw-semi)}

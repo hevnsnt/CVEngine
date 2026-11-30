@@ -225,7 +225,7 @@ def secrets_settings(ctx, slug):
 
 def set_secrets_settings(ctx, slug, body):
     """Refused: every found credential is checked by default (except in a bug bounty project), so there is no switch."""
-    get_one_project(ctx, slug)
+    get_one_project(ctx, slug, write=True)
     raise ApiError(410, 'secret checks are always on: every credential a scan finds is checked with its provider (a bug bounty project never is)')
 
 

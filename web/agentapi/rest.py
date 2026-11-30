@@ -392,7 +392,7 @@ ROUTES = [
      lambda r, c, slug, **k: secrets_api.list_secrets(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Whether the project\'s found credentials are checked with their provider: {validation: {enabled, always_on, blocked_reason, bounty_project, any_sentinel}} (always, except a bug bounty project)',
      lambda r, c, slug, **k: secrets_api.secrets_settings(c, slug)),
-    ('PUT', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Refused (410): secret checks are always on, so there is no switch',
+    ('PUT', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Refused (410) to a person, and a token is refused too: secret checks are always on, so there is no switch',
      lambda r, c, slug, **k: secrets_api.set_secrets_settings(c, slug, _body(r))),
     ('GET', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)', 'One secret: its full value (audited as secrets.reveal), its access summary when active, where it was seen (URL, line, the text around it with the value marked), why it is rated as it is, how to fix it, the findings it came from',
      lambda r, c, slug, secret_id, **k: secrets_api.get_secret(c, slug, secret_id)),
