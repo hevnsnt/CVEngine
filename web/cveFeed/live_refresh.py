@@ -81,7 +81,7 @@ def fingerprint_tables(name):
         return sorted({m._meta.db_table for m in hosts})
     return sorted({m._meta.db_table for m in hosts + (AutoFireRun, CVEEntry, CVEMatch, GeneratedTemplate, HygieneFinding, InternalRange, TlsCertificate, Triage,
                                                       Vulnerability, Org, SystemTimings, TunableSettings, Agent, ApiToken, User,
-                                                      # a nuclei hit's tags: one the screen could not check is in the review queue (counts.held_q)
+                                                      # a scanner finding's tags: one the false-positive screen could not check is in the review queue (counts.held_q)
                                                       VulnerabilityTags, Vulnerability.tags.through)})
 
 
