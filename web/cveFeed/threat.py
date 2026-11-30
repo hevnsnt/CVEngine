@@ -11,6 +11,10 @@ The heat policy (``heat_policy()``, ``CVENGINE_HEAT_POLICY`` or Settings, config
   ice   🧊  not on the KEV and no known exploit, whatever its CVSS or EPSS (and, as before, a match the distribution patched or whose CVE
             publishes no affected version range)
 
+A flaw cvENGINE's own check reproduced on the host (``reproduced``: a behavioural template hit or a validation hit) is a known exploit for
+that host: fire, whether or not the CVE is on the KEV or Exploit-DB. A scanner finding that names a CVE follows the same rule
+(``finding_reproduced``).
+
 "Hot" (``is_hot``) is ``kev`` (CISA KEV, ENISA EUVD or VulnCheck KEV: exploited in the wild, which is itself an exploit) or ``exploit_db``
 (Exploit-DB or a Metasploit module). CVSS and EPSS stay visible everywhere (columns, sorting, badges, the AI's context) but never set heat. A
 CVE in general (the feed, ``classify_threat_tier``) is fire when hot and ice otherwise: smoke needs a host, it is the "we think it is here"
@@ -21,9 +25,11 @@ with CVSS 7 or more; smoke with CVSS 7 or more or EPSS reached; else ice. A matc
 ``version_only_max_heat()`` (``CVENGINE_VERSION_ONLY_MAX_HEAT``, smoke by default), and an AI-confirmed CVSS 7+ match reads fire.
 
 Under either policy the finding's own Triage row caps its heat (``triage_cap``, 1.3.5): validation clean (cvENGINE's own check ran and
-did not reproduce it) is ice at most; triage still pending or classified needs_validation is smoke at most; a validation hit lifts both.
-A scanner finding rated by its severity alone (no CVE, or ``legacy``) from a template scanner is smoke at most until a validation
-reproduced it (``validation_gated``).
+did not reproduce it) is ice at most; triage still pending or classified needs_validation is smoke at most, but only where the evidence does
+not already justify more (a CVE match with hard evidence, a scanner finding that is its own proof: a busy AI queue is process, not risk); a
+validation hit lifts both. A scanner finding rated by its severity alone (no CVE, or ``legacy``) is smoke at most until a validation
+reproduced it (``validation_gated``), unless it is its own proof (``finding_proves_itself``: cvENGINE's own checks, a nuclei hit that kept
+the exchange that showed the flaw from a template that is not a detection template, a confirmed OpenVAS result).
 
 ``validation_heat`` is the heat a match would have once proven: what orders validation (``hot_validation``), OpenVAS and agent validation
 work, so a known-exploited match whose version is not proven is validated first, in the fire lane.

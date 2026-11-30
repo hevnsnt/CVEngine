@@ -50,9 +50,11 @@ class ScoreHostTests(SimpleTestCase):
 			scoring.rescore_for_matches(matches(['b.test', 'c.test']), seen)
 		self.assertEqual(sorted(name for call in rescore.call_args_list for name in call.args[1]), ['a.test', 'b.test', 'c.test'])
 
-	def test_a_clean_host_scores_nothing_and_a_public_ip_alone_scores_ten(self):
+	def test_a_clean_host_scores_nothing_and_a_public_ip_alone_scores_three(self):
+		# audit item 6: an address alone is not exposure; a service a scan saw answer is (tests.test_priority_by_risk)
 		self.assertEqual(scoring.score_host({}), (0, []))
-		self.assertEqual(total({'public_ip': True}), 10)
+		self.assertEqual(total({'public_ip': True}), scoring.EXPOSURE_UNOBSERVED)
+		self.assertEqual(total({'exposure': {'public': True, 'open_ports': [443]}}), 10)
 		self.assertEqual(total({'public_ip': False}), 0)
 
 	def test_hygiene_issues_add_the_worst_one_plus_two_per_further_serious_one_capped_at_twenty(self):

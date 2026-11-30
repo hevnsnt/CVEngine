@@ -34,7 +34,7 @@ RECENT_DAYS = 7
 MAX_RESCORE_HOSTS = 20000  # hosts one daily pass rescores per project
 CVE_POINTS = {'fire': 40, 'smoke': 20, 'ice': 5}
 CVE_CAP, AI_BONUS = 50, 10
-HEAT_WORDS = {'fire': 'it is exploited in the wild (or has a public exploit) and the flaw is confirmed on this host.',
+HEAT_WORDS = {'fire': 'it is exploited in the wild (or has a public exploit, or cvENGINE\'s own check reproduced it here) and the flaw is confirmed on this host.',
               'smoke': 'it is exploited in the wild (or has a public exploit), but only the software version says the host has it.',
               'ice': 'it is not known to be exploited and has no public exploit.'}
 VERSION_UNKNOWN_CAP = 2  # the most a host's score takes from CVE matches that have no affected version range (review, not exposure)
