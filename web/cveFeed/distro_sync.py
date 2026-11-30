@@ -206,11 +206,27 @@ def parse_ecosystem(ecosystem):
     return None
 
 
+def _osv_cves(record):
+    return [c for c in (record.get("upstream") or []) + (record.get("aliases") or []) if _CVE_RE.fullmatch(c)] or \
+        _CVE_RE.findall(record.get("id", ""))
+
+
+def osv_withdrawn(record):
+    """The CVE id of an OSV record its publisher has withdrawn (a ``withdrawn`` time is set), or "". Canonical withdraws an
+    UBUNTU-CVE record when it finds the CVE does not affect its packages (Apache httpd's Windows-only flaws), and the withdrawn
+    record still lists each package as affected from 0 with no fix, so its ``affected`` list is not a statement about any release."""
+    if not (record or {}).get("withdrawn"):
+        return ""
+    cves = _osv_cves(record)
+    return cves[0] if cves else ""
+
+
 def osv_fixes(record):
     """DistroFix dicts from one OSV record (an UBUNTU-CVE-/DEBIAN-CVE- advisory): the first fixed package version per release,
-    or a "vulnerable" row where the record lists the package with no fix."""
-    cves = [c for c in (record.get("upstream") or []) + (record.get("aliases") or []) if _CVE_RE.fullmatch(c)] or \
-        _CVE_RE.findall(record.get("id", ""))
+    or a "vulnerable" row where the record lists the package with no fix. A withdrawn record gives no rows (``osv_withdrawn``)."""
+    if record.get("withdrawn"):
+        return []
+    cves = _osv_cves(record)
     out = []
     for affected in record.get("affected") or []:
         pkg = affected.get("package") or {}
@@ -455,9 +471,10 @@ def package_release_pairs(limit=MAX_PAIRS):
     return out
 
 
-def sync_osv(fetcher, cves, pairs):
+def sync_osv(fetcher, cves, pairs, withdrawn=None):
     """OSV: the CVEs each observed package release is still listed under (querybatch) join the CVEs we already care about, then
-    each one's advisory gives the fixed version per release. Returns the rows."""
+    each one's advisory gives the fixed version per release. Returns the rows. The CVE ids whose Ubuntu record was withdrawn are
+    appended to ``withdrawn`` when a list is given (``remove_withdrawn`` deletes what earlier runs stored from them)."""
     wanted = set(cves)
     for start in range(0, len(pairs), QUERY_BATCH):
         chunk = pairs[start:start + QUERY_BATCH]
@@ -478,9 +495,24 @@ def sync_osv(fetcher, cves, pairs):
             if not prefix:
                 continue
             record = fetcher.get_json(OSV_VULN_URL.format(id=f"{prefix}-{cve}"))
-            if record:
-                rows += osv_fixes(record)
+            if not record:
+                continue
+            gone = osv_withdrawn(record)
+            if gone and family == "ubuntu" and withdrawn is not None:
+                withdrawn.append(gone)
+            rows += osv_fixes(record)
     return rows
+
+
+def remove_withdrawn(cves):
+    """Delete the Ubuntu rows of CVEs whose UBUNTU-CVE record is withdrawn; returns how many went. That record is the only source of
+    Ubuntu rows, so every Ubuntu row of such a CVE came from it while it was published (or from its withdrawn form, before the sync read
+    the ``withdrawn`` field), and a "vulnerable" row left behind would keep confirming the match through the distribution rule. Debian
+    rows stay: the Debian tracker also writes them, and it speaks for itself."""
+    from cveFeed.models import DistroFix
+    if not cves:
+        return 0
+    return DistroFix.objects.filter(distro="ubuntu", cve_id__in=set(cves)).delete()[0]
 
 
 DEBIAN_SOURCE = "distro:debian"  # the IntelSource row that keeps the tracker download's validators (ETag, Last-Modified)
@@ -523,9 +555,10 @@ def sync_distro_fixes(fetcher=None):
     rhel_cves = rhel_cves_needing_data()
     result = {"cves": len(cves), "rows": 0, "changed": 0, "sources": {}}
     sources = []
+    withdrawn = []
     if cves:
         sources += [("debian", lambda: sync_debian(fetcher, cves)),
-                    ("osv", lambda: sync_osv(fetcher, cves, package_release_pairs()))]
+                    ("osv", lambda: sync_osv(fetcher, cves, package_release_pairs(), withdrawn))]
     if rhel_cves:
         result["redhat_cves"] = len(rhel_cves)
         sources.append(("redhat", lambda: sync_redhat(fetcher, rhel_cves)))
@@ -534,6 +567,10 @@ def sync_distro_fixes(fetcher=None):
             rows = run()
             result["rows"] += len(rows)
             result["changed"] += _store(rows)
+            if name == "osv" and withdrawn:
+                removed = remove_withdrawn(withdrawn)
+                result["withdrawn"] = removed
+                result["changed"] += removed  # a removed row changes the verdict: the re-correlation runs
             result["sources"][name] = "ok"
         except Exception as exc:  # noqa: BLE001 - an unreachable source must not fail the run or the other source
             logger.warning("distro sync: %s skipped: %s", name, exc)
