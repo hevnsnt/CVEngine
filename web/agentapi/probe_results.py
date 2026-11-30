@@ -432,7 +432,7 @@ MAX_SSH_HOSTS = 25  # the contract's bound
 MAX_SSH_OBSERVATIONS = 20
 MAX_SSH_HITS = 20
 SSH_OBSERVATION_ID = re.compile(r'^[a-z0-9][a-z0-9_.-]*$')
-SSH_CHECKS = ('badkeys-blocklist',)
+SSH_CHECKS = ('badkeys-blocklist', 'auth-bypass')  # the host key blocklist, and sshamble's pre-authentication bypass checks (contract 12)
 
 
 def _ssh_observation(item, reached):
