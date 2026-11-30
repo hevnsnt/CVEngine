@@ -86,7 +86,7 @@ TOOLS = [
     tool('trajan', 'Trajan', GH + 'praetorian-inc/trajan', 'scanners', '1.0.2', 'Apache-2.0',
          'Looks for CI/CD pipeline misconfigurations in deep (kitchen-sink) discovery, run by bbot; built from source with current Go dependencies',
          pins=[(SENTINEL_DOCKERFILE, r'ARG TRAJAN_VERSION=([0-9.]+)')]),
-    tool('kingfisher', 'Kingfisher', GH + 'mongodb/kingfisher', 'scanners', '2.19.1', 'Apache-2.0',
+    tool('kingfisher', 'Kingfisher', GH + 'mongodb/kingfisher', 'scanners', '2.20.0', 'Apache-2.0',
          'Finds exposed secrets in pages and scripts, on the Sentinel only (the `secrets_scan` kind)', pins=[(SENTINEL_DOCKERFILE, r'ARG KINGFISHER_VERSION=([0-9.]+)')]),
     tool('sshamble', 'sshamble', GH + 'runZeroInc/sshamble', 'scanners', '0.5.1', 'BSD-2-Clause',
          'Reads an SSH service\'s own handshake (banner, host keys, algorithms) and checks the host keys against the badkeys blocklist. Only that one host key '

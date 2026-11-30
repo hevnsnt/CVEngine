@@ -208,7 +208,7 @@ Existing safety machinery this plan reuses:
   - URLs on hosts in the task's scope policy;
   - same-origin `<script src>` targets of pages already probed;
   - `sourceMappingURL` targets on the same origin as their script.
-  Caps: 8 scripts per host, 2 MB per script, 8 MB per map, 32 MB in total per task.
+  Caps: 24 scripts per host, 2 MB per script, 8 MB per map, 96 MB in total per task (contract 13; a Sentinel of contract 12 or older keeps 8 scripts and 32 MB).
 
 ### 5.2 Validation (as planned for 1.4: off by default, three locks; superseded, see the top of this document)
 
@@ -291,8 +291,8 @@ Shape:
   `scanner_state` does. Until then, D1 and D3 still feed the inventory (S1), so a server without a scanner still gets an inventory.
 - **Dispatch.** A new pipeline stage `secrets_scan` runs right after `route_auth_scan` (`cveFeed/discovery.py:652-655`), so it can use the routes just
   probed. The target is one task per batch of up to 25 hosts:
-  - per host, the probed URLs (RouteAuth rows with a 2xx or 404 status and a text content type, up to 20) and the root page's same-host script URLs (stored
-    by S2 in `RouteAuth.evidence['script_urls']`, up to 8; today they are popped and lost, `route_auth.py:357`);
+  - per host, the probed URLs (RouteAuth rows with a 2xx or 404 status and a text content type, up to 60) and the root page's same-host script URLs (stored
+    by S2 in `RouteAuth.evidence['script_urls']`, up to 24; today they are popped and lost, `route_auth.py:357`);
   - the scope policy (in-scope names, exclusions, range floor);
   - the limits;
   - `validate` and the allow-listed rule IDs (built-in only);
