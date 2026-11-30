@@ -724,3 +724,76 @@ class TestEsxiBuildRanges(unittest.TestCase):
         self.assertEqual(parse_version("7.0.3-21930508").revision, 21930508)
         self.assertTrue(version_in_range(parse_version("7.0.3-21930508"), {"introduced": "7.0.3", "fixed": "7.0.3-24585291"}))
         self.assertEqual(parse_version("2.4.57-11.el9"), (2, 4, 57))  # a distribution build is still no revision
+
+
+# Issue #987: one host running Grafana 12.3.3 (a web probe's fingerprint) matched 182 Grafana CVEs through the Go vulnerability database's
+# entries for github.com/grafana/grafana, which list the module as affected from 0, from a +incompatible version or from a pseudo-version,
+# with no fix. The records below keep the shapes the issue names.
+def _go(ranges, advisory="GO-2024-2523"):
+    return {"package": "github.com/grafana/grafana", "advisory": advisory, "ecosystem": "Go", "ranges": ranges}
+
+
+def _ghsa(ranges, advisory="GHSA-XXXX"):
+    return {"package": "github.com/grafana/grafana", "advisory": advisory, "ecosystem": "Go", "ranges": ranges}
+
+
+GRAFANA_987 = [
+    # CVE-2020-11110: GHSA says introduced 0, fixed 6.7.2; GO-2024-2523 only introduced 0
+    FakeCVE(2011110, [_ghsa([{"introduced": "0", "fixed": "6.7.2"}]), _go([{"introduced": "0"}])]),
+    # CVE-2020-13430: the CNA's product entry (before 7.0.0) beside an open Go entry
+    FakeCVE(2013430, [{"vendor": "grafana", "product": "grafana", "ranges": [{"fixed": "7.0.0"}]}, _go([{"introduced": "0"}])]),
+    # CVE-2022-39229: branch fixes 8.5.14 and 9.1.8, and a Go entry open from a +incompatible version
+    FakeCVE(2239229, [{"vendor": "grafana", "product": "grafana", "ranges": [{"introduced": "0", "fixed": "8.5.14"},
+                                                                             {"introduced": "9.0.0", "fixed": "9.1.8"}]},
+                      _go([{"introduced": "5.0.0-beta1+incompatible"}])]),
+    # CVE-2024-1442: fixed in the 9.5 to 10.3 lines, and a Go entry open from a pseudo-version
+    FakeCVE(241442, [{"vendor": "grafana", "product": "grafana", "ranges": [{"introduced": "9.5.0", "fixed": "9.5.16"},
+                                                                            {"introduced": "10.3.0", "fixed": "10.3.3"}]},
+                     _go([{"introduced": "0.0.0-20250101000000-0123456789ab"}])]),
+    # CVE-2018-15727 shape: the only Go database entry is on the module's +incompatible line, beside the GHSA's own bounds
+    FakeCVE(1815727, [_ghsa([{"introduced": "0", "fixed": "4.6.4"}]),
+                      _go([{"introduced": "0", "fixed": "4.6.4+incompatible"}, {"introduced": "5.0.0+incompatible", "fixed": "5.2.3+incompatible"}],
+                          advisory="GO-2022-0707")]),
+]
+
+
+class TestFingerprintAgainstGoModuleEntries(unittest.TestCase):
+    """#987: a version read from a product fingerprint is not compared with a Go module's own version line, nor with an open language
+    ecosystem entry when the CVE has bounded ranges for the product."""
+
+    def hits(self, cves, version):
+        return {cve: in_range for cve, in_range, _conf in _hits(cves, "Grafana", version)}
+
+    def test_grafana_12_3_3_matches_none_of_the_issues_cves(self):
+        hits = self.hits(GRAFANA_987, "12.3.3")
+        self.assertNotIn(True, hits.values(), hits)
+        self.assertEqual(hits[2011110], False)  # the GHSA's fix 6.7.2 decides, not the open GO entry
+
+    def test_the_bounded_entries_still_decide_an_affected_release(self):
+        hits = self.hits(GRAFANA_987, "6.7.1")
+        self.assertIs(hits[2011110], True)
+        self.assertIs(hits[2013430], True)
+        self.assertIs(hits[2239229], True)  # before 8.5.14
+        self.assertIs(hits[1815727], False)  # past 4.6.4, and the +incompatible range from 5.0.0 is never read
+        self.assertIs(self.hits(GRAFANA_987, "10.3.1")[241442], True)
+        self.assertIs(self.hits(GRAFANA_987, "4.6.3")[1815727], True)
+
+    def test_an_open_ecosystem_entry_that_is_the_only_word_on_the_product_stays(self):
+        alone = [FakeCVE(1, [_go([{"introduced": "0"}])])]
+        self.assertIs(self.hits(alone, "12.3.3")[1], True)
+
+    def test_an_entry_only_on_the_module_line_is_not_compared(self):
+        only = [FakeCVE(2, [_go([{"introduced": "0", "fixed": "20.10.0-beta1+incompatible"}])])]
+        self.assertEqual(self.hits(only, "12.3.3"), {})
+
+    def test_a_bounded_npm_entry_still_matches_a_library_version(self):
+        jquery = [FakeCVE(3, [{"package": "jquery", "ecosystem": "npm", "ranges": [{"introduced": "1.2.0", "fixed": "3.5.0"}]}])]
+        self.assertIs({c: r for c, r, _ in _hits(jquery, "jquery", "3.4.1")}[3], True)
+
+    def test_the_deciding_entry_is_the_bounded_one(self):
+        cve = GRAFANA_987[0]
+        details = {}
+        index = build_product_index([cve])
+        list(_match_candidates("Grafana", parse_version("6.7.1"), _norm("Grafana"), index, {cve.id: cve}, details=details))
+        self.assertEqual(details[cve.id]["affected_index"], 0)
+        self.assertEqual(details[cve.id]["range"], {"introduced": "0", "fixed": "6.7.2"})

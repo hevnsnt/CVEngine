@@ -1463,9 +1463,26 @@ def track(findings):
     """One host's context is read once per call (a host with fifty matches is one read). See ``_track``."""
     token = _CONTEXT_MEMO.set({})
     try:
-        return _track(findings)
+        pairs = _track(findings)
+        _known_false_positives(findings, pairs)
+        return pairs
     finally:
         _CONTEXT_MEMO.reset(token)
+
+
+def _known_false_positives(findings, pairs):
+    """Queue cvENGINE's own false-positive rules (``cveFeed.fp_rules``) for the tracked CVE matches, once the surrounding work commits. Not
+    applied here: the triage that follows ``track`` (and its reuse of this project's own answers, ``answer_reusable``) reads the rows as they
+    were, so a rule closure never changes which stored answer a row may take. The rules read only the match's own row, host and Triage row
+    and write only that match, never a shared verdict. Never fatal."""
+    from cveFeed import fp_rules
+    from cveFeed.models import CVEMatch
+    ids = [f.pk for f in findings if isinstance(f, CVEMatch)]
+    if ids:
+        try:
+            fp_rules.apply_after_commit(ids)
+        except Exception:  # noqa: BLE001 - the sweep and the next pass apply the rules
+            logger.exception('could not queue the false-positive rules for %d matches', len(ids))
 
 
 def _track(findings):

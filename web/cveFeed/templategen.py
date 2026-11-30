@@ -1245,7 +1245,7 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
     from cveFeed import template_gates, threat
     # a template that matches patched releases too (template_gates.GATES): its hit on a host whose release is patched is no hit
     gated = {name for (name, _d), sub in latest.items() if template_gates.out_of_range({cve.cve_id, template_id or ''}, sub)}
-    now, saved, proved, corrected = timezone.now(), 0, [], []
+    now, saved, proved, corrected, tested = timezone.now(), 0, [], [], []
     template_id = (template_id or "")[:128]
     for name, outcome in by_host.items():
         # a version-class template's hit is the version read again (template_evidence): recorded as such, never as "vulnerable"
@@ -1265,6 +1265,8 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
             rows = rows.exclude(standing)
         unproven = ({m.pk for m in rows.select_related("cve_entry", "triage") if threat.unproven(m)}
                     if result == VERSION_ONLY_RESULT and threat.heat_policy() != threat.LEGACY_POLICY else set())
+        if result in ("no_match", "vulnerable"):
+            tested.extend(rows.values_list("pk", flat=True))  # what the result may close as not reproduced, or reopen (cveFeed.fp_rules)
         rows.update(template_result=result, template_id=template_id, template_tested_at=now)
         if unproven:  # read before the write: only a real smoke-to-fire change is rescored and paged
             proved += [m.pk for m in CVEMatch.objects.filter(pk__in=unproven).select_related("cve_entry", "triage")
@@ -1296,6 +1298,9 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
     for name, ids, outcome in corrected:
         hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
         version_hit_corrected(cve, name, getattr(project, "pk", project), {template_id, str(hit.get("template-id") or "")[:200]}, ids)
+    if tested:
+        from cveFeed import fp_rules
+        fp_rules.apply_after_commit(tested)
     return saved
 
 
