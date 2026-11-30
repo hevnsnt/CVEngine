@@ -239,6 +239,10 @@ TOOLS = [
      lambda c, a: svc.list_scan_endpoints(c, a.get('project'), int(a['scan_id']), a), False),
     ('list_scan_vulnerabilities', 'Findings from one scan.', _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}, 'severity': {'type': 'string'}}), ['project', 'scan_id']),
      lambda c, a: svc.list_scan_vulnerabilities(c, a.get('project'), int(a['scan_id']), a), False),
+    ('list_scan_inventory', 'The organization inventory items discovery found for one scan target: Azure tenant, affiliate domains, storage buckets, code repositories and images, email addresses, ASNs.',
+     _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}, 'q': {'type': 'string'},
+                          'kind': {'type': 'string', 'enum': ['azure_tenant', 'affiliate_domain', 'storage_bucket', 'code_repository', 'email', 'asn']}}), ['project', 'scan_id']),
+     lambda c, a: svc.list_scan_inventory(c, a.get('project'), int(a['scan_id']), a), False),
     ('get_scan_activity', 'Task timeline of one scan (what ran, failures).', _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}}), ['project', 'scan_id']),
      lambda c, a: svc.scan_activity(c, a.get('project'), int(a['scan_id']), a), False),
     ('start_scan', 'Start a scan of a target: bbot discovery, then nmap and nuclei (work already done recently is reused). engine_id is optional and ignored.', _schema(

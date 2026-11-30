@@ -742,6 +742,25 @@ def list_scan_endpoints(ctx, slug, scan_id, params):
     return paginate(qs, params, _scan_endpoint)
 
 
+def _inventory_item(a):
+    return {'id': a.id, 'kind': a.kind, 'value': a.value, 'detail': a.detail or {}, 'module': a.module, 'first_seen': _iso(a.first_seen),
+            'last_seen': _iso(a.last_seen), 'scan_id': a.scan_id}
+
+
+def list_scan_inventory(ctx, slug, scan_id, params):
+    """The organization's inventory items discovery found for the scan's target (``cveFeed.DiscoveredAsset``): its Azure tenant, affiliate domains,
+    storage buckets, code repositories and container images, email addresses at its own names and its networks (ASN). ``kind`` narrows to one,
+    ``q`` searches the value."""
+    from cveFeed.models import DiscoveredAsset
+    scan = _scan_in_project(ctx, slug, scan_id)
+    qs = DiscoveredAsset.objects.filter(domain_id=scan.domain_id).order_by('kind', 'value', 'id')
+    if params.get('kind') in DiscoveredAsset.KINDS:
+        qs = qs.filter(kind=params['kind'])
+    if params.get('q'):
+        qs = qs.filter(value__icontains=params['q'])
+    return paginate(qs, params, _inventory_item)
+
+
 def list_scan_vulnerabilities(ctx, slug, scan_id, params):
     from startScan.models import Vulnerability
     scan = _scan_in_project(ctx, slug, scan_id)

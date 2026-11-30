@@ -25,7 +25,7 @@ def unschedule(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('cveFeed', '0204_alert_links_exposure_alerts'),
+        ('cveFeed', '0205_discoveredasset'),
         ('dashboard', '0042_credential_checks_on'),
         ('django_celery_beat', '0001_initial'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),

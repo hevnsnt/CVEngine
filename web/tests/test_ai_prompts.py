@@ -61,8 +61,9 @@ def system_prompts():
 # change plus a little room. A job whose prompt grows past its budget fails here, so a longer prompt is a decision, not an accident.
 # finding_review grew by about 600 characters for the operator notes (OPERATOR_NOTES and rule 7, notes_effect).
 # finding_triage grew by about 160 characters for the port rule (issue 915: a probe counts only for the service on its own port).
+# cve_detection lists the scanner library's NSE allow list (detection._nse_allowlist): the Sentinel pin at contract 13 added scripts, 7774 characters.
 SYSTEM_BUDGET = {
-    'finding_triage': 4900, 'local_check_suggestion': 2190, 'validation_plan': 2950, 'cve_detection': 7600,
+    'finding_triage': 4900, 'local_check_suggestion': 2190, 'validation_plan': 2950, 'cve_detection': 7900,
     'template_generation': 3400, 'template_validation': 1550, 'autotune_advisor': 1560, 'rdp_screenshot': 680, 'finding_review': 4450, 'operations_check': 2850,
 }
 

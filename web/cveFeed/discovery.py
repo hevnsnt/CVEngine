@@ -174,6 +174,7 @@ def _flush(scan, ctx, batch, observed, stored=0):
     from cveFeed.models import DiscoveryEvent
     from cvengine.tasks import persist_bbot_result
     persist_bbot_result(batch, ctx=ctx)
+    persist_assets(scan, getattr(batch, 'assets', None) or ())
     room = MAX_EVENTS_PER_SCAN - stored
     if room > 0 and observed:
         DiscoveryEvent.objects.bulk_create([
@@ -182,6 +183,45 @@ def _flush(scan, ctx, batch, observed, stored=0):
             for o in observed[:room]])
         stored += min(room, len(observed))
     return stored
+
+
+def persist_assets(scan, assets):
+    """Store a batch's inventory items (``cveFeed.DiscoveredAsset``) for the scan's target: a new one is created, one seen before gets this scan, its
+    newest detail and a new ``last_seen``. An affiliate domain the organization excluded for good is not kept. Two statements whatever the batch
+    holds (one read of the rows already there, one bulk write each for new and seen ones)."""
+    if not assets or scan is None or not scan.domain_id:
+        return 0
+    from cveFeed.exclusions import excluded_names, normalize
+    from cveFeed.models import DiscoveredAsset
+    project_id = scan.domain.project_id
+    banned = excluded_names(project_id, names_only=True)
+    rows = {}
+    for item in assets:
+        kind, value = item.get('kind'), str(item.get('value') or '')[:500]
+        if kind not in DiscoveredAsset.KINDS or not value:
+            continue
+        if kind == 'affiliate_domain' and banned and normalize(value) in banned:
+            continue
+        rows[(kind, value)] = item
+    if not rows:
+        return 0
+    now = timezone.now()
+    seen = {(a.kind, a.value): a for a in DiscoveredAsset.objects.filter(domain_id=scan.domain_id, kind__in={k for k, _ in rows},
+                                                                          value__in={v for _, v in rows})}
+    new, old = [], []
+    for key, item in rows.items():
+        detail = item.get('detail') if isinstance(item.get('detail'), dict) else {}
+        row = seen.get(key)
+        if row is None:
+            new.append(DiscoveredAsset(project_id=project_id, domain_id=scan.domain_id, scan=scan, kind=key[0], value=key[1], detail=detail,
+                                       module=str(item.get('module') or '')[:64], first_seen=now, last_seen=now))
+        else:
+            row.scan, row.detail, row.last_seen = scan, detail or row.detail, now
+            old.append(row)
+    DiscoveredAsset.objects.bulk_create(new, ignore_conflicts=True)  # a second batch of the same run racing this one keeps the first row
+    if old:
+        DiscoveredAsset.objects.bulk_update(old, ['scan', 'detail', 'last_seen'])
+    return len(new)
 
 
 def _report_key_problems(problems, extra_args, scan):
@@ -306,7 +346,8 @@ def batch_result(batch):
         technologies={(t['host'], t['technology']) for t in batch.get('technologies') or ()},
         resolutions={(r['name'], r['ip']) for r in batch.get('resolutions') or ()},
         edges={(e['parent'], e['child']) for e in batch.get('edges') or ()},
-        findings=[dict(f) for f in batch.get('findings') or ()], http=[dict(h) for h in batch.get('http') or ()])
+        findings=[dict(f) for f in batch.get('findings') or ()], http=[dict(h) for h in batch.get('http') or ()],
+        assets=[dict(a) for a in batch.get('assets') or ()])
     observed = [bbot_lib.Observed(type=e['type'], label=e['label'], host=e['host'], parent_host=e['parent_host'], module=e['module'])
                 for e in batch.get('events') or ()]
     return result, observed
@@ -391,7 +432,7 @@ def run_discovery(scan_id, mode=bbot_lib.DEFAULT_MODE, finalize=True):
     mark_running(scan_id)
     ctx = {'scan_history_id': scan.id, 'domain_id': scan.domain_id, 'subscan_id': None}
     extra_args = bbot_config_args(scan.domain.project) if scan.domain.project_id else []
-    if bbot_lib.trufflehog_allowed(scan.domain.project_id):  # opt-in (CVENGINE_BBOT_TRUFFLEHOG=1), never for a bug bounty project
+    if bbot_lib.trufflehog_allowed(scan.domain.project_id):  # on unless CVENGINE_BBOT_TRUFFLEHOG=0, never for a bug bounty project
         extra_args = [*extra_args, bbot_lib.TRUFFLEHOG_FLAG]
     shown = set()  # the scanner reports the same name from several modules; show each thing once
     status, error, partial = SUCCESS, '', ''

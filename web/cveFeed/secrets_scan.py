@@ -27,13 +27,14 @@ logger = logging.getLogger(__name__)
 KIND = 'secrets_scan'
 SERVICE = 'secrets-scan'
 MAX_HOSTS = 25
-MAX_URLS = 20
-MAX_SCRIPT_URLS = 8
+MAX_URLS = 60  # contract 13's ceilings (a Sentinel of contract 12 or older still reads 20 pages and 8 scripts a host)
+MAX_SCRIPT_URLS = 24
 MAX_FINDINGS = 500
-MAX_FETCHED = 1000
+MAX_FETCHED = 3000
 MAX_REFERENCES = 200
 MAX_EXCLUSIONS = 500
-LIMITS = {'max_scripts_per_host': 8, 'max_script_bytes': 2 * 1024 * 1024, 'max_map_bytes': 8 * 1024 * 1024, 'max_total_bytes': 32 * 1024 * 1024,
+LIMITS = {'max_urls_per_host': MAX_URLS, 'max_scripts_per_host': MAX_SCRIPT_URLS, 'max_script_bytes': 2 * 1024 * 1024, 'max_map_bytes': 8 * 1024 * 1024,
+          'max_total_bytes': 96 * 1024 * 1024,
           'follow_sourcemaps': True}
 CHECK_SOURCEMAP = 'src_sourcemap_public'
 REFERENCE_KINDS = ('s3', 'gcs', 'azure', 'firebase_rtdb', 'firebase_storage', 'gcr', 'ecr', 'ghcr', 'dockerhub', 'url')

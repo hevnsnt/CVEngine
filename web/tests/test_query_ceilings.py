@@ -96,6 +96,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/targets/(?P<target_id>\\d+)': (200, 9), 'projects/(?P<slug>[-\\w]+)/scans': (200, 14),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)': (200, 14), 'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/subdomains': (200, 13),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/endpoints': (200, 11),
+    'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/inventory': (200, 11),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/vulnerabilities': (200, 15),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/activity': (200, 11), 'projects/(?P<slug>[-\\w]+)/hosts': (200, 70),
     'projects/(?P<slug>[-\\w]+)/host-assessments': (400, 8), 'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/review': (200, 17),
@@ -178,7 +179,7 @@ DISPATCH_QUERY = {'bounty': '?project={slug}'}
 MCP = {
     'whoami': (200, 11), 'list_projects': (200, 10), 'get_system_status': (200, 98), 'list_engines': (200, 10),
     'describe_states': (200, 9), 'list_targets': (200, 18), 'get_host_review': (200, 19), 'get_host_screenshots': (200, 14),
-    'list_scans': (200, 16), 'get_scan': (200, 16), 'list_scan_subdomains': (200, 15), 'list_scan_endpoints': (200, 13),
+    'list_scans': (200, 16), 'get_scan': (200, 16), 'list_scan_subdomains': (200, 15), 'list_scan_endpoints': (200, 13), 'list_scan_inventory': (200, 13),
     'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24),
     'export_host': (200, 112), 'list_saved_searches': (200, 12), 'list_hosts': (200, 60), 'list_exclusions': (200, 12),
     'list_excluded_addresses': (200, 12), 'list_auth_credentials': (200, 11), 'tailscale_status': (200, 11), 'list_tailscale_devices': (200, 12),

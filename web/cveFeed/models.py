@@ -1181,6 +1181,33 @@ class UnresolvedArchiveReview(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
 
+class DiscoveredAsset(models.Model):
+    """Something discovery learned about the organization that is inventory, not a host to scan: its Azure tenant, an affiliate domain (one bbot
+    tagged as the organization's, or a domain its tenant lists), a storage bucket, a code repository or container image, an email address at one
+    of its own names, or one of its networks (ASN). One row per target, kind and value, refreshed by every discovery that sees it again. Never a
+    scan target by itself: anything later done with one (a bucket check, a new target from an affiliate domain) goes through the scope and
+    do-not-scan gates like any other target."""
+
+    KINDS = ("azure_tenant", "affiliate_domain", "storage_bucket", "code_repository", "email", "asn")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    domain = models.ForeignKey("targetApp.Domain", on_delete=models.CASCADE, related_name="+")
+    scan = models.ForeignKey("startScan.ScanHistory", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    kind = models.CharField(max_length=24)
+    value = models.CharField(max_length=500)
+    detail = models.JSONField(default=dict, blank=True)
+    module = models.CharField(max_length=64, blank=True, default="")
+    first_seen = models.DateTimeField(default=timezone.now)
+    last_seen = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["kind", "value"]
+        constraints = [models.UniqueConstraint(fields=["domain", "kind", "value"], name="discasset_dom_kind_value_uniq")]
+        indexes = [models.Index(fields=["project", "kind"], name="discasset_proj_kind_idx")]
+
+    def __str__(self):
+        return f"{self.kind} {self.value}"
+
+
 class AssetChange(models.Model):
     """One observed difference between two snapshots of a host. Append only; pruned after a retention period."""
 
