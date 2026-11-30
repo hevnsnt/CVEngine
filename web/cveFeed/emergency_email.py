@@ -54,6 +54,8 @@ REASONS = {
     'confirmed': 'New evidence confirmed the flaw on these hosts, so they are now fire.',
     'turned_hot': 'The CVE just joined the CISA KEV list or gained a known exploit, and it was already proven on these hosts.',
     'template': 'A template test confirmed these hosts are vulnerable.',
+    'secret': ('A credential these hosts serve was validated active by the service that issued it: anyone who reads the page can use it. '
+               'Rotate it at the provider now, then remove it from what the site serves.'),
 }
 _SAFE = re.compile(r'[^A-Za-z0-9.:_-]')
 _LABEL = re.compile(r'[\x00-\x1f\x7f]+')
@@ -81,7 +83,7 @@ def _store(kind, triples):
     by_project = {}
     for project_id, cve, host in triples:
         if project_id and cve and host:
-            by_project.setdefault(project_id, []).append((str(cve).upper(), str(host)))
+            by_project.setdefault(project_id, []).append((str(cve) if kind == 'secret' else str(cve).upper(), str(host)))
     projects = _enabled_projects(list(by_project))
     if not projects:
         return 0
@@ -134,6 +136,18 @@ def record_hits(hits):
             elif len(hosts) == 1:
                 seen |= {(project, c, hosts[0]) for c in cves}
         return _store('template', [t for t in triples if t not in seen])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
+        return 0
+
+
+def record_secrets(project_id, secrets):
+    """Record credentials that just turned live (``secrets``: (kind, checked at, hosts) each, from ``cveFeed.secrets_scan``) as one event of kind
+    ``secret`` for the project. ``cve_ids`` then holds the credential kinds (``github-pat``), never a value or a mask. A secret turns live once,
+    so it is emailed once; a person's later decision does not email. Never raises."""
+    try:
+        triples = [(project_id, str(kind or 'credential'), host) for kind, _when, hosts in secrets or () for host in hosts or ()]
+        return _store('secret', triples)
     except Exception as exc:  # noqa: BLE001
         logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
         return 0
@@ -256,7 +270,13 @@ def content(project, events):
     cve_total = len(cves)
     name = _label(project.name)
     hosts_word = f'{host_total} host{"" if host_total == 1 else "s"}'
-    if len(events) > 1:
+    secret = all(e.kind == 'secret' for e in events)
+    if secret:
+        kinds = f'{cve_total} live credential{"" if cve_total == 1 else "s"}' if cve_total != 1 else f'a live {_clean(cves[0])}'
+        subject = f'Emergency: {kinds} on {hosts_word} in {name}'
+        headline = f'{kinds[:1].upper() + kinds[1:]} on {hosts_word}'
+        reasons = [REASONS['secret']]
+    elif len(events) > 1:
         subject = f'Emergency: {len(events)} fire events in {name}'
         headline = f'{len(events)} fire events in {name}'
         reasons = list(dict.fromkeys(REASONS.get(e.kind, '') for e in events))
@@ -273,10 +293,11 @@ def content(project, events):
     shown_hosts, more_hosts = _more([_clean(h, 200) for h in hosts], host_total)
     from urllib.parse import quote
     base = mailer.base_url()
-    link = f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else '')
+    link = (f'{base}/cve/{quote(project.slug)}/secrets/' if secret else
+            f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else ''))
     return {'subject': _label(subject, 200), 'headline': headline, 'project': name, 'reasons': [r for r in reasons if r], 'flags': flags,
             'cves': shown_cves, 'more_cves': more_cves, 'hosts': shown_hosts, 'more_hosts': more_hosts, 'link': link,
-            'summary': len(events) > 1, 'events': len(events), 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
+            'summary': len(events) > 1, 'events': len(events), 'secret': secret, 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
 
 
 def _messages(cfg, project, events, people_):

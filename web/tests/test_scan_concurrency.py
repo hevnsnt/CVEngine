@@ -205,7 +205,7 @@ class SavingTests(Isolated, TestCase):
 		send(self.c, 'PUT', 'scan_concurrency', {'values': {'assess_batch': 16, 'work_depth': 5, 'discovery_concurrency': 12}})
 		status, data = send(self.c, 'POST', 'config_maxxing/reset', {})
 		self.assertEqual((status, data['cleared']), (200, {'autotune': 0, 'scan_concurrency': 3, 'ai_spend': 0, 'throughput': 0, 'autotune_pace': 0,
-			'retention': 0, 'planner': 0, 'heat': 0, 'discovery_keys': 0}))
+			'retention': 0, 'planner': 0, 'heat': 0, 'discovery_keys': 0, 'secret_checks': 0}))
 		self.assertEqual(ScanConcurrency.current().values, {})
 		self.assertTrue(AuditLog.objects.filter(action='config_maxxing.reset_all', actor=self.root).exists())
 		self.assertTrue(AuditLog.objects.filter(action='config_maxxing.scan_concurrency_reset_all').exists())
@@ -213,7 +213,7 @@ class SavingTests(Isolated, TestCase):
 			{'id': 'scan_concurrency', 'title': 'Scan concurrency'}, {'id': 'ai_spend', 'title': 'AI spend'},
 			{'id': 'throughput', 'title': 'Scan pacing'}, {'id': 'autotune_pace', 'title': 'Auto-tuning pace'},
 			{'id': 'retention', 'title': 'Data retention'}, {'id': 'planner', 'title': 'Work planner'}, {'id': 'heat', 'title': 'Heat policy'},
-			{'id': 'discovery_keys', 'title': 'Discovery API keys'}]})
+			{'id': 'discovery_keys', 'title': 'Discovery API keys'}, {'id': 'secret_checks', 'title': 'Secret checks'}]})
 
 	def test_every_change_is_audited_with_before_and_after_and_a_no_change_is_not(self):
 		os.environ['CVENGINE_ASSESS_BATCH'] = '12'

@@ -1519,8 +1519,33 @@ def _heat_reasons(sub, capped=True, hot_names=None):
         reasons.append({'kind': 'finding', 'label': v.name, 'detail': SEVERITY_NAMES.get(v.severity, str(v.severity)) + (f': {why}' if why else ''),
                         'temp': temp, 'finding': 'vulnerability', 'id': v.id, **({'heat_reason': why} if why else {}),
                         'classification': _classification_of(v)})
+    if capped:  # an exposed secret's own heat (cveFeed.secret_heat): a live credential is fire, an untested one is never clean
+        reasons.extend(_secret_reasons(sub))
     rank = {'fire': 0, 'smoke': 1, 'ice': 2}
     return sorted(reasons, key=lambda r: rank.get(r['temp'], 3))
+
+
+def _project_of(sub):
+    domain = getattr(sub, 'target_domain', None) if sub.target_domain_id else None
+    return getattr(domain, 'project_id', None)
+
+
+def _prime_secrets(*groups):
+    """Read the secret heat reasons (``cveFeed.secret_heat.reasons_for``) of every host row of ``groups`` at once: one query, where ``_heat_reasons``
+    asked once per host. A row already primed is left as it is."""
+    from cveFeed import secret_heat
+    rows = [r for group in groups for r in group if not hasattr(r, '_secret_reasons')]
+    if not rows:
+        return
+    found = secret_heat.reasons_for({(_project_of(r), r.name.lower()) for r in rows if _project_of(r)})
+    for r in rows:
+        r._secret_reasons = found.get((_project_of(r), r.name.lower()), [])
+
+
+def _secret_reasons(sub):
+    if not hasattr(sub, '_secret_reasons'):
+        _prime_secrets([sub])
+    return list(sub._secret_reasons)
 
 
 NUCLEI_STAGES = NUCLEI_SCAN_ACTIVITY_NAMES  # see cveFeed.discovery.NUCLEI_SCAN_ACTIVITY_NAMES: the one shared list of stage names that mean "nuclei ran"
@@ -1619,6 +1644,7 @@ def _merge_group(sub, others, hot_names=None):
     reasons, seen_reasons = [], {}
     vulns, seen_vulns = {}, set()
     cves = set()
+    _prime_secrets([sub, *others])  # one query for the whole group, whether or not the page primed it
     for row in [sub, *others]:
         for ip in row.ip_addresses.all():
             entry = ips.setdefault(ip.address, {'ip': ip, 'ports': []})
@@ -2266,6 +2292,7 @@ def _hosts_page(project, qs, params, extra=None, coverage=True, load=None, page_
     subs = page['results']
     others = _name_siblings(project, subs)
     _prime_nuclei(subs, *others.values())
+    _prime_secrets(subs, *others.values())
     labels = _labels_for(project, subs)
     profiles, excluded, tags = _profiles_for(project, subs, others)
     roots, shared = _roots_for(project, subs), _shared_for(project, subs)
@@ -3176,6 +3203,12 @@ def _heat_facets(project, qs):
                       .annotate(_r=finding_heat_rank_expr()).order_by().values('subdomain_id').annotate(top=Max('_r')).values_list('subdomain_id', 'top')):
         rank[sub_id] = max(rank.get(sub_id, 0), r or 0)
     has_finding = set(findings.order_by().values_list('subdomain_id', flat=True).distinct())
+    from cveFeed import secret_heat  # an exposed secret's heat, read by host name (cveFeed.secret_heat), as _heat_reasons reads it
+    names = {i: (p, (n or '').lower()) for i, n, p in Subdomain.objects.filter(id__in=wanted_ids).values_list('id', 'name', 'target_domain__project_id')}
+    secret_rank = secret_heat.rank_for(set(names.values()))
+    for sub_id, key in names.items():
+        if key in secret_rank:
+            rank[sub_id] = max(rank.get(sub_id, 0), secret_rank[key])
     done = set(ScanActivity.objects.filter(scan_of_id__in={s for s in scans.values() if s}, name__in=NUCLEI_STAGES, status=2)
                .order_by().values_list('scan_of_id', flat=True).distinct())
     names = {3: 'fire', 2: 'smoke', 1: 'ice'}
@@ -3204,6 +3237,7 @@ def _heat_facets_walk(project, qs):
     subs = subs[:HEAT_FACET_CAP]
     others = _name_siblings(project, subs)
     _prime_nuclei(subs, *others.values())
+    _prime_secrets(subs, *others.values())
     hot = _hot_names_for(subs, *others.values())
     counts = {v: 0 for v in HEAT_FACET_VALUES}
     heat_by_id = {}

@@ -54,6 +54,7 @@ function places(s) {
 function facts(s) {
   const rows = [
     ["Status", STATUS_WORDS[s.status] || s.status],
+    ["Verdict", s.verdict || ""],
     ["Assigned to", s.assignee ? memberLabel(s.assignee) : "No one"],
     ["First seen", shortDate(s.first_seen)],
     ["Last seen", shortDate(s.last_seen)],

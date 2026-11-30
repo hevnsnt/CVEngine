@@ -26,7 +26,7 @@ FILTER_STATUSES = ('open', 'quiet', 'all') + catalog.STATUSES
 
 
 def _secret(row):
-    from cveFeed import secrets_inventory
+    from cveFeed import secret_heat, secrets_inventory
     kind = secrets_inventory.kind_of(row)
     return {'id': row.pk, 'provider': row.provider, 'kind': row.kind, 'label': kind.label, 'class': row.klass,
             'class_label': catalog.CLASS_WORDS.get(row.klass, ''), 'catalogued': row.catalogued, 'masked': row.masked, 'length': row.length,
@@ -34,7 +34,9 @@ def _secret(row):
             'counts': catalog.counts(row.status), 'confidence': row.confidence, 'rule_ids': list(row.rule_ids or []),
             'hosts': row.host_count, 'occurrences': row.occurrence_count, 'first_seen': _iso(row.first_seen), 'last_seen': _iso(row.last_seen),
             'validation': {'outcome': row.validation_outcome or None, 'at': _iso(row.validated_at), 'meta': row.validation_meta or {}},
-            'remediation_status': row.remediation_status, 'facts': row.facts or {}}
+            'remediation_status': row.remediation_status, 'facts': row.facts or {},
+            # the secret's own heat and its one-line verdict (cveFeed.secret_heat): live is fire, a secret nobody checked says so and is never clean
+            'heat': secret_heat.heat(row.status, row.klass, row.severity)[0], 'verdict': secret_heat.verdict(row)}
 
 
 def _filtered(qs, params):
@@ -201,10 +203,12 @@ def set_secret_status(ctx, slug, secret_id, body):
 def _validation_state(ctx, project):
     from cveFeed import secrets_validation
     row = secrets_validation.settings_row(project.pk)
-    return {'enabled': bool(row and row.secrets_validation), 'blocked_reason': secrets_validation.blocked_reason(project.pk),
+    return {'enabled': secrets_validation.project_setting(row), 'decided': secrets_validation.decided(row),
+            'default_on': bool(secrets_validation.DEFAULT_ON), 'providers_off': secrets_validation.switched_off(),
+            'blocked_reason': secrets_validation.blocked_reason(project.pk),
             'bounty_project': secrets_validation.bounty_project(project.pk), 'can_switch': secrets_validation.can_switch(ctx.user, project),
             'by': _user_brief(row.secrets_validation_by) if row else None, 'at': _iso(row.secrets_validation_at) if row else None,
-            'attestation': secrets_validation.ATTESTATION, 'rules': sorted(secrets_validation.allowlist()['rules'])}
+            'attestation': secrets_validation.ATTESTATION, 'rules': secrets_validation.active_rules()}
 
 
 def secrets_settings(ctx, slug):
@@ -243,9 +247,11 @@ def request_validation(ctx, slug, secret_id):
     reason = secrets_validation.blocked_reason(project.pk)
     if reason:
         raise ApiError(409, reason)
-    allowed = set(secrets_validation.allowlist()['rules'])
-    if not any(r in allowed or r == 'betterleaks.aws-secret-access-key' for r in row.rule_ids or ()):
-        raise ApiError(409, 'no rule that found this secret has a reviewed read-only validator')
+    if row.klass == 'P':
+        raise ApiError(409, 'a publishable key (a browser key meant to be embedded) is never sent to its provider: restrict or rotate it there')
+    allowed = set(secrets_validation.active_rules())
+    if not any(r in allowed or (r == 'betterleaks.aws-secret-access-key' and 'betterleaks.aws-access-token' in allowed) for r in row.rule_ids or ()):
+        raise ApiError(409, 'no rule that found this secret has a reviewed read-only validator that is switched on')
     if not sentinel_broker.any_scanner_for(project, 'secrets_scan', builtin_only=True):
         raise ApiError(409, 'the built-in scanner is not running the secrets scan: validation happens there only')
     hosts = sorted(set(row.occurrences.filter(retired_at__isnull=True).values_list('host', flat=True)))[:25]

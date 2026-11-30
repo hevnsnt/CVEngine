@@ -166,6 +166,7 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
                     row.last_seen = now
                     if row.domain_id is None:
                         row.domain_id = domain_id
+                was_live = (not created) and row.status == 'live'
                 if outcome in catalog.OUTCOMES and outcome != 'not_attempted':
                     row.validation_outcome = outcome
                     row.validated_at = now
@@ -173,6 +174,7 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
                     row.status = catalog.status_after_validation(row.status, outcome)
                 rate(row, now=now)
                 row.save()
+                row.turned_live = row.status == 'live' and not was_live  # the emergency email path reads it (cveFeed.secrets_scan)
                 # The occurrence row is locked while it is read, so a parallel ``retire_missing`` cannot retire it between this read and the save below.
                 occurrence, made = SecretOccurrence.objects.select_for_update().get_or_create(
                     finding=row, url=url, source=source, rule_id=rule_id,

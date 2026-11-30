@@ -82,14 +82,14 @@ def plan(project, domain_id=None, hosts=None, force=False):
     return keep
 
 
-def build_target(hosts, plan_rows, exclusions_list, validate=False):
+def build_target(hosts, plan_rows, exclusions_list, validate=False, rules=None):
     """The ``secrets_scan`` target of one task: the hosts, the scope (only the batch's own hosts may be fetched), the limits, the validation half
     and the rules half. Every value is built here, never taken from a scanned host."""
     from cveFeed import secret_rules, secrets_validation
     return {'hosts': [{'host': h, 'urls': plan_rows[h]['urls'][:MAX_URLS], 'script_urls': plan_rows[h]['script_urls'][:MAX_SCRIPT_URLS]}
                       for h in hosts],
             'scope': {'names': list(hosts), 'exclusions': sorted(exclusions_list)[:MAX_EXCLUSIONS]},
-            'limits': dict(LIMITS), **secrets_validation.target_fields(validate), **secret_rules.target_fields()}
+            'limits': dict(LIMITS), **secrets_validation.target_fields(validate, rules), **secret_rules.target_fields()}
 
 
 def _batches(hosts):
@@ -141,9 +141,10 @@ def _send(project, domain, scan, rows, dispatch, force, summary):
             hosts = [h for h in hosts if ledger._norm(h) in won]
             if not hosts:
                 continue
-            target = build_target(hosts, rows, banned, validate=validating_batch)
-            if validating_batch:
-                secrets_validation.audit_requested(project, hosts)
+            target = build_target(hosts, rows, banned, validate=validating_batch,
+                                  rules=secrets_validation.batch_rules(project.pk, hosts, force=force) if validating_batch else None)
+            if target['validate']:
+                secrets_validation.audit_requested(project, hosts, rules=target['validate_rules'])
             result = dispatch(project, target, hosts, scan)
             summary['tasks'] += 1
             if result is None or result.get('outcome') != 'done':
@@ -156,7 +157,7 @@ def _send(project, domain, scan, rows, dispatch, force, summary):
             summary['hosts'] += len(read)
             summary['findings'] += filed['findings']
             summary['secrets'] += filed['secrets']
-            if validating_batch and filed['validated']:
+            if target['validate'] and filed['validated']:
                 ledger.record(secrets_validation.LEDGER, read, project.pk, scan)
 
 
@@ -208,13 +209,16 @@ def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
         domain = Domain.objects.get(pk=domain_id)
         for batch in _batches(sorted(names)):
             target = build_target(batch, rows, banned, validate=True)
-            secrets_validation.audit_requested(project, batch, user=user)
+            if not target['validate']:
+                summary['skipped'] = secrets_validation.blocked_reason(project.pk) or 'no provider check is switched on'
+                break
+            secrets_validation.audit_requested(project, batch, user=user, rules=target['validate_rules'])
             result = dispatch(project, target, batch, None)
             summary['tasks'] += 1
             if result is None or result.get('outcome') != 'done':
                 summary['waiting'] += len(batch)
                 continue
-            filed = persist(project, domain, None, target, result)
+            filed = persist(project, domain, None, target, result, user=user)
             read = _record(batch, result, project.pk)
             summary['hosts'] += len(read)
             summary['findings'] += filed['findings']
@@ -240,11 +244,11 @@ def _aws_pairs(findings):
     return {id(f): keys[f['url']] for f in findings if f['rule_id'] == AWS_SECRET_RULE and f['url'] in keys}
 
 
-def persist(project, domain, scan_id, target, result, now=None):
+def persist(project, domain, scan_id, target, result, now=None, user=None):
     """File one ``secrets_scan`` result (see ``_persist``), then drop the secret values from the task row. The scrub runs whether filing worked or raised:
     the values are in the row only for this step, and a failed filing is asked again from a fresh scan, never from the stored values."""
     try:
-        return _persist(project, domain, scan_id, target, result, now=now)
+        return _persist(project, domain, scan_id, target, result, now=now, user=user)
     finally:
         if getattr(result, 'task_id', None):
             from agentapi import sentinel_broker
@@ -254,7 +258,7 @@ def persist(project, domain, scan_id, target, result, now=None):
                 logger.exception('could not scrub the secret values of task %s', result.task_id)
 
 
-def _persist(project, domain, scan_id, target, result, now=None):
+def _persist(project, domain, scan_id, target, result, now=None, user=None):
     """File a cleaned ``secrets_scan`` result of hosts of ``domain`` (the target), read by scan ``scan_id`` (None for a validation a person asked
     for). Returns ``{'findings', 'secrets', 'validated'}``."""
     from cveFeed import secrets_inventory, secrets_validation
@@ -266,7 +270,7 @@ def _persist(project, domain, scan_id, target, result, now=None):
     pairs = _aws_pairs(findings)
     paired_keys = {id(k) for k in pairs.values()}
     seen = {f['url']: set() for f in result.get('fetched') or []}
-    filed, validated = {}, False
+    filed, validated, turned_live = {}, False, {}
     for f in findings:
         if id(f) in paired_keys:
             continue  # filed with its secret key
@@ -285,13 +289,18 @@ def _persist(project, domain, scan_id, target, result, now=None):
         filed[row.pk] = row
         if outcome != 'not_attempted':
             validated = True
-            secrets_validation.audit_result(project, row, judged['rule_id'], outcome)
+            secrets_validation.audit_result(project, row, judged['rule_id'], outcome, user=user)
+        if getattr(row, 'turned_live', False):
+            turned_live.setdefault(row.pk, (row, set()))[1].add(_host_of(f['url']))
     secrets_inventory.retire_missing(project.pk, 'kingfisher', seen, now=now)
     _store_references(project, domain, result.get('references') or [], now)
     _store_sourcemaps(domain, result.get('fetched') or [], target)
     if filed:
         from cveFeed import scoring
         scoring.rescore_quietly(project.pk, sorted({_host_of(f['url']) for f in findings}))
+    if turned_live:
+        from cveFeed import emergency_email
+        emergency_email.record_secrets(project.pk, [(row.kind, row.validated_at, sorted(hosts)) for row, hosts in turned_live.values()])
     return {'findings': len(findings), 'secrets': len(filed), 'validated': validated}
 
 

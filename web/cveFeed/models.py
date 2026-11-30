@@ -2058,7 +2058,7 @@ class EmergencyAlert(models.Model):
     matches (cveFeed.notify), so a match is in at most one event per heat rule; sent by the beat task ``send_emergency_emails`` after a short hold,
     one email per event, or one summary when several events of the project arrive together or the project's hourly limit is reached."""
 
-    KINDS = ("new", "confirmed", "turned_hot", "template")
+    KINDS = ("new", "confirmed", "turned_hot", "template", "secret")  # secret: a credential validated live; cve_ids then holds credential kinds
     STATUSES = ("pending", "sending", "sent", "digested", "skipped", "failed")
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     kind = models.CharField(max_length=12)
