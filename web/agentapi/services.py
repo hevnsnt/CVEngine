@@ -5934,12 +5934,29 @@ def _how_found_match(m):
     return {'steps': steps, 'excerpts': excerpts}
 
 
+def _oast_line(interaction):
+    """One sentence of an out-of-band callback: what called back, from where and when (``Vulnerability.oast_interaction``), or ''."""
+    if not isinstance(interaction, dict) or not interaction.get('protocol'):
+        return ''
+    what = str(interaction['protocol']).upper() + (f" {interaction['q_type']}" if interaction.get('q_type') else '')
+    return (f'confirmed out-of-band: the target made a {what} call back to the interactsh server'
+            + (f" from {interaction['remote_address']}" if interaction.get('remote_address') else '')
+            + (f" at {interaction['timestamp']}" if interaction.get('timestamp') else ''))
+
+
 def _how_found_vulnerability(v):
     names = [c.name for c in v.cve_ids.all()]
-    steps = [_kv('Source', v.source or 'scanner'), _kv('Template', v.template_id), _kv('Matcher', v.matcher_name),
-             _kv('Matched at', v.http_url), _kv('CVE', ', '.join(names)),
+    cwes = [c.name for c in v.cwe_ids.all()]
+    interaction = getattr(v, 'oast_interaction', None) if isinstance(getattr(v, 'oast_interaction', None), dict) else {}
+    reached = f'{v.ip_address}:{v.port}' if getattr(v, 'ip_address', None) and getattr(v, 'port', None) else (getattr(v, 'ip_address', None) or '')
+    verified = {True: 'yes: its authors confirmed it against a real vulnerable target', False: 'no'}.get(getattr(v, 'verified', None), '')
+    steps = [_kv('Source', v.source or 'scanner'), _kv('Template', v.template_id), _kv('Template verified', verified), _kv('Matcher', v.matcher_name),
+             _kv('Matched at', v.http_url), _kv('Address reached', reached), _kv('Out-of-band proof', _oast_line(interaction)),
+             _kv('CVE', ', '.join(names)), _kv('CWE', ', '.join(cwes)), _kv('CVSS vector', v.cvss_metrics or ''),
              _kv('Extracted', '; '.join((v.extracted_results or [])[:5]))]
-    return {'steps': [s for s in steps if s['value']], 'excerpts': {'request': _cap_text(v.request), 'response': _cap_text(v.response)}}
+    excerpts = {'request': _cap_text(v.request), 'response': _cap_text(v.response), 'curl_command': _cap_text(v.curl_command),
+                'oast_request': _cap_text(interaction.get('raw_request')), 'oast_response': _cap_text(interaction.get('raw_response'))}
+    return {'steps': [s for s in steps if s['value']], 'excerpts': excerpts}
 
 
 def _how_found_route(r):
