@@ -17,6 +17,11 @@ Definitions (also shown to the user as the tooltip of each dashboard tile):
 * **Open** (every count below): not closed by a person (fixed, accepted risk, false positive) and not dismissed by triage (``dismissed_q``: the
   triage classed it a likely false positive or not applicable). The PDF report never counted a dismissed finding; the dashboard, the Findings
   list and the weekly email now leave it out too, so the four agree. It stays in the list under ``status=all`` and keeps its own heat.
+* **Review queue** (``held_q``): a CVE match whose CVE publishes no affected version range (``match_policy.is_version_unknown``: it can be neither
+  confirmed nor ruled out until a range is published or a person decides) and a nuclei hit the false-positive screen could not check against the
+  host's catch-all page (``UNSCREENED_TAG``: the control read could not be made). Neither is open work yet: they are left out of every count, the
+  actionable list, the heat and the host score, and listed under ``status=review`` until a range is published, a person decides, or a later run
+  screens the hit.
 * **CVE matches**: matches the AI has not ruled out. The Matches page opens on the same view. Counted per host: the same jQuery file on
   six sibling hosts is six matches. ``match_group_count`` counts them as the grouped Findings list shows them (one row for the six).
 * **Scanner findings**: open findings of low severity or worse (informational detections, closed and dismissed findings excluded). The
@@ -51,15 +56,43 @@ def dismissed_q(prefix='triage__'):
     return Q(**{f'{prefix}classification__in': TRIAGE_DISMISSED})
 
 
+# the tag of a nuclei hit kept because the control read that tells a catch-all page apart could not be made (cveFeed.nuclei_fp.UNSCREENED_TAG)
+UNSCREENED_TAG = 'unscreened-same-body'
+
+
+def held_q(kind='match', prefix=''):
+    """The review queue (see the module docstring) over CVEMatch rows (``kind`` match) or Vulnerability rows (``kind`` vulnerability), ``prefix``
+    reaching the row from another model: a match with no affected version range, or a nuclei hit the screen could not check."""
+    if kind == 'match':
+        from cveFeed.match_policy import version_unknown_q
+        return version_unknown_q(prefix)
+    return Q(**{f'{prefix}tags__name': UNSCREENED_TAG})
+
+
+def match_held(match):
+    """``held_q`` of one CVE match: its CVE publishes no affected version range."""
+    from cveFeed.match_policy import version_unknown
+    return version_unknown(match)
+
+
+def finding_held(finding):
+    """``held_q`` of one scanner finding: a nuclei hit the screen could not check. Reads the tags a caller prefetched (every host page and the
+    score do), else one query."""
+    if not getattr(finding, 'pk', None) or not (getattr(finding, 'source', '') or '').startswith('nuclei'):
+        return False
+    return any(tag.name == UNSCREENED_TAG for tag in finding.tags.all())
+
+
 def match_is_live(match):
-    """A CVE match that still counts toward a host's heat, score and exposure: not ruled out by the AI and not closed (fixed, accepted
-    risk or false positive)."""
-    return match.ai_verdict != RULED_OUT and match.remediation_status not in CLOSED
+    """A CVE match that still counts toward a host's heat, score and exposure: not ruled out by the AI, not closed (fixed, accepted
+    risk or false positive) and not in the review queue (``match_held``: no affected version range)."""
+    return match.ai_verdict != RULED_OUT and match.remediation_status not in CLOSED and not match_held(match)
 
 
 def finding_is_live(finding):
-    """A scanner finding that still counts: open, and not closed (fixed, accepted risk or false positive)."""
-    return bool(finding.open_status) and finding.remediation_status not in CLOSED
+    """A scanner finding that still counts: open, not closed (fixed, accepted risk or false positive) and not in the review queue
+    (``finding_held``: a nuclei hit the screen could not check)."""
+    return bool(finding.open_status) and finding.remediation_status not in CLOSED and not finding_held(finding)
 
 # a host that resolved to an address, or that something saw answer over HTTP
 LIVE_HOST_Q = Q(ip_addresses__isnull=False) | Q(http_status__gt=0)
@@ -389,9 +422,10 @@ def exposure_sources():
     is exposed when any of them names it."""
     from cveFeed.models import CVEMatch
     from startScan.models import Vulnerability
-    matches = CVEMatch.objects.exclude(ai_verdict=RULED_OUT).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(subdomain=None)
+    matches = (CVEMatch.objects.exclude(ai_verdict=RULED_OUT).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(held_q('match'))
+               .exclude(subdomain=None))
     findings = (Vulnerability.objects.filter(open_status=True, severity__gte=2).exclude(remediation_status__in=CLOSED).exclude(dismissed_q())
-                .exclude(subdomain=None))
+                .exclude(held_q('vulnerability')).exclude(subdomain=None))
     return matches, findings
 
 
@@ -409,7 +443,7 @@ def exposed_host_count(reps=None):
 def exposed_matches():
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import CVEMatch
-    return (CVEMatch.objects.exclude(ai_verdict=RULED_OUT).exclude(remediation_status__in=CLOSED).exclude(dismissed_q())
+    return (CVEMatch.objects.exclude(ai_verdict=RULED_OUT).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(held_q('match'))
             .filter(latest_scan_q('subdomain__')))
 
 
@@ -498,9 +532,9 @@ def issues_text(findings, issues):
 
 def actionable_findings(qs):
     """Open scanner findings of low severity or worse. This is the Findings page's Actionable filter for scanner findings:
-    informational detections, closed findings (fixed, an accepted risk or a false positive too) and dismissed ones (``dismissed_q``) are the rest
-    (``status=all``)."""
-    return qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(dismissed_q())
+    informational detections, closed findings (fixed, an accepted risk or a false positive too), dismissed ones (``dismissed_q``) and the review
+    queue (``held_q``: a nuclei hit the screen could not check) are the rest (``status=all``; the review queue also under ``status=review``)."""
+    return qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(held_q('vulnerability'))
 
 
 def actionable_hygiene(qs, severity=1):
