@@ -251,9 +251,10 @@ class ReportContentTests(ReportBase):
         # open and not ruled out: the KEV match a template confirmed (critical), the critical scanner finding (high until a validation reproduces it),
         # the expired certificate (a configuration finding: high at most), the missing SPF record (medium), and the 7.5 match that rests on its
         # version and is not exploited (low)
-        self.assertIn('cvENGINE grouped 5 open findings on 2 hosts in scope into 5 distinct issues: 1 critical, 2 high, 1 medium', summary)
-        self.assertIn('A further 1 low or informational issue is listed in Appendix A', summary)
-        self.assertIn('The most serious issue is CVE-2099-1001 in nginx (Critical, on 1 host), confirmed by a check.', summary)
+        self.assertIn('cvENGINE found 5 open findings on 2 hosts in scope. Grouped by weakness, however many hosts each one is on, they are 5 issues '
+                      '(1 critical, 2 high, 1 medium, 1 low).', summary)
+        self.assertIn('the other one is listed in Appendix A', summary)
+        self.assertIn('The most serious issue is CVE-2099-1001 in nginx (Critical, on 1 host), confirmed by a check on www.acme.test.', summary)
         self.assertIn('An attacker can smuggle requests past the front proxy.', summary)
         for row in ('Critical 1 1 1', 'High 2 1 2', 'Medium 1 1 1', 'Low 1 1 1', 'Informational 0 0 0'):
             self.assertIn(row, summary)
@@ -263,16 +264,16 @@ class ReportContentTests(ReportBase):
         self.assertIn('1 candidate finding that the AI triage classed as a likely false positive', summary)
         self.assertNotIn('Positive observations', summary)  # a KEV match, a confirmed issue, a critical one: nothing positive the data supports
 
-    def test_summary_of_findings_is_numbered_by_severity_and_sends_the_low_ones_to_the_appendix(self):
+    def test_summary_of_findings_is_numbered_by_risk_and_sends_the_low_ones_to_the_appendix(self):
         table = section(self.text, 'Summary of findings', 'Detailed findings')
-        self.assertRegex(table, r'1 CVE-2099-1001 in nginx CRITICAL Confirmed 1 5')
+        self.assertRegex(table, r'1 CVE-2099-1001 in nginx (Proven|Likely) CRITICAL Confirmed 1 5')
         rows = [table.index(x) for x in ('CVE-2099-1001 in nginx', 'Exposed admin panel', 'Expired TLS certificate', 'No SPF record')]
         self.assertEqual(rows[0], min(rows))
         self.assertEqual(rows[-1], max(rows))
         self.assertNotIn('CVE-2099-1002', table)  # low: one line in the appendix, not a row here
         self.assertIn('A further 1 low and informational issue (number 5 onwards) is listed in Appendix A', table)
         appendix = section(self.text, 'Appendix A. Low and informational findings', 'Appendix B')
-        self.assertRegex(appendix, r'5 CVE-2099-1002 in OpenSSH LOW Version match 1')
+        self.assertRegex(appendix, r'5 CVE-2099-1002 in OpenSSH Other LOW Version match 1')
 
     def test_each_written_up_issue_has_its_evidence_hosts_recommendation_and_tracking(self):
         details = section(self.text, 'Detailed findings', 'Scope and methodology')
@@ -346,7 +347,7 @@ class ReportContentTests(ReportBase):
         self.assertIn('DMARC policy is p=none', closed)
         self.assertIn('Mail moves next quarter.', closed)
         self.assertIn('Open, fixed, accepted-risk and false-positive findings', self.closed_text)
-        self.assertIn('grouped 5 open findings', self.closed_text)  # the closed ones are not issues
+        self.assertIn('cvENGINE found 5 open findings', self.closed_text)  # the closed ones are not issues
         self.assertNotIn('CVE-2099-1003', section(self.closed_text, 'Executive summary', 'Appendix C. Closed findings'))
         self.assertNotIn('DMARC policy is p=none', self.text)
 
@@ -359,7 +360,7 @@ class ReportContentTests(ReportBase):
         self.assertEqual(self.host_job.status, 'done', self.host_job.error)
         self.assertIn('Host Security Assessment', self.host_text)
         self.assertIn('www.acme.test', self.host_text)
-        self.assertIn('grouped 4 open findings on this host', self.host_text)
+        self.assertIn('cvENGINE found 4 open findings on this host', self.host_text)
         self.assertIn('Appendix B. Host detail', self.host_text)
         self.assertIn('Why the score is 80', self.host_text)
         self.assertIn('Fire CVE match', self.host_text)
@@ -833,7 +834,7 @@ class CapTests(ReportBase):
         text = pdf_text(os.path.join(self.reports_dir, job.filename))
         self.assertIn('Bulk finding 59', text)  # a row of the summary of findings, past the write-up cap
         self.assertIn('h59.acme.test', text)
-        self.assertIn('cvENGINE grouped 65 open findings', text)
+        self.assertIn('cvENGINE found 65 open findings', text)
         self.assertLess(len(PdfReader(os.path.join(self.reports_dir, job.filename)).pages), 45)
 
 
