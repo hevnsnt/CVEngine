@@ -436,6 +436,18 @@ def _cert_info(host, port, cert):
     return info
 
 
+CAA_POLICY_CHECK = 'caa_policy'
+
+
+def _store_caa_policy(domain, name, finding):
+    """Keep the CAA policy a Sentinel read for ``name`` (``cveFeed.ct_issuers.store_caa``). Never fatal."""
+    try:
+        from cveFeed import ct_issuers
+        ct_issuers.store_caa(domain, name, finding.get('evidence') or {})
+    except Exception:  # noqa: BLE001 - the mail review stands without it
+        logger.exception('could not store the CAA policy of %s', name)
+
+
 def _remote_review(domain, targets, hosts):
     """``(review, waiting)``: what a Sentinel's ``hygiene_check`` answered for the TLS endpoints ``targets`` and the mail names of ``domain`` (``hosts``
     limits the run to those names), or ``(None, True)`` when no scanner can take the work (the kind never runs on this server): nothing is recorded and
@@ -476,8 +488,13 @@ def _remote_review(domain, targets, hosts):
             review['unknown_mail'].add(name)
         elif row is not None:
             review['mail_hosts'].append(name)
-            review['mail'][name] = ([Finding(f['check'], f['severity'], f['title'], f['detail'], f['host'], f['evidence']) for f in row['findings']],
-                                    row['has_mx'])
+            # a CAA policy (``caa_policy``, the authorities the domain's CAA records allow) is a fact the certificate transparency watch compares
+            # issuers with (cveFeed.ct_issuers), never a finding of its own
+            policies = [f for f in row['findings'] if f['check'] == CAA_POLICY_CHECK]
+            if policies:
+                _store_caa_policy(domain, name, policies[0])
+            review['mail'][name] = ([Finding(f['check'], f['severity'], f['title'], f['detail'], f['host'], f['evidence']) for f in row['findings']
+                                     if f['check'] != CAA_POLICY_CHECK], row['has_mx'])
         elif always:
             review['unknown_mail'].add(name)
     return review, False
