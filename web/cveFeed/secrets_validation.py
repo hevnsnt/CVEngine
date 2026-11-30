@@ -128,7 +128,9 @@ def rule_ids(rules=None):
     read."""
     active = active_rules()
     chosen = [r for r in active if rules is None or r in rules]
-    return sorted(chosen) + (sorted(allowlist().get('helpers') or ()) if chosen else [])
+    # the one helper (the AWS secret key) feeds the AWS key ID's validator only: loaded when that rule is
+    helpers = sorted(allowlist().get('helpers') or ()) if 'betterleaks.aws-access-token' in chosen else []
+    return sorted(chosen) + helpers
 
 
 def validator_block(yaml_text, rule_id):

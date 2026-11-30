@@ -96,6 +96,21 @@ The policy decides what a finding is worth, not what is looked for. Auto-fire, t
 - **Remediation.** The work list for agents and teams comes fire first.
 - **API.** `GET cves?tier=fire` lists the CVEs of one tier ([AGENT-API.md](AGENT-API.md)). A match carries `cve.tier` (its heat on the host), `cve.feed_tier` (the CVE's own tier), `cve.validation_tier` (the heat once proven), `cve.heat_capped` (held below it), `cve.kev`, `cve.exploit_db`, `version_only`, `version_proven` and `heat_reason`; a Findings row carries `heat`, `heat_reason`, `kev`, `exploit`, `version_only`, `version_proven` and `heat_capped`, and a host's reasons carry `heat_reason`.
 
+## Exposed secrets
+
+An exposed secret (the Secrets page) carries a heat of its own, and a host shows the hottest of its CVE matches, its scanner findings and its
+secrets (`cveFeed/secret_heat.py`):
+
+- a credential that the service which issued it confirmed active (a project that switched on secret validation) is **fire**: anyone who reads the
+  page can use it now;
+- a secret nobody checked (validation off, no reviewed validator for its kind, the provider's check switched off, a browser key, an inconclusive
+  answer) says **"Found, not tested. Rotate it."**: smoke for a server secret, ice for a browser key or an identifier. It is never read as clean;
+- a credential the provider refused is ice ("rotate and remove it anyway");
+- a person's decision (public by design, accepted, revoked, false positive) and a secret no longer served add nothing.
+
+The host's reasons name the rule, the URL and line it was found at, the validator's outcome and when it was checked, and the mask; never the
+value. A credential that turns live also sends an emergency email ([NOTIFICATIONS.md](NOTIFICATIONS.md)).
+
 ## Setting a heat by hand
 
 The rule is a rule: a person who has looked at a finding can know better. On a CVE match or a scanner finding, the detail pane's **Heat** control (or `set_finding_heat`, `POST .../findings/{kind}/{id}/heat`, [AGENT-API.md](AGENT-API.md)) sets the heat it shows to fire, smoke or ice, with a reason; **Clear** goes back to the derived heat. The heat set wins everywhere, under either policy: lists, the heat facet and counts, host heat and scores, dashboards, reports, the graph, the validation and OpenVAS order, and alerts (a match raised to fire is paged once, like any match that turns fire; lowering never pages). The reason reads "Heat set to Smoke by alice on <date>: <reason>", and the change is in the finding's audit trail. Triage, AI review and validation never undo it; a rescan keeps it while the match's evidence is the same.

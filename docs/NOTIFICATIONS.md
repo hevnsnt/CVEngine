@@ -20,6 +20,10 @@ A match a person re-rated to fire by hand is not emailed: the person who raised 
 Each match is announced once per heat rule, the same claim the chat pages use, so a rescan, a heat policy switch or an update never emails a backlog,
 and a match that was already announced is never emailed again.
 
+A credential that a secret validation just confirmed active on one of a project's hosts is an emergency event too (kind `secret`): the email names
+the kind of credential and the hosts, says to rotate it, and links to the Secrets page. It never carries the value or its mask, and a credential
+turns live once, so it is emailed once.
+
 ### What the email says
 
 One email names one project's CVEs (most severe first), why they are urgent (on the KEV list, a known exploit, proven on the host), the first five
