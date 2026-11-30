@@ -43,9 +43,9 @@ def old_read_items(groups, cap):
 	qs = qs.annotate(tier=S._tier_case(Q(triage__validation_status=S.VALIDATION_HIT), Q(triage__heat_override=S.ICE), Q(triage__heat_override__in=(S.FIRE, S.SMOKE)),
 									   Q(disputed=False, heat__gte=S.HEAT_RANK[S.SMOKE])))
 	for r in S._windowed(qs, wanted, cap).values('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'matched_product',
-												'triage__heat_override', 'triage__id'):
+												'matched_version', 'triage__heat_override', 'triage__id'):
 		items[(r['pid'], r['lname'])].append(S._item('match', r['pk'], r['cve_entry__cve_id'], r['tier'], r['sev'], r['heat'], r['first'], 'cve',
-													 kev=bool(r['cve_entry__kev']), product=S.product(r['matched_product']), manual=bool(r['triage__heat_override']),
+													 kev=bool(r['cve_entry__kev']), product=S.product(r['matched_product']), version=S.clean(r['matched_version'], 40), manual=bool(r['triage__heat_override']),
 													 triage=r['triage__id']))
 	qs = full(S._vuln_rows(list(wanted)))
 	qs = qs.annotate(tier=S._tier_case(Q(triage__validation_status=S.VALIDATION_HIT), Q(triage__heat_override=S.ICE), Q(triage__heat_override__in=(S.FIRE, S.SMOKE)),
@@ -68,6 +68,9 @@ def old_read_items(groups, cap):
 		per_host[key] += 1
 		label = ' '.join(filter(None, [S.clean(r['finding__provider'], 40) or S.clean(r['finding__kind'], 40), 'secret', S.clean(r['finding__masked'], 40)]))
 		items[key].append(S._item('secret', r['finding_id'], label, S.HYGIENE, r['sev'], 0, r['first'], 'secret'))
+	for (_pid, lname), rows_ in items.items():
+		for i in rows_:
+			i['on'] = lname  # the name each finding is stored under, which an item carries since the email names it
 	proven = [i['triage'] for rows_ in items.values() for i in rows_ if i['tier'] == S.PROVEN and i.get('triage')]
 	steps = dict(T.objects.filter(pk__in=proven).values_list('pk', 'validation_steps')) if proven else {}
 	for rows_ in items.values():

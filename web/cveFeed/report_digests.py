@@ -122,6 +122,19 @@ def _unsubscribe_url(sub, email, test=False):
 
 # --- building one email --------------------------------------------------------------------------------------------------------
 
+FILE_MAGIC = {'pdf': b'%PDF-'}  # how a file of each kind starts; a kind not listed only has to be non-empty
+
+
+def usable(kind, content):
+    """Whether ``content`` is a file worth attaching: not empty, and a PDF that starts as one. The email says "attached" only for such a file."""
+    return bool(content) and content.startswith(FILE_MAGIC.get(kind, b''))
+
+
+def size_text(n):
+    """``227 KB`` or ``3.4 MB``: the attachment's size as the email states it, so a reader can see the file that arrived is the whole one."""
+    return f'{n / 1024 / 1024:.1f} MB' if n >= 1024 * 1024 else f'{max(1, round(n / 1024))} KB'
+
+
 def _attachment(scope, sub, now):
     """``(tuple for the message or None, info for the email, delivery code, bytes)``: the full report as a file, unless it is over the size cap or
     could not be made (the email is sent either way and says which)."""
@@ -139,7 +152,10 @@ def _attachment(scope, sub, now):
         name = f"cvengine-report-{re.sub(r'[^A-Za-z0-9._-]+', '-', scope.slug)}-{now:%Y%m%d}.{sub.attach}"
         with open(path, 'rb') as fh:
             content = fh.read()
-        return (name, content, MIME[sub.attach]), {'state': 'attached', 'kind': sub.attach, 'filename': name}, sub.attach, size
+        if not usable(sub.attach, content):  # an empty or broken file is never attached, so the email never announces one
+            logger.warning('the attachment of email report %s came out empty or unreadable (%s bytes)', sub.pk, len(content))
+            return None, {'state': 'failed', 'kind': sub.attach}, 'failed', len(content)
+        return (name, content, MIME[sub.attach]), {'state': 'attached', 'kind': sub.attach, 'filename': name, 'size': size_text(len(content))}, sub.attach, len(content)
     except Exception:  # noqa: BLE001 - a report that could not be made never stops the email
         logger.warning('could not build the attachment of email report %s', sub.pk, exc_info=True)
         return None, {'state': 'failed', 'kind': sub.attach}, 'failed', 0
@@ -164,6 +180,8 @@ def _send(delivery, sub, digest, attachment, emails, test=False):
     """Make and send one message per address of ``emails`` over one connection, and record each one's outcome on ``delivery`` (not saved here)."""
     cfg = mailer.row()
     tuple_, info, code, size = attachment
+    if info and info.get('state') == 'attached' and not (tuple_ and usable(info.get('kind'), tuple_[1])):
+        info, code = {'state': 'failed', 'kind': info.get('kind')}, 'failed'  # "attached" is said only of a file the message carries
     messages = []
     for email in emails:
         url = _unsubscribe_url(sub, email, test=test)

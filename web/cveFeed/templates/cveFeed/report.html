@@ -176,6 +176,11 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
 <section class="page" id="exec">
   <h2>Executive summary</h2>
   {% for p in r.executive.paragraphs %}<p>{{ p }}</p>{% endfor %}
+  {% if r.needs_now %}<h3>Needs you now</h3>
+  <p>{{ r.needs_now.headline }}{% if r.needs_now.sub %} {{ r.needs_now.sub }}{% endif %}</p>
+  {% for g in r.needs_now.groups %}<p class="small" style="margin:6pt 0 2pt 0"><b>{{ g.title }} ({{ g.count }} host{{ g.count|pluralize }})</b></p>
+  <ul class="tight">{% for h in g.hosts %}<li><a href="{{ h.link }}">{{ h.label }}</a>, {{ h.project }}: {% for i in h.items %}<a href="{{ i.link }}">{{ i.text }}</a>{% if i.proof or i.heat_note %} ({{ i.proof }}{% if i.proof and i.heat_note %} {% endif %}{{ i.heat_note }}){% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}{% if h.more %}; and {{ h.more }} more finding{{ h.more|pluralize }} of this kind on this host{% endif %}</li>{% endfor %}
+  {% if g.more %}<li><a href="{{ r.needs_now.link }}">and {{ g.more }} more host{{ g.more|pluralize }} in cvENGINE</a></li>{% endif %}</ul>{% endfor %}{% endif %}
   <h3>Issues by severity</h3>
   <table class="grid">
     <thead><tr><th>Severity</th><th class="num">Issues</th><th class="num">Hosts affected</th><th class="num">Findings</th></tr></thead>

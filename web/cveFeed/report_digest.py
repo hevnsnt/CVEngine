@@ -22,13 +22,13 @@ import logging
 from datetime import datetime, timezone as dt_timezone
 from urllib.parse import quote
 
-from django.db.models import Count, F, Max, Min
+from django.db.models import Count, F, IntegerField, Max, Min, Q
 from django.db.models.functions import Coalesce
 from django.template.loader import render_to_string
 from django.urls import reverse
 
 from agentapi import services as svc
-from cveFeed import feed_notice, mailer, overview, report_data, report_schedule, report_threats, situations
+from cveFeed import feed_notice, mailer, needs_now, overview, report_data, report_schedule, report_threats, situations
 from cveFeed.report_data import HEAT_NAMES, clean
 
 TOP_FINDINGS = 5  # grouped rows of the top findings
@@ -98,29 +98,47 @@ def _short_finding_title(title):
     return text[:-len(' with known impact')].rstrip() if text.lower().endswith(' with known impact') else text
 
 
-def _group_rows(qs, keys, host_expr, project_field):
-    """The hottest groups of a finding queryset: ``keys`` (finding fields) plus the project, with the hosts they reach, the hottest heat, the worst severity and the oldest
-    date. One grouped query; the heat, severity and date are the Findings page's own (``heat_rank``, ``sev``, ``when``)."""
-    return list(qs.order_by().values(*keys, pid=F(project_field)).annotate(g_hosts=Count(host_expr, distinct=True), g_heat=Max('heat_rank'), g_sev=Max('sev'), g_since=Min('when'))
-                .order_by('-g_heat', '-g_hosts', '-g_sev')[:TOP_FINDINGS])
+def _tier(kind, disputed):
+    """The Situations tier of a CVE match or scanner finding row of the Findings page's set, in SQL (``situations._tier_case`` over the Findings page's
+    ``heat_rank``): proven (a check reproduced it), likely (Smoke or Fire the AI reviewer does not dispute, or a heat a person set), and for a scanner
+    finding high hygiene (a claimable dangling record) and exposure. The top findings sort by it before heat, so a confirmed finding that is Ice (no
+    known exploit) is listed first, as the status sentence counts it, and never pushed out by Smoke."""
+    likely = Q(heat_rank__gte=situations.HEAT_RANK[situations.SMOKE])
+    if disputed:
+        likely &= ~Q(triage__id__in=list(disputed))
+    extra = {'exposure': situations._exposure_q(), 'hygiene': situations._takeover_q()} if kind == 'scanner' else {}
+    return situations._tier_case(Q(triage__validation_status=situations.VALIDATION_HIT), Q(triage__heat_override=situations.ICE),
+                                 Q(triage__heat_override__in=(situations.FIRE, situations.SMOKE)), likely, **extra)
+
+
+def _group_rows(qs, keys, host_expr, project_field, tier):
+    """The first groups of a finding queryset: ``keys`` (finding fields) plus the project, with the hosts they reach, the highest Situations tier
+    (``_tier``), the hottest heat, the worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own
+    (``heat_rank``, ``sev``, ``when``)."""
+    return list(qs.order_by().annotate(g_row_tier=tier).values(*keys, pid=F(project_field))
+                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'),
+                          g_since=Min('when'))
+                .order_by('-g_tier', '-g_heat', '-g_hosts', '-g_sev')[:TOP_FINDINGS])
 
 
 def _top_findings(scope, sources, base, now):
-    """The hottest open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
-    (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by heat, then by how many hosts, then by severity."""
+    """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
+    (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by Situations tier (confirmed, then likely: what the status sentence
+    counts), then by heat, then by how many hosts, then by severity. ``proven`` marks a row a check confirmed."""
+    disputed = situations.disputed_ids()
     everywhere = scope.kind == 'org'
     names = {p.pk: p.name for p in scope.projects}
     cve = sources['cve'].select_related('cve_entry', 'subdomain__target_domain__project')
     scanner = sources['scanner'].select_related('subdomain', 'target_domain__project')
     cve_host, scanner_host = F('subdomain__name'), Coalesce(F('subdomain__name'), F('target_domain__name'))
     groups = []
-    for row in _group_rows(sources['cve'], ('cve_entry_id', 'matched_product', 'matched_version'), cve_host, 'subdomain__target_domain__project_id'):
+    for row in _group_rows(sources['cve'], ('cve_entry_id', 'matched_product', 'matched_version'), cve_host, 'subdomain__target_domain__project_id', _tier('cve', disputed)):
         where = {'cve_entry_id': row['cve_entry_id'], 'matched_product': row['matched_product'], 'matched_version': row['matched_version'],
                  'subdomain__target_domain__project_id': row['pid']}
         groups.append(('cve', row, cve.filter(**where), cve_host))
-    for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id'):
+    for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed)):
         groups.append(('scanner', row, scanner.filter(name=row['name'], target_domain__project_id=row['pid']), scanner_host))
-    groups.sort(key=lambda g: (g[1]['g_heat'], g[1]['g_hosts'], g[1]['g_sev']), reverse=True)
+    groups.sort(key=lambda g: (g[1]['g_tier'], g[1]['g_heat'], g[1]['g_hosts'], g[1]['g_sev']), reverse=True)
     out = []
     for kind, row, qs, host_expr in groups[:TOP_FINDINGS]:
         rep = qs.order_by('-heat_rank', '-sev', '-id').first()
@@ -134,7 +152,7 @@ def _top_findings(scope, sources, base, now):
         else:
             title, project = _short_finding_title(rep.name), rep.target_domain.project
         total = row['g_hosts']
-        out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
+        out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,
@@ -207,13 +225,47 @@ def _threats(scope, start, end, base, monthly):
 
 
 def _status(scope, now, groups):
-    """``(status, counts)`` from the Overview's own functions: the sentence of the top of the Overview, and the hosts by what leads them."""
+    """``(status, counts, ranking)`` from the Overview's own functions: the sentence of the top of the Overview, the hosts by what leads them, and the
+    ranking both come from (``needs_now`` lists its hosts)."""
     ids = list(scope.ids)
     ranking, hosts = situations.ranked(ids)
     counts = overview.host_counts(ranking)
     lead = next((g for g in groups if g['matched']), None)
     status = overview.status_block(hosts, counts, situations.last_scan(ids) if hosts else None, now, lead, None)
-    return status, counts
+    return status, counts, ranking
+
+
+FIXED_HOW = (  # how a finding came to be fixed, in the words the Fixed tile says it, most deliberate first
+    ('person', '{n:,} marked fixed by a person'),
+    ('retest', '{n:,} confirmed fixed by a retest'),
+    ('scan', '{n:,} found fixed by a later scan'),
+    ('gone', '{n:,} closed because the host was archived or went away'),
+)
+
+
+def _fixed(closed, start, end):
+    """``(total, {how: n})``: the findings marked fixed in the period (the Fixed tile), and how: a person marked it, a retest confirmed it, a scan or check
+    found it fixed (``Closed automatically:``), or its host was archived or left the inventory (``archive_closure``). One grouped query per kind."""
+    from cveFeed import archive_closure
+    how = dict.fromkeys((k for k, _ in FIXED_HOW), 0)
+    for key in SOURCE_FIELD:
+        qs = _in_period(closed[key].filter(remediation_status='fixed'), 'remediation_updated_at', start, end)
+        for row in qs.order_by().values('remediation_by_id', 'triage__retest_state', 'remediation_note').annotate(n=Count('id')):
+            note = row['remediation_note'] or ''
+            if note.startswith((archive_closure.ARCHIVED, archive_closure.GONE)):
+                how['gone'] += row['n']
+            elif row['triage__retest_state'] == 'verified_fixed':
+                how['retest'] += row['n']
+            elif row['remediation_by_id']:
+                how['person'] += row['n']
+            else:
+                how['scan'] += row['n']
+    return sum(how.values()), how
+
+
+def fixed_note(how):
+    """"54 found fixed by a later scan, 57 closed because the host was archived or went away": what the Fixed tile counts, in plain words; '' when nothing was fixed."""
+    return ', '.join(text.format(n=how[key]) for key, text in FIXED_HOW if how.get(key))
 
 
 def build(scope, start, end, cadence, now, tz='UTC'):
@@ -223,10 +275,10 @@ def build(scope, start, end, cadence, now, tz='UTC'):
     sources, _ = report_data._sources(scope.svc_scope(), False)
     closed, _ = report_data._sources(scope.svc_scope(), True)
     new_findings = sum(_in_period(sources[key], field, start, end).count() for key, field in SOURCE_FIELD.items())
-    fixed = sum(_in_period(closed[key].filter(remediation_status='fixed'), 'remediation_updated_at', start, end).count() for key in SOURCE_FIELD)
+    fixed, fixed_how = _fixed(closed, start, end)
     monthly = cadence == 'monthly'
     threats, more, checked, note, ok, groups = _threats(scope, start, end, base, monthly)
-    status, host_groups = _status(scope, now, groups)
+    status, host_groups, ranking = _status(scope, now, groups)
     if monthly:
         status = {**status, 'headline': status['headline'].replace(' this week', ' this month'), 'sub': status['sub'].replace(' this week', ' this month')}
     now_numbers = _current(scope)
@@ -244,7 +296,7 @@ def build(scope, start, end, cadence, now, tz='UTC'):
     period_word = 'month' if monthly else 'week'
     headline = {'open_findings': now_numbers['open_findings'], 'open_issues': open_issues, 'exposed_hosts': now_numbers['exposed_hosts'], 'hosts': now_numbers['hosts'],
                 'heat': opened['heat'], 'heat_kinds': opened['by_kind'], 'new_findings': new_findings, 'new_worth_a_look': situations.new_worth_a_look(scope.ids, start, end), 'fixed': fixed,
-                'needs': host_groups['needs'], 'proven': host_groups['proven'], 'likely': host_groups['likely'], 'hygiene_high': host_groups['hygiene'],
+                'fixed_how': fixed_how, 'needs': host_groups['needs'], 'proven': host_groups['proven'], 'likely': host_groups['likely'], 'hygiene_high': host_groups['hygiene'],
                 'hygiene_open': hygiene['open'], 'compared': before is not None, 'compared_note': '' if before is not None else 'First report: no comparison yet',
                 'needs_prev': (before or {}).get('needs'), **{f'{k}_prev': (before or {}).get(k) for k in ('open_findings', 'exposed_hosts', 'hosts')}}
     return {
@@ -254,6 +306,8 @@ def build(scope, start, end, cadence, now, tz='UTC'):
         'period': {'start': start.isoformat(), 'end': end.isoformat(), 'label': label,
                    'short': label if label != report_schedule.period_label(start, end, tz) else report_schedule.short_label(start, end, tz)},
         'status': {k: clean(status[k], 400) for k in ('tone', 'pill', 'headline', 'sub', 'state')},
+        # the hosts behind each count of the status sentence, from the same ranking and rule (cveFeed.needs_now)
+        'needs_now': needs_now.build(scope.ids, base, ranking, org_slug=scope.org.slug if scope.kind == 'org' else None),
         'headline': headline, 'threats': threats, 'threats_more': more, 'threats_checked': checked, 'threats_note': note, 'threats_ok': ok,
         'threats_empty': '' if (threats or not ok) else (f"None of this {period_word}'s newly exploited or critical vulnerabilities were found on your hosts." + (f' We checked {checked}.' if checked else '')
                                                            if checked else f'No newly exploited or critical vulnerabilities were announced this {period_word}.'),
@@ -290,7 +344,7 @@ def _tiles(digest):
     return [{'label': 'Needs attention', 'value': f"{h['needs']:,}", 'delta': needs, 'tone': n_tone, 'note': f"host{'' if h['needs'] == 1 else 's'} to look at"},
             {'label': 'Hosts with open findings', 'value': f"{h['exposed_hosts']:,}", 'delta': facing, 'tone': e_tone, 'note': of_hosts},
             {'label': 'New issues worth a look', 'value': f"{h['new_worth_a_look']:,}", 'delta': '', 'tone': '', 'note': period},
-            {'label': f'Fixed {period}', 'value': f"{h['fixed']:,}", 'delta': '', 'tone': '', 'note': ''}]
+            {'label': f'Fixed {period}', 'value': f"{h['fixed']:,}", 'delta': '', 'tone': '', 'note': fixed_note(h.get('fixed_how') or {})}]
 
 
 def heat_line(digest):
@@ -301,30 +355,42 @@ def heat_line(digest):
     return [{'heat': key, 'text': f'{heat[key]:,} {name}' if heat[key] else f'No {name}', 'gloss': f'({gloss})' if heat[key] else ''} for key, name, gloss in spec]
 
 
-def totals_line(digest):
-    """The big totals as one quiet sentence, never a tile: "1,712 lower-priority items are tracked in cvENGINE (643 low-priority CVE matches and scanner
-    findings, 673 hygiene notes)"."""
+def totals_parts(digest):
+    """``(total, parts)``: the open items as the totals line says them, every part counted once: the CVE matches and scanner findings (the sum of the
+    heat line below it, which splits them into Fire, Smoke and Ice) and the hygiene notes. ``total`` is the sum of the parts, so the sentence always
+    adds up; it equals ``open_findings`` (the Overview's figure, ``tests/test_count_rules.py``)."""
     h = digest['headline']
-    total = h['open_findings']
+    findings = sum(h['heat'][k] for k in ('fire', 'smoke', 'ice'))
+    parts = []
+    if findings:
+        parts.append(f"{findings:,} CVE match{'' if findings == 1 else 'es'} and scanner finding{'' if findings == 1 else 's'}")
+    if h['hygiene_open']:
+        parts.append(f"{h['hygiene_open']:,} hygiene note{'' if h['hygiene_open'] == 1 else 's'}")
+    return findings + h['hygiene_open'], parts
+
+
+def totals_line(digest):
+    """The big totals as one quiet sentence, never a tile: "1,246 items are tracked in cvENGINE: 884 CVE matches and scanner findings and
+    362 hygiene notes." The parts add up to the total (``totals_parts``); "lower-priority items" when nothing needs a person."""
+    h = digest['headline']
+    total, parts = totals_parts(digest)
     if not total:
         return ''
     quiet = not (h['needs'] or h['heat']['fire'] or h['heat']['smoke'])
-    parts = []
-    if h['heat']['ice']:
-        parts.append(f"{h['heat']['ice']:,} low-priority CVE matches and scanner findings")
-    if h['hygiene_open']:
-        parts.append(f"{h['hygiene_open']:,} hygiene note{'' if h['hygiene_open'] == 1 else 's'}")
-    return f"{total:,} {'lower-priority ' if quiet else ''}item{'' if total == 1 else 's'} {'is' if total == 1 else 'are'} tracked in cvENGINE" + (f" ({', '.join(parts)})" if parts else '') + '.'
+    return (f"{total:,} {'lower-priority ' if quiet else ''}item{'' if total == 1 else 's'} {'is' if total == 1 else 'are'} tracked in cvENGINE"
+            + (f": {' and '.join(parts)}" if parts else '') + '.')
 
 
 def issues_line(digest):
-    """The open findings as distinct issues, beside the totals line: "1,712 findings in 310 distinct issues. Version-only matches on the same
-    product and version of one host are one fix, so they count as one issue." Empty when nothing is open (or the digest predates the figure)."""
+    """The same open items as distinct issues, the sentence after the totals line (which already gave their number, so it is not repeated): "They are
+    883 distinct issues. Version-only matches on the same product and version of one host are one fix, so they count as one issue." Empty when nothing
+    is open (or the digest predates the figure)."""
     from cveFeed import counts
     h = digest['headline']
     if not h.get('open_findings') or h.get('open_issues') is None:
         return ''
-    return f"{counts.issues_text(h['open_findings'], h['open_issues'])}. {counts.ISSUES_NOTE}"
+    issues = h['open_issues']
+    return f"{'It is' if h['open_findings'] == 1 else 'They are'} {issues:,} distinct issue{'' if issues == 1 else 's'}. {counts.ISSUES_NOTE}"
 
 
 def _preheader(digest):
