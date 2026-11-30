@@ -152,15 +152,43 @@ def _top_findings(scope, sources, base, now):
         else:
             title, project = _short_finding_title(rep.name), rep.target_domain.project
         total = row['g_hosts']
+        link = _finding_link(base, scope, kind, rep.pk, project)
         out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,
-                    'link': _finding_link(base, scope, kind, rep.pk, project)})
+                    'link': link, 'more_link': _group_link(base, scope, kind, qs, project, link) if total > len(hosts) else ''})
     return out
 
 
-def _new_hosts(scope, start, end):
+def _group_link(base, scope, kind, qs, project, fallback):
+    """A grouped row names FINDING_HOSTS_SHOWN hosts and counts the rest: its "+N more" opens the Findings list holding exactly the row's findings
+    (``?ids=``, ``cveFeed.alert_links``), or the row's first finding when there are too many to name in one link."""
+    from cveFeed import alert_links
+    pks = list(qs.order_by().values_list('pk', flat=True)[:alert_links.MAX_KEYS + 1])
+    value = alert_links.keys_value(**({'matches': pks} if kind == 'cve' else {'vulnerabilities': pks}))
+    if not value:
+        return fallback
+    href = alert_links.findings_href(project.slug if scope.kind == 'project' else None, value)
+    return f'{base}{href}' + (f'&org={quote(scope.org.slug, safe="")}' if scope.kind == 'org' else '')
+
+
+def _hosts_link(base, scope, keys, label):
+    """The Hosts page listing exactly the hosts ``keys`` ((project id, name) pairs) by name (``overview.hosts_href``), or '' when they cannot all be
+    listed in one link."""
+    slugs = {p.pk: p.slug for p in scope.projects}
+    pids = {pid for pid, _host in keys}
+    if not keys or not pids <= set(slugs):
+        return ''
+    one = len(pids) == 1
+    names = sorted({host if one else f'{slugs[pid]}/{host}' for pid, host in keys})
+    if len(names) > overview.LINK_NAMES or not all(overview._LINKABLE.match(host) for _pid, host in keys):
+        return ''
+    href = overview.hosts_href(slugs[next(iter(pids))] if one else overview.ALL_PROJECTS, names=','.join(names), label=clean(label, overview.LINK_LABEL))
+    return f'{base}{href}' if len(href) <= overview.LINK_CHARS else ''
+
+
+def _new_hosts(scope, start, end, base=''):
     from cveFeed.models import AssetChange
     new, gone = {}, set()
     labels = {p.pk: p.name for p in scope.projects}
@@ -173,7 +201,10 @@ def _new_hosts(scope, start, end):
             gone.add(key)
     gone -= set(new)  # a host that went away and came back in the same period is not "gone"
     ordered = sorted(new.items(), key=lambda kv: (kv[1].lower(), kv[0][0]))
-    return {'count': len(new), 'more': max(0, len(new) - NEW_HOSTS_SHOWN), 'gone': len(gone),
+    more = max(0, len(new) - NEW_HOSTS_SHOWN)
+    return {'count': len(new), 'more': more, 'gone': len(gone),
+            # the list names NEW_HOSTS_SHOWN: its "and N more" opens the Hosts page listing every new host
+            'link': _hosts_link(base, scope, [(pid, host) for (pid, _), host in ordered], 'New hosts of the period') if more else '',
             'names': [{'host': clean(host, 120), 'project': clean(labels.get(pid, ''), 80) if scope.kind == 'org' else ''} for (pid, _), host in ordered[:NEW_HOSTS_SHOWN]]}
 
 
@@ -196,6 +227,7 @@ def _two_sentences(text, limit=260):
 def _threat_item(group, base, monthly):
     """One email item from an ``overview.threat_groups`` group (see the module text)."""
     shown = group['hosts'][:HOSTS_SHOWN]
+    hosts_href = ((group.get('links') or {}).get('matched') or {}).get('href') or ''
     badges = [b['text'] for b in group['badges']]
     if group['confirmed']:
         badges.insert(1, f"Proven on {group['confirmed']:,} host{'' if group['confirmed'] == 1 else 's'}")
@@ -205,7 +237,7 @@ def _threat_item(group, base, monthly):
     return {'source': 'zero_wire' if group['link'] else 'cve', 'title': clean(group['title'], 200), 'summary': summary.replace(' this week', ' this month') if monthly else summary,
             'link': link, 'badges': badges, 'cves': [{'id': c, 'link': f'{base}/cve/cves/?id={quote(c, safe="")}'} for c in ids[:12]], 'cve_ids': ids[:12],
             'fixed_in': [clean(v, 60) for v in group['fixed_in'][:4]], 'hosts': [{'host': h['host'], 'project': h['project']} for h in shown],
-            'hosts_more': max(0, group['matched'] - len(shown)), 'hosts_total': group['matched'], 'unknown': group['product_only'] if group['matched'] else 0,
+            'hosts_more': max(0, group['matched'] - len(shown)), 'hosts_total': group['matched'], 'hosts_link': f'{base}{hosts_href}' if hosts_href else '', 'unknown': group['product_only'] if group['matched'] else 0,
             'proven': group['confirmed'], 'product': group['product']}
 
 
@@ -219,7 +251,14 @@ def _threats(scope, start, end, base, monthly):
         return [], 0, 0, '', False, []
     found = [e for e in entries if e['matched'] or e['confirmed']]  # only what is on a host of the scope: a product that merely runs somewhere is not news here
     names = {p.pk: p.name for p in scope.projects}
-    groups, _ = overview.threat_groups(found, names, len(scope.ids) > 1)
+    slugs = {p.pk: p.slug for p in scope.projects}
+
+    def links(live):  # each group's exact hosts on the Hosts page, so its "+N more hosts" opens every one of them (overview.host_links)
+        try:
+            overview.host_links(live, scope.ids, slugs)
+        except Exception:  # noqa: BLE001 - the item still shows its count, without the link
+            logging.getLogger(__name__).warning('could not link the vulnerabilities of the email to their hosts', exc_info=True)
+    groups, _ = overview.threat_groups(found, names, len(scope.ids) > 1, links=links)
     items = [_threat_item(g, base, monthly) for g in groups[:THREATS_SHOWN]]
     return items, max(0, len(groups) - THREATS_SHOWN), len(entries), note if items else '', True, groups
 
@@ -313,7 +352,7 @@ def build(scope, start, end, cadence, now, tz='UTC'):
                                                            if checked else f'No newly exploited or critical vulnerabilities were announced this {period_word}.'),
         'top_findings': _top_findings(scope, sources, base, now),
         'data_notices': feed_notice.notices_for(sources),  # the Greenbone Community Feed's ODbL notice when OpenVAS results are among the findings
-        'new_hosts': _new_hosts(scope, start, end), 'hygiene': hygiene, 'links': _links(scope, base),
+        'new_hosts': _new_hosts(scope, start, end, base), 'hygiene': hygiene, 'links': _links(scope, base),
         'instance': mailer._instance(mailer.row()), 'as_of': f'{local_end:%b} {local_end.day}, {local_end:%H:%M} ({tz})',
     }
 

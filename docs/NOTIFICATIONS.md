@@ -47,6 +47,12 @@ opens the all-projects view. The findings behind a link are stored as an `AlertL
 opens an empty list that says so. The filter only narrows the reader's own list: a link never shows a finding of a project its reader cannot see.
 Agents can read the same set with `list_findings` and its `alert` argument ([AGENT-API.md](AGENT-API.md)).
 
+The same rule holds for every line that names a few of a list. A host score line such as "12 CVE matches with unknown affected versions (CVE-a,
+CVE-b, CVE-c)" opens the Findings list holding exactly those 12 (`?ids=match-1,match-2,...`, at most 200 findings in one link), a Fix first row that
+names three of its hosts opens the Hosts page listing all of them (`?names=`), and in the weekly and monthly email each "+N more" (hosts under a
+vulnerability, hosts of a top finding, new hosts, more findings of a kind on a host) links to the full set. A set too large for one link opens the
+broader list it belongs to.
+
 ### Who gets it
 
 - The project's people: its members and the members of its organization, active, with an email address on their account.
