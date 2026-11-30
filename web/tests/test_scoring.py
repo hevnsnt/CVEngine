@@ -132,6 +132,8 @@ class RescoreTests(ChangeFixture, TestCase):
 		self.old = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=now, scan_status=2, tasks=[], results_dir='x')
 		self.new = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=now, scan_status=2, tasks=[], results_dir='x')
 		self.ip = IpAddress.objects.create(address='93.184.216.34')
+		from startScan.models import Port
+		self.ip.ports.add(Port.objects.create(number=443, service_name='https', state='open'))  # a scan saw it answer: exposure observed (10)
 		self.rows = []
 		for scan in (self.old, self.new):
 			sub = Subdomain.objects.create(name='www.ct.test', target_domain=self.domain, scan_history=scan)
@@ -216,13 +218,14 @@ class RescoreTests(ChangeFixture, TestCase):
 		self.assertEqual(scoring.rescore_hosts(self.project.id, ['WWW.ct.test', 'unknown.ct.test']), 1)
 		for row in self.rows:
 			row.refresh_from_db()
-			self.assertEqual(row.score, 40 + 15 + 15 + 10 + 10)  # fire CVE, open /admin, PII on a route, public IP, new this week
+			self.assertEqual(row.score, 40 + 15 + 15 + 10 + 10)  # fire CVE, open /admin, PII on a route, port 443 seen open on a public IP, new this week
 			self.assertIsNotNone(row.scored_at)
 		detail = {d['label']: d['points'] for d in self.rows[0].score_detail}
 		self.assertEqual(detail['Fire CVE match CVE-2099-5'], 40)
 		self.assertEqual(detail['Admin route /admin is open'], 15)
 		self.assertEqual(detail['Personal data served on /api'], 15)
 		self.assertEqual(detail['New this week'], 10)
+		self.assertEqual(detail['Internet-facing: 1 open port (443) observed'], 10)
 		self.assertEqual(HostState.objects.get(host='www.ct.test').score, 90)
 
 	def test_a_match_the_distribution_patched_scores_as_ice_like_heat_and_the_list(self):
