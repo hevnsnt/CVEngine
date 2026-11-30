@@ -211,6 +211,16 @@ ARTEFACT, CLEAN, UNSCREENED = 'artefact', 'clean', 'unscreened'
 UNSCREENED_TAG = 'unscreened-same-body'  # on a finding kept because the control read that would have told a catch-all page apart could not be made
 
 
+def screened(vuln):
+    """Take ``UNSCREENED_TAG`` off ``vuln``: a later run kept the same hit after its control read was made, so it is no longer held in the review
+    queue (``cveFeed.counts.held_q``) and counts as open work. Returns whether it was held."""
+    from startScan.models import VulnerabilityTags
+    held = list(VulnerabilityTags.objects.filter(name=UNSCREENED_TAG, vuln_tags=vuln))
+    if held:
+        vuln.tags.remove(*held)
+    return bool(held)
+
+
 class SameBody:
     """The same-body screen of one run: ``prefetch(lines)`` asks for the control read every line needs (one task for up to ten origins, each origin once),
     ``judge(line)`` is ``'artefact'`` (the host gives this answer to anything: set it aside), ``'clean'`` (it does not) or ``'unscreened'`` (the control
