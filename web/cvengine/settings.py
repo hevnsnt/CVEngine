@@ -241,6 +241,8 @@ STATICFILES_DIRS = [
 
 LOGIN_REQUIRED_IGNORE_VIEW_NAMES = [
     'login',
+    'oidc_start',  # single sign-on: the start link and the provider's return (tenancy/oidc_views.py)
+    'oidc_callback',
     'mfa_verify',
     'admin_login_redirect',
     'invite',
