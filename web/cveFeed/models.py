@@ -1231,6 +1231,9 @@ class RouteAuth(models.Model):
     evidence = models.JSONField(default=dict, blank=True)  # markers matched, www_authenticate, cookie names, bytes sampled
     # sensitive data seen in the sampled body: {type: {"count", "sample"}} with the sample already masked; never a raw value
     sensitive = models.JSONField(default=dict, blank=True)
+    # the values themselves of the personal data and internal kinds, {type: [{"value", "line"}]} (cveFeed.sensitive.split_items), encrypted like every
+    # stored secret and shown only in the route's finding detail; null on a row stored before 0201 (or by the previous release after a rollback)
+    sensitive_items = EncryptedJSONField(default=dict, blank=True, null=True)
     sensitive_score = models.IntegerField(default=0)
     content_type = models.CharField(max_length=100, blank=True, default="")
     retired_at = models.DateTimeField(null=True, blank=True)  # the route once answered and now says not found
@@ -2010,9 +2013,10 @@ class ProjectSettings(models.Model):
 
     project = models.OneToOneField("dashboard.Project", on_delete=models.CASCADE, related_name="cve_settings")
     sla_days = models.JSONField(default=dict, blank=True)  # only the severities changed from DEFAULT_SLA_DAYS
-    # host inventory reports (cveFeed.host_inventory): whether a report from a host nobody scans yet may add it to the project (off:
-    # it waits for an administrator to adopt it), and how old a report may get before it stops creating findings
-    inventory_create_hosts = models.BooleanField(default=False, db_default=False)
+    # host inventory reports (cveFeed.host_inventory): whether a report from a host nobody scans yet may add it to the project (on by default since
+    # 0200, within ``agentapi.inventory._may_create``'s checks; off: it waits for an administrator to adopt it), and how old a report may get before
+    # it stops creating findings. A project with no row reads the default.
+    inventory_create_hosts = models.BooleanField(default=True, db_default=True)
     inventory_stale_days = models.PositiveSmallIntegerField(default=14, db_default=14)
     # opt-in secret validation (cveFeed.secrets_validation): read-only identity checks of found credentials, by the built-in scanner only, never for a
     # project in a bug bounty engagement. Who switched it on, when, and the attestation they accepted, word for word
@@ -2219,7 +2223,7 @@ class TailscaleLink(models.Model):
     ROUTING_CHOICES = (("auto", "this server's tailscale sidecar"), ("host", "already routed (the Docker host is on the tailnet)"))
     routing = models.CharField(max_length=8, choices=ROUTING_CHOICES, default="auto")  # how scans reach the tailnet; "host" is the operator's word
     scan_reachable = models.BooleanField(default=False)  # the scanner can reach this tailnet (checked at each sync); only then may its devices be scanned
-    auto_scan = models.BooleanField(default=False)  # queue the normal pipeline for new and changed devices
+    auto_scan = models.BooleanField(default=True, db_default=True)  # queue the normal pipeline for new and changed devices; only ever when scan_reachable (on by default since 0200)
     max_devices = models.PositiveIntegerField(default=100)  # most devices one sync imports or queues; the rest follow on the next run
     only_tags = models.JSONField(default=list, blank=True)  # import only devices carrying one of these tags (empty: any)
     skip_tags = models.JSONField(default=list, blank=True)  # never import devices carrying one of these tags
@@ -2859,19 +2863,21 @@ class ReviewerSettings(models.Model):
     chooses a model per job ('' = ``claude-sonnet-5-5`` / ``claude-haiku-5-5`` on Anthropic, else the provider's own model), whether a false
     positive is closed or only recorded, the daily review cap and the UTC hours of the operations check. Instance-wide.
 
-    Both switches ship OFF: the review and the operations check are billed by the AI provider and ``auto_close`` lets the model close findings, so an
-    update never starts them. An administrator answers "Do you want AI validation?" (``cveFeed.setup_questions``) or changes them in Settings."""
+    The review ships OFF: the review and the operations check are billed by the AI provider, so an update never starts them. An administrator answers
+    "Do you want AI validation?" (``cveFeed.setup_questions``) or changes them in Settings. ``auto_close`` and ``host_review_auto_close`` ship ON (since
+    migration 0200): once the review runs, a high-confidence false positive that passes the server's own checks (``reviewer.close_gate``: no hard
+    evidence, nobody worked it, no planted text, no earlier real verdict) is closed, with its reason, and a person can reopen it. A person turns them off."""
 
     enabled = models.BooleanField(default=False)
     review_model = models.CharField(max_length=100, blank=True, default="")
     ops_model = models.CharField(max_length=100, blank=True, default="")
-    auto_close = models.BooleanField(default=False)
+    auto_close = models.BooleanField(default=True)
     review_daily_max = models.PositiveIntegerField(default=300)
     ops_hours = models.JSONField(default=list, blank=True)  # UTC hours; [] = the default (3, 9, 15, 21)
     last_ops_at = models.DateTimeField(null=True, blank=True)  # when the operations job last reported
     # the host review (cveFeed.host_review): one call per host state instead of one per finding. db_default: old code still inserting rows during an update
     host_review_enabled = models.BooleanField(default=False, db_default=False)  # OFF until a person switches it on in Settings: every review is a billed AI call
-    host_review_auto_close = models.BooleanField(default=False, db_default=False)  # a host review's false positive closes the finding by itself: off, a person decides (HV-1)
+    host_review_auto_close = models.BooleanField(default=True, db_default=True)  # a host review's high-confidence false positive closes the finding through close_gate (0200)
     host_review_daily_max = models.PositiveIntegerField(default=100, db_default=100)  # hosts reviewed a day, for the whole install
     host_review_auto_per_project_day = models.PositiveIntegerField(default=50, db_default=50)  # next steps a project's reviews start by themselves a day
     # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft

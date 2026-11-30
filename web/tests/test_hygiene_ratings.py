@@ -318,12 +318,17 @@ class DnsConsensusTests(Base):
 		"""the scanner library's email_findings with the resolvers its ``dns_askers`` builds (the installation's setting), over fake DNS objects."""
 		return lambda name: hygiene_harness.email_findings(name, fetch=lambda n: zone.get(n, []), mx=lambda n, t: t == 'MX', askers=hygiene_harness.scanner_hygiene.dns_askers(hy.confirm_resolvers()))
 
-	def test_by_default_no_third_party_resolver_is_asked_and_a_missing_record_needs_two_runs(self):
+	def test_by_default_two_public_resolvers_confirm_an_absence(self):
+		with mock.patch.dict('os.environ', {}):
+			os_environ_without('CVENGINE_HYGIENE_CONFIRM_RESOLVERS')
+			self.assertEqual(hy.confirm_resolvers(), ('1.1.1.1', '8.8.8.8'))
+			self.assertEqual([label for label, _ in hygiene_harness.scanner_hygiene.dns_askers(hy.confirm_resolvers())], ['system', '1.1.1.1', '8.8.8.8'])
+
+	def test_with_the_setting_empty_no_third_party_resolver_is_asked_and_a_missing_record_needs_two_runs(self):
 		zone = {'example.com': ['v=spf1 -all']}
 		system = FakeResolver(zone)
-		with mock.patch.dict('os.environ', {}), mock.patch.object(hygiene_harness.scanner_hygiene, '_resolver', return_value=system), \
+		with mock.patch.dict('os.environ', {'CVENGINE_HYGIENE_CONFIRM_RESOLVERS': ''}), mock.patch.object(hygiene_harness.scanner_hygiene, '_resolver', return_value=system), \
 				mock.patch('dns.resolver.Resolver', side_effect=AssertionError('no extra resolver may be built')) as extra:
-			os_environ_without('CVENGINE_HYGIENE_CONFIRM_RESOLVERS')
 			self.assertEqual(hy.confirm_resolvers(), ())
 			self.assertEqual([label for label, _ in hygiene_harness.scanner_hygiene.dns_askers(hy.confirm_resolvers())], ['system'])
 			row = self.sweep(self.real_dns_emailer(zone))['dmarc_missing']

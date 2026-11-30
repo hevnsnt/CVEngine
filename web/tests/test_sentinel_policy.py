@@ -42,6 +42,8 @@ class LightNucleiPolicyTests(DispatchBase):
 
     def setUp(self):
         super().setUp()
+        from dashboard.models import ScanPolicy
+        ScanPolicy.objects.create(allow_credential_checks=False)  # these tests start with credential checks off (on by default since dashboard 0042)
 
     def dispatched(self, kind, **kwargs):
         self.make_sentinel([kind])
@@ -78,11 +80,16 @@ class LightNucleiPolicyTests(DispatchBase):
                 self.assertEqual(target['etags'], ['dos', 'default-login', 'bruteforce'], kind)  # the tags no run runs: dos always, the credential tags unless a person allowed them
                 self.assertEqual(target['template_policy'], {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': 'index'}, kind)  # the Sentinel builds the set from the template index
 
-    def test_a_task_carries_allow_credential_checks_only_when_a_person_turned_it_on(self):
+    def test_a_task_carries_allow_credential_checks_only_while_the_switch_is_on(self):
         from dashboard.models import ScanPolicy
+        ScanPolicy.objects.all().delete()
+        for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
+            self.assertIs(dispatch._nuclei_target(kind, ['www.example.test'], {})['allow_credential_checks'], True, kind)  # the default: on
+        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=False)
         for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
             self.assertNotIn('allow_credential_checks', dispatch._nuclei_target(kind, ['www.example.test'], {}), kind)  # off: absent, an older Sentinel is the same
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
             self.assertIs(dispatch._nuclei_target(kind, ['www.example.test'], {})['allow_credential_checks'], True, kind)
         ScanPolicy.objects.update(allow_credential_checks=False)
@@ -100,7 +107,7 @@ class LightNucleiPolicyTests(DispatchBase):
         from dashboard.models import ScanPolicy
         with mock.patch('cveFeed.validation.all_templates_allowed', return_value=True):
             off = nuclei_scan.policy_rev()
-            ScanPolicy.objects.create(allow_credential_checks=True)
+            ScanPolicy.objects.update(allow_credential_checks=True)
             on = nuclei_scan.policy_rev()
         self.assertNotEqual(off, on)
         self.assertNotEqual(off, 'all-1')  # the pass that used to run default-login is not the one that ran before
@@ -590,6 +597,11 @@ class CredentialFilterGateTests(DispatchBase):
     """FA-2b: while "Allow checks that send credentials" is off, nuclei web work goes only to a Sentinel that says (``info.features``) it leaves those checks out. An older
     one (and an older built-in scanner image) gets none of it, keeps its other kinds, and the Sentinels page says why in plain words."""
 
+    def setUp(self):
+        super().setUp()
+        from dashboard.models import ScanPolicy
+        ScanPolicy.objects.create(allow_credential_checks=False)  # the gate under test applies while the switch is off (on by default since dashboard 0042)
+
     def sentinel(self, name, features=None, kinds=('nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'nuclei_validate', 'nmap')):
         user = User.objects.create_user(f'gate-{name}', password='x', is_superuser=True)
         token, _raw = create_token(user, f'gate-{name}')
@@ -616,7 +628,7 @@ class CredentialFilterGateTests(DispatchBase):
     def test_with_the_setting_on_an_old_sentinel_is_served_as_before(self):
         from dashboard.models import ScanPolicy
         old = self.sentinel('old')
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         self.assertIsNone(self.refusal(old))
 
     def test_the_work_goes_to_a_sentinel_that_qualifies_or_stays_due_never_to_the_old_one(self):
@@ -631,7 +643,7 @@ class CredentialFilterGateTests(DispatchBase):
         self.assertTrue(dispatch.any_scanner_for(self.project, 'nuclei_deep'))
         self.assertEqual(sb.capacity_state(self.project, 'nuclei_deep')['live'], 1)  # only the current one counts
         from dashboard.models import ScanPolicy
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         self.assertEqual(sb.capacity_state(self.project, 'nuclei_deep')['live'], 2)
 
     def poll(self, agent, kinds=None, wait=0):
@@ -680,7 +692,7 @@ class CredentialFilterGateTests(DispatchBase):
         from dashboard.models import ScanPolicy
         old = self.sentinel('old')
         task = self.task('nuclei_deep')
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         self.assertEqual(self.poll(old)['task']['id'], task.pk)
 
     def test_an_old_sentinel_is_not_woken_for_nuclei_web_work(self):
@@ -689,7 +701,7 @@ class CredentialFilterGateTests(DispatchBase):
         self.assertEqual({e.agent.pk for e in sb.eligible_sentinels(self.project, 'nuclei_deep', live_only=True)}, {current.pk})
         self.assertEqual({e.agent.pk for e in sb.eligible_sentinels(self.project, 'nmap', live_only=True)}, {old.pk, current.pk})
         from dashboard.models import ScanPolicy
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         self.assertEqual({e.agent.pk for e in sb.eligible_sentinels(self.project, 'nuclei_deep', live_only=True)}, {old.pk, current.pk})
 
     def test_an_older_built_in_scanner_image_is_the_same_case(self):
@@ -708,7 +720,7 @@ class CredentialFilterGateTests(DispatchBase):
         self.assertEqual(shown, {'declared': False, 'needed': True, 'note': note})
         self.assertEqual(broker.agent_dict(current)['credential_filter'], {'declared': True, 'needed': True, 'note': ''})
         from dashboard.models import ScanPolicy
-        ScanPolicy.objects.create(allow_credential_checks=True)
+        ScanPolicy.objects.update(allow_credential_checks=True)
         self.assertEqual(broker.agent_dict(old)['credential_filter']['note'], '')  # nothing to wait for once a person allowed them
         ScanPolicy.objects.update(allow_credential_checks=False)
         kinds = sb.kind_report(old)

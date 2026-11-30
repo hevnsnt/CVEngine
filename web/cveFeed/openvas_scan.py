@@ -1028,6 +1028,40 @@ def scanned_hosts(result):
     return {a for a in result.get('scanned_addresses') or [] if a not in unreached}
 
 
+_PORT_LOCATION = re.compile(r'^(\d{1,5})/(?:tcp|udp)$')
+
+
+def store_host_details(run, details, scanned):
+    """The application CPEs gvmd's detection recorded in a scanned host's Host Details (a Sentinel's ``host_details``, contract 12), stored as
+    first-party version readings of the host (``source_versions.store_openvas``: probe ``vsrc:openvas``, per port when the detail says where),
+    so CVE correlation reads a second, independent inventory. The OS CPE is kept with the readings' evidence. Returns how many hosts it stored for.
+    Never fatal."""
+    from cveFeed import source_versions
+    stored = 0
+    for item in details if isinstance(details, list) else []:
+        address = item.get('address') if isinstance(item, dict) else None
+        if not isinstance(address, str) or not any(_same_address(address, a) for a in scanned):
+            continue
+        for run_address, host in run.hosts.items():
+            if not _same_address(address, run_address):
+                continue
+            sub = _latest_row(run.project_id, host)
+            if sub is None:
+                continue
+            by_port = {}
+            for app in item.get('apps') or []:
+                found = _PORT_LOCATION.match(str(app.get('location') or ''))
+                by_port.setdefault(int(found.group(1)) if found and 0 < int(found.group(1)) < 65536 else 0, []).append(app.get('cpe'))
+            try:
+                if source_versions.store_openvas(sub, by_port, os_cpe=item.get('os_cpe') or ''):
+                    from cveFeed import probes
+                    probes.recorrelate(sub)
+                stored += 1
+            except Exception:  # noqa: BLE001 - the scan's own results stand without the inventory
+                logger.exception('could not store the OpenVAS host details of %s', host)
+    return stored
+
+
 def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
     """Observations, findings, evidence and resolutions for each host of ``run``, from already-fetched, already-parsed
     results (``items``, the shape ``sentinel_broker`` cleans a Sentinel's report into) and the set of addresses gvmd actually scanned. ``partial`` is a scan stopped at its time budget: what it found is kept, but it says nothing about
@@ -1190,6 +1224,9 @@ def poll_sentinel(run):
             activity.settle(entry, 'done', message=activity.diagnostic('OpenVAS Sentinel result import', exc))
             return {'run': run.pk, 'status': 'failed'}
         gone = [h for h in run.hosts.values() if h not in names]
+        details = store_host_details(run, result.get('host_details') or [], scanned_hosts(result))
+        if details:
+            summary['host_details'] = details
         if stale:
             summary['nvt_cache_stale'] = stale
         ledger.record(FAILED_SERVICE if stale else SERVICE, names, run.project_id)  # asked again once the Sentinel's gvmd is restarted

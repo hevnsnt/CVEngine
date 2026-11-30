@@ -57,7 +57,9 @@ QUEUE = 'testssl_queue'
 DEFAULT_MAX_TARGETS = 40
 FRESH_DAYS = 21  # an observation older than this is not carried onto a new scan's host row
 
-STARTTLS_PORTS = {25: 'smtp', 587: 'smtp', 143: 'imap', 110: 'pop3', 21: 'ftp', 389: 'ldap'}
+# STARTTLS by port: every protocol testssl.sh 3.2 speaks (postgres, mysql and xmpp TLS weaknesses were not seen before)
+STARTTLS_PORTS = {25: 'smtp', 587: 'smtp', 143: 'imap', 110: 'pop3', 21: 'ftp', 389: 'ldap', 5222: 'xmpp', 5269: 'xmpp-server',
+                  5432: 'postgres', 3306: 'mysql', 119: 'nntp', 4190: 'sieve', 24: 'lmtp', 6667: 'irc'}
 IMPLICIT_PORTS = (443, 8443, 9443, 993, 995, 465, 636)
 
 SEVERITY = {'LOW': 1, 'MEDIUM': 2, 'HIGH': 3, 'CRITICAL': 4}
@@ -79,7 +81,13 @@ CONFIG = {
     'cipherlist_LOW': 'offers low-strength ciphers', 'cipherlist_3DES_IDEA': 'offers 3DES or IDEA ciphers',
     'secure_renego': 'does not support secure renegotiation', 'FS': 'does not offer forward secrecy',
     'fallback_SCSV': 'does not support TLS_FALLBACK_SCSV', 'DH_groups': 'uses weak Diffie-Hellman parameters',
+    # the certificate (testssl.sh -S): the chain of trust, the host name match, revocation and the signature hash. Expiry is the hygiene check's.
+    'cert_chain_of_trust': 'serves a certificate chain that is not trusted', 'cert_trust': 'serves a certificate that does not match the host name',
+    'cert_ocspRevoked': 'serves a revoked certificate (OCSP)', 'cert_crlRevoked': 'serves a revoked certificate (CRL)',
+    'cert_revocation': 'serves a certificate without revocation information', 'cert_signatureAlgorithm': 'serves a certificate signed with MD5 or SHA-1',
 }
+# testssl.sh names the result of each certificate a server has with a postfix ("cert_trust <hostCert#1>"): the base id is the test
+_CERT_POSTFIX = re.compile(r'\s*<[^>]*>\s*$')
 GOOD = re.compile(r'^(not vulnerable|not offered|supported|ok\b)', re.I)
 PROTOCOL_IDS = ('TLS1', 'TLS1_1', 'TLS1_2', 'TLS1_3', 'SSLv2', 'SSLv3')
 # A listener that completes no handshake at all (every protocol "not offered"): testssl.sh still reports "no forward secrecy" and the other
@@ -125,6 +133,7 @@ def evaluate(items, where):
     result = Result()
     for item in items:
         test_id, level, text = str(item['id']), str(item.get('severity') or '').upper(), ' '.join(str(item.get('finding') or '').split())
+        test_id = _CERT_POSTFIX.sub('', test_id)
         if test_id in PROTOCOL_IDS:
             result.protocols[test_id] = 'offered' if text.lower().startswith('offered') else 'not offered'
         if test_id not in VULNS and test_id not in CONFIG:

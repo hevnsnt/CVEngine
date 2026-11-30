@@ -10,7 +10,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('cveFeed', '0200_secret_value_access'),
+        ('cveFeed', '0203_reviewer_closes_by_default'),
     ]
 
     operations = [

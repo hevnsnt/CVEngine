@@ -86,6 +86,10 @@ def _page(item):
     page = {'id': item['id'], 'outcome': outcome, 'reason': _text(item.get('reason'), 300), 'final_url': _text(item.get('final_url'), 2000),
             'status': status if isinstance(status, int) and not isinstance(status, bool) and 0 <= status <= 999 else None,
             'title': _text(item.get('title'), 300)}
+    from cveFeed import script_inventory
+    origins = script_inventory.clean(item.get('script_origins'))  # contract 12: every script origin the page asked for
+    if origins:
+        page['script_origins'] = origins
     if outcome == 'ok':
         image, why = _picture(item.get('image'))
         if why:

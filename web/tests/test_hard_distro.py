@@ -331,6 +331,17 @@ OSV_UBUNTU = {'id': 'UBUNTU-CVE-2024-6387', 'upstream': ['CVE-2024-6387'], 'affe
 	{'package': {'name': 'openssh', 'ecosystem': 'Ubuntu:Pro:18.04:LTS'}, 'ranges': []},
 	{'package': {'name': 'linux', 'ecosystem': 'Ubuntu:22.04:LTS'}, 'ranges': []}]}
 
+# Issue #985: CVE-2024-43394 is an Apache httpd flaw on Windows only. Canonical withdrew its UBUNTU-CVE record (the tracker says
+# apache2 on noble is not affected), and the withdrawn record still lists apache2 as affected from 0 with no fix in every release.
+OSV_UBUNTU_WITHDRAWN = {'id': 'UBUNTU-CVE-2024-43394', 'upstream': ['CVE-2024-43394'], 'withdrawn': '2025-07-15T12:00:00Z', 'affected': [
+	{'package': {'name': 'apache2', 'ecosystem': 'Ubuntu:22.04:LTS'}, 'ranges': [{'type': 'ECOSYSTEM', 'events': [{'introduced': '0'}]}]},
+	{'package': {'name': 'apache2', 'ecosystem': 'Ubuntu:24.04:LTS'}, 'ranges': [{'type': 'ECOSYSTEM', 'events': [{'introduced': '0'}]}]}]}
+
+# CVE-2024-6387's Ubuntu record as it would read with no fix yet, then the same record withdrawn.
+OSV_SSH_OPEN = {'id': 'UBUNTU-CVE-2024-6387', 'upstream': ['CVE-2024-6387'], 'affected': [
+	{'package': {'name': 'openssh', 'ecosystem': 'Ubuntu:22.04:LTS'}, 'ranges': [{'type': 'ECOSYSTEM', 'events': [{'introduced': '0'}]}]}]}
+OSV_SSH_WITHDRAWN = dict(OSV_SSH_OPEN, withdrawn='2026-10-08T00:00:00Z')
+
 
 class FakeFetcher:
 	def __init__(self, debian=DEBIAN_JSON, osv=None, fail=()):
@@ -407,6 +418,15 @@ class ParseSourcesTests(unittest.TestCase):
 			('22.04', 'openssh', 'CVE-2024-6387', '1:8.9p1-3ubuntu0.10', 'fixed'),
 			('24.04', 'openssh', 'CVE-2024-6387', '1:9.6p1-3ubuntu13.3', 'fixed')])
 
+	def test_a_withdrawn_record_gives_no_rows(self):
+		self.assertEqual(distro_sync.osv_fixes(OSV_UBUNTU_WITHDRAWN), [])
+		self.assertEqual(distro_sync.osv_withdrawn(OSV_UBUNTU_WITHDRAWN), 'CVE-2024-43394')
+		# the same record before it was withdrawn: a "vulnerable" row per release, which is what the sync stored
+		published = {k: v for k, v in OSV_UBUNTU_WITHDRAWN.items() if k != 'withdrawn'}
+		self.assertEqual({(r['release'], r['status']) for r in distro_sync.osv_fixes(published)}, {('22.04', 'vulnerable'), ('24.04', 'vulnerable')})
+		self.assertEqual(distro_sync.osv_withdrawn(published), '')
+		self.assertEqual(distro_sync.osv_withdrawn(dict(published, withdrawn='')), '')
+
 	def test_ecosystems(self):
 		self.assertEqual(distro_sync.parse_ecosystem('Ubuntu:22.04:LTS'), ('ubuntu', '22.04'))
 		self.assertEqual(distro_sync.parse_ecosystem('Debian:12'), ('debian', '12'))
@@ -441,6 +461,30 @@ class SyncRunTests(Fixture):
 		cve = CVEEntry.objects.get(cve_id='CVE-2024-6387')
 		(match,) = [m for m in self.correlate([cve], None) if m.cve_entry_id == cve.id]
 		self.assertEqual(match.distro_status, 'vulnerable')
+
+	def test_a_withdrawn_ubuntu_record_removes_its_rows_and_the_match_is_no_longer_confirmed(self):
+		self._matches()
+		distro_sync.sync_distro_fixes(FakeFetcher(osv={'UBUNTU-CVE-2024-6387': OSV_SSH_OPEN}))
+		self.assertTrue(DistroFix.objects.filter(distro='ubuntu', cve_id='CVE-2024-6387', status='vulnerable').exists())
+		cve = CVEEntry.objects.get(cve_id='CVE-2024-6387')
+		(match,) = [m for m in self.correlate([cve], None) if m.cve_entry_id == cve.id]
+		self.assertEqual(match.distro_status, 'vulnerable')  # what the reporter saw: the distribution rule confirms it
+		debian = DistroFix.objects.filter(distro='debian', cve_id='CVE-2024-6387').count()
+		DistroFix.objects.update(synced_at=timezone.now() - distro_sync.TTL - distro_sync.timedelta(hours=1))
+		result = distro_sync.sync_distro_fixes(FakeFetcher(osv={'UBUNTU-CVE-2024-6387': OSV_SSH_WITHDRAWN}))
+		self.assertEqual(result['sources']['osv'], 'ok')
+		self.assertEqual(result['withdrawn'], 1)
+		self.assertGreater(result['changed'], 0)  # so the task queues the re-correlation
+		self.assertFalse(DistroFix.objects.filter(distro='ubuntu', cve_id='CVE-2024-6387').exists())
+		self.assertEqual(DistroFix.objects.filter(distro='debian', cve_id='CVE-2024-6387').count(), debian)  # the tracker's rows stay
+		(match,) = [m for m in self.correlate([cve], None) if m.cve_entry_id == cve.id]
+		self.assertNotEqual(match.distro_status, 'vulnerable')
+
+	def test_a_withdrawn_record_read_first_time_stores_nothing(self):
+		self._matches()
+		result = distro_sync.sync_distro_fixes(FakeFetcher(osv={'UBUNTU-CVE-2024-6387': OSV_SSH_WITHDRAWN}))
+		self.assertEqual(result['sources']['osv'], 'ok')
+		self.assertFalse(DistroFix.objects.filter(distro='ubuntu').exists())
 
 	def test_an_unreachable_source_is_skipped_not_fatal(self):
 		self._matches()

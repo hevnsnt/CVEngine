@@ -1,8 +1,7 @@
 # Exposed secrets
 
 The Secrets page lists the API keys, tokens and private keys a project's pages and scripts serve, one row per secret however many places serve
-it. This page says how a found credential is checked, triaged and shown. The design history is in [SECRETS-PLAN.md](SECRETS-PLAN.md); the
-roadmap for connected sources (code, issue trackers, storage) is in KINGFISHER-PLAN.md (pull request #970).
+it. This page says how a found credential is checked, triaged and shown. The design history is in [SECRETS-PLAN.md](SECRETS-PLAN.md).
 
 ## How a found credential is triaged
 
