@@ -357,7 +357,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <thead><tr><th>Severity</th><th>Secret</th><th>Hosts</th><th>Status</th></tr></thead>
     <tbody>{% for s in r.secrets %}
       <tr><td><span class="sev s-{{ s.severity }}">{{ s.severity }}</span></td>
-        <td>{{ s.label }} <code>{{ s.masked }}</code> ({{ s.class }})<br><span class="mute small">{{ s.basis }}</span><br><span class="small pre"><b>Fix:</b> {{ s.remediation }}</span></td>
+        <td>{{ s.label }} <code>{{ s.masked }}</code> ({{ s.class }}){% if s.link %} <a class="small" href="{{ s.link }}">Open the finding</a>{% endif %}<br><span class="mute small">{{ s.basis }}</span><br><span class="small pre"><b>Fix:</b> {{ s.remediation }}</span></td>
         <td>{{ s.hosts }}</td><td>{{ s.status }}</td></tr>{% endfor %}
     </tbody>
   </table>

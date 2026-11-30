@@ -13,7 +13,7 @@ from django.dispatch import receiver
 from django.db.models import Value
 from django.db.models.functions import Lower, Now
 
-from cvengine.crypto_fields import ENCRYPTED_COLUMN_LENGTH, EncryptedCharField, EncryptedJSONField
+from cvengine.crypto_fields import ENCRYPTED_COLUMN_LENGTH, EncryptedCharField, EncryptedJSONField, EncryptedTextField
 from django.utils import timezone
 from targetApp.alias_note import ALIAS_MAX, NOTE_MAX
 from django.utils.dateparse import parse_datetime
@@ -2991,9 +2991,10 @@ class SecretFingerprintKey(models.Model):
 
 
 class SecretFinding(models.Model):
-    """One exposed secret of a project, however many hosts, URLs, scans and detectors saw it (docs/SECRETS-PLAN.md section 7). The value itself is
-    never stored: ``fingerprint`` is a keyed HMAC of it and ``masked`` its prefix and last four characters. Opt-in validation happens in the scanner
-    while it holds the value (cveFeed.secrets_validation), so nothing here needs it."""
+    """One exposed secret of a project, however many hosts, URLs, scans and detectors saw it (docs/SECRETS-PLAN.md section 7). ``fingerprint`` is a
+    keyed HMAC of the value (the row's identity) and ``masked`` its prefix and last four characters (what emails, reports and exports show);
+    ``value`` is the value itself, encrypted at rest with the field key, shown with a Copy button on the finding page and in the finding's API detail
+    to anyone who can see the finding. ``access`` is Kingfisher's access summary of a credential validated active (cveFeed.secret_triage)."""
 
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     domain = models.ForeignKey("targetApp.Domain", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")  # where it was first seen
@@ -3017,6 +3018,8 @@ class SecretFinding(models.Model):
     validation_outcome = models.CharField(max_length=20, blank=True, default="", db_default="")
     validated_at = models.DateTimeField(null=True, blank=True)
     validation_meta = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)  # allow-listed keys only, short strings (cveFeed.secrets_inventory.clean_meta)
+    access = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)  # cveFeed.secret_triage.clean_access
+    value = EncryptedTextField(null=True, blank=True)  # the secret itself, encrypted at rest (cvengine.crypto_fields); null for a row filed before it was kept
     first_seen = models.DateTimeField(default=timezone.now, db_default=Now())
     last_seen = models.DateTimeField(default=timezone.now, db_default=Now())
     occurrence_count = models.PositiveIntegerField(default=0, db_default=0)

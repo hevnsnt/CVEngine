@@ -5,11 +5,13 @@ Detectors feed it through ``record``:
 * the route check (``route_auth._persist``): the credentials ``sensitive.credential_values`` read in a body before it was dropped;
 * nuclei token templates and bbot's badsecrets and trufflehog modules (``take_from_finding`` and ``feed_finding``, called by
   ``cvengine.tasks.save_vulnerability``): the value is taken out of the finding, which keeps only its mask;
-* the ``secrets_scan`` Sentinel kind (``cveFeed.secrets_results``): Kingfisher's findings, and validation outcomes when the project opted in.
+* the ``secrets_scan`` Sentinel kind (``cveFeed.secrets_results``): Kingfisher's findings, their validation outcomes and the access summary of each
+  credential validated active.
 
-The value itself is never stored. ``fingerprint`` is a keyed HMAC-SHA256 of the normalised value, with an install key of its own
-(``SecretFingerprintKey``): not derived from SECRET_KEY or the field key, so rotating those never splits a row, and a database dump without the field
-key cannot confirm a guessed secret. ``masked`` is the format prefix and the last four characters.
+The value is stored in ``value``, encrypted at rest with the field key (``cvengine.crypto_fields``), for the team to copy from the finding page.
+``fingerprint`` (the row's identity) is a keyed HMAC-SHA256 of the normalised value, with an install key of its own (``SecretFingerprintKey``): not
+derived from SECRET_KEY or the field key, so rotating those never splits a row. ``masked`` is the format prefix and the last four characters, what
+emails, reports and exports show. ``cveFeed.secret_triage`` decides on every sighting whether the secret is Fire, high, or a false positive.
 """
 import hashlib
 import hmac
@@ -22,6 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from cveFeed import secret_triage
 from cveFeed import secrets_catalog as catalog
 
 logger = logging.getLogger(__name__)
@@ -112,8 +115,8 @@ def kind_of(row):
 
 
 def rate(row, now=None):
-    """Set ``severity`` and ``severity_basis`` of ``row`` from its kind, status, validation metadata and facts."""
-    row.severity, basis = catalog.severity(kind_of(row), row.status, row.validation_meta, row.facts, now=now)
+    """Set ``severity`` and ``severity_basis`` of ``row`` from its kind, status, validation metadata, access summary and facts."""
+    row.severity, basis = catalog.severity(kind_of(row), row.status, row.validation_meta, row.facts, now=now, access=row.access)
     row.severity_basis = basis[:300]
     return row
 
@@ -128,11 +131,12 @@ def _better(new, row):
 
 
 def record(project_id, *, host, url, source, rule_id, value, domain_id=None, scan_id=None, line=None, vulnerability_id=None, confidence='',
-           outcome='', meta=None, now=None, context=''):
+           outcome='', meta=None, now=None, context='', access=None):
     """File one sighting of ``value``: the inventory row (made or updated) and its occurrence at ``url``. Returns the row, or None when the value or
     the rule ID cannot be one (too short, too long, a malformed rule ID). ``outcome`` is Kingfisher's validation outcome, when it validated. ``context``
     is the text around the value, if the caller has it: it is masked here (``secrets_catalog.mask_context``) whatever the caller did, and dropped
-    when the value could still be read in it."""
+    when the value could still be read in it (the finding page puts the value back from ``value``). ``access`` is the access summary of a credential
+    the validation found active. The row's ``turned_fire`` says whether this sighting made it Fire (active with broad access) when it was not."""
     from cveFeed.models import SecretFinding, SecretOccurrence
     if source not in SOURCES or not catalog.rule_id_ok(rule_id) or not usable(value):
         return None
@@ -153,7 +157,7 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
                     row = SecretFinding.objects.create(project_id=project_id, domain_id=domain_id, fingerprint=fp, fp_version=FP_VERSION, provider=kind.provider,
                                         kind=kind.kind, klass=kind.klass, catalogued=kind.catalogued, rule_ids=[rule_id],
                                         masked=catalog.mask(value, kind.kind), length=len(value), confidence=confidence,
-                                        facts=catalog.facts(kind, value), first_seen=now, last_seen=now)
+                                        facts=catalog.facts(kind, value), first_seen=now, last_seen=now, value=value)
                 else:
                     if _better(kind, row):
                         row.provider, row.kind, row.klass, row.catalogued = kind.provider, kind.kind, kind.klass, kind.catalogued
@@ -166,15 +170,22 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
                     row.last_seen = now
                     if row.domain_id is None:
                         row.domain_id = domain_id
-                was_live = (not created) and row.status == 'live'
+                    if not row.value:
+                        row.value = value  # a row filed before the value was kept takes it at its next sighting
+                was_fire = (not created) and secret_triage.broad(row.status, row.access, row.validation_meta)
                 if outcome in catalog.OUTCOMES and outcome != 'not_attempted':
                     row.validation_outcome = outcome
                     row.validated_at = now
                     row.validation_meta = clean_meta(meta)
+                    row.access = secret_triage.clean_access(access) if outcome == 'verified_active' else {}
+                    if secret_triage.auto_closed(row):  # a new answer decides afresh what the triage closed (it closes it again if it still holds)
+                        row.status, row.status_note, row.status_at = 'unverified', '', now
                     row.status = catalog.status_after_validation(row.status, outcome)
+                secret_triage.apply(row, now=now)
                 rate(row, now=now)
                 row.save()
-                row.turned_live = row.status == 'live' and not was_live  # the emergency email path reads it (cveFeed.secrets_scan)
+                # the emergency email path reads it (cveFeed.secrets_scan): active with broad access now, and not before
+                row.turned_fire = secret_triage.broad(row.status, row.access, row.validation_meta) and not was_fire
                 # The occurrence row is locked while it is read, so a parallel ``retire_missing`` cannot retire it between this read and the save below.
                 occurrence, made = SecretOccurrence.objects.select_for_update().get_or_create(
                     finding=row, url=url, source=source, rule_id=rule_id,

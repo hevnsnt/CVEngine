@@ -1,39 +1,37 @@
-"""The heat of an exposed secret (docs/KINGFISHER-PLAN.md phase A): what a secret adds to a host's fire, smoke or ice, and the words that say why.
+"""The heat of an exposed secret: what a secret adds to a host's fire, smoke or ice, and the words that say why (cveFeed.secret_triage decides).
 
-A credential that a validation proved active is **fire**: anyone who reads the page can use it now. A secret no validation checked (validation
-off for the project, a rule with no reviewed validator, a provider switched off, a publishable key, an inconclusive answer) is never read as
-clean: it shows "Found, not tested. Rotate it." at smoke for a server secret and at ice for a browser key or an identifier. A credential the
-provider refused is ice ("rotate and remove it anyway"). A person's decision (public by design, accepted, revoked, false positive) and a secret no
-longer served add nothing.
+* A credential its provider confirmed active **with broad access** (rated critical) is **fire**: anyone who reads the page can use it now.
+* Any other active credential (rated high) is **smoke**.
+* A secret no check has answered yet is smoke for a server secret and ice for a browser key or an identifier.
+* A secret closed as a false positive (restricted or unusable: revoked or expired, a Google API key limited to its owner's referrer or app, a
+  publishable key), a person's decision and a secret no longer served add nothing.
 
-Every reason names the rule, where the secret was found (URL and line), the validator's outcome and when it was checked, and the mask; never the
-value. Host surfaces read ``reasons_for`` (one query for a whole page of hosts) and ``rank_for`` (the same answer as a number, for the database
-form of a host list's heat), so a host card, a list and the map agree.
+Every reason names the rule, where the secret was found (URL and line), the validator's outcome and when it was checked, and the mask (the value
+is on the finding page, behind its Copy button). Host surfaces read ``reasons_for`` (one query for a whole page of hosts) and ``rank_for`` (the
+same answer as a number, for the database form of a host list's heat), so a host card, a list and the map agree.
 """
 from cveFeed import secrets_catalog as catalog
 
 FIRE, SMOKE, ICE = 'fire', 'smoke', 'ice'
 RANK = {FIRE: 3, SMOKE: 2, ICE: 1}
-NOT_TESTED = 'Found, not tested. Rotate it.'
-REFUSED = 'The provider no longer accepts it. Rotate and remove it anyway.'
+NOT_CONFIRMED = 'Not confirmed by its provider yet: rotate it.'
 
 
-def heat(status, klass, severity=0):
-    """``(heat, verdict)`` of a secret in ``status`` of class ``klass``: ``(None, '')`` when it adds nothing to a host."""
+def heat(status, klass, severity=0, access=None, meta=None):
+    """``(heat, verdict)`` of a secret in ``status`` of class ``klass`` rated ``severity``: ``(None, '')`` when it adds nothing to a host."""
+    from cveFeed import secret_triage
     if not catalog.counts(status):
         return None, ''
     if status == 'live':
-        if klass == 'P':  # a browser key is never validated now; an older answer keeps the level the catalogue gave it
-            return (SMOKE if (severity or 0) >= 2 else ICE), 'Validated active: a browser key, check its restrictions at the provider.'
-        return FIRE, 'Live credential: validated active. Rotate it now.'
-    if status == 'inactive':
-        return ICE, REFUSED
-    return (SMOKE if klass == 'S' else ICE), NOT_TESTED
+        words = secret_triage.verdict(status, klass, severity, access, meta)
+        return (FIRE if (severity or 0) >= catalog.LEVELS.index('critical') else SMOKE), words
+    words = secret_triage.verdict(status, klass, severity, access, meta) or NOT_CONFIRMED
+    return (SMOKE if klass == 'S' else ICE), words
 
 
 def verdict(row):
     """The one-line verdict of an inventory row (``SecretFinding``) for the Secrets page and the API."""
-    return heat(row.status, row.klass, row.severity)[1]
+    return heat(row.status, row.klass, row.severity, row.access, row.validation_meta)[1]
 
 
 def _when(value):
@@ -43,7 +41,7 @@ def _when(value):
 def reason(row):
     """A heat reason in the shape of the host card's (``agentapi.services._heat_reasons``) from one occurrence ``row`` (the values of
     ``reasons_for``), or None when it adds nothing."""
-    temp, words = heat(row['finding__status'], row['finding__klass'], row['finding__severity'])
+    temp, words = heat(row['finding__status'], row['finding__klass'], row['finding__severity'], row['finding__access'], row['finding__validation_meta'])
     if temp is None:
         return None
     label = catalog.Kind(row['finding__provider'], row['finding__kind'], row['finding__klass'], '').label
@@ -60,7 +58,8 @@ def reason(row):
 
 
 _FIELDS = ('host', 'url', 'line', 'rule_id', 'finding_id', 'finding__status', 'finding__klass', 'finding__severity', 'finding__provider',
-           'finding__kind', 'finding__masked', 'finding__rule_ids', 'finding__validation_outcome', 'finding__validated_at', 'project_id')
+           'finding__kind', 'finding__masked', 'finding__rule_ids', 'finding__validation_outcome', 'finding__validated_at', 'project_id',
+           'finding__access', 'finding__validation_meta')
 
 
 def reasons_for(pairs):

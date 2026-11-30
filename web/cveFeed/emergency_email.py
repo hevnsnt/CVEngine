@@ -54,8 +54,8 @@ REASONS = {
     'confirmed': 'New evidence confirmed the flaw on these hosts, so they are now fire.',
     'turned_hot': 'The CVE just joined the CISA KEV list or gained a known exploit, and it was already proven on these hosts.',
     'template': 'A template test confirmed these hosts are vulnerable.',
-    'secret': ('A credential these hosts serve was validated active by the service that issued it: anyone who reads the page can use it. '
-               'Rotate it at the provider now, then remove it from what the site serves.'),
+    'secret': ('A credential these hosts serve was validated active by the service that issued it, with broad access (admin, writes or reads of '
+               'sensitive data): anyone who reads the page can use it. Rotate it at the provider now, then remove it from what the site serves.'),
 }
 _SAFE = re.compile(r'[^A-Za-z0-9.:_-]')
 _LABEL = re.compile(r'[\x00-\x1f\x7f]+')
@@ -142,15 +142,18 @@ def record_hits(hits):
 
 
 def record_secrets(project_id, secrets):
-    """Record credentials that just turned live (``secrets``: (kind, checked at, hosts) each, from ``cveFeed.secrets_scan``) as one event of kind
-    ``secret`` for the project. ``cve_ids`` then holds the credential kinds (``github-pat``), never a value or a mask. A secret turns live once,
-    so it is emailed once; a person's later decision does not email. Never raises."""
+    """Record credentials that just turned Fire (active with broad access, ``cveFeed.secret_triage``; ``secrets``: (inventory row, hosts) each, from
+    ``cveFeed.secrets_scan``) as one event of kind ``secret`` for the project. ``cve_ids`` then holds one line per credential: its kind, its masked
+    value and ``#<inventory id>`` (the link to the finding), never the value. A credential turns Fire once, so it is emailed once. Never raises."""
     try:
-        triples = [(project_id, str(kind or 'credential'), host) for kind, _when, hosts in secrets or () for host in hosts or ()]
+        triples = [(project_id, f'{row.kind} {row.masked} #{row.pk}'[:120], host) for row, hosts in secrets or () for host in hosts or ()]
         return _store('secret', triples)
     except Exception as exc:  # noqa: BLE001
         logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
         return 0
+
+
+_SECRET_ID = re.compile(r'#(\d+)$')
 
 
 # Who gets it.
@@ -271,8 +274,9 @@ def content(project, events):
     name = _label(project.name)
     hosts_word = f'{host_total} host{"" if host_total == 1 else "s"}'
     secret = all(e.kind == 'secret' for e in events)
-    if secret:
-        kinds = f'{cve_total} live credential{"" if cve_total == 1 else "s"}' if cve_total != 1 else f'a live {_clean(cves[0])}'
+    if secret:  # each line is "<kind> <masked value> #<id>": the mask and a link to the finding, never the value
+        first = _label(_SECRET_ID.sub('', cves[0]).strip(), 100) if cves else 'credential'
+        kinds = f'{cve_total} live credentials with broad access' if cve_total != 1 else f'a live {first} with broad access'
         subject = f'Emergency: {kinds} on {hosts_word} in {name}'
         headline = f'{kinds[:1].upper() + kinds[1:]} on {hosts_word}'
         reasons = [REASONS['secret']]
@@ -289,11 +293,14 @@ def content(project, events):
         headline = f'{cve_total} fire-tier CVEs on {hosts_word}'
         reasons = [REASONS.get(events[0].kind, '')]
     flags = [text for on, text in ((any(e.kev for e in events), 'On the CISA KEV list'), (any(e.exploit for e in events), 'Known exploit')) if on]
-    shown_cves, more_cves = _more([_clean(c) for c in cves], cve_total)
+    shown_cves, more_cves = _more([_label(_SECRET_ID.sub('', c).strip(), 100) if secret else _clean(c) for c in cves], cve_total)
     shown_hosts, more_hosts = _more([_clean(h, 200) for h in hosts], host_total)
     from urllib.parse import quote
+
+    from cveFeed import secret_triage
     base = mailer.base_url()
-    link = (f'{base}/cve/{quote(project.slug)}/secrets/' if secret else
+    found = _SECRET_ID.search(cves[0]) if secret and cve_total == 1 else None
+    link = (secret_triage.link(project.slug, int(found.group(1)), base) if found else f'{base}/cve/{quote(project.slug)}/secrets/' if secret else
             f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else ''))
     return {'subject': _label(subject, 200), 'headline': headline, 'project': name, 'reasons': [r for r in reasons if r], 'flags': flags,
             'cves': shown_cves, 'more_cves': more_cves, 'hosts': shown_hosts, 'more_hosts': more_hosts, 'link': link,

@@ -99,17 +99,19 @@ The policy decides what a finding is worth, not what is looked for. Auto-fire, t
 ## Exposed secrets
 
 An exposed secret (the Secrets page) carries a heat of its own, and a host shows the hottest of its CVE matches, its scanner findings and its
-secrets (`cveFeed/secret_heat.py`):
+secrets (`cveFeed/secret_heat.py`, decided by `cveFeed/secret_triage.py`). Every credential a scan finds is checked with the service that issued
+it, by default ([SECRETS.md](SECRETS.md)):
 
-- a credential that the service which issued it confirmed active (a project that switched on secret validation) is **fire**: anyone who reads the
-  page can use it now;
-- a secret nobody checked (validation off, no reviewed validator for its kind, the provider's check switched off, a browser key, an inconclusive
-  answer) says **"Found, not tested. Rotate it."**: smoke for a server secret, ice for a browser key or an identifier. It is never read as clean;
-- a credential the provider refused is ice ("rotate and remove it anyway");
-- a person's decision (public by design, accepted, revoked, false positive) and a secret no longer served add nothing.
+| The check says | Heat | Severity | On the Secrets page |
+|---|---|---|---|
+| Active, with broad access (admin or privilege escalation permissions, writes or reads of sensitive data, Kingfisher's capability risk high or critical, or a Google API key with no restriction that reaches a billable API) | **Fire** | critical | open; an emergency email goes out |
+| Active, any other access (read only, or the access could not be mapped) | Smoke | high | open |
+| Not confirmed by its provider yet ("Not confirmed by its provider yet: rotate it.") | smoke for a server secret, ice for a browser key or an identifier | by its kind | open |
+| Restricted or unusable: revoked or expired, a Google API key limited to its owner's referrer, address or app, an expired token, a publishable key with nothing to check | none | | closed as a false positive: not shown in the open list, not counted, not scored, not in Situations, not emailed; kept in the closed list with the reason |
 
-The host's reasons name the rule, the URL and line it was found at, the validator's outcome and when it was checked, and the mask; never the
-value. A credential that turns live also sends an emergency email ([NOTIFICATIONS.md](NOTIFICATIONS.md)).
+A person's decision (public by design, accepted, revoked, false positive) and a secret no longer served add nothing. The host's reasons name the
+rule, the URL and line it was found at, the check's outcome and when it ran, the permission level, and the mask; the value is on the secret's
+page, behind its Copy button.
 
 ## Setting a heat by hand
 

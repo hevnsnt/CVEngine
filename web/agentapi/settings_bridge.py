@@ -174,8 +174,7 @@ AGENT_CANNOT_DISABLE = {'ai': ('use_bulk_model',)}
 # Tunables an agent may only lower: every cap (``caution='cap'``, which includes each AI spend cap) and the two switches that widen what is scanned or sent.
 # ``validate_min_gap_hours`` is the other way round (a shorter gap spends more), so an agent may only raise it. A cap of 0 turns the pacing off: more, not less.
 TUNABLE_ONLY_RAISE = ('validate_min_gap_hours',)
-TUNABLE_SWITCHES = ('planner_enabled', 'sentinel_bbot_keys', 'secrets_check_aws', 'secrets_check_github', 'secrets_check_gitlab', 'secrets_check_slack',
-                    'secrets_check_sendgrid')
+TUNABLE_SWITCHES = ('planner_enabled', 'sentinel_bbot_keys')
 TUNABLE_ZERO_IS_UNLIMITED = ()
 # Lists that decide what is scanned, with which way narrows them (FB-5): an ``only`` list lets less through the fewer entries it has (and an empty one lets everything
 # through), a ``skip`` list the more entries it has. {entry: {field: 'only' | 'skip'}}

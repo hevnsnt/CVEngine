@@ -81,10 +81,6 @@ GROUPS = [
           'The API keys a project stores for discovery (Shodan and the like) live encrypted on this server. A Sentinel enrolled on this instance can be sent them, once per '
           'discovery task and for that project only, so discovery of a project with keys can run there. 0 keeps them on this server: only the built-in scanner '
           'ever sees them. A single Sentinel can also opt out on the Sentinels page.'),
-    Group('secret_checks', 'Secret checks',
-          'A project that switched on secret validation sends each credential its scan finds, once, to the service that issued it, to learn '
-          'whether it still works (a read-only identity call, from the built-in scanner only). Each switch below turns one provider\'s check off '
-          'for every project at once (0). A secret that is not checked shows "Found, not tested. Rotate it." Browser keys are never checked.'),
 ]
 
 TUNABLES = [
@@ -198,36 +194,6 @@ TUNABLES = [
             'Off (0): the keys never leave this server and only the built-in scanner runs such a discovery. In .env it is CVENGINE_SENTINEL_BBOT_KEYS=0 or 1.',
             'discovery_keys', 'CVENGINE_SENTINEL_BBOT_KEYS', 1, 0, 1, '1 on, 0 off',
             note='Applies from the next discovery task a Sentinel claims; a key already sent stays on that Sentinel until its task ends',
-            auto_tunable=False, env_choices={'on': 1, 'off': 0, 'true': 1, 'false': 0}),
-    Tunable('secrets_check_aws', 'Check AWS access keys (1 on, 0 off)',
-            'On (1, the default): in a project that switched on secret validation, a found credential of this kind is sent once to its provider (STS GetCallerIdentity: the account and identity of the key pair). '
-            'Off (0): never sent; it shows "Found, not tested. Rotate it." In .env it is CVENGINE_SECRETS_CHECK_AWS=0 or 1.',
-            'secret_checks', 'CVENGINE_SECRETS_CHECK_AWS', 1, 0, 1, '1 on, 0 off',
-            note='Applies from the next validating secrets scan',
-            auto_tunable=False, env_choices={'on': 1, 'off': 0, 'true': 1, 'false': 0}),
-    Tunable('secrets_check_github', 'Check GitHub tokens (1 on, 0 off)',
-            'On (1, the default): in a project that switched on secret validation, a found credential of this kind is sent once to its provider (GET /user: who the token belongs to). '
-            'Off (0): never sent; it shows "Found, not tested. Rotate it." In .env it is CVENGINE_SECRETS_CHECK_GITHUB=0 or 1.',
-            'secret_checks', 'CVENGINE_SECRETS_CHECK_GITHUB', 1, 0, 1, '1 on, 0 off',
-            note='Applies from the next validating secrets scan',
-            auto_tunable=False, env_choices={'on': 1, 'off': 0, 'true': 1, 'false': 0}),
-    Tunable('secrets_check_gitlab', 'Check GitLab tokens (1 on, 0 off)',
-            'On (1, the default): in a project that switched on secret validation, a found credential of this kind is sent once to its provider (GET /personal_access_tokens/self: the name and scopes of the token). '
-            'Off (0): never sent; it shows "Found, not tested. Rotate it." In .env it is CVENGINE_SECRETS_CHECK_GITLAB=0 or 1.',
-            'secret_checks', 'CVENGINE_SECRETS_CHECK_GITLAB', 1, 0, 1, '1 on, 0 off',
-            note='Applies from the next validating secrets scan',
-            auto_tunable=False, env_choices={'on': 1, 'off': 0, 'true': 1, 'false': 0}),
-    Tunable('secrets_check_slack', 'Check Slack tokens (1 on, 0 off)',
-            'On (1, the default): in a project that switched on secret validation, a found credential of this kind is sent once to its provider (auth.test: the workspace and user of the token). '
-            'Off (0): never sent; it shows "Found, not tested. Rotate it." In .env it is CVENGINE_SECRETS_CHECK_SLACK=0 or 1.',
-            'secret_checks', 'CVENGINE_SECRETS_CHECK_SLACK', 1, 0, 1, '1 on, 0 off',
-            note='Applies from the next validating secrets scan',
-            auto_tunable=False, env_choices={'on': 1, 'off': 0, 'true': 1, 'false': 0}),
-    Tunable('secrets_check_sendgrid', 'Check SendGrid keys (1 on, 0 off)',
-            'On (1, the default): in a project that switched on secret validation, a found credential of this kind is sent once to its provider (GET /v3/scopes: the scopes of the key). '
-            'Off (0): never sent; it shows "Found, not tested. Rotate it." In .env it is CVENGINE_SECRETS_CHECK_SENDGRID=0 or 1.',
-            'secret_checks', 'CVENGINE_SECRETS_CHECK_SENDGRID', 1, 0, 1, '1 on, 0 off',
-            note='Applies from the next validating secrets scan',
             auto_tunable=False, env_choices={'on': 1, 'off': 0, 'true': 1, 'false': 0}),
 ]
 BY_KEY = {t.key: t for t in TUNABLES}

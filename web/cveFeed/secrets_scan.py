@@ -15,7 +15,7 @@ What comes back (``agentapi.sentinel_broker`` cleaned and bound it to the task f
 * storage and database references as ``ResourceRef`` rows, which the bucket sweep checks (``cveFeed.bucket_scan``);
 * a source map that is served as the hygiene finding ``src_sourcemap_public`` (info, low when it embeds the sources).
 
-Validation (``cveFeed.secrets_validation``) only for a project that opted in, by the built-in scanner only, for hosts the gate allows.
+Validation (``cveFeed.secrets_validation``) by default, on any Sentinel, for hosts the gate allows (never a bug bounty project).
 """
 import logging
 from urllib.parse import urlsplit
@@ -82,14 +82,14 @@ def plan(project, domain_id=None, hosts=None, force=False):
     return keep
 
 
-def build_target(hosts, plan_rows, exclusions_list, validate=False, rules=None):
+def build_target(hosts, plan_rows, exclusions_list, validate=False):
     """The ``secrets_scan`` target of one task: the hosts, the scope (only the batch's own hosts may be fetched), the limits, the validation half
     and the rules half. Every value is built here, never taken from a scanned host."""
     from cveFeed import secret_rules, secrets_validation
     return {'hosts': [{'host': h, 'urls': plan_rows[h]['urls'][:MAX_URLS], 'script_urls': plan_rows[h]['script_urls'][:MAX_SCRIPT_URLS]}
                       for h in hosts],
             'scope': {'names': list(hosts), 'exclusions': sorted(exclusions_list)[:MAX_EXCLUSIONS]},
-            'limits': dict(LIMITS), **secrets_validation.target_fields(validate, rules), **secret_rules.target_fields()}
+            'limits': dict(LIMITS), **secrets_validation.target_fields(validate), **secret_rules.target_fields()}
 
 
 def _batches(hosts):
@@ -129,10 +129,8 @@ def run_for_scan(scan_id, force=False, dispatch=None):
 def _send(project, domain, scan, rows, dispatch, force, summary):
     """Send the planned ``rows`` (``plan``) of ``domain`` in tasks of at most ``MAX_HOSTS`` hosts and file what comes back, as the stage does: validation only
     where ``secrets_validation.plan`` allows it. ``scan`` is the scan the tasks belong to (None for the work planner's, which has none). Adds to ``summary``."""
-    from agentapi import sentinel_broker
     from cveFeed import exclusions, ledger, secrets_validation
-    builtin = sentinel_broker.any_scanner_for(project, KIND, builtin_only=True)
-    validate, validating = secrets_validation.plan(project.pk, sorted(rows), builtin, force=force)
+    validate, validating = secrets_validation.plan(project.pk, sorted(rows), True, force=force)  # any Sentinel validates
     banned = exclusions.excluded_names(project.pk)
     batches = [(b, True) for b in _batches(sorted(validating))] + [(b, False) for b in _batches(sorted(set(rows) - set(validating)))]
     with ledger.claim_many(f'{SERVICE}@{project.pk}', sorted(rows)) as won:
@@ -141,10 +139,9 @@ def _send(project, domain, scan, rows, dispatch, force, summary):
             hosts = [h for h in hosts if ledger._norm(h) in won]
             if not hosts:
                 continue
-            target = build_target(hosts, rows, banned, validate=validating_batch,
-                                  rules=secrets_validation.batch_rules(project.pk, hosts, force=force) if validating_batch else None)
+            target = build_target(hosts, rows, banned, validate=validating_batch)
             if target['validate']:
-                secrets_validation.audit_requested(project, hosts, rules=target['validate_rules'])
+                secrets_validation.audit_requested(project, hosts)
             result = dispatch(project, target, hosts, scan)
             summary['tasks'] += 1
             if result is None or result.get('outcome') != 'done':
@@ -182,8 +179,9 @@ def run_for_hosts(project, domain, hosts, dispatch=None, priority=1):
 
 
 def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
-    """A validation a person asked for (``agentapi.secrets_api.request_validation``): the named hosts read again by the built-in scanner with
-    ``validate: true``, whatever the ledgers say. Every lock is checked again here, at run time. Returns the summary of ``run_for_scan``."""
+    """A validation a person asked for (``agentapi.secrets_api.request_validation``) or the update's re-check (``recheck_secrets``): the named
+    hosts read again by a Sentinel with ``validate: true``, whatever the ledgers say. The bug bounty gate is checked again here, at run time.
+    Returns the summary of ``run_for_scan``."""
     from django.contrib.auth import get_user_model
 
     from agentapi import sentinel_broker, sentinel_dispatch
@@ -193,8 +191,8 @@ def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
     project = Project.objects.select_related('org').get(pk=project_id)
     user = get_user_model().objects.filter(pk=user_id).first() if user_id else None
     summary = {'hosts': 0, 'tasks': 0, 'findings': 0, 'secrets': 0, 'waiting': 0}
-    builtin = dispatch is not None or sentinel_broker.any_scanner_for(project, KIND, builtin_only=True)
-    validate, allowed = secrets_validation.plan(project.pk, list(hosts or ()), builtin, force=True)
+    available = dispatch is not None or sentinel_broker.any_scanner_for(project, KIND)
+    validate, allowed = secrets_validation.plan(project.pk, list(hosts or ()), available, force=True)
     if not validate:
         return {**summary, 'skipped': secrets_validation.blocked_reason(project.pk) or 'no host may be validated now'}
     rows = plan(project.pk, hosts=allowed, force=True)
@@ -209,10 +207,7 @@ def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
         domain = Domain.objects.get(pk=domain_id)
         for batch in _batches(sorted(names)):
             target = build_target(batch, rows, banned, validate=True)
-            if not target['validate']:
-                summary['skipped'] = secrets_validation.blocked_reason(project.pk) or 'no provider check is switched on'
-                break
-            secrets_validation.audit_requested(project, batch, user=user, rules=target['validate_rules'])
+            secrets_validation.audit_requested(project, batch, user=user)
             result = dispatch(project, target, batch, None)
             summary['tasks'] += 1
             if result is None or result.get('outcome') != 'done':
@@ -270,7 +265,7 @@ def _persist(project, domain, scan_id, target, result, now=None, user=None):
     pairs = _aws_pairs(findings)
     paired_keys = {id(k) for k in pairs.values()}
     seen = {f['url']: set() for f in result.get('fetched') or []}
-    filed, validated, turned_live = {}, False, {}
+    filed, validated, turned_fire = {}, False, {}
     for f in findings:
         if id(f) in paired_keys:
             continue  # filed with its secret key
@@ -279,7 +274,8 @@ def _persist(project, domain, scan_id, target, result, now=None, user=None):
         outcome = secrets_validation.allowed_outcome(judged['rule_id'], (judged.get('validation') or {}).get('outcome'), validating)
         row = secrets_inventory.record(project.pk, host=_host_of(f['url']), url=f['url'], source='kingfisher', rule_id=f['rule_id'], value=f['secret'],
                                        domain_id=domain.pk, scan_id=scan_id, line=f.get('line'), confidence=f.get('confidence') or '',
-                                       outcome=outcome, meta=judged.get('validation_meta'), now=now, context=f.get('context') or '')
+                                       outcome=outcome, meta=judged.get('validation_meta'), now=now, context=f.get('context') or '',
+                                       access=judged.get('access'))
         if row is None:
             continue
         if key is not None and AWS_KEY_RULE not in row.rule_ids:
@@ -290,17 +286,17 @@ def _persist(project, domain, scan_id, target, result, now=None, user=None):
         if outcome != 'not_attempted':
             validated = True
             secrets_validation.audit_result(project, row, judged['rule_id'], outcome, user=user)
-        if getattr(row, 'turned_live', False):
-            turned_live.setdefault(row.pk, (row, set()))[1].add(_host_of(f['url']))
+        if getattr(row, 'turned_fire', False):
+            turned_fire.setdefault(row.pk, (row, set()))[1].add(_host_of(f['url']))
     secrets_inventory.retire_missing(project.pk, 'kingfisher', seen, now=now)
     _store_references(project, domain, result.get('references') or [], now)
     _store_sourcemaps(domain, result.get('fetched') or [], target)
     if filed:
         from cveFeed import scoring
         scoring.rescore_quietly(project.pk, sorted({_host_of(f['url']) for f in findings}))
-    if turned_live:
+    if turned_fire:  # an active credential with broad access: the emergency email (masked value and a link to the finding, never the value)
         from cveFeed import emergency_email
-        emergency_email.record_secrets(project.pk, [(row.kind, row.validated_at, sorted(hosts)) for row, hosts in turned_live.values()])
+        emergency_email.record_secrets(project.pk, [(row, sorted(hosts)) for row, hosts in turned_fire.values()])
     return {'findings': len(findings), 'secrets': len(filed), 'validated': validated}
 
 
@@ -411,6 +407,10 @@ def clean_result(body, task_target=None):
         meta = secrets_inventory.clean_meta(item.get('validation_meta'))
         if meta:
             row['validation_meta'] = meta
+        from cveFeed import secret_triage
+        access = secret_triage.clean_access(item.get('access'))  # contract 12: the access summary of a credential validated active
+        if access:
+            row['access'] = access
         context = catalog.clean_context(item.get('context'))  # optional, masked by the Sentinel; masked again with the value in hand when it is filed (secrets_inventory.record)
         if context:
             row['context'] = context

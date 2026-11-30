@@ -118,4 +118,3 @@ registerTunableGroup("retention", "Data retention");
 registerTunableGroup("planner", "Work planner");
 registerTunableGroup("heat", "Heat policy");
 registerTunableGroup("discovery_keys", "Discovery API keys");
-registerTunableGroup("secret_checks", "Secret checks");
