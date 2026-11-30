@@ -99,32 +99,56 @@ def _short_finding_title(title):
 
 
 def _tier(kind, disputed):
-    """The Situations tier of a CVE match or scanner finding row of the Findings page's set, in SQL (``situations._tier_case`` over the Findings page's
-    ``heat_rank``): proven (a check reproduced it), likely (Smoke or Fire the AI reviewer does not dispute, or a heat a person set), and for a scanner
-    finding high hygiene (a claimable dangling record) and exposure. The top findings sort by it before heat, so a confirmed finding that is Ice (no
-    known exploit) is listed first, as the status sentence counts it, and never pushed out by Smoke."""
+    """The Situations tier of a CVE match or scanner finding row of the Findings page's set, in SQL: ``situations.finding_tier``, the rule the
+    Situations page ranks by, over the Findings page's ``heat_rank``. Proven (a check or a template reproduced it, or for a scanner finding an
+    exposure observed directly: an open database, a dangling record whose target anyone can claim), likely (Smoke or Fire the AI reviewer does not
+    dispute, or a heat a person set), and for a scanner finding exposure. The top findings sort by it before heat, so a confirmed finding that is
+    Ice (no known exploit) is listed first, as the status sentence counts it, and never pushed out by Smoke."""
     likely = Q(heat_rank__gte=situations.HEAT_RANK[situations.SMOKE])
     if disputed:
         likely &= ~Q(triage__id__in=list(disputed))
-    extra = {'exposure': situations._exposure_q(), 'hygiene': situations._takeover_q()} if kind == 'scanner' else {}
-    return situations._tier_case(Q(triage__validation_status=situations.VALIDATION_HIT), Q(triage__heat_override=situations.ICE),
-                                 Q(triage__heat_override__in=(situations.FIRE, situations.SMOKE)), likely, **extra)
+    return situations.finding_tier(kind, likely)
 
 
 def _group_rows(qs, keys, host_expr, project_field, tier):
     """The first groups of a finding queryset: ``keys`` (finding fields) plus the project, with the hosts they reach, the highest Situations tier
     (``_tier``), the hottest heat, the worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own
-    (``heat_rank``, ``sev``, ``when``)."""
+    (``heat_rank``, ``sev``, ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is
+    settled by ``report_data.risk_order_key`` in Python, as the PDF settles it."""
     return list(qs.order_by().annotate(g_row_tier=tier).values(*keys, pid=F(project_field))
                 .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'),
                           g_since=Min('when'))
-                .order_by('-g_tier', '-g_heat', '-g_sev', '-g_hosts')[:TOP_FINDINGS])  # report_data.risk_sort_key, in SQL
+                .order_by('-g_tier', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
+
+
+def _hygiene_groups(scope, qs):
+    """The hygiene findings of ``qs`` grouped as the PDF groups them (by check, and here also by project), each with the PDF's figures: the highest
+    Situations tier (``situations.hygiene_tiers``, the PDF's ``report_data._risk_tiers``), the hottest heat, the worst severity, the hosts without a port
+    (``report_data._host_key``) and the oldest date. Read in one query; hygiene findings are a few thousand at most."""
+    tiers = situations.hygiene_tiers(scope.ids)
+    groups = {}
+    for r in qs.order_by().values('pk', 'check_name', 'host', 'title', 'heat_rank', 'sev', 'first_seen', pid=F('domain__project_id')):
+        g = groups.setdefault((r['check_name'], r['pid']), {'pid': r['pid'], 'check': r['check_name'], 'g_tier': 0, 'g_heat': 0, 'g_sev': 0, 'g_since': None,
+                                                            'hosts': set(), 'rows': []})
+        g['g_tier'] = max(g['g_tier'], tiers.get(r['pk'], 0) or 0)
+        g['g_heat'] = max(g['g_heat'], r['heat_rank'] or 0)
+        g['g_sev'] = max(g['g_sev'], r['sev'] or 0)
+        if r['first_seen'] and (g['g_since'] is None or r['first_seen'] < g['g_since']):
+            g['g_since'] = r['first_seen']
+        g['hosts'].add(report_data._host_key({'host': r['host']}))
+        g['rows'].append(r)
+    for g in groups.values():
+        g['g_hosts'] = len(g['hosts'])
+    return list(groups.values())
 
 
 def _top_findings(scope, sources, base, now):
     """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
     (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by Situations tier (confirmed, then likely: what the status sentence
-    counts), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed."""
+    counts), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
+    or an exposure cvENGINE observed directly; ``risk`` is the PDF's priority word for the tier. CVE matches, scanner findings and hygiene findings
+    compete for the same rows, as the PDF's issues do, so a public bucket or a CVE a TLS test confirmed is listed where the PDF and the Situations page
+    put it."""
     disputed = situations.disputed_ids()
     everywhere = scope.kind == 'org'
     names = {p.pk: p.name for p in scope.projects}
@@ -132,14 +156,22 @@ def _top_findings(scope, sources, base, now):
     scanner = sources['scanner'].select_related('subdomain', 'target_domain__project')
     cve_host, scanner_host = F('subdomain__name'), Coalesce(F('subdomain__name'), F('target_domain__name'))
     groups = []
-    for row in _group_rows(sources['cve'], ('cve_entry_id', 'matched_product', 'matched_version'), cve_host, 'subdomain__target_domain__project_id', _tier('cve', disputed)):
+    for row in _group_rows(sources['cve'], ('cve_entry__cve_id', 'matched_product', 'matched_version', 'cve_entry_id'), cve_host, 'subdomain__target_domain__project_id',
+                           _tier('cve', disputed)):
         where = {'cve_entry_id': row['cve_entry_id'], 'matched_product': row['matched_product'], 'matched_version': row['matched_version'],
                  'subdomain__target_domain__project_id': row['pid']}
+        product = ' '.join(x for x in (row['matched_product'], row['matched_version']) if x)
+        row['sort_title'] = f"{row['cve_entry__cve_id']} in {product}" if product else row['cve_entry__cve_id']
         groups.append(('cve', row, cve.filter(**where), cve_host))
     for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed)):
+        row['sort_title'] = _short_finding_title(row['name'])
         groups.append(('scanner', row, scanner.filter(name=row['name'], target_domain__project_id=row['pid']), scanner_host))
-    # the PDF's own order (report_data.risk_sort_key), so the email's top findings and the PDF's issues come in the same order
-    groups.sort(key=lambda g: report_data.risk_sort_key(g[1]['g_tier'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts']))
+    hygiene = sources['hygiene'].select_related('domain__project')
+    for row in _hygiene_groups(scope, sources['hygiene']):
+        row['sort_title'] = report_data._hygiene_title(row['check'], [r['title'] for r in row['rows']], [r['host'] for r in row['rows']])
+        groups.append(('hygiene', row, hygiene.filter(pk__in=[r['pk'] for r in row['rows']]), F('host')))
+    # the PDF's own order (report_data.risk_order_key), so the email's top findings and the PDF's issues come in the same order
+    groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_tier'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
     out = []
     for kind, row, qs, host_expr in groups[:TOP_FINDINGS]:
         rep = qs.order_by('-heat_rank', '-sev', '-id').first()
@@ -150,10 +182,14 @@ def _top_findings(scope, sources, base, now):
             product = ' '.join(x for x in (rep.matched_product, rep.matched_version) if x)
             title = f'{rep.cve_entry.cve_id} in {product}' if product else rep.cve_entry.cve_id
             project = rep.subdomain.target_domain.project
+        elif kind == 'hygiene':
+            # the PDF's issue title (``report_data._hygiene_title``), with a guessed bucket's ownership said as the PDF says it: context, not a lower rank
+            title, project = report_data._ownership({'_obj': rep}, row['sort_title'])[0], rep.domain.project
         else:
             title, project = _short_finding_title(rep.name), rep.target_domain.project
         total = row['g_hosts']
-        out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
+        out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'tier': row['g_tier'],
+                    'risk': report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,

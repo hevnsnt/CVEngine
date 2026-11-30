@@ -59,7 +59,7 @@ class LowerNameIndexTests(TestCase):
         op = mod.Migration.operations[0]
         self.assertEqual(type(op).__name__, 'AddIndexConcurrently')
         self.assertEqual(op.index.name, 'sub_lower_name_idx')
-        self.assertEqual(max(p.name for p in (WEB / 'startScan' / 'migrations').glob('0*.py')), '0037_subdomain_lower_name_idx.py')
+        self.assertIn('0037_subdomain_lower_name_idx.py', {p.name for p in (WEB / 'startScan' / 'migrations').glob('0*.py')})  # later migrations follow it
 
     def test_the_name_lookups_of_manual_only_read_it(self):
         # the statements of other_holder and _holders, as they are written there

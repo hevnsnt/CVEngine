@@ -11,7 +11,7 @@ def turn_on(apps, schema_editor):
 class Migration(migrations.Migration):
     """Two checks on by default: a host that reports its own inventory is added as a target (within the checks of ``agentapi.inventory._may_create``),
     and a connected tailnet's new and changed devices are scanned (only while the scanner can reach the tailnet, ``scan_reachable``)."""
-    dependencies = [('cveFeed', '0199_emergency_email')]
+    dependencies = [('cveFeed', '0200_secret_value_access')]
     operations = [
         migrations.AlterField(model_name='projectsettings', name='inventory_create_hosts', field=models.BooleanField(default=True, db_default=True)),
         migrations.AlterField(model_name='tailscalelink', name='auto_scan', field=models.BooleanField(default=True, db_default=True)),

@@ -431,7 +431,8 @@ def finding_confirmed(vuln):
     """Whether a scanner finding is a confirmation of its flaw: a validation reproduced it, or the scanner itself checked the flaw (not an
     OpenVAS result below its quality bar, not a version-reading scanner such as the WordPress scan). Reads prefetched ``tags`` and ``triage`` when loaded."""
     from cveFeed.match_policy import _validation_status
-    if _validation_status(vuln) == "hit":
+    from cveFeed.nuclei_priority import oast_proven
+    if _validation_status(vuln) == "hit" or oast_proven(vuln):  # an out-of-band callback is the flaw shown, not inferred
         return True
     if (getattr(vuln, "source", "") or "") in VERSION_READ_SOURCES:
         return False
@@ -617,8 +618,10 @@ def _finding_validation(obj):
 
 def _flaw_shown(obj):
     """Whether a check already showed the flaw itself, which a pending or needs_validation triage does not hold back: a template hit on a CVE
-    match (nuclei, a confirmed OpenVAS test, a TLS audit result). A scanner finding's own confirmed check is passed by its caller."""
-    return (getattr(obj, "template_result", "") or "") == "vulnerable"
+    match (nuclei, a confirmed OpenVAS test, a TLS audit result), or a scanner finding whose template saw the target call back
+    (``nuclei_priority.oast_proven``). A scanner finding's own confirmed check is passed by its caller."""
+    from cveFeed.nuclei_priority import oast_proven
+    return (getattr(obj, "template_result", "") or "") == "vulnerable" or oast_proven(obj)
 
 
 def _evidence_stands(obj):
@@ -674,7 +677,7 @@ def triage_clean_q(prefix="", match=False):
     """The database form of "``triage_cap`` is ice". ``match``: over CVEMatch rows, where a template hit is not lowered (``_flaw_shown``)."""
     from django.db.models import Q
     clean = Q(**{prefix + "triage__validation_status": VALIDATION_CLEAN})
-    return clean & ~Q(**{prefix + "template_result": "vulnerable"}) if match else clean
+    return clean & ~Q(**{prefix + "template_result": "vulnerable"}) if match else clean & ~oast_proven_q(prefix)
 
 
 def triage_held_q(prefix="", match=False):
@@ -704,11 +707,13 @@ DETECTION_TEMPLATE_WORDS = ("detect", "version", "fingerprint")  # in a template
 
 
 def finding_proves_itself(vuln):
-    """Whether a scanner finding is its own proof: cvENGINE's own checks (``SELF_CHECKED_SOURCES``), a nuclei hit with its stored response from a
+    """Whether a scanner finding is its own proof: cvENGINE's own checks (``SELF_CHECKED_SOURCES``), a finding whose template saw the target call
+    back (``nuclei_priority.oast_proven``), a nuclei hit with its stored response from a
     template that is not a detection or version template and that the catch-all screen did not flag, or a confirmed OpenVAS result. Reads
     prefetched ``tags`` when loaded."""
+    from cveFeed.nuclei_priority import oast_proven
     source = getattr(vuln, "source", "") or ""
-    if source in SELF_CHECKED_SOURCES:
+    if source in SELF_CHECKED_SOURCES or oast_proven(vuln):  # an out-of-band callback is the flaw shown (audit N1)
         return True
     if source not in (*NUCLEI_SOURCES, OPENVAS_SOURCE):
         return False
@@ -733,7 +738,14 @@ def finding_proves_itself_q(prefix=""):
         detection_template |= Q(**{p + "template_id__icontains": word})
     nuclei = (Q(**{p + "source__in": NUCLEI_SOURCES, p + "response__isnull": False}) & ~Q(**{p + "response": ""})
               & ~tagged(UNSCREENED_TAG, *DETECTION_TAGS) & ~detection_template)
-    return Q(**{p + "source__in": SELF_CHECKED_SOURCES}) | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
+    return (Q(**{p + "source__in": SELF_CHECKED_SOURCES}) | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
+            | oast_proven_q(p))
+
+
+def oast_proven_q(prefix=""):
+    """The database form of ``nuclei_priority.oast_proven`` over Vulnerability rows: an out-of-band callback with a protocol is stored."""
+    from django.db.models import Q
+    return Q(**{prefix + "oast_interaction__has_key": "protocol"})
 
 
 def validation_gated(vuln):

@@ -557,10 +557,18 @@ def parse_nuclei_result(line):
 		dict: Vulnerability data.
 	"""
 	from cveFeed.nuclei_fp import bounded
+	from cveFeed.nuclei_priority import OAST_TAG, effective_severity
+	extra = nuclei_extras(line)
+	tags = line['info'].get('tags', [])
+	if extra.get('oast_interaction'):
+		tags = [*(tags if isinstance(tags, list) else [t.strip() for t in str(tags).split(',') if t.strip()]), OAST_TAG]
+	classification = line['info'].get('classification') or {}
 	return {
 		'name': line['info'].get('name', ''),
 		'type': line['type'],
-		'severity': NUCLEI_SEVERITY_MAP[line['info'].get('severity', 'unknown')],
+		# a verified template's own CVSS lifts its severity to the CVSS band (cveFeed.nuclei_priority)
+		'severity': effective_severity(NUCLEI_SEVERITY_MAP[line['info'].get('severity', 'unknown')], classification.get('cvss-score'),
+									   extra.get('verified')),
 		'template': line['template'],
 		'template_url': line.get('template-url', []),
 		'template_id': line['template-id'],
@@ -576,9 +584,38 @@ def parse_nuclei_result(line):
 		'cve_ids': nuclei_ids(line['info'].get('classification'), 'cve', NUCLEI_CVE_ID),
 		'cwe_ids': nuclei_ids(line['info'].get('classification'), 'cwe', NUCLEI_CWE_ID),
 		'references': line['info'].get('reference', []) or [],
-		'tags': line['info'].get('tags', []),
+		'tags': tags,
 		'source': NUCLEI,
+		**extra,
 	}
+
+
+def nuclei_extras(line):
+	"""The model fields of what nuclei reports beside a match (audit N1 and N3), each only when the line carries it well formed: ``ip_address`` and
+	``port`` (where nuclei connected), ``verified`` (``info.metadata.verified``) and ``oast_interaction`` (the out-of-band callback). A line without them
+	adds nothing, so a finding seen again by an older Sentinel keeps what a newer one stored."""
+	import ipaddress
+	out = {}
+	try:
+		if isinstance(line.get('ip'), str) and line['ip'].strip():
+			out['ip_address'] = str(ipaddress.ip_address(line['ip'].strip()))
+	except ValueError:
+		pass
+	try:
+		port = int(line.get('port')) if isinstance(line.get('port'), (int, str)) and not isinstance(line.get('port'), bool) else 0
+	except ValueError:
+		port = 0
+	if 0 < port < 65536:
+		out['port'] = port
+	metadata = (line.get('info') or {}).get('metadata')
+	if isinstance(metadata, dict) and isinstance(metadata.get('verified'), bool):
+		out['verified'] = metadata['verified']
+	interaction = line.get('interaction')
+	if isinstance(interaction, dict) and interaction.get('protocol'):
+		# nuclei's own line names the keys with dashes, a Sentinel's result with underscores: stored with underscores, text clipped
+		out['oast_interaction'] = {str(k).replace('-', '_')[:40]: (v[:2048] if isinstance(v, str) else v) for k, v in interaction.items()
+								   if isinstance(v, (str, int)) and not isinstance(v, bool)}
+	return out
 
 
 #-------------#

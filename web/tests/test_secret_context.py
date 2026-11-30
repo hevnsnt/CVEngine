@@ -204,6 +204,16 @@ class CanaryBase(StageBase):
 
 
 class CanaryTests:
+    def raw_rows(self):
+        """The two tables as the database holds them: the value is stored encrypted, so it is never there in plain text."""
+        from django.db import connection
+        with connection.cursor() as cursor:
+            out = []
+            for model in (SecretFinding, SecretOccurrence):
+                cursor.execute(f'SELECT t::text FROM "{model._meta.db_table}" t')
+                out += [r[0] for r in cursor.fetchall()]
+        return '\n'.join(out)
+
     def test_the_sentinels_context_is_stored_and_shown_and_the_canary_is_nowhere_else(self):
         sent = self.sentinel_result()
         self.assertTrue(all('context' in f for f in sent['findings']))
@@ -218,13 +228,15 @@ class CanaryTests:
         shown = secrets_api.get_secret(Ctx(user=self.member, token=None), self.project.slug, row.pk)
         self.assertEqual({o['context_note'] for o in shown['occurrence_list']}, {''})
         self.assertEqual({o['context'] for o in shown['occurrence_list']}, {page.context, script.context})
-        answers = [shown, secrets_api.list_secrets(Ctx(user=self.member, token=None), self.project.slug, {'status': 'all'})]
+        self.assertEqual(shown['value'], CANARY)  # the detail, and only the detail, carries the value (the owner's decision)
+        self.assertIn(CANARY, {o['snippet']['key'] for o in shown['occurrence_list'] if o['snippet']})
+        answers = [secrets_api.list_secrets(Ctx(user=self.member, token=None), self.project.slug, {'status': 'all'})]
         client = Client()
         client.force_login(self.member)
         pages = [client.get(f'/cve/{self.project.slug}/{section}/').content.decode('utf-8', 'replace') for section in ('secrets', 'hosts')]
         audit = json.dumps([[log.action, log.detail] for log in AuditLog.objects.all()], default=str)
         everything = {'api': json.dumps(answers, default=str, ensure_ascii=False), 'html': '\n'.join(pages), 'audit': audit, 'log': '\n'.join(self.log),
-                      'secret rows': json.dumps(list(SecretFinding.objects.values()) + list(SecretOccurrence.objects.values()), default=str)}
+                      'secret rows': self.raw_rows()}
         for where, text in everything.items():
             for piece in PIECES:
                 self.assertNotIn(piece, text, where)

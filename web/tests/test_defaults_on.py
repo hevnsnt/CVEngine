@@ -69,6 +69,6 @@ class MigrationTests(TestCase):
         project = Project.objects.create(name='f', slug='f', insert_date=timezone.now())
         ProjectSettings.objects.create(project=project, inventory_create_hosts=False)
         TailscaleLink.objects.create(project=project, auto_scan=False)
-        _run('cveFeed', '0200_defaults_on')
+        _run('cveFeed', '0201_defaults_on')
         self.assertTrue(ProjectSettings.objects.get(project=project).inventory_create_hosts)
         self.assertTrue(TailscaleLink.objects.get(project=project).auto_scan)

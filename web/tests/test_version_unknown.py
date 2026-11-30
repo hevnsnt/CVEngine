@@ -105,12 +105,13 @@ class VersionUnknownTests(Fixture):
 		self.correlate()
 		self.assertTrue(self.entry.kev and self.entry.cvss >= 9)
 		self.assertEqual(self.heat_rank(), HEAT_RANK[ICE])
-		self.assertEqual(self.host_score(), 1)
+		# in the review queue (counts.held_q): not open work, so it adds nothing to the host score (it added a point each, at most 2, before)
+		self.assertEqual(self.host_score(), 0)
 		sub = Subdomain.objects.get(pk=self.sub.pk)
-		self.assertIn('unknown affected versions', ' '.join(d['label'] for d in sub.score_detail))
+		self.assertNotIn('unknown affected versions', ' '.join(d['label'] for d in sub.score_detail))
 		self.triage_all()
 		self.assertEqual(self.heat_rank(), HEAT_RANK[ICE])  # a review state does not raise it either
-		self.assertEqual(self.host_score(), 1)
+		self.assertEqual(self.host_score(), 0)
 
 	def test_it_is_not_announced_as_a_new_fire_match(self):
 		from datetime import timedelta
@@ -145,7 +146,7 @@ class VersionUnknownTests(Fixture):
 		self.correlate()
 		self.triage_all()
 		self.host_score()
-		self.assertEqual((self.heat_rank(), self.host_score()), (HEAT_RANK[ICE], 1))
+		self.assertEqual((self.heat_rank(), self.host_score()), (HEAT_RANK[ICE], 0))  # held for review: no points
 		# the feed now publishes a range that contains the version: the refresh marks the CVE and the recorrelation task runs
 		self.entry.affected = WITH_RANGE
 		self.entry.needs_recorrelation = True
@@ -185,11 +186,11 @@ class VersionUnknownTests(Fixture):
 		self.assertFalse(match_policy.version_unknown(ranged))
 		rank = CVEMatch.objects.annotate(h=match_heat_rank_expr()).filter(cve_entry=other).values_list('h', flat=True).get()
 		self.assertEqual(rank, HEAT_RANK[SMOKE])  # a version in the range alone: smoke at most, KEV or not (1.3.2)
-		self.assertEqual(self.host_score(), scoring.CVE_POINTS['smoke'] + 1)  # the ranged match plus one point for the unknown one
+		self.assertEqual(self.host_score(), scoring.CVE_POINTS['smoke'])  # the ranged match; the unknown one is held for review and adds nothing
 		CVEMatch.objects.filter(pk=ranged.pk).update(template_result='vulnerable')  # hard evidence: now it is fire
 		rank = CVEMatch.objects.annotate(h=match_heat_rank_expr()).filter(cve_entry=other).values_list('h', flat=True).get()
 		self.assertEqual(rank, HEAT_RANK[FIRE])
-		self.assertEqual(self.host_score(), scoring.CVE_POINTS['fire'] + 1)
+		self.assertEqual(self.host_score(), scoring.CVE_POINTS['fire'])
 		CVEMatch.objects.filter(pk=ranged.pk).update(template_result='')  # back to the version alone for the triage below
 		p = provider()
 		p.complete.return_value = '{"classification": "likely", "reason": "banner matches"}'
