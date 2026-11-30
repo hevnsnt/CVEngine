@@ -3,6 +3,15 @@
 
 AT A GLANCE
 {{ d.status.headline }}{% if d.status.sub %} {{ d.status.sub }}{% endif %}
+{% for g in d.needs_now.groups %}
+{{ g.title|upper }} ({{ g.count }} host{{ g.count|pluralize }})
+{% for h in g.hosts %}- {{ h.label }}, {{ h.project }}
+{% for i in h.items %}  {{ i.text }}
+{% if i.proof or i.heat_note %}  {{ i.proof }}{% if i.proof and i.heat_note %} {% endif %}{{ i.heat_note }}
+{% endif %}  {{ i.link }}
+{% endfor %}{% if h.more %}  and {{ h.more }} more finding{{ h.more|pluralize }} of this kind on this host
+{% endif %}{% endfor %}{% if g.more %}and {{ g.more }} more host{{ g.more|pluralize }}: {{ d.needs_now.link }}
+{% endif %}{% endfor %}
 
 {% for t in tiles %}- {{ t.label }}: {{ t.value }}{% if t.delta %} ({{ t.delta }}){% elif t.note %} ({{ t.note }}){% endif %}
 {% endfor %}{% if totals_line %}{{ totals_line }}
@@ -25,7 +34,7 @@ THIS {{ period_word|upper }}'S MOST IMPORTANT VULNERABILITIES
 {% endif %}{% if d.threats_note %}{{ d.threats_note }}
 {% endif %}{% endif %}
 TOP FINDINGS
-{% for f in d.top_findings %}- [{{ f.heat|upper }}] {{ f.title }}{% if f.count > 1 %}: {{ f.count }} hosts{% if f.project %} in {{ f.project }}{% endif %}
+{% for f in d.top_findings %}- [{{ f.heat|upper }}]{% if f.proven %} [CONFIRMED]{% endif %} {{ f.title }}{% if f.count > 1 %}: {{ f.count }} hosts{% if f.project %} in {{ f.project }}{% endif %}
   {{ f.hosts|join:", " }}{% if f.more %}, +{{ f.more }} more{% endif %}
 {% else %}
   {{ f.host }}{% if f.project %} in {{ f.project }}{% endif %}{% if f.age_days is not None %}, open {{ f.age_days }} day{{ f.age_days|pluralize }}{% endif %}, {{ f.status }}
@@ -41,7 +50,7 @@ HYGIENE
 {{ d.hygiene.open }} open hygiene issue{{ d.hygiene.open|pluralize }} ({{ d.hygiene.certs_expiring }} certificate{{ d.hygiene.certs_expiring|pluralize }} expire{{ d.hygiene.certs_expiring|pluralize:"s," }} within 30 days).
 {% if attachment %}
 FULL REPORT
-{% if attachment.state == 'attached' %}The full {{ attachment.kind|upper }} report is attached ({{ attachment.filename }}).{% elif attachment.state == 'too_large' %}The full report ({{ attachment.mb }} MB) is over the {{ attachment.limit_mb }} MB attachment limit. Generate it in cvENGINE: {{ d.links.reporting }}#findings{% else %}The full report could not be attached this time. Generate it in cvENGINE: {{ d.links.reporting }}#findings{% endif %}
+{% if attachment.state == 'attached' %}The full {{ attachment.kind|upper }} report is attached ({{ attachment.filename }}{% if attachment.size %}, {{ attachment.size }}{% endif %}).{% elif attachment.state == 'too_large' %}The full report ({{ attachment.mb }} MB) is over the {{ attachment.limit_mb }} MB attachment limit. Generate it in cvENGINE: {{ d.links.reporting }}#findings{% else %}The full report could not be attached this time. Generate it in cvENGINE: {{ d.links.reporting }}#findings{% endif %}
 {% endif %}
 Open {{ d.scope_name }} in cvENGINE: {{ d.links.open_app }}
 
