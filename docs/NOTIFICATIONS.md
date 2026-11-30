@@ -20,6 +20,11 @@ A match a person re-rated to fire by hand is not emailed: the person who raised 
 Each match is announced once per heat rule, the same claim the chat pages use, so a rescan, a heat policy switch or an update never emails a backlog,
 and a match that was already announced is never emailed again.
 
+A credential that its check just found active with broad access (Fire, [SECRETS.md](SECRETS.md)) on one of a project's hosts is an emergency
+event too (kind `secret`): the email names the kind of credential, its masked value and the hosts, says to rotate it, and links to the finding
+(the Secrets page with that secret open, where the full value is). It never carries the value, and a credential turns Fire once, so it is
+emailed once. An active credential without broad access, and one closed as a restricted or unusable false positive, is never emailed.
+
 ### What the email says
 
 One email names one project's CVEs (most severe first), why they are urgent (on the KEV list, a known exploit, proven on the host), the first five

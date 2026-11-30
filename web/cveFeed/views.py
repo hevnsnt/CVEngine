@@ -226,6 +226,12 @@ def graph_payload(domain_id=None, scan_id=None):
     tags = {(project_id, host): {'alias': alias, 'note': note}
             for project_id, host, alias, note in HostProfile.objects.filter(host__in=wanted).exclude(alias='', note='')
             .values_list('project_id', 'host', 'alias', 'note')}
+    # an exposed secret's heat (cveFeed.secret_heat), read for every drawn host and its other names at once, as the host card reads it
+    from cveFeed import secret_heat
+    def _pid(s):
+        return s.target_domain.project_id if s.target_domain_id else None
+    secret_ranks = secret_heat.rank_for({(_pid(s), n.lower()) for s in sub_list if _pid(s) for n in [s.name, *(n for _, n in siblings.get(s.pk, []))]})
+    secret_names = {r: t for t, r in secret_heat.RANK.items()}
     cut = False  # the node cap stopped the drawing before every host was in
     for sub in sub_list:
         sid = f'sub:{sub.pk}'
@@ -251,6 +257,7 @@ def graph_payload(domain_id=None, scan_id=None):
         if status != 'vulnerable' and (live or sev):
             status = 'vulnerable'
         tiers = [match_heat(m) for m in live] + temps
+        tiers += [secret_names[secret_ranks[(_pid(sub), n.lower())]] for n in [sub.name, *(n for _, n in sibs)] if (_pid(sub), n.lower()) in secret_ranks]
         heat = host_heat(status, tiers, [])
         given = alias_and_note(sub, [SimpleNamespace(name=n, target_domain=sub.target_domain) for _, n in sibs], tags)
         host_ips = ips.get(sub.pk, [])

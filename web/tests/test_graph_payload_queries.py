@@ -438,6 +438,7 @@ class GraphEndpointTests(TestCase):
 # Statements of one graph_payload over the whole inventory, measured on the fixture (the old form: 25; on the live install 26 before, 20 after,
 # one of them the per-project count past the node cap): 6 for the host collapse (counts.rep_ids), 1 for the hosts, 1 for their addresses, 5 for the
 # other names of each host (counts.host_siblings), 1 for the live CVE matches of both, 1 for the findings of both, 1 for the nuclei steps, 1 for the
-# aliases and notes, 1 for the discovery edges, 1 for the projects and their hygiene.
-GRAPH_QUERY_BOUND = 19
+# aliases and notes, 1 for the exposed secrets' heat of every drawn host and its other names (cveFeed.secret_heat.rank_for), 1 for the discovery
+# edges, 1 for the projects and their hygiene.
+GRAPH_QUERY_BOUND = 20
 

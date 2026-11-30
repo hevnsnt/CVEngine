@@ -1,6 +1,7 @@
 // Exposed secrets: the project's secrets inventory (docs/SECRETS-PLAN.md section 11). One row per secret, however many hosts and URLs served it.
-// No value ever reaches this page: the API sends the mask (AIza…x7Qz), the kind and where it was seen. DOM is built with textContent only.
-import { api, badge, button, dialog, disclosure, el, selectOf, shortDate, table, toast, whatIs } from "/staticfiles/cve/ui.js";
+// The list shows the mask (AIza…x7Qz), the kind and where it was seen; the full value is in the secret's panel, with a Copy button. DOM is built
+// with textContent only.
+import { api, badge, disclosure, el, selectOf, shortDate, table, whatIs } from "/staticfiles/cve/ui.js";
 import { openSecret } from "/staticfiles/cve/secret-panel.js";
 import { pageAnchor, pageUrl } from "/staticfiles/cve/links.js";
 import { STATUS_WORDS } from "/staticfiles/cve/secret-detail-logic.js";
@@ -9,7 +10,7 @@ const SEV_BADGE = { critical: "critical", high: "high", medium: "medium", low: "
 const CLASS_WORDS = { P: "Browser key", S: "Server secret", I: "Identifier" };
 // The search is the head's line; the two selects sit in the Filters panel (app.js listHead), so the rows start under one short head.
 function filterBar(onChange) {
-  const status = selectOf([["open", "Open"], ["quiet", "Quiet (public, accepted, revoked, false positive)"], ["all", "All"], ["live", "Live (validated)"]], "open", "Show secrets that are");
+  const status = selectOf([["open", "Open"], ["quiet", "Closed (false positives, public, accepted, revoked)"], ["all", "All"], ["live", "Active (validated)"]], "open", "Show secrets that are");
   const klass = selectOf([["", "Every class"], ["S", "Server secrets"], ["P", "Browser keys"], ["I", "Identifiers"]], "", "Class");
   const q = el("input", "", null, { type: "search", placeholder: "Provider, kind, host or mask", "aria-label": "Filter secrets" });
   [status, klass].forEach((s) => (s.onchange = onChange));
@@ -20,45 +21,13 @@ function filterBar(onChange) {
   return { q, panel: [status, klass], params: () => ({ status: status.value, class: klass.value, q: q.value.trim() }) };
 }
 
-function validationPanel(slug, state, refresh) {
+function validationPanel(state) {
   const v = state.validation;
   const box = el("div", "card secrets-validation");
-  box.append(el("h3", "", "Secret validation"));
-  const words = v.enabled
-    ? `On${v.by ? `, switched on by ${v.by.name}` : ""}${v.at ? ` on ${shortDate(v.at)}` : ""}. The built-in scanner checks found credentials once a week per host with read-only identity calls (${v.rules.length} reviewed rules).`
-    : "Off. Found secrets are detected and rated by their kind only; nothing is sent to any provider.";
-  box.append(el("p", "note", words));
-  if (v.blocked_reason && v.enabled) box.append(el("p", "msg err", v.blocked_reason));
-  if (v.bounty_project) box.append(el("p", "note", "This project has a bug bounty engagement: found credentials are never used, so validation cannot be switched on."));
-  if (!v.can_switch) return box;
-  if (v.enabled) {
-    box.append(button("Switch validation off", async () => {
-      await api("PUT", `/api/v1/projects/${encodeURIComponent(slug)}/secrets/settings`, { validation: { enabled: false } });
-      toast("Secret validation is off");
-      refresh();
-    }, "btn ghost sm"));
-  } else if (!v.bounty_project) {
-    const open = el("button", "btn sm", "Switch validation on…", { type: "button" });
-    open.onclick = () => dialog("Switch secret validation on", (body, close) => {
-      body.append(
-        el("p", "note", "The built-in scanner would authenticate to the provider with each credential it finds, read-only (for example AWS GetCallerIdentity, GitHub GET /user). A key on your site can belong to a vendor: checking it is using their credential. Only switch this on for targets and accounts that are yours."),
-        el("blockquote", "", v.attestation),
-      );
-      const check = el("input", "", null, { type: "checkbox" });
-      const label = el("label", "check");
-      label.append(check, document.createTextNode(" I accept this statement on behalf of the organization"));
-      body.append(label);
-      const go = button("Switch on", async () => {
-        if (!check.checked) throw new Error("Accept the statement first");
-        await api("PUT", `/api/v1/projects/${encodeURIComponent(slug)}/secrets/settings`, { validation: { enabled: true, attestation: v.attestation } });
-        close();
-        toast("Secret validation is on");
-        refresh();
-      });
-      body.append(go);
-    });
-    box.append(open);
-  }
+  box.append(el("h3", "", "Secret checks"));
+  box.append(el("p", "note", v.enabled
+    ? "On for every project. Each credential a scan finds is checked with the service that issued it (read-only, one request a second, every check logged). An active one with broad access is Fire and emailed; other active ones are high; a restricted or unusable one (revoked, expired, limited to your own site or app, a publishable key) is closed as a false positive and kept in the closed list."
+    : v.blocked_reason || "Off for this project."));
   return box;
 }
 
@@ -82,7 +51,7 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
   metaRow.append(summary, tools);
   // the intro and the validation switch open over the rows from the count line; they no longer sit above the table
   const top = el("div", "secrets-top");
-  tools.append(whatIs("API keys, tokens and private keys the project's pages and scripts serve, one row per secret however many places serve it. Values are never stored or shown: only the format prefix and the last four characters. A browser key (Google, Stripe pk_, Mapbox pk.) is meant to be public and is rated info until a person or a validation says otherwise."));
+  tools.append(whatIs("API keys, tokens and private keys the project's pages and scripts serve, one row per secret however many places serve it. The list shows the format prefix and the last four characters; open a secret to see and copy its full value. Each credential is checked with its provider: active with broad access is Fire, other active is high, and a restricted or unusable one is closed as a false positive."));
   const lh = listHead({ page: "secrets", lead: [bar.q], panelNodes: bar.panel, meta: metaRow });
   const list = el("div");
   root.append(lh.head, list);
@@ -92,7 +61,7 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
     try {
       const state = await api("GET", `/api/v1/projects/${encodeURIComponent(slug)}/secrets/settings`);
       if (!top.isConnected) tools.prepend(top);
-      top.replaceChildren(disclosure(`Validation: ${state.validation.enabled ? "on" : "off"}`, validationPanel(slug, state, settings)));
+      top.replaceChildren(disclosure(`Checks: ${state.validation.enabled ? "on" : "off"}`, validationPanel(state)));
     } catch (_) {
       /* the switch is a convenience on this page */
     }
@@ -119,6 +88,8 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
         { label: "Found at", cls: "clip", render: (s) => foundAt(s.where) },
         { label: "Class", render: (s) => CLASS_WORDS[s.class] || s.class },
         { label: "Status", render: (s) => STATUS_WORDS[s.status] || s.status },
+        // one line, so a row stays one line tall and five fit the first screen; the cell's tooltip and the secret's panel say it in full
+        { label: "Verdict", cls: "clip", render: (s) => s.verdict || "" },
         { label: "Hosts", render: (s) => String(s.hosts) },
         { label: "Places", render: (s) => String(s.occurrences) },
         { label: "Last seen", render: (s) => shortDate(s.last_seen) },

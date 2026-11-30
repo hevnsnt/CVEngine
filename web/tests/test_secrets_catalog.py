@@ -87,20 +87,26 @@ class MaskTests(SimpleTestCase):
 
 
 class SeverityTests(SimpleTestCase):
-    def sev(self, rule, value='', status='unverified', meta=None, facts=None):
-        return catalog.severity(catalog.classify(rule, value), status, meta, facts, now=1_800_000_000)[0]
+    def sev(self, rule, value='', status='unverified', meta=None, facts=None, access=None):
+        return catalog.severity(catalog.classify(rule, value), status, meta, facts, now=1_800_000_000, access=access)[0]
 
     def test_the_table(self):
+        """cveFeed.secret_triage: active with broad access is critical (Fire), any other active credential is high, a dead one is info (and
+        closed as a false positive by the triage), an unchecked one is rated by its kind."""
         google = 'betterleaks.gcp-api-key'
         self.assertEqual(self.sev(google), catalog.INFO)
-        self.assertEqual(self.sev(google, status='live'), catalog.LOW)
-        self.assertEqual(self.sev(google, status='live', meta={'gemini_access': True}), catalog.MEDIUM)
-        self.assertEqual(self.sev(google, status='live', meta={'gemini_access': True, 'restriction': 'http_referrer'}), catalog.LOW)
+        self.assertEqual(self.sev(google, status='live'), catalog.HIGH)
+        self.assertEqual(self.sev(google, status='live', meta={'gemini_access': True}), catalog.CRITICAL)
+        self.assertEqual(self.sev(google, status='live', meta={'gemini_access': True, 'restriction': 'http_referrer'}), catalog.HIGH)
         self.assertEqual(self.sev(google, status='inactive'), catalog.INFO)
         github = 'betterleaks.github-pat'
         self.assertEqual(self.sev(github), catalog.HIGH)
-        self.assertEqual(self.sev(github, status='live'), catalog.CRITICAL)
-        self.assertEqual(self.sev(github, status='inactive'), catalog.LOW)
+        self.assertEqual(self.sev(github, status='live'), catalog.HIGH)  # active, access not mapped
+        self.assertEqual(self.sev(github, status='live', access={'provider': 'github', 'counts': {'read_only': 2}}), catalog.HIGH)
+        self.assertEqual(self.sev(github, status='live', access={'provider': 'github', 'counts': {'risky': 1}}), catalog.CRITICAL)
+        self.assertEqual(self.sev(github, status='live', access={'provider': 'aws', 'counts': {'admin': 1}}), catalog.CRITICAL)
+        self.assertEqual(self.sev(github, status='live', access={'provider': 'aws', 'risk': 'high'}), catalog.CRITICAL)
+        self.assertEqual(self.sev(github, status='inactive'), catalog.INFO)
         self.assertEqual(self.sev('betterleaks.aws-access-token'), catalog.LOW)
         self.assertEqual(self.sev('betterleaks.slack-webhook-url'), catalog.MEDIUM)
 
@@ -116,6 +122,7 @@ class SeverityTests(SimpleTestCase):
         for status in ('public_by_design', 'accepted', 'false_positive', 'revoked'):
             self.assertEqual(catalog.status_after_validation(status, 'verified_active'), status)
             self.assertFalse(catalog.counts(status))
+        self.assertFalse(catalog.counts('inactive'))  # a credential its provider no longer accepts counts for nothing
         self.assertEqual(catalog.status_after_validation('unverified', 'verified_active'), 'live')
         self.assertEqual(catalog.status_after_validation('live', 'verified_inactive'), 'inactive')
         self.assertEqual(catalog.status_after_validation('unverified', 'not_attempted'), 'unverified')
