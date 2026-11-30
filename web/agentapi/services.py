@@ -4740,7 +4740,8 @@ GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on siblin
 def list_findings(ctx, slug, params):
     """Every finding of the project in one list, hottest first: CVE matches, scanner findings and hygiene findings. Facets:
     type (all|cve|scanner|hygiene), heat (all|fire|smoke|ice), severity (all|critical|high|medium|low|info), status
-    (actionable, the default, or all), host, and kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat). ``counts`` holds the total of each type under the same facets; the list
+    (actionable, the default, or all), host, kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat), and alert (the ids of
+    one or more alerts, comma separated: only the findings those alerts named, ``cveFeed.alert_links``). ``counts`` holds the total of each type under the same facets; the list
     pages through every row (``has_more`` and ``next_page`` say whether more follow; ``truncated`` is always false and kept for older callers).
 
     ``group=cve`` folds the CVE matches of one script on sibling hosts into one row (``_grouped_findings``); ``group=product`` folds
@@ -4752,6 +4753,9 @@ def list_findings(ctx, slug, params):
     if group not in GROUP_MODES:
         raise ApiError(400, 'group must be none, cve or product')
     sources = _finding_sources(project, params)
+    if params.get('alert'):  # the findings one alert named (an emergency email's or a chat message's link: cveFeed.alert_links), exactly those
+        from cveFeed import alert_links
+        sources = alert_links.narrow(sources, params['alert'])
     counts = _finding_counts(project, params, sources) if not size else {key: qs.count() for key, qs in sources.items()}
     if group in ('cve', 'product'):
         return _grouped_findings(project, sources, counts, page, size, by=group)
@@ -4790,7 +4794,7 @@ def _next_page(total, page, size):
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal')  # every parameter ``_finding_sources`` reads
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):
