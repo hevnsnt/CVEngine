@@ -53,7 +53,7 @@ REPORT_GRACE = 600  # seconds past a run's own time limit for its last batches a
 LIMITS = {'subdomains': 1000, 'ips': 1000, 'ports': 2000, 'urls': 1000, 'technologies': 1000, 'resolutions': 2000, 'edges': 2000,
           'findings': 200, 'http': 500, 'events': 500, 'screenshots': 4, 'assets': 500}
 MAX_PROBLEMS = 50
-CONFIDENCES = ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CONFIRMED')  # bbot's certainty of a finding, as the contract's findings[].confidence names it
+CONFIDENCES = ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CONFIRMED')  # the discovery scanner's certainty of a finding, as the contract's findings[].confidence names it
 ASSET_KINDS = ('azure_tenant', 'affiliate_domain', 'storage_bucket', 'code_repository', 'email', 'asn')  # cveFeed.DiscoveredAsset.KINDS
 MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
 SCREENSHOT_TYPES = {'image/png': b'\x89PNG\r\n\x1a\n', 'image/jpeg': b'\xff\xd8\xff'}
@@ -264,7 +264,7 @@ def _finding(item, scope):
             'module': _text(item.get('module'), 64),
             # contract 5: the port a TCP or TLS finding is about; only when the Sentinel sent one in range, so an older Sentinel's batch is unchanged
             **({'port': port} if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 else {}),
-            # bbot's own certainty (CONFIRMED: a tested result such as a verified secret), kept for the ranking (cveFeed.threat.validation_gated)
+            # the discovery scanner's own certainty (CONFIRMED: a tested result such as a verified secret), kept for the ranking (cveFeed.threat.validation_gated)
             **({'confidence': item['confidence']} if item.get('confidence') in CONFIDENCES else {})}
 
 
@@ -455,7 +455,7 @@ KEYED_MODULE_FLAGS = {
     'dnsdumpster': {'safe', 'subdomain-enum', 'passive'}, 'otilabs': {'safe', 'subdomain-enum', 'passive'},
     'censys_ip': {'safe', 'passive'}, 'shodan_enterprise': {'safe', 'passive'}, 'ip2location': {'safe', 'passive'}, 'ipstack': {'safe', 'passive'},
 }
-# Keyed modules the Sentinel adds by name whenever their key reaches it (client/bbot.py _KEY_ADDS_MODULE): no preset of a mode needs to turn them on,
+# Keyed modules the Sentinel adds by name whenever their key reaches it (the Sentinel client's _KEY_ADDS_MODULE): no preset of a mode needs to turn them on,
 # so a project that stored the key is sent it in every mode whose required flags the module carries.
 KEY_ADDS_MODULE = frozenset({'dehashed', 'credshed', 'censys_ip', 'shodan_enterprise', 'github_usersearch', 'github_workflows', 'ip2location',
                              'ipstack', 'postman', 'postman_download', 'trickest', 'subdomainradar', 'dnsdumpster', 'otilabs'})
