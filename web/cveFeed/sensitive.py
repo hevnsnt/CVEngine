@@ -1,8 +1,10 @@
-"""Sensitive data in a web response: which kinds of secrets and personal data a route serves, never the values.
+"""Sensitive data in a web response: which kinds of secrets and personal data a route serves.
 
 ``scan_text`` reads the body already sampled by the route auth probe (at most 64 KB of a route, 300 KB of a front page) and returns, per type, how many
-distinct values it saw and ONE sample: a credential shows only its type, length and public prefix, personal data a partial mask. Raw matches never leave this module: nothing here logs, stores or returns a
-value, only counts and masked samples. All functions are pure.
+distinct values it saw and ONE sample: a credential shows only its type, length and public prefix, personal data a partial mask. Personal data and
+internal names and addresses also list every distinct value (at most ``MAX_PER_TYPE``) with its line (``items``), which the route check stores
+encrypted for the people who can see the finding (``split_items``); a card keeps only its first six and last four digits. A credential's value goes only
+to the secrets inventory (``credential_values``). Nothing here logs a value. All functions are pure.
 """
 import ipaddress
 import re
@@ -146,14 +148,55 @@ def _distinct(name, text, skip=()):
 def scan_text(text):
     """``{type: {'count': n, 'sample': masked}}`` for the sensitive data in ``text`` (already capped by the caller). Distinct
     values per type, at most MAX_PER_TYPE; emails with a placeholder domain or an image or font extension are dropped; a value
-    that is a credential is not also counted as a JWT or an email. Raw matches never leave this function."""
+    that is a credential is not also counted as a JWT or an email. A personal data or internal kind also lists its values with their lines
+    (``items``); a credential's value never leaves this function."""
     text = text or ''
     cards = _card_spans(text)
     found = {name: _distinct(name, text, cards if name == 'phone' else ()) for name in PATTERNS}
     credentials = [v for name in CREDENTIAL_TYPES if name != 'jwt' for v in found[name]]
     found['jwt'] = [v for v in found['jwt'] if not any(v in c or c in v for c in credentials)]
     found['email'] = [v for v in found['email'] if not any(v in c for c in credentials + found['jwt'])]
-    return {name: {'count': len(values), 'sample': sample(values[0], name)} for name, values in found.items() if values}
+    out = {name: {'count': len(values), 'sample': sample(values[0], name)} for name, values in found.items() if values}
+    for name in ITEM_TYPES:
+        if name in out:
+            out[name]['items'] = items(text, name, found[name])
+    return out
+
+
+ITEM_TYPES = PII_TYPES + INTERNAL_TYPES  # the kinds whose every value is kept (a credential goes to the secrets inventory instead)
+MAX_ITEM_LENGTH = 300
+
+
+def item_value(value, name):
+    """What is kept of one value: the value itself, except a card number, which keeps its first six and last four digits (the issuer and the card,
+    as PCI DSS allows them shown) with the middle starred. The same rule as the Sentinel library's copy."""
+    if name == 'card':
+        digits = re.sub(r'[ -]', '', value)
+        return digits[:6] + '*' * (len(digits) - 10) + digits[-4:]
+    return value[:MAX_ITEM_LENGTH]
+
+
+def items(text, name, values):
+    """``[{'value', 'line'}]``: each distinct value of ``name`` (at most MAX_PER_TYPE, in order of appearance) and the line of ``text`` it is first
+    on, so a person can see whose data it is and where without fetching the page again."""
+    out = []
+    for value in values[:MAX_PER_TYPE]:
+        at = text.find(value)
+        out.append({'value': item_value(value, name), 'line': text.count('\n', 0, at) + 1 if at >= 0 else None})
+    return out
+
+
+def split_items(found):
+    """``(counts, items)``: ``found`` without its ``items`` (what is stored in the clear and shown in lists, exports and emails) and ``{type: items}``
+    (what is stored encrypted, ``RouteAuth.sensitive_items``, and shown only in the route's finding detail)."""
+    counts, kept = {}, {}
+    for name, row in (found or {}).items():
+        row = dict(row)
+        listed = row.pop('items', None)
+        counts[name] = row
+        if listed and name in ITEM_TYPES:
+            kept[name] = listed
+    return counts, kept
 
 
 MAX_CREDENTIAL_VALUES = 20  # raw credentials handed to the secrets inventory per body

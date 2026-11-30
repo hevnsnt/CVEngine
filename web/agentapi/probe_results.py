@@ -172,9 +172,12 @@ def _verdict(raw):
     object_read = raw.get('object_read')
     def number(value, top):
         return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= top else 0
-    return {'state': raw['state'], 'objects': [_text(o, 1024) for o in objects[:20] if isinstance(o, str)], 'truncated': raw.get('truncated') is True,
+    from cveFeed import bucket_probe
+    return {'state': raw['state'], 'objects': [_text(o, 1024) for o in objects[:bucket_probe.MAX_KEYS] if isinstance(o, str)], 'truncated': raw.get('truncated') is True,
             'region': _text(raw.get('region'), 40), 'object_read': object_read if isinstance(object_read, bool) else None,
-            'status': number(raw.get('status'), 999), 'code': _text(raw.get('code'), 64), 'request_count': number(raw.get('request_count'), 20)}
+            'status': number(raw.get('status'), 999), 'code': _text(raw.get('code'), 64), 'request_count': number(raw.get('request_count'), 20),
+            **({'object_key': _text(raw['object_key'], 1024)} if isinstance(raw.get('object_key'), str) and raw['object_key'] else {})}
+    # object_key (contract 13) is kept only when a Sentinel sent one, so an older Sentinel's verdict stores exactly the fields its contract names
 
 
 def clean_bucket_check(body):
@@ -804,7 +807,8 @@ def _route_evidence(raw):
 
 
 def _route_sensitive(raw):
-    """``{type: {'count', 'sample'}}`` for the kinds ``cveFeed.sensitive`` knows, counts bounded and samples clipped. The score is the server's own."""
+    """``{type: {'count', 'sample'}}`` for the kinds ``cveFeed.sensitive`` knows, counts bounded and samples clipped, with ``items`` for a personal data or
+    internal kind when the Sentinel listed them. The score is the server's own."""
     from cveFeed import sensitive
     out = {}
     if not isinstance(raw, dict):
@@ -814,6 +818,22 @@ def _route_sensitive(raw):
             count = row.get('count')
             if isinstance(count, int) and not isinstance(count, bool) and 0 < count <= sensitive.MAX_PER_TYPE:
                 out[name] = {'count': count, 'sample': _text(row.get('sample'), 200)}
+                listed = _sensitive_items(row.get('items')) if name in sensitive.ITEM_TYPES else []
+                if listed:
+                    out[name]['items'] = listed
+    return out
+
+
+def _sensitive_items(raw):
+    """The values a Sentinel listed for one personal data or internal kind (``[{'value', 'line'}]``), clipped: at most MAX_PER_TYPE, each value at most
+    ``sensitive.MAX_ITEM_LENGTH`` characters, a line a positive number or none. An older Sentinel sends none."""
+    from cveFeed import sensitive
+    out = []
+    for item in raw[:sensitive.MAX_PER_TYPE] if isinstance(raw, list) else ():
+        if isinstance(item, dict) and isinstance(item.get('value'), str) and item['value'].strip():
+            line = item.get('line')
+            out.append({'value': _text(item['value'], sensitive.MAX_ITEM_LENGTH),
+                        'line': line if isinstance(line, int) and not isinstance(line, bool) and 0 < line <= 10_000_000 else None})
     return out
 
 

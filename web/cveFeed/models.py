@@ -1231,6 +1231,9 @@ class RouteAuth(models.Model):
     evidence = models.JSONField(default=dict, blank=True)  # markers matched, www_authenticate, cookie names, bytes sampled
     # sensitive data seen in the sampled body: {type: {"count", "sample"}} with the sample already masked; never a raw value
     sensitive = models.JSONField(default=dict, blank=True)
+    # the values themselves of the personal data and internal kinds, {type: [{"value", "line"}]} (cveFeed.sensitive.split_items), encrypted like every
+    # stored secret and shown only in the route's finding detail; null on a row stored before 0201 (or by the previous release after a rollback)
+    sensitive_items = EncryptedJSONField(default=dict, blank=True, null=True)
     sensitive_score = models.IntegerField(default=0)
     content_type = models.CharField(max_length=100, blank=True, default="")
     retired_at = models.DateTimeField(null=True, blank=True)  # the route once answered and now says not found
