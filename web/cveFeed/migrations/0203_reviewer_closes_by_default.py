@@ -16,7 +16,7 @@ def on_unless_chosen(apps, schema_editor):
 
 class Migration(migrations.Migration):
 
-    dependencies = [('cveFeed', '0200_secret_value_access')]
+    dependencies = [('cveFeed', '0202_routeauth_sensitive_items')]
 
     operations = [
         migrations.AlterField(

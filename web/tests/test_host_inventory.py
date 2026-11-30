@@ -372,6 +372,7 @@ class EndpointTests(Base):
 		self.assertEqual(self.post(self.t_alice, report())[1]['outcome'], 'updated')
 
 	def test_an_unmatched_report_is_stored_and_not_queued_for_cves(self):
+		ProjectSettings.objects.create(project=self.project, inventory_create_hosts=False)  # a person turned the default off
 		status, data = self.post(self.t_alice, report())
 		self.assertEqual((status, data['status']), (201, 'unmatched'))
 		self.queued.assert_not_called()
@@ -474,10 +475,11 @@ class EndpointTests(Base):
 		start.assert_called_once()
 		self.assertEqual(HostInventory.objects.get().match_basis, 'created')
 
-	def test_creating_a_host_honours_exclusions_and_the_default_is_off(self):
+	def test_creating_a_host_honours_exclusions_and_can_be_turned_off(self):
+		ProjectSettings.objects.create(project=self.project, inventory_create_hosts=False)
 		self.assertEqual(self.post(self.t_alice, report())[1]['status'], 'unmatched')
 		self.assertFalse(Domain.objects.filter(name='web01.example.test').exists())
-		ProjectSettings.objects.create(project=self.project, inventory_create_hosts=True)
+		ProjectSettings.objects.filter(project=self.project).update(inventory_create_hosts=True)
 		HostExclusion.objects.create(org=self.org, host='example.test', include_subdomains=True)
 		other = report(host={'hostname': 'db01', 'fqdn': 'db01.corp.test', 'machine_id': 'c' * 64, 'ips': ['192.0.2.60']})
 		HostExclusion.objects.create(org=self.org, host='corp.test', include_subdomains=True)
@@ -590,7 +592,8 @@ class ReadTests(Base):
 
 	def test_project_settings_carry_the_inventory_policy(self):
 		_, data = call(self.t_alice, 'GET', '/api/v1/projects/proj-a/settings')
-		self.assertEqual(data['inventory'], {'create_hosts': False, 'stale_days': 14})
+		self.assertEqual(data['inventory'], {'create_hosts': True, 'stale_days': 14})  # the default
+		call(self.alice, 'PUT', '/api/v1/projects/proj-a/settings', {'inventory': {'create_hosts': False}})
 		status, data = call(self.alice, 'PUT', '/api/v1/projects/proj-a/settings', {'inventory': {'create_hosts': True, 'stale_days': 30}})  # a person: a token may not switch create_hosts on
 		self.assertEqual((status, data['inventory']), (200, {'create_hosts': True, 'stale_days': 30}))
 		for bad in ({'create_hosts': 'yes'}, {'stale_days': 0}, {'stale_days': 400}, {'stale_days': True}, {'other': 1}, {}):

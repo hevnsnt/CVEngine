@@ -60,11 +60,12 @@ class TargetingJobTests(Fresh):
 
 	def test_a_credential_tag_is_never_picked_while_credential_checks_are_off(self):
 		from dashboard.models import ScanPolicy
+		ScanPolicy.objects.create(allow_credential_checks=False)  # a person turned the default off
 		reply = '{"0": {"tags": ["jenkins", "default-login", "bruteforce"], "severities": []}}'
 		out, _ = answered([('jenkins',)], reply, {'jenkins', 'default-login', 'bruteforce'})
 		self.assertEqual(out[0][0], {'jenkins'})
 		self.assertEqual(nt.pertinent_tags([('jenkins',)], {'jenkins', 'default-login', 'bruteforce'}), ['jenkins'])
-		ScanPolicy.objects.create(allow_credential_checks=True)  # a person turned it on
+		ScanPolicy.objects.update(allow_credential_checks=True)  # a person turned it on
 		from django.core.cache import cache
 		cache.clear()
 		out, _ = answered([('jenkins',)], reply, {'jenkins', 'default-login', 'bruteforce'})

@@ -258,14 +258,9 @@ def settle(user=None):
 # --- the credential checks question ---------------------------------------------------------------------------------------------------------------------
 
 def _cred_applies():
-    """Asked only where checks have run before: a brand-new install never relied on default-login findings, and its default is the same safe one."""
-    try:
-        from cveFeed.models import ServiceRun
-        if ServiceRun.objects.filter(service__startswith='nuclei').exists():
-            return True, ''
-    except Exception:  # noqa: BLE001 - a question that cannot be worked out is not asked
-        pass
-    return False, 'No checks have run on this install yet, so nothing relied on them. They stay off until you turn them on in Settings > Scan policy.'
+    """No longer asked: since dashboard 0042 the checks that try vendor default logins are on by default (an install where a person chose off keeps
+    off), so the 1.4 question \"turn them back on?\" has nothing left to decide. The answer a person gave stays recorded."""
+    return False, 'Checks that try vendor default logins are on by default. Turn them off in Settings > Scan policy.'
 
 
 def _cred_current():
@@ -351,8 +346,8 @@ QUESTIONS = (
              _ai_choices, lambda: 'off', _ai_applies, _ai_decided, _ai_apply, _ai_current, '/cve/settings/#ai', 'Settings > AI model', facts=_ai_facts, version=3),
     Question('credential_checks', '1.4.0', 'Run checks that send credentials?',
              'Some checks try vendor default logins and send fixed credentials (a default password, an API key) to your hosts to see whether they are accepted. '
-             'This update turned them off, and they stay off until you say yes.',
-             _cred_choices, lambda: 'off', _cred_applies, _cred_decided, _cred_apply, _cred_current, '/cve/settings/#scan_policy', 'Settings > Scan policy'),
+             'They are on by default; an install where a person chose off keeps off.',
+             _cred_choices, lambda: 'on', _cred_applies, _cred_decided, _cred_apply, _cred_current, '/cve/settings/#scan_policy', 'Settings > Scan policy'),
     Question('agent_policy', '1.4.0', 'May AI agents change performance settings by themselves?',
              'AI agents that work on this instance over MCP or the API can ask for changes to the throughput settings that auto-tuning manages, and this includes '
              'cvENGINE\'s own health-check AI when the AI reviewer is on. This spends nothing. A number you saved yourself is never touched.',

@@ -72,6 +72,8 @@ PORT_NOTES = {
     53: 'DNS', 67: 'DHCP server', 68: 'DHCP client', 69: 'TFTP', 123: 'NTP', 137: 'NetBIOS name service', 161: 'SNMP',
     500: 'IKE (IPsec VPN)', 514: 'syslog', 623: 'IPMI (BMC)', 1194: 'OpenVPN', 1812: 'RADIUS authentication',
     1813: 'RADIUS accounting', 1900: 'SSDP (UPnP)', 4500: 'IPsec NAT-T', 5060: 'SIP', 5353: 'mDNS', 11211: 'memcached',
+    111: 'rpcbind (portmapper)', 3671: 'KNX/IP (building automation)', 9600: 'Omron FINS (PLC)', 44818: 'EtherNet/IP (industrial)',
+    47808: 'BACnet (building automation)',
 }
 INFO, LOW, MEDIUM, HIGH, CRITICAL = 0, 1, 2, 3, 4
 
@@ -102,6 +104,29 @@ RISKY = {
                  'The baseboard management controller answers the internet. IPMI 2.0 discloses password hashes to anyone who asks '
                  '(RAKP, CVE-2013-4786) and the controller gives full control of the machine.',
                  'Put the management interface on a separate management network, never on a public address, and block UDP 623.', 'ipmi-version'),
+    'udp_dns_open_resolver': (53, HIGH, 'DNS server is an open resolver',
+                              'The server resolved a name it is not authoritative for, for anyone (nmap dns-recursion): it can be used to '
+                              'reflect and amplify a flood at a victim, and to poison or snoop on its cache.',
+                              'Allow recursion only for your own networks (allow-recursion in BIND, access-control in Unbound), or turn it '
+                              'off on an authoritative server.', 'dns-recursion'),
+    'udp_bacnet': (47808, CRITICAL, 'BACnet building controller answers the internet',
+                   'A BACnet device handed its identity (vendor, model, firmware) to an anonymous Read Property request. BACnet has no '
+                   'authentication: anyone who reaches it can read and write the building\'s HVAC, access control and lighting points.',
+                   'Take building automation off the internet: put it on a separate network reached only through a VPN, and block UDP 47808.',
+                   'bacnet-info'),
+    'udp_knx': (3671, CRITICAL, 'KNX/IP building automation gateway answers the internet',
+                'A KNX/IP gateway described itself to an anonymous request. KNX has no authentication on most installations: anyone who '
+                'reaches the gateway can switch the building\'s lights, blinds, heating and locks.',
+                'Keep KNX/IP gateways off the internet (VPN only), enable KNX Secure where the devices support it, and block UDP 3671.',
+                'knx-gateway-info'),
+    'udp_enip': (44818, CRITICAL, 'EtherNet/IP industrial device answers the internet',
+                 'An EtherNet/IP (CIP) device returned its identity (vendor, product, revision, serial) over UDP. CIP has no '
+                 'authentication of its own: anyone who reaches it can read and, with the controller\'s commands, change the process.',
+                 'Take the controller off the internet: separate OT network, VPN only, block UDP and TCP 44818 at the border.', 'enip-info'),
+    'udp_omron': (9600, CRITICAL, 'Omron FINS controller answers the internet',
+                  'An Omron PLC returned its controller data to an anonymous FINS request over UDP. FINS has no authentication: anyone who '
+                  'reaches it can read and write the controller\'s memory and stop it.',
+                  'Take the controller off the internet: separate OT network, VPN only, block UDP and TCP 9600 at the border.', 'omron-info'),
 }
 SEVERITY_WORDS = {INFO: 'info', LOW: 'low', MEDIUM: 'medium', HIGH: 'high', CRITICAL: 'critical'}
 

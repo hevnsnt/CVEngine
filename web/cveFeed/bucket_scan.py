@@ -466,6 +466,7 @@ def listing_finding(cand, verdict, now_text=''):
     sure = confident(cand)
     severity = (CRITICAL if sensitive else HIGH) if sure else MEDIUM
     read = {True: 'allowed', False: 'refused', None: 'not tested'}[verdict.object_read]
+    tested = probe.redact_name(verdict.object_key) if verdict.object_key and verdict.object_read is not None else ''
     basis = (f'The listing is public and {OWNERSHIP[cand.tier]}.' + (' Object names that look like backups, database dumps or keys are listed.' if sensitive and sure else '')
              if sure else f'The listing is public but {OWNERSHIP[cand.tier] if cand.tier == "guess" else "the name carries no label of the project: ownership is unconfirmed"}.')
     fix = (f'Block public access on the {_label(cand)} {"container" if cand.container else "bucket"} {_where(cand)} (S3 Block Public Access, GCS uniform '
@@ -476,11 +477,11 @@ def listing_finding(cand, verdict, now_text=''):
         ' (name guess, ownership unconfirmed)' if cand.tier == 'guess' else '')
     detail = (f'{_label(cand)} {"container" if cand.container else "bucket"} {_where(cand)} answers an anonymous listing: the first page shows '
               f'{len(verdict.objects)} object{"s" if len(verdict.objects) != 1 else ""}{" and more follow" if verdict.truncated else ""}. '
-              f'Anonymous read of one listed object: {read}. {basis} Fix: {fix}')
+              f'Anonymous read of one listed object' + (f' ({tested})' if tested else '') + f': {read}. {basis} Fix: {fix}')
     evidence = {'source': 'bucket check', 'provider': cand.provider, 'bucket': cand.name, 'endpoint': cand.endpoint, 'tier': cand.tier,
                 'ownership': OWNERSHIP[cand.tier], 'referenced_by': cand.hosts[:MAX_HOSTS], 'via': cand.via, 'listing': 'public',
                 'objects_first_page': len(verdict.objects), 'more_objects': verdict.truncated, 'object_read': read,
-                'sensitive_looking_names': sensitive, 'objects': objects, 'severity_basis': basis, 'remediation': fix}
+                'sensitive_looking_names': sensitive, 'objects': objects, 'object_tested': tested, 'severity_basis': basis, 'remediation': fix}
     if cand.container:
         evidence['container'] = cand.container
     return Finding(CHECK_LISTING, severity, title, detail, cand.host, evidence)
