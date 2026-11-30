@@ -1407,7 +1407,7 @@ def apply_validation(row, check, result, now=None, save=True):
             # a check that did not reproduce a version-only match closes it as not reproduced, and one that stops being clean reopens
             # what that closed (cveFeed.fp_rules)
             from cveFeed import fp_rules
-            fp_rules.apply_ids([row.match_id])
+            fp_rules.apply_after_commit([row.match_id])
     return row
 
 

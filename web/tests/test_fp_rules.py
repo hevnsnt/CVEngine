@@ -8,6 +8,7 @@ The AI reviewer's closing switches ship on (cveFeed 0200)."""
 import importlib
 import unittest
 from io import StringIO
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.core.management import call_command
@@ -162,27 +163,61 @@ class SweepTests(Fixture, TestCase):
 
 
 class WhereEvidenceChangesTests(Fixture, TestCase):
+    """The rules run in the background once the work is committed: the task runs here in place of the broker."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch('cveFeed.tasks.apply_fp_rules.delay', side_effect=lambda ids: fp_rules.apply_ids(ids))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_tracking_a_match_applies_the_rules(self):
         match = self.match(distro_status='patched')
-        triage.track(triage.with_cves(CVEMatch.objects.filter(pk=match.pk).select_related('subdomain__target_domain')))
-        self.assertTrue(fp_rules.closed_by(self.state(match)) == 'distro_backport')
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            triage.track(triage.with_cves(CVEMatch.objects.filter(pk=match.pk).select_related('subdomain__target_domain')))
+        self.assertEqual(self.state(match).remediation_status, 'open')  # nothing moves inside the triage pass itself
+        for callback in callbacks:
+            callback()
+        self.assertEqual(fp_rules.closed_by(self.state(match)), 'distro_backport')
 
     def test_a_validation_that_did_not_reproduce_it_closes_a_version_only_match(self):
         from cveFeed import validation
         match = self.match(product='Jenkins', version='2.1')
         row = Triage.objects.create(project=self.project, domain=self.domain, host=self.plain.name, kind='cve_match', match=match, status='triaged')
         check = {'kind': 'nuclei_template', 'label': 'template', 'display': 'nuclei', 'target': self.plain.name, 'params': {}}
-        validation.apply_validation(row, check, {'status': 'no_match', 'summary': 'not vulnerable'})
+        with self.captureOnCommitCallbacks(execute=True):
+            validation.apply_validation(row, check, {'status': 'no_match', 'summary': 'not vulnerable'})
         self.assertEqual(fp_rules.closed_by(self.state(match)), 'not_reproduced')
 
     def test_a_template_outcome_closes_and_a_later_hit_reopens(self):
         from cveFeed import templategen
         match = self.match(product='Jenkins', version='2.1')
-        templategen.record_outcomes(match.cve_entry, [{'host': self.plain.name, 'vulnerable': False}], project=self.project.pk, template_id='t1')
+        with self.captureOnCommitCallbacks(execute=True):
+            templategen.record_outcomes(match.cve_entry, [{'host': self.plain.name, 'vulnerable': False}], project=self.project.pk, template_id='t1')
         self.assertEqual(fp_rules.closed_by(self.state(match)), 'not_reproduced')
         CVEMatch.objects.filter(pk=match.pk).update(template_result='vulnerable')
         self.assertEqual(fp_rules.apply_ids([match.pk])['reopened'], 1)
         self.assertEqual(self.state(match).remediation_status, 'open')
+
+
+class TenancyTests(Fixture, TestCase):
+    def test_a_rule_closure_writes_no_shared_verdict_and_touches_only_its_own_match(self):
+        from cveFeed.models import MatchVerdict, TriageVerdict
+        other_org = Org.objects.create(name='Other', slug='other')
+        other = Project.objects.create(name='Other', slug='other', insert_date=timezone.now(), org=other_org)
+        domain = Domain.objects.create(name='other.test', project=other, insert_date=timezone.now())
+        scan = ScanHistory.objects.create(domain=domain, scan_type=self.scan.scan_type, scan_status=2, start_scan_date=timezone.now())
+        twin_host = Subdomain.objects.create(name='app.other.test', target_domain=domain, scan_history=scan)
+        mine = self.match(product='Widget Server', version='5.2', distro_status='patched', evidence={'source': 'port'})
+        # the other tenant's match has the same CVE, product and version, but its own evidence says the build is not patched
+        twin = CVEMatch.objects.create(cve_entry=mine.cve_entry, subdomain=twin_host, source='port', matched_product='Widget Server',
+                                       matched_version='5.2', version_in_range=True, confidence=0.6, evidence={'source': 'port'})
+        before = (MatchVerdict.objects.count(), TriageVerdict.objects.count())
+        fp_rules.sweep(apply_changes=True)
+        self.assertEqual(fp_rules.closed_by(self.state(mine)), 'distro_backport')
+        self.assertEqual(self.state(twin).remediation_status, 'open')
+        self.assertEqual((MatchVerdict.objects.count(), TriageVerdict.objects.count()), before)
+        self.assertFalse(FindingAuditEvent.objects.filter(project=other).exists())
 
 
 class ReviewerClosesByDefaultTests(TestCase):

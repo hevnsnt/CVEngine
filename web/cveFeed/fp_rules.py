@@ -12,8 +12,8 @@ Three rules, each a fact the server holds about this host, never a model's opini
 * ``not_reproduced``: the match rests on a version string alone and cvENGINE's own check for this CVE did not reproduce it on this host
   (a CVE template that tested the host and missed, ``template_result`` no_match, or a validation that came back clean).
 
-A rule closes only a match nobody worked: still open, no person set its status, no assignee, no comment, the AI did not call it real,
-and no hard evidence about the host (a template hit, a tracker listing it vulnerable, the host's own report, runZero, a validation hit).
+A rule closes only a match nobody worked: still open, no person set its status, no assignee, no comment, no validation a person asked for,
+the AI did not call it real, and no hard evidence about the host (a template hit, a tracker listing it vulnerable, the host's own report, runZero, a validation hit).
 The closure is the finding's ordinary status ``false_positive`` with no user and a note that starts with "Closed automatically:" and
 says why, plus an audit event (``by`` the rule) and one activity line per project, so it stays in the history and reads as automatic
 (``closure.closure_of``).
@@ -24,8 +24,13 @@ Every closure can be undone:
 * The engine reopens it by itself when its rule no longer holds (the tracker or the build changed, the host left the edge, new evidence
   arrived, the check was run again and its result is gone), with a "Reopened automatically:" line on top of the note.
 
-``apply`` runs where the evidence changes: after triage tracks matches (every scan and every re-correlation, ``triage.track``), after a
-validation records a result and after a CVE template's outcome is recorded. ``sweep`` is the one-time pass an update runs over the
+``apply`` runs in the background (the ``apply_fp_rules`` task, ``apply_after_commit``) once the work that changed the evidence is committed:
+after triage tracks matches (every scan and every re-correlation, ``triage.track``), a validation records a result or a CVE template's outcome
+is recorded. Never inside the triage pass itself, so the AI triage of the same pass reads the rows unchanged.
+
+Per tenant: a rule reads only the match's own row, its own host's DNS-level edge answer and its own Triage row, and writes only that match's
+status, its audit event and its project's activity line. It writes no shared verdict (``MatchVerdict``, ``TriageVerdict``), so a closure in
+one project can never close or seed anything in another; a person's or the AI's verdict reuse is unchanged. ``sweep`` is the one-time pass an update runs over the
 current inventory (``manage.py close_known_false_positives``).
 """
 import logging
@@ -114,9 +119,13 @@ def _validation_of(ids):
     return dict(Triage.objects.filter(match_id__in=list(ids)).values_list('match_id', 'validation_status'))
 
 
-def _commented(ids):
-    from cveFeed.models import FindingComment
-    return set(FindingComment.objects.filter(finding_kind='match', finding_id__in=list(ids)).values_list('finding_id', flat=True))
+def _worked_on(ids):
+    """The matches among ``ids`` a person worked without changing their status: a comment, or a validation they asked for (not the one running
+    now), as ``match_policy.has_standing`` reads it."""
+    from cveFeed.models import FindingComment, OnDemandValidation
+    ids = list(ids)
+    return (set(FindingComment.objects.filter(finding_kind='match', finding_id__in=ids).values_list('finding_id', flat=True))
+            | set(OnDemandValidation.objects.filter(match_id__in=ids, source='manual').exclude(status='running').values_list('match_id', flat=True)))
 
 
 class _Edges:
@@ -166,9 +175,9 @@ def judge(matches, validation=None):
             reopen.append((m, was))
         elif rule and not was:
             close.append((m, rule, note))
-    if close:  # a comment is a person working the match: no rule closes it (read only for the matches a rule would close)
-        commented = _commented([m.pk for m, _r, _n in close])
-        close = [(m, rule, note) for m, rule, note in close if m.pk not in commented]
+    if close:  # a comment or a validation a person asked for is a person working the match: no rule closes it (read only for what would close)
+        worked = _worked_on([m.pk for m, _r, _n in close])
+        close = [(m, rule, note) for m, rule, note in close if m.pk not in worked]
     return close, reopen
 
 
@@ -262,6 +271,25 @@ def apply_ids(ids):
         return {**{rule: 0 for rule in RULES}, 'reopened': 0}
     rows = list(CVEMatch._base_manager.filter(pk__in=ids).select_related('subdomain__target_domain'))
     return apply(rows)
+
+
+def apply_after_commit(ids):
+    """Once the surrounding transaction commits, queue ``apply_fp_rules`` for the matches ``ids``: what a validation or a template outcome
+    changed is judged in the background, so the check itself costs no more. A broker that is down loses nothing for good: the next triage
+    pass of the host applies the rules too."""
+    from django.db import transaction
+    ids = sorted({int(pk) for pk in ids if pk})
+    if not ids:
+        return
+
+    def queue():
+        try:
+            from cveFeed.tasks import apply_fp_rules
+            for start in range(0, len(ids), CHUNK):
+                apply_fp_rules.delay(ids[start:start + CHUNK])
+        except Exception:  # noqa: BLE001 - the write is committed; the next triage pass applies the rules
+            logger.warning('could not queue the false-positive rules for %d match(es)', len(ids), exc_info=True)
+    transaction.on_commit(queue)
 
 
 def sweep(apply_changes=False, project_ids=None, batch=CHUNK):

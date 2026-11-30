@@ -1300,7 +1300,7 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
         version_hit_corrected(cve, name, getattr(project, "pk", project), {template_id, str(hit.get("template-id") or "")[:200]}, ids)
     if tested:
         from cveFeed import fp_rules
-        fp_rules.apply_ids(tested)
+        fp_rules.apply_after_commit(tested)
     return saved
 
 

@@ -1471,14 +1471,18 @@ def track(findings):
 
 
 def _known_false_positives(findings, pairs):
-    """Close the tracked CVE matches a rule of cvENGINE's own says are not real, and reopen the ones such a rule closed that it no longer
-    holds for (``cveFeed.fp_rules``), with the validation status each Triage row holds now. Inside ``track``, so the host contexts it read
-    answer the CDN rule. Never fatal."""
+    """Queue cvENGINE's own false-positive rules (``cveFeed.fp_rules``) for the tracked CVE matches, once the surrounding work commits. Not
+    applied here: the triage that follows ``track`` (and its reuse of this project's own answers, ``answer_reusable``) reads the rows as they
+    were, so a rule closure never changes which stored answer a row may take. The rules read only the match's own row, host and Triage row
+    and write only that match, never a shared verdict. Never fatal."""
     from cveFeed import fp_rules
     from cveFeed.models import CVEMatch
-    matches = [f for f in findings if isinstance(f, CVEMatch)]
-    if matches:
-        fp_rules.apply(matches, {row.match_id: row.validation_status for row, _ in pairs if row.match_id})
+    ids = [f.pk for f in findings if isinstance(f, CVEMatch)]
+    if ids:
+        try:
+            fp_rules.apply_after_commit(ids)
+        except Exception:  # noqa: BLE001 - the sweep and the next pass apply the rules
+            logger.exception('could not queue the false-positive rules for %d matches', len(ids))
 
 
 def _track(findings):
@@ -2456,7 +2460,7 @@ def run_triage(pairs, provider=False, scan_id=None):
     stats = {'rows': len(pairs), 'asked': 0, 'cached': 0, 'queued': 0, 'not_triaged': 0, 'errors': 0, 'stopped': False}
     # A product identity that never matched the advisory is a bad correlation, not a
     # question worth charging the AI provider for. Retain a deterministic, auditable closure.
-    from cveFeed import correlation, fp_rules
+    from cveFeed import correlation
     matches = {m.pk: m for m in CVEMatch.objects.filter(pk__in=[row.match_id for row, _ in pairs if row.match_id])
                .select_related('cve_entry', 'subdomain__target_domain', 'triage')}
     eligible = []
@@ -2466,8 +2470,6 @@ def run_triage(pairs, provider=False, scan_id=None):
     try:
         for row, described in pairs:
             match = matches.get(row.match_id) if row.match_id else None
-            if match is not None and fp_rules.closed_by(match):
-                continue  # closed by a rule of cvENGINE's own (cveFeed.fp_rules): no question is paid for until the rule stops holding
             reason = correlation.invalid_identity_reason(match) if match else ''
             if reason:
                 correlation.close_invalid_correlation(match, reason)
