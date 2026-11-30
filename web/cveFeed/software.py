@@ -72,8 +72,16 @@ TOOLS = [
     tool('badsecrets', 'badsecrets', GH + 'blacklanternsecurity/badsecrets', 'scanners', '1.3.0', 'AGPL-3.0 (the license file it ships; its package metadata says GPL-3.0; a separate program, never imported)',
          'bbot\'s known-weak-secret module (web framework signing keys), installed with bbot', pins=[(SENTINEL_DOCKERFILE, r'ARG BADSECRETS_VERSION=([0-9.]+)')]),
     tool('gowitness', 'gowitness', GH + 'sensepost/gowitness', 'scanners', '3.2.2', 'GPL-3.0',
-         'Older discovery-time screenshots, run by bbot; built from source with current Go dependencies (the host page falls back to them)',
+         'Older discovery-time screenshots, run by bbot; built from source with current Go dependencies, and rendering with the same pinned '
+         'Chromium headless shell as the screenshot stage (the host page falls back to them)',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOWITNESS_VERSION=([0-9.]+)')]),
+    tool('trufflehog', 'TruffleHog', GH + 'trufflesecurity/trufflehog', 'scanners', '3.100.1', 'AGPL-3.0 (a separate program bbot starts)',
+         'Checks every page discovery fetches, and the code repositories, container images and Postman collections it downloads, for secrets, and '
+         'confirms each with its issuer; run by bbot in the standard and deep discoveries, built from source with current Go dependencies',
+         pins=[(SENTINEL_DOCKERFILE, r'ARG TRUFFLEHOG_VERSION=([0-9.]+)')]),
+    tool('fingerprintx', 'fingerprintx', GH + 'praetorian-inc/fingerprintx', 'scanners', '1.1.19', 'Apache-2.0',
+         'Names the service on an open port that is not a web port (RDP, SSH, databases and the like), run by bbot in the standard and deep '
+         'discoveries; built from source with current Go dependencies', pins=[(SENTINEL_DOCKERFILE, r'ARG FINGERPRINTX_VERSION=([0-9.]+)')]),
     tool('trajan', 'Trajan', GH + 'praetorian-inc/trajan', 'scanners', '1.0.2', 'Apache-2.0',
          'Looks for CI/CD pipeline misconfigurations in deep (kitchen-sink) discovery, run by bbot; built from source with current Go dependencies',
          pins=[(SENTINEL_DOCKERFILE, r'ARG TRAJAN_VERSION=([0-9.]+)')]),
@@ -88,7 +96,7 @@ TOOLS = [
          'Drives the headless Chromium that takes the screenshot of every web page of every host, in the Sentinel image',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^playwright==([0-9.]+)')]),
     tool('chromium', 'Chromium (Playwright headless shell)', 'https://www.chromium.org/', 'scanners', '159.0.8154.6',
-         'BSD-3-Clause, plus the licenses of what it bundles', 'The browser behind the screenshots, pinned to the build Playwright 1.65.1 drives',
+         'BSD-3-Clause, plus the licenses of what it bundles', 'The browser behind the screenshots, pinned to the build Playwright 1.65.1 drives; bbot\'s gowitness renders with it too',
          pins=[(SENTINEL_DOCKERFILE, r'ARG PLAYWRIGHT_CHROMIUM_VERSION=([0-9.]+)')]),
     tool('aardwolf', 'aardwolf', GH + 'skelsec/aardwolf', 'scanners', '0.2.17', 'MIT', 'The headless RDP client behind the login-screen screenshot',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^aardwolf==([0-9.]+)')]),
@@ -100,7 +108,7 @@ TOOLS = [
          'The GMP client library behind the OpenVAS add-on, in the Sentinel image (the server image no longer installs it)',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^python-gvm==([0-9.]+)')]),
     tool('go', 'Go toolchain', 'https://go.dev', 'scanners', '1.27.4', 'BSD-3-Clause',
-         'Builds nuclei, naabu, sshamble, gowitness and trajan from source in a build stage of the Sentinel image, every Go module at or above a '
+         'Builds nuclei, naabu, sshamble, gowitness, trajan, trufflehog and fingerprintx from source in a build stage of the Sentinel image, every Go module at or above a '
          'fixed-CVE floor (the ARG GO_DEPENDENCY_FLOOR= list); no Go is in the final image',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOVERSION=([0-9.]+)')]),
     tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.104.7', 'BSD-3-Clause',
