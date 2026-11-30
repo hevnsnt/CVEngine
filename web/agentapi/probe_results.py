@@ -176,7 +176,8 @@ def _verdict(raw):
     return {'state': raw['state'], 'objects': [_text(o, 1024) for o in objects[:bucket_probe.MAX_KEYS] if isinstance(o, str)], 'truncated': raw.get('truncated') is True,
             'region': _text(raw.get('region'), 40), 'object_read': object_read if isinstance(object_read, bool) else None,
             'status': number(raw.get('status'), 999), 'code': _text(raw.get('code'), 64), 'request_count': number(raw.get('request_count'), 20),
-            'object_key': _text(raw.get('object_key'), 1024) if isinstance(raw.get('object_key'), str) else ''}
+            **({'object_key': _text(raw['object_key'], 1024)} if isinstance(raw.get('object_key'), str) and raw['object_key'] else {})}
+    # object_key (contract 13) is kept only when a Sentinel sent one, so an older Sentinel's verdict stores exactly the fields its contract names
 
 
 def clean_bucket_check(body):
