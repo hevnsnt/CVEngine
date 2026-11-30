@@ -66,7 +66,8 @@ CLASSES = {'': '', 'needs_validation': 'uncertain', 'likely': 'affected', 'confi
 
 def expected(cve, classification, hard, cap=SMOKE, validation='', pending=False, state=True, template_hit=False):
 	"""The rule, written out independently of the code under test. Since 1.3.5 the finding's own Triage row caps it too: a validation that came
-	back clean is ice, a triage still pending or classified needs_validation is smoke at most (a validation hit or a template hit lifts both)."""
+	back clean is ice, a triage still pending or classified needs_validation is smoke at most (a validation hit or a template hit lifts both,
+	and hard evidence lifts the second)."""
 	state = state and not template_hit
 	heat = FEED_TIER[cve]
 	if heat == SMOKE and CLASSES[classification] == 'affected':  # a confirmed high score reads as fire
@@ -75,8 +76,8 @@ def expected(cve, classification, hard, cap=SMOKE, validation='', pending=False,
 		heat = cap
 	if state and validation == 'clean':
 		return ICE
-	if state and validation != 'hit' and (classification == 'needs_validation' or pending) and heat == FIRE:
-		return SMOKE
+	if state and validation != 'hit' and (classification == 'needs_validation' or pending) and heat == FIRE and not hard:
+		return SMOKE  # a queued triage never holds hard evidence (audit item 18)
 	return heat
 
 
@@ -448,8 +449,9 @@ class StoredJqueryMatchTests(Fixture):
 			gained = inventory_match._add_evidence({'k': [(match, row)]}, timezone.now())
 			self.assertEqual(gained, [match.pk])
 			notify.fire_confirmed(gained)
-			# 1.3.5: still classified needs_validation, so smoke and not paged; the page comes when triage stops holding it
-			self.assertEqual((send.call_count, threat.match_heat(self.fresh())), (0, SMOKE))
+			# still classified needs_validation, but the host's own report is hard evidence: a queued triage no longer holds it (audit
+			# item 18), so it is fire and paged at once, and only once
+			self.assertEqual((send.call_count, threat.match_heat(self.fresh())), (1, FIRE))
 			Triage.objects.filter(match=self.match).update(classification='likely')
 			notify.fire_confirmed(gained)
 		self.assertEqual(send.call_count, 1)

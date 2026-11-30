@@ -159,14 +159,18 @@ class GroupingTests(IssueBase):
         self.assertIn('Renew the certificate', cert['remediation'])
         self.assertNotIn('Certificate for web0.north.test:443 expired', [i['title'] for i in data['issues']])
 
-    def test_the_summary_of_findings_is_ordered_by_severity_then_hosts(self):
+    def test_the_summary_of_findings_is_ordered_by_risk_not_by_severity_label(self):
         data = self.org_report()
-        order = [(i['title'], i['level'], i['host_count']) for i in data['issues']]
-        ranks = [(-report_data.LEVEL_RANK[level], -hosts) for _, level, hosts in order]
-        self.assertEqual(ranks, sorted(ranks))
-        self.assertEqual([i['number'] for i in data['issues']], list(range(1, len(order) + 1)))
-        self.assertEqual(order[0][0], 'CVE-2098-0001 in PHP')
-        self.assertEqual([t for t, _, _ in order[1:3]], ['Expired TLS certificate', 'Exposed .git directory'])  # High, 2 hosts each: by title
+        issues = data['issues']
+        self.assertEqual([report_data.risk_key(i) for i in data['major']], sorted(report_data.risk_key(i) for i in data['major']))
+        self.assertEqual([i['number'] for i in issues], list(range(1, len(issues) + 1)))
+        self.assertEqual(issues[0]['title'], 'CVE-2098-0001 in PHP')
+        titles = [i['title'] for i in issues]
+        listing, cert = self.issue(data, 'Directory listing enabled'), self.issue(data, 'Expired TLS certificate')
+        # a likely medium scanner finding comes before a high-priority hygiene finding rated High: the label does not decide
+        self.assertEqual((listing['level'], listing['risk'], cert['level'], cert['risk']), ('medium', 'Likely', 'high', 'Hygiene'))
+        self.assertLess(titles.index('Directory listing enabled'), titles.index('Expired TLS certificate'))
+        self.assertLess(titles.index('Exposed .git directory'), titles.index('Expired TLS certificate'))
 
     def test_low_and_informational_issues_go_to_the_appendix_table_not_a_write_up(self):
         data = self.org_report()
@@ -184,8 +188,9 @@ class GroupingTests(IssueBase):
         data = self.org_report()
         text = ' '.join(data['executive']['paragraphs'])
         self.assertIn('The external security posture needs urgent attention.', text)
-        self.assertIn('The most serious issue is CVE-2098-0001 in PHP (Critical, on 4 hosts), confirmed by a check.', text)
-        self.assertIn('into 5 distinct issues: 1 critical, 2 high, 1 medium.', text)
+        self.assertIn('The most serious issue is CVE-2098-0001 in PHP (Critical, on 4 hosts), confirmed by a check on web0.south.test.', text)
+        self.assertIn('they are 5 issues (1 critical, 2 high, 1 medium, 1 low). The 4 issues that are confirmed by a check, likely, or rated medium or higher are '
+                      'written up in order of risk, highest first; the other one is listed in Appendix A.', text)
         self.assertIn('Upgrade PHP on 4 hosts to 8.1.29 or later (1 issue in this report).', data['actions'])
         self.assertNotIn('No CVE listed in CISA', ' '.join(data['executive']['positives']))  # one is: no such positive note
 
