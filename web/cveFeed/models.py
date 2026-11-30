@@ -2024,6 +2024,11 @@ class ProjectSettings(models.Model):
     # only a person sets it, never an agent token) or off
     HOST_REVIEW_MODES = ("auto", "recommend", "off")
     host_review_mode = models.CharField(max_length=10, default="recommend", db_default="recommend")
+    # emergency emails (cveFeed.emergency_email): an email to the project's people when a CVE turns fire on one of its hosts. On by default;
+    # ``emergency_recipients`` are extra addresses beside the members, and ``emergency_opted_out`` the extra addresses that used the unsubscribe link
+    emergency_email = models.BooleanField(default=True, db_default=True)
+    emergency_recipients = models.JSONField(default=list, db_default=Value([], output_field=models.JSONField()), blank=True)
+    emergency_opted_out = models.JSONField(default=list, db_default=Value([], output_field=models.JSONField()), blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
@@ -2032,6 +2037,47 @@ class ProjectSettings(models.Model):
         """The effective {severity: days} of ``project``: the defaults with its own overrides on top."""
         row = cls.objects.filter(project=project).first()
         return {**DEFAULT_SLA_DAYS, **{k: v for k, v in ((row.sla_days if row else None) or {}).items() if k in DEFAULT_SLA_DAYS}}
+
+
+class AlertPreference(models.Model):
+    """One person's choice about emails cvENGINE sends them on its own (cveFeed.emergency_email). A person without a row gets the defaults:
+    emergency emails on. Saved from My account, or turned off by the unsubscribe link of an emergency email."""
+
+    user = models.OneToOneField("auth.User", on_delete=models.CASCADE, related_name="alert_preference")
+    emergency_email = models.BooleanField(default=True, db_default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def wants_emergency(cls, user):
+        row = cls.objects.filter(user=user).first()
+        return True if row is None else bool(row.emergency_email)
+
+
+class EmergencyAlert(models.Model):
+    """One fire event of one project waiting for (or done with) its emergency email (cveFeed.emergency_email). Written when a page claims the
+    matches (cveFeed.notify), so a match is in at most one event per heat rule; sent by the beat task ``send_emergency_emails`` after a short hold,
+    one email per event, or one summary when several events of the project arrive together or the project's hourly limit is reached."""
+
+    KINDS = ("new", "confirmed", "turned_hot", "template")
+    STATUSES = ("pending", "sending", "sent", "digested", "skipped", "failed")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    kind = models.CharField(max_length=12)
+    cve_ids = models.JSONField(default=list, blank=True)  # the CVEs, most severe first (at most emergency_email.KEEP)
+    hosts = models.JSONField(default=list, blank=True)  # the host names, in the same order (at most emergency_email.KEEP)
+    kev = models.BooleanField(default=False)  # one of the CVEs is on the KEV
+    exploit = models.BooleanField(default=False)  # one of the CVEs has a known exploit
+    match_count = models.PositiveIntegerField(default=0)
+    host_count = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=10, default="pending")
+    detail = models.CharField(max_length=200, blank=True, default="")  # why it was skipped or failed (never an address)
+    recipients = models.PositiveSmallIntegerField(default=0)  # how many addresses the email went to
+    attempts = models.PositiveSmallIntegerField(default=0)  # sends tried; a send that reached nobody for a passing reason is tried again
+    created_at = models.DateTimeField(default=timezone.now)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "created_at"], name="emergencyalert_status_idx"),
+                   models.Index(fields=["project", "sent_at"], name="emergencyalert_sent_idx")]
 
 
 class RunZeroSync(models.Model):

@@ -49,6 +49,8 @@ The same host name in two projects of an organization is two hosts in the report
 
 An email report sends a weekly or monthly summary of one project or one whole organization to up to ten addresses. Everything in it is read from stored results; sending it never contacts a host.
 
+With a project selected, the Email reports tab also holds that project's **Emergency emails** card: the switch (on by default) and up to ten extra addresses for the email sent when a CVE turns fire on one of its hosts ([NOTIFICATIONS.md](NOTIFICATIONS.md#emergency-emails)).
+
 **Prerequisite: outgoing mail.** An App Admin sets up the SMTP server under Settings, Email. Until then email reports can be created and are kept, but nothing is sent: each period is recorded as *Skipped: outgoing mail is not set up*, and sending starts by itself once mail is set up (a skipped period is not made up). Deliverability depends on that server: set SPF and DKIM for its sender address.
 
 **What the email says**, in order: the scope and period; **At a glance**; **This week's most important vulnerabilities**; the **Top findings**; **New hosts** and hosts that went away; **Hygiene** (open issues, certificates expiring within 30 days); a line about the full report (attached, over the size limit with a link, or could not be attached); and a button into cvENGINE. The HTML is table-based with inline styles, readable in a dark theme and on a phone, with no image or tracking, and always under 100 KB so Gmail does not clip it; a plain-text part says the same. Everything that came from a scanned host is escaped.

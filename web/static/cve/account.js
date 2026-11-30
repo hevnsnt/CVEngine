@@ -124,11 +124,30 @@ async function draw() {
     el('p', 'note', `${me.tokens} active token${me.tokens === 1 ? '' : 's'}. Tokens let scripts and AI agents act as you.`),
     linkButton('Manage API keys', '/cve/agents/'));
 
+  // Emergency emails (docs/NOTIFICATIONS.md): saved on the server, on unless this person turns them off.
+  const emergency = el('input', '', null, { type: 'checkbox', id: 'emergency-email' });
+  emergency.checked = !!me.emergency_email;
+  emergency.addEventListener('change', async () => {
+    try {
+      await api('PATCH', '/cve/api/account/profile', { emergency_email: emergency.checked });
+      toast(emergency.checked ? 'Emergency emails are on' : 'Emergency emails are off');
+    } catch (err) {
+      emergency.checked = !emergency.checked;
+      toast(err.message, true);
+    }
+  });
+  const emergencyRow = el('label', 'plan-opt', null, { for: 'emergency-email' });
+  emergencyRow.append(emergency, el('span', '', 'Send me emergency emails'));
+  const alertsCard = card('Emergency emails',
+    el('p', 'note', 'An email when a CVE turns fire on a host of a project you work on: exploited or with a known exploit, and proven on the host. One email per event, a summary when several arrive together.'),
+    emergencyRow,
+    me.email ? el('p', 'note', `They go to ${me.email}.`) : el('p', 'note', 'Add an email address to your profile to get them.'));
+
   // Two independent columns, so a tall card on one side never pushes the other side's cards down.
   const left = el('div', 'acct-col');
   left.append(profile, security);
   const right = el('div', 'acct-col');
-  right.append(reach, apiCard);
+  right.append(reach, alertsCard, apiCard);
   view.append(left, right);
   if (window.location.hash === '#security') security.scrollIntoView({ block: 'start' });
 }
