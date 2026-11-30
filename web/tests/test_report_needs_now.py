@@ -78,8 +78,8 @@ class NeedsListTests(Scene):
         self.assertEqual(item['text'], 'CVE-2099-4253 in NGINX Open Source 1.31.1')
         self.assertTrue(item['link'].endswith(f'/cve/acme-web/vulns/#match-{self.proven.pk}'), item['link'])
         self.assertTrue(item['proof'].startswith('Confirmed by a template check for CVE-2099-4253 on '), item['proof'])
-        # why a confirmed finding is not Fire, beside it: the heat policy also asks for a known exploit
-        self.assertEqual(item['heat_note'], 'Its heat is Ice: not on the KEV and no known exploit.')
+        # a CVE cvENGINE's own template reproduced on the host is Fire, KEV or not (audit item 3): no note is needed to explain it
+        self.assertEqual(item['heat_note'], '')
         self.assertTrue(digest['needs_now']['link'].endswith('/cve/_all/situations/?org=acme-org'), digest['needs_now']['link'])
 
     def test_the_plain_text_and_the_html_carry_the_same_lists(self):
@@ -88,7 +88,7 @@ class NeedsListTests(Scene):
         for body in (text, html):
             self.assertIn('www.acme.test (203.0.113.5)', body)
             self.assertIn('CVE-2099-4253 in NGINX Open Source 1.31.1', body)
-            self.assertIn('Its heat is Ice: not on the KEV and no known exploit.', body)
+            self.assertNotIn('Its heat is Ice', body)
             self.assertIn('cert.acme.test (203.0.113.90)', body)
             self.assertIn('Certificate for cert.acme.test:443 expired 48 days ago', body)
             self.assertIn('and 2 more hosts', body)
@@ -108,14 +108,14 @@ class NeedsListTests(Scene):
 
 
 class OneDefinitionTests(Scene):
-    def test_a_confirmed_finding_that_is_ice_leads_the_top_findings(self):
+    def test_a_confirmed_finding_is_fire_and_leads_the_top_findings(self):
         digest = self.digest()
-        self.assertEqual(digest['headline']['heat']['fire'], 0)  # "No Fire" beside "a confirmed vulnerability": the item says why
+        self.assertEqual(digest['headline']['heat']['fire'], 1)  # reproduced on the host: Fire, KEV or not (audit item 3)
         first = digest['top_findings'][0]
-        self.assertEqual((first['title'], first['heat'], first['proven']), ('CVE-2099-4253 in NGINX Open Source 1.31.1', 'ice', True))
+        self.assertEqual((first['title'], first['heat'], first['proven']), ('CVE-2099-4253 in NGINX Open Source 1.31.1', 'fire', True))
         self.assertTrue(all(not f['proven'] for f in digest['top_findings'][1:]))
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn('- [ICE] [CONFIRMED] CVE-2099-4253 in NGINX Open Source 1.31.1', text)
+        self.assertIn('- [FIRE] [CONFIRMED] CVE-2099-4253 in NGINX Open Source 1.31.1', text)
         self.assertIn('>confirmed</span>', html)
 
     def test_every_smoke_top_finding_is_on_a_host_the_box_counts(self):

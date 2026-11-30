@@ -156,7 +156,8 @@ class KevFeedAnnouncementTests(FeedAnnouncementTests):
 	"""The same announcement plumbing under the KEV heat policy (the default): the host's evidence is a banner nmap probed from a vendor-built
 	service (Jenkins) and runZero's report of the CVE on it (hard evidence: since 1.3.5 a proven version alone is smoke), so a KEV CVE in its
 	range is fire and paged; the cap of the legacy policy is not read. The inherited false positive test holds here too: the AI cannot close
-	a match whose version is in range, and since 1.3.5 needs validation holds the heat at smoke even with runZero's report."""
+	a match whose version is in range. A needs validation triage no longer holds a match with hard evidence (runZero's report) at smoke
+	(audit item 18): the AI can only lower it and the server refused that, so it is fire and paged once."""
 
 	def setUp(self):
 		super().setUp()
@@ -169,6 +170,21 @@ class KevFeedAnnouncementTests(FeedAnnouncementTests):
 	def cve(self, affected=NGINX, cve_id='CVE-2099-60'):
 		affected = {id(NGINX): JENKINS, id(NO_RANGE): [{'product': 'jenkins'}]}.get(id(affected), affected)
 		return super().cve(affected, cve_id)
+
+	def test_a_match_the_ai_calls_a_false_positive_stays_open_but_is_not_announced(self):
+		# under the KEV rule with runZero's report the evidence already justifies fire: a triage that asks for validation does not hold it
+		# (audit item 18), so it is paged once, after the AI answered
+		AIProviderSettings.objects.create(auto_fire=True, enabled=True, api_key='***')
+		cve = self.cve()
+		provider = mock.Mock(model='m')
+		provider.name = 'anthropic'
+		provider.complete.return_value = '{"classification": "likely_false_positive", "reason": "banner says patched"}'
+		with mock.patch('cveFeed.tasks.template_test_for_cve.delay'):
+			out = auto_fire_new_cves([cve.pk])
+			ai_queue.serve(provider)
+		self.assertEqual(out, {'fired': 1})
+		self.assertEqual(CVEMatch.objects.get().remediation_status, 'open')  # stays open: the AI cannot close a match with hard evidence
+		self.assertEqual(len(self.slack()), 1)
 
 	def test_with_the_default_cap_a_banner_version_alone_is_not_paged(self):
 		# under the KEV rule: a version nmap guessed from the port table, and no report of the flaw, so the KEV match is smoke and not paged

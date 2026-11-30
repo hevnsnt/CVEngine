@@ -4426,7 +4426,6 @@ FINDING_TYPES = {'cve': 'match', 'scanner': 'vulnerability', 'hygiene': 'hygiene
 FINDING_STATUS_FACETS = ('actionable', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all')
 RETEST_FACETS = ('verified_fixed', 'unverified_fixed', 'reopened')
 HEAT_FACETS = {'fire': 3, 'smoke': 2, 'ice': 1}
-MAX_FINDINGS = 2000  # rows the merged list can page through; the counts stay exact beyond it
 # the Findings list's AI facet: what the AI reviewer's newest verdict on a finding says. disputed: it called the finding a false positive and
 # the server did not close it (a person should look); real: it called the finding real (any true_* verdict)
 AI_FACETS = ('disputed', 'real', 'all')
@@ -4596,6 +4595,7 @@ def _finding_row(kind, obj):
                   'hygiene': lambda o: o.domain.project_id}[kind](obj)
     return {'type': kind, 'kind': FINDING_TYPES[kind], 'id': obj.id, 'title': title, 'host': host, 'note': note,
             'internal': _internal_row(project_id, host or ''), 'host_label': _host_label(project_id, host),
+            **({'reach': REACH_NAMES.get(obj.reach, 'unobserved')} if hasattr(obj, 'reach') else {}),
             'heat': heat, 'severity': SEVERITY_NAMES.get(obj.sev, str(obj.sev)), 'status': status,
             'remediation_note': getattr(obj, 'remediation_note', ''),
             'status_changed_at': _iso(getattr(obj, 'remediation_updated_at', None)),
@@ -4647,6 +4647,35 @@ def _finding_project(kind, obj):
             'hygiene': lambda o: o.domain.project}[kind](obj)
 
 
+CRITICALITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 1}  # cveFeed.situations.CRITICALITY_RANK: unknown ranks as medium
+REACH_NAMES = {2: 'observed', 1: 'unobserved', 0: 'internal'}
+
+
+def _with_priority(key, qs):
+    """A Findings source annotated with ``reach`` and ``crit`` and ordered by them inside a heat: ``reach`` 2 when a scan observed the host answer on
+    a public address (its stored score has an observed exposure line, ``scoring.exposure_line``), 0 inside a declared internal network, else 1;
+    ``crit`` the host's business criticality as a person set it (``HostProfile``, ``CRITICALITY_ORDER``). The order is heat, then
+    internet-reachable first, then criticality, then severity, newest and id (audit items 5 and 6)."""
+    from django.db.models import Case, F, IntegerField, OuterRef, Subquery, Value, When
+    from django.db.models.functions import Coalesce, Lower
+
+    from cveFeed import internal_view
+    from cveFeed.models import HostProfile
+    rank = Case(*[When(criticality=level, then=Value(n)) for level, n in CRITICALITY_ORDER.items()], default=Value(2), output_field=IntegerField())
+    if key == 'hygiene':
+        internal = internal_view.internal_q('', 'host', 'domain__project_id')
+        reach = Case(When(internal, then=Value(0)), default=Value(1), output_field=IntegerField())
+        profile = HostProfile.objects.filter(project_id=OuterRef('domain__project_id'), host=Lower(OuterRef('host')))
+    else:
+        internal = internal_view.internal_q('subdomain__')
+        reach = Case(When(internal, then=Value(0)), When(subdomain__score_detail__contains=[{'kind': 'exposure', 'observed': True}], then=Value(2)),
+                     default=Value(1), output_field=IntegerField())
+        project = 'subdomain__target_domain__project_id' if key == 'cve' else 'target_domain__project_id'
+        profile = HostProfile.objects.filter(project_id=OuterRef(project), host=Lower(OuterRef('subdomain__name')))
+    crit = Coalesce(Subquery(profile.annotate(n=rank).values('n')[:1]), Value(2), output_field=IntegerField())
+    return qs.annotate(reach=reach, crit=crit).order_by('-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
+
+
 GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on sibling hosts is one row (cveFeed.finding_groups); group=product: the CVE
 # matches of one product version on one host (its names) are one row (cveFeed.version_groups)
 
@@ -4654,8 +4683,8 @@ GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on siblin
 def list_findings(ctx, slug, params):
     """Every finding of the project in one list, hottest first: CVE matches, scanner findings and hygiene findings. Facets:
     type (all|cve|scanner|hygiene), heat (all|fire|smoke|ice), severity (all|critical|high|medium|low|info), status
-    (actionable, the default, or all), host, and kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat). ``counts`` holds the total of each type under the same facets; the list itself
-    pages through at most MAX_FINDINGS rows (``truncated`` says when there are more).
+    (actionable, the default, or all), host, and kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat). ``counts`` holds the total of each type under the same facets; the list
+    pages through every row (``has_more`` and ``next_page`` say whether more follow; ``truncated`` is always false and kept for older callers).
 
     ``group=cve`` folds the CVE matches of one script on sibling hosts into one row (``_grouped_findings``); ``group=product`` folds
     the CVE matches that rest on one product version reading of one host (every name of it) into one row (``cveFeed.version_groups``);
@@ -4670,14 +4699,15 @@ def list_findings(ctx, slug, params):
     if group in ('cve', 'product'):
         return _grouped_findings(project, sources, counts, page, size, by=group)
     total = sum(counts.values())
-    start, stop = (page - 1) * size, min(page * size, MAX_FINDINGS)
+    start, stop = (page - 1) * size, page * size  # every row is reachable: only the ordering columns of the rows above this page are read
     merged = []
+    sources = {key: _with_priority(key, qs) for key, qs in sources.items()}  # inside a heat: internet-reachable, then criticality (items 5, 6)
     for key, qs in sources.items():  # the top ``stop`` of each source holds the top ``stop`` of the merged order
         # the order is cut on the ordering columns alone, and only the page's rows are loaded whole (``page_slice``): the wide related rows of the top
         # ``stop`` of every source were joined and sorted before
-        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'sev', 'when')[:stop] if stop > start else [])]
+        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)  # not now().replace(year=1970): that raises on 29 February
-    merged.sort(key=lambda row: (row[2], row[3], row[4] or epoch, row[1]), reverse=True)
+    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6] or epoch, row[1]), reverse=True)
     wanted = merged[start:stop]
     loaded = {key: {obj.pk: obj for obj in sources[key].filter(pk__in=[row[1] for row in wanted if row[0] == key])} for key in {row[0] for row in wanted}}
     everywhere = _is_all(project)
@@ -4691,8 +4721,14 @@ def list_findings(ctx, slug, params):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': min(total, MAX_FINDINGS), 'total': total, 'truncated': total > MAX_FINDINGS, 'page': page,
+    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
             'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results}
+
+
+def _next_page(total, page, size):
+    """``has_more`` (rows follow this page) and ``next_page`` (the ``page`` that holds them, ``None`` on the last page)."""
+    more = bool(size) and total > page * size
+    return {'has_more': more, 'next_page': page + 1 if more else None}
 
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
@@ -4756,24 +4792,33 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
         row_counts['cve'] = len(built) + overflow
     multi = [g for g in built if len(g['members']) > 1]
     total = sum(row_counts.values())
-    start, stop = (page - 1) * size, min(page * size, MAX_FINDINGS)
+    start, stop = (page - 1) * size, page * size  # every row is reachable: the rows above this page are read by their ordering columns only
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
     merged = []
+    keys = ('pk', 'heat_rank', 'sev', 'when')
     if stop > start:
         merged += [('cve', g) for g in built[:stop]]
         if overflow and len(built) < stop:  # past the pass's cap: the remaining matches, one row each, in the list's order
-            merged += [('cve-obj', obj) for obj in cve_qs[scanned:scanned + stop - len(built)]]
+            merged += [('cve-obj', row) for row in cve_qs.values_list(*keys)[scanned:scanned + stop - len(built)]]
         for key in ('scanner', 'hygiene'):
             if key in sources:
-                merged += [(key, obj) for obj in sources[key][:stop]]
+                merged += [(key, row) for row in sources[key].values_list(*keys)[:stop]]
 
     def order(pair):
         key, item = pair
         if key == 'cve':
             return finding_groups.sort_key({**item['rep'], 'when': item['rep'].get('when') or item['rep'].get('created_at')} if by == 'product' else item['rep'])
-        return (item.heat_rank, item.sev, item.when or epoch, item.id)
+        return (item[1], item[2], item[3] or epoch, item[0])
     merged.sort(key=order, reverse=True)
     page_items = merged[start:stop]
+    # only this page's rows are loaded whole
+    whole = {}
+    for key, qs in (('cve-obj', cve_qs), ('scanner', sources.get('scanner')), ('hygiene', sources.get('hygiene'))):
+        ids = [item[0] for k, item in page_items if k == key]
+        if ids:
+            whole[key] = {obj.pk: obj for obj in qs.filter(pk__in=ids)}
+    page_items = [(key, item if key == 'cve' else whole.get(key, {}).get(item[0])) for key, item in page_items]
+    page_items = [(key, item) for key, item in page_items if item is not None]  # gone between the two reads: the next page load settles it
     affected = version_groups.affected_of([item for key, item in page_items if key == 'cve' and len(item['members']) > 1]) if by == 'product' else None
     rep_ids = [item['rep']['id'] for key, item in page_items if key == 'cve']
     reps = {obj.id: obj for obj in cve_qs.filter(id__in=rep_ids).select_related('subdomain__target_domain')} if rep_ids else {}
@@ -4795,7 +4840,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': min(total, MAX_FINDINGS), 'total': total, 'truncated': total > MAX_FINDINGS, 'page': page, 'page_size': size,
+    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page, 'page_size': size,
             'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'group': by, 'row_counts': row_counts,
             'findings_total': sum(counts.values()), 'groups': len(multi), 'grouped_findings': sum(len(g['members']) for g in multi),
             # group=product: the rows are the distinct issues (a group of version-only matches on one product version of a host is one fix, every other

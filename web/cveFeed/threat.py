@@ -11,6 +11,10 @@ The heat policy (``heat_policy()``, ``CVENGINE_HEAT_POLICY`` or Settings, config
   ice   🧊  not on the KEV and no known exploit, whatever its CVSS or EPSS (and, as before, a match the distribution patched or whose CVE
             publishes no affected version range)
 
+A flaw cvENGINE's own check reproduced on the host (``reproduced``: a behavioural template hit or a validation hit) is a known exploit for
+that host: fire, whether or not the CVE is on the KEV or Exploit-DB. A scanner finding that names a CVE follows the same rule
+(``finding_reproduced``).
+
 "Hot" (``is_hot``) is ``kev`` (CISA KEV, ENISA EUVD or VulnCheck KEV: exploited in the wild, which is itself an exploit) or ``exploit_db``
 (Exploit-DB or a Metasploit module). CVSS and EPSS stay visible everywhere (columns, sorting, badges, the AI's context) but never set heat. A
 CVE in general (the feed, ``classify_threat_tier``) is fire when hot and ice otherwise: smoke needs a host, it is the "we think it is here"
@@ -21,9 +25,11 @@ with CVSS 7 or more; smoke with CVSS 7 or more or EPSS reached; else ice. A matc
 ``version_only_max_heat()`` (``CVENGINE_VERSION_ONLY_MAX_HEAT``, smoke by default), and an AI-confirmed CVSS 7+ match reads fire.
 
 Under either policy the finding's own Triage row caps its heat (``triage_cap``, 1.3.5): validation clean (cvENGINE's own check ran and
-did not reproduce it) is ice at most; triage still pending or classified needs_validation is smoke at most; a validation hit lifts both.
-A scanner finding rated by its severity alone (no CVE, or ``legacy``) from a template scanner is smoke at most until a validation
-reproduced it (``validation_gated``).
+did not reproduce it) is ice at most; triage still pending or classified needs_validation is smoke at most, but only where the evidence does
+not already justify more (a CVE match with hard evidence, a scanner finding that is its own proof: a busy AI queue is process, not risk); a
+validation hit lifts both. A scanner finding rated by its severity alone (no CVE, or ``legacy``) is smoke at most until a validation
+reproduced it (``validation_gated``), unless it is its own proof (``finding_proves_itself``: cvENGINE's own checks, a nuclei hit that kept
+the exchange that showed the flaw from a template that is not a detection template, a confirmed OpenVAS result).
 
 ``validation_heat`` is the heat a match would have once proven: what orders validation (``hot_validation``), OpenVAS and agent validation
 work, so a known-exploited match whose version is not proven is validated first, in the fire lane.
@@ -227,7 +233,11 @@ def match_heat(match, capped=True):
     if capped and match_policy.is_reported_only(match):
         return ICE  # a third party's word for the version (runZero) is a candidate to check: ice until a first-party read or a check confirms it
     if policy != LEGACY_POLICY:
-        if match.distro_status == "patched" or match_policy.version_unknown(match) or not is_hot(cve.kev, cve.exploit_db):
+        if match.distro_status == "patched" or match_policy.version_unknown(match):
+            return ICE
+        if reproduced(match):
+            return FIRE  # cvENGINE's own check reproduced it on this host: a working exploit here, KEV or not (audit item 3)
+        if not is_hot(cve.kev, cve.exploit_db):
             return ICE
         if not capped:
             return FIRE
@@ -277,6 +287,22 @@ REASON_BUNDLED = "the bundled component's version is only inferred from the prod
 REASON_WINDOWS_PATCH = "the Windows release is known, but its patch level cannot be read from outside: kept for review"
 REASON_NOT_HOT = "not on the KEV and no known exploit"
 REASON_REPORTED_ONLY = "the version was only reported by a third party: ice until our own read or a check confirms it"
+REASON_REPRODUCED = "not on the KEV, but cvENGINE's own check reproduced it on this host, which is a known exploit here"
+
+
+def reproduced(match):
+    """Whether cvENGINE's own check reproduced a CVEMatch on its host: a template hit that showed the flaw (``template_result`` vulnerable; a
+    template that only read a version records ``version_only``) or a validation hit. Under the ``kev`` policy that is a known exploit for this
+    host, so the match is fire whether or not its CVE is on the KEV or Exploit-DB (``match_heat``). The host's inventory, the distribution's
+    tracker and runZero are hard evidence of the version, not a reproduction of the flaw, so they do not count here."""
+    from cveFeed.match_policy import _validation_status
+    return (getattr(match, "template_result", "") or "") == "vulnerable" or _validation_status(match) == VALIDATION_HIT
+
+
+def reproduced_q(prefix=""):
+    """The database form of ``reproduced`` over CVEMatch rows."""
+    from django.db.models import Q
+    return Q(**{prefix + "template_result": "vulnerable"}) | Q(**{prefix + "triage__validation_status": VALIDATION_HIT})
 
 
 def heat_reason(match, heat=None, person=True):
@@ -305,6 +331,8 @@ def heat_reason(match, heat=None, person=True):
     if heat == ICE and match_policy.is_reported_only(match) and (heat_policy() == LEGACY_POLICY or is_hot(cve.kev, cve.exploit_db)):
         return REASON_REPORTED_ONLY
     capped_why = triage_cap_reason(match, heat)
+    if heat_policy() != LEGACY_POLICY and heat == FIRE and reproduced(match) and not is_hot(cve.kev, cve.exploit_db):
+        return f"{REASON_REPRODUCED} ({match_policy.proof_of(match) or 'a check hit'})"
     if heat_policy() == LEGACY_POLICY:
         why = "legacy heat policy: KEV, a public exploit, CVSS and EPSS"
         if capped_why and (heat == ICE or not match_policy.is_version_only(match)):  # the triage cap is what holds it
@@ -344,7 +372,9 @@ def match_heat_rank_expr(capped=True):
         whens.append(When(triage_clean_q(match=True), then=Value(HEAT_RANK[ICE])))
     if heat_policy() != LEGACY_POLICY:
         hot = hot_q("cve_entry__")
+        whens.append(When(reproduced_q(), then=Value(HEAT_RANK[FIRE])))  # ``match_heat``: reproduced on the host, KEV or not
         if capped:
+            # (``triage_held_q`` over matches leaves hard evidence alone: a queued triage never holds what the evidence already proves)
             whens.append(When(hot & triage_held_q(match=True), then=Value(HEAT_RANK[SMOKE])))
             whens.append(When(hot & hard_evidence_q(), then=Value(HEAT_RANK[FIRE])))
             whens.append(When(hot, then=Value(HEAT_RANK[SMOKE])))
@@ -424,6 +454,10 @@ def finding_heat(vuln, capped=True, hot_names=None, policy=None):
     if names:
         hot = hot_names if hot_names is not None else hot_cve_names(names)
         if not any(n in hot for n in names):
+            # reproduced on the host (a validation hit, or the scanner's own check kept the exchange that showed the flaw): a known exploit
+            # here, KEV or not (audit item 3); else ice
+            if finding_reproduced(vuln):
+                return FIRE if not capped else capped_by_triage(FIRE, vuln, flaw_shown=True)
             return ICE
         if not capped:
             return FIRE
@@ -433,9 +467,15 @@ def finding_heat(vuln, capped=True, hot_names=None, policy=None):
         if not capped:
             return severity_heat
         heat = severity_heat
-        if heat == FIRE and validation_gated(vuln) and _finding_validation(vuln) != "hit":
-            heat = SMOKE  # a template's severity is no proof: fire waits for a validation that reproduces it (1.3.5)
-    return capped_by_triage(heat, vuln)
+        proves_itself = finding_proves_itself(vuln)
+        if heat == FIRE and not proves_itself and _finding_validation(vuln) != "hit":
+            heat = SMOKE  # a template's severity is no proof: fire waits for a validation that reproduces it (1.3.5), unless the match proves itself
+    return capped_by_triage(heat, vuln, proves_itself=proves_itself)
+
+
+def finding_reproduced(vuln):
+    """Whether a scanner finding was reproduced on its host: a validation hit, or a finding that is its own proof (``finding_proves_itself``)."""
+    return _finding_validation(vuln) == VALIDATION_HIT or finding_proves_itself(vuln)
 
 
 def finding_heat_reason(vuln, heat, hot_names=None, person=True):
@@ -449,13 +489,16 @@ def finding_heat_reason(vuln, heat, hot_names=None, person=True):
     if heat is None:
         return ""
     names = [] if heat_policy() == LEGACY_POLICY else finding_cve_names(vuln)
-    capped_why = triage_cap_reason(vuln, heat, flaw_shown=finding_confirmed(vuln) if names else None)
+    capped_why = triage_cap_reason(vuln, heat, flaw_shown=finding_confirmed(vuln) if names else None,
+                                   proves_itself=None if names else finding_proves_itself(vuln))
     if not names:
         if heat == SEVERITY_HEAT.get(vuln.severity):
             return ""
         if heat == SMOKE and validation_gated(vuln) and _finding_validation(vuln) != VALIDATION_HIT:
             return REASON_NOT_VALIDATED
         return capped_why
+    if heat == FIRE and not set(names) & set(hot_names if hot_names is not None else hot_cve_names(names)) and finding_reproduced(vuln):
+        return REASON_FINDING_REPRODUCED
     if heat == ICE and not capped_why:
         return REASON_NOT_HOT
     if capped_why and (heat == ICE or finding_confirmed(vuln)):  # the triage cap is what holds it (an unconfirmed one is smoke anyway)
@@ -484,7 +527,7 @@ def finding_heat_rank_expr(capped=True, prefix=""):
     # a finding rated by its severity alone: a template scanner's fire waits for a validation hit, and the Triage row caps it (1.3.5)
     severity_fire = Q(**{p + "severity__in": [s for s, h in SEVERITY_HEAT.items() if h == FIRE]})
     by_severity = [When(severity_fire & validation_gated_q(p) & ~Q(**{p + "triage__validation_status": "hit"}), then=Value(HEAT_RANK[SMOKE])),
-                   When(severity_fire & triage_held_q(p), then=Value(HEAT_RANK[SMOKE]))]
+                   When(severity_fire & triage_held_q(p) & ~finding_proves_itself_q(p), then=Value(HEAT_RANK[SMOKE]))]
     if legacy:
         return Case(*manual, When(~Q(**{p + "severity__in": list(SEVERITY_HEAT)}), then=Value(0)),
                     When(triage_clean_q(p), then=Value(HEAT_RANK[ICE])), *by_severity, default=severity, output_field=IntegerField())
@@ -495,14 +538,17 @@ def finding_heat_rank_expr(capped=True, prefix=""):
     unconfirmed = (Q(**{p + "source__in": VERSION_READ_SOURCES})
                    | Q(Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef(p + "pk"), name=UNCONFIRMED_TAG))))
     confirmed = Q(**{p + "triage__validation_status": "hit"}) | ~unconfirmed
+    reproduced = Q(carries) & (Q(**{p + "triage__validation_status": VALIDATION_HIT}) | finding_proves_itself_q(p))  # ``finding_reproduced``
     whens = [*manual, When(~Q(**{p + "severity__in": list(SEVERITY_HEAT)}), then=Value(0)),
-             When(Q(carries) & ~Q(hot), then=Value(HEAT_RANK[ICE]))]
+             When(Q(carries) & ~Q(hot) & ~reproduced, then=Value(HEAT_RANK[ICE]))]
     if capped:
-        # (a hot CVE the scanner itself confirmed is not held by a pending triage; an unconfirmed one is smoke anyway)
-        whens += [When(triage_clean_q(p) & ~(Q(hot) & confirmed), then=Value(HEAT_RANK[ICE])), When(Q(hot) & confirmed, then=Value(HEAT_RANK[FIRE])),
-                  When(Q(hot), then=Value(HEAT_RANK[SMOKE])), *by_severity]
+        # (a hot CVE the scanner itself confirmed is not held by a pending triage; an unconfirmed one is smoke anyway; a CVE that is not hot but
+        # was reproduced on the host is fire, held by nothing either)
+        whens += [When(triage_clean_q(p) & ~(Q(hot) & confirmed) & ~reproduced, then=Value(HEAT_RANK[ICE])),
+                  When(Q(hot) & confirmed, then=Value(HEAT_RANK[FIRE])), When(Q(hot), then=Value(HEAT_RANK[SMOKE])),
+                  When(reproduced, then=Value(HEAT_RANK[FIRE])), *by_severity]
     else:
-        whens.append(When(Q(hot), then=Value(HEAT_RANK[FIRE])))
+        whens += [When(Q(hot), then=Value(HEAT_RANK[FIRE])), When(reproduced, then=Value(HEAT_RANK[FIRE]))]
     return Case(*whens, default=severity, output_field=IntegerField())
 
 
@@ -552,6 +598,7 @@ REASON_VALIDATION_CLEAN = "cvENGINE's own check ran and did not reproduce it"
 REASON_TRIAGE_PENDING = "triage has not finished: smoke at most until it has"
 REASON_TRIAGE_NEEDS_VALIDATION = "triage says it needs validation: smoke at most until a check confirms it"
 REASON_NOT_VALIDATED = "a scanner match no validation has reproduced: smoke until one does"
+REASON_FINDING_REPRODUCED = "not on the KEV, but the check that found it showed the flaw on this host, which is a known exploit here"
 
 
 def _triage_row(obj):
@@ -574,10 +621,21 @@ def _flaw_shown(obj):
     return (getattr(obj, "template_result", "") or "") == "vulnerable"
 
 
-def triage_cap(obj, flaw_shown=None):
+def _evidence_stands(obj):
+    """Whether a CVEMatch already has the hard evidence fire needs (``match_policy.has_hard_evidence``): a triage still queued or one that
+    asks for validation does not hold it, because the AI can only lower a finding and the evidence is already there (audit item 18)."""
+    if not hasattr(obj, "cve_entry"):  # a scanner finding: its caller passes ``proves_itself``
+        return False
+    from cveFeed import match_policy
+    return not match_policy.is_version_only(obj)
+
+
+def triage_cap(obj, flaw_shown=None, proves_itself=None):
     """The hottest a CVEMatch or Vulnerability may show by its own Triage row: ICE when validation came back clean, SMOKE while triage is
     pending or classified needs_validation, None otherwise (no row, a validation hit, a check that showed the flaw: ``_flaw_shown`` or
-    ``flaw_shown``, or any other state)."""
+    ``flaw_shown``, or any other state). The SMOKE hold applies only where the evidence does not already justify the heat: never to a CVE match
+    with hard evidence, nor to a scanner finding whose own check proves it (``proves_itself``, see ``finding_proves_itself``). A busy AI
+    queue or a second check that has not run yet is process, not risk."""
     row = _triage_row(obj)
     if row is None:
         return None
@@ -587,21 +645,23 @@ def triage_cap(obj, flaw_shown=None):
     if status == VALIDATION_CLEAN:
         return ICE
     if (getattr(row, "status", "") or "") == TRIAGE_PENDING or (getattr(row, "classification", "") or "") == TRIAGE_NEEDS_VALIDATION:
+        if proves_itself or _evidence_stands(obj):
+            return None
         return SMOKE
     return None
 
 
-def capped_by_triage(heat, obj, flaw_shown=None):
-    """``heat`` held to ``triage_cap(obj, flaw_shown)``."""
-    cap = triage_cap(obj, flaw_shown)
+def capped_by_triage(heat, obj, flaw_shown=None, proves_itself=None):
+    """``heat`` held to ``triage_cap(obj, flaw_shown, proves_itself)``."""
+    cap = triage_cap(obj, flaw_shown, proves_itself)
     if cap is not None and HEAT_RANK.get(heat, 0) > HEAT_RANK[cap]:
         return cap
     return heat
 
 
-def triage_cap_reason(obj, heat=None, flaw_shown=None):
+def triage_cap_reason(obj, heat=None, flaw_shown=None, proves_itself=None):
     """Why ``triage_cap`` holds ``obj`` at ``heat`` (when the cap is what it shows), or ''."""
-    cap = triage_cap(obj, flaw_shown)
+    cap = triage_cap(obj, flaw_shown, proves_itself)
     if cap is None or (heat is not None and heat != cap):
         return ""
     if cap == ICE:
@@ -619,12 +679,28 @@ def triage_clean_q(prefix="", match=False):
 
 def triage_held_q(prefix="", match=False):
     """The database form of "``triage_cap`` is smoke" (pending or needs_validation, without a validation hit; a clean row is caught first).
-    ``match``: over CVEMatch rows, where a template hit is not held (``_flaw_shown``)."""
+    ``match``: over CVEMatch rows, where a template hit, and any other hard evidence, is not held (``_flaw_shown``, ``_evidence_stands``).
+    Over scanner findings the caller adds ``~finding_proves_itself_q``."""
     from django.db.models import Q
     p = prefix + "triage__"
     held = ((Q(**{p + "status": TRIAGE_PENDING}) | Q(**{p + "classification": TRIAGE_NEEDS_VALIDATION}))
             & ~Q(**{p + "validation_status": VALIDATION_HIT}))
-    return held & ~Q(**{prefix + "template_result": "vulnerable"}) if match else held
+    if not match:
+        return held
+    from cveFeed.match_policy import version_only_q
+    return held & ~Q(**{prefix + "template_result": "vulnerable"}) & version_only_q(prefix)
+
+
+# A scanner match is its own proof (audit item 19) when the scanner kept the exchange that showed the flaw and the check is not one that only
+# reads a version or names a technology: a nuclei hit with its response stored, from a template that is not a detection template, that the
+# catch-all screen did not flag; an OpenVAS result at or above its quality bar (tagged qod-confirmed). Such a finding is not held at smoke
+# until a second check runs, nor while its triage is queued.
+NUCLEI_SOURCES = ("nuclei", "nuclei-cve")  # a nuclei scan, and cvENGINE's own CVE template pass (cveFeed.templategen files behaviour hits only)
+OPENVAS_SOURCE = "openvas"
+OPENVAS_CONFIRMED_TAG = "qod-confirmed"
+UNSCREENED_TAG = "unscreened-same-body"  # cveFeed.nuclei_fp.UNSCREENED_TAG: a hit the catch-all screen could not rule out
+DETECTION_TAGS = ("tech", "detect", "version", "fingerprint")  # nuclei tags of templates that name a product or read a version
+DETECTION_TEMPLATE_WORDS = ("detect", "version", "fingerprint")  # in a template id: tech-detect, apache-version, ...
 
 
 # bbot states how sure it is of each finding (cvengine.tasks._persist_bbot_findings keeps it as a tag): a discovery finding is cvENGINE's own check
@@ -633,22 +709,51 @@ BBOT_CONFIDENCE_TAG = "bbot-confidence-"
 BBOT_LOW_CONFIDENCE_TAG = BBOT_CONFIDENCE_TAG + "low"
 
 
-def validation_gated(vuln):
-    """Whether a scanner finding rated by its severity needs a validation hit before it shows fire: every source but cvENGINE's own checks, and a
-    discovery finding bbot itself rated LOW confidence."""
+def finding_proves_itself(vuln):
+    """Whether a scanner finding is its own proof: cvENGINE's own checks (``SELF_CHECKED_SOURCES``; a bbot finding bbot rated LOW is not), a nuclei hit with its stored response from a
+    template that is not a detection or version template and that the catch-all screen did not flag, or a confirmed OpenVAS result. Reads
+    prefetched ``tags`` when loaded."""
     source = getattr(vuln, "source", "") or ""
-    if source == "bbot":
-        return BBOT_LOW_CONFIDENCE_TAG in {t.name for t in vuln.tags.all()}
-    return source not in SELF_CHECKED_SOURCES
+    if source == "bbot":  # a discovery finding, unless bbot itself rated it LOW confidence
+        return BBOT_LOW_CONFIDENCE_TAG not in {t.name or "" for t in vuln.tags.all()}
+    if source in SELF_CHECKED_SOURCES:
+        return True
+    if source not in (*NUCLEI_SOURCES, OPENVAS_SOURCE):
+        return False
+    tags = {t.name or "" for t in vuln.tags.all()}
+    if source == OPENVAS_SOURCE:
+        return OPENVAS_CONFIRMED_TAG in tags
+    template = (getattr(vuln, "template_id", "") or "").lower()
+    return (bool(getattr(vuln, "response", "") or "") and UNSCREENED_TAG not in tags and not tags & set(DETECTION_TAGS)
+            and not any(word in template for word in DETECTION_TEMPLATE_WORDS))
+
+
+def finding_proves_itself_q(prefix=""):
+    """The database form of ``finding_proves_itself`` over Vulnerability rows (``prefix`` reaches the finding from another model)."""
+    from django.db.models import Exists, OuterRef, Q
+    from startScan.models import VulnerabilityTags
+    p = prefix
+
+    def tagged(*names):
+        return Q(Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef(p + "pk"), name__in=names)))
+    detection_template = Q(**{p + "template_id__icontains": DETECTION_TEMPLATE_WORDS[0]})
+    for word in DETECTION_TEMPLATE_WORDS[1:]:
+        detection_template |= Q(**{p + "template_id__icontains": word})
+    nuclei = (Q(**{p + "source__in": NUCLEI_SOURCES, p + "response__isnull": False}) & ~Q(**{p + "response": ""})
+              & ~tagged(UNSCREENED_TAG, *DETECTION_TAGS) & ~detection_template)
+    self_checked = Q(**{p + "source__in": SELF_CHECKED_SOURCES}) & ~(Q(**{p + "source": "bbot"}) & tagged(BBOT_LOW_CONFIDENCE_TAG))
+    return self_checked | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
+
+
+def validation_gated(vuln):
+    """Whether a scanner finding rated by its severity needs a validation hit before it shows fire: every finding that is not its own proof
+    (``finding_proves_itself``)."""
+    return not finding_proves_itself(vuln)
 
 
 def validation_gated_q(prefix=""):
     """The database form of ``validation_gated`` (a finding with no source is gated)."""
-    from django.db.models import Exists, OuterRef, Q
-
-    from startScan.models import VulnerabilityTags
-    low = Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef(prefix + "pk"), name=BBOT_LOW_CONFIDENCE_TAG))
-    return Q(**{prefix + "source__isnull": True}) | ~Q(**{prefix + "source__in": SELF_CHECKED_SOURCES}) | (Q(**{prefix + "source": "bbot"}) & Q(low))
+    return ~finding_proves_itself_q(prefix)
 
 
 def exploit_db_alone(cve, ai_verdict=None):
