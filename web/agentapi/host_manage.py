@@ -97,6 +97,11 @@ def update_host_profile(ctx, slug, host, owner=None, purpose=None, criticality=N
         profile.save()
     if {'alias', 'note'} & set(changed):
         audit(ctx.user, 'host.profile', f'{name} in {slug}', project.org, project=slug, host=name, fields=[k for k in changed if k in ('alias', 'note')])
+    if 'criticality' in changed:  # criticality weights the stored host score (cveFeed.scoring.criticality_line): follow it now, not at the daily pass
+        from cveFeed import scoring
+        from cveFeed.views import bump_stats_revision
+        scoring.rescore_quietly(project.id, [name])
+        bump_stats_revision()
     return _profile(profile)
 
 
