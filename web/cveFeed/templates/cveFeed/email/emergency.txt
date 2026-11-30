@@ -3,10 +3,10 @@
 {% for reason in reasons %}{{ reason }}
 {% endfor %}{% if flags %}{{ flags|join:", " }}
 {% endif %}
-CVE{{ cves|length|pluralize }}: {{ cves|join:", " }}{% if more_cves %} and {{ more_cves }} more{% endif %}
+{% if secret %}Credential{{ cves|length|pluralize }}{% else %}CVE{{ cves|length|pluralize }}{% endif %}: {{ cves|join:", " }}{% if more_cves %} and {{ more_cves }} more{% endif %}
 Affected hosts: {{ hosts|join:", " }}{% if more_hosts %} and {{ more_hosts }} more{% endif %}
 
 Open in cvENGINE: {{ link }}
 
-{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE turns fire on one of its hosts. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
+{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE or a live credential turns fire on one of its hosts. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
 {% endautoescape %}

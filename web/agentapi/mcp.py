@@ -409,14 +409,14 @@ TOOLS = [
      _schema(_page_props({'project': SLUG_OR_ALL, 'status': {'type': 'string'}, 'class': {'type': 'string'}, 'provider': {'type': 'string'},
                           'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}), ['project']),
      lambda c, a: secrets_api.list_secrets(c, a.get('project'), a), False),
-    ('get_secret', 'One exposed secret: its occurrences, severity basis, remediation and linked findings. Never returns the value.',
+    ('get_secret', 'One exposed secret: its full value (to hand to the credential\'s owner; audited as secrets.reveal), its access summary when it is active, each place it was found with the URL, line and the text around it (value marked), severity basis, remediation and linked findings.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: secrets_api.get_secret(c, a.get('project'), a.get('id')), False),
     ('set_secret_status', 'Record a decision on a secret: status unverified|public_by_design|accepted|revoked|false_positive, with a note. Audited. '
      'A quiet status takes it out of the host scores. Never returns the value.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}, 'status': {'type': 'string'}, 'note': {'type': 'string'}}, ['project', 'id', 'status']),
      lambda c, a: secrets_api.set_secret_status(c, a.get('project'), a.get('id'), a), True),
-    ('request_secret_validation', 'Org Admin or App Admin, for a project that switched secret validation on (never a bug bounty project): queue a '
-     'read-only identity check of one secret by the built-in scanner, with reviewed validators only. Audited. Never returns the value.',
+    ('request_secret_validation', 'A write role (never a bug bounty project): queue a read-only check of one secret with its provider, on any '
+     'Sentinel that runs the secrets scan. Audited.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']),
      lambda c, a: secrets_api.request_validation(c, a.get('project'), a.get('id')), True),
     ('list_changes', 'Inventory changes since a time (ISO or 24h/7d/30d): hosts appearing or retiring, ports opened or closed, product/version, technology, certificate and auth-state changes.', _schema(

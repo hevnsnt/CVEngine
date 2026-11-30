@@ -29,7 +29,9 @@ CLASSES = ('P', 'S', 'I')
 CLASS_WORDS = {'P': 'browser key', 'S': 'server secret', 'I': 'identifier'}
 STATUSES = ('unverified', 'live', 'inactive', 'inconclusive', 'public_by_design', 'accepted', 'revoked', 'false_positive')
 PERSON_STATUSES = ('unverified', 'public_by_design', 'accepted', 'revoked', 'false_positive')  # what a person may set; the rest come from validation
-QUIET_STATUSES = ('public_by_design', 'accepted', 'false_positive', 'revoked')  # count for nothing in a host's score
+# count for nothing anywhere (lists, counts, scores, Situations, emails): a person's decisions, and a credential its provider no longer accepts
+# (``inactive``: the triage closes it as a false positive too, cveFeed.secret_triage)
+QUIET_STATUSES = ('public_by_design', 'accepted', 'false_positive', 'revoked', 'inactive')
 # Kingfisher's machine-readable validation outcomes (Kingfisher's own USAGE.md, "Finding Validation Statuses") and what each makes of the status.
 OUTCOMES = ('verified_active', 'assumed', 'locally_derived', 'invalid_material', 'verified_inactive', 'unavailable', 'skipped', 'not_attempted')
 OUTCOME_STATUS = {'verified_active': 'live', 'verified_inactive': 'inactive', 'invalid_material': 'inactive', 'unavailable': 'inconclusive',
@@ -222,34 +224,25 @@ def facts(kind, value):
     return {}
 
 
-def _unrestricted_billable(meta):
-    """Whether validation showed a browser key that anyone can use for a sensitive or billable API: for Google, Gemini access with no referrer,
-    address or app restriction."""
-    meta = meta or {}
-    return meta.get('gemini_access') in (True, 'true') and not meta.get('restriction')
-
-
-def severity(kind, status='unverified', meta=None, row_facts=None, now=None):
+def severity(kind, status='unverified', meta=None, row_facts=None, now=None, access=None):
     """``(level, basis)`` for a secret of ``kind`` (a ``Kind``) in ``status`` (``now``: epoch seconds or a datetime, default the present), from the table in docs/SECRETS-PLAN.md section 8.2. ``meta`` is the
     sanitised validation metadata, ``row_facts`` what ``facts`` kept. A person's status (``public_by_design``, ``accepted``, ``false_positive``,
     ``revoked``) does not change the level; it takes the secret out of the host's score (``counts``)."""
     klass = kind.klass
     live = status == 'live'
     inactive = status == 'inactive'
+    if live:  # cveFeed.secret_triage: an active credential with broad access is Fire (critical), any other active one is high
+        from cveFeed import secret_triage
+        lvl = secret_triage.level(access, meta)
+        if lvl in secret_triage.BROAD:
+            return CRITICAL, (f'a {kind.label} that validation shows is active, with broad access ({secret_triage.LEVEL_WORDS[lvl]}): anyone who reads '
+                              'the page can use it')
+        return HIGH, f'a {kind.label} that validation shows is active ({secret_triage.LEVEL_WORDS[lvl]}): anyone who reads the page can use it'
+    if inactive:
+        return INFO, f'a {kind.label} that the provider no longer accepts: closed as a false positive'
     if klass == 'P':
-        if live:
-            if _unrestricted_billable(meta):
-                return MEDIUM, (f'a {kind.label} that validation shows is not restricted and can reach a billable API: restrict it in the provider\'s '
-                                'console')
-            return LOW, f'a {kind.label} that validation shows is active; browser keys are meant to be embedded, so check its restrictions'
-        if inactive:
-            return INFO, f'a {kind.label} that the provider no longer accepts'
         return INFO, f'likely public by design: a {kind.label} served to browsers, protected by restrictions on the provider\'s side'
     if klass == 'S':
-        if live:
-            return CRITICAL, f'a {kind.label} that validation shows is active: anyone who reads the page can use it'
-        if inactive:
-            return LOW, f'a {kind.label} the provider no longer accepts: rotate and remove it anyway'
         if kind.level is not None:
             return kind.level, (f'an uncatalogued secret ({kind.kind}): treated as a server secret of medium severity until a person reviews it'
                                 if not kind.catalogued else f'a {kind.label} served to anyone who asks')

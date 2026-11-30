@@ -1009,8 +1009,6 @@ class SentinelEff:
         why = secret_refusal(self, task)
         if why:
             return 'capability', why  # signed-in work is the built-in scanner's alone; a discovery's keys go only where ``sentinel_stream.key_delivery_decision`` allows
-        if validating(task) and not self.builtin:
-            return 'capability', VALIDATING  # opt-in secret validation is the built-in scanner's alone (cveFeed.secrets_validation)
         if INTERNAL_CAPABILITY not in self.caps and self._internal(task):
             return 'capability', INTERNAL_CAPABILITY  # a Sentinel outside the network cannot reach it and would report an empty result as clean
         why = self.external_refusal(task)
@@ -1160,7 +1158,6 @@ CREDENTIAL_FEATURE = 'credential_filter'  # ``info.features`` entry of a client 
 CREDENTIAL_KINDS = ('nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'nuclei_validate')  # the kinds that run installed templates against a host
 CREDENTIAL_FILTER = 'too old to leave out checks that send credentials'  # the refusal reason of such a task offered to a Sentinel that does not declare the filter
 CREDENTIAL_NOTE = ('This Sentinel is too old to leave out checks that send credentials: update it; its web checks wait until then.')
-VALIDATING = 'secret validation (built-in scanner only)'
 
 
 def credential_work(kind):
@@ -1169,14 +1166,6 @@ def credential_work(kind):
         return False
     from cveFeed import validation
     return not validation.credential_checks_allowed()
-VALIDATING_Q = Q(kind='secrets_scan', target__validate=True)  # a secrets scan that validates what it finds (cveFeed.secrets_validation)
-
-
-def validating(task):
-    """Whether ``task`` is a secrets scan told to validate what it finds: offered to the built-in scanner only, like signed-in work."""
-    return task.kind == 'secrets_scan' and isinstance(task.target, dict) and task.target.get('validate') is True
-
-
 def builtin_pk():
     """The id of the built-in scanner's Agent, or ``None`` while there is none. Inside ``sentinel_policy.shared_lookups`` it is read once and reused (the claim
     pass asks for it per task)."""
@@ -1399,7 +1388,7 @@ def capacity_state(project, kind, internal=False, now=None, exclude=None, builti
     if free:
         waiting = SentinelTask.objects.filter(project=project, kind=kind, status='queued', created_at__gte=now - queued_ttl(kind))
         if not builtin_only and not bbot_keys and not signin:
-            waiting = waiting.filter(secret_ref__isnull=True).exclude(VALIDATING_Q)
+            waiting = waiting.filter(secret_ref__isnull=True)
         if exclude is not None:
             waiting = waiting.exclude(pk__in=[exclude] if isinstance(exclude, int) else list(exclude))
         free = max(0, free - waiting.count())
@@ -1800,7 +1789,7 @@ def queued_for(agent, now=None):
         return {}
     queued = SentinelTask.objects.filter(status='queued', kind__in=eff.caps, project__slug__in=eff.projects)
     if not eff.builtin:
-        queued = eff.secret_filter(queued).exclude(VALIDATING_Q)  # signed-in and validating work is not this Sentinel's to take (a discovery's keys only if the gate allows it)
+        queued = eff.secret_filter(queued)  # signed-in work is not this Sentinel's to take (a discovery's keys only if the gate allows it)
     return {kind: n for kind, n in queued.values_list('kind').annotate(n=Count('id'))}
 
 
@@ -2206,8 +2195,6 @@ def _claimable(eff, kinds, now):
         # (has_key first: a key lookup on a target without the key is NULL in SQL, and an exclude over it would drop every ordinary light task too)
         queued = queued.filter(~Q(kind='nuclei_light') | ~Q(target__has_key='network_detection') | Q(target__network_detection=False))
     queued = eff.secret_filter(queued)  # a task that needs a stored credential goes only to a built-in scanner image that reads one; a discovery's keys also to a Sentinel the gate allows
-    if not eff.builtin:
-        queued = queued.exclude(VALIDATING_Q)  # a task that validates found secrets is never offered to any Sentinel but the built-in one
     queued = queued.exclude(avoid_agent=eff.agent.pk)  # a confirming lookup is never offered to the Sentinel whose answer it checks (agentapi.dns_crosscheck)
     if eff.internal_only:  # inside a private network: only a project that declared an internal range can have work for it (``internal_work_refusal`` checks each task)
         from cveFeed.models import InternalRange
@@ -2394,7 +2381,7 @@ def _claim(agent, kinds, now):
                 continue  # a Sentinel inside a private network takes internal work only: left for an external Sentinel
             if INTERNAL_CAPABILITY not in eff.caps and eff._internal(task):
                 continue  # only a Sentinel inside the private network can reach it
-            if eff.secret_refusal(task) or (validating(task) and not eff.builtin):
+            if eff.secret_refusal(task):
                 continue  # (the query already left it out; this is the same rule where the task is actually taken)
             if not eff.builtin and builtin_only_kind(task.kind) and not gated_signin_kind(task):
                 continue  # the built-in scanner's while it is in use (a signed-in route check: unless the sign-in gate allowed it above)

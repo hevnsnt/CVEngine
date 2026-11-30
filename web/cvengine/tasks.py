@@ -398,7 +398,7 @@ def _persist_bbot_findings(result, ctx, subdomains):
 			target_domain=domain, scan_history=scan, subdomain=sub, http_url=f['url'] or (f"{f['host']}:{f['port']}" if f['host'] and f.get('port') else f['host']), name=f['name'],
 			severity=severity, description=description, source='bbot', type='bbot', template_id=f['module'],  # a finding with a port is filed against host:port
 			matcher_name=finding_key(f['description']),
-			request=f"bbot {f['module']} event on {f['host']}" + (f" at {f['url']}" if f['url'] else ''),
+			request=f"bbot {f['module']} event on {f['host']}" + (f" at {f['url']}" if f['url'] else ''), response=(f['description'] or '')[:5000] or None,
 			extracted_results=[x[:5000] for x in (f['host'], f['url'], f"port {f['port']}" if f.get('port') else '') if x])
 
 
