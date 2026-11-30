@@ -4545,6 +4545,35 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     return sources
 
 
+def match_location(match):
+    """``(port, protocol, url)`` of a CVE match: the listener its evidence names (a port match's ``port`` and ``protocol``, an OpenVAS match's
+    ``443/tcp``, a version reading's port) and the page it was read from (``url``), each ``None`` (protocol ``tcp``) when the evidence names none. Read
+    from the row's own evidence, so the list adds no query."""
+    ev = match.evidence if isinstance(getattr(match, 'evidence', None), dict) else {}
+    port, protocol = ev.get('port'), str(ev.get('protocol') or 'tcp').lower()[:5]
+    if isinstance(port, str):
+        number, _, named = port.partition('/')
+        port, protocol = (int(number), (named or protocol).lower()[:5]) if number.isdigit() else (None, protocol)
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+        port = None
+    url = ev.get('url') if isinstance(ev.get('url'), str) and ev['url'].startswith(('http://', 'https://')) else None
+    return port, protocol, (url[:2000] if url else None)
+
+
+def scanner_location(vuln):
+    """``(port, url)`` of a scanner finding, from the address it was filed at (``http_url``: a URL, ``rdp://host:3389`` or ``host:port``)."""
+    from urllib.parse import urlsplit
+    where = (getattr(vuln, 'http_url', '') or '').strip()
+    if not where:
+        return None, None
+    try:
+        parts = urlsplit(where if '://' in where else f'//{where}')
+        port = parts.port or {'https': 443, 'http': 80}.get(parts.scheme)
+    except ValueError:
+        port = None
+    return port, where[:2000]
+
+
 def _finding_row(kind, obj):
     """One row of the unified list: enough for the list card and the badges; the detail comes from finding_detail."""
     from cveFeed.threat import HEAT_RANK
@@ -4553,6 +4582,9 @@ def _finding_row(kind, obj):
         cve, sub = obj.cve_entry, obj.subdomain
         title, host = cve.cve_id, sub.name if sub else None
         note = ' '.join(filter(None, [obj.matched_product, obj.matched_version])) or ''
+        port, protocol, url = match_location(obj)
+        if port:
+            note += f' on port {port}/{protocol}'
         if obj.source == 'host':
             note += ' (reported by the host)'
         status = 'ruled out' if obj.ai_verdict == 'not_affected' else obj.remediation_status
@@ -4561,10 +4593,11 @@ def _finding_row(kind, obj):
         extra = {'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
                  'version_only': match_policy.is_version_only(obj), 'version_proven': match_policy.version_proven(obj),
                  'heat_capped': heat != validation_heat(obj),  # held below the heat it would have once proven
-                 'heat_reason': heat_reason(obj, heat)}
+                 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
     elif kind == 'scanner':
         title, host, note = obj.name, obj.subdomain.name if obj.subdomain else None, obj.source or ''
-        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {}
+        port, url = scanner_location(obj)
+        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {'port': port, 'url': url}
         from cveFeed.threat import manual_heat_reason
         manual = manual_heat_reason(obj)  # a heat set by hand says who and why (no extra query: the list joins the row and the user)
         if manual:
