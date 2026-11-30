@@ -440,7 +440,8 @@ class PackageRegistryEntryTests(MatchBase):
 		with mock.patch.object(correlation, 'fingerprint_entries', side_effect=lambda hit, *_a, **_k: hit):
 			self.refresh(self.inv)
 		first = self.sub
-		self.sub = self.scanned('web01.example.test', ['192.0.2.10'])  # a later scan: a new current row, the first one is history
+		later = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, scan_status=2, start_scan_date=timezone.now(), tasks=['x'])
+		self.sub = Subdomain.objects.create(name='web01.example.test', target_domain=self.domain, scan_history=later)  # the first row is history
 		self.assertNotEqual(first.id, self.sub.id)
 		module_line_recheck.recheck(apply=True)
 		self.assertEqual(self.host_matches(cve_entry=self.nuget, subdomain=first).get().ai_verdict, 'not_affected')
