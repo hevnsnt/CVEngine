@@ -271,7 +271,7 @@ only through a reviewed pull request here that moved the pin (security review S5
 commit (`scanner.lock.json`), and CI checks that the two agree.
 
 The commit that was installed is read back from the install (pip's `direct_url.json`), so it cannot disagree with what runs: the build prints it, and the About page
-and the Sentinels page say `Result contract version 11, read from Sentinel <sha>`.
+and the Sentinels page say `Result contract version 13, read from Sentinel <sha>`.
 
 **Moving to a newer Sentinel** is a pull request of its own:
 

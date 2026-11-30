@@ -1181,6 +1181,33 @@ class UnresolvedArchiveReview(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
 
+class DiscoveredAsset(models.Model):
+    """Something discovery learned about the organization that is inventory, not a host to scan: its Azure tenant, an affiliate domain (one bbot
+    tagged as the organization's, or a domain its tenant lists), a storage bucket, a code repository or container image, an email address at one
+    of its own names, or one of its networks (ASN). One row per target, kind and value, refreshed by every discovery that sees it again. Never a
+    scan target by itself: anything later done with one (a bucket check, a new target from an affiliate domain) goes through the scope and
+    do-not-scan gates like any other target."""
+
+    KINDS = ("azure_tenant", "affiliate_domain", "storage_bucket", "code_repository", "email", "asn")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    domain = models.ForeignKey("targetApp.Domain", on_delete=models.CASCADE, related_name="+")
+    scan = models.ForeignKey("startScan.ScanHistory", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    kind = models.CharField(max_length=24)
+    value = models.CharField(max_length=500)
+    detail = models.JSONField(default=dict, blank=True)
+    module = models.CharField(max_length=64, blank=True, default="")
+    first_seen = models.DateTimeField(default=timezone.now)
+    last_seen = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["kind", "value"]
+        constraints = [models.UniqueConstraint(fields=["domain", "kind", "value"], name="discasset_dom_kind_value_uniq")]
+        indexes = [models.Index(fields=["project", "kind"], name="discasset_proj_kind_idx")]
+
+    def __str__(self):
+        return f"{self.kind} {self.value}"
+
+
 class AssetChange(models.Model):
     """One observed difference between two snapshots of a host. Append only; pruned after a retention period."""
 
@@ -2062,12 +2089,16 @@ class EmergencyAlert(models.Model):
     matches (cveFeed.notify), so a match is in at most one event per heat rule; sent by the beat task ``send_emergency_emails`` after a short hold,
     one email per event, or one summary when several events of the project arrive together or the project's hourly limit is reached."""
 
-    KINDS = ("new", "confirmed", "turned_hot", "template", "secret")  # secret: a credential validated live; cve_ids then holds credential kinds
+    KINDS = ("new", "confirmed", "turned_hot", "template", "secret", "db_exposure", "takeover", "bucket", "admin")  # secret: a credential validated live; cve_ids then holds credential kinds
     STATUSES = ("pending", "sending", "sent", "digested", "skipped", "failed")
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     kind = models.CharField(max_length=12)
-    cve_ids = models.JSONField(default=list, blank=True)  # the CVEs, most severe first (at most emergency_email.KEEP)
-    hosts = models.JSONField(default=list, blank=True)  # the host names, in the same order (at most emergency_email.KEEP)
+    cve_ids = models.JSONField(default=list, blank=True)  # the CVEs, most severe first (all of them, up to emergency_email.KEEP)
+    hosts = models.JSONField(default=list, blank=True)  # the host names, in the same order (all of them, up to emergency_email.KEEP)
+    # an exposure event (db_exposure, takeover, bucket, admin): one line per finding, worst first ("Open MongoDB on db.example.com")
+    labels = models.JSONField(default=list, blank=True, db_default=Value([], output_field=models.JSONField()))
+    # the findings view of exactly this event's items (cveFeed.alert_links); null for an event written before it existed
+    link = models.ForeignKey("cveFeed.AlertLink", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     kev = models.BooleanField(default=False)  # one of the CVEs is on the KEV
     exploit = models.BooleanField(default=False)  # one of the CVEs has a known exploit
     match_count = models.PositiveIntegerField(default=0)
@@ -2082,6 +2113,35 @@ class EmergencyAlert(models.Model):
     class Meta:
         indexes = [models.Index(fields=["status", "created_at"], name="emergencyalert_status_idx"),
                    models.Index(fields=["project", "sent_at"], name="emergencyalert_sent_idx")]
+
+
+class AlertLink(models.Model):
+    """The exact findings one alert named (cveFeed.alert_links): an emergency email or a chat message links to the Findings list filtered to
+    these ids (``?alert=<id>``), not to the whole list. ``project_id`` is null for a chat message that spans projects (the all-projects view
+    opens it). The row holds ids only, never a finding's text: the list it filters is the reader's own scoped Findings list, so an id of a
+    project the reader cannot see shows nothing. Deleted after ``alert_links.KEEP_DAYS``."""
+
+    project_id = models.BigIntegerField(null=True, blank=True)
+    kind = models.CharField(max_length=16)
+    match_ids = models.JSONField(default=list, blank=True)  # CVEMatch ids, all of them
+    vulnerability_ids = models.JSONField(default=list, blank=True)  # scanner finding (Vulnerability) ids
+    hygiene_ids = models.JSONField(default=list, blank=True)  # HygieneFinding ids
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class ExposureAnnounced(models.Model):
+    """A high-risk exposure finding that has been alerted once (cveFeed.exposure_alerts): an open database, a takeover, a public bucket with
+    sensitive objects, an exposed admin service. A finding is alerted at most once; the unique key makes the claim safe between workers."""
+
+    source = models.CharField(max_length=13)  # "vulnerability" or "hygiene": the table of item_id
+    item_id = models.BigIntegerField()
+    kind = models.CharField(max_length=12)  # the emergency kind (EmergencyAlert.KINDS)
+    project_id = models.BigIntegerField(null=True)
+    announced_at = models.DateTimeField(default=timezone.now)
+    sent = models.BooleanField(default=False)  # False: marked when alerts started (the backlog), never sent
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "item_id"], name="exposure_announced_uniq")]
 
 
 class RunZeroSync(models.Model):

@@ -74,12 +74,15 @@ class ResolveAndBbotArgsTests(TestCase):
 		self.assertEqual(creds.bbot_config_args(self.project), [])
 		# module names verified against bbot 3.x; a typo here makes bbot print a preset error at startup
 		real = {'shodan_dns', 'censys_dns', 'virustotal', 'securitytrails', 'fullhunt', 'leakix', 'hunterio', 'chaos',
-		        'github_codesearch', 'github_org', 'otx', 'c99', 'bevigil', 'builtwith', 'bufferoverrun'}
+		        'github_codesearch', 'github_org', 'otx', 'c99', 'bevigil', 'builtwith', 'bufferoverrun',
+		        # bbot 3.1.0's other keyed modules, with their option names (credshed takes a server, a user and a password)
+		        'github_usersearch', 'github_workflows', 'dehashed', 'credshed', 'postman', 'postman_download', 'trickest', 'subdomainradar',
+		        'dnsdumpster', 'otilabs', 'censys_ip', 'shodan_enterprise', 'ip2location', 'ipstack'}
 		for service, (_label, _fields, mapping) in creds.SERVICES.items():
 			for path, _field in mapping:
 				module, option = path.split('.')[1:]
 				self.assertIn(module, real, service)
-				self.assertEqual(option, 'api_key')
+				self.assertIn(option, ('credshed_url', 'username', 'password') if module == 'credshed' else ('api_key',))
 		self.assertFalse(creds.used_in_scans('binaryedge'))
 		self.assertTrue(creds.used_in_scans('shodan'))
 

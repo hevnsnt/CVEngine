@@ -383,9 +383,15 @@ def take_from_finding(data, tags=()):
             for match in pattern.finditer(text):
                 if _plausible(match.group(1).strip()):
                     found.append((f'bbot:{module}', match.group(1).strip()))
+        response = data.get('response')
         for rule_id, value in found:
-            text = text.replace(value, catalog.mask(value, catalog.classify(rule_id, value).kind))
+            masked = catalog.mask(value, catalog.classify(rule_id, value).kind)
+            text = text.replace(value, masked)
+            if response:
+                response = str(response).replace(value, masked)
         data['description'] = text
+        if response:
+            data['response'] = response  # the stored exchange of a discovery finding is its description: it keeps the mask, never the value
         return found
     template = re.sub(r'[^a-z0-9._-]', '-', str(data.get('template_id') or 'token').lower())[:110]
     masked = []

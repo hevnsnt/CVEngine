@@ -38,7 +38,7 @@ class CheckArgumentsTests(SimpleTestCase):
         listed = {name: set(schema['properties']) for name, _d, schema, _h, _w in mcp.TOOLS}
         for name, keys in {'list_cve_matches': {'cve', 'classification'}, 'list_vulnerabilities': {'classification', 'internal'},
                            'search_hosts': {'internal', 'exposed'}, 'list_hosts': {'internal'}, 'list_findings': {'internal'},
-                           'list_scans': {'status'}, 'list_scan_subdomains': {'http_status'}, 'list_scan_endpoints': {'http_status'},
+                           'list_scans': {'status'}, 'list_scan_subdomains': {'http_status'}, 'list_scan_endpoints': {'http_status'}, 'list_scan_inventory': {'kind'},
                            'list_routes': {'target_id'}, 'list_changes': {'target_id', 'scan_id'}, 'list_hygiene_findings': {'q'},
                            'get_threat_digest': {'cadence'}, 'get_remediation_work': {'include_fp'}, 'set_project_settings': {'inventory'},
                            'search_supplier_technology': {'q'}}.items():
