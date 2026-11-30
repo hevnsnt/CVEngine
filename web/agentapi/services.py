@@ -4438,7 +4438,9 @@ FINDING_TYPES = {'cve': 'match', 'scanner': 'vulnerability', 'hygiene': 'hygiene
 # the Findings list's status facet: actionable (the default), closed (any closing status), one closing status on its own, or all
 # verified_fixed, unverified_fixed (fixed and not verified by a retest) and reopened (a retest found it still reproduces) read the retest state
 # (cveFeed.counts.retest_q)
-FINDING_STATUS_FACETS = ('actionable', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all')
+# review: the review queue (cveFeed.counts.held_q): CVE matches whose CVE publishes no affected version range and nuclei hits the false-positive
+# screen could not check, open and not closed; neither is counted or actionable until a range is published, a person decides or a run screens the hit
+FINDING_STATUS_FACETS = ('actionable', 'review', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all')
 RETEST_FACETS = ('verified_fixed', 'unverified_fixed', 'reopened')
 HEAT_FACETS = {'fire': 3, 'smoke': 2, 'ice': 1}
 # the Findings list's AI facet: what the AI reviewer's newest verdict on a finding says. disputed: it called the finding a false positive and
@@ -4513,8 +4515,10 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if kev:
             qs = qs.filter(cve_entry__kev=True)
         if status == 'actionable':
-            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED)
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('match'))
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
+        elif status == 'review':
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).filter(counts_lib.held_q('match'))
         elif by_status is not None:
             qs = qs.filter(by_status)
         elif status in RETEST_FACETS:
@@ -4532,8 +4536,11 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
                 .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'),
                           comment_count=_comment_count_annotation('vulnerability'))
         if status == 'actionable':
-            qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED)
+            qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('vulnerability'))
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
+        elif status == 'review':
+            qs = qs.filter(open_status=True, severity__gte=1, pk__in=Vulnerability.objects.filter(counts_lib.held_q('vulnerability')).values('pk')) \
+                .exclude(remediation_status__in=CLOSED)
         elif by_status is not None:
             qs = qs.filter(by_status)
         elif status in RETEST_FACETS:
@@ -4552,6 +4559,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if status == 'actionable':
             qs = qs.filter(status='open', severity__gte=1).exclude(remediation_status__in=CLOSED)
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
+        elif status == 'review':
+            qs = qs.none()  # a hygiene finding is never held for review
         elif by_status is not None:
             qs = qs.filter(by_status)
         elif status in RETEST_FACETS:
