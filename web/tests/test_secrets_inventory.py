@@ -63,14 +63,26 @@ class RecordTests(Base):
         self.assertIn('has expired', old.severity_basis)
         self.assertIn('has not expired', new.severity_basis)
 
-    def test_the_value_is_stored_nowhere(self):
+    def test_the_value_is_stored_encrypted_and_nowhere_in_plain_text(self):
+        """The owner's decision: the value is kept, encrypted at rest with the field key (``SecretFinding.value``), so the team can copy it. The
+        database column holds only the ciphertext, and no other column or the occurrence holds the value."""
+        from django.db import connection
         self.record()
         self.record(value=GITHUB, rule='betterleaks.github-pat')
-        for model in (SecretFinding, SecretOccurrence):
-            for row in model.objects.values():
-                self.assertNotIn(GOOGLE, repr(row))
-                self.assertNotIn(GITHUB, repr(row))
-                self.assertNotIn(GITHUB[4:], repr(row))
+        self.assertEqual(SecretFinding.objects.get(rule_ids__contains=['betterleaks.github-pat']).value, GITHUB)
+        with connection.cursor() as cur:
+            raw = ''
+            for model in (SecretFinding, SecretOccurrence):
+                cur.execute(f'SELECT * FROM "{model._meta.db_table}"')
+                raw += repr(cur.fetchall())
+        for plain in (GOOGLE, GITHUB, GITHUB[4:]):
+            self.assertNotIn(plain, raw)
+
+    def test_a_row_filed_before_values_were_kept_takes_its_value_at_the_next_sighting(self):
+        row = self.record(value=GITHUB, rule='betterleaks.github-pat')
+        SecretFinding.objects.filter(pk=row.pk).update(value=None)
+        self.record(value=GITHUB, rule='betterleaks.github-pat')
+        self.assertEqual(SecretFinding.objects.get(pk=row.pk).value, GITHUB)
 
     def test_the_fingerprint_survives_a_field_key_rotation(self):
         """The install key is stored encrypted under the field key, never derived from it: rotate_field_key re-encrypts it and every fingerprint
@@ -108,7 +120,7 @@ class RecordTests(Base):
     def test_validation_keeps_only_allow_listed_metadata_and_sets_the_status(self):
         row = self.record(value=GITHUB, rule='betterleaks.github-pat', outcome='verified_active',
                           meta={'account_type': 'User', 'token': GITHUB, 'email': 'a@example.com'})
-        self.assertEqual((row.status, row.severity, row.validation_meta), ('live', 4, {'account_type': 'User'}))
+        self.assertEqual((row.status, row.severity, row.validation_meta), ('live', 3, {'account_type': 'User'}))  # active, access not mapped: high
 
     def test_a_server_secret_read_by_a_second_rule_replaces_a_browser_reading(self):
         self.record(value='sk_live_' + 'a' * 24, rule='nuclei:stripe-key', source='nuclei')

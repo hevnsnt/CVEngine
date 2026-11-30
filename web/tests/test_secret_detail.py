@@ -1,5 +1,6 @@
 """The secret detail view (docs/SECRETS-PLAN.md section 11): a secret in plain words, where it was found with a masked text around the match, why it is
-rated as it is, and the decisions a person can take. A CANARY value, never a real key, must be in no stored row, API answer or page."""
+rated as it is, and the decisions a person can take. A CANARY value, never a real key, is in the finding's detail only (with a Copy button on
+the page): never in the list, a page's HTML, or a stored row in plain text."""
 import json
 
 from django.contrib.auth.models import User
@@ -203,26 +204,40 @@ class Assign(Base):
         self.assertEqual(caught.exception.status, 400)
 
 
-class NothingShowsTheValue(Base):
-    def test_the_canary_is_in_no_row_answer_or_page(self):
+class TheValueIsInTheDetailOnly(Base):
+    """The owner's decision: the finding's detail (and only it) carries the full value, for anyone who can see the finding, with each place's text
+    around it and the value marked in it; the list, the pages' HTML and the stored rows never hold it in plain text, and each read is audited."""
+
+    def test_the_detail_carries_the_value_and_the_rest_never_does(self):
         row = self.record(line=1270, context=LINE % CANARY)
         self.record(value=GOOGLE, rule='betterleaks.gcp-api-key', url='https://example.com/a.js', context="k='%s'" % GOOGLE)
         secrets_api.set_secret_assignee(self.ctx(self.member), self.project.slug, row.pk, {'assignee': self.member.pk})
-        answers = [secrets_api.get_secret(self.ctx(self.member), self.project.slug, r.pk) for r in SecretFinding.objects.all()]
-        answers.append(secrets_api.list_secrets(self.ctx(self.member), self.project.slug, {'status': 'all'}))
-        for blob in answers:
-            text = json.dumps(blob, default=str, ensure_ascii=False)
-            for value in (CANARY, CANARY[6:-4], GOOGLE, GOOGLE[4:-4]):
-                self.assertNotIn(value, text)
+        detail = secrets_api.get_secret(self.ctx(self.member), self.project.slug, row.pk)
+        self.assertEqual(detail['value'], CANARY)
+        self.assertEqual(detail['link'], f'/cve/{self.project.slug}/secrets/?open={row.pk}')
+        place = detail['occurrence_list'][0]
+        self.assertEqual((place['line'], place['snippet']['key']), (1270, CANARY))
+        self.assertEqual(place['snippet']['before'] + place['snippet']['key'] + place['snippet']['after'], LINE % CANARY)
+        self.assertEqual(AuditLog.objects.filter(action='secrets.reveal', detail__secret_id=row.pk).count(), 1)
+        self.assertNotIn(CANARY, json.dumps(list(AuditLog.objects.values('detail')), default=str))
+        listed = json.dumps(secrets_api.list_secrets(self.ctx(self.member), self.project.slug, {'status': 'all'}), default=str, ensure_ascii=False)
+        for value in (CANARY, CANARY[6:-4], GOOGLE, GOOGLE[4:-4]):
+            self.assertNotIn(value, listed)
         client = Client()
         client.force_login(self.member)
         for path in ('/cve/sd-p/secrets/', '/cve/sd-p/hosts/', '/cve/'):
             page = client.get(path).content.decode('utf-8', 'replace')
             self.assertNotIn(CANARY, page)
             self.assertNotIn(GOOGLE, page)
-        with connection.cursor() as cursor:  # and in no column of the two tables
+        with connection.cursor() as cursor:  # stored encrypted: never in plain text in any column of the two tables
             for model in (SecretOccurrence, SecretFinding):
                 cursor.execute(f'SELECT t::text FROM "{model._meta.db_table}" t')
                 dump = ' '.join(r[0] for r in cursor.fetchall())
                 self.assertNotIn(CANARY, dump)
                 self.assertNotIn(GOOGLE, dump)
+
+    def test_a_person_who_cannot_see_the_project_gets_no_value(self):
+        row = self.record(line=3, context=LINE % CANARY)
+        with self.assertRaises(ApiError) as caught:
+            secrets_api.get_secret(self.ctx(self.outsider), self.project.slug, row.pk)
+        self.assertIn(caught.exception.status, (403, 404))

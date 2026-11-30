@@ -188,15 +188,18 @@ def _probes(project, names):
 
 
 def _secrets(project, names):
-    """The exposed secrets the host's names serve or served, masked (``secrets_api._secret``: the mask, never the value), with where each was seen."""
+    """The exposed secrets the host's names serve or served, masked (``secrets_api._secret``: the mask, never the value) with a link to the finding
+    (where the value is), and where each was seen."""
     from agentapi import secrets_api
+    from cveFeed import mailer, secret_triage
     from cveFeed.models import SecretFinding, SecretOccurrence
     ids = list(SecretOccurrence.objects.filter(project=project, host__in=names).order_by().values_list('finding_id', flat=True).distinct()[:MAX_ROWS])
     findings = list(SecretFinding.objects.filter(project=project, pk__in=ids).order_by('-severity', '-last_seen', 'id'))
     where = {}
     for o in SecretOccurrence.objects.filter(project=project, finding_id__in=ids, host__in=names).order_by('finding_id', '-last_seen', 'id')[:MAX_ROWS]:
         where.setdefault(o.finding_id, []).append(secrets_api._where(o))
-    return [{**secrets_api._secret(f), 'where': where.get(f.pk, [])} for f in findings]
+    base = mailer.base_url()
+    return [{**secrets_api._secret(f), 'link': secret_triage.link(project.slug, f.pk, base), 'where': where.get(f.pk, [])} for f in findings]
 
 
 def _scans(project, names):

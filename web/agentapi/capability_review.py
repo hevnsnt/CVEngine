@@ -35,7 +35,7 @@ REVIEW = [
         'set_target_scope', 'POST P/targets/{target_id}/scope', 'set_target_discovery_mode', 'POST P/targets/{target_id}/discovery-mode',
         'set_runzero_sync', 'PUT P/runzero',
         'set_project_settings', 'PUT P/settings',  # host review mode lower-only, inventory create_hosts cannot be switched on
-        'PUT P/secrets/settings',  # validation cannot be switched on
+        'PUT P/secrets/settings',  # refused to everyone: secret checks are always on
         'POST P/internal-ranges',  # refused to a token; removing a range stays open
         'PUT P/api-keys/{service}',  # storing a key switches a paid outside service on: refused; removing one is open
         'PUT P/targets/{target_id}/auth-credential',  # a stored sign-in makes the scanners send credentials: refused; deleting one is open

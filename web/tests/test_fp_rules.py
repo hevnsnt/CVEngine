@@ -230,7 +230,7 @@ class ReviewerClosesByDefaultTests(TestCase):
         user = User.objects.create_user('chooser', password='x')
         untouched = ReviewerSettings.objects.create(auto_close=False, host_review_auto_close=False)
         chosen = ReviewerSettings.objects.create(auto_close=False, host_review_auto_close=False, updated_by=user)
-        importlib.import_module('cveFeed.migrations.0200_reviewer_closes_by_default').on_unless_chosen(apps, None)
+        importlib.import_module('cveFeed.migrations.0201_reviewer_closes_by_default').on_unless_chosen(apps, None)
         untouched.refresh_from_db()
         chosen.refresh_from_db()
         self.assertEqual((untouched.auto_close, untouched.host_review_auto_close), (True, True))
