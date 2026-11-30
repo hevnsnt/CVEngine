@@ -3,19 +3,27 @@
 {% block content %}
 <h1>Sign in</h1>
 <p class="sub">AI-first vulnerability management.</p>
+{% if oidc_enabled %}
+<div class="card ticks">
+  <a class="btn" href="{% url 'oidc_start' %}{% if next %}?next={{ next|urlencode }}{% endif %}" style="display:block;width:100%;text-align:center">{{ oidc_label }}</a>
+</div>
+{% endif %}
+{% if show_password %}
+{% if oidc_enabled %}<p class="note" style="margin:14px 0 6px">{% if break_glass %}Administrator sign-in with a password.{% else %}Or sign in with your password.{% endif %}</p>{% endif %}
 <form class="card ticks" method="post">
   {% csrf_token %}
   <input type="hidden" name="next" value="{{ next }}">
   <div class="field">
     <label for="username">Username</label>
-    <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required>
+    <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"{% if not oidc_enabled %} autofocus{% endif %} required>
   </div>
   <div class="field">
     <label for="password">Password</label>
     <input id="password" name="password" type="password" autocomplete="current-password" required>
   </div>
   <button class="btn" type="submit" style="width:100%;margin-top:4px">Sign in</button>
-  {% if throttled %}<div class="msg err" role="alert">Too many failed sign-in attempts. Try again in a few minutes.</div>{% elif form.errors %}<div class="msg err" role="alert">That username and password did not match.</div>{% endif %}
+  {% if throttled %}<div class="msg err" role="alert">Too many failed sign-in attempts. Try again in a few minutes.</div>{% elif password_off %}<div class="msg err" role="alert">Password sign-in is turned off here. Use single sign-on.</div>{% elif form.errors %}<div class="msg err" role="alert">That username and password did not match.</div>{% endif %}
 </form>
 <p class="note" style="margin-top:14px">First time here? The installer printed your admin username and password. Lost them? On the server, run <code>make admin-password</code>.</p>
+{% endif %}
 {% endblock %}

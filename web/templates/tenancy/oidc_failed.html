@@ -1,0 +1,7 @@
+{% extends 'tenancy/base.html' %}
+{% block title %}Sign-in failed · CVEngine{% endblock %}
+{% block content %}
+<h1>Sign-in failed</h1>
+<div class="msg err" role="alert">{{ message }}</div>
+<p class="note" style="margin-top:14px"><a href="{% url 'login' %}">Back to the sign-in page</a></p>
+{% endblock %}

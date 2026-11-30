@@ -45,6 +45,7 @@ Start with the [project README](../README.md) for what cvENGINE is and how to in
 | [DEPLOYMENT.md](DEPLOYMENT.md)         | Ports, HTTPS, proxies and client addresses, AI models, database roles, who the containers run as, backups and restore checks, dev stack, factory reset, uninstall |
 | [HOSTING-ONLINE.md](HOSTING-ONLINE.md) | Putting an install on the Internet under a real name: DNS, Let's Encrypt, Cloudflare, a Cloudflare Tunnel with no inbound port, your own proxy                   |
 | [CONFIGURATION.md](CONFIGURATION.md)   | Every environment variable: memory, workers, scan windows, Sentinels, AI limits, feeds, retention, PDF reports, access |
+| [OIDC.md](OIDC.md)                     | Single sign-on with Google, Microsoft Entra ID, Okta or any OpenID Connect provider: setup, the checks, account linking, the break-glass sign-in |
 | [UPDATES.md](UPDATES.md)               | Automatic deployment, in-app approval, and the manual updater                                                          |
 | [UPGRADE.md](UPGRADE.md)               | Moving an older install to the current release: the 1.4.2 to 1.5.0 notes, rolling back, and the older notes             |
 | [1.5-OPERATOR-NOTES.md](1.5-OPERATOR-NOTES.md) | What an operator must know when updating to 1.5.0: before you update, what the update does, the host proxy step, scanning changes, new settings |

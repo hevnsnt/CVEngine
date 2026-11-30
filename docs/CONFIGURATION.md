@@ -576,6 +576,26 @@ A finding's triage on a self-hosted server (Ollama, vLLM, LM Studio) is asked wi
 | `CVENGINE_CSRF_TRUSTED_ORIGINS` | none | Your public https address when you use your own proxy or CDN, such as `https://scanner.example.com`. |
 | `CVENGINE_GUARD_STRIKES` | `3` | Points within 15 minutes before the input guard ends the browser session that sent the request (the person signs in again) and blocks a public client address for 24 hours. It never disables an account or revokes a token, and writes `abuse.session_ended`, `abuse.user_flagged` or `abuse.ip_banned` to the audit log. A GET or HEAD a link can start (`Sec-Fetch-Site` `none` or `same-origin`) is refused and recorded with weight 0 but never counted, and a cross-site one is refused without a record. A command injection attempt is worth 3. Points are counted per account for the account and per address for the address, so one person's strikes never end another's session. The free-text fields of an authenticated API or MCP call (comment `text`, `note`, `summary`, `output`) are not inspected. Superusers are only logged. An address that in the last 24 hours was the source of a signed-in App Admin session or of a live Sentinel's calls is never banned: its strikes are kept and an App Admin notice names the address, the path and the reason. A ban answers 403 with `X-CVEngine-Refusal: banned` (`not_allowlisted` for the IP allowlist), and an App Admin lifts it in Settings, IP allowlist (Address bans, **Lift ban**). |
 
+## Single sign-on (OpenID Connect)
+
+Sign-in through Google, Microsoft Entra ID, Okta or any OpenID Connect provider, beside or instead of the password form. Off until the issuer and the client id are set. Setup steps for each provider, the checks made on every sign-in and the account rules are in [OIDC.md](OIDC.md). The values are read on each request, so `docker compose up -d web` applies a change.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CVENGINE_OIDC_ISSUER` | none | The provider's issuer URL, exactly as its discovery document states it. Must be https. With `CVENGINE_OIDC_CLIENT_ID` it turns single sign-on on. |
+| `CVENGINE_OIDC_CLIENT_ID` | none | The client id registered at the provider. ID tokens must name it in `aud`. |
+| `CVENGINE_OIDC_CLIENT_SECRET_FILE` | none | Path of a file holding the client secret, read by the web container (mount it from `secrets/`). Unset: a public client that uses PKCE alone. |
+| `CVENGINE_OIDC_SCOPES` | `openid email profile` | Scopes asked for, space or comma separated; `openid` is always added. |
+| `CVENGINE_OIDC_BUTTON_LABEL` | `Sign in with single sign-on` | The sign-in button's text (80 characters at most). |
+| `CVENGINE_OIDC_ALLOWED_DOMAINS` | none (any) | Email domains allowed to sign in, comma separated, matched exactly. |
+| `CVENGINE_OIDC_MATCH_EMAIL` | `0` | `1` links a first sign-in to the one existing user whose email equals the provider's verified email. Off, only accounts an admin linked (`manage.py oidc_link`) or users created by the next setting can sign in. |
+| `CVENGINE_OIDC_CREATE_USERS` | `0` | `1` creates a user (named by the email, no password, no organization or project) for a verified person who has no account. |
+| `CVENGINE_OIDC_HIDE_PASSWORD_LOGIN` | `0` | `1` hides the password form. It stays at `/login/?password=1` as a break-glass sign-in for App Admins only, with their two-step code. |
+| `CVENGINE_OIDC_EMAIL_VERIFIED_CLAIM` | `email_verified` | The ID token claim that must be true for the email to be used (`xms_edov` for Microsoft Entra ID). |
+| `CVENGINE_OIDC_REDIRECT_URI` | the callback on the address the request came in on | The redirect URI sent to the provider, `https://YOUR-SERVER/login/oidc/callback/`. Set it when a proxy changes the address. |
+
+A sign-in through the provider does not ask for this server's two-step code; turn on MFA at the provider. Every password sign-in keeps its two-step code.
+
 ## Installer, compose and update scripts
 
 Read by `install.sh`, the compose files and the scripts, not by the application. Put them in `.env` (or the environment) before running the script.

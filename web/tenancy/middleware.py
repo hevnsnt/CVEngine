@@ -65,6 +65,9 @@ class TenancyMiddleware:
         profile = getattr(user, 'tenancy_profile', None)
         if not (profile and profile.must_change_password) or self.EXEMPT_FROM_PASSWORD_CHANGE.match(request.path):
             return None
+        from tenancy.oidc_views import signed_in_with_oidc
+        if signed_in_with_oidc(request):  # signed in through the provider, not with the password an administrator set
+            return None
         if request.path.startswith(('/api/', '/cve/api/')):
             return JsonResponse({'error': 'choose your own password first (My account)'}, status=403)
         return redirect('cve_account')
@@ -87,6 +90,9 @@ class TenancyMiddleware:
 
     @classmethod
     def _require_mfa(cls, request, user):
+        from tenancy.oidc_views import signed_in_with_oidc
+        if signed_in_with_oidc(request):  # the provider's own MFA protects a single sign-on session (docs/OIDC.md)
+            return None
         return redirect(reverse('cve_account') + '#security') if cls.must_enrol_mfa(user) else None
 
 

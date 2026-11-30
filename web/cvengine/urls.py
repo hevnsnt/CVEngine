@@ -9,6 +9,7 @@ from cvengine import views as cvengine_views
 from cvengine.admin_masking import mask_secret_fields
 from cvengine.client_probe import probe
 from cveFeed.report_digest_views import unsubscribe
+from tenancy import oidc_views
 from tenancy import views as tenancy_views
 
 # Hide stored secrets in the admin before the routes are built.
@@ -33,6 +34,8 @@ urlpatterns = [
         tenancy_views.MFALoginView.as_view(template_name='tenancy/login.html'),
         name='login',
     ),
+    path('login/oidc/', oidc_views.start, name='oidc_start'),
+    path('login/oidc/callback/', oidc_views.callback, name='oidc_callback'),
     path(
         'logout/',
         tenancy_views.SignOutView.as_view(template_name='base/logout.html'),

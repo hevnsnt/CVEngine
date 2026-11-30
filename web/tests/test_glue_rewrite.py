@@ -28,6 +28,8 @@ class RootUrlTableTests(SimpleTestCase):
 		('unsubscribe/<str:token>/', 'cveFeed.report_digest_views.unsubscribe', 'report_unsubscribe'),
 		('client-address-probe/<str:token>/', 'cvengine.client_probe.probe', 'client_address_probe'),
 		('login/', 'tenancy.views.MFALoginView', 'login'),
+		('login/oidc/', 'tenancy.oidc_views.start', 'oidc_start'),
+		('login/oidc/callback/', 'tenancy.oidc_views.callback', 'oidc_callback'),
 		('logout/', 'tenancy.views.SignOutView', 'logout'),
 		('media/<path:path>', 'cvengine.views.serve_protected_media', 'serve_protected_media'),
 	]
@@ -65,6 +67,7 @@ class RootUrlTableTests(SimpleTestCase):
 		self.assertEqual(reverse('client_address_probe', args=['t0k']), '/client-address-probe/t0k/')
 		self.assertEqual(reverse('serve_protected_media', args=['a_1/b c.png']), '/media/a_1/b%20c.png')
 		self.assertEqual((reverse('login'), reverse('logout')), ('/login/', '/logout/'))
+		self.assertEqual((reverse('oidc_start'), reverse('oidc_callback')), ('/login/oidc/', '/login/oidc/callback/'))
 
 	def test_secret_fields_are_masked_once_at_import(self):
 		from cvengine import urls
