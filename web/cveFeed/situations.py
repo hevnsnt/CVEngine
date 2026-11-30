@@ -90,7 +90,7 @@ DANGLING_NAMES = ('dangling ns', 'dangling cname')  # the names the dangling-DNS
 # a dangling storage reference is proven when rated high or critical (its target is claimable), as a dangling DNS record is
 OBSERVED_HYGIENE = {'bkt_listing': 'bucket', 'bkt_firebase_read': 'bucket', 'bkt_takeover': 'dns'}
 PUBLIC_READ_HYGIENE = ('bkt_firebase_read', 'bkt_listing')
-TLS_AUDIT_PREFIX, TLS_AUDIT_SOURCE, TLS_CONFIRMED = 'tlsa_', 'testssl.sh', 'confirmed'  # cveFeed.tls_audit: a test that answered plainly vulnerable
+TLS_AUDIT_PREFIX, TLS_CONFIRMED = 'tlsa_', 'confirmed'  # cveFeed.tls_audit: its check names, and a test that answered plainly vulnerable
 SECRET_LIVE = 'live'  # cveFeed.secrets_catalog: validation showed the secret works
 # HostProfile.criticality as a rank (higher first); unknown, the default, ranks with medium so marking a host low moves it down
 CRITICALITY_RANK = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 1}
@@ -203,7 +203,7 @@ def _observed_q():
 
 
 def _template_confirmed_vuln_q():
-    """A scanner finding that names a CVE and is its own proof (``threat.finding_proves_itself_q``: a nuclei hit that kept the exchange that showed
+    """A scanner finding that names a CVE and is its own proof (``threat.finding_proves_itself_q``: a template scanner's hit that kept the exchange that showed
     the flaw from a template that is not a detection template, a confirmed OpenVAS result, cvENGINE's own checks): the template check reproduced the
     CVE on the host, which is fire (``threat.finding_reproduced``), so it is proven."""
     from django.db.models import CharField, Exists, Func, OuterRef
@@ -253,7 +253,7 @@ def _observed_hygiene_q():
 def _template_confirmed_hygiene_q():
     """A TLS audit finding that names a CVE and that the test confirmed (``tls_audit.build_finding``: ``evidence['confidence']`` is confirmed, its
     title says "confirmed on host:port"): the check reproduced the CVE on the host, so it is proven, as a CVE match a template confirmed is."""
-    return (Q(check_name__startswith=TLS_AUDIT_PREFIX, evidence__source=TLS_AUDIT_SOURCE, evidence__confidence=TLS_CONFIRMED, evidence__has_key='cve')
+    return (Q(check_name__startswith=TLS_AUDIT_PREFIX, evidence__confidence=TLS_CONFIRMED, evidence__has_key='cve')
             & ~Q(evidence__cve=[]))
 
 
