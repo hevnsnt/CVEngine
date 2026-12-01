@@ -29,6 +29,8 @@ TARGETS = Path(__file__).with_name('fixtures') / 'sentinel_targets'
 PARTIAL = json.loads((Path(__file__).with_name('fixtures') / 'sentinel_partials' / 'bbot_discovery.json').read_text())
 BUILTIN_DENIED = {'openvas'}  # the built-in scanner does not run OpenVAS until an administrator says so (sentinel_policy.SHIPPED_BUILTIN): an external Sentinel serves it
 SERVER_KEYS = ('dropped',)  # what the server adds to a stored result itself: how many entries it held to the task's own targets
+# kinds filed as they are reported, so their stored values are masks at once (sentinel_broker.scrub_values marks the result values_scrubbed)
+SCRUBBED_ON_FILING = {'source_scan'}
 NAME_ADDRESS = '192.0.2.99'  # where every name a target names resolves: on no do-not-scan list
 # rows that a duplicate report may still touch without filing anything (who asked, when)
 VOLATILE = {'dashboard.auditlog', 'cvefeed.agentactivity', 'agentapi.agent', 'dashboard.apitoken'}
@@ -107,8 +109,13 @@ class EveryKindRoundTrip(World):
             with self.subTest(kind=kind):
                 task, entry = self.served(kind)
                 self.assertEqual(task.status, 'done', f'{kind}: {task.error}')
-                stored = {k: v for k, v in task.result.items() if k not in SERVER_KEYS}
+                scrubbed = task.result.get('values_scrubbed') is True
+                self.assertEqual(scrubbed, kind in SCRUBBED_ON_FILING, kind)
+                stored = {k: v for k, v in task.result.items() if k not in SERVER_KEYS and not (scrubbed and k == 'values_scrubbed')}
                 errors = sorted(Draft202012Validator(contract.result_schema(kind)).iter_errors(stored), key=lambda e: list(e.path))
+                if scrubbed:  # a mask may be shorter than the contract's least value; every other field still holds to the contract
+                    self.assertTrue(all('context' not in f for f in stored.get('findings') or []), kind)
+                    errors = [e for e in errors if list(e.path)[-1:] != ['secret']]
                 self.assertEqual([e.message for e in errors], [], f'{kind}: the stored result left the contract')
                 before = snapshot()
                 again = broker.report_result(self.served_by._ctx(), task.pk, entry['result'])

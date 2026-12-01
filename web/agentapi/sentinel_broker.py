@@ -3514,6 +3514,13 @@ def _clean_secrets_scan_result(body):
     return clean_result(body)
 
 
+def _clean_source_scan_result(body):
+    """A Sentinel's Kingfisher run over one connected source (``cveFeed.source_scan.clean_result``, contract 14): the findings with their values and
+    locators (filed in the inventory as the result is stored, then masked on the task row), the repository audit and the preview list."""
+    from cveFeed.source_scan import clean_result
+    return clean_result(body)
+
+
 _CLEANERS = {'nmap': _clean_nmap_result, 'naabu': _clean_naabu_result, 'nuclei_light': _clean_nuclei_result,
              'nuclei_targeted': _clean_nuclei_result, 'nuclei_deep': _clean_nuclei_result, 'testssl': _clean_testssl_result,
              'nmap_udp': _clean_nmap_udp_result, 'wpscan': _clean_wpscan_result, 'wpscan_thorough': _clean_wpscan_result, 'openvas': _clean_openvas_result,
@@ -3530,7 +3537,7 @@ _CLEANERS = {'nmap': _clean_nmap_result, 'naabu': _clean_naabu_result, 'nuclei_l
              'identity_check': probe_results.clean_identity_check, 'web_screenshot': web_screenshot_results.clean,
              'ssh_probe': probe_results.clean_ssh_probe, 'java_runtime': probe_results.clean_java_runtime,
              'version_read': probe_results.clean_version_read, 'version_digest': probe_results.clean_version_digest,
-             'version_rows': probe_results.clean_version_rows}
+             'version_rows': probe_results.clean_version_rows, 'source_scan': _clean_source_scan_result}
 
 
 def _bind_to_task(kind, result, task):
