@@ -10,7 +10,7 @@ import re
 from tenancy import roles
 
 MAX_HOST_PATTERNS = 200
-MAX_CAPABILITIES = 40
+MAX_CAPABILITIES = 64  # a Sentinel lists every kind it runs plus its grants (network:internal): contract 14 has 41 kinds, so 40 refused it
 MAX_TOOLS = 30
 MAX_SCOPE_NAMES = 100
 

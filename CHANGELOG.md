@@ -9,6 +9,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **An instance switch for bug bounty.** `CVENGINE_BOUNTY=0` turns the bug bounty feature off for everyone, App Admins included: the page and its menu entry are gone, its routes answer 404, nobody can be authorized for it, no engagement or bug bounty project can be created, `bugbounty_enabled` reads false in the account, admin and agent API answers, and the program catalogue is never fetched. Stored rows are kept and an existing engagement's project keeps its scan limits. See docs/BUG-BOUNTY.md.
 
 ### Fixed
+- **A Sentinel of result contract 14 can register.** A Sentinel lists every kind it runs plus its grants, and contract 14 has 41 kinds, so the limit of 40 capabilities refused its registration; registration now allows 64. The built-in scanner is pinned to the Sentinel commit that speaks contract 14.
 - **The update no longer refuses a port Docker holds for this install when the userland proxy is off.** With `"userland-proxy": false` in Docker's `daemon.json` there is no `docker-proxy`, so `ss` names `dockerd` as the owner of the stack's own published port (443) and `scripts/update.sh` and `update.sh --check` stopped with "dockerd already holds it". A port held by `dockerd` (or by an owner `ss` cannot name) is now accepted when a running container of this Compose project publishes it on that address; a port Docker holds for another project, or a host service on the port, still stops the update.
 
 ## v1.5.1 (2026-12-01)
