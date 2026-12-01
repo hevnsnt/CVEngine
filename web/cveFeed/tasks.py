@@ -793,7 +793,7 @@ def _record_backfill(row, result):
 def sync_bounty_catalogue(platforms=None, force=False):
     """Refresh the bug bounty program catalogue (public scope data, see cveFeed.bounty_data). The hourly schedule does nothing until
     someone with bug bounty access has loaded the catalogue once from the page (``force``), so an instance that never uses the
-    feature never makes the request. ``CVENGINE_BOUNTY_CATALOGUE=0`` turns it off entirely. An unchanged file costs one conditional
+    feature never makes the request. ``CVENGINE_BOUNTY_CATALOGUE=0`` or ``CVENGINE_BOUNTY=0`` turns it off entirely. An unchanged file costs one conditional
     request (ETag)."""
     from django.core.cache import cache
     from django.utils import timezone
@@ -801,7 +801,8 @@ def sync_bounty_catalogue(platforms=None, force=False):
     from cveFeed import activity, bounty_data
     from cveFeed.bounty_api import CATALOGUE_REQUESTED, CATALOGUE_RUNNING
     from cveFeed.models import BountySource
-    if os.environ.get('CVENGINE_BOUNTY_CATALOGUE', '1') == '0':
+    from cveFeed import bounty_switch
+    if os.environ.get('CVENGINE_BOUNTY_CATALOGUE', '1') == '0' or not bounty_switch.enabled():
         cache.delete(CATALOGUE_REQUESTED)
         return {'status': 'disabled'}
     if not force and not BountySource.objects.filter(last_changed__isnull=False).exists():

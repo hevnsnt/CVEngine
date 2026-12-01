@@ -601,7 +601,12 @@ def bounty_page(request):
     The project comes from ?project=, like the dashboard; the combined view has no meaning for engagements, so it falls back to the first project."""
     from django.core.exceptions import PermissionDenied
 
+    from django.http import Http404
+
+    from cveFeed import bounty_switch
     from dashboard.models import Project
+    if not bounty_switch.enabled():
+        raise Http404('bug bounty is turned off on this instance')
     if not _bounty_allowed(request.user):
         raise PermissionDenied
     projects = list(Project.objects.values_list('slug', flat=True))  # scoped to the caller

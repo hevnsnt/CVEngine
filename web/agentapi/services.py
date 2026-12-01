@@ -267,10 +267,11 @@ def _project_roles(ctx):
 
 def me(ctx):
     from agentapi import agent_broker
+    from cveFeed import bounty_switch
     projects = _project_roles(ctx)
     profile = getattr(ctx.user, 'tenancy_profile', None)
     return {'username': ctx.user.username, 'projects': projects,
-            'bugbounty_enabled': ctx.user.is_superuser or bool(profile and profile.bugbounty_enabled),
+            'bugbounty_enabled': bounty_switch.enabled() and (ctx.user.is_superuser or bool(profile and profile.bugbounty_enabled)),
             'token': {'name': ctx.token.name, 'read_only': ctx.token.read_only,
                       'assets': ctx.token.assets} if ctx.token else None,
             'agent': agent_broker.identity(ctx)}

@@ -21,7 +21,7 @@ from django.utils import timezone
 from agentapi import services
 from agentapi.services import ApiError
 from tenancy import roles
-from cveFeed import bounty_report, bounty_scope, bounty_submit
+from cveFeed import bounty_report, bounty_scope, bounty_submit, bounty_switch
 from cveFeed.admin_api import audit
 from cveFeed.models import (BountyAsset, BountyCredential, BountyEngagement, BountyEngagementTarget, BountyProgram, BountyReport,
                             BountyReportEvent, BountyScopeChange, BountySource)
@@ -38,6 +38,8 @@ EVENT_KINDS = ("created", "edited", "status", "submitted", "uncertain", "bounty"
 
 def allowed(user):
     """True for an App Admin or a user an App Admin authorized."""
+    if not bounty_switch.enabled():  # CVENGINE_BOUNTY=0: nobody, App Admins included
+        return False
     if not (user and user.is_authenticated and user.is_active):
         return False
     if user.is_superuser:
@@ -1004,6 +1006,8 @@ COMPILED = [(m, re.compile(f"^{p}/?$"), fn) for m, p, fn in ROUTES]
 
 
 def dispatch(request, path):
+    if not bounty_switch.enabled():
+        return JsonResponse({"error": bounty_switch.REASON}, status=404)
     if not allowed(request.user):
         return JsonResponse({"error": "bug bounty features are not enabled for this user; an App Admin can authorize you"}, status=403)
     path, methods = path.strip("/"), []
