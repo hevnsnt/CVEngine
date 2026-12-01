@@ -1289,25 +1289,82 @@ def own_packaging(item, library):
     return any(library_of(item.get(field), (library,)) == library for field in ("product", "package") if isinstance(item.get(field), str))
 
 
-def foreign_package_entry(item, read_from=None, library=""):
+# Products whose released version IS the version of one named package of a registry, reviewed entry by entry: the version a banner, a web
+# probe or nmap states for the product is then that package's version, so the package's own advisory entries apply to the fingerprint
+# (``own_release_package``), under the rules every fingerprint follows (``fingerprint_entries``: never a Go module's own version line, and an
+# open entry beside a bounded one is dropped). Each row: the fingerprint names the product is seen under, the registry, the package names,
+# and where the two numbers are the same. A product is added only when its release number and the package's are one number, never when the
+# package is a wrapper, a client or a repackaging with its own numbering (Grafana's Go module line is not its release, and k8s.io/ingress-nginx
+# is not nginx), and only for the packages listed.
+RELEASE_PACKAGES = (
+    (("Twisted", "Twisted Web", "TwistedWeb", "Twisted httpd", "Twisted Web httpd", "TwistedWeb httpd"), "pypi", ("twisted",),
+     "twisted.web.server sends TwistedWeb/<the twisted package version>"),
+    (("Werkzeug", "Werkzeug httpd"), "pypi", ("werkzeug",), "werkzeug.serving sends Werkzeug/<the werkzeug package version>"),
+    (("Gunicorn", "Gunicorn httpd"), "pypi", ("gunicorn",), "gunicorn sends gunicorn/<the gunicorn package version>"),
+    (("Tornado", "TornadoServer", "Tornado httpd"), "pypi", ("tornado",), "tornado.web sends TornadoServer/<the tornado package version>"),
+    (("aiohttp", "aiohttp httpd"), "pypi", ("aiohttp",), "aiohttp sends Python/x.y aiohttp/<the aiohttp package version>"),
+    (("Jetty", "Eclipse Jetty", "Jetty httpd"), "maven", ("org.eclipse.jetty:jetty-server", "org.eclipse.jetty:jetty-http",
+                                                         "org.eclipse.jetty:jetty-util"),
+     "Jetty sends Jetty(<Jetty.VERSION>), and these modules are published under that version (9.4.57.v20241219)"),
+    (("Gitea",), "go", ("code.gitea.io/gitea",), "the module's versions are Gitea's release tags (v1.27.3)"),
+    (("Express", "Express.js", "Expressjs"), "npm", ("express",), "Express is released as the npm package express"),
+)
+# Not listed although the numbers agree: Apache Tomcat. Its own CNA entries already name each affected release, and the Maven entries GitHub
+# adds are wider (GHSA-44qp-qhfv-c7f6 lists org.apache.tomcat:tomcat 9.0.0 to 9.0.45 for CVE-2021-30639, which only 9.0.44 has), so they
+# would only add matches the vendor rules out.
+
+
+def _package_key(name):
+    """A package name compared without case or the separators registries treat as equal (PyPI's ``-``, ``_`` and ``.``)."""
+    return re.sub(r"[-_.]+", "-", str(name or "").strip().lower())
+
+
+def _release_index():
+    index = {}
+    for names, ecosystem, packages, _why in RELEASE_PACKAGES:
+        for name in names:
+            token = re.sub(r"[^a-z0-9]", "", name.lower())
+            index.setdefault(token, set()).update((ecosystem, _package_key(package)) for package in packages)
+    return {token: frozenset(pairs) for token, pairs in index.items()}
+
+
+_RELEASE_INDEX = _release_index()
+
+
+def release_packages(token):
+    """The ``(registry, package key)`` pairs whose version is the release of the fingerprinted product ``token`` (a ``_norm`` token), from
+    ``RELEASE_PACKAGES``; empty for any other product."""
+    return _RELEASE_INDEX.get(token or "", frozenset())
+
+
+def own_release_package(item, packages):
+    """True when ``item`` is an entry of one of ``packages`` (``release_packages``): that exact registry and package name."""
+    if not packages:
+        return False
+    ecosystem = entry_ecosystem(item)
+    return any((ecosystem, _package_key(item.get(field))) in packages for field in ("package", "product") if isinstance(item.get(field), str))
+
+
+def foreign_package_entry(item, read_from=None, library="", packages=()):
     """True for an entry of a ``PACKAGE_ONLY_ECOSYSTEMS`` registry that a version read from ``read_from`` (the registry the version came
     from: ``npm`` for a package-lock.json, None for a fingerprint) must not be compared with. A client-side library's own packagings stay
-    (``own_packaging``)."""
+    (``own_packaging``), and so does the package a fingerprinted product's release is (``packages``, ``own_release_package``)."""
     ecosystem = entry_ecosystem(item)
     if ecosystem not in PACKAGE_ONLY_ECOSYSTEMS:
         return False
     if read_from and str(read_from).strip().lower() == ecosystem:
         return False
-    return not own_packaging(item, library)
+    return not own_packaging(item, library) and not own_release_package(item, packages)
 
 
-def fingerprint_entries(hit, read_from=None, library=""):
+def fingerprint_entries(hit, read_from=None, library="", packages=()):
     """The affected entries ``hit`` (``[(index, item), ...]``) that a version read from a product fingerprint (a web probe, a banner, nmap,
     an operating system package) can be compared with (#987). The application's release number is not a version of its Go module, so:
 
     0. an entry of a package registry (``PACKAGE_ONLY_ECOSYSTEMS``: NuGet, npm, PyPI, Go, Maven, crates.io) is compared only with a version
-       read from that registry's own files (``read_from``), or with a client-side library (``library``) it packages under the library's
-       own numbers (``foreign_package_entry``);
+       read from that registry's own files (``read_from``), with a client-side library (``library``) it packages under the library's
+       own numbers, or with a product whose release is that exact package's version (``packages``, ``RELEASE_PACKAGES``)
+       (``foreign_package_entry``);
     1. a range on the Go module's own version line (``+incompatible``, a pseudo-version) is never compared, and an entry left with no
        range by that is not this version's entry;
     2. a language ecosystem entry (``LANGUAGE_ECOSYSTEMS``) with no upper bound at all (the Go database's ``introduced 0`` for a module
@@ -1315,7 +1372,7 @@ def fingerprint_entries(hit, read_from=None, library=""):
        entry, not an open module range, says which releases are affected. An open entry that is the only word on the product stays.
 
     Entries are returned as given (same index) or as a copy with the module-line ranges removed."""
-    hit = [(index, item) for index, item in hit if not foreign_package_entry(item, read_from, library)]
+    hit = [(index, item) for index, item in hit if not foreign_package_entry(item, read_from, library, packages)]
     kept = []
     for index, item in hit:
         ranges = [r for r in item.get("ranges") or [] if isinstance(r, dict)]
@@ -1335,7 +1392,8 @@ def fingerprint_entries(hit, read_from=None, library=""):
     return out
 
 
-def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, details=None, raw=None, cpe_derived=False, read_from=None):
+def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, details=None, raw=None, cpe_derived=False, read_from=None,
+                      os_package=False):
     """Yield (cve, matched_product, in_range) for CVEs plausibly affecting a
     discovered product `token` (normalized) at version `ver` (tuple or None).
 
@@ -1348,7 +1406,10 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
     also compared with the exact builds an entry lists (``item_verdict``).
 
     ``read_from`` is the package registry the version was read from (``npm`` for a lock file), None for a fingerprint: an entry of a
-    package registry is compared only with a version of its own registry (``fingerprint_entries``).
+    package registry is compared only with a version of its own registry (``fingerprint_entries``). A fingerprinted product listed in
+    ``RELEASE_PACKAGES`` is also compared with the entries of the package its release is. ``os_package`` marks a version an operating
+    system package states (a host's own report): a distribution builds and patches that package under its own release, so the list does
+    not apply to it.
 
     Reads only the pre-built product_index / cve_by_id; shared by the technology
     fingerprint path and the nmap/Port service path so both score identically.
@@ -1356,6 +1417,7 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
     from cveFeed.version_catalogue import line_conflict, product_line
     line = product_line(name)  # a SharePoint or Exchange line the host's name states: an entry for another line is not this product's
     library = None  # the client-side library the fingerprint is, read on the first hit that needs it
+    packages = frozenset() if os_package else release_packages(token)  # the package whose version this product's release is
     for cve, hit in named_hits(token, product_index, cve_by_id, cpe, cpe_derived=cpe_derived):
         # Every hit names the same product (see name_matches_token): a wrapper or repackaging with its own version numbers
         # ("jquery-rails", "ingress-nginx") is another product and was never a hit, so its ranges are never compared.
@@ -1369,7 +1431,7 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
                 library = library_key(name) or ""
             # another registry's package of the same name, a Go module's version line, or an open module range beside the product's bounded
             # ones (#987)
-            hit = fingerprint_entries(hit, read_from, library or "")
+            hit = fingerprint_entries(hit, read_from, library or "", packages)
             if not hit:
                 continue
         in_range, matched_product = None, name
