@@ -101,6 +101,7 @@ NEVER_LOCAL = (
     'version_digest',  # the same with a digest of a static asset (contract 8, cveFeed.edge_builds): a Sentinel's requests alone
     'version_rows',  # the same with only the named version rows of a status page (contract 9): a Sentinel's requests alone
     'discover',  # the internal-range discovery (cveFeed.internal_scan): an external Sentinel's by design, never this server's
+    'source_scan',  # a connected source read by Kingfisher (cveFeed.source_scan): a Sentinel's, this server clones and downloads nothing
 )
 def builtin_scanner_enrolled():
     """Whether the built-in scanner is switched on and has enrolled at least once (one indexed query). Until it has, nothing waits for it: a host whose

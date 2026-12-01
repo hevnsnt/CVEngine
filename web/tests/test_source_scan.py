@@ -421,3 +421,30 @@ class SecureReadTests(SecretBase):
         status, again = call(self.t['alice'], 'POST', f'/api/v1/projects/{self.pa.slug}/sources/{self.conn.pk}/scan')
         self.assertEqual(again['task_id'], task.pk)  # one task per source at a time
 
+    def test_a_public_repository_goes_to_a_sentinel_and_its_report_reaches_the_secrets_list(self):
+        """The whole path over HTTP: Scan now, the Sentinel's claim and accept, its report, the filing with the locator, the Secrets list."""
+        repo = make(self.pa, 'git_url', {'url': 'https://github.com/acme/app'})
+        status, out = call(self.t['alice'], 'POST', f'/api/v1/projects/{self.pa.slug}/sources/{repo.pk}/scan')
+        self.assertEqual(status, 202, out)
+        self.assertIsNone(SentinelTask.objects.get(pk=out['task_id']).secret_ref)  # nothing to read: any Sentinel that takes the kind
+        status, offer = call(self.t['builtin'], 'POST', '/api/v1/sentinel/tasks/next', {'kinds': [source_scan.KIND]})
+        self.assertEqual(status, 200, offer)
+        self.assertEqual(offer['task']['id'], out['task_id'])
+        self.assertEqual(offer['task']['target']['source']['url'], 'https://github.com/acme/app')
+        self.assertEqual(call(self.t['builtin'], 'POST', f'/api/v1/sentinel/tasks/{out["task_id"]}/accept')[0], 200)
+        locator = {'type': 'git', 'repository': 'https://github.com/acme/app', 'commit': HEAD, 'path': 'deploy/.env', 'line': 3,
+                   'url': f'https://github.com/acme/app/blob/{HEAD}/deploy/.env#L3'}
+        body = {'outcome': 'done', 'mode': 'scan', 'summary': 'one finding', 'findings': [finding(locator['url'], locator)],
+                'repositories': [{'url': 'https://github.com/acme/app', 'status': 'completed', 'head': HEAD}],
+                'stats': {'kind': 'git_url', 'kingfisher_version': '2.20.0', 'findings': 1}}
+        status, done = call(self.t['builtin'], 'POST', f'/api/v1/sentinel/tasks/{out["task_id"]}/result', body)
+        self.assertEqual(status, 200, done)
+        status, listed = call(self.t['alice'], 'GET', f'/api/v1/projects/{self.pa.slug}/secrets?source={repo.pk}')
+        self.assertEqual(status, 200, listed)
+        self.assertEqual(listed['count'], 1, listed)
+        where = listed['results'][0]['where']
+        self.assertEqual((where['locator']['repo'], where['locator']['path'], where['locator']['line']), ('https://github.com/acme/app', 'deploy/.env', 3))
+        repo.refresh_from_db()
+        self.assertEqual(repo.scan_state['heads'], {'https://github.com/acme/app': HEAD})
+        self.assertNotIn(FOUND, json.dumps(SentinelTask.objects.get(pk=out['task_id']).result))
+
