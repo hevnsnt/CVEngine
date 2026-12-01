@@ -24,7 +24,7 @@ CACHE_SECONDS = 15
 CACHE_KEY = 'cvengine:scanner-state:'
 INTERNAL_ONLY = ('discover',)  # internal ranges are Sentinel-only by design and have no stage that waits: never reported as waiting
 OPTIONAL_KINDS = ('openvas',)  # add-ons that are off by default: no scanner for one of these is a choice, not a fault, until something wants it
-NO_STAGE = ()  # contract kinds no server stage dispatches yet: nothing waits for them, so a Sentinel without them is not "offline" (empty since 1.4: every kind has a stage)
+NO_STAGE = ('source_scan',)  # contract kinds no server stage waits for, so a Sentinel without them is not "offline": a source scan is filed when it is reported (cveFeed.source_scan)
 
 
 def _empty():

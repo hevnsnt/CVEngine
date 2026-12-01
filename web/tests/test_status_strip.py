@@ -86,4 +86,4 @@ class WaitingForASlotNoteTests(SimpleTestCase):
         block = src[i:i + 900]
         self.assertIn('Sentinel tasks are waiting for a free slot', block)
         self.assertIn("severity='info'", block)
-        self.assertIn("r['n']) + ' ' + r['kind']", block)
+        self.assertIn("r['n']) + ' ' + sentinel_policy.label(r['kind'])", block)  # the count by kind, in plain words

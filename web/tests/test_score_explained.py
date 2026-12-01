@@ -67,7 +67,8 @@ class ExplainedLines(SimpleTestCase):
     def test_capped_lines_keep_their_evidence(self):
         many = {'cves': [{'id': f'CVE-2026-{n}', 'match_id': n, 'temp': 'ice', 'version_unknown': True} for n in range(1, 6)]}
         _, detail = scoring.score_host(many)
-        self.assertEqual([(d['points'], d['ref']) for d in detail], [(2, {'type': 'matches'})])
+        # the line names three of five: its evidence is every match it counts, so the line opens exactly those five
+        self.assertEqual([(d['points'], d['ref']) for d in detail], [(2, {'type': 'matches', 'ids': [1, 2, 3, 4, 5]})])
 
 
 class StoredAndServed(TestCase):

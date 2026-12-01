@@ -58,7 +58,8 @@ class EveryKindFailsClosed(World):
     def known(self, kind, target):
         for value in address_guard.task_values(kind, target):
             name = exclusions.normalize(value)
-            if exclusions.as_address(value) or '/' in value or not name or Subdomain.objects.filter(name=name).exists():
+            network = '/' in value and '://' not in value  # a range; a URL (a source_scan repository) names its host, which is made known
+            if exclusions.as_address(value) or network or not name or Subdomain.objects.filter(name=name).exists():
                 continue
             sub = Subdomain.objects.create(scan_history=self.scan, target_domain=self.domain, name=name)
             sub.ip_addresses.add(IpAddress.objects.get_or_create(address=NAME_ADDRESS, org=self.org)[0])

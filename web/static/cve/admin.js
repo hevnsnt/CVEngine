@@ -141,15 +141,19 @@ async function usersTab(panel) {
             render: (u) =>
               u.mfa_enabled ? badge("on", "success") : badge("off", "medium"),
           },
-          {
-            label: "Bug bounty",
-            render: (u) =>
-              u.is_superuser
-                ? badge("always", "success")
-                : u.bugbounty_enabled
-                  ? badge("authorized", "success")
-                  : badge("no", "info"),
-          },
+          ...(me.bounty_available === false
+            ? [] // CVENGINE_BOUNTY=0: the feature is off on this instance, so there is nothing to show or grant
+            : [
+                {
+                  label: "Bug bounty",
+                  render: (u) =>
+                    u.is_superuser
+                      ? badge("always", "success")
+                      : u.bugbounty_enabled
+                        ? badge("authorized", "success")
+                        : badge("no", "info"),
+                },
+              ]),
           { label: "Last sign-in", render: (u) => shortDate(u.last_login) },
           {
             label: "Status",
@@ -365,7 +369,7 @@ function manageUser(u, orgs, projects, done) {
       );
       body.append(add);
     }
-    if (me.is_superuser) {
+    if (me.is_superuser && me.bounty_available !== false) {
       body.append(el("h2", "", "Bug bounty", { style: "margin-top:20px" }));
       if (u.is_superuser) {
         body.append(el("p", "note", "App Admins always have bug bounty access."));

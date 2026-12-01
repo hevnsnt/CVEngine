@@ -36,8 +36,8 @@ class WaitingIsNotFailingTests(Fixture):
         self.add(13, 'expired', WAIT)
         note = self.check('sentinel_waiting')
         self.assertEqual((note['state'], note['severity']), ('warning', 'info'))
-        self.assertIn('13 task(s) waited for a Sentinel slot', note['detail'])
-        self.assertIn('13 web_screenshot', note['detail'])
+        self.assertIn('13 tasks waited for a Sentinel slot', note['detail'])
+        self.assertIn('13 web screenshots', note['detail'])
         self.assertNotIn('fail', note['detail'].lower())
 
     def test_failed_tasks_and_tasks_a_sentinel_stopped_reporting_are_still_failures(self):

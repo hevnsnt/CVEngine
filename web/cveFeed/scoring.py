@@ -51,6 +51,9 @@ RECENT_NEW_KINDS = ('host_new', 'host_returned')
 RECENT_CHANGE_KINDS = ('port_opened', 'service_changed')
 
 
+UNKNOWN_IDS = 200  # match ids a score line's ref carries (alert_links.MAX_KEYS); past that it opens the host's matches
+
+
 def _unknown_line(unknown):
     """One line for the matches whose CVE publishes no affected version range: a point each, at most ``VERSION_UNKNOWN_CAP``."""
     points = min(len(unknown), VERSION_UNKNOWN_CAP)
@@ -58,8 +61,11 @@ def _unknown_line(unknown):
         return []
     ids = ', '.join(sorted(c.get('id', '') for c in unknown)[:3])
     many = len(unknown) != 1
+    # the line names three; its ref carries every match it counts, so the line opens exactly those (static/cve/score-detail-logic.js)
+    match_ids = sorted(int(c['match_id']) for c in unknown if c.get('match_id'))
+    match_ids = match_ids if len(match_ids) == len(unknown) and len(match_ids) <= UNKNOWN_IDS else []
     return [{'label': f'{len(unknown)} CVE match{"es" if many else ""} with unknown affected versions, to review ({ids})',
-             'points': points, 'kind': 'cve_unknown', 'ref': {'type': 'matches'},
+             'points': points, 'kind': 'cve_unknown', 'ref': {'type': 'matches', **({'ids': match_ids} if match_ids else {})},
              'text': (f'{len(unknown)} CVE{"s" if many else ""} name software this host runs but publish no affected version range, so '
                       f'{"they" if many else "it"} cannot be confirmed or ruled out. Each adds 1 point (at most {VERSION_UNKNOWN_CAP}) until someone reviews '
                       f'{"them" if many else "it"}.')}]

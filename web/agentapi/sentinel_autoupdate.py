@@ -40,7 +40,7 @@ PROGRESS_FRESH = timedelta(hours=2)  # an updater report on the request newer th
 MAX_PATIENCE = timedelta(hours=12)  # past this a request is flagged even while its updater still reports progress: something keeps it from finishing
 PROGRESS_STATUSES = ('waiting', 'draining', 'updating')  # what scripts/update.sh reports while it works on a target (built, draining, restarting)
 PROGRESS_PHASES = ('drain', 'build', 'code', 'images', 'restart')  # the phases after it accepted the target ('available' is not: nothing was started)
-HEAVY_KINDS = ('openvas', 'nmap_full', 'nmap_udp', 'wpscan_thorough', 'bbot_discovery', 'nuclei_deep', 'secrets_scan')  # hours, or a long sweep: never interrupted for an update
+HEAVY_KINDS = ('openvas', 'nmap_full', 'nmap_udp', 'wpscan_thorough', 'bbot_discovery', 'nuclei_deep', 'secrets_scan', 'source_scan')  # hours, or a long sweep: never interrupted for an update
 BUSY = ('claimed', 'running')
 HOST_REQUEST_FILE = '.scanner-update-requested'
 

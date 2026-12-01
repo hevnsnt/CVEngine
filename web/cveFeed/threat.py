@@ -427,6 +427,20 @@ def hot_cve_names(names):
     return set(CVEEntry.objects.filter(hot_q(), cve_id__in=names).values_list("cve_id", flat=True))
 
 
+def finding_kev_expr(prefix=""):
+    """Whether a scanner finding names a CVE that is on the KEV, in SQL (an ``Exists`` over its trimmed, upper-cased ``cve_ids``, read as
+    ``finding_heat_rank_expr`` reads them). A scanner finding has no ``cve_entry`` of its own, so a ranking that read only a CVE match's
+    ``cve_entry__kev`` called every scanner finding not known exploited, a reproduced KEV CVE included."""
+    from django.db.models import CharField, Exists, F, Func, OuterRef, Value
+    from django.db.models.functions import Upper
+
+    from cveFeed.models import CVEEntry
+    from startScan.models import CveId
+    trimmed = Func(F("name"), Value(CVE_NAME_BLANKS), function="BTRIM", output_field=CharField())
+    names = CveId.objects.filter(cve_ids=OuterRef(prefix + "pk")).annotate(upper=Upper(trimmed))
+    return Exists(names.filter(upper__in=CVEEntry.objects.filter(kev=True).values("cve_id")))
+
+
 def finding_confirmed(vuln):
     """Whether a scanner finding is a confirmation of its flaw: a validation reproduced it, or the scanner itself checked the flaw (not an
     OpenVAS result below its quality bar, not a version-reading scanner such as the WordPress scan). Reads prefetched ``tags`` and ``triage`` when loaded."""

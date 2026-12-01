@@ -113,6 +113,7 @@ NOT_PLANNED = {
     'db_probe': ('db-exposure', 'a stage of the host pipeline'),
     'path_probe': (None, 'a validation re-test, queued by validation'),
     'alive_check': (None, 'the retire check of a vanished name'),
+    'source_scan': (None, 'a connected source (a repository, registry, tracker or bucket) is read on its own schedule by cveFeed.source_scan; it is not a host'),
     'bucket_check': (None, 'its own daily sweep (bucket_sweep)'),
     'vhost_probe': ('vhost', 'its own slow polite sweep (vhost_sweep)'),
     'subdir_probe': ('subapps', 'its own slow polite sweep (subdir_apps_sweep)'),

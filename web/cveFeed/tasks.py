@@ -793,7 +793,7 @@ def _record_backfill(row, result):
 def sync_bounty_catalogue(platforms=None, force=False):
     """Refresh the bug bounty program catalogue (public scope data, see cveFeed.bounty_data). The hourly schedule does nothing until
     someone with bug bounty access has loaded the catalogue once from the page (``force``), so an instance that never uses the
-    feature never makes the request. ``CVENGINE_BOUNTY_CATALOGUE=0`` turns it off entirely. An unchanged file costs one conditional
+    feature never makes the request. ``CVENGINE_BOUNTY_CATALOGUE=0`` or ``CVENGINE_BOUNTY=0`` turns it off entirely. An unchanged file costs one conditional
     request (ETag)."""
     from django.core.cache import cache
     from django.utils import timezone
@@ -801,7 +801,8 @@ def sync_bounty_catalogue(platforms=None, force=False):
     from cveFeed import activity, bounty_data
     from cveFeed.bounty_api import CATALOGUE_REQUESTED, CATALOGUE_RUNNING
     from cveFeed.models import BountySource
-    if os.environ.get('CVENGINE_BOUNTY_CATALOGUE', '1') == '0':
+    from cveFeed import bounty_switch
+    if os.environ.get('CVENGINE_BOUNTY_CATALOGUE', '1') == '0' or not bounty_switch.enabled():
         cache.delete(CATALOGUE_REQUESTED)
         return {'status': 'disabled'}
     if not force and not BountySource.objects.filter(last_changed__isnull=False).exists():
@@ -3017,3 +3018,12 @@ def rescore_all_hosts(force=False):
         except Exception:  # noqa: BLE001 - one project failing must not stop the others
             logger.exception("rescore failed for project %s", project_id)
     return {"hosts": total}
+
+
+@app.task(name="expire_source_tokens", bind=False, queue="report_queue", time_limit=300, soft_time_limit=240)
+def expire_source_tokens():
+    """Every 15 minutes: delete the stored credential of every connected source whose expiry has passed (cveFeed.sources.expire_due; a read
+    of a credential deletes an expired one too, so none is ever handed out between two runs), then hand each source that is due to a Sentinel
+    (cveFeed.source_scan.sweep: a scan a person asked for, or one whose last scan is older than its TTL)."""
+    from cveFeed import source_scan, sources
+    return {"deleted": sources.expire_due(), "queued": source_scan.sweep()}

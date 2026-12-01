@@ -106,8 +106,8 @@ export const seeHostsText = (n) => `See the ${plural(n, "host", "hosts")}`;
 // "Sentinel line" and the clock: the line is hidden unless the server sent it (it does for an App Admin only).
 export const sentinelText = (s) => (s && typeof s.text === "string" ? s.text : "");
 
-// A fix-first row's host link may only open a pane of a project.
-const PANE = /^\/cve\/[-\w]+\/(hosts|situations)\/(\?[-\w=%.&~]*)?$/;
+// A Fix first link may only open a pane of a project: the finding it names (vulns, hygiene, secrets, with its #anchor), or hosts and situations.
+const PANE = /^\/cve\/[-\w]+\/(hosts|situations|vulns|hygiene|secrets)\/(\?[-\w=%.&~]*)?(#[-\w:]*)?$/;
 export const rowHref = (href) => (typeof href === "string" && PANE.test(href) ? href : "");
 
 // The changes link: the Changes page narrowed to the week (the server sends the start as an ISO time; only its date is used).

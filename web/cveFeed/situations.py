@@ -29,27 +29,32 @@ A situation can exist for a host with only hygiene findings, which the Overview 
 **One host** is what the Hosts page calls one host: names that resolve to exactly the same addresses are one situation, named like the Hosts
 page names it (``agentapi.services._one_per_host``); the other names are ``also_known_as``.
 
-**The rank rule** (the order is the same in the page, REST and MCP; position 1 is the first thing to look at). A situation sorts by, in order:
+**The rank rule** (the order is the same in the page, REST and MCP, the Fix first box, the weekly email and the PDF; position 1 is the first
+thing to look at). A host is ranked by its single worst finding, judged on that finding's OWN evidence, severity and KEV listing (``lead_of_row``):
+two findings are never combined, so a proven weak cipher beside a likely KEV CVE is ranked as the KEV CVE, not as "proven and known exploited".
+A situation sorts by, in order (``lead_key``):
 
-1. its **lead**, the first of these it has: proven; likely with a known-exploited CVE (on the KEV); high hygiene; any other likely; exposure; minor
-   (proof beats likelihood, a known-exploited likely finding beats a hygiene slip, a hygiene slip beats the other likely findings, and those beat exposure);
-2. known exploited (the CVE is on the KEV) among its proven and likely CVE matches, yes before no (known-exploited beats severity alone);
-3. internet-facing before inside a declared internal network (``cveFeed.internal_view``);
-4. the host's business criticality as a person set it (``HostProfile.criticality``: critical, high, medium, then low; unknown ranks as medium);
-5. the worst severity among its items (a CVE by its CVSS band, as the Findings list bands it);
-6. how many proven, likely, high-hygiene and exposure items it has, more first;
+1. the **urgency** of that finding (``urgency``): a proven exploitable flaw or an exposure observed directly (a reproduced CVE, an open database,
+   a takeover, a public bucket, a live secret); a likely CVE on the KEV; proven configuration hygiene (``CONFIG_HYGIENE_WORDS``: weak ciphers, an old
+   TLS or SSL version, renegotiation, the Lucky Thirteen and BREACH preconditions, TRACE) together with high hygiene; any other likely finding;
+   exposure; minor;
+2. that finding's severity (a CVE by its CVSS band, as the Findings list bands it);
+3. that finding's own CVE on the KEV, yes before no (``threat.finding_kev_expr`` for a scanner finding);
+4. internet-facing before inside a declared internal network (``cveFeed.internal_view``);
+5. the host's business criticality as a person set it (``HostProfile.criticality``: critical, high, medium, then low; unknown ranks as medium);
+6. how many of its findings share that urgency, more first;
 7. the oldest open item, oldest first (age breaks ties);
 8. the host name, then the project id, so the order is total and the same data always gives the same list.
 
 A heat a person set by hand is respected in the tiers: ice moves an item to minor (even a proven one), fire or smoke makes it at least likely.
-The reason for the rank is the same facts in one short phrase (``rank_reason``).
+The reason for the rank is the same facts about that one finding in one short phrase (``rank_reason``).
 
 **The narrative** is two to four plain sentences built by code from the data (no model): what the host is, what is proven or likely and how, what
 is exposed, and what to do first. Same data, same text. Free text that came from a scan (a banner, a finding name) is stripped of control and
 invisible characters and cut short (``clean``), and a banner is used only when it looks like a product name (``product``), so a hostile string can
 neither break a page nor talk to an agent; the page draws every field with ``textContent``.
 
-The ``tier`` of a situation (``top``, what the ``tier`` filter keeps) is its worst tier by number, ``lead`` is the tier that decides its rank above.
+The ``tier`` of a situation (``top``, what the ``tier`` filter keeps) is its worst tier by number, ``lead`` is the tier of the finding that decides its rank above.
 
 Set-based: one pass over the four sources (matches, scanner findings, hygiene findings, secrets: one query each, row by row) gives each host's counts
 and its first ``LIST_ITEMS`` items, the two inventory queries give the hosts, and one small query reads which findings the AI reviewer demotes
@@ -74,7 +79,7 @@ TIER_PHRASE = {PROVEN: 'Proven by a check', LIKELY: 'Likely real', HYGIENE: 'Hig
 LIST_ITEMS = 12  # items of one host a list row carries
 DETAIL_ITEMS = 200  # items of one host the detail carries
 TEXT_MAX = 160  # characters of any text that came from a scan
-TITLE_MAX = 90
+TITLE_MAX = 160  # a finding title; a surface with less room shortens it at a word boundary (shorten)
 HEAT_NAMES = {rank: name for name, rank in HEAT_RANK.items()}
 
 # hygiene findings that are an open service (cveFeed.cleartext, cveFeed.tailscale_checks), not a configuration slip
@@ -95,6 +100,98 @@ SECRET_LIVE = 'live'  # cveFeed.secrets_catalog: validation showed the secret wo
 # HostProfile.criticality as a rank (higher first); unknown, the default, ranks with medium so marking a host low moves it down
 CRITICALITY_RANK = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 1}
 
+# The urgency of ONE finding, higher first: the rank class every surface orders by (this page, the Fix first box, the weekly email, the PDF).
+# A proven exploitable flaw or an exposure observed directly; a likely CVE on the KEV; proven configuration hygiene and high hygiene; any other
+# likely finding; exposure; the rest. A host takes the urgency of its single worst finding, judged on that finding's own evidence, severity
+# and KEV listing, never on a mix of two findings (a proven weak cipher beside a likely KEV CVE is not "proven and known exploited").
+U_PROVEN, U_LIKELY_KEV, U_HYGIENE, U_LIKELY, U_EXPOSURE, U_MINOR = 5, 4, 3, 2, 1, 0
+# What a check can prove that is still configuration hygiene, not an exploitable flaw: weak or export ciphers, an old protocol version, TLS
+# renegotiation, the preconditions the TLS audit reports (Lucky Thirteen, BREACH, BEAST, CRIME, SWEET32, POODLE, RC4) and HTTP TRACE. A proven one
+# ranks with hygiene, below a likely KEV CVE. Matched as lowercase substrings of a CVE id, a scanner finding's name or a hygiene finding's
+# title, the same test in Python and in SQL (``icontains``), so every surface classes a finding alike.
+CONFIG_HYGIENE_CVES = ('cve-2003-1567', 'cve-2004-2320', 'cve-2009-3555', 'cve-2010-0386', 'cve-2011-1473', 'cve-2011-3389', 'cve-2012-4929',
+                       'cve-2013-0169', 'cve-2013-2566', 'cve-2013-3587', 'cve-2014-3566', 'cve-2014-8730', 'cve-2015-0204', 'cve-2015-2808',
+                       'cve-2015-4000', 'cve-2016-2183', 'cve-2016-6329')
+CONFIG_HYGIENE_WORDS = CONFIG_HYGIENE_CVES + (
+    'weak cipher', 'cipher suites', '3des', 'idea cipher', 'rc4', 'sweet32', 'export cipher', 'export-grade', 'tlsv1.0', 'tlsv1.1', 'tls 1.0',
+    'tls 1.1', 'sslv2', 'sslv3', 'ssl 2.0', 'ssl 3.0', 'deprecated ssl', 'deprecated tls', 'renegotiation', 'lucky thirteen', 'lucky13',
+    'lucky 13', 'poodle', 'beast,', 'beast (', 'crime,', 'breach,', 'breach (', 'tls compression', 'http compression', 'trace/track',
+    'trace method', 'http trace', 'debugging methods')
+URGENCY_PHRASE = {U_PROVEN: 'Proven by a check', U_LIKELY_KEV: 'Likely real', U_LIKELY: 'Likely real', U_EXPOSURE: 'Exposed', U_MINOR: 'Lower priority only'}
+
+
+def config_hygiene_text(text):
+    """Whether ``text`` (a CVE id, a scanner finding's name, a hygiene finding's title) names configuration hygiene (``CONFIG_HYGIENE_WORDS``)."""
+    text = str(text or '').lower()
+    return any(word in text for word in CONFIG_HYGIENE_WORDS)
+
+
+def config_hygiene_q(field):
+    """``config_hygiene_text`` over ``field`` in SQL."""
+    q = Q(pk__in=[])
+    for word in CONFIG_HYGIENE_WORDS:
+        q |= Q(**{f'{field}__icontains': word})
+    return q
+
+
+CONFIG_FIELD = {'match': 'cve_entry__cve_id', 'cve': 'cve_entry__cve_id', 'vulnerability': 'name', 'scanner': 'name', 'hygiene': 'title'}
+
+
+def is_config_hygiene(kind, text, check_name=''):
+    """Whether one finding of ``kind`` is configuration hygiene: its text names it, and it is not an exposure observed directly (a bucket, a
+    takeover) or a secret."""
+    if kind == 'secret' or check_name in OBSERVED_HYGIENE:
+        return False
+    return config_hygiene_text(text)
+
+
+def urgency(tier, kev=False, config=False):
+    """The urgency of one finding (``U_PROVEN`` ... ``U_MINOR``) from its own tier, its own KEV listing and whether it is configuration hygiene."""
+    if tier == PROVEN:
+        return U_HYGIENE if config else U_PROVEN
+    if tier == LIKELY:
+        return U_LIKELY_KEV if kev else U_LIKELY
+    return {HYGIENE: U_HYGIENE, EXPOSURE: U_EXPOSURE}.get(tier, U_MINOR)
+
+
+def row_urgency(kind, r):
+    """``urgency`` of one values row of ``kind`` as the ranking reads it (``FIELDS``)."""
+    tier = r.get('tier', HYGIENE)
+    if tier == PROVEN:
+        text = r.get('cve_entry__cve_id') if kind == 'match' else r.get('name') if kind == 'vulnerability' else r.get('title')
+        config = is_config_hygiene(kind, text, r.get('check_name') or '')
+    else:
+        config = False
+    return urgency(tier, row_kev(kind, r), config)
+
+
+def row_kev(kind, r):
+    """Whether one values row's OWN CVE is on the KEV: a CVE match's entry, a scanner finding's named CVEs (``threat.finding_kev_expr``)."""
+    return bool(r.get('cve_entry__kev') if kind == 'match' else r.get('kev') if kind == 'vulnerability' else False)
+
+
+def kev_expr(kind):
+    """``row_kev`` in SQL, as a Q."""
+    from cveFeed.threat import finding_kev_expr
+    if kind in ('match', 'cve'):
+        return Q(cve_entry__kev=True)
+    if kind in ('vulnerability', 'scanner'):
+        return Q(finding_kev_expr())
+    return Q(pk__in=[])
+
+
+def urgency_expr(kind, tier='tier'):
+    """``urgency`` of the rows of a queryset of ``kind`` in SQL, over its tier column ``tier``: what the email's top findings, the PDF and the
+    detail's windowed read order by, the same value ``row_urgency`` gives in Python."""
+    config = config_hygiene_q(CONFIG_FIELD[kind])
+    if kind == 'hygiene':
+        config &= ~Q(check_name__in=sorted(OBSERVED_HYGIENE))
+    t = {v: Q(**{tier: v}) for v in TIER_ORDER}
+    return Case(When(t[PROVEN] & ~config, then=Value(U_PROVEN)), When(t[PROVEN], then=Value(U_HYGIENE)),
+                When(t[LIKELY] & kev_expr(kind), then=Value(U_LIKELY_KEV)), When(t[HYGIENE], then=Value(U_HYGIENE)),
+                When(t[LIKELY], then=Value(U_LIKELY)), When(t[EXPOSURE], then=Value(U_EXPOSURE)), default=Value(U_MINOR),
+                output_field=IntegerField())
+
 _PRODUCT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._/+()-]{0,59}$')
 _SPACES = re.compile(r'\s+')
 
@@ -104,6 +201,26 @@ def clean(value, limit=TEXT_MAX):
     white space one space, at most ``limit`` characters. Everything a scan wrote that reaches a narrative goes through here."""
     text = _SPACES.sub(' ', _CONTROL.sub(' ', str(value or ''))).strip()
     return text[:limit].rstrip()
+
+
+def shorten(value, limit):
+    """``value`` as one clean line of at most ``limit`` characters, cut at a word boundary and ended with an ellipsis when it is longer, never inside a
+    word or inside a bracket it opened ("(name guess, own." was a title cut at a fixed width)."""
+    text = clean(value, 4000)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    space = cut.rfind(' ')
+    if space >= limit // 2:
+        cut = cut[:space]
+    if cut.count('(') > cut.count(')'):
+        cut = cut[:cut.rfind('(')]
+    return cut.rstrip(' ,;:(-') + '\u2026'
+
+
+# The bucket check's hedge on a bucket it found by guessing a name (cveFeed.bucket_scan): ownership is context, shown quietly on the finding itself
+# (report_data._ownership words it), never in a title a list or a headline names the finding by. The exposure was observed either way.
+OWNERSHIP_HEDGE = re.compile(r'\s*\((?:name guess, )?ownership unconfirmed\)\s*$', re.I)
 
 
 def product(value):
@@ -282,13 +399,13 @@ def _vuln_rows(ids):
     (no tier). A scanner finding stays on the host row of the scan that first reported it while later scans keep seeing it, so it is read by its host's
     name, not by its row: a filter to the current scan's rows left out an open Smoke finding the Findings page, the heat line and the email's top
     findings all show (a live install counted 9 of its 399 open scanner findings). A name gone from the inventory is left out by ``_gone``."""
-    from cveFeed.threat import finding_heat_rank_expr
+    from cveFeed.threat import finding_heat_rank_expr, finding_kev_expr
     from startScan.models import Vulnerability
     qs = counts.actionable_findings(Vulnerability.objects.filter(subdomain__isnull=False, target_domain__project_id__in=ids)).filter(
         ~counts.archived_host_q('subdomain__')).order_by()
     return qs.annotate(
         pid=F('target_domain__project_id'), lname=Lower('subdomain__name'), heat=finding_heat_rank_expr(), sev=F('severity'),
-        first=Coalesce('triage__first_seen', 'discovered_date'))
+        first=Coalesce('triage__first_seen', 'discovered_date'), kev=finding_kev_expr())
 
 
 def _vulns(ids, disputed=None):
@@ -336,7 +453,7 @@ MANUAL_HEAT = (FIRE, SMOKE, ICE)  # a heat a person set: the ``set_by_you`` of a
 FIELDS = {  # what one row of each source carries: enough to count its host (``_aggregate``) and to draw it as an item (``ITEM_OF``)
     'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'matched_product', 'matched_version', 'triage__heat_override',
               'triage__id'),
-    'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'triage__heat_override', 'triage__id'),
+    'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'kev', 'triage__heat_override', 'triage__id'),
     'hygiene': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'title', 'check_name'),
     'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first', 'tier'),
 }
@@ -438,10 +555,13 @@ def _desc(value):
     return (0, 0) if value is None else (1, -value)  # Postgres DESC puts NULL first
 
 
-def _row_order(r):
-    """The order a host's items of one source are cut in (``_windowed``: tier, severity and heat descending, oldest first with blanks last, then the id)."""
-    first = r['first']
-    return (_desc(r['tier']), _desc(r['sev']), _desc(r['heat']), (1, 0) if first is None else (0, first), r['pk'])
+def _row_order(kind):
+    """The order a host's items of one source of ``kind`` are cut in (``_windowed``: urgency, severity and heat descending, oldest first with blanks
+    last, then the id)."""
+    def key(r):
+        first = r['first']
+        return (-row_urgency(kind, r), _desc(r['sev']), _desc(r['heat']), (1, 0) if first is None else (0, first), r['pk'])
+    return key
 
 
 def _secret_order(r):
@@ -470,8 +590,13 @@ def _scope_word(internal):
     return 'internal' if internal else 'internet-facing'
 
 
-def _reason(top, kev, internal, manual, criticality='unknown'):
-    parts = [TIER_PHRASE[top]]
+def _reason(best, internal, criticality='unknown'):
+    """Why a host ranks where it does, in one short phrase about its single worst finding ``best`` (``lead_of_row``) and the host's own facts."""
+    u, _sev, kev, tier, manual = best
+    if u == U_HYGIENE:
+        parts = ['Proven configuration weakness' if tier == PROVEN else TIER_PHRASE[HYGIENE]]
+    else:
+        parts = [URGENCY_PHRASE[u]]
     if kev:
         parts.append('known exploited')
     parts.append(_scope_word(internal))
@@ -505,7 +630,7 @@ def _build_groups(ids):
         g = groups.get(gid)
         if g is None:
             g = groups[gid] = {'pid': pid, 'rep': reps.get(found['id']) if found else None, 'names': set(), 'n': dict.fromkeys(TIER_ORDER, 0),
-                               'sev': dict.fromkeys(TIER_ORDER, 0), 'kev': 0, 'manual': 0, 'oldest': None}
+                               'sev': dict.fromkeys(TIER_ORDER, 0), 'kev': 0, 'manual': 0, 'oldest': None, 'best': None, 'at': {}}
         g['names'].add(lname)  # as the findings store it (``name:443`` too): the items are read by it
         return g
 
@@ -524,6 +649,15 @@ def _build_groups(ids):
     rows = {kind: _ranking_values(kind, qs, disputed) for kind, qs in _sources(ids, disputed, tiers=False).items()}
     for kind in KINDS:
         add(_aggregate(rows[kind]))
+        per_name = defaultdict(list)
+        for r in rows[kind]:
+            per_name[(r['pid'], r['lname'])].append((kind, r))
+        for (pid, lname), kind_rows in per_name.items():
+            best, at = host_lead(kind_rows)
+            g = group_of(pid, lname)
+            g['best'] = best if g['best'] is None or best > g['best'] else g['best']
+            for u, count in at.items():
+                g['at'][u] = g['at'].get(u, 0) + count
     by_rep = defaultdict(set)
     for (pid, name), found in inventory.hosts.items():
         by_rep[found['id']].add(name)
@@ -579,40 +713,44 @@ def _gone(groups):
     return set(host_resolver.gone_names(sorted(hosts), hosts))
 
 
-def lead_of(n, kev):
-    """``(lead tier, rank class)`` of a host with ``n`` items per tier, ``kev`` of them known exploited among its proven and likely CVE matches: the first of proven,
-    likely and known exploited, high hygiene, any other likely, exposure, minor (the rank rule, first line). The class is 0 to 5 in that order."""
-    if n[PROVEN]:
-        return PROVEN, 0
-    if n[LIKELY] and kev:
-        return LIKELY, 1
-    if n[HYGIENE]:
-        return HYGIENE, 2
-    if n[LIKELY]:
-        return LIKELY, 3
-    if n[EXPOSURE]:
-        return EXPOSURE, 4
-    return MINOR, 5
+def lead_of_row(kind, r):
+    """``(urgency, severity, kev, tier, manual)`` of one finding row, all of them that finding's own: a host's rank is the largest of these over its
+    findings (``lead_key``), so its rank and its reason always describe one finding."""
+    return (row_urgency(kind, r), r.get('sev') or 0, int(row_kev(kind, r)), r.get('tier', HYGIENE), int(r.get('triage__heat_override') in MANUAL_HEAT))
 
 
-def item_class(tier, kev=False):
-    """The rank class of one item (``lead_of`` for a single item), so a host's items are ordered the way hosts are: its first item is what its first action is about."""
-    return lead_of({t: int(t == tier) for t in TIER_ORDER}, kev)[1]
+def host_lead(kind_rows):
+    """``(best, at)`` of one host from its ``(kind, values row)`` pairs: ``best`` its single worst finding (the largest ``lead_of_row``), ``at``
+    ``{urgency: findings}``. ``best`` is None for no rows."""
+    best, at = None, {}
+    for kind, r in kind_rows:
+        cand = lead_of_row(kind, r)
+        if best is None or cand > best:
+            best = cand
+        at[cand[0]] = at.get(cand[0], 0) + 1
+    return best, at
+
+
+def lead_key(best, at, internal, criticality, oldest, name, pid):
+    """The rank key of a host (smaller first) from its single worst finding ``best`` (``lead_of_row``): that finding's urgency, its severity and its
+    KEV listing, then internet-facing before internal, the criticality a person set, how many findings share that urgency, the oldest open item,
+    the name and the project. ``at``: ``{urgency: findings}`` of the host."""
+    u, sev, kev = best[:3] if best else (U_MINOR, 0, 0)
+    return (-u, -sev, -kev, 1 if internal else 0, -CRITICALITY_RANK.get(criticality, 2), -(at or {}).get(u, 0),
+            oldest.timestamp() if oldest else float('inf'), name.lower(), pid)
 
 
 def _finish(g):
-    """Rank key, tier, lead, counts and reason of one group."""
+    """Rank key, tier, lead, counts and reason of one group: the lead and the reason are its single worst finding's (``lead_of_row``)."""
     n = g['n']
     top = next(t for t in TIER_ORDER if n[t]) if any(n.values()) else MINOR
     g['top'] = top
-    lead, klass = lead_of(n, g['kev'])
-    g['lead'] = lead
+    best = g.get('best') or (U_MINOR, 0, 0, top, 0)
+    g['lead'] = best[3]
     g['internal'] = _is_internal(g['pid'], g['all'])
-    worst = max((g['sev'][t] for t in TIER_ORDER if n[t] and (t >= EXPOSURE or top == MINOR)), default=0)
-    criticality = g.get('criticality', 'unknown')  # a ranking cached by an older release carries none
-    g['key'] = (klass, -(1 if g['kev'] else 0), 1 if g['internal'] else 0, -CRITICALITY_RANK.get(criticality, 2), -worst,
-                -(n[PROVEN] + n[LIKELY] + n[HYGIENE] + n[EXPOSURE]), g['oldest'].timestamp() if g['oldest'] else float('inf'), g['name'].lower(), g['pid'])
-    g['reason'] = _reason(lead, g['kev'], g['internal'], g['manual'], criticality)
+    criticality = g.get('criticality', 'unknown')
+    g['key'] = lead_key(best, g.get('at'), g['internal'], criticality, g['oldest'], g['name'], g['pid'])
+    g['reason'] = _reason(best, g['internal'], criticality)
     g['counts'] = {TIER_NAMES[t]: n[t] for t in TIER_ORDER}
     return g
 
@@ -634,13 +772,14 @@ def _host_filter(wanted, pid='pid', lname='lname'):
     return q
 
 
-def _windowed(qs, wanted, cap, extra_order=()):
-    order = [F('tier').desc(), F('sev').desc(), F('heat').desc(), F('first').asc(nulls_last=True), *extra_order, F('pk').asc()]
-    return (qs.filter(_host_filter(wanted)).annotate(rn=Window(RowNumber(), partition_by=[F('pid'), F('lname')], order_by=order)).filter(rn__lte=cap))
+def _windowed(kind, qs, wanted, cap, extra_order=()):
+    qs = qs.filter(_host_filter(wanted)).annotate(urgency=urgency_expr(kind))
+    order = [F('urgency').desc(), F('sev').desc(), F('heat').desc(), F('first').asc(nulls_last=True), *extra_order, F('pk').asc()]
+    return qs.annotate(rn=Window(RowNumber(), partition_by=[F('pid'), F('lname')], order_by=order)).filter(rn__lte=cap)
 
 
 def _item(kind, pk, title, tier, sev, heat, first, what, **extra):
-    return {'kind': kind, 'id': pk, 'title': clean(title, TITLE_MAX) or kind, 'tier': tier, 'severity_n': sev or 0, 'heat_n': heat or 0, 'first': first,
+    return {'kind': kind, 'id': pk, 'title': shorten(title, TITLE_MAX) or kind, 'tier': tier, 'severity_n': sev or 0, 'heat_n': heat or 0, 'first': first,
             'what': what, **extra}
 
 
@@ -652,13 +791,14 @@ def _match_item(r):
 def _vulnerability_item(r):
     name = (r['name'] or '').lower()
     what = 'database' if r['source'] == SOURCE_DB else 'dns' if name.startswith(DANGLING_NAMES) and r['tier'] in (PROVEN, EXPOSURE, HYGIENE) else 'finding'
-    return _item('vulnerability', r['pk'], r['name'], r['tier'], r['sev'], r['heat'], r['first'], what, manual=bool(r['triage__heat_override']), triage=r['triage__id'])
+    return _item('vulnerability', r['pk'], r['name'], r['tier'], r['sev'], r['heat'], r['first'], what, kev=bool(r.get('kev')), manual=bool(r['triage__heat_override']),
+                 triage=r['triage__id'])
 
 
 def _hygiene_item(r):
     what = (HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == HYGIENE else 'admin' if r['tier'] == EXPOSURE
             else OBSERVED_HYGIENE.get(r['check_name'], 'hygiene') if r['tier'] == PROVEN else 'hygiene')
-    return _item('hygiene', r['pk'], r['title'], r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'])
+    return _item('hygiene', r['pk'], OWNERSHIP_HEDGE.sub('', r['title'] or ''), r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'])
 
 
 def _secret_item(r):
@@ -683,8 +823,8 @@ def _items_from_rows(rows, cap, keys=None):
     for key, by_kind in per.items():
         out = []
         for kind, rows_ in by_kind.items():
-            rows_.sort(key=_secret_order if kind == 'secret' else _row_order)
-            out += [{**ITEM_OF[kind](r), 'on': r['lname']} for r in rows_[:cap]]  # ``on``: the name the finding is stored under (``name:443``, an alias)
+            rows_.sort(key=_secret_order if kind == 'secret' else _row_order(kind))
+            out += [{**ITEM_OF[kind](r), 'urgency': row_urgency(kind, r), 'on': r['lname']} for r in rows_[:cap]]  # ``on``: the name the finding is stored under (``name:443``, an alias)
         out.sort(key=_item_key)
         items[key] = out
     return items
@@ -707,7 +847,7 @@ def _read_items(groups, cap):
     wanted = _wanted(groups)
     ids = list(wanted)
     sources = _sources(ids, disputed_ids())
-    rows = {kind: list(_values(kind, _windowed(sources[kind], wanted, cap))) for kind in ('match', 'vulnerability', 'hygiene')}
+    rows = {kind: list(_values(kind, _windowed(kind, sources[kind], wanted, cap))) for kind in ('match', 'vulnerability', 'hygiene')}
     rows['secret'] = list(_values('secret', sources['secret'].filter(_host_filter(wanted))))
     items = _items_from_rows(rows, cap)
     _add_proof(items.values())
@@ -715,7 +855,10 @@ def _read_items(groups, cap):
 
 
 def _item_key(i):
-    return (item_class(i['tier'], bool(i.get('kev'))), -i['severity_n'], -i['heat_n'], i['first'].timestamp() if i['first'] else float('inf'), ('match', 'vulnerability', 'hygiene', 'secret').index(i['kind']), i['id'])
+    """The order of a host's items, the order hosts are ranked in (``lead_key``): its first item is the finding its rank, reason and first action are about."""
+    u = i['urgency'] if 'urgency' in i else urgency(i['tier'], bool(i.get('kev')))
+    return (-u, -i['severity_n'], -int(bool(i.get('kev'))), -i['heat_n'], i['first'].timestamp() if i['first'] else float('inf'),
+            ('match', 'vulnerability', 'hygiene', 'secret').index(i['kind']), i['id'])
 
 
 def _proof(steps):
@@ -817,17 +960,21 @@ def narrative(g, items):
     elif top == LIKELY and likely:
         first = likely[0]
         kev = ' (on the known-exploited list)' if first.get('kev') else ''
+        lead = 'Nothing is proven yet, but ' if not n[PROVEN] else ''
         if n[LIKELY] == 1:
-            parts.append(f"Nothing is proven yet, but 1 finding looks real: {first['title']}{kev}.")
+            parts.append(f"{lead}1 finding looks real: {first['title']}{kev}.")
         else:
-            parts.append(f"Nothing is proven yet, but {n[LIKELY]} findings look real, the first being {first['title']}{kev}.")
+            parts.append(f"{lead}{n[LIKELY]} findings look real, the first being {first['title']}{kev}.")
     elif top == HYGIENE:
         phrase = _exposed_phrase([i for i in items if i['tier'] == HYGIENE], n[HYGIENE], HYGIENE_WORDS)
         parts.append(f"It has {phrase}." if phrase else f"It has {_plural(n[HYGIENE], 'high-priority hygiene issue', 'high-priority hygiene issues')}.")
         if n[LIKELY]:
-            parts.append(f"Nothing is proven yet, but {_plural(n[LIKELY], 'finding looks', 'findings look')} real.")
+            parts.append(f"{'' if n[PROVEN] else 'Nothing is proven yet, but '}{_plural(n[LIKELY], 'finding looks', 'findings look')} real.")
     elif top == MINOR:
         parts.append(f"Only lower-priority items are open ({n[MINOR]}).")
+    if n[PROVEN] and top != PROVEN:
+        # a proven finding that ranks lower than the lead (configuration hygiene) is still told, as what it is
+        parts.append(f"A check also confirmed {_plural(n[PROVEN], 'configuration weakness', 'configuration weaknesses')}, which rank below it.")
     if n[HYGIENE] and top in (PROVEN, LIKELY):
         parts.append(f"It also has {_plural(n[HYGIENE], 'high-priority hygiene issue', 'high-priority hygiene issues')}.")
     exposed = [i for i in items if i['tier'] == EXPOSURE]
@@ -844,9 +991,111 @@ def narrative(g, items):
 def _link(slug, item):
     if item['kind'] == 'secret':
         return f"/cve/{slug}/secrets/?open={item['id']}"
-    if item['kind'] == 'hygiene':
-        return f"/cve/{slug}/hygiene/#hygiene-{item['id']}"
+    # a hygiene finding opens on the Findings page too: the Hygiene page is a table that cannot open one finding by its anchor
     return f"/cve/{slug}/vulns/#{item['kind']}-{item['id']}"
+
+
+# ----------------------------------------------------------------------------------------------------------------- the fix of one finding
+
+FIX_TEXT_MAX = 110  # characters of the one-line sentence that names a row's lead finding (the Fix first card, the email)
+FIX_LABEL_MAX = 24  # characters of a short action; a longer product name reads "Update the software"
+
+
+def _has(text, word):
+    return re.search(r'(?<![a-z0-9])' + re.escape(word) + r'(?![a-z0-9])', text) is not None
+
+
+# What to do about configuration hygiene, from the words of the finding's title (the words ``CONFIG_HYGIENE_WORDS`` classes it by): the first match wins.
+_CONFIG_ACTIONS = (
+    (('renegotiation', 'cve-2009-3555', 'cve-2011-1473'), 'Disable renegotiation'),
+    (('rc4', 'cve-2013-2566', 'cve-2015-2808'), 'Disable RC4'),
+    (('export cipher', 'export-grade', 'cve-2015-0204', 'cve-2015-4000'), 'Disable export ciphers'),
+    (('sweet32', 'cve-2016-2183', 'cve-2016-6329'), 'Disable 3DES'),
+    (('poodle', 'sslv3', 'ssl 3.0', 'sslv2', 'ssl 2.0', 'deprecated ssl', 'cve-2014-3566', 'cve-2014-8730'), 'Turn off SSL'),
+    (('tlsv1.0', 'tlsv1.1', 'tls 1.0', 'tls 1.1', 'deprecated tls', 'beast', 'cve-2011-3389'), 'Turn off TLS 1.0 and 1.1'),
+    (('lucky thirteen', 'lucky13', 'lucky 13', 'cve-2013-0169'), 'Disable CBC ciphers'),
+    (('breach', 'http compression', 'cve-2013-3587'), 'Disable HTTP compression'),
+    (('crime', 'tls compression', 'cve-2012-4929'), 'Disable TLS compression'),
+    (('trace', 'track', 'debugging methods', 'cve-2003-1567', 'cve-2004-2320', 'cve-2010-0386'), 'Disable HTTP TRACE'),
+    (('weak cipher', 'cipher suites', 'cipher suite'), 'Remove weak ciphers'),
+    (('hsts',), 'Turn on HSTS'),
+    (('caa',), 'Add a CAA record'),
+    (('dnssec',), 'Turn on DNSSEC'),
+    (('spf', 'dmarc', 'dkim'), 'Publish SPF and DMARC'),
+    (('telnet', 'ftp', 'cleartext'), 'Close the service'),
+    (('certificate',), 'Replace the certificate'),
+)
+
+
+def fix_label(item):
+    """The short action for one finding, a verb and its object ("Update nginx", "Disable 3DES and IDEA", "Make the bucket private"), at most
+    ``FIX_LABEL_MAX`` characters: the button a list shows beside the finding. ``_action`` is the longer phrase the narrative uses."""
+    kind, what = item['kind'], item.get('what')
+    fixed = {'secret': 'Revoke the secret'}.get(kind) or {
+        'database': 'Close the database port', 'dns': 'Remove the DNS record', 'bucket': 'Make the bucket private',
+        'cert_expired': 'Renew the certificate', 'cert_expiring': 'Renew the certificate', 'mail': 'Publish SPF and DMARC',
+        'admin': 'Close the service'}.get(what)
+    if fixed:
+        return fixed
+    text = (item.get('title') or '').lower()
+    weak = [name for name, word in (('3DES', '3des'), ('IDEA', 'idea')) if _has(text, word)]
+    if weak:
+        return f"Disable {' and '.join(weak)}"
+    for words, label in _CONFIG_ACTIONS:
+        if any(_has(text, w) for w in words):
+            return label
+    if kind == 'match':
+        name = item.get('product') or ''
+        return f'Update {name}' if name and len(name) <= FIX_LABEL_MAX - 7 else 'Update the software'
+    return 'See how to fix'
+
+
+def _drop_host(text, names):
+    """``text`` without the host the row names already: "on host:443" or "for host:443" inside it, "host:443 " at its start."""
+    for name in sorted(names, key=len, reverse=True):
+        port = r'(?::\d+)?'
+        text = re.sub(r'\s+(?:on|for)\s+' + re.escape(name) + port + r'(?=[\s,.;:)]|$)', '', text, flags=re.I)
+        text = re.sub(r'^' + re.escape(name) + port + r':?\s+', '', text, flags=re.I)
+    return ' '.join(text.split()).strip(' ,;:')
+
+
+def fix_text(item, host=''):
+    """One plain sentence naming one finding: "CVE-2021-41773 in Apache HTTP Server 2.4.49, known to be exploited.", a scanner finding's or a
+    hygiene finding's own title (without the host the row names already). ``(sentence, full)``: ``sentence`` is cut at a word boundary to
+    ``FIX_TEXT_MAX`` characters, ``full`` the whole sentence for a tooltip."""
+    kind, title = item['kind'], item.get('title') or ''
+    if kind == 'match':
+        product_ = ' '.join(x for x in (item.get('product') or '', item.get('version') or '') if x)
+        text = f'{title} in {product_}' if product_ else title
+        if item.get('kev'):
+            text += ', known to be exploited'
+    elif kind == 'secret':
+        text = f'Exposed {title}'
+    else:
+        if kind == 'vulnerability':
+            from cveFeed.report_data import finding_title
+            text = finding_title(title)
+        else:
+            text = title
+        text = _drop_host(text, {n.split(':')[0].lower() for n in (host, item.get('on') or '') if n})
+    text = clean(text, 400).rstrip(' .')
+    if not text:
+        text = 'An open finding'
+    text = text[:1].upper() + text[1:]
+    full = f'{text}.'
+    short = shorten(full, FIX_TEXT_MAX)
+    return short, full
+
+
+def fix_of(slug, item, host=''):
+    """``{kind, id, label, text, text_full, link, config}`` for a row's lead finding: what to do (``fix_label``), the sentence that names it (``fix_text``),
+    the link that opens exactly that finding (``_link``), and whether it is a proven configuration weakness (``config``: it ranks with hygiene, see
+    ``is_config_hygiene``). None when the row has no finding."""
+    if not item:
+        return None
+    text, full = fix_text(item, host)
+    config = item.get('tier') == PROVEN and is_config_hygiene(item['kind'], item.get('title') or '', item.get('check') or '')
+    return {'kind': item['kind'], 'id': item['id'], 'label': fix_label(item), 'text': text, 'text_full': full, 'link': _link(slug, item), 'config': bool(config)}
 
 
 def _host_link(slug, rep, shown):
@@ -868,6 +1117,7 @@ def _row(g, items, rank, slug, project_name, cap):
         'criticality': g.get('criticality', 'unknown'),
         'headline': clean(_headline(g['lead'], items, g['n']), 200), 'rank_reason': g['reason'], 'counts': g['counts'], 'lead': TIER_NAMES[g['lead']],
         'first_action': clean(_action(items[0]) if items else 'Look at the open findings', 200), 'narrative': narrative(g, items),
+        'fix': fix_of(slug, items[0] if items else None, g['name']),
         'oldest': g['oldest'].isoformat() if g['oldest'] else None,
         'findings_total': sum(g['n'].values()), 'findings_truncated': sum(g['n'].values()) > len(shown),
         'findings': [{'kind': i['kind'], 'id': i['id'], 'title': i['title'], 'tier': TIER_NAMES[i['tier']], 'severity': SEVERITY_NAMES.get(i['severity_n'], str(i['severity_n'])),

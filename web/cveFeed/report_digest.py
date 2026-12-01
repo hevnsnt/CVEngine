@@ -110,15 +110,16 @@ def _tier(kind, disputed):
     return situations.finding_tier(kind, likely)
 
 
-def _group_rows(qs, keys, host_expr, project_field, tier):
+def _group_rows(qs, keys, host_expr, project_field, tier, kind):
     """The first groups of a finding queryset: ``keys`` (finding fields) plus the project, with the hosts they reach, the highest Situations tier
-    (``_tier``), the hottest heat, the worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own
-    (``heat_rank``, ``sev``, ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is
-    settled by ``report_data.risk_order_key`` in Python, as the PDF settles it."""
-    return list(qs.order_by().annotate(g_row_tier=tier).values(*keys, pid=F(project_field))
-                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'),
-                          g_since=Min('when'))
-                .order_by('-g_tier', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
+    (``_tier``) and urgency (``situations.urgency_expr``: a proven weak cipher ranks with hygiene, a likely KEV CVE above it), the hottest heat, the
+    worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own (``heat_rank``, ``sev``,
+    ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is settled by
+    ``report_data.risk_order_key`` in Python, as the PDF settles it."""
+    return list(qs.order_by().annotate(g_row_tier=tier).annotate(g_row_urgency=situations.urgency_expr(kind, 'g_row_tier')).values(*keys, pid=F(project_field))
+                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()),
+                          g_urgency=Max('g_row_urgency', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'), g_since=Min('when'))
+                .order_by('-g_urgency', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
 
 
 def _hygiene_groups(scope, qs):
@@ -128,9 +129,11 @@ def _hygiene_groups(scope, qs):
     tiers = situations.hygiene_tiers(scope.ids)
     groups = {}
     for r in qs.order_by().values('pk', 'check_name', 'host', 'title', 'heat_rank', 'sev', 'first_seen', pid=F('domain__project_id')):
-        g = groups.setdefault((r['check_name'], r['pid']), {'pid': r['pid'], 'check': r['check_name'], 'g_tier': 0, 'g_heat': 0, 'g_sev': 0, 'g_since': None,
-                                                            'hosts': set(), 'rows': []})
-        g['g_tier'] = max(g['g_tier'], tiers.get(r['pk'], 0) or 0)
+        g = groups.setdefault((r['check_name'], r['pid']), {'pid': r['pid'], 'check': r['check_name'], 'g_tier': 0, 'g_urgency': 0, 'g_heat': 0, 'g_sev': 0,
+                                                            'g_since': None, 'hosts': set(), 'rows': []})
+        tier = tiers.get(r['pk'], 0) or 0
+        g['g_tier'] = max(g['g_tier'], tier)
+        g['g_urgency'] = max(g['g_urgency'], situations.row_urgency('hygiene', {**r, 'tier': tier}))
         g['g_heat'] = max(g['g_heat'], r['heat_rank'] or 0)
         g['g_sev'] = max(g['g_sev'], r['sev'] or 0)
         if r['first_seen'] and (g['g_since'] is None or r['first_seen'] < g['g_since']):
@@ -144,8 +147,8 @@ def _hygiene_groups(scope, qs):
 
 def _top_findings(scope, sources, base, now):
     """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
-    (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by Situations tier (confirmed, then likely: what the status sentence
-    counts), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
+    (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by the Situations urgency (``situations.urgency``: proven
+    exploitable flaws and observed exposures, then likely KEV CVEs, then proven configuration hygiene with high hygiene, then the rest), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
     or an exposure cvENGINE observed directly; ``risk`` is the PDF's priority word for the tier. CVE matches, scanner findings and hygiene findings
     compete for the same rows, as the PDF's issues do, so a public bucket or a CVE a TLS test confirmed is listed where the PDF and the Situations page
     put it."""
@@ -157,13 +160,13 @@ def _top_findings(scope, sources, base, now):
     cve_host, scanner_host = F('subdomain__name'), Coalesce(F('subdomain__name'), F('target_domain__name'))
     groups = []
     for row in _group_rows(sources['cve'], ('cve_entry__cve_id', 'matched_product', 'matched_version', 'cve_entry_id'), cve_host, 'subdomain__target_domain__project_id',
-                           _tier('cve', disputed)):
+                           _tier('cve', disputed), 'cve'):
         where = {'cve_entry_id': row['cve_entry_id'], 'matched_product': row['matched_product'], 'matched_version': row['matched_version'],
                  'subdomain__target_domain__project_id': row['pid']}
         product = ' '.join(x for x in (row['matched_product'], row['matched_version']) if x)
         row['sort_title'] = f"{row['cve_entry__cve_id']} in {product}" if product else row['cve_entry__cve_id']
         groups.append(('cve', row, cve.filter(**where), cve_host))
-    for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed)):
+    for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed), 'scanner'):
         row['sort_title'] = _short_finding_title(row['name'])
         groups.append(('scanner', row, scanner.filter(name=row['name'], target_domain__project_id=row['pid']), scanner_host))
     hygiene = sources['hygiene'].select_related('domain__project')
@@ -171,7 +174,7 @@ def _top_findings(scope, sources, base, now):
         row['sort_title'] = report_data._hygiene_title(row['check'], [r['title'] for r in row['rows']], [r['host'] for r in row['rows']])
         groups.append(('hygiene', row, hygiene.filter(pk__in=[r['pk'] for r in row['rows']]), F('host')))
     # the PDF's own order (report_data.risk_order_key), so the email's top findings and the PDF's issues come in the same order
-    groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_tier'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
+    groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_urgency'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
     out = []
     for kind, row, qs, host_expr in groups[:TOP_FINDINGS]:
         rep = qs.order_by('-heat_rank', '-sev', '-id').first()
@@ -188,16 +191,44 @@ def _top_findings(scope, sources, base, now):
         else:
             title, project = _short_finding_title(rep.name), rep.target_domain.project
         total = row['g_hosts']
+        link = _finding_link(base, scope, kind, rep.pk, project)
         out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'tier': row['g_tier'],
                     'risk': report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,
-                    'link': _finding_link(base, scope, kind, rep.pk, project)})
+                    'link': link, 'more_link': _group_link(base, scope, kind, qs, project, link) if total > len(hosts) else ''})
     return out
 
 
-def _new_hosts(scope, start, end):
+def _group_link(base, scope, kind, qs, project, fallback):
+    """A grouped row names FINDING_HOSTS_SHOWN hosts and counts the rest: its "+N more" opens the Findings list holding exactly the row's findings
+    (``?ids=``, ``cveFeed.alert_links``), or the row's first finding when there are too many to name in one link."""
+    from cveFeed import alert_links
+    pks = list(qs.order_by().values_list('pk', flat=True)[:alert_links.MAX_KEYS + 1])
+    value = alert_links.keys_value(**({'matches': pks} if kind == 'cve' else {'vulnerabilities': pks}))
+    if not value:
+        return fallback
+    href = alert_links.findings_href(project.slug if scope.kind == 'project' else None, value)
+    return f'{base}{href}' + (f'&org={quote(scope.org.slug, safe="")}' if scope.kind == 'org' else '')
+
+
+def _hosts_link(base, scope, keys, label):
+    """The Hosts page listing exactly the hosts ``keys`` ((project id, name) pairs) by name (``overview.hosts_href``), or '' when they cannot all be
+    listed in one link."""
+    slugs = {p.pk: p.slug for p in scope.projects}
+    pids = {pid for pid, _host in keys}
+    if not keys or not pids <= set(slugs):
+        return ''
+    one = len(pids) == 1
+    names = sorted({host if one else f'{slugs[pid]}/{host}' for pid, host in keys})
+    if len(names) > overview.LINK_NAMES or not all(overview._LINKABLE.match(host) for _pid, host in keys):
+        return ''
+    href = overview.hosts_href(slugs[next(iter(pids))] if one else overview.ALL_PROJECTS, names=','.join(names), label=clean(label, overview.LINK_LABEL))
+    return f'{base}{href}' if len(href) <= overview.LINK_CHARS else ''
+
+
+def _new_hosts(scope, start, end, base=''):
     from cveFeed.models import AssetChange
     new, gone = {}, set()
     labels = {p.pk: p.name for p in scope.projects}
@@ -210,7 +241,10 @@ def _new_hosts(scope, start, end):
             gone.add(key)
     gone -= set(new)  # a host that went away and came back in the same period is not "gone"
     ordered = sorted(new.items(), key=lambda kv: (kv[1].lower(), kv[0][0]))
-    return {'count': len(new), 'more': max(0, len(new) - NEW_HOSTS_SHOWN), 'gone': len(gone),
+    more = max(0, len(new) - NEW_HOSTS_SHOWN)
+    return {'count': len(new), 'more': more, 'gone': len(gone),
+            # the list names NEW_HOSTS_SHOWN: its "and N more" opens the Hosts page listing every new host
+            'link': _hosts_link(base, scope, [(pid, host) for (pid, _), host in ordered], 'New hosts of the period') if more else '',
             'names': [{'host': clean(host, 120), 'project': clean(labels.get(pid, ''), 80) if scope.kind == 'org' else ''} for (pid, _), host in ordered[:NEW_HOSTS_SHOWN]]}
 
 
@@ -233,6 +267,7 @@ def _two_sentences(text, limit=260):
 def _threat_item(group, base, monthly):
     """One email item from an ``overview.threat_groups`` group (see the module text)."""
     shown = group['hosts'][:HOSTS_SHOWN]
+    hosts_href = ((group.get('links') or {}).get('matched') or {}).get('href') or ''
     badges = [b['text'] for b in group['badges']]
     if group['confirmed']:
         badges.insert(1, f"Proven on {group['confirmed']:,} host{'' if group['confirmed'] == 1 else 's'}")
@@ -242,7 +277,7 @@ def _threat_item(group, base, monthly):
     return {'source': 'zero_wire' if group['link'] else 'cve', 'title': clean(group['title'], 200), 'summary': summary.replace(' this week', ' this month') if monthly else summary,
             'link': link, 'badges': badges, 'cves': [{'id': c, 'link': f'{base}/cve/cves/?id={quote(c, safe="")}'} for c in ids[:12]], 'cve_ids': ids[:12],
             'fixed_in': [clean(v, 60) for v in group['fixed_in'][:4]], 'hosts': [{'host': h['host'], 'project': h['project']} for h in shown],
-            'hosts_more': max(0, group['matched'] - len(shown)), 'hosts_total': group['matched'], 'unknown': group['product_only'] if group['matched'] else 0,
+            'hosts_more': max(0, group['matched'] - len(shown)), 'hosts_total': group['matched'], 'hosts_link': f'{base}{hosts_href}' if hosts_href else '', 'unknown': group['product_only'] if group['matched'] else 0,
             'proven': group['confirmed'], 'product': group['product']}
 
 
@@ -256,7 +291,14 @@ def _threats(scope, start, end, base, monthly):
         return [], 0, 0, '', False, []
     found = [e for e in entries if e['matched'] or e['confirmed']]  # only what is on a host of the scope: a product that merely runs somewhere is not news here
     names = {p.pk: p.name for p in scope.projects}
-    groups, _ = overview.threat_groups(found, names, len(scope.ids) > 1)
+    slugs = {p.pk: p.slug for p in scope.projects}
+
+    def links(live):  # each group's exact hosts on the Hosts page, so its "+N more hosts" opens every one of them (overview.host_links)
+        try:
+            overview.host_links(live, scope.ids, slugs)
+        except Exception:  # noqa: BLE001 - the item still shows its count, without the link
+            logging.getLogger(__name__).warning('could not link the vulnerabilities of the email to their hosts', exc_info=True)
+    groups, _ = overview.threat_groups(found, names, len(scope.ids) > 1, links=links)
     items = [_threat_item(g, base, monthly) for g in groups[:THREATS_SHOWN]]
     return items, max(0, len(groups) - THREATS_SHOWN), len(entries), note if items else '', True, groups
 
@@ -350,7 +392,7 @@ def build(scope, start, end, cadence, now, tz='UTC'):
                                                            if checked else f'No newly exploited or critical vulnerabilities were announced this {period_word}.'),
         'top_findings': _top_findings(scope, sources, base, now),
         'data_notices': feed_notice.notices_for(sources),  # the Greenbone Community Feed's ODbL notice when OpenVAS results are among the findings
-        'new_hosts': _new_hosts(scope, start, end), 'hygiene': hygiene, 'links': _links(scope, base),
+        'new_hosts': _new_hosts(scope, start, end, base), 'hygiene': hygiene, 'links': _links(scope, base),
         'instance': mailer._instance(mailer.row()), 'as_of': f'{local_end:%b} {local_end.day}, {local_end:%H:%M} ({tz})',
     }
 

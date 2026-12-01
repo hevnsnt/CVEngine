@@ -66,6 +66,12 @@ def _filtered(qs, params):
         qs = qs.filter(severity=inverse[params['severity']])
     if params.get('host'):
         qs = qs.filter(occurrences__host=params['host'].strip().lower(), occurrences__retired_at__isnull=True).distinct()
+    if params.get('source'):
+        try:
+            source_id = int(params['source'])
+        except (TypeError, ValueError):
+            raise ApiError(400, 'source must be the id of a connected source')
+        qs = qs.filter(occurrences__source_connection_id=source_id, occurrences__retired_at__isnull=True).distinct()
     if params.get('q'):
         q = params['q'].strip()
         qs = qs.filter(Q(provider__icontains=q) | Q(kind__icontains=q) | Q(masked__icontains=q) | Q(occurrences__host__icontains=q)
@@ -88,18 +94,33 @@ def list_secrets(ctx, slug, params):
     return page
 
 
+MAX_PLACES = 20
+
+
 def _add_where(rows):
-    """Each listed secret says where it is served now (its newest live occurrence: URL, line, source), one query for the page: the list says where
-    to look without opening the secret."""
+    """Each listed secret says where it is served now (its newest live occurrence: URL, line, source) and every place it is in (``places``: a
+    host, or the repository, image, bucket, issues or pages of a connected source, cveFeed.sources.place_of), one query for the page: the list
+    says where to look without opening the secret, and the Secrets page groups by place."""
+    from cveFeed import sources
     from cveFeed.models import SecretOccurrence
     if not rows:
         return
-    first = {}
+    first, places = {}, {}
     for o in (SecretOccurrence.objects.filter(finding_id__in=[r['id'] for r in rows], retired_at__isnull=True)
-              .order_by('finding_id', '-last_seen', 'id').values('finding_id', 'url', 'line', 'source')):
-        first.setdefault(o['finding_id'], {'url': o['url'], 'line': o['line'], 'source': o['source']})
+              .order_by('finding_id', '-last_seen', 'id')
+              .values('finding_id', 'url', 'line', 'source', 'host', 'locator', 'source_connection_id', 'source_connection__kind',
+                      'source_connection__label')):
+        kind = o['source_connection__kind'] or ''
+        place, name = sources.place_of(kind, o['source_connection__label'] or '', o['locator'] or {}, o['host'])
+        first.setdefault(o['finding_id'], {'url': o['url'], 'line': o['line'], 'source': o['source'], 'place': place, 'place_name': name,
+                                           'source_id': o['source_connection_id'], 'locator': o['locator'] or {}})
+        found = places.setdefault(o['finding_id'], [])
+        entry = {'type': place, 'name': name, 'source_id': o['source_connection_id']}
+        if entry not in found and len(found) < MAX_PLACES:
+            found.append(entry)
     for r in rows:
         r['where'] = first.get(r['id'])
+        r['places'] = places.get(r['id'], [])
 
 
 def _row(ctx, slug, secret_id, write=False):
@@ -137,7 +158,7 @@ def _where(o, row=None):
     the page to highlight when the caller may see the value), or why there is none."""
     from cveFeed import secret_triage
     return {'host': o.host, 'url': o.url, 'source': o.source, 'source_label': catalog.SOURCE_WORDS.get(o.source, o.source), 'rule_id': o.rule_id,
-            'line': o.line, 'context': o.context or '',
+            'line': o.line, 'context': o.context or '', 'source_id': o.source_connection_id, 'locator': o.locator or {},
             'snippet': secret_triage.snippet(o.context, row.masked, row.value) if row is not None else None,
             'context_note': '' if o.context else CONTEXT_MISSING.get(o.source, CONTEXT_MISSING_DEFAULT),
             'first_seen': _iso(o.first_seen), 'last_seen': _iso(o.last_seen), 'retired_at': _iso(o.retired_at), 'finding_id': o.vulnerability_id,

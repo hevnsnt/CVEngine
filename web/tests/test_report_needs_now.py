@@ -77,6 +77,9 @@ class NeedsListTests(Scene):
         item = host['items'][0]
         self.assertEqual(item['text'], 'CVE-2099-4253 in NGINX Open Source 1.31.1')
         self.assertTrue(item['link'].endswith(f'/cve/acme-web/vulns/#match-{self.proven.pk}'), item['link'])
+        # the host's name opens the finding the line asks the reader to fix, not the host page; the host page stays on host_link
+        self.assertEqual(host['link'], item['link'])
+        self.assertIn('/hosts/', host['host_link'])
         self.assertTrue(item['proof'].startswith('Confirmed by a template check for CVE-2099-4253 on '), item['proof'])
         # a CVE cvENGINE's own template reproduced on the host is Fire, KEV or not (audit item 3): no note is needed to explain it
         self.assertEqual(item['heat_note'], '')

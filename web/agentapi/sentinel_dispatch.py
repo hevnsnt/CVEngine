@@ -101,6 +101,7 @@ NEVER_LOCAL = (
     'version_digest',  # the same with a digest of a static asset (contract 8, cveFeed.edge_builds): a Sentinel's requests alone
     'version_rows',  # the same with only the named version rows of a status page (contract 9): a Sentinel's requests alone
     'discover',  # the internal-range discovery (cveFeed.internal_scan): an external Sentinel's by design, never this server's
+    'source_scan',  # a connected source read by Kingfisher (cveFeed.source_scan): a Sentinel's, this server clones and downloads nothing
 )
 def builtin_scanner_enrolled():
     """Whether the built-in scanner is switched on and has enrolled at least once (one indexed query). Until it has, nothing waits for it: a host whose
@@ -204,6 +205,26 @@ def _claim_timeout():
 def any_scanner_for(project, kind, internal=False):
     from agentapi import sentinel_broker
     return sentinel_broker.any_scanner_for(project, kind, internal)
+
+
+_WORK_NOUNS = ('check', 'checks', 'probe', 'probes', 'scan', 'sweep', 'reads', 'screenshot', 'screenshots', 'inspection', 'discovery', 'detection', 'resolution')
+
+
+def work_words(kind):
+    """How an activity line names the work of a task kind, in plain words: 'the database exposure probe', 'the OpenVAS scan'
+    (``sentinel_policy.label``), never the kind's code name ('db_probe work')."""
+    from agentapi import sentinel_policy
+    label = sentinel_policy.label(kind)
+    return f"the {label}{'' if label.split()[-1].lower() in _WORK_NOUNS else ' scan'}"
+
+
+def _cap(text):
+    return text[:1].upper() + text[1:]
+
+
+def slots_busy(slots):
+    """'all 4 Sentinel slots are busy', 'the only Sentinel slot is busy': never 'slot(s)'."""
+    return 'the only Sentinel slot is busy' if slots == 1 else f'all {slots:,} Sentinel slots are busy'
 
 
 def _label(host, ips):
@@ -313,8 +334,9 @@ class _Dispatch:
                                                 secret_ref=secret_ref)  # set at creation: a task that names a secret is offered only to a Sentinel that may read it
         self.label = label or _label(host, ips)
         self.busy = capacity['state'] == 'busy'
-        self.entry = activity.log('run_check', (f'Queued {kind} work for {self.label}: all {capacity["slots"]} Sentinel slot(s) are in use, waiting for one'
-                                                if self.busy else f'Handed {kind} work for {self.label} to a Sentinel'),
+        what = work_words(kind)
+        self.entry = activity.log('run_check', (f'Queued {what} for {self.label}: {slots_busy(capacity["slots"])}, so it waits for the next free one'
+                                                if self.busy else f'Handed {what} for {self.label} to a Sentinel'),
                                   project=project, status='running', scan_id=getattr(scan, 'id', None), sentinel_task_id=self.task.pk,
                                   trace_id=self.task.trace_id)
         self.started = time.monotonic()
@@ -443,26 +465,26 @@ class _Dispatch:
     def settle(self):
         """Close the activity line of the task that is over, saying what became of it."""
         from cveFeed import activity
-        task, kind, label, busy = self.task, self.kind, self.label, self.busy
+        task, kind, label, busy = self.task, work_words(self.kind), self.label, self.busy
         sentinel = task.agent.name if task.agent_id else None
         if task.status == 'done':
-            activity.settle(self.entry, 'done', message=f'Sentinel {sentinel} checked in {kind} work for {label}' if sentinel
-                            else f'A Sentinel checked in {kind} work for {label}', trace_id=task.trace_id)
+            activity.settle(self.entry, 'done', message=f'Sentinel {sentinel} finished {kind} for {label}' if sentinel
+                            else f'A Sentinel finished {kind} for {label}', trace_id=task.trace_id)
         elif task.status == 'failed':
             reason = (task.error or (task.result or {}).get('error') or 'no reason given')[:180]
-            activity.settle(self.entry, 'failed', message=(f'Sentinel {sentinel} reported {kind} failed for {label}: {reason}' if sentinel
-                            else f'A Sentinel reported {kind} failed for {label}: {reason}'), trace_id=task.trace_id)
+            activity.settle(self.entry, 'failed', message=(f'Sentinel {sentinel} reported that {kind} failed for {label}: {reason}' if sentinel
+                            else f'A Sentinel reported that {kind} failed for {label}: {reason}'), trace_id=task.trace_id)
         else:  # no Sentinel took it, or one did and never reported back: the ending is true for the kind's policy (it ran here, or the targets stay due)
             ending = STAY_DUE
             if self.never_claimed and not self.vanished:  # back-pressure: one calm line per scan (the same line again counts up), amber, never red
                 scan_name = (self.scan.domain.name if getattr(self.scan, 'domain', None) else '') or label
-                activity.settle_waiting(self.entry, f'{kind} work for {scan_name} is waiting for a free Sentinel slot; {ending}' if busy
-                                        else f'{kind} work for {scan_name} is waiting for a Sentinel to pick it up; {ending}',
+                activity.settle_waiting(self.entry, f'{_cap(kind)} for {scan_name} is waiting for a free Sentinel slot; {ending}' if busy
+                                        else f'{_cap(kind)} for {scan_name} is waiting for a Sentinel to pick it up; {ending}',
                                         scan_id=getattr(self.scan, 'id', None), trace_id=task.trace_id)
             elif self.never_claimed:
-                activity.settle(self.entry, 'expired', message=f'No Sentinel picked up {kind} work for {label} in time; {ending}', trace_id=task.trace_id)
+                activity.settle(self.entry, 'expired', message=f'No Sentinel picked up {kind} for {label} in time; {ending}', trace_id=task.trace_id)
             else:  # claimed, but not reported back before the completion timeout
-                activity.settle(self.entry, 'expired', message=f'No Sentinel checked in {kind} work for {label} in time; {ending}',
+                activity.settle(self.entry, 'expired', message=f'No Sentinel finished {kind} for {label} in time; {ending}',
                                 trace_id=task.trace_id)
 
     def no_local(self):
@@ -482,7 +504,7 @@ class _Dispatch:
         if self.task.status in TERMINAL:
             return
         sentinel_broker.expire(self.task, reason)
-        activity.settle(self.entry, 'expired', message=f'{self.kind} work for {self.label} was cancelled: {reason}', trace_id=self.task.trace_id)
+        activity.settle(self.entry, 'expired', message=f'{_cap(work_words(self.kind))} for {self.label} was cancelled: {reason}', trace_id=self.task.trace_id)
 
     @property
     def result(self):

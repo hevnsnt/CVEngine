@@ -267,10 +267,11 @@ def _project_roles(ctx):
 
 def me(ctx):
     from agentapi import agent_broker
+    from cveFeed import bounty_switch
     projects = _project_roles(ctx)
     profile = getattr(ctx.user, 'tenancy_profile', None)
     return {'username': ctx.user.username, 'projects': projects,
-            'bugbounty_enabled': ctx.user.is_superuser or bool(profile and profile.bugbounty_enabled),
+            'bugbounty_enabled': bounty_switch.enabled() and (ctx.user.is_superuser or bool(profile and profile.bugbounty_enabled)),
             'token': {'name': ctx.token.name, 'read_only': ctx.token.read_only,
                       'assets': ctx.token.assets} if ctx.token else None,
             'agent': agent_broker.identity(ctx)}
@@ -4760,7 +4761,8 @@ def list_findings(ctx, slug, params):
     """Every finding of the project in one list, hottest first: CVE matches, scanner findings and hygiene findings. Facets:
     type (all|cve|scanner|hygiene), heat (all|fire|smoke|ice), severity (all|critical|high|medium|low|info), status
     (actionable, the default, or all), host, kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat), and alert (the ids of
-    one or more alerts, comma separated: only the findings those alerts named, ``cveFeed.alert_links``). ``counts`` holds the total of each type under the same facets; the list
+    one or more alerts, comma separated: only the findings those alerts named, ``cveFeed.alert_links``) and ids (finding keys such as
+    match-12,vulnerability-3,hygiene-9, at most 200: exactly those findings). ``counts`` holds the total of each type under the same facets; the list
     pages through every row (``has_more`` and ``next_page`` say whether more follow; ``truncated`` is always false and kept for older callers).
 
     ``group=cve`` folds the CVE matches of one script on sibling hosts into one row (``_grouped_findings``); ``group=product`` folds
@@ -4775,6 +4777,9 @@ def list_findings(ctx, slug, params):
     if params.get('alert'):  # the findings one alert named (an emergency email's or a chat message's link: cveFeed.alert_links), exactly those
         from cveFeed import alert_links
         sources = alert_links.narrow(sources, params['alert'])
+    if params.get('ids'):  # exactly these findings (match-12,vulnerability-3): the link at the end of a score line or a digest row that names a few
+        from cveFeed import alert_links
+        sources = alert_links.narrow_keys(sources, params['ids'])
     counts = _finding_counts(project, params, sources) if not size else {key: qs.count() for key, qs in sources.items()}
     if group in ('cve', 'product'):
         return _grouped_findings(project, sources, counts, page, size, by=group)
@@ -4813,7 +4818,7 @@ def _next_page(total, page, size):
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert')  # every parameter the sources are built from
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):
