@@ -88,6 +88,14 @@ class ModuleLineRecheckTests(TestCase):
         worked = CVEMatch.objects.get(subdomain=self.sub, cve_entry__cve_id='CVE-2020-11110')
         self.assertEqual((worked.ai_verdict, worked.remediation_status), ('not_affected', 'in_progress'))
 
+    def test_the_restore_pass_leaves_these_closed(self):
+        self.store_old_reading()
+        module_line_recheck.recheck_once()
+        before = self.open_ids()
+        counts = module_line_recheck.restore_once()
+        self.assertEqual((counts['candidates'], counts['reopened']), (0, 0))
+        self.assertEqual(self.open_ids(), before)
+
     def test_the_shape_test_reads_the_deciding_entry(self):
         match = mock.Mock(evidence={'affected_index': 1, 'range': {'introduced': '0'}})
         self.assertTrue(module_line_recheck.decided_on_module_line(match, RECORDS['CVE-2020-11110']))
@@ -143,3 +151,80 @@ class CurlBannerRecheckTests(ModuleLineRecheckTests):
         self.assertFalse(module_line_recheck.decided_on_module_line(match, CURL_OWN))
         library = mock.Mock(evidence={'affected_index': 0, 'range': {}}, matched_product='jquery')
         self.assertFalse(module_line_recheck.decided_on_module_line(library, [{'package': 'jquery', 'ecosystem': 'npm', 'ranges': [{'introduced': '1.2', 'fixed': '3.5.0'}]}]))
+
+
+# GHSA-VPP8-G58W-M8MP as production stores it (the version list cut short): its only entry is the PyPI package twisted, and Twisted Web's
+# banner version is that package's version (correlation.RELEASE_PACKAGES)
+TWISTED_VPP8 = [{'package': 'twisted', 'ecosystem': 'PyPI', 'ranges': [{'introduced': '0', 'fixed': '26.10.0rc1'}],
+                 'versions': ['21.7.0', '22.1.0', '24.3.0']}]
+
+
+class ReleasePackageTests(ModuleLineRecheckTests):
+    """Twisted Web 22.1.0 (``Twisted Web:22.1.0``, as production stores it) on one host, read against PyPI twisted."""
+
+    def setUp(self):
+        super().setUp()
+        self.sub.technologies.set([Technology.objects.create(name='Twisted Web:22.1.0')])
+        CVEEntry.objects.filter(pk__in=[c.pk for c in self.cves]).delete()
+        self.cves = [CVEEntry.objects.create(cve_id='GHSA-VPP8-G58W-M8MP', cvss=7.5, published_at=timezone.now(), affected=TWISTED_VPP8)]
+
+    def close_as_before_the_list(self):
+        """The reading of a build without the list: the stale rule closed the match (what the #987 pass did on such a server)."""
+        with mock.patch.object(correlation, 'release_packages', return_value=frozenset()):
+            self.correlate()
+        match = CVEMatch.objects.get(subdomain=self.sub)
+        self.assertEqual(match.ai_verdict, 'not_affected')
+        self.assertTrue(match.ai_reason.startswith(module_line_recheck.STALE_REASON))
+        return match
+
+    def test_the_old_reading_matched_every_record_and_the_pass_closes_them_all(self):
+        self.assertEqual(self.store_old_reading(), {'GHSA-VPP8-G58W-M8MP'})
+        counts = module_line_recheck.recheck_once()
+        self.assertEqual(counts['closed'], 0)  # the pass correlates the host again, and the list keeps the match
+        self.assertEqual(self.open_ids(), {'GHSA-VPP8-G58W-M8MP'})
+
+    def test_a_new_correlation_never_makes_those_matches(self):
+        self.correlate()  # here: a new correlation makes exactly this match, and the pass leaves it
+        self.assertEqual(self.open_ids(), {'GHSA-VPP8-G58W-M8MP'})
+        self.assertEqual(module_line_recheck.recheck(apply=True)['closed'], 0)
+
+    def test_a_match_a_person_worked_is_kept_closed_as_not_affected(self):
+        self.store_old_reading()
+        CVEMatch.objects.filter(subdomain=self.sub).update(remediation_status='in_progress')
+        module_line_recheck.recheck()
+        worked = CVEMatch.objects.get(subdomain=self.sub)
+        self.assertEqual((worked.ai_verdict, worked.remediation_status), ('', 'in_progress'))  # kept open: the list holds it in range
+
+    def test_the_shape_test_reads_the_deciding_entry(self):
+        self.assertTrue(correlation.own_release_package(TWISTED_VPP8[0], correlation.release_packages(correlation._norm('Twisted Web'))))
+        self.assertFalse(correlation.own_release_package(TWISTED_VPP8[0], correlation.release_packages(correlation._norm('Grafana'))))
+
+    def test_a_match_the_pass_closed_before_the_list_opens_again_once(self):
+        self.store_old_reading()
+        self.close_as_before_the_list()
+        self.assertEqual(module_line_recheck.restore(apply=False)['candidates'], 1)
+        counts = module_line_recheck.restore_once()
+        self.assertEqual((counts['candidates'], counts['reopened'], counts['hosts']), (1, 1, 1))
+        self.assertEqual(counts['projects'], {self.project.id: 1})
+        self.assertEqual(self.open_ids(), {'GHSA-VPP8-G58W-M8MP'})
+        self.assertIsNone(module_line_recheck.restore_once())  # once: the marker makes every later call a single read
+        self.assertTrue(AgentActivity.objects.filter(project=self.project, detail__decision='reopened_release_package_matches').exists())
+
+    def test_a_match_a_person_closed_is_never_reopened(self):
+        self.store_old_reading()
+        CVEMatch.objects.filter(subdomain=self.sub).update(remediation_status='false_positive')
+        self.close_as_before_the_list()
+        counts = module_line_recheck.restore_once()
+        self.assertEqual((counts['candidates'], counts['reopened']), (0, 0))
+        closed = CVEMatch.objects.get(subdomain=self.sub)
+        self.assertEqual((closed.remediation_status, closed.ai_verdict), ('false_positive', 'not_affected'))
+        # and a later correlation never changes a person's status either
+        self.correlate()
+        self.assertEqual(CVEMatch.objects.get(subdomain=self.sub).remediation_status, 'false_positive')
+
+    def test_the_next_correlation_recreates_a_lost_match(self):
+        self.store_old_reading()
+        self.close_as_before_the_list()
+        self.correlate()
+        self.assertEqual(self.open_ids(), {'GHSA-VPP8-G58W-M8MP'})
+

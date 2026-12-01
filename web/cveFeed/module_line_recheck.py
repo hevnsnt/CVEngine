@@ -22,6 +22,10 @@ only; a match another entry still holds in range stays, the rest close through t
 with its remediation state when a person worked it). A host-reported match (``source='host'``) is judged again from its own evidence (the
 package names and the version the host reported, ``host_still_in_range``) and is closed as not affected, the way the inventory pass closes
 a match, when no entry its version may be read against holds it in range. Each project gets one activity line with its own count.
+
+A product whose release IS one package's version (``correlation.RELEASE_PACKAGES``: Twisted Web and PyPI twisted) keeps that package's
+entries, so the pass leaves its matches open. ``restore_once`` opens again, one time, the matches of such a product that the stale rule
+closed on a server that ran the pass before the list existed, never one a person closed.
 """
 import logging
 from datetime import timedelta
@@ -127,7 +131,8 @@ def host_still_in_range(match):
     cve = match.cve_entry
     view = inventory_match._exact_view(correlation.build_product_index([cve]), {correlation._norm(n) for n in names})
     for name in names:
-        for _cve, _product, in_range in correlation._match_candidates(name, ver, correlation._norm(name), view, {cve.id: cve}):
+        for _cve, _product, in_range in correlation._match_candidates(name, ver, correlation._norm(name), view, {cve.id: cve},
+                                                                         os_package=True):
             if in_range is True:
                 return True
     return False
@@ -187,10 +192,10 @@ def recheck(apply=True):
     return out
 
 
-def _claim():
+def _claim(lane=ONCE_LANE):
     from cveFeed.models import BackgroundCursor
     with transaction.atomic():
-        cursor, _ = BackgroundCursor.objects.select_for_update(skip_locked=True).get_or_create(lane=ONCE_LANE)
+        cursor, _ = BackgroundCursor.objects.select_for_update(skip_locked=True).get_or_create(lane=lane)
         if cursor.last_pk == DONE or (cursor.last_pk == CLAIMED and cursor.updated_at > timezone.now() - CLAIM_TIMEOUT):
             return False
         cursor.last_pk = CLAIMED
@@ -221,4 +226,96 @@ def recheck_once():
                                     'registry\'s package, not the product',
                          project=project_id, decision='closed_module_line_matches', closed=count)
     logger.info('module line recheck: %s', counts)
+    return counts
+
+
+# A server that ran the pass above before ``correlation.RELEASE_PACKAGES`` existed closed the matches of a product whose release IS the
+# package's version (Twisted Web 22.1.0 and PyPI twisted) through the stale rule. ``restore_once`` correlates those hosts again one time,
+# against those CVEs only, so the matches the list now supports open again. Only the stale rule's own closures are candidates: a match a
+# person closed (its remediation status) is never one, and correlation never changes a remediation status, so nothing a person closed reopens.
+RESTORE_LANE = 'release_package_restore_987'
+STALE_REASON = 'Closed automatically: the host no longer matches'
+
+
+def _release_pairs():
+    from cveFeed import correlation
+    return frozenset(pair for pairs in correlation._RELEASE_INDEX.values() for pair in pairs)
+
+
+def restore_candidates():
+    """``{cve id: CVEEntry}`` and ``{subdomain id: project id}`` of the correlated matches the stale rule closed whose deciding entry is a
+    package of ``correlation.RELEASE_PACKAGES``, leaving out every match whose remediation status a person closed, and their count."""
+    from cveFeed import correlation
+    from cveFeed.closure import CLOSED
+    from cveFeed.models import CVEMatch
+    pairs = _release_pairs()
+    cves, hosts, count, last = {}, {}, 0, 0
+    base = (CVEMatch.objects.filter(source__in=correlation._CORRELATED_SOURCES, ai_verdict='not_affected', ai_reason__startswith=STALE_REASON)
+            .exclude(remediation_status__in=CLOSED).select_related('cve_entry', 'subdomain__target_domain').order_by('pk'))
+    while True:
+        batch = list(base.filter(pk__gt=last)[:CHUNK])
+        if not batch:
+            break
+        last = batch[-1].pk
+        for match in batch:
+            affected = correlation.clean_affected(match.cve_entry.affected)
+            item = _deciding_entry(match, affected)
+            if item is None or not correlation.own_release_package(item, pairs):
+                continue
+            match.cve_entry.affected = affected
+            cves[match.cve_entry.id] = match.cve_entry
+            domain = match.subdomain.target_domain if match.subdomain_id else None
+            hosts[match.subdomain_id] = domain.project_id if domain else None
+            count += 1
+    return cves, hosts, count
+
+
+def restore(apply=True):
+    """Correlate the hosts of ``restore_candidates`` again, against those CVEs only. Returns ``{'candidates', 'reopened', 'hosts',
+    'projects': {project id: reopened}}``; with ``apply=False`` it only counts."""
+    from cveFeed import correlation
+    from cveFeed.models import CVEMatch
+    from startScan.models import Subdomain
+    cves, hosts, count = restore_candidates()
+    out = {'candidates': count, 'reopened': 0, 'hosts': len(hosts), 'projects': {}}
+    if not apply or not cves:
+        return out
+
+    def closed_pairs():
+        return dict(CVEMatch.objects.filter(subdomain_id__in=list(hosts), cve_entry_id__in=list(cves), source__in=correlation._CORRELATED_SOURCES,
+                                            ai_verdict='not_affected', ai_reason__startswith=STALE_REASON).values_list('pk', 'subdomain_id'))
+
+    before = closed_pairs()
+    index = correlation.build_product_index(cves.values())
+    subs = Subdomain.objects.filter(id__in=list(hosts)).prefetch_related('technologies', 'ip_addresses__ports')
+    correlation.correlate_subdomains(subs, index, cves)
+    after = closed_pairs()
+    for pk, sub_id in before.items():
+        if pk not in after:
+            out['reopened'] += 1
+            project = hosts.get(sub_id)
+            out['projects'][project] = out['projects'].get(project, 0) + 1
+    return out
+
+
+def restore_once():
+    """The one-time run of ``restore`` (BackgroundCursor ``RESTORE_LANE``), after ``recheck_once`` in the same correlation. Never fatal."""
+    from cveFeed import activity
+    from cveFeed.models import BackgroundCursor
+    if BackgroundCursor.objects.filter(lane=RESTORE_LANE, last_pk=DONE).exists():
+        return None
+    try:
+        if not _claim(RESTORE_LANE):
+            return None
+        counts = restore(apply=True)
+        BackgroundCursor.objects.filter(lane=RESTORE_LANE).update(last_pk=DONE, updated_at=timezone.now())
+    except Exception:  # noqa: BLE001 - a cleanup must never stop correlation
+        logger.exception('could not correlate again the matches of a product whose release is a package version')
+        return None
+    for project_id, count in counts['projects'].items():
+        if project_id is not None and count:
+            activity.log('confirm', f'{count} CVE match(es) open again: the product\'s release is the version of the package the advisory '
+                                    'names (for example Twisted Web and PyPI twisted)',
+                         project=project_id, decision='reopened_release_package_matches', reopened=count)
+    logger.info('release package restore: %s', counts)
     return counts
