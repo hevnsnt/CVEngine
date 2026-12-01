@@ -2,6 +2,11 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+- **The update no longer refuses a port Docker holds for this install when the userland proxy is off.** With `"userland-proxy": false` in Docker's `daemon.json` there is no `docker-proxy`, so `ss` names `dockerd` as the owner of the stack's own published port (443) and `scripts/update.sh` and `update.sh --check` stopped with "dockerd already holds it". A port held by `dockerd` (or by an owner `ss` cannot name) is now accepted when a running container of this Compose project publishes it on that address; a port Docker holds for another project, or a host service on the port, still stops the update.
+
 ## v1.5.1 (2026-12-01)
 
 ### Highlights
