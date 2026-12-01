@@ -110,15 +110,16 @@ def _tier(kind, disputed):
     return situations.finding_tier(kind, likely)
 
 
-def _group_rows(qs, keys, host_expr, project_field, tier):
+def _group_rows(qs, keys, host_expr, project_field, tier, kind):
     """The first groups of a finding queryset: ``keys`` (finding fields) plus the project, with the hosts they reach, the highest Situations tier
-    (``_tier``), the hottest heat, the worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own
-    (``heat_rank``, ``sev``, ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is
-    settled by ``report_data.risk_order_key`` in Python, as the PDF settles it."""
-    return list(qs.order_by().annotate(g_row_tier=tier).values(*keys, pid=F(project_field))
-                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'),
-                          g_since=Min('when'))
-                .order_by('-g_tier', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
+    (``_tier``) and urgency (``situations.urgency_expr``: a proven weak cipher ranks with hygiene, a likely KEV CVE above it), the hottest heat, the
+    worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own (``heat_rank``, ``sev``,
+    ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is settled by
+    ``report_data.risk_order_key`` in Python, as the PDF settles it."""
+    return list(qs.order_by().annotate(g_row_tier=tier).annotate(g_row_urgency=situations.urgency_expr(kind, 'g_row_tier')).values(*keys, pid=F(project_field))
+                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()),
+                          g_urgency=Max('g_row_urgency', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'), g_since=Min('when'))
+                .order_by('-g_urgency', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
 
 
 def _hygiene_groups(scope, qs):
@@ -128,9 +129,11 @@ def _hygiene_groups(scope, qs):
     tiers = situations.hygiene_tiers(scope.ids)
     groups = {}
     for r in qs.order_by().values('pk', 'check_name', 'host', 'title', 'heat_rank', 'sev', 'first_seen', pid=F('domain__project_id')):
-        g = groups.setdefault((r['check_name'], r['pid']), {'pid': r['pid'], 'check': r['check_name'], 'g_tier': 0, 'g_heat': 0, 'g_sev': 0, 'g_since': None,
-                                                            'hosts': set(), 'rows': []})
-        g['g_tier'] = max(g['g_tier'], tiers.get(r['pk'], 0) or 0)
+        g = groups.setdefault((r['check_name'], r['pid']), {'pid': r['pid'], 'check': r['check_name'], 'g_tier': 0, 'g_urgency': 0, 'g_heat': 0, 'g_sev': 0,
+                                                            'g_since': None, 'hosts': set(), 'rows': []})
+        tier = tiers.get(r['pk'], 0) or 0
+        g['g_tier'] = max(g['g_tier'], tier)
+        g['g_urgency'] = max(g['g_urgency'], situations.row_urgency('hygiene', {**r, 'tier': tier}))
         g['g_heat'] = max(g['g_heat'], r['heat_rank'] or 0)
         g['g_sev'] = max(g['g_sev'], r['sev'] or 0)
         if r['first_seen'] and (g['g_since'] is None or r['first_seen'] < g['g_since']):
@@ -144,8 +147,8 @@ def _hygiene_groups(scope, qs):
 
 def _top_findings(scope, sources, base, now):
     """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
-    (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by Situations tier (confirmed, then likely: what the status sentence
-    counts), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
+    (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by the Situations urgency (``situations.urgency``: proven
+    exploitable flaws and observed exposures, then likely KEV CVEs, then proven configuration hygiene with high hygiene, then the rest), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
     or an exposure cvENGINE observed directly; ``risk`` is the PDF's priority word for the tier. CVE matches, scanner findings and hygiene findings
     compete for the same rows, as the PDF's issues do, so a public bucket or a CVE a TLS test confirmed is listed where the PDF and the Situations page
     put it."""
@@ -157,13 +160,13 @@ def _top_findings(scope, sources, base, now):
     cve_host, scanner_host = F('subdomain__name'), Coalesce(F('subdomain__name'), F('target_domain__name'))
     groups = []
     for row in _group_rows(sources['cve'], ('cve_entry__cve_id', 'matched_product', 'matched_version', 'cve_entry_id'), cve_host, 'subdomain__target_domain__project_id',
-                           _tier('cve', disputed)):
+                           _tier('cve', disputed), 'cve'):
         where = {'cve_entry_id': row['cve_entry_id'], 'matched_product': row['matched_product'], 'matched_version': row['matched_version'],
                  'subdomain__target_domain__project_id': row['pid']}
         product = ' '.join(x for x in (row['matched_product'], row['matched_version']) if x)
         row['sort_title'] = f"{row['cve_entry__cve_id']} in {product}" if product else row['cve_entry__cve_id']
         groups.append(('cve', row, cve.filter(**where), cve_host))
-    for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed)):
+    for row in _group_rows(sources['scanner'], ('name',), scanner_host, 'target_domain__project_id', _tier('scanner', disputed), 'scanner'):
         row['sort_title'] = _short_finding_title(row['name'])
         groups.append(('scanner', row, scanner.filter(name=row['name'], target_domain__project_id=row['pid']), scanner_host))
     hygiene = sources['hygiene'].select_related('domain__project')
@@ -171,7 +174,7 @@ def _top_findings(scope, sources, base, now):
         row['sort_title'] = report_data._hygiene_title(row['check'], [r['title'] for r in row['rows']], [r['host'] for r in row['rows']])
         groups.append(('hygiene', row, hygiene.filter(pk__in=[r['pk'] for r in row['rows']]), F('host')))
     # the PDF's own order (report_data.risk_order_key), so the email's top findings and the PDF's issues come in the same order
-    groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_tier'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
+    groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_urgency'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
     out = []
     for kind, row, qs, host_expr in groups[:TOP_FINDINGS]:
         rep = qs.order_by('-heat_rank', '-sev', '-id').first()

@@ -39,18 +39,18 @@ A heat set by hand is respected: setting a finding to ice moves it to **Minor** 
 
 ## The rank rule
 
-Position 1 is the first thing to look at. A situation sorts by these, in order:
+Position 1 is the first thing to look at. A host is ranked by its **single worst finding**, judged on that finding's own evidence, severity and KEV listing. Two findings are never combined: a host with a proven weak cipher and a version-only CVE on the KEV ranks as that KEV CVE, not as "proven and known exploited". The same order is used by the Situations page, the Overview's Fix first box, the weekly email and the findings PDF. A situation sorts by these, in order:
 
-1. **Lead**: the first of these that the host has: proven; likely with a known-exploited CVE; high hygiene; any other likely; exposed; minor. Proof beats likelihood, a known-exploited likely finding beats a hygiene slip, and a hygiene slip beats the other likely findings.
-2. **Known exploited**: a proven or likely CVE match whose CVE is on the KEV list, yes before no. Known exploited beats severity alone. (Only CVE matches carry this; a scanner finding does not.)
-3. **Internet-facing** before inside a declared internal network.
-4. **Business criticality** as a person set it on the host (`HostProfile.criticality`, `set_host_profile`): critical, high, medium, then low; a host with none set ranks as medium.
-5. **Worst severity** among its items (a CVE by its CVSS band, as the Findings list bands it).
-6. **How many** proven, likely, high-hygiene and exposed items it has, more first.
+1. **Urgency** of that finding, the first of: a proven exploitable flaw or an exposure observed directly (a CVE a check reproduced, an open database, a takeover, a public bucket, a live secret); a likely CVE on the KEV; proven configuration hygiene (weak or export ciphers, an old TLS or SSL version, renegotiation, the Lucky Thirteen, BREACH and similar preconditions, HTTP TRACE) together with high hygiene; any other likely finding; exposed; minor. A proven weak cipher still says Proven, and ranks with hygiene below a likely KEV CVE.
+2. **Severity** of that finding (a CVE by its CVSS band, as the Findings list bands it).
+3. **Known exploited**: that finding's own CVE is on the KEV list, yes before no. A CVE match reads its CVE; a scanner finding reads the CVEs it names.
+4. **Internet-facing** before inside a declared internal network.
+5. **Business criticality** as a person set it on the host (`HostProfile.criticality`, `set_host_profile`): critical, high, medium, then low; a host with none set ranks as medium.
+6. **How many** of its findings share that urgency, more first.
 7. **Age**: the oldest open item first.
 8. The host name, then the project, so the order is total and the same data always gives the same list.
 
-Each row says why in one short phrase, `rank_reason`, built from the same facts: `Proven by a check, known exploited, internet-facing`, `Likely real, internal`, `Lower priority only, internet-facing`, with `, critical criticality host` (or high, or low) added when a person set one and `, heat set by you` added when a person's heat is in play. Each row also carries `criticality`.
+Each row says why in one short phrase about that one finding, `rank_reason`: `Proven by a check, known exploited, internet-facing`, `Likely real, internal`, `Proven configuration weakness, internet-facing`, `Lower priority only, internet-facing`, with `, critical criticality host` (or high, or low) added when a person set one and `, heat set by you` added when a person set that finding's heat. Each row also carries `criticality`.
 
 ## The narrative
 
@@ -97,7 +97,7 @@ Each row of `results` has:
 | `rank_reason` | Why it is where it is, one short phrase. |
 | `criticality` | The business criticality a person set on the host (critical, high, medium, low or unknown): ranks hosts inside a lead. |
 | `counts` | `{proven, likely, hygiene, exposure, minor}`: items open in each tier. |
-| `lead` | The tier that decides the row's rank (see the rank rule): `proven`, `likely`, `hygiene`, `exposure` or `minor`. A host with a known-exploited likely finding and an expired certificate leads with `likely`; one with the certificate and only other likely findings leads with `hygiene`. |
+| `lead` | The tier of the finding that decides the row's rank (see the rank rule): `proven`, `likely`, `hygiene`, `exposure` or `minor`. A host with a known-exploited likely finding and an expired certificate leads with `likely`; one with the certificate and only other likely findings leads with `hygiene`; one with a proven weak cipher and a likely KEV CVE leads with `likely`. |
 | `first_action` | What to do first, one phrase. |
 | `narrative` | The two to four sentences. |
 | `oldest` | When the oldest open item was first seen. |

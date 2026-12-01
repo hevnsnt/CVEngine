@@ -10,8 +10,9 @@ reaches the PDF as inert text.
 The findings report reads like a penetration test report. The open findings are grouped into ISSUES (``_issues``): one CVE on five hosts
 is one issue that lists the five hosts, a scanner finding is grouped by its template and title, a hygiene finding by its check. Each issue
 gets one of five professional severities (``rate``, documented there and on the report's methodology page), and the issues are numbered and
-ordered by RISK, the order of the weekly email's top findings and of the Situations page (``risk_sort_key``): proven by a check first (and, where the
-ranking calls them proven, exposures cvENGINE observed directly), then likely, then high-priority hygiene, then exposures, then the rest; heat,
+ordered by RISK, the order of the weekly email's top findings and of the Situations page (``risk_sort_key``): proven exploitable flaws first (and, where the
+ranking calls them proven, exposures cvENGINE observed directly), then likely CVEs on the KEV, then proven configuration hygiene (weak ciphers, old TLS
+versions) with high-priority hygiene, then other likely findings, then exposures, then the rest; heat,
 severity and hosts affected break ties. A severity label alone never decides the order. The critical, high and medium issues, and any issue that is
 proven or likely, get a full write-up; the other low and informational issues are one line each in an appendix. The caps (``limits``) bound the write-ups, the host rows of one issue, the appendix
 tables and the rows read; the counts always cover every finding read, and the report says what the caps left out.
@@ -660,6 +661,7 @@ def _instance(kind, obj, everywhere):
         key = ('scanner', (obj.template_id or '').strip().lower(), ' '.join(title.split()).lower())
         detail = clean(obj.http_url, 160)
         cvss = obj.cvss_score
+        kev = bool(getattr(obj, 'kev_listed', False))
         first = svc._seen(obj, 'first_seen', obj.discovered_date)
         product_key = ''
         cve_ids = sorted({clean(c.name, 40).upper() for c in obj.cve_ids.all() if c.name})
@@ -680,7 +682,7 @@ def _instance(kind, obj, everywhere):
            'confirmed': confirmed, 'detail': detail, 'cvss': cvss, 'kev': kev, 'exploit': exploit, 'cves': cve_ids, 'product_key': product_key,
            'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
            # the risk the email and the Situations page give it (``_risk_tiers``), and what breaks ties there: heat, then the raw severity
-           'tier': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
+           'tier': 0, 'urgency': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
            # a scanner or configuration finding about exactly one CVE joins that CVE's issue when there is one (``_issues``)
            'fold': ('cve', cve_ids[0]) if kind != 'cve' and len(cve_ids) == 1 else None}
     if kind == 'scanner' and not obj.open_status and obj.remediation_status == 'open':
@@ -697,6 +699,7 @@ def _read(sources, cap, everywhere, ids=None):
     """Every finding of ``sources`` as an instance row, at most ``cap`` of each kind (hottest first). Returns ``(rows, cut)``: ``cut`` is how
     many the read cap left out. ``ids``: the projects, for the risk tier of the hygiene findings (``_risk_tiers``)."""
     from cveFeed import report_digest, situations
+    from cveFeed.threat import finding_kev_expr
     disputed = situations.disputed_ids()
     rows, cut = [], 0
     for kind in ('cve', 'scanner', 'hygiene'):
@@ -704,8 +707,11 @@ def _read(sources, cap, everywhere, ids=None):
         if kind == 'scanner':
             qs = qs.prefetch_related('cve_ids')
         if kind != 'hygiene':
-            # the tier the email's top findings sort by (report_digest._tier: the Situations tier over the Findings page's heat), in the same query
-            qs = qs.annotate(risk_tier=report_digest._tier(kind, disputed))
+            # the tier the email's top findings sort by (report_digest._tier: the Situations tier over the Findings page's heat) and its urgency
+            # (situations.urgency_expr), in the same query
+            qs = qs.annotate(risk_tier=report_digest._tier(kind, disputed)).annotate(risk_urgency=situations.urgency_expr(kind, 'risk_tier'))
+        if kind == 'scanner':
+            qs = qs.annotate(kev_listed=finding_kev_expr())  # a scanner finding's own CVE on the KEV (it has no cve_entry)
         got = list(qs[:cap + 1])
         if len(got) > cap:
             cut += qs.count() - cap
@@ -713,6 +719,7 @@ def _read(sources, cap, everywhere, ids=None):
         for obj in got:
             row = _instance(kind, obj, everywhere)
             row['tier'] = getattr(obj, 'risk_tier', 0) or 0
+            row['urgency'] = getattr(obj, 'risk_urgency', 0) or 0
             rows.append(row)
     _risk_tiers([r for r in rows if r['kind'] == 'hygiene'], ids)
     return rows, cut
@@ -727,6 +734,7 @@ def _risk_tiers(rows, ids):
     tiers = situations.hygiene_tiers(ids, [r['_obj'].pk for r in rows])
     for r in rows:
         r['tier'] = tiers.get(r['_obj'].pk, 0) or 0
+        r['urgency'] = situations.row_urgency('hygiene', {'tier': r['tier'], 'title': r['_obj'].title, 'check_name': r['_obj'].check_name})
 
 
 def _host_key(row):
@@ -747,22 +755,23 @@ def _basis_summary(members):
     return best, note
 
 
-def risk_sort_key(tier, heat, sev, hosts):
-    """The one order of findings by risk that the PDF's issues and the email's top findings both sort by: the Situations tier (proven, likely,
-    high-priority hygiene, exposure, the rest), then the hottest heat, then the worst raw severity (a CVE by its CVSS band), then the hosts affected.
-    The report's severity label is not part of it; a confirmed medium comes before a likely high."""
-    return (-(tier or 0), -(heat or 0), -(sev or 0), -(hosts or 0))
+def risk_sort_key(urgency, heat, sev, hosts):
+    """The one order of findings by risk that the PDF's issues and the email's top findings both sort by: the Situations urgency (``situations.urgency``:
+    proven exploitable flaws and observed exposures, likely KEV CVEs, proven configuration hygiene with high hygiene, other likely findings, exposure,
+    the rest), then the hottest heat, then the worst raw severity (a CVE by its CVSS band), then the hosts affected. The report's severity label is not
+    part of it; a confirmed medium flaw comes before a likely high, and a proven weak cipher after a likely KEV CVE."""
+    return (-(urgency or 0), -(heat or 0), -(sev or 0), -(hosts or 0))
 
 
-def risk_order_key(tier, heat, sev, hosts, title):
+def risk_order_key(urgency, heat, sev, hosts, title):
     """``risk_sort_key`` with the title as the last key, so two findings that tie on every risk figure come in one order on every surface (the
     PDF's issues and the email's top findings): a tie broken by how each surface happened to read its rows would let the two lists disagree."""
-    return (*risk_sort_key(tier, heat, sev, hosts), ' '.join(str(title or '').split()).lower())
+    return (*risk_sort_key(urgency, heat, sev, hosts), ' '.join(str(title or '').split()).lower())
 
 
 def risk_key(issue):
     """The order of the issues: ``risk_order_key``, then the strength of the basis and CVSS so the order is total."""
-    return (*risk_order_key(issue['tier'], issue['heat_n'], issue['sev'], issue['host_count'], issue['title']), BASIS.index(issue['basis']), -(issue['cvss'] or 0))
+    return (*risk_order_key(issue.get('urgency', issue['tier']), issue['heat_n'], issue['sev'], issue['host_count'], issue['title']), BASIS.index(issue['basis']), -(issue['cvss'] or 0))
 
 
 def _issues(rows):
@@ -799,7 +808,7 @@ def _issues(rows):
         issues.append({'kind': kind, 'key': key, 'title': title, 'level': level, 'level_label': LEVEL_LABELS[level],
                        'basis': basis, 'basis_note': basis_note, 'host_count': len(hosts), 'instances': len(members),
                        'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members,
-                       'tier': max(m['tier'] for m in members), 'heat_n': max(m['heat_n'] for m in members), 'sev': max(m['sev'] for m in members),
+                       'tier': max(m['tier'] for m in members), 'urgency': max(m.get('urgency', 0) for m in members), 'heat_n': max(m['heat_n'] for m in members), 'sev': max(m['sev'] for m in members),
                        'confirmed_hosts': sorted({m['host'] for m in members if m['confirmed']}, key=str.lower)})
         issues[-1]['risk'] = RISK_LABELS.get(issues[-1]['tier'], RISK_LABELS[0])
     issues.sort(key=risk_key)

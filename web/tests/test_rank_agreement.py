@@ -28,10 +28,10 @@ EXPECTED_TOP = [
     'CVE-2099-4253 in NGINX Open Source',  # proven: a template check reproduced it
     'Dangling CNAME record to an unclaimed app',  # proven: claimable, observed directly
     'Example App path traversal',  # proven: a nuclei CVE template showed the flaw
-    'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed',  # proven: the TLS audit confirmed the CVE
     'Google Cloud Storage bucket acme-static lists its objects to anyone: ownership not confirmed, check whether it is yours',  # proven: public listing
-    'CVE-2099-4200 in nginx', 'CVE-2099-4201 in nginx', 'CVE-2099-4202 in nginx', 'CVE-2099-4203 in nginx', 'CVE-2099-4204 in nginx',  # likely
-]
+    'CVE-2099-4200 in nginx', 'CVE-2099-4201 in nginx', 'CVE-2099-4202 in nginx', 'CVE-2099-4203 in nginx', 'CVE-2099-4204 in nginx',  # likely, KEV
+    'CVE-2099-4205 in nginx',
+]  # the renegotiation the TLS audit confirmed is proven configuration hygiene: it ranks below the likely KEV CVEs (OneFindingOnEverySurfaceTests)
 
 
 class AgreementScene(RiskScene):
@@ -106,8 +106,13 @@ class ThreeSurfacesAgreeTests(AgreementScene):
             rank[host] = min(rank.get(host, r), r)
         proven = {host for tier, host, _ in found.values() if tier == 'proven'}
         self.assertEqual(proven, {'www.acme.test', 'shop.acme.test', 'app.acme.test', 'vpn.acme.test', 'acme-static.storage.googleapis.com'})
-        others = set(rank) - proven
-        self.assertLess(max(rank[h] for h in proven), min(rank[h] for h in others))
+        # a proven exploitable flaw or exposure first; the confirmed renegotiation is configuration hygiene and ranks below the likely KEV CVEs
+        flaws = proven - {'vpn.acme.test'}
+        others = set(rank) - flaws
+        self.assertLess(max(rank[h] for h in flaws), min(rank[h] for h in others))
+        likely_kev = {host for tier, host, _ in found.values() if tier == 'likely'}
+        self.assertTrue(likely_kev)
+        self.assertLess(max(rank[h] for h in likely_kev), rank['vpn.acme.test'])
 
 
 class ReproducedIsProvenTests(AgreementScene):
@@ -171,3 +176,60 @@ class OrderKeyTests(AgreementScene):
         b = report_data.risk_order_key(4, 2, 2, 1, 'Client renegotiation')
         self.assertLess(b, a)
         self.assertEqual(report_data.risk_order_key(1, 2, 3, 4, ' A  b ')[-1], 'a b')
+
+
+class OneFindingOnEverySurfaceTests(AgreementScene):
+    """A proven weak cipher ranks below a likely KEV CVE on Situations, the email and the PDF, and a scanner finding's own KEV CVE is known exploited
+    (tests.test_situations_single_finding_rank has the live top 20 this comes from)."""
+
+    def add_weak_cipher(self):
+        self.host('legacy.acme.test', address='203.0.113.123')
+        return HygieneFinding.objects.create(
+            domain=self.domains['acme-web'], host='legacy.acme.test:443', check_name='tlsa_cipherlist_3DES_IDEA', severity=1,
+            title='legacy.acme.test:443 offers 3DES or IDEA ciphers',
+            evidence={'source': 'testssl.sh', 'test': 'cipherlist_3DES_IDEA', 'result': 'offered', 'host': 'legacy.acme.test', 'port': 443,
+                      'cve': ['CVE-2016-2183'], 'proven': True, 'state': 'proven', 'confidence': 'confirmed'})
+
+    def test_a_proven_weak_cipher_ranks_below_a_likely_kev_cve_everywhere_and_keeps_its_proven_label(self):
+        weak = self.add_weak_cipher()
+        issues, email, found = self.surfaces()
+        self.assertEqual(found[('hygiene', weak.pk)][0], 'proven')
+        titles = [i['title'] for i in issues]
+        cipher = next(t for t in titles if '3DES' in t)
+        self.assertEqual(next(i for i in issues if i['title'] == cipher)['risk'], 'Proven')
+        likely_kev = [t for t in titles if t.startswith('CVE-2099-420')]
+        self.assertTrue(likely_kev)
+        self.assertLess(max(titles.index(t) for t in likely_kev), titles.index(cipher))
+        self.assertLess(titles.index('Example App path traversal'), min(titles.index(t) for t in likely_kev))
+        email_titles = [_email_title(r) for r in email]
+        self.assertNotIn(cipher, email_titles[:5])
+        listing = situations.listing(sorted(self.scope(self.org_admin, org='acme-org').ids), size=200)['results']
+        rank = {row['host']: row for row in listing}
+        legacy = rank['legacy.acme.test']
+        self.assertEqual(legacy['rank_reason'], 'Proven configuration weakness, internet-facing')
+        kev_hosts = [row['rank'] for row in listing if any(f['known_exploited'] and f['tier'] == 'likely' for f in row['findings'])]
+        self.assertTrue(kev_hosts)
+        self.assertLess(max(kev_hosts), legacy['rank'])
+
+    def test_a_scanner_finding_naming_a_kev_cve_is_known_exploited(self):
+        from cveFeed.models import CVEEntry
+        CVEEntry.objects.update_or_create(cve_id='CVE-2099-5100', defaults={'cvss': 9.1, 'kev': True, 'title': 'Example App path traversal'})
+        issues, _email, _found = self.surfaces()
+        listing = situations.listing(sorted(self.scope(self.org_admin, org='acme-org').ids), size=200)['results']
+        app = next(row for row in listing if row['host'] == 'app.acme.test')
+        finding = next(f for f in app['findings'] if f['kind'] == 'vulnerability' and f['id'] == self.nuclei.pk)
+        self.assertTrue(finding['known_exploited'])
+        self.assertTrue(app['rank_reason'].startswith('Proven by a check, known exploited'), app['rank_reason'])
+        self.assertTrue(next(i for i in issues if i['title'] == 'Example App path traversal')['kev'])
+
+    def test_python_and_sql_give_every_finding_the_same_urgency(self):
+        self.add_weak_cipher()
+        ids = sorted(self.scope(self.org_admin, org='acme-org').ids)
+        disputed = situations.disputed_ids()
+        sources = situations._sources(ids, disputed)
+        for kind in ('match', 'vulnerability', 'hygiene'):
+            sql = dict(sources[kind].annotate(urgency=situations.urgency_expr(kind)).values_list('pk', 'urgency'))
+            rows = situations._ranking_values(kind, situations._sources(ids, disputed, tiers=False)[kind], disputed)
+            python = {r['pk']: situations.row_urgency(kind, r) for r in rows}
+            self.assertTrue(python, kind)
+            self.assertEqual(python, sql, kind)

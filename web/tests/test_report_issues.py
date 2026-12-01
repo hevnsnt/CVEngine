@@ -167,10 +167,11 @@ class GroupingTests(IssueBase):
         self.assertEqual(issues[0]['title'], 'CVE-2098-0001 in PHP')
         titles = [i['title'] for i in issues]
         listing, cert = self.issue(data, 'Directory listing enabled'), self.issue(data, 'Expired TLS certificate')
-        # a likely medium scanner finding comes before a high-priority hygiene finding rated High: the label does not decide
+        # the Situations rule on every surface (situations.urgency): a high-priority hygiene slip (an expired certificate) comes before a likely
+        # finding that is not a KEV CVE, as a host with one ranks before a host with the other; the label does not decide
         self.assertEqual((listing['level'], listing['risk'], cert['level'], cert['risk']), ('medium', 'Likely', 'high', 'Hygiene'))
-        self.assertLess(titles.index('Directory listing enabled'), titles.index('Expired TLS certificate'))
-        self.assertLess(titles.index('Exposed .git directory'), titles.index('Expired TLS certificate'))
+        self.assertLess(titles.index('Expired TLS certificate'), titles.index('Directory listing enabled'))
+        self.assertLess(titles.index('Expired TLS certificate'), titles.index('Exposed .git directory'))
 
     def test_low_and_informational_issues_go_to_the_appendix_table_not_a_write_up(self):
         data = self.org_report()
