@@ -32,6 +32,9 @@ def bearer(token, method, path, body=None):
 		r = c.get(path, HTTP_AUTHORIZATION=f'Bearer {token}')
 	else:
 		r = getattr(c, method.lower())(path, json.dumps(body) if body is not None else None, **kwargs)
+	if r.streaming:  # a download (the secrets export of _all) is streamed: read it once
+		raw = b''.join(r.streaming_content)
+		return r.status_code, (json.loads(raw) if raw else None)
 	return r.status_code, (r.json() if r.content else None)
 
 

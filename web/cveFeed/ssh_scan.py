@@ -20,6 +20,10 @@ What is stored.
   ``unverified`` (never ``found``, never clean) and shows as such.
 * **A compromised host key** (the host key is on the badkeys blocklist) is one finding per host name and endpoint, severity high, set here: the severity a
   Sentinel reports is never used. A later complete inspection that finds the key off the blocklist closes it.
+* **An authentication bypass** (contract 12: sshamble's pre-authentication bypass checks opened a session without valid credentials, check hit
+  ``auth-bypass`` with what the server printed as proof) is one finding per host name and endpoint, severity critical. A later inspection whose
+  verified ``ssh_auth_bypass_clear`` observation says every bypass check ran and none opened a session closes it; a Sentinel that does not run the
+  checks sends no such observation and closes nothing.
 
 An endpoint the Sentinel did not answer, a task that failed and a host that was not reached are never read as clean: nothing is recorded as done, the endpoint
 stays due, and with no scanner able to take the kind the stage waits (``ScannerUnavailable``; the kind is in ``sentinel_dispatch.NEVER_LOCAL``).
@@ -43,9 +47,14 @@ TEMPLATE_ID = 'ssh-badkeys-blocklist'
 FINDING_NAME = 'SSH host key is on the badkeys compromised-key blocklist'
 HIT_ID = 'badkeys_blocklist_hit'  # the observation ids the Sentinel's parser writes for the one verdict
 CLEAR_ID = 'badkeys_blocklist_clear'
+BYPASS_CHECK = 'auth-bypass'  # the check hit of sshamble's pre-authentication bypass checks (contract 12)
+BYPASS_CLEAR_ID = 'ssh_auth_bypass_clear'  # the verified observation that every bypass check ran and none opened a session
+BYPASS_TEMPLATE_ID = 'ssh-auth-bypass'
+BYPASS_NAME = 'SSH server opens a session without valid credentials'
 BANNER_ID = 'ssh_banner'
 MAX_TARGETS_PER_TASK = 25  # the contract's bound (cvengine_scanner.probes.ssh_probe.MAX_TARGETS)
 MAX_PER_SCAN = 100  # endpoints one scan sends (four tasks); the rest are due on the next scan
+SEVERITY_CRITICAL = 4
 SEVERITY_HIGH = 3  # the scale of scanner findings: 0 info, 1 low, 2 medium, 3 high, 4 critical (the severity a Sentinel reports is never used)
 UNVERIFIED = 'unverified'  # the ProbeObservation outcome of an observation that was not verified
 
@@ -277,9 +286,23 @@ def _has_verified(row, ident):
     return any(o['id'] == ident and o['verified'] for o in row['observations'])
 
 
+def _badkeys_hits(row):
+    return [h for h in row['check_hits'] if h.get('check', 'badkeys-blocklist') == 'badkeys-blocklist']
+
+
+def bypass_hits(row):
+    """The pre-authentication bypass hits of a reached host (check ``auth-bypass``): each carries the check that opened a session and its proof."""
+    return [h for h in row['check_hits'] if h.get('check') == BYPASS_CHECK] if row['reached'] else []
+
+
+def bypass_clear(row):
+    """Whether the Sentinel ran every bypass check and none opened a session (its verified clear observation, and no hit)."""
+    return bool(row['reached'] and _has_verified(row, BYPASS_CLEAR_ID) and not bypass_hits(row))
+
+
 def compromised(row):
     """Whether a host entry says the host key is on the blocklist: the host was reached and a check hit or the verified verdict observation says so."""
-    return bool(row['reached'] and (row['check_hits'] or _has_verified(row, HIT_ID)))
+    return bool(row['reached'] and (_badkeys_hits(row) or _has_verified(row, HIT_ID)))
 
 
 def key_checked(row):
@@ -314,6 +337,10 @@ def store_row(project_id, scan, subs, address, port, row, fp=''):
             filed += _file_finding(scan, sub, address, port, row)
         elif key_checked(row):
             _close_finding(scan, sub, address, port)
+        if bypass_hits(row):
+            filed += _file_bypass(scan, sub, address, port, row)
+        elif bypass_clear(row):
+            _close_finding(scan, sub, address, port, BYPASS_TEMPLATE_ID)
     _store_features(project_id, subs, address, row)
     return bool(row['reached'] and verdict), filed
 
@@ -350,12 +377,15 @@ def _file_finding(scan, sub, address, port, row):
     """The one finding of the kind: the host key is on the badkeys blocklist. High severity, decided here. One row per host name and endpoint: a rescan
     updates it."""
     from cvengine.tasks import save_vulnerability
-    proof = '; '.join(f"{h['id']}{(' ' + h['proof']) if h['proof'] else ''}" for h in row['check_hits'][:5])
+    proof = '; '.join(f"{h['id']}{(' ' + h['proof']) if h['proof'] else ''}" for h in _badkeys_hits(row)[:5])
     if not proof:
         proof = '; '.join(o['evidence'] for o in row['observations'] if o['id'] == HIT_ID and o['verified'])[:300]
+    banner = next((o['evidence'] for o in row['observations'] if o['id'] == BANNER_ID and o['verified']), '')
     _vuln, created = save_vulnerability(
         target_domain=scan.domain, scan_history=scan, subdomain=sub, source=SOURCE, template_id=TEMPLATE_ID, name=FINDING_NAME,
         severity=SEVERITY_HIGH, http_url=f'ssh://{address}:{port}', type='ssh',
+        request=f'SSH key exchange with {address}:{port} (no sign-in), host key compared with the badkeys blocklist',
+        response='\n'.join(part for part in (f'Banner: {banner}' if banner else '', f'Blocklist hit: {proof}' if proof else '') if part) or None,
         description=f'A Sentinel read the SSH host key of {address}:{port} and it is on the badkeys blocklist of compromised or weak keys ({proof}). '
                     'Anyone who holds the published private key can impersonate this server to the people and systems that trust it.',
         impact='The server cannot prove its identity: a person in the network path can pose as it and read or change what its users send.',
@@ -365,10 +395,32 @@ def _file_finding(scan, sub, address, port, row):
     return 1 if created else 0
 
 
-def _close_finding(scan, sub, address, port):
+def _file_bypass(scan, sub, address, port, row):
+    """The SSH authentication bypass finding: a Sentinel's bypass check opened a session without valid credentials. Critical, decided here; the
+    proof is what the check recorded (the session's printed text, or the vuln check's own proof)."""
+    from cvengine.tasks import save_vulnerability
+    hits = bypass_hits(row)[:5]
+    lines = [f"{h['id']}: {h['proof']}" if h['proof'] else h['id'] for h in hits]
+    refs = [h['ref'] for h in hits if h.get('ref', '').startswith('http')]
+    _vuln, created = save_vulnerability(
+        target_domain=scan.domain, scan_history=scan, subdomain=sub, source=SOURCE, template_id=BYPASS_TEMPLATE_ID, name=BYPASS_NAME,
+        severity=SEVERITY_CRITICAL, http_url=f'ssh://{address}:{port}', type='ssh',
+        description=f'A Sentinel opened a session on the SSH server at {address}:{port} without valid credentials ({"; ".join(h["id"] for h in hits)}). '
+                    'The check stopped at the session and typed nothing; anyone who repeats it gets the same access.',
+        impact='Anyone on the internet can open a session on this server without a password or key: full access as the account the session runs as.',
+        remediation='Take the SSH service off the internet now, then update the SSH server or device firmware to a release that fixes the bypass (RouterOS '
+                    '7.24.2, 7.23.4 or 6.49.21 for the RouterOS checks; OpenSSH 10.6p2 or a patched musl build for sshhole), and review the server for '
+                    'signs of use.',
+        extracted_results=lines, references=refs, tags=['ssh', 'auth-bypass'],
+        request=f'SSH pre-authentication bypass checks against {address}:{port} (session opened, nothing typed)',
+        response='\n'.join(lines)[:5000] or None)
+    return 1 if created else 0
+
+
+def _close_finding(scan, sub, address, port, template_id=None):
     """A complete inspection that read the key as not on the blocklist: the finding of an earlier inspection is gone, whatever its remediation status
     (one a person is working on is gone too once the key is replaced). Only the liveness field changes, as ``openvas_scan.resolve_missing`` does: the
     status a person set is theirs and is kept."""
     from startScan.models import Vulnerability
-    Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source=SOURCE, template_id=TEMPLATE_ID,
+    Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source=SOURCE, template_id=template_id or TEMPLATE_ID,
                                  http_url=f'ssh://{address}:{port}', open_status=True).update(open_status=False)

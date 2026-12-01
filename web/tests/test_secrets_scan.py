@@ -140,12 +140,12 @@ class StageTests(StageBase):
         self.assertEqual(again['hosts'], 0)
         target = fake.served[0]['target']
         self.assertEqual(target['hosts'], [{'host': HOST, 'urls': [f'https://{HOST}/'], 'script_urls': [f'https://{HOST}/static/app.js']}])
-        self.assertFalse(target['validate'])
+        self.assertTrue(target['validate'])  # every project validates by default (cveFeed.secrets_validation)
         self.assertEqual((summary['hosts'], summary['secrets'], summary['findings']), (1, 2, 2))
         kinds = dict(SecretFinding.objects.values_list('kind', 'klass'))
         self.assertEqual(kinds, {'aws-access-key-id': 'I', 'google-api-key': 'P'})
         self.assertEqual(set(SecretOccurrence.objects.values_list('source', flat=True)), {'kingfisher'})
-        for row in SecretFinding.objects.values():
+        for row in SecretFinding.objects.values('masked', 'facts', 'validation_meta', 'access', 'severity_basis'):  # value: encrypted only
             self.assertNotIn('AKIAIOSFODNN7EXAMPLE', json.dumps(row, default=str))
         self.assertEqual(set(ResourceRef.objects.values_list('kind', 'identifier')),
                          {('gcs', 'example-assets'), ('firebase_rtdb', 'example-app-default-rtdb')})
@@ -207,56 +207,44 @@ class StageTests(StageBase):
 
 
 class ValidationLockTests(StageBase):
-    def opt_in(self):
-        admin = User.objects.create_superuser('root-sec', password='x')
-        secrets_validation.switch(self.project, admin, True, secrets_validation.ATTESTATION)
-        return admin
-
-    def test_the_switch_needs_an_admin_and_the_attestation_word_for_word_and_is_audited(self):
-        member = User.objects.create_user('member-sec', password='x')
-        with self.assertRaises(secrets_validation.SwitchError):
-            secrets_validation.switch(self.project, member, True, secrets_validation.ATTESTATION)
-        admin = User.objects.create_superuser('root-sec2', password='x')
-        with self.assertRaises(secrets_validation.SwitchError):
-            secrets_validation.switch(self.project, admin, True, 'yes')
-        secrets_validation.switch(self.project, admin, True, secrets_validation.ATTESTATION)
-        row = ProjectSettings.objects.get(project=self.project)
-        self.assertEqual((row.secrets_validation, row.secrets_validation_by), (True, admin))
-        log = AuditLog.objects.get(action='secrets.validation.enabled')
-        self.assertEqual(log.detail['attestation'], secrets_validation.ATTESTATION)
-
-    def test_a_bounty_project_never_validates_whatever_it_confirmed(self):
-        self.opt_in()
+    def test_a_bounty_project_never_validates(self):
         program = BountyProgram.objects.create(platform='hackerone', handle='ex', name='Example')
         BountyEngagement.objects.create(project=self.project, program=program, status='active', automated_ok=True)
         self.assertFalse(secrets_validation.enabled_for(self.project.pk))
         self.assertEqual(secrets_validation.plan(self.project.pk, [HOST], True), (False, []))
-        with self.assertRaises(secrets_validation.SwitchError):
-            secrets_validation.switch(self.project, User.objects.get(username='root-sec'), True, secrets_validation.ATTESTATION)
+        self.assertIn('bug bounty', secrets_validation.blocked_reason(self.project.pk))
 
-    def test_validation_runs_on_the_built_in_scanner_only_and_writes_its_audit_lines(self):
-        self.opt_in()
+    def test_every_project_validates_by_default_and_writes_its_audit_lines(self):
+        """No switch, no attestation: the task says validate, every Kingfisher rule's outcome is kept (a custom rule's never is), and the call
+        log names the provider, the outcome and who asked (the automatic check)."""
         findings = [{'rule_id': 'betterleaks.github-pat', 'url': f'https://{HOST}/', 'secret': 'ghp_' + 'B' * 36,
-                     'validation': {'outcome': 'verified_active'}, 'validation_meta': {'account_type': 'User'}},
+                     'validation': {'outcome': 'verified_active'}, 'validation_meta': {'account_type': 'User'},
+                     'access': {'provider': 'github', 'identity': 'octo', 'counts': {'risky': 1}, 'permissions': {'risky': ['repo:write']}}},
                     {'rule_id': 'betterleaks.datadog-api-key', 'url': f'https://{HOST}/', 'secret': 'd' * 32,
-                     'validation': {'outcome': 'verified_active'}}]  # not on the allow-list: its outcome is not kept
+                     'validation': {'outcome': 'verified_active'}},
+                    {'rule_id': 'custom.mine', 'url': f'https://{HOST}/', 'secret': 'cust_' + 'z' * 30,
+                     'validation': {'outcome': 'verified_active'}}]
+        self.assertFalse(ProjectSettings.objects.filter(project=self.project).exists())  # nobody decided anything
         with FakeScanner(kinds=['secrets_scan'], responders={'secrets_scan': self.responder(findings=findings)}) as fake:
             secrets_scan.run_for_scan(self.scan.id)
         target = fake.served[0]['target']
         self.assertTrue(target['validate'])
-        self.assertIn('betterleaks.github-pat', target['validate_rules'])
+        self.assertIn('betterleaks.github-pat', target['validate_rules'])  # what an older Sentinel's pass loads
         github = SecretFinding.objects.get(kind='github-token')
-        self.assertEqual((github.status, github.severity, github.validation_outcome), ('live', 4, 'verified_active'))
-        self.assertEqual(SecretFinding.objects.get(catalogued=False).status, 'unverified')
+        self.assertEqual((github.status, github.severity, github.validation_outcome), ('live', 4, 'verified_active'))  # broad access: critical
+        self.assertEqual(github.access['identity'], 'octo')
+        self.assertEqual(SecretFinding.objects.get(rule_ids__contains=['betterleaks.datadog-api-key']).status, 'live')
+        self.assertEqual(SecretFinding.objects.get(rule_ids__contains=['custom.mine']).status, 'unverified')
         self.assertTrue(AuditLog.objects.filter(action='secrets.validation.requested').exists())
-        result = AuditLog.objects.get(action='secrets.validation.result')
-        self.assertEqual((result.detail['rule_id'], result.detail['outcome']), ('betterleaks.github-pat', 'verified_active'))
+        results = {log.detail['rule_id']: log.detail for log in AuditLog.objects.filter(action='secrets.validation.result')}
+        self.assertEqual(results['betterleaks.github-pat']['outcome'], 'verified_active')
+        self.assertEqual(results['betterleaks.github-pat']['requested_by'], 'automatic check')
+        self.assertNotIn('custom.mine', results)
         self.assertNotIn('ghp_', json.dumps(list(AuditLog.objects.values('detail'))))
         self.assertTrue(ledger.fresh(secrets_validation.LEDGER, [HOST], self.project.id))
 
-    def test_an_older_reviewed_kingfisher_on_the_built_in_scanner_still_validates(self):
+    def test_an_older_reviewed_kingfisher_still_validates(self):
         """A built-in scanner that has not updated yet (Kingfisher 2.19.1) is told to validate on its own version, and its outcomes are kept."""
-        self.opt_in()
         findings = [{'rule_id': 'betterleaks.github-pat', 'url': f'https://{HOST}/', 'secret': 'ghp_' + 'D' * 36,
                      'validation': {'outcome': 'verified_active'}}]
         with mock.patch.object(secrets_validation, 'builtin_reported_version', return_value='2.19.1'), \
@@ -265,9 +253,9 @@ class ValidationLockTests(StageBase):
         self.assertEqual(fake.served[0]['target']['validate_kingfisher'], '2.19.1')
         self.assertEqual(SecretFinding.objects.get(kind='github-token').validation_outcome, 'verified_active')
 
-    def test_a_result_from_another_kingfisher_keeps_no_outcome(self):
-        """The Sentinel validates only on the version the task names; a result whose stats name another version (or none) is detection only."""
-        self.opt_in()
+    def test_a_result_from_an_unreviewed_kingfisher_keeps_no_outcome(self):
+        """A Sentinel validates on the version the task names or its own image's pin; a result whose stats name a version nobody reviewed (or
+        none) is detection only."""
         findings = [{'rule_id': 'betterleaks.github-pat', 'url': f'https://{HOST}/', 'secret': 'ghp_' + 'E' * 36,
                      'validation': {'outcome': 'verified_active'}}]
 
@@ -283,21 +271,12 @@ class ValidationLockTests(StageBase):
         self.assertNotEqual(row.validation_outcome, 'verified_active')
         self.assertFalse(AuditLog.objects.filter(action='secrets.validation.result').exists())
 
-    def test_an_external_sentinel_is_never_offered_a_validating_task(self):
-        task = SentinelTask(kind='secrets_scan', project=self.project, target={'validate': True})
-        eff = mock.Mock(builtin=False)
-        self.assertTrue(broker.validating(task))
-        self.assertEqual(broker.SentinelEff.refusal(mock.Mock(projects={self.project.slug}, hosts=None, caps={'secrets_scan'}, builtin=False,
-                                                              _internal=lambda t: False), task), ('capability', broker.VALIDATING))
-        self.assertFalse(broker.validating(SentinelTask(kind='secrets_scan', target={'validate': False})))
-        del eff
-
-    def test_a_scanner_that_validates_on_its_own_is_not_believed(self):
-        findings = [{'rule_id': 'betterleaks.github-pat', 'url': f'https://{HOST}/', 'secret': 'ghp_' + 'C' * 36,
-                     'validation': {'outcome': 'verified_active'}}]
-        with FakeScanner(kinds=['secrets_scan'], responders={'secrets_scan': self.responder(findings=findings)}):
-            secrets_scan.run_for_scan(self.scan.id)  # the project never opted in: the task said validate false
-        self.assertEqual(SecretFinding.objects.get().status, 'unverified')
+    def test_any_sentinel_is_offered_a_validating_task(self):
+        """The built-in-scanner-only rule is gone: an external Sentinel that takes the kind may take a task that validates."""
+        import inspect
+        self.assertFalse(hasattr(broker, 'validating') or hasattr(broker, 'VALIDATING_Q'))
+        source = inspect.getsource(broker)
+        self.assertNotIn("target__validate", source)  # no query leaves a validating task out of a Sentinel's queue or slots
 
 
 class FirebaseTests(SimpleTestCase):

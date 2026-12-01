@@ -7,7 +7,8 @@ import {
   filenameFrom, hostCountsFrom, hostDoneMessage, hostExportPath, hostIdFromHash, organizationsOf,
 } from "/staticfiles/cve/host-export-logic.js";
 
-async function save(url, fallbackName, counts = countsFrom) {
+// shared with the Secrets page's export (secrets-export.js)
+export async function saveDownload(url, fallbackName, counts = countsFrom) {
   const res = await fetch(url, { credentials: "same-origin" });
   if (!res.ok) {
     let message = `Export failed (${res.status})`;
@@ -90,7 +91,7 @@ export function openHostExport({ slug, all = false }) {
       go.textContent = "Exporting…";
       status.textContent = "";
       try {
-        const counts = await save(url, `cvengine-hosts.${choice.format}`);
+        const counts = await saveDownload(url, `cvengine-hosts.${choice.format}`);
         toast(doneMessage({ ...counts, format: choice.format }));
         close();
       } catch (err) {
@@ -125,7 +126,7 @@ export function openSingleHostExport({ slug, id, name = "" }) {
       go.textContent = "Exporting…";
       status.textContent = "";
       try {
-        const counts = await save(hostExportPath({ slug, id }), `host-${id}.zip`, hostCountsFrom);
+        const counts = await saveDownload(hostExportPath({ slug, id }), `host-${id}.zip`, hostCountsFrom);
         toast(hostDoneMessage({ ...counts, name }));
         close();
       } catch (err) {

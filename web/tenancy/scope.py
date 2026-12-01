@@ -29,6 +29,7 @@ SCOPES = {
     'startScan.ScanActivity': 'scan_of__domain__project_id',
     'cveFeed.CVEMatch': 'subdomain__target_domain__project_id',
     'cveFeed.DiscoveryEvent': 'domain__project_id',
+    'cveFeed.DiscoveredAsset': 'project_id',  # the organization's inventory items from discovery (tenant, affiliate domains, buckets, repositories, emails, ASNs)
     'cveFeed.AgentActivity': 'project_id',
     'cveFeed.TlsCertificate': 'domain__project_id',
     'cveFeed.ServiceFeature': 'domain__project_id',
@@ -87,6 +88,8 @@ SCOPES = {
     'cveFeed.SecretFinding': 'project_id',  # the exposed-secrets inventory (cveFeed.secrets_inventory)
     'cveFeed.SecretOccurrence': 'project_id',
     'cveFeed.ResourceRef': 'project_id',
+    'cveFeed.SourceConnection': 'project_id',  # a connected source of the project (cveFeed.sources)
+    'cveFeed.GitHubAppRegistration': 'project_id',  # a GitHub App the customer created from this project (cveFeed.github_app)
     'dashboard.ApiCredential': 'project_id',  # an organization's own credential has no project (NULLABLE)
 }
 NULLABLE = {'dashboard.ApiCredential', 'cveFeed.AIJob', 'agentapi.StageRun',

@@ -349,6 +349,14 @@ class Vulnerability(models.Model):
 	cvss_metrics = models.CharField(max_length=500, null=True, blank=True)
 	cvss_score = models.FloatField(null=True, blank=True, default=None)
 	curl_command = models.CharField(max_length=15000, null=True, blank=True)
+	# What nuclei reported beside the match (contract of cvengine_scanner.parsers.parse_nuclei_jsonl): the address and port it reached, whether the template's
+	# authors verified it against a real vulnerable target (info.metadata.verified), and the out-of-band proof of a blind flaw: the call the target made back
+	# to the interactsh server (protocol, ids, the calling address, the time, the callback's own request and response). Null on a row from before, or from a
+	# check that reports none of these.
+	ip_address = models.CharField(max_length=64, null=True, blank=True)
+	port = models.IntegerField(null=True, blank=True)
+	verified = models.BooleanField(null=True, blank=True)
+	oast_interaction = models.JSONField(null=True, blank=True)
 	type = models.CharField(max_length=100, null=True, blank=True)
 	http_url = models.CharField(max_length=10000, null=True)
 	discovered_date = models.DateTimeField(null=True)

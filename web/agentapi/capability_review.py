@@ -35,7 +35,7 @@ REVIEW = [
         'set_target_scope', 'POST P/targets/{target_id}/scope', 'set_target_discovery_mode', 'POST P/targets/{target_id}/discovery-mode',
         'set_runzero_sync', 'PUT P/runzero',
         'set_project_settings', 'PUT P/settings',  # host review mode lower-only, inventory create_hosts cannot be switched on
-        'PUT P/secrets/settings',  # validation cannot be switched on
+        'PUT P/secrets/settings',  # refused to everyone: secret checks are always on
         'POST P/internal-ranges',  # refused to a token; removing a range stays open
         'PUT P/api-keys/{service}',  # storing a key switches a paid outside service on: refused; removing one is open
         'PUT P/targets/{target_id}/auth-credential',  # a stored sign-in makes the scanners send credentials: refused; deleting one is open
@@ -43,6 +43,11 @@ REVIEW = [
     ]),
     ('allow', 'adds or removes a target or what a write role may do to its own project: the role and project scope were chosen by the person who made the token', [
         'add_target', 'add_targets', 'add_targets_by_org', 'POST P/targets', 'POST P/targets/bulk', 'POST targets/bulk-org',
+    ]),
+    ('allow', 'adds, removes, disconnects or scans a connected source of its own project, as a write role adds a target; the credential is write-only, '
+     'checked with its provider and refused when it reports any write scope (agentapi.sources_api)', [
+        'add_source', 'POST P/sources', 'remove_source', 'DELETE P/sources/{source_id}', 'POST P/sources/{source_id}/disconnect', 'scan_source',
+        'POST P/sources/{source_id}/scan', 'POST P/sources/{source_id}/role', 'POST P/sources/{source_id}/upload', 'POST P/sources/github-app',
     ]),
     ('allow', 'only narrows what is scanned or removes data', [
         'delete_targets', 'POST P/targets/delete', 'exclude_host', 'POST P/hosts/{host}/exclude', 'archive_host', 'POST P/hosts/{host}/archive', 'delete_host',

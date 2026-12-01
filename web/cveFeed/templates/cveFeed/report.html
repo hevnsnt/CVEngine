@@ -65,7 +65,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
   table.grid tr { break-inside: avoid; }
   thead { display: table-header-group; }
   .num { text-align: right; white-space: nowrap; }
-  th.w-n { width: 6%; } th.w-sev { width: 15%; } th.w-basis { width: 15%; } th.w-h { width: 8%; } th.w-host { width: 24%; }
+  th.w-n { width: 6%; } th.w-sev { width: 15%; } th.w-basis { width: 15%; } th.w-h { width: 8%; } th.w-pri { width: 12%; } th.w-host { width: 24%; }
   table.grid.kv td:first-child { width: 30%; color: var(--mute); }
   table.grid.compact { font-size: 8pt; } table.grid.compact td { padding: 2.5pt 5pt; }
   table.grid.kv td { border-bottom: 0.5pt solid #eef0f3; }
@@ -186,8 +186,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <thead><tr><th>Severity</th><th class="num">Issues</th><th class="num">Hosts affected</th><th class="num">Findings</th></tr></thead>
     <tbody>{% for s in r.summary.levels %}<tr><td><span class="swatch s-{{ s.level }}"></span>{{ s.label }}</td><td class="num">{{ s.issues }}</td><td class="num">{{ s.hosts }}</td><td class="num">{{ s.findings }}</td></tr>{% endfor %}</tbody>
   </table>
-  <p class="small mute">An issue is one weakness, however many hosts it is found on; a finding is one occurrence on one host. Critical, high and medium issues are written up in this report; low and informational issues are listed in Appendix {{ r.appendix.minor }}.</p>
-  {% if r.summary.distinct_issues %}<p class="small mute">Counted per host as the Findings page and the Overview count them: {{ r.summary.distinct_issues_text }}. {{ r.summary.issues_note }}</p>{% endif %}
+  <p class="small mute">An issue is one weakness, however many hosts it is found on; a finding is one occurrence on one host. Critical, high and medium issues, and any issue a check proved or that is likely, are written up in this report; the other low and informational issues are listed in Appendix {{ r.appendix.minor }}.{% if r.summary.distinct_issues %} The Overview, the Findings page and the weekly email count issues once per host instead: {{ r.summary.distinct_issues_text }}. {{ r.summary.issues_note }}{% endif %}</p>
   {% if r.actions %}<h3>Key recommendations</h3>
   <ol class="tight">{% for a in r.actions %}<li>{{ a }}</li>{% endfor %}</ol>{% endif %}
   {% if r.executive.positives %}<h3>Positive observations</h3>
@@ -197,12 +196,12 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
 
 <section class="page" id="summary">
   <h2>Summary of findings</h2>
-  <p>The issues are presented in order of severity, then by the number of hosts they affect. Severity is rated without knowledge of the business importance of each host to {{ r.client }}; the scope and methodology section explains how it is assigned and what the basis column means.</p>
+  <p>The issues are presented in order of risk, the order of the weekly email and the Situations page: first what a cvENGINE check proved on a host (the priority column says Proven), then what is likely real, then high-priority hygiene, then exposed services, then the rest; within each, the hottest first, then the more severe, then those on more hosts. The severity label does not decide the order. Severity is rated without knowledge of the business importance of each host to {{ r.client }}; the scope and methodology section explains how it is assigned and what the basis column means.</p>
   {% if r.major %}
   <table class="grid">
-    <thead><tr><th class="num w-n">#</th><th>Finding</th><th class="w-sev">Severity</th><th class="w-basis">Basis</th><th class="num w-h">Hosts</th><th class="num w-h">Page</th></tr></thead>
+    <thead><tr><th class="num w-n">#</th><th>Finding</th><th class="w-pri">Priority</th><th class="w-sev">Severity</th><th class="w-basis">Basis</th><th class="num w-h">Hosts</th><th class="num w-h">Page</th></tr></thead>
     <tbody>{% for i in r.major %}
-      <tr><td class="num">{{ i.number }}</td><td>{{ i.title }}{% if i.basis_note %}<br><span class="mute small">{{ i.basis_note }}</span>{% endif %}</td><td><span class="sev s-{{ i.level }}">{{ i.level_label }}</span></td>
+      <tr><td class="num">{{ i.number }}</td><td>{{ i.title }}{% if i.basis_note %}<br><span class="mute small">{{ i.basis_note }}</span>{% endif %}</td><td>{{ i.risk }}</td><td><span class="sev s-{{ i.level }}">{{ i.level_label }}</span></td>
         <td><span class="b-{{ i.basis|cut:' match' }}">{{ i.basis }}</span></td><td class="num">{{ i.host_count }}</td>
         <td class="num">{% if i.detailed %}<a class="pg" href="#{{ i.anchor }}"></a>{% else %}<span class="mute small">not detailed</span>{% endif %}</td></tr>{% endfor %}
     </tbody>
@@ -225,7 +224,10 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <table class="grid kv">
       {% if i.cves %}<tr><td>CVE</td><td>{{ i.cves|join:", " }}{% if i.cvss %} &middot; CVSS {{ i.cvss }}{% endif %}</td></tr>{% elif i.cvss %}<tr><td>CVSS</td><td>{{ i.cvss }}</td></tr>{% endif %}
       {% if i.signals %}<tr><td>Exploitation</td><td>{{ i.signals|join:", "|capfirst }}</td></tr>{% elif i.kind == 'cve' %}<tr><td>Exploitation</td><td>Not known to be exploited; no public exploit recorded</td></tr>{% endif %}
+      <tr><td>Priority</td><td>{{ i.risk }}</td></tr>
       <tr><td>Basis</td><td><span class="b-{{ i.basis|cut:' match' }}">{{ i.basis }}</span>{% if i.basis_note %} ({{ i.basis_note }}){% endif %}</td></tr>
+      {% if i.proven_on %}<tr><td>Proof</td><td>{{ i.proven_on }}</td></tr>{% endif %}
+      {% if i.ownership %}<tr><td>Ownership</td><td>{{ i.ownership }}</td></tr>{% endif %}
       {% if i.rating_reason %}<tr><td>Why this rating</td><td>{{ i.rating_reason }}</td></tr>{% endif %}
     </table>
     {% if i.description %}<h4>Finding information</h4><p class="pre">{{ i.description }}</p>{% endif %}
@@ -290,6 +292,8 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     </tbody>
   </table>
   <p class="small mute">Configuration findings (certificates, TLS, mail records, cleartext services) are rated at most High. The rating of an issue found on several hosts is the highest of its hosts. {% if r.summary.heat_policy == 'legacy' %}This installation uses the legacy heat rule: fire is known to be exploited, a public exploit, CVSS 9.0 or higher, or likely to be exploited and CVSS 7.0 or higher; smoke is CVSS 7.0 or higher or a raised exploitation probability; ice is everything else.{% else %}Heat follows the KEV rule: fire is a CVE on the KEV list or with a public exploit whose version is proven on the host; smoke is the same with the version only inferred; ice is everything else, whatever its CVSS score.{% endif %}</p>
+  <h3>Priority</h3>
+  <p>The order of the issues is their risk, as the Situations page and the weekly email rank them, not their severity label. <b>Proven</b>: a cvENGINE check reproduced it on the host, or the ranking counts it as an exposure cvENGINE observed directly. <b>Likely</b>: its heat is fire or smoke and the AI review does not dispute it. <b>Hygiene</b>: a high-priority hygiene slip such as an expired certificate or a mail domain anyone can spoof. <b>Exposure</b>: an exposed service or a dangling record. <b>Other</b>: the rest. Within a priority the hottest come first, then the more severe, then those on more hosts.</p>
   <h3>Basis</h3>
   <ul class="tight">
     <li><b>Confirmed</b>: a check on the host reproduced the issue.</li>
@@ -312,11 +316,11 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
 
 <section class="page" id="appendix-minor">
   <h2>Appendix {{ r.appendix.minor }}. Low and informational findings</h2>
-  <p class="small mute">One line per issue, in the same order as the summary of findings. These are not known to be exploited and not proven, or are informational; fix them in the normal course of maintenance.{% if r.minor_more %} Showing {{ r.minor|length }} of {{ r.minor|length|add:r.minor_more }}; the rest are in cvENGINE.{% endif %}</p>
+  <p class="small mute">One line per issue, in risk order after the written-up issues. These are not proven by a check, not likely and rated low or informational; fix them in the normal course of maintenance.{% if r.minor_more %} Showing {{ r.minor|length }} of {{ r.minor|length|add:r.minor_more }}; the rest are in cvENGINE.{% endif %}</p>
   {% if r.minor %}
   <table class="grid compact">
-    <thead><tr><th class="num w-n">#</th><th>Finding</th><th class="w-sev">Severity</th><th class="w-basis">Basis</th><th class="num w-h">Hosts</th></tr></thead>
-    <tbody>{% for i in r.minor %}<tr><td class="num">{{ i.number }}</td><td>{{ i.title }}</td><td><span class="sev s-{{ i.level }}">{{ i.level_label }}</span></td><td>{{ i.basis }}</td><td class="num">{{ i.host_count }}</td></tr>{% endfor %}</tbody>
+    <thead><tr><th class="num w-n">#</th><th>Finding</th><th class="w-pri">Priority</th><th class="w-sev">Severity</th><th class="w-basis">Basis</th><th class="num w-h">Hosts</th></tr></thead>
+    <tbody>{% for i in r.minor %}<tr><td class="num">{{ i.number }}</td><td>{{ i.title }}</td><td>{{ i.risk }}</td><td><span class="sev s-{{ i.level }}">{{ i.level_label }}</span></td><td>{{ i.basis }}</td><td class="num">{{ i.host_count }}</td></tr>{% endfor %}</tbody>
   </table>
   {% else %}<p class="mute">No low or informational issues are open.</p>{% endif %}
 </section>
@@ -357,7 +361,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <thead><tr><th>Severity</th><th>Secret</th><th>Hosts</th><th>Status</th></tr></thead>
     <tbody>{% for s in r.secrets %}
       <tr><td><span class="sev s-{{ s.severity }}">{{ s.severity }}</span></td>
-        <td>{{ s.label }} <code>{{ s.masked }}</code> ({{ s.class }})<br><span class="mute small">{{ s.basis }}</span><br><span class="small pre"><b>Fix:</b> {{ s.remediation }}</span></td>
+        <td>{{ s.label }} <code>{{ s.masked }}</code> ({{ s.class }}){% if s.link %} <a class="small" href="{{ s.link }}">Open the finding</a>{% endif %}<br><span class="mute small">{{ s.basis }}</span><br><span class="small pre"><b>Fix:</b> {{ s.remediation }}</span></td>
         <td>{{ s.hosts }}</td><td>{{ s.status }}</td></tr>{% endfor %}
     </tbody>
   </table>

@@ -999,9 +999,10 @@ EXCLUDED = {
     'kinds': {
         'retest': 'a re-test of a changed host runs the checks above again; it is not a check of its own',
         'validate': 'validation of a CVE match is recorded on the match, not on the host',
-        'secrets-validate': 'opt-in validation of found secrets: part of the secrets scan of a host, limited once a week per host',
+        'secrets-validate': 'validation of found secrets with their providers (every project except a bug bounty one): part of the secrets scan of a host, limited once a week per host',
         'buckets': 'cloud storage candidates belong to the project (found in page content and DNS), not to one host',
         'buckets-failed': 'the retry window of the cloud storage sweep',
+        'source-scan': 'a connected source (a repository, registry, tracker or bucket, cveFeed.source_scan) is read on its own schedule; it is not a host',
         'supplier': 'a third-party supplier host card; suppliers are not owned hosts and are deliberately kept out of this registry',
         'supplier-failed': 'the retry window of the supplier sweep',
         'udp-scan-noipv6': 'an IPv6 address a Sentinel had no route to, not scanned for a day (it is not a scan, so the udp check still calls the address due)',

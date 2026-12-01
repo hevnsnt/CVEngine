@@ -21,8 +21,10 @@ from django.core.cache import cache
 from django.db import connection
 from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from cveFeed.management.commands.seed_scale_fixture import Command
+from dashboard.models import ApiToken
 from tests.test_live_cache import steady_caches
 
 SLUG = 'scale-fixture'
@@ -96,6 +98,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/targets/(?P<target_id>\\d+)': (200, 9), 'projects/(?P<slug>[-\\w]+)/scans': (200, 14),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)': (200, 14), 'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/subdomains': (200, 13),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/endpoints': (200, 11),
+    'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/inventory': (200, 11),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/vulnerabilities': (200, 15),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/activity': (200, 11), 'projects/(?P<slug>[-\\w]+)/hosts': (200, 70),
     'projects/(?P<slug>[-\\w]+)/host-assessments': (400, 8), 'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/review': (200, 17),
@@ -109,6 +112,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/hygiene': (200, 10), 'projects/(?P<slug>[-\\w]+)/changes': (200, 10),
     'projects/(?P<slug>[-\\w]+)/activity-days': (200, 9), 'projects/(?P<slug>[-\\w]+)/stats/history': (200, 9),
     'projects/(?P<slug>[-\\w]+)/activity': (200, 10), 'projects/(?P<slug>[-\\w]+)/secrets': (200, 11),
+    'projects/(?P<slug>[-\\w]+)/secrets/export': (200, 17), 'orgs/(?P<org>[-\\w]+)/secrets/export': (200, 19),
     'projects/(?P<slug>[-\\w]+)/secrets/settings': (200, 12), 'projects/(?P<slug>[-\\w]+)/secrets/(?P<secret_id>\\d+)': (200, 16),
     'projects/(?P<slug>[-\\w]+)/api-keys': (200, 10), 'projects/(?P<slug>[-\\w]+)/runzero': (200, 11),
     'projects/(?P<slug>[-\\w]+)/suppliers': (200, 10), 'projects/(?P<slug>[-\\w]+)/suppliers/hosts': (200, 9),
@@ -137,7 +141,7 @@ REST = {
     'reviewer/ops/snapshot': (200, 164), 'reviewer/jobs/next': (200, 9),
     'sentinel': (200, 8), 'sentinel/secret-rules/bundle': (404, 9),
     'secrets/rules': (200, 9), 'sentinel/tasks/(?P<task_id>\\d+)': (404, 9),
-    'sentinel/tasks/(?P<task_id>\\d+)/check': (404, 11), 'projects/(?P<slug>[-\\w]+)/sentinels/enroll': (201, 12),
+    'sentinel/tasks/(?P<task_id>\\d+)/check': (404, 11), 'sentinel/tasks/(?P<task_id>\\d+)/upload': (404, 11), 'projects/(?P<slug>[-\\w]+)/sentinels/enroll': (201, 12),
     'orgs/(?P<org>[-\\w]+)/sentinels/enroll': (201, 12), 'sentinels/live': (200, 34),
     'sentinels/enroll': (201, 11), 'projects/(?P<slug>[-\\w]+)/sentinels': (200, 22),
     'projects/(?P<slug>[-\\w]+)/sentinel-tasks': (200, 14), 'tokens': (200, 9),
@@ -149,7 +153,9 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/vulnerabilities ?page_size=200': (200, 14), 'projects/(?P<slug>[-\\w]+)/scans ?page_size=200': (200, 14),
     'projects/(?P<slug>[-\\w]+)/situations ?page_size=200': (200, 10), 'projects/(?P<slug>[-\\w]+)/sentinel-tasks ?page_size=200': (200, 14),
     'projects/(?P<slug>[-\\w]+)/host-assessments ?host_id={host_id}': (200, 10), 'reporting/threats ?project={slug}': (200, 12),
-    'reporting/digest-preview ?project={slug}': (200, 75), 'reporting/digest-preview ?project={slug}&format=json': (200, 75),
+    # 82: measured again with the token stamp held out of the count (see ``count``); the weekly email's lists grew since 75 was measured, which left
+    # it one statement under its ceiling, so the once-a-minute stamp tipped it over in CI
+    'reporting/digest-preview ?project={slug}': (200, 82), 'reporting/digest-preview ?project={slug}&format=json': (200, 82),
 }
 VARIANTS = ('projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50', 'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50',
             'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50', 'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200',
@@ -168,7 +174,7 @@ MCP_CREDENTIAL = {'list_my_assignments': 'agent', 'get_task': 'agent', 'get_sent
 MCP_ARGS = {
     'get_secret': {'id': 'secret_id'}, 'get_finding': {'kind': 'match', 'id': 'match_id'}, 'list_finding_comments': {'kind': 'match', 'id': 'match_id'},
     'get_finding_retest': {'kind': 'match', 'id': 'match_id'}, 'finding_audit': {'kind': 'match', 'id': 'match_id'}, 'get_setting': {'name': 'tunables'},
-    'export_hosts': {'project': 'slug'}, 'export_report': {'project': 'slug'}, 'get_threat_digest': {'project': 'slug'},
+    'export_hosts': {'project': 'slug'}, 'export_secrets': {'project': 'slug'}, 'export_report': {'project': 'slug'}, 'get_threat_digest': {'project': 'slug'},
 }
 
 # a query string a dispatcher's GET routes need (the bounty views answer 400 "pick a project" without one)
@@ -178,8 +184,8 @@ DISPATCH_QUERY = {'bounty': '?project={slug}'}
 MCP = {
     'whoami': (200, 11), 'list_projects': (200, 10), 'get_system_status': (200, 98), 'list_engines': (200, 10),
     'describe_states': (200, 9), 'list_targets': (200, 18), 'get_host_review': (200, 19), 'get_host_screenshots': (200, 14),
-    'list_scans': (200, 16), 'get_scan': (200, 16), 'list_scan_subdomains': (200, 15), 'list_scan_endpoints': (200, 13),
-    'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24),
+    'list_scans': (200, 16), 'get_scan': (200, 16), 'list_scan_subdomains': (200, 15), 'list_scan_endpoints': (200, 13), 'list_scan_inventory': (200, 13),
+    'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24), 'export_secrets': (200, 19),
     'export_host': (200, 112), 'list_saved_searches': (200, 12), 'list_hosts': (200, 60), 'list_exclusions': (200, 12),
     'list_excluded_addresses': (200, 12), 'list_auth_credentials': (200, 11), 'tailscale_status': (200, 11), 'list_tailscale_devices': (200, 12),
     'list_findings': (200, 23), 'list_situations': (200, 12), 'get_situation': (200, 19), 'export_report': (200, 14),
@@ -200,6 +206,12 @@ MCP = {
 
 # routes and tools that are not measured here, each with the reason
 UNMEASURED = {
+    'projects/(?P<slug>[-\\w]+)/sources': 'the scale fixture holds no connected source: one query of the project sources and one count of their secrets',
+    'mcp:list_sources': 'the scale fixture holds no connected source: one query of the project sources and one count of their secrets',
+    'projects/(?P<slug>[-\\w]+)/sources/(?P<source_id>\\d+)': 'the scale fixture holds no connected source: a read of one row by id',
+    'projects/(?P<slug>[-\\w]+)/sources/(?P<source_id>\\d+)/aws-template': 'the scale fixture holds no connected source: a read of one row by id',
+    'projects/(?P<slug>[-\\w]+)/sources/github-app/created': 'a GitHub redirect that needs a one-time state from the cache: it reads no table without one',
+    'projects/(?P<slug>[-\\w]+)/sources/github-app/installed': 'a GitHub redirect that needs a one-time state from the cache: it reads no table without one',
     'bounty/programs/(?P<program_id>\\d+)': 'the scale fixture holds no bug bounty program or report: a read of one row by id',
     'bounty/reports/(?P<report_id>\\d+)': 'the scale fixture holds no bug bounty program or report: a read of one row by id',
     'bounty/reports/(?P<report_id>\\d+)/export': 'the scale fixture holds no bug bounty program or report: a read of one row by id',
@@ -362,6 +374,10 @@ class QueryCeilings(TestCase):
         # no worker answers in a test: the status pages would wait out each ping's timeout; they count the same statements with none answering
         with steady_caches(), mock.patch.object(app.control, 'inspect', return_value=_NoWorkers()):
             self.read(call())  # warm: the snapshots, the per-process lists and the first-use lookups are not what is measured
+            # A token's last_used_at is stamped at most once a minute (agentapi.auth.stamp_last_used): when that minute ran out between the warm call
+            # and the measured one, the measured call counted the stamp's UPDATE too, a statement that depends on the clock and not on the route
+            # (reporting/digest-preview read one over its ceiling in CI). The stamps are made fresh here, so no measured call writes one.
+            ApiToken.objects.update(last_used_at=timezone.now())
             connection.queries_log.clear()
             with CaptureQueriesContext(connection) as q:
                 response = call()

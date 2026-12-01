@@ -12,9 +12,13 @@ the Hosts page, search and the graph already read.
 | Route auth: open admin or API-like path 15, open front page 5, login page 5, SSO or session required 0 | worst | 15 |
 | Sensitive data on a route (cveFeed.sensitive.sensitive_score); for a host the secrets inventory covers, its worst counting secret instead of the routes' credential samples: server secret (high or critical) 25, medium 10, low or a browser key 5 | worst | 25 |
 | Hygiene (expired or weak certificate, SPF, DKIM, DMARC, TLS, cleartext Telnet, FTP and r-services): critical 20, high 15, medium 8, low 3; each further medium or worse issue adds 2 | worst plus extras | 20 |
-| Exposure: any public IP 10 | | 10 |
+| Exposure, from what a scan observed on the host's public addresses (``exposure_line``): the scoring finding's own port seen open (or, when its port is not known, any open port or a web answer) 10; ports seen open but not the scoring finding's 6; a public address with no open service observed 3 | | 10 |
 | Recency: new or returned in the last 7 days 10, port opened or version changed 5 | | 10 |
 | Zombie host 15, zombie route 5 | | 15 |
+
+The sum (at most 100) is then weighted by the host's business criticality as a person set it (``HostProfile.criticality``, ``CRITICALITY_WEIGHT``):
+critical x1.5, high x1.25, low x0.75; medium and unknown leave it as it is. The weighting is one more line (``kind`` criticality) whose points
+are the difference, so the lines still add up to the score, and the score stays within 0 to 100.
 """
 import logging
 import re
@@ -30,7 +34,7 @@ RECENT_DAYS = 7
 MAX_RESCORE_HOSTS = 20000  # hosts one daily pass rescores per project
 CVE_POINTS = {'fire': 40, 'smoke': 20, 'ice': 5}
 CVE_CAP, AI_BONUS = 50, 10
-HEAT_WORDS = {'fire': 'it is exploited in the wild (or has a public exploit) and the flaw is confirmed on this host.',
+HEAT_WORDS = {'fire': 'it is exploited in the wild (or has a public exploit, or cvENGINE\'s own check reproduced it here) and the flaw is confirmed on this host.',
               'smoke': 'it is exploited in the wild (or has a public exploit), but only the software version says the host has it.',
               'ice': 'it is not known to be exploited and has no public exploit.'}
 VERSION_UNKNOWN_CAP = 2  # the most a host's score takes from CVE matches that have no affected version range (review, not exposure)
@@ -40,6 +44,8 @@ FINDING_NAMES = {4: 'Critical', 3: 'High', 2: 'Medium', 1: 'Low'}
 HYGIENE_POINTS = {4: 20, 3: 15, 2: 8, 1: 3}
 HYGIENE_CAP, HYGIENE_EXTRA = 20, 2
 ROUTE_CAP, SENSITIVE_CAP, EXPOSURE_POINTS, RECENCY_CAP, ZOMBIE_CAP = 15, 25, 10, 10, 15
+EXPOSURE_OTHER_PORTS, EXPOSURE_UNOBSERVED = 6, 3  # ports seen open but not the scoring finding's; a public address with nothing seen open
+CRITICALITY_WEIGHT = {'critical': 1.5, 'high': 1.25, 'low': 0.75}  # HostProfile.criticality; medium and unknown weigh 1
 ADMIN_PATH = re.compile(r'^/(admin|api|actuator|swagger|console|manager)(/|$|\.|\?)', re.I)
 RECENT_NEW_KINDS = ('host_new', 'host_returned')
 RECENT_CHANGE_KINDS = ('port_opened', 'service_changed')
@@ -74,7 +80,7 @@ def _cve_lines(cves):
     usable.sort(key=lambda c: (-rank[c['temp']], c.get('id', '')))
     worst = usable[0]
     points = CVE_POINTS[worst['temp']]
-    lines = [{'label': f'{worst["temp"].capitalize()} CVE match {worst.get("id", "")}'.strip(), 'points': points, 'kind': 'cve',
+    lines = [{'label': f'{worst["temp"].capitalize()} CVE match {worst.get("id", "")}'.strip(), 'points': points, 'kind': 'cve', **({'port': worst['port']} if worst.get('port') else {}),
               'ref': {'type': 'match', 'id': worst['match_id']} if worst.get('match_id') else {'type': 'matches'},
               'text': (f'{worst.get("id") or "A CVE"} matches software on this host and is rated {worst["temp"]}: {HEAT_WORDS[worst["temp"]]} '
                        f'Only the worst match counts ({points} points)' + (f', and {len(usable) - 1} other match{"es" if len(usable) > 2 else ""} score nothing more.'
@@ -205,7 +211,7 @@ def score_host(inputs):
         detail.append({'label': f'{FINDING_NAMES[worst["severity"]]} finding {worst.get("name") or ""}'.strip()
                        + ((f' ({worst["heat"]}: held until a validation confirms it)' if worst.get('held') else
                            f' ({worst["heat"]}: its CVE rated by the heat policy)') if worst.get('heat') in FINDING_HEAT_POINTS else ''),
-                       'points': points(worst), 'kind': 'finding',
+                       'points': points(worst), 'kind': 'finding', **({'port': worst['port']} if worst.get('port') else {}),
                        'ref': {'type': 'vulnerability', 'id': worst['id']} if worst.get('id') else {'type': 'host_tab', 'tab': 'findings'},
                        'text': (f'The scanner reported "{worst.get("name") or "a finding"}" ({FINDING_NAMES[worst["severity"]].lower()}) and it is still open. '
                                 + ('A validation has not confirmed it yet, so it scores by its heat. ' if worst.get('held') else
@@ -215,10 +221,8 @@ def score_host(inputs):
     routes = inputs.get('routes') or []
     detail += _capped(_route_line(routes), ROUTE_CAP)
     detail += _sensitive_line(routes, inputs.get('secrets') or (), bool(inputs.get('secrets_covered')))
-    if inputs.get('public_ip'):
-        detail.append({'label': 'Public IP observed in inventory (service reachability unverified)', 'points': EXPOSURE_POINTS, 'kind': 'exposure',
-                       'ref': {'type': 'host_tab', 'tab': 'services'},
-                       'text': 'The host has a public IP address in the inventory, so it is reachable from the internet in principle (10 points). No one has checked that a service answers.'})
+    detail += exposure_line(inputs.get('exposure') or ({'public': True} if inputs.get('public_ip') else None),
+                            [line.get('port') for line in detail if line.get('kind') in ('cve', 'finding') and line.get('port')])
     recent = set(inputs.get('recent') or [])
     detail += _capped([{'label': 'New this week', 'points': 10, 'kind': 'recent', 'ref': {'type': 'host_tab', 'tab': 'changes'},
                         'text': 'The host appeared (or came back) in the last 7 days. New hosts score higher until they have been looked at (10 points).'}]
@@ -234,7 +238,65 @@ def score_host(inputs):
         zombies.append({'label': 'Zombie route: a retired path answers again', 'points': 5, 'kind': 'zombie', 'ref': {'type': 'host_tab', 'tab': 'web'},
                         'text': 'A path that had been retired answers again (5 points). The Web tab lists the route.'})
     detail += _capped(zombies, ZOMBIE_CAP)
-    return min(100, sum(line['points'] for line in detail)), detail
+    detail += criticality_line(inputs.get('criticality'), sum(line['points'] for line in detail))
+    return max(0, min(100, sum(line['points'] for line in detail))), detail
+
+
+def _port_list(ports):
+    shown = sorted(ports)[:8]
+    return ', '.join(str(p) for p in shown) + (f' and {len(ports) - len(shown)} more' if len(ports) > len(shown) else '')
+
+
+def exposure_line(exposure, finding_ports=()):
+    """The exposure line of a host score, from what a scan observed rather than from the address alone. ``exposure``: ``{public, open_ports,
+    web}`` (``public`` the host has a public address, ``open_ports`` the ports a port scan saw open on its public addresses, ``web`` the web
+    service answered), or None for a host with no public address. ``finding_ports``: the ports of the lines that scored (the worst CVE match's,
+    the worst finding's), so the line says whether the vulnerable service itself answers from the internet. ``observed`` on the line is what the
+    Findings list sorts internet-reachable rows first by."""
+    if not exposure or not exposure.get('public'):
+        return []
+    ports = {int(p) for p in exposure.get('open_ports') or () if str(p).isdigit()}
+    web = bool(exposure.get('web'))
+    wanted = {int(p) for p in finding_ports if str(p).isdigit()}
+    ref = {'type': 'host_tab', 'tab': 'services'}
+    if wanted & ports:
+        hit = sorted(wanted & ports)
+        return [{'label': f'Vulnerable service on port {_port_list(hit)} answers from the internet', 'points': EXPOSURE_POINTS, 'kind': 'exposure',
+                 'observed': True, 'ports': sorted(ports), 'ref': ref,
+                 'text': (f'A port scan saw port {_port_list(hit)} open on a public address of this host, and that is the port of the finding that '
+                          f'scores highest here, so anyone on the internet can reach it ({EXPOSURE_POINTS} points).')}]
+    if (ports or web) and not wanted:
+        what = f'{len(ports)} open port{"s" if len(ports) != 1 else ""} ({_port_list(ports)})' if ports else 'a web service that answered'
+        return [{'label': f'Internet-facing: {what} observed', 'points': EXPOSURE_POINTS, 'kind': 'exposure', 'observed': True,
+                 'ports': sorted(ports), 'ref': ref,
+                 'text': f'A scan observed {what} on a public address of this host, so it answers from the internet ({EXPOSURE_POINTS} points).'}]
+    if ports or web:
+        what = f'port{"s" if len(ports) != 1 else ""} {_port_list(ports)}' if ports else 'a web service'
+        return [{'label': f'Internet-facing: {what} observed open, not the port of the top finding', 'points': EXPOSURE_OTHER_PORTS,
+                 'kind': 'exposure', 'observed': True, 'ports': sorted(ports), 'ref': ref,
+                 'text': (f'A scan observed {what} open on a public address of this host, but not port {_port_list(wanted)}, where the finding that '
+                          f'scores highest sits ({EXPOSURE_OTHER_PORTS} points).')}]
+    return [{'label': 'Public address, no open service observed yet', 'points': EXPOSURE_UNOBSERVED, 'kind': 'exposure', 'observed': False,
+             'ports': [], 'ref': ref,
+             'text': (f'The host has a public address, but no scan has seen a port open on it yet ({EXPOSURE_UNOBSERVED} points). It scores '
+                      f'{EXPOSURE_POINTS} once a port scan or a web check sees a service answer.')}]
+
+
+def criticality_line(level, total):
+    """The line that weights a host score by the criticality a person set (``CRITICALITY_WEIGHT``), or none for medium and unknown. ``total``:
+    the sum of the other lines. Its points are the difference, so the lines add up to the weighted score (at most 100); a critical host
+    already at 100 keeps a line of 0 points that says so."""
+    weight = CRITICALITY_WEIGHT.get((level or '').lower())
+    if weight is None:
+        return []
+    base = min(100, total)
+    target = max(0, min(100, round(base * weight)))
+    points = target - base if weight >= 1 else target - total  # a weight below 1 also gives back what the 100 cap had cut
+    name = level.lower()
+    return [{'label': f'{name.capitalize()} criticality host: score x{weight:g}', 'points': points, 'kind': 'criticality', 'level': name,
+             'ref': {'type': 'host_tab', 'tab': 'overview'},
+             'text': (f'A person marked this host {name} for the business, so its score is weighted x{weight:g} '
+                      + (f'({"+" if points >= 0 else ""}{points} points).' if points else '(it is already at the top of the scale).'))}]
 
 
 # ----------------------------------------------------------------------------- recompute
@@ -254,8 +316,30 @@ def _cve_inputs(sub):
         if not match_is_live(m):  # ruled out, or closed: fixed, accepted risk or false positive
             continue
         # the heat the host card shows (threat.match_heat: the heat policy)
-        out.append({'id': m.cve_entry.cve_id, 'match_id': m.pk, 'temp': match_heat(m), 'ai_verdict': m.ai_verdict, 'version_unknown': version_unknown(m)})
+        out.append({'id': m.cve_entry.cve_id, 'match_id': m.pk, 'temp': match_heat(m), 'ai_verdict': m.ai_verdict, 'version_unknown': version_unknown(m),
+                    'port': match_port(m)})
     return out
+
+
+def match_port(match):
+    """The port a CVE match was read on (a port scan's reading names it in ``evidence.port``; a web technology reading names its URL), or None."""
+    evidence = match.evidence if isinstance(getattr(match, 'evidence', None), dict) else {}
+    port = evidence.get('port')
+    if isinstance(port, int) or (isinstance(port, str) and port.isdigit()):
+        return int(port)
+    return url_port(evidence.get('url') or evidence.get('http_url'))
+
+
+def url_port(url):
+    """The port of a URL (its scheme's default when it names none), or None."""
+    from urllib.parse import urlsplit
+    if not url or '://' not in str(url):
+        return None
+    try:
+        parts = urlsplit(str(url))
+        return parts.port or {'https': 443, 'http': 80}.get(parts.scheme.lower())
+    except ValueError:
+        return None
 
 
 def _hot_finding_cves(subs):
@@ -271,7 +355,7 @@ def _finding_input(v, hot):
     finding that names CVEs, under either a finding a cap holds lower: a template match no validation reproduced, a triage still pending or
     needing validation, a validation that came back clean; ``threat.finding_heat``)."""
     from cveFeed.threat import SEVERITY_HEAT, finding_cve_names, finding_heat
-    out = {'id': v.pk, 'severity': v.severity, 'name': v.name}
+    out = {'id': v.pk, 'severity': v.severity, 'name': v.name, 'port': url_port(v.http_url)}
     named = hot is not None and bool(finding_cve_names(v))
     heat = finding_heat(v, hot_names=hot if hot is not None else set())
     if heat and (named or heat != SEVERITY_HEAT.get(v.severity)):
@@ -281,13 +365,27 @@ def _finding_input(v, hot):
     return out
 
 
-def _has_public_ip(sub):
+def _public_ips(sub):
     from cveFeed.tailscale_scope import is_tailnet_address
     from targetApp.target_types import is_public_address
     # judged from the address alone (issue 212): the stored is_private flag was never set for an address found by a scan, and a scanning
     # policy (blocked ranges, the opt-in for private targets) must not change an exposure score. A tailnet address is reachable only by
     # the tailnet's own devices, so it is never "public"
-    return any(ip.address and is_public_address(ip.address) and not is_tailnet_address(ip.address) for ip in sub.ip_addresses.all())
+    return [ip for ip in sub.ip_addresses.all() if ip.address and is_public_address(ip.address) and not is_tailnet_address(ip.address)]
+
+
+def _has_public_ip(sub):
+    return bool(_public_ips(sub))
+
+
+def _exposure(sub):
+    """``exposure_line``'s input for a host: whether it has a public address, the ports a port scan saw open on its public addresses, and whether
+    its web service answered (httpx), or None for a host with no public address."""
+    public = _public_ips(sub)
+    if not public:
+        return None
+    ports = sorted({p.number for ip in public for p in ip.ports.all() if p.number and (p.state or 'open') == 'open'})
+    return {'public': True, 'open_ports': ports, 'web': bool(getattr(sub, 'http_status', 0))}
 
 
 def usable_rows(qs):
@@ -330,7 +428,7 @@ def rescore_hosts(project_id, names, now=None, scan_id=None):
     for chunk in _chunks(names):
         newest = (usable_rows(Subdomain.objects.filter(target_domain__project_id=project_id, name__in=chunk))
                   .order_by('name', *row_preference(scan_id)).distinct('name')
-                  .prefetch_related('ip_addresses', Prefetch('cve_matches', queryset=CVEMatch.objects.select_related('cve_entry', 'triage')),
+                  .prefetch_related('ip_addresses', 'ip_addresses__ports', Prefetch('cve_matches', queryset=CVEMatch.objects.select_related('cve_entry', 'triage')),
                                     'vulnerability_set', 'vulnerability_set__cve_ids', 'vulnerability_set__tags',
                                     'vulnerability_set__triage'))  # a score reads a CVE's tier fields, and a finding's CVEs
         subs = {s.name.lower(): s for s in newest}
@@ -353,13 +451,15 @@ def rescore_hosts(project_id, names, now=None, scan_id=None):
         for host, items in routes.items():
             if any(r['zombie_since'] for r in items):
                 zombies.setdefault(host, {})['zombie_route'] = True
+        from cveFeed.models import HostProfile
+        levels = dict(HostProfile.objects.filter(project_id=project_id, host__in=chunk).exclude(criticality='unknown').values_list('host', 'criticality'))
         scores = {}
         hot = _hot_finding_cves(subs.values())
         for name, sub in subs.items():
             inputs = {'cves': _cve_inputs(sub),
                       'findings': [_finding_input(v, hot) for v in sub.vulnerability_set.all() if finding_is_live(v)],
-                      'hygiene': hygiene.get(name, []), 'routes': routes.get(name, []), 'public_ip': _has_public_ip(sub), 'recent': recent.get(name, ()),
-                      'secrets': secrets.get(name, []), 'secrets_covered': name in covered}
+                      'hygiene': hygiene.get(name, []), 'routes': routes.get(name, []), 'exposure': _exposure(sub), 'recent': recent.get(name, ()),
+                      'secrets': secrets.get(name, []), 'secrets_covered': name in covered, 'criticality': levels.get(name)}
             inputs.update(zombies.get(name, {}))
             scores[name] = score_host(inputs)
         rows = []

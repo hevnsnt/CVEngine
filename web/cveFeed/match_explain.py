@@ -980,11 +980,11 @@ def validate_plan(matches, hint='', heat_of=None):
     ("Is the installed httpd package patched?"), each with its steps and the matches it resolves, ordered exploited (KEV) first, then by heat,
     then by how many matches it settles. Matches are grouped for reading only; nothing stored changes. ``heat_of`` maps a match id to the
     heat the host shows for it (``threat.match_heat`` when absent)."""
-    from cveFeed.counts import match_is_live
+    from cveFeed.counts import match_is_open
     from cveFeed.threat import match_heat
     groups, seen = {}, set()
     for m in matches:
-        if not match_is_live(m):
+        if not match_is_open(m):  # a match in the review queue is still one the owner's commands can settle
             continue
         same = (m.cve_entry_id, m.source, m.matched_product)
         if same in seen:  # the same match on another copy of the host's name (an earlier scan's row): read once

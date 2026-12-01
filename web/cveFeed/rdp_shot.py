@@ -242,4 +242,5 @@ def _record_logged_in_finding(scan, sub, address, port, ai):
         description=f'The RDP login screen was captured without sending any credentials, and shows "{username}" already '
                     f'signed in. {ai.get("summary", "")}'.strip(),
         remediation='Lock or sign out idle sessions, and keep RDP off the internet behind a VPN or gateway.',
-        tags=['rdp', 'screenshot'])
+        tags=['rdp', 'screenshot'], request=f'RDP connection to {address}:{port} with no credentials; the login screen was captured',
+        response=f'The captured screen shows "{username}" signed in. {ai.get("summary", "")}'.strip()[:5000])

@@ -960,7 +960,8 @@ def apply_observations(sub):
             severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None,
             remediation=ev.get('solution') or None, source=SOURCE, template_id=template_id, type='openvas', cvss_score=ev['severity'] or None,
             cvss_metrics=ev.get('cvss_vector') or None, extracted_results=[ev['result']] if ev.get('result') else None, cve_ids=list(ev['cves']),
-            references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'])
+            references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'],
+            request=f'OpenVAS NVT {ev["oid"]} ({ev["name"]}) against {where}'[:2000], response=ev.get('result') or None)
         # The OID and port stay the match's key (``matched_product``, one row per NVT and port, as resolve_missing reads it); what the NVT
         # identified (the detected product and the installed version it printed) is recorded beside it, so the version is the row's own
         # and the product is not a guess (correlation.invalid_identity_reason never compares an OpenVAS match's name: the NVT tested it).
@@ -1025,6 +1026,40 @@ def scanned_hosts(result):
     earlier finding on a host that was only down."""
     unreached = {a for a in result.get('unreached_hosts') or []}
     return {a for a in result.get('scanned_addresses') or [] if a not in unreached}
+
+
+_PORT_LOCATION = re.compile(r'^(\d{1,5})/(?:tcp|udp)$')
+
+
+def store_host_details(run, details, scanned):
+    """The application CPEs gvmd's detection recorded in a scanned host's Host Details (a Sentinel's ``host_details``, contract 12), stored as
+    first-party version readings of the host (``source_versions.store_openvas``: probe ``vsrc:openvas``, per port when the detail says where),
+    so CVE correlation reads a second, independent inventory. The OS CPE is kept with the readings' evidence. Returns how many hosts it stored for.
+    Never fatal."""
+    from cveFeed import source_versions
+    stored = 0
+    for item in details if isinstance(details, list) else []:
+        address = item.get('address') if isinstance(item, dict) else None
+        if not isinstance(address, str) or not any(_same_address(address, a) for a in scanned):
+            continue
+        for run_address, host in run.hosts.items():
+            if not _same_address(address, run_address):
+                continue
+            sub = _latest_row(run.project_id, host)
+            if sub is None:
+                continue
+            by_port = {}
+            for app in item.get('apps') or []:
+                found = _PORT_LOCATION.match(str(app.get('location') or ''))
+                by_port.setdefault(int(found.group(1)) if found and 0 < int(found.group(1)) < 65536 else 0, []).append(app.get('cpe'))
+            try:
+                if source_versions.store_openvas(sub, by_port, os_cpe=item.get('os_cpe') or ''):
+                    from cveFeed import probes
+                    probes.recorrelate(sub)
+                stored += 1
+            except Exception:  # noqa: BLE001 - the scan's own results stand without the inventory
+                logger.exception('could not store the OpenVAS host details of %s', host)
+    return stored
 
 
 def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
@@ -1189,6 +1224,9 @@ def poll_sentinel(run):
             activity.settle(entry, 'done', message=activity.diagnostic('OpenVAS Sentinel result import', exc))
             return {'run': run.pk, 'status': 'failed'}
         gone = [h for h in run.hosts.values() if h not in names]
+        details = store_host_details(run, result.get('host_details') or [], scanned_hosts(result))
+        if details:
+            summary['host_details'] = details
         if stale:
             summary['nvt_cache_stale'] = stale
         ledger.record(FAILED_SERVICE if stale else SERVICE, names, run.project_id)  # asked again once the Sentinel's gvmd is restarted

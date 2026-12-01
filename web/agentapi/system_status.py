@@ -257,11 +257,12 @@ def row_fingerprint_tables():
     """The database tables the project rows (``_shared_inputs`` and ``_project_row``) are counted from."""
     from cveFeed.models import CVEEntry, CVEMatch, HostScreenshot, HostState, HygieneFinding, ProbeObservation, Triage, TunableSettings
     from dashboard.models import Project, SystemTimings
-    from startScan.models import IpAddress, Port, ScanHistory, Subdomain, Vulnerability
+    from startScan.models import IpAddress, Port, ScanHistory, Subdomain, Vulnerability, VulnerabilityTags
     from targetApp.models import Domain
-    # HostState: an archived host is not counted (cveFeed.counts.archived_host_q)
+    # HostState: an archived host is not counted (cveFeed.counts.archived_host_q); a scanner finding's tags: one the false-positive screen could not
+    # check is in the review queue and not counted (cveFeed.counts.held_q)
     models = (CVEEntry, CVEMatch, Domain, HostScreenshot, HostState, HygieneFinding, IpAddress, IpAddress.ports.through, Port, ProbeObservation, Project, ScanHistory,
-              Subdomain, Subdomain.ip_addresses.through, SystemTimings, Triage, TunableSettings, Vulnerability)
+              Subdomain, Subdomain.ip_addresses.through, SystemTimings, Triage, TunableSettings, Vulnerability, VulnerabilityTags, Vulnerability.tags.through)
     return sorted({m._meta.db_table for m in models})
 
 

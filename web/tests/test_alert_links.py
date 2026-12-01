@@ -283,3 +283,46 @@ class FullListLinkTests(Base):
         href = report_digest._hosts_link('https://cve.test', scope, hosts, 'New hosts of the period')
         self.assertIn('/cve/al-web/hosts/?names=' + '%2C'.join(f'n{i}.al.test' for i in range(8)), href)
         self.assertEqual(report_digest._hosts_link('https://cve.test', scope, [(self.project.pk, 'bad name')], 'x'), '')
+
+
+class SecretFireTests(Base):
+    """The credential Fire emails (kind ``secret``, ``emergency_email.record_secrets``) keep their own words and link beside the exposure alerts:
+    the email names the credential's kind and mask, opens that secret, and a summary that mixes them with an exposure still renders both."""
+
+    def secret_event(self, pk=41, masked='ghp_****abcd'):
+        from types import SimpleNamespace
+        row = SimpleNamespace(kind='github-token', masked=masked, pk=pk)
+        self.assertEqual(emergency_email.record_secrets(self.project.pk, [(row, ['www.al.test'])]), 1)
+        return EmergencyAlert.objects.filter(kind='secret').latest('pk')
+
+    def test_a_credential_email_names_the_mask_and_opens_that_secret(self):
+        event = self.secret_event()
+        self.assertIsNone(event.link_id)  # a credential is not a finding row: no alert link, its own address instead
+        words = emergency_email.content(self.project, [event])
+        self.assertTrue(words['link'].endswith('/cve/al-web/secrets/?open=41'), words['link'])
+        self.assertEqual(words['cves'], ['github-token ghp_****abcd'])
+        self.assertEqual(words['findings'], [])
+        EmergencyAlert.objects.update(created_at=timezone.now() - timedelta(minutes=5))
+        self.assertEqual(emergency_email.send_due()['sent'], 1)
+        message = self.outbox.messages[0]
+        self.assertIn('broad access', message.subject)
+        self.assertIn('Credential: github-token ghp_****abcd', message.body)
+        self.assertIn('/cve/al-web/secrets/?open=41', message.body)
+        self.assertNotIn('CVE:', message.body)
+        html = message.alternatives[0][0] if getattr(message, 'alternatives', None) else ''
+        if html:
+            self.assertIn('Credential', html)
+
+    def test_a_summary_of_a_credential_and_an_exposure_names_both(self):
+        exposure_alerts.baseline()
+        self.secret_event()
+        self.vuln()
+        self.assertEqual(exposure_alerts.sweep(), {'db_exposure': 1})
+        events = list(EmergencyAlert.objects.order_by('pk'))
+        self.assertEqual([e.kind for e in events], ['secret', 'db_exposure'])
+        words = emergency_email.content(self.project, events)
+        self.assertIn('2 emergency events', words['subject'])
+        self.assertEqual(words['findings'], ['Open MongoDB without authentication on db.al.test'])
+        self.assertTrue(words['cves'])
+        self.assertTrue(words['link'].startswith(mailer.base_url()))
+

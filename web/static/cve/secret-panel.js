@@ -1,7 +1,7 @@
-// The detail of one exposed secret, as a side panel: what was found in plain words, where (with a link that opens the page and the masked text
-// around the match), why it is rated as it is, how many other places serve it, and what to do. Built with textContent only. No value ever reaches
-// this page: the API sends the mask, the kind and where it was seen (docs/SECRETS-PLAN.md section 11).
-import { api, badge, button, el, field, selectOf, shortDate, toast } from "/staticfiles/cve/ui.js";
+// The detail of one exposed secret, as a side panel: the full value with a Copy button (to hand to the team that owns the credential), what was
+// found in plain words, its access when it is active, where (a link that opens the page, the line, and the text around the match with the value
+// highlighted), why it is rated as it is, and what to do. Built with textContent only (docs/SECRETS-PLAN.md section 11).
+import { api, badge, button, copyButton, el, field, selectOf, shortDate, toast } from "/staticfiles/cve/ui.js";
 import {
   STATUS_WORDS, contextView, decisionButtons, memberLabel, openableUrl, otherPlaces, validationWords, whereLine,
 } from "/staticfiles/cve/secret-detail-logic.js";
@@ -24,7 +24,11 @@ function placeCard(o) {
   card.append(head);
   card.append(el("p", "note sd-meta", `${o.source_label || o.source} · rule ${o.rule_id} · ${o.retired_at ? `gone since ${shortDate(o.retired_at)}` : `last seen ${shortDate(o.last_seen)}`}`));
   const ctx = contextView(o);
-  if (ctx.text) {
+  if (o.snippet) {  // the text around the match with the value itself, highlighted
+    const pre = el("pre", "sd-context", null, { "aria-label": "The text around the match, with the value highlighted" });
+    pre.append(document.createTextNode(o.snippet.before), el("mark", "sd-key", o.snippet.key), document.createTextNode(o.snippet.after));
+    card.append(pre);
+  } else if (ctx.text) {
     card.append(el("pre", "sd-context", ctx.text, { "aria-label": "The text around the match, with the value masked" }));
   } else {
     card.append(el("p", "note sd-nocontext", ctx.note));
@@ -51,9 +55,45 @@ function places(s) {
   return box;
 }
 
+function valueBox(s) {
+  const box = el("div", "sd-value");
+  if (!s.value) {
+    box.append(el("p", "note", "The full value is stored from the next scan that reads it (this secret was found before values were kept)."));
+    return box;
+  }
+  const code = el("code", "sd-secret", s.value, { "aria-label": "The full value of the secret" });
+  box.append(code, copyButton(s.value, "secret value"));
+  return box;
+}
+
+const LEVEL_WORDS = { admin: "Admin or privilege escalation", sensitive: "Writes or reads of sensitive data", read_only: "Read only", unknown: "Not mapped" };
+
+function accessBox(s) {
+  const a = s.access || {};
+  const rows = [
+    ["Permission level", LEVEL_WORDS[s.access_level] || ""],
+    ["Provider", a.provider || ""],
+    ["Account", a.account || ""],
+    ["Identity", a.identity || ""],
+    ["Identity type", a.access_type || ""],
+    ["Resources it reaches", a.resources ? String(a.resources) : ""],
+    ["Kingfisher risk", a.risk || ""],
+    ["Scopes", (a.scopes || []).join(", ")],
+  ];
+  const counts = a.counts || {};
+  const perms = a.permissions || {};
+  [["admin", "Admin"], ["privilege_escalation", "Privilege escalation"], ["risky", "Risky"], ["read_only", "Read only"]].forEach(([k, label]) => {
+    if (counts[k]) rows.push([`${label} (${counts[k]})`, (perms[k] || []).join(", ")]);
+  });
+  const dl = el("dl", "supplier-kv");
+  rows.filter(([, v]) => v).forEach(([k, v]) => dl.append(el("dt", "", k), el("dd", "", v)));
+  return dl;
+}
+
 function facts(s) {
   const rows = [
     ["Status", STATUS_WORDS[s.status] || s.status],
+    ["Verdict", s.verdict || ""],
     ["Assigned to", s.assignee ? memberLabel(s.assignee) : "No one"],
     ["First seen", shortDate(s.first_seen)],
     ["Last seen", shortDate(s.last_seen)],
@@ -91,10 +131,10 @@ function actions(slug, id, s, reload) {
   box.append(row, help, field("Note", note));
   box.append(assignRow(slug, id, s, reload));
   const v = s.validation_available;
-  if (v && v.enabled && v.can_switch && !v.blocked_reason) {
-    box.append(button("Validate now", async () => {
+  if (v && v.enabled && !v.blocked_reason) {
+    box.append(button("Check again now", async () => {
       const out = await api("POST", `/api/v1/projects/${encodeURIComponent(slug)}/secrets/${id}/validate`);
-      toast(`Queued: the built-in scanner reads ${out.hosts.length} host${out.hosts.length === 1 ? "" : "s"} again`);
+      toast(`Queued: a Sentinel reads ${out.hosts.length} host${out.hosts.length === 1 ? "" : "s"} again and checks the secret with its provider`);
     }, "btn ghost sm"));
   }
   return box;
@@ -138,7 +178,10 @@ function render(body, slug, id, s, reload) {
   head.append(badge(s.severity, SEV_BADGE[s.severity] || "info"), el("code", "sd-mask", s.masked), el("span", "note", CLASS_WORDS[s.class] || ""));
   body.append(head);
   const ex = s.explain;
+  body.append(section("Value", valueBox(s)));
+  if (s.verdict) body.append(el("p", `sd-verdict ${s.heat || ""}`, s.verdict));
   body.append(section("What was found", el("p", "", ex.what), el("p", "", `${ex.abuse}`)));
+  if (s.status === "live") body.append(section("What it can reach", accessBox(s)));
   body.append(section("Where", el("p", "note", otherPlaces(s)), places(s)));
   body.append(section(`Why it is rated ${s.severity}`, el("p", "", ex.rating), el("p", "note", ex.catalogue), el("p", "note", validationWords(s))));
   body.append(facts(s));

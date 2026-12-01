@@ -69,5 +69,7 @@ def record_exposure(scan, sub, state, version=''):
                      'has no protection if a flaw like it appears again.'),
         remediation='Deny web access to wp-content/upgrade/ at the web server (a WordPress firewall plugin cannot stop this), check that the directory '
                     'is not listable, and update WordPress to 7.1.4 or the fixed release of its branch.',
-        extracted_results=[f'wp-content/upgrade/: {state}'] + ([f'core version: {version}'] if version else []))
+        extracted_results=[f'wp-content/upgrade/: {state}'] + ([f'core version: {version}'] if version else []),
+        request=f'GET {url}', response=('HTTP 200 with a directory listing' if state == LISTING else 'HTTP 200 with an empty page (the directory is served)')
+        + (f'; core version read: {version}' if version else ''))
     return True

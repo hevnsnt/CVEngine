@@ -1,12 +1,14 @@
-"""The secrets inventory over the API and MCP (docs/SECRETS-PLAN.md section 11). No answer ever holds a secret's value: only its mask
-(``AIza…x7Qz``), its kind and where it was seen.
+"""The secrets inventory over the API and MCP (docs/SECRETS-PLAN.md section 11).
 
-* ``list_secrets`` and ``get_secret``: anyone who can read the project (``_all`` lists every project the caller may see).
+* ``list_secrets``: anyone who can read the project (``_all`` lists every project the caller may see). Masked values only (``AIza…x7Qz``).
+* ``get_secret``: one secret for anyone who can see it, with its full ``value`` (decrypted from the inventory; the team copies it to hand to the
+  credential's owner), its access summary, and each place it was found with the text around it and the value marked in it (``snippet``). Each
+  read of a value is written to the audit log (``secrets.reveal``).
 * ``set_secret_status``: a write role (Member and up), audited as ``secrets.status``.
-* ``secrets_settings`` and ``set_secrets_settings``: the project's validation switch (cveFeed.secrets_validation): an Org Admin or App Admin only,
-  with the attestation.
-* ``request_validation``: queues a validating secrets scan of the hosts that serve the secret, by the built-in scanner; Org Admin or App Admin,
-  opt-in projects only, never a bug bounty project. Audited.
+* ``secrets_settings``: whether the project validates (always, except a bug bounty project); ``set_secrets_settings`` is refused (410): there is
+  no switch any more (cveFeed.secrets_validation).
+* ``request_validation``: queues a validating secrets scan of the hosts that serve the secret, on any Sentinel; a write role, never a bug
+  bounty project. Audited.
 * ``secret_rules`` and ``set_secret_rules``: the instance's custom rules and skip lists (cveFeed.secret_rules), App Admins only.
 """
 from django.db.models import Q
@@ -26,7 +28,7 @@ FILTER_STATUSES = ('open', 'quiet', 'all') + catalog.STATUSES
 
 
 def _secret(row):
-    from cveFeed import secrets_inventory
+    from cveFeed import secret_heat, secret_triage, secrets_inventory
     kind = secrets_inventory.kind_of(row)
     return {'id': row.pk, 'provider': row.provider, 'kind': row.kind, 'label': kind.label, 'class': row.klass,
             'class_label': catalog.CLASS_WORDS.get(row.klass, ''), 'catalogued': row.catalogued, 'masked': row.masked, 'length': row.length,
@@ -34,7 +36,10 @@ def _secret(row):
             'counts': catalog.counts(row.status), 'confidence': row.confidence, 'rule_ids': list(row.rule_ids or []),
             'hosts': row.host_count, 'occurrences': row.occurrence_count, 'first_seen': _iso(row.first_seen), 'last_seen': _iso(row.last_seen),
             'validation': {'outcome': row.validation_outcome or None, 'at': _iso(row.validated_at), 'meta': row.validation_meta or {}},
-            'remediation_status': row.remediation_status, 'facts': row.facts or {}}
+            'remediation_status': row.remediation_status, 'facts': row.facts or {},
+            # the secret's own heat and its one-line verdict (cveFeed.secret_heat): active with broad access is fire, other active is smoke
+            'heat': secret_heat.heat(row.status, row.klass, row.severity, row.access, row.validation_meta)[0], 'verdict': secret_heat.verdict(row),
+            'access_level': secret_triage.level(row.access, row.validation_meta) if row.status == 'live' else None}
 
 
 def _filtered(qs, params):
@@ -61,6 +66,12 @@ def _filtered(qs, params):
         qs = qs.filter(severity=inverse[params['severity']])
     if params.get('host'):
         qs = qs.filter(occurrences__host=params['host'].strip().lower(), occurrences__retired_at__isnull=True).distinct()
+    if params.get('source'):
+        try:
+            source_id = int(params['source'])
+        except (TypeError, ValueError):
+            raise ApiError(400, 'source must be the id of a connected source')
+        qs = qs.filter(occurrences__source_connection_id=source_id, occurrences__retired_at__isnull=True).distinct()
     if params.get('q'):
         q = params['q'].strip()
         qs = qs.filter(Q(provider__icontains=q) | Q(kind__icontains=q) | Q(masked__icontains=q) | Q(occurrences__host__icontains=q)
@@ -83,18 +94,33 @@ def list_secrets(ctx, slug, params):
     return page
 
 
+MAX_PLACES = 20
+
+
 def _add_where(rows):
-    """Each listed secret says where it is served now (its newest live occurrence: URL, line, source), one query for the page: the list says where
-    to look without opening the secret."""
+    """Each listed secret says where it is served now (its newest live occurrence: URL, line, source) and every place it is in (``places``: a
+    host, or the repository, image, bucket, issues or pages of a connected source, cveFeed.sources.place_of), one query for the page: the list
+    says where to look without opening the secret, and the Secrets page groups by place."""
+    from cveFeed import sources
     from cveFeed.models import SecretOccurrence
     if not rows:
         return
-    first = {}
+    first, places = {}, {}
     for o in (SecretOccurrence.objects.filter(finding_id__in=[r['id'] for r in rows], retired_at__isnull=True)
-              .order_by('finding_id', '-last_seen', 'id').values('finding_id', 'url', 'line', 'source')):
-        first.setdefault(o['finding_id'], {'url': o['url'], 'line': o['line'], 'source': o['source']})
+              .order_by('finding_id', '-last_seen', 'id')
+              .values('finding_id', 'url', 'line', 'source', 'host', 'locator', 'source_connection_id', 'source_connection__kind',
+                      'source_connection__label')):
+        kind = o['source_connection__kind'] or ''
+        place, name = sources.place_of(kind, o['source_connection__label'] or '', o['locator'] or {}, o['host'])
+        first.setdefault(o['finding_id'], {'url': o['url'], 'line': o['line'], 'source': o['source'], 'place': place, 'place_name': name,
+                                           'source_id': o['source_connection_id'], 'locator': o['locator'] or {}})
+        found = places.setdefault(o['finding_id'], [])
+        entry = {'type': place, 'name': name, 'source_id': o['source_connection_id']}
+        if entry not in found and len(found) < MAX_PLACES:
+            found.append(entry)
     for r in rows:
         r['where'] = first.get(r['id'])
+        r['places'] = places.get(r['id'], [])
 
 
 def _row(ctx, slug, secret_id, write=False):
@@ -123,14 +149,17 @@ def _explain(row, kind):
             'catalogue': ((f'The rule ({rules}) is in the secrets catalogue, so it is rated by what it is.' if row.catalogued else
                            f'The rule ({rules}) is not in the secrets catalogue. Until a person reviews it, it is treated as a server secret of medium '
                            'severity: mark it as an intended public key if it is meant to be public, or a false positive if it is not a secret.')),
-            'validated': ({'done': True, 'words': f'Validated: the provider answered "{row.validation_outcome.replace("_", " ")}".'} if row.validation_outcome
-                          else {'done': False, 'words': 'Not validated: nothing has checked with the provider whether the credential still works.'})}
+            'validated': ({'done': True, 'words': f'Checked with its provider: "{row.validation_outcome.replace("_", " ")}".'} if row.validation_outcome
+                          else {'done': False, 'words': 'Not confirmed by its provider yet: it is checked at the next secrets scan of a host that serves it.'})}
 
 
-def _where(o):
-    """One occurrence for the detail view: where, how it was found, and the masked text around it, or why there is none."""
+def _where(o, row=None):
+    """One occurrence for the detail view: where, how it was found, and the text around it (masked, and ``snippet`` with the value put back for
+    the page to highlight when the caller may see the value), or why there is none."""
+    from cveFeed import secret_triage
     return {'host': o.host, 'url': o.url, 'source': o.source, 'source_label': catalog.SOURCE_WORDS.get(o.source, o.source), 'rule_id': o.rule_id,
-            'line': o.line, 'context': o.context or '',
+            'line': o.line, 'context': o.context or '', 'source_id': o.source_connection_id, 'locator': o.locator or {},
+            'snippet': secret_triage.snippet(o.context, row.masked, row.value) if row is not None else None,
             'context_note': '' if o.context else CONTEXT_MISSING.get(o.source, CONTEXT_MISSING_DEFAULT),
             'first_seen': _iso(o.first_seen), 'last_seen': _iso(o.last_seen), 'retired_at': _iso(o.retired_at), 'finding_id': o.vulnerability_id,
             'scan_id': o.scan_id}
@@ -145,13 +174,19 @@ def _can_write(ctx, slug):
 
 
 def get_secret(ctx, slug, secret_id):
-    """One secret with where it was seen (newest first, at most MAX_OCCURRENCES), why it is rated as it is, how to fix it, the findings it came from
-    and the resources it points at. Never the value."""
-    from cveFeed import secrets_inventory
+    """One secret with its full value (``value``: anyone who can see the finding may copy it, to hand to the credential's owner; ``None`` for a
+    row filed before values were kept, until its next sighting), its access summary, where it was seen (newest first, at most MAX_OCCURRENCES,
+    each with the text around it and the value marked in it), why it is rated as it is, how to fix it, the findings it came from and the
+    resources it points at. Each read of a value is audited (``secrets.reveal``)."""
+    from cveFeed import secret_triage, secrets_inventory
+    from tenancy import audit
     project, _, row = _row(ctx, slug, secret_id)
     kind = secrets_inventory.kind_of(row)
-    occurrences = [_where(o) for o in row.occurrences.order_by('retired_at', '-last_seen', 'id')[:MAX_OCCURRENCES]]
-    return {**_secret(row), 'remediation': kind.remediation, 'docs': kind.docs, 'explain': _explain(row, kind), 'can_write': _can_write(ctx, slug),
+    occurrences = [_where(o, row) for o in row.occurrences.order_by('retired_at', '-last_seen', 'id')[:MAX_OCCURRENCES]]
+    if row.value:
+        audit.record(ctx.user, 'secrets.reveal', f'secret #{row.pk}', org=project.org_id, project=project.slug, secret_id=row.pk, masked=row.masked)
+    return {**_secret(row), 'value': row.value or None, 'access': row.access or {}, 'link': secret_triage.link(project.slug, row.pk),
+            'remediation': kind.remediation, 'docs': kind.docs, 'explain': _explain(row, kind), 'can_write': _can_write(ctx, slug),
             'assignee': _user_brief(row.assignee), 'status_actions': list(STATUS_ACTIONS),
             'status_by': _user_brief(row.status_by), 'status_at': _iso(row.status_at), 'status_note': row.status_note,
             'occurrence_list': occurrences,
@@ -200,11 +235,8 @@ def set_secret_status(ctx, slug, secret_id, body):
 
 def _validation_state(ctx, project):
     from cveFeed import secrets_validation
-    row = secrets_validation.settings_row(project.pk)
-    return {'enabled': bool(row and row.secrets_validation), 'blocked_reason': secrets_validation.blocked_reason(project.pk),
-            'bounty_project': secrets_validation.bounty_project(project.pk), 'can_switch': secrets_validation.can_switch(ctx.user, project),
-            'by': _user_brief(row.secrets_validation_by) if row else None, 'at': _iso(row.secrets_validation_at) if row else None,
-            'attestation': secrets_validation.ATTESTATION, 'rules': sorted(secrets_validation.allowlist()['rules'])}
+    return {'enabled': secrets_validation.enabled_for(project.pk), 'always_on': True, 'blocked_reason': secrets_validation.blocked_reason(project.pk),
+            'bounty_project': secrets_validation.bounty_project(project.pk), 'any_sentinel': True}
 
 
 def secrets_settings(ctx, slug):
@@ -213,41 +245,27 @@ def secrets_settings(ctx, slug):
 
 
 def set_secrets_settings(ctx, slug, body):
-    """``{validation: {enabled: true, attestation: "<the text, word for word>"}}`` or ``{validation: {enabled: false}}``; Org Admin or App Admin."""
-    from cveFeed import secrets_validation
-    require_write_token(ctx)
-    project, _ = get_one_project(ctx, slug, write=True)
-    wanted = (body or {}).get('validation') if isinstance(body, dict) else None
-    if not isinstance(wanted, dict) or not isinstance(wanted.get('enabled'), bool):
-        raise ApiError(400, 'send {validation: {enabled: true|false, attestation}}')
-    if wanted['enabled'] and ctx.token is not None:  # an API token or MCP call: validation sends the secrets it found to their provider, so only a person switches it on
-        raise ApiError(403, 'switching secret validation on sends the secrets found to their provider, so only a person does it, in the web interface (the attestation is theirs to give); a token may switch it off')
-    try:
-        secrets_validation.switch(project, ctx.user, wanted['enabled'], wanted.get('attestation') or '')
-    except secrets_validation.SwitchError as exc:
-        raise ApiError(403 if 'only an' in str(exc) else 400, str(exc))
-    return secrets_settings(ctx, slug)
+    """Refused: every found credential is checked by default (except in a bug bounty project), so there is no switch."""
+    get_one_project(ctx, slug, write=True)
+    raise ApiError(410, 'secret checks are always on: every credential a scan finds is checked with its provider (a bug bounty project never is)')
 
 
 def request_validation(ctx, slug, secret_id):
-    """Queue a validating secrets scan of the hosts that serve this secret now (the built-in scanner reads them again and checks what it finds with
-    the allow-listed validators). Org Admin or App Admin, for a project that opted in; refused for a bug bounty project, for a secret whose rules
-    have no allow-listed validator, and while no built-in scanner takes the kind."""
+    """Queue a validating secrets scan of the hosts that serve this secret now (a Sentinel reads them again and checks what it finds with
+    Kingfisher's validators). A write role; refused for a bug bounty project, for a secret closed as a publishable key, and while no Sentinel
+    takes the kind."""
     from agentapi import sentinel_broker
-    from cveFeed import secrets_validation
+    from cveFeed import secret_triage, secrets_validation
     from cveFeed.tasks import secrets_validate_hosts
     require_write_token(ctx)
     project, _, row = _row(ctx, slug, secret_id, write=True)
-    if not secrets_validation.can_switch(ctx.user, project):
-        raise ApiError(403, 'only an Org Admin of this organization or an App Admin can ask for a validation')
     reason = secrets_validation.blocked_reason(project.pk)
     if reason:
         raise ApiError(409, reason)
-    allowed = set(secrets_validation.allowlist()['rules'])
-    if not any(r in allowed or r == 'betterleaks.aws-secret-access-key' for r in row.rule_ids or ()):
-        raise ApiError(409, 'no rule that found this secret has a reviewed read-only validator')
-    if not sentinel_broker.any_scanner_for(project, 'secrets_scan', builtin_only=True):
-        raise ApiError(409, 'the built-in scanner is not running the secrets scan: validation happens there only')
+    if row.klass == 'P' and not secret_triage.checkable_publishable(row.rule_ids):
+        raise ApiError(409, 'a publishable key (a browser key meant to be embedded) has no check at its provider: restrict or rotate it there')
+    if not sentinel_broker.any_scanner_for(project, 'secrets_scan'):
+        raise ApiError(409, 'no Sentinel is running the secrets scan for this project')
     hosts = sorted(set(row.occurrences.filter(retired_at__isnull=True).values_list('host', flat=True)))[:25]
     if not hosts:
         raise ApiError(409, 'the secret is not served anywhere now')

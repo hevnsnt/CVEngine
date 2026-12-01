@@ -18,6 +18,7 @@ if [ -e "$STUB_DIR/old_image" ]; then case " $* " in
   *" exec -T celery celery "*|*" exec -T web python3 manage.py shell "*) echo "ModuleNotFoundError: No module named 'cvengine_scanner'" >&2; exit 2;;
 esac; fi
 case " $* " in
+  *" ps --filter label=com.docker.compose.project="*) echo "$*" >> "$STUB_DIR/project_ps"; cat "$STUB_DIR/project_ps_ports" 2>/dev/null; exit 0;;
   *" ps --format "*) cat "$STUB_DIR/docker_ps_ports" 2>/dev/null; exit 0;;
   *" ps -a --filter "*) if [ -f "$STUB_DIR/running_config_files" ]; then echo abc123; fi; exit 0;;
   *" inspect -f "*) case "$*" in
@@ -752,6 +753,45 @@ class UpdateLayoutAndScanTests(UpdateScriptCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('an unknown process already holds it', result.stderr)
         self.assertFalse(any(' build ' in c for c in self.calls()))
+
+    def test_a_port_dockerd_holds_for_this_projects_own_container_is_ours_with_the_userland_proxy_off(self):
+        # "userland-proxy": false in daemon.json: no docker-proxy, dockerd itself holds the published port, and root's ss names it
+        (self.stub / 'config.json').write_text(PROXY_CONFIG % ('443', ''))
+        (self.stub / 'ss_out').write_text('LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("dockerd",pid=1234,fd=40))\n'
+                                          'LISTEN 0 4096 [::]:443 [::]:* users:(("dockerd",pid=1234,fd=41))\n')
+        (self.stub / 'project_ps_ports').write_text('0.0.0.0:443->443/tcp, [::]:443->443/tcp\n')
+        result = self.run_update()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('label=com.docker.compose.project=cvengine', (self.stub / 'project_ps').read_text())
+
+    def test_check_accepts_a_port_dockerd_holds_for_this_project(self):
+        (self.stub / 'web_up').touch()
+        (self.stub / 'config.json').write_text(PROXY_CONFIG % ('443', ''))
+        (self.stub / 'ss_out').write_text('LISTEN 0 4096 *:443 *:* users:(("dockerd",pid=1234,fd=40))\n')
+        (self.stub / 'project_ps_ports').write_text('0.0.0.0:443->443/tcp\n')
+        result = subprocess.run(['bash', 'scripts/update.sh', '--check'], cwd=self.work, env=self.env,
+                                capture_output=True, text=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertNotIn('already holds', result.stdout)
+        self.assertIn('Result: ready', result.stdout)
+
+    def test_a_port_dockerd_holds_for_another_project_still_stops_the_update(self):
+        (self.stub / 'config.json').write_text(PROXY_CONFIG % ('443', ''))
+        (self.stub / 'ss_out').write_text('LISTEN 0 4096 0.0.0.0:443 0.0.0.0:* users:(("dockerd",pid=1234,fd=40))\n')
+        (self.stub / 'project_ps_ports').write_text('127.0.0.1:8000->8000/tcp\n')
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('dockerd (pid 1234) already holds it', result.stderr)
+        self.assertFalse(any(' build ' in c for c in self.calls()))
+
+    def test_a_host_service_on_a_port_the_project_also_publishes_still_stops_the_update(self):
+        # only Docker's own listeners count as ours; a named host process on the port is a stranger even then
+        (self.stub / 'config.json').write_text(PROXY_CONFIG % ('443', ''))
+        (self.stub / 'ss_out').write_text('LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=812,fd=6))\n')
+        (self.stub / 'project_ps_ports').write_text('0.0.0.0:443->443/tcp\n')
+        result = self.run_update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('nginx (pid 812) already holds it', result.stderr)
 
     def test_check_reports_and_changes_nothing(self):
         (self.stub / 'web_up').touch()

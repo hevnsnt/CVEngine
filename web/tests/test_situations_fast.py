@@ -48,17 +48,18 @@ def old_read_items(groups, cap):
 													 kev=bool(r['cve_entry__kev']), product=S.product(r['matched_product']), version=S.clean(r['matched_version'], 40), manual=bool(r['triage__heat_override']),
 													 triage=r['triage__id']))
 	qs = full(S._vuln_rows(list(wanted)))
-	qs = qs.annotate(tier=S._tier_case(Q(triage__validation_status=S.VALIDATION_HIT), Q(triage__heat_override=S.ICE), Q(triage__heat_override__in=(S.FIRE, S.SMOKE)),
-									   Q(disputed=False, heat__gte=S.HEAT_RANK[S.SMOKE]), exposure=S._exposure_q(), hygiene=S._takeover_q()))
+	qs = qs.annotate(tier=S._tier_case(Q(triage__validation_status=S.VALIDATION_HIT) | S._observed_q(), Q(triage__heat_override=S.ICE), Q(triage__heat_override__in=(S.FIRE, S.SMOKE)),
+									   Q(disputed=False, heat__gte=S.HEAT_RANK[S.SMOKE]), exposure=S._exposure_q()))  # an observed exposure is proven (audit item 4)
 	for r in S._windowed(qs, wanted, cap).values('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'triage__heat_override', 'triage__id'):
-		what = 'database' if r['source'] == S.SOURCE_DB else 'dns' if r['tier'] in (S.EXPOSURE, S.HYGIENE) else 'finding'
+		what = 'database' if r['source'] == S.SOURCE_DB else 'dns' if (r['name'] or '').lower().startswith(S.DANGLING_NAMES) and r['tier'] in (S.PROVEN, S.EXPOSURE, S.HYGIENE) else 'finding'
 		items[(r['pid'], r['lname'])].append(S._item('vulnerability', r['pk'], r['name'], r['tier'], r['sev'], r['heat'], r['first'], what,
 													 manual=bool(r['triage__heat_override']), triage=r['triage__id']))
 	for r in S._windowed(S._hygiene(list(wanted)), wanted, cap).values('pk', 'pid', 'lname', 'tier', 'sev', 'first', 'title', 'check_name'):
-		what = S.HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == S.HYGIENE else 'admin' if r['tier'] == S.EXPOSURE else 'hygiene'
+		what = (S.HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == S.HYGIENE else 'admin' if r['tier'] == S.EXPOSURE
+				else S.OBSERVED_HYGIENE.get(r['check_name'], 'hygiene') if r['tier'] == S.PROVEN else 'hygiene')
 		items[(r['pid'], r['lname'])].append(S._item('hygiene', r['pk'], r['title'], r['tier'], r['sev'], 0, r['first'], what, check=r['check_name']))
 	qs = S._secrets(list(wanted)).filter(S._host_filter(wanted)).order_by('pid', 'lname', '-finding__severity', 'finding_id').values(
-		'pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first').distinct()
+		'pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first', 'tier').distinct()
 	seen, per_host = set(), defaultdict(int)
 	for r in qs:
 		key = (r['pid'], r['lname'])
@@ -67,7 +68,7 @@ def old_read_items(groups, cap):
 		seen.add((key, r['finding_id']))
 		per_host[key] += 1
 		label = ' '.join(filter(None, [S.clean(r['finding__provider'], 40) or S.clean(r['finding__kind'], 40), 'secret', S.clean(r['finding__masked'], 40)]))
-		items[key].append(S._item('secret', r['finding_id'], label, S.HYGIENE, r['sev'], 0, r['first'], 'secret'))
+		items[key].append(S._item('secret', r['finding_id'], label, r['tier'], r['sev'], 0, r['first'], 'secret'))
 	for (_pid, lname), rows_ in items.items():
 		for i in rows_:
 			i['on'] = lname  # the name each finding is stored under, which an item carries since the email names it
@@ -99,7 +100,7 @@ class Rich(Seeded):
 		cls.match(cls.alias, cves[0])
 		for i in range(14):
 			cls.finding(cls.many, (1, 2, 3, 4)[i % 4], f'Finding {i:02d}', source='nuclei')
-		cls.finding(cls.many, 4, 'Dangling NS record', source='bbot')  # high: someone can take it over (high hygiene)
+		cls.finding(cls.many, 4, 'Dangling NS record', source='bbot')  # high: someone can take it over (proven)
 		cls.finding(cls.many, 2, 'Dangling CNAME record', source='bbot')  # exposure
 		cls.finding(cls.many, 4, 'Open Redis', source='db_exposure')
 		for check, sev in (('tls_expired', 3), ('dmarc_missing', 2), ('spf_allow_all', 2), ('cleartext_telnet', 3), ('hsts_missing', 1)):
@@ -145,7 +146,8 @@ class EquivalenceTests(Rich):
 			rows = situations._ranking_values(kind, situations._sources(self.ids(), disputed, tiers=False)[kind], disputed)
 			self.assertEqual({r['pk']: r['tier'] for r in rows}, sql, kind)
 		tiers = {r['tier'] for kind in ('match', 'vulnerability') for r in situations._ranking_values(kind, situations._sources(self.ids(), disputed, tiers=False)[kind], disputed)}
-		self.assertEqual(tiers, {situations.PROVEN, situations.LIKELY, situations.HYGIENE, situations.EXPOSURE, situations.MINOR})
+		# a takeover-able dangling record is proven now (audit item 4), so no match or scanner finding is high hygiene
+		self.assertEqual(tiers, {situations.PROVEN, situations.LIKELY, situations.EXPOSURE, situations.MINOR})
 
 	def test_the_host_counts_are_the_grouped_queries(self):
 		ids, disputed = self.ids(), situations.disputed_ids()

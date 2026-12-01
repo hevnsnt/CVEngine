@@ -35,6 +35,8 @@ import { STORED, canDiscover, defaultChoice, discoverBody, discoverHint, discove
 import { suppliersPage } from "/staticfiles/cve/suppliers.js";
 import { situationsPage } from "/staticfiles/cve/situations.js";
 import { secretsPage } from "/staticfiles/cve/secrets.js";
+import { sourcesPage, targetsTabs } from "/staticfiles/cve/sources.js";
+import { targetsTab } from "/staticfiles/cve/sources-logic.js";
 import { scoreList } from "/staticfiles/cve/score-detail.js";
 import { openSecret } from "/staticfiles/cve/secret-panel.js";
 import * as FG from "/staticfiles/cve/finding-groups-logic.js";
@@ -1696,7 +1698,7 @@ function renderFinding(d, cfg, row) {
       : scriptOnly
         ? fold("Script read", "The library file cvENGINE fetched and read itself")
         : fold("Request and response", "The exact exchange the scanner matched (excerpts)");
-    const EXCERPT_LABEL = { request: "Request (excerpt)", response: "Response (excerpt)", script_url: "Script fetched", banner: "Banner (excerpt)", testssl_output: "testssl.sh output" };
+    const EXCERPT_LABEL = { request: "Request (excerpt)", response: "Response (excerpt)", script_url: "Script fetched", banner: "Banner (excerpt)", testssl_output: "testssl.sh output", curl_command: "Reproduce with curl (credentials redacted)", oast_request: "Out-of-band callback the target made", oast_response: "Interactsh answer to the callback" };
     excerpts.forEach(([k, v]) => requestFold.body.append(excerpt(EXCERPT_LABEL[k] || k, v)));
   }
 
@@ -2698,9 +2700,11 @@ function globalScanControl() {
 const pages = {
   async targets(mount) {
     if (ALL) return allTargets(mount);
+    // the Code and storage tab: the project's connected sources (static/cve/sources.js)
+    if (targetsTab(location.search) === "sources") return sourcesPage(mount, { slug, base });
     const tools = el("div", "tools");
     const q = searchBox("Search targets", () => reload());
-    tools.append(q);
+    tools.append(q, targetsTabs("targets", slug));
     mount.append(tools);
     const post = (path, body) => api("POST", `${base}/${path}`, body);
     const signIns = await loadSignIns(base); // null unless the viewer is an App Admin or the organization's admin
@@ -4426,11 +4430,11 @@ const pages = {
     // closed: fixed, accepted risk and false positive together; false positive alone, to review those decisions
     const status = picker(
       "Status",
-      [["actionable", "Actionable"], ["closed", "Closed"], ["false_positive", "False positive"], ...RT.FILTERS, ["all", "Everything"]],
+      [["actionable", "Actionable"], ["review", "Needs review"], ["closed", "Closed"], ["false_positive", "False positive"], ...RT.FILTERS, ["all", "Everything"]],
       countOf((key) => ({ status: key })),
       () => reload(),
     );
-    const ALLOWED = { type: ["all", "cve", "scanner", "hygiene"], severity: ["all", "critical", "high", "medium", "low", "info"], status: ["actionable", "closed", "false_positive", ...RT.FILTERS.map(([key]) => key), "all"] };
+    const ALLOWED = { type: ["all", "cve", "scanner", "hygiene"], severity: ["all", "critical", "high", "medium", "low", "info"], status: ["actionable", "review", "closed", "false_positive", ...RT.FILTERS.map(([key]) => key), "all"] };
     const FINDING_DEFAULTS = { type: "all", severity: "all", status: "actionable", host: "", internal: "", kev: "", ai: "", alert: "", ids: "", group: FG.BY_PRODUCT };
     const setPicker = (p, key, value) => {
       p.value = value;
@@ -5022,6 +5026,23 @@ pages.activity = function activity(mount) {
   list.start();
 };
 
+const INVENTORY_KIND = {
+  azure_tenant: "Azure tenant",
+  affiliate_domain: "Affiliate domain",
+  storage_bucket: "Storage bucket",
+  code_repository: "Code repository",
+  email: "Email address",
+  asn: "Network (ASN)",
+};
+
+// One line from an inventory item's detail: the names and domains of a tenant, a bucket's provider, a repository's type, an ASN's name and ranges.
+function inventoryDetail(detail) {
+  return Object.entries(detail || {})
+    .filter(([, v]) => (Array.isArray(v) ? v.length : v))
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.slice(0, 5).join(", ") + (v.length > 5 ? ` and ${v.length - 5} more` : "") : v}`)
+    .join("; ");
+}
+
 pages.scan = async function scanDetail(mount) {
   const scanBase = `${base}/scans/${root.dataset.scan}`;
   const tabs = el("div", "tools", null, { role: "tablist" });
@@ -5055,6 +5076,18 @@ pages.scan = async function scanDetail(mount) {
         ], [["Export endpoints", "endpoints"]]),
     },
     findings: { label: "Findings", open: findings },
+    inventory: {
+      // what discovery learned about the organization that is not a host: its tenant, affiliate domains, buckets, repositories, emails, ASNs
+      label: "Inventory",
+      open: (m) =>
+        listTab(m, "inventory", "Search inventory", [
+          { label: "Kind", render: (r) => INVENTORY_KIND[r.kind] || r.kind },
+          { label: "Value", render: (r) => r.value },
+          { label: "Detail", render: (r) => inventoryDetail(r.detail) || "-" },
+          { label: "Found by", render: (r) => r.module || "-" },
+          { label: "Last seen", render: (r) => shortDate(r.last_seen) },
+        ]),
+    },
     activity: {
       label: "Activity",
       open: (m) =>

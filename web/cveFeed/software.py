@@ -31,7 +31,7 @@ def tool(key, name, url, group, version, license, purpose, where='sentinel', opt
 # The Sentinel commit the Sentinel versions below were read from (its Dockerfile and requirements.txt). tests/test_about_page.py holds it equal to
 # the floor commit of scanner.lock.json and to the sha web/requirements.txt pins: raising the floor means reading the Sentinel's pins again, then changing this line.
 # (The built-in scanner image follows the newest published build; the page says what it was read at, not that it runs exactly this.)
-SENTINEL_PINS_COMMIT = 'd0b145e28d9bfd051d58431c3b501321f70f6c51'
+SENTINEL_PINS_COMMIT = 'aa09b227984ec5befee1c189c0d74cfcced66572'
 
 GH = 'https://github.com/'
 # NPSL section 6: a system that runs Nmap for its users says so, with a link to nmap.org (the About page, the How it works page, THIRD-PARTY.md, README.md)
@@ -43,19 +43,23 @@ SENTINEL_REQUIREMENTS = 'sentinel:requirements.txt'
 TOOLS = [
     # -- Scanners and tools -------------------------------------------------------------------------------------------------------------------------
     tool('nmap', 'nmap', 'https://nmap.org', 'scanners', '7.993', 'Nmap Public Source License 0.95',
-         'Service and OS fingerprinting, and the UDP exposure sweep. ' + NMAP_NOTICE + ' (https://nmap.org)', pins=[(SENTINEL_DOCKERFILE, r'ARG NMAPVERSION=([0-9.]+)')]),
+         'Service and OS fingerprinting with industrial (Modbus, S7, EtherNet/IP, Niagara Fox, FINS, PC Worx, IEC 104, IEC 61850, HART-IP), '
+         'DICOM, NFS, X11, VNC, Java RMI and LDAP scripts, and the UDP exposure sweep (open resolver, BACnet, KNX). ' + NMAP_NOTICE + ' (https://nmap.org)', pins=[(SENTINEL_DOCKERFILE, r'ARG NMAPVERSION=([0-9.]+)')]),
     tool('naabu', 'naabu', GH + 'projectdiscovery/naabu', 'scanners', '2.7.0', 'MIT', 'Full-port discovery ahead of nmap',
          pins=[(SENTINEL_DOCKERFILE, r'ARG NAABU_VERSION=([0-9.]+)')]),
     tool('nuclei', 'nuclei', GH + 'projectdiscovery/nuclei', 'scanners', '3.11.1', 'MIT',
-         'Vulnerability scanning, CVE tests and the syntax check of AI-written templates, on the Sentinel only',
+         'Vulnerability scanning, CVE tests and the syntax check of AI-written templates, on the Sentinel only. Out-of-band (OAST) templates are on: they '
+         'call back to ProjectDiscovery\'s public interactsh servers by default, or to your own with CVENGINE_INTERACTSH_SERVER',
          pins=[(SENTINEL_DOCKERFILE, r'ARG NUCLEI_VERSION=([0-9.]+)')]),
     tool('nuclei-templates', 'nuclei-templates', GH + 'projectdiscovery/nuclei-templates', 'scanners', 'v10.5.3', 'MIT',
          'The community template library, a pinned release baked into the Sentinel image. A Sentinel runs only the files the template index of its library '
          'records with their sha256 and approves under the policy; the server keeps no copy and reads that index', pins=[(SENTINEL_DOCKERFILE, r'ARG NUCLEI_TEMPLATES_VERSION=(v[0-9.]+)')]),
     tool('testssl', 'testssl.sh', GH + 'testssl/testssl.sh', 'scanners', '3.2.5', 'GPL-2.0 (a separate program, never linked)',
-         'TLS audit: protocols, ciphers and the named TLS vulnerabilities', pins=[(SENTINEL_DOCKERFILE, r'ARG TESTSSL_VERSION=([0-9.]+)')]),
+         'TLS audit: protocols, ciphers, the named TLS vulnerabilities, and the certificate (chain of trust, host name match, revocation, '
+         'signature hash); STARTTLS on SMTP, IMAP, POP3, FTP, LDAP, XMPP, PostgreSQL, MySQL, NNTP, Sieve, LMTP and IRC', pins=[(SENTINEL_DOCKERFILE, r'ARG TESTSSL_VERSION=([0-9.]+)')]),
     tool('wpscan', 'WPScan', GH + 'wpscanteam/wpscan', 'scanners', '4.2.1', 'WPScan Public Source License',
-         'WordPress core, plugin and theme checks (free for testing your own systems; a commercial license is needed for managed or hosted use). '
+         'WordPress core, plugin and theme checks, vulnerable plugins and themes probed in mixed detection mode (free for testing your own systems; '
+         'a commercial license is needed for managed or hosted use). '
          'A hosted install turns it off with CVENGINE_HOSTED_LICENSE_SAFE=1',
          pins=[(SENTINEL_DOCKERFILE, r'ARG WPSCAN_VERSION=([0-9.]+)')]),
     tool('wafw00f', 'wafw00f', GH + 'EnableSecurity/wafw00f', 'scanners', '2.4.2', 'BSD-3-Clause', 'Names the firewall in front of a web host',
@@ -72,23 +76,33 @@ TOOLS = [
     tool('badsecrets', 'badsecrets', GH + 'blacklanternsecurity/badsecrets', 'scanners', '1.3.0', 'AGPL-3.0 (the license file it ships; its package metadata says GPL-3.0; a separate program, never imported)',
          'bbot\'s known-weak-secret module (web framework signing keys), installed with bbot', pins=[(SENTINEL_DOCKERFILE, r'ARG BADSECRETS_VERSION=([0-9.]+)')]),
     tool('gowitness', 'gowitness', GH + 'sensepost/gowitness', 'scanners', '3.2.2', 'GPL-3.0',
-         'Older discovery-time screenshots, run by bbot; built from source with current Go dependencies (the host page falls back to them)',
+         'Older discovery-time screenshots, run by bbot; built from source with current Go dependencies, and rendering with the same pinned '
+         'Chromium headless shell as the screenshot stage (the host page falls back to them)',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOWITNESS_VERSION=([0-9.]+)')]),
+    tool('trufflehog', 'TruffleHog', GH + 'trufflesecurity/trufflehog', 'scanners', '3.100.1', 'AGPL-3.0 (a separate program bbot starts)',
+         'Checks every page discovery fetches, and the code repositories, container images and Postman collections it downloads, for secrets, and '
+         'confirms each with its issuer; run by bbot in the standard and deep discoveries, built from source with current Go dependencies',
+         pins=[(SENTINEL_DOCKERFILE, r'ARG TRUFFLEHOG_VERSION=([0-9.]+)')]),
+    tool('fingerprintx', 'fingerprintx', GH + 'praetorian-inc/fingerprintx', 'scanners', '1.1.19', 'Apache-2.0',
+         'Names the service on an open port that is not a web port (RDP, SSH, databases and the like), run by bbot in the standard and deep '
+         'discoveries; built from source with current Go dependencies', pins=[(SENTINEL_DOCKERFILE, r'ARG FINGERPRINTX_VERSION=([0-9.]+)')]),
     tool('trajan', 'Trajan', GH + 'praetorian-inc/trajan', 'scanners', '1.0.2', 'Apache-2.0',
          'Looks for CI/CD pipeline misconfigurations in deep (kitchen-sink) discovery, run by bbot; built from source with current Go dependencies',
          pins=[(SENTINEL_DOCKERFILE, r'ARG TRAJAN_VERSION=([0-9.]+)')]),
-    tool('kingfisher', 'Kingfisher', GH + 'mongodb/kingfisher', 'scanners', '2.19.1', 'Apache-2.0',
+    tool('kingfisher', 'Kingfisher', GH + 'mongodb/kingfisher', 'scanners', '2.20.0', 'Apache-2.0',
          'Finds exposed secrets in pages and scripts, on the Sentinel only (the `secrets_scan` kind)', pins=[(SENTINEL_DOCKERFILE, r'ARG KINGFISHER_VERSION=([0-9.]+)')]),
     tool('sshamble', 'sshamble', GH + 'runZeroInc/sshamble', 'scanners', '0.5.1', 'BSD-2-Clause',
-         'Reads an SSH service\'s own handshake (banner, host keys, algorithms) and checks the host keys against the badkeys blocklist. Only that one host key '
-         'check runs: it never submits a credential', pins=[(SENTINEL_DOCKERFILE, r'ARG SSHAMBLE_VERSION=([0-9.]+)')]),
+         'Reads an SSH service\'s own handshake (banner, host keys, algorithms), checks the host keys against the badkeys blocklist, and runs the '
+         'pre-authentication bypass checks (skip-auth and its variants, RouterOS CVE-2026-67279 and CVE-2026-86060, sshhole, CoreOS PAM permit): it '
+         'stops at the first session, types nothing into it, and never sends a credential of anyone\'s choosing', pins=[(SENTINEL_DOCKERFILE, r'ARG SSHAMBLE_VERSION=([0-9.]+)')]),
     tool('badkeys-data', 'badkeys blocklist data', 'https://badkeys.info', 'scanners', '', 'Unknown (the badkeys software is MIT; no license for the data is stated)',
          'Known-weak SSH host keys. The Sentinel refreshes it daily with `sshamble badkeys-update`; turn that off with CVENGINE_BADKEYS_REFRESH=0 on an air-gapped Sentinel'),
     tool('playwright', 'Playwright', GH + 'microsoft/playwright-python', 'scanners', '1.65.2', 'Apache-2.0',
-         'Drives the headless Chromium that takes the screenshot of every web page of every host, in the Sentinel image',
+         'Drives the headless Chromium that takes the screenshot of every web page of every host and records the origin of every script it loads '
+         '(a supply-chain inventory), in the Sentinel image',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^playwright==([0-9.]+)')]),
     tool('chromium', 'Chromium (Playwright headless shell)', 'https://www.chromium.org/', 'scanners', '159.0.8154.6',
-         'BSD-3-Clause, plus the licenses of what it bundles', 'The browser behind the screenshots, pinned to the build Playwright 1.65.1 drives',
+         'BSD-3-Clause, plus the licenses of what it bundles', 'The browser behind the screenshots, pinned to the build Playwright 1.65.1 drives; bbot\'s gowitness renders with it too',
          pins=[(SENTINEL_DOCKERFILE, r'ARG PLAYWRIGHT_CHROMIUM_VERSION=([0-9.]+)')]),
     tool('aardwolf', 'aardwolf', GH + 'skelsec/aardwolf', 'scanners', '0.2.17', 'MIT', 'The headless RDP client behind the login-screen screenshot',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^aardwolf==([0-9.]+)')]),
@@ -100,22 +114,23 @@ TOOLS = [
          'The GMP client library behind the OpenVAS add-on, in the Sentinel image (the server image no longer installs it)',
          pins=[(SENTINEL_REQUIREMENTS, r'(?m)^python-gvm==([0-9.]+)')]),
     tool('go', 'Go toolchain', 'https://go.dev', 'scanners', '1.27.4', 'BSD-3-Clause',
-         'Builds nuclei, naabu, sshamble, gowitness and trajan from source in a build stage of the Sentinel image, every Go module at or above a '
+         'Builds nuclei, naabu, sshamble, gowitness, trajan, trufflehog and fingerprintx from source in a build stage of the Sentinel image, every Go module at or above a '
          'fixed-CVE floor (the ARG GO_DEPENDENCY_FLOOR= list); no Go is in the final image',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOVERSION=([0-9.]+)')]),
     tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.104.7', 'BSD-3-Clause',
          'The optional sidecar that joins a tailnet so scans can reach it', where='server', optional='COMPOSE_PROFILES=tailscale',
          pins=[('docker-compose.yml', r'tailscale/tailscale:v([0-9.]+)')]),
     # -- OpenVAS add-on -----------------------------------------------------------------------------------------------------------------------------
-    tool('gvmd', 'gvmd', GH + 'greenbone/gvmd', 'greenbone', 'stable (latest, not pinned)', 'AGPL-3.0-or-later (with gvm-libs, GPL-2.0-or-later)',
+    tool('gvmd', 'gvmd', GH + 'greenbone/gvmd', 'greenbone', '26.43.0', 'AGPL-3.0-or-later (with gvm-libs, GPL-2.0-or-later)',
          'The vulnerability manager; cvENGINE drives it over GMP', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
-    tool('ospd-openvas', 'ospd-openvas', GH + 'greenbone/ospd-openvas', 'greenbone', 'stable (latest, not pinned)', 'AGPL-3.0-or-later',
+    tool('ospd-openvas', 'ospd-openvas', GH + 'greenbone/ospd-openvas', 'greenbone', '22.10.6 (stable: Greenbone publishes no version tag for it)', 'AGPL-3.0-or-later',
          'The scanner wrapper; the only container there with NET_RAW and NET_ADMIN', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
     tool('openvas-scanner', 'openvas-scanner (with openvasd and the notus service)', GH + 'greenbone/openvas-scanner', 'greenbone',
-         'stable (latest, not pinned)', 'GPL-2.0 (its Rust parts GPL-2.0-or-later)', 'The scan engine', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
-    tool('pg-gvm', 'pg-gvm', GH + 'greenbone/pg-gvm', 'greenbone', 'stable (latest, not pinned)', 'GPL-3.0 (PostgreSQL itself: PostgreSQL License)',
+         '23.52.14', 'GPL-2.0 (its Rust parts GPL-2.0-or-later)', 'The scan engine, over every IANA TCP and UDP port but the print ports; its Host '
+         'Details (OS and application CPEs) are a second software inventory', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
+    tool('pg-gvm', 'pg-gvm', GH + 'greenbone/pg-gvm', 'greenbone', '22.6.19', 'GPL-3.0 (PostgreSQL itself: PostgreSQL License)',
          'The PostgreSQL database of the OpenVAS add-on, with pg-gvm-migrator for upgrades', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
-    tool('greenbone-redis', 'Redis (Greenbone redis-server image)', 'https://greenbone.github.io/docs/latest/', 'greenbone', 'stable (latest, not pinned)',
+    tool('greenbone-redis', 'Redis (Greenbone redis-server image)', 'https://greenbone.github.io/docs/latest/', 'greenbone', 'v1.1.2',
          'Unknown (the license of the Redis version Greenbone ships; not read from the image)', 'The scanner\'s cache', optional='COMPOSE_PROFILES=openvas on a Sentinel'),
     tool('greenbone-feed', 'Greenbone feed data',
          'https://greenbone.github.io/docs/latest/', 'greenbone', 'community (moving tag); gpg-data follows stable',

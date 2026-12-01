@@ -177,7 +177,9 @@ def collect(inv, sub, fix_lookup=None):
             for name in component['names']:
                 token = correlation._norm(name)
                 details = {}
-                for cve, product, in_range in correlation._match_candidates(name, ver, token, view, cve_by_id, details=details):
+                # an operating system package: the distribution's own release, never a fingerprinted product's (RELEASE_PACKAGES)
+                for cve, product, in_range in correlation._match_candidates(name, ver, token, view, cve_by_id, details=details,
+                                                                            os_package=True):
                     if in_range is not True:
                         continue
                     row = _row(inv, sub, component, ver, cve, product, details.get(cve.id, {}), local, fix_lookup)

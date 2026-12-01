@@ -18,7 +18,9 @@ from agentapi import host_export_one
 from agentapi import host_manage as hosts
 from agentapi import report_subscriptions as subscriptions
 from agentapi import saved_search as saved
+from agentapi import secret_export
 from agentapi import secrets_api
+from agentapi import sources_api
 from agentapi import inventory
 from agentapi import reports
 from agentapi import sentinel_broker as sentinels
@@ -238,6 +240,10 @@ TOOLS = [
      lambda c, a: svc.list_scan_endpoints(c, a.get('project'), int(a['scan_id']), a), False),
     ('list_scan_vulnerabilities', 'Findings from one scan.', _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}, 'severity': {'type': 'string'}}), ['project', 'scan_id']),
      lambda c, a: svc.list_scan_vulnerabilities(c, a.get('project'), int(a['scan_id']), a), False),
+    ('list_scan_inventory', 'The organization inventory items discovery found for one scan target: Azure tenant, affiliate domains, storage buckets, code repositories and images, email addresses, ASNs.',
+     _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}, 'q': {'type': 'string'},
+                          'kind': {'type': 'string', 'enum': ['azure_tenant', 'affiliate_domain', 'storage_bucket', 'code_repository', 'email', 'asn']}}), ['project', 'scan_id']),
+     lambda c, a: svc.list_scan_inventory(c, a.get('project'), int(a['scan_id']), a), False),
     ('get_scan_activity', 'Task timeline of one scan (what ran, failures).', _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}}), ['project', 'scan_id']),
      lambda c, a: svc.scan_activity(c, a.get('project'), int(a['scan_id']), a), False),
     ('start_scan', 'Start a scan of a target: bbot discovery, then nmap and nuclei (work already done recently is reused). engine_id is optional and ignored.', _schema(
@@ -343,10 +349,10 @@ TOOLS = [
      lambda c, a: tailscale.tailscale_devices(c, a.get('project'), a), False),
     ('sync_tailscale', "Sync the project's tailnet now: refresh its devices, run the Tailscale checks and, if auto-scan is on, queue scans for new and changed devices. Project administrators only.", _schema({'project': SLUG}, ['project']),
      lambda c, a: tailscale.tailscale_sync(c, a.get('project')), True),
-    ('list_findings', 'Every finding in one list, hottest first: CVE matches on hosts, scanner findings and hygiene findings. type: all|cve|scanner|hygiene; heat: fire|smoke|ice; severity: critical|high|medium|low|info; status: actionable (default: what heats a host), all, closed (fixed, accepted_risk or false_positive) or one of those three, or verified_fixed (a retest ran the check that proved it and it no longer reproduces), unverified_fixed (marked fixed, not verified) or reopened (a retest found it still reproduces); each row carries retest {state, label, text, at, sentinel, reason, can_retest}, closure_note, closed_by, closed_at and closed_automatically; host: substring; ai: disputed keeps the findings the AI reviewer called false positives and the server did not close (a person should look at them), real keeps the ones it called real; each row carries ai_review (the reviewer\'s newest verdict: verdict, confidence, reason_code, note, model, outcome, in plain words too) or null; kev: true keeps only CVE matches of a CVE listed as exploited, whatever their heat (a match that rests on its version alone is smoke at most, KEV or not). counts gives each type\'s total; every row is reachable by page (has_more and next_page say whether more follow). group: none (default, one row per host) or cve: the same client-side JavaScript library version (jQuery, Bootstrap, ...; never a server, CMS or other server-side product) on sibling hosts of one site is one row, carrying group.member_ids, member_status (each member\'s own status) and the split of heat and status; total then counts rows, findings_total the host findings, groups the rows standing for several hosts. group: product folds the CVE matches that rest on one product version reading of one host (all its names) into one row whatever the CVE (the answer then adds distinct_issues, the rows: the figure the Findings page prints beside findings_total), its group carrying by: product, product, version, host_names, cves, findings, heat, severity, triage, fixed_in and fix_text, the same member_ids and member_status. alert: the alert= value of a link in an emergency email or chat message (one id, or several comma separated) keeps only the findings that alert named; ids: finding keys, comma separated (match-12,vulnerability-3,hygiene-9, at most 200), keeps exactly those. To act on a group, pass the member_ids you mean to change (usually the open and in_progress ones) to bulk_update_finding_status, 200 a call (each host keeps its own status and audit).',
+    ('list_findings', 'Every finding in one list, hottest first: CVE matches on hosts, scanner findings and hygiene findings. type: all|cve|scanner|hygiene; heat: fire|smoke|ice; severity: critical|high|medium|low|info; status: actionable (default: what heats a host), review (the review queue, not counted: CVE matches whose CVE publishes no affected version range and nuclei hits the false-positive screen could not check), all, closed (fixed, accepted_risk or false_positive) or one of those three, or verified_fixed (a retest ran the check that proved it and it no longer reproduces), unverified_fixed (marked fixed, not verified) or reopened (a retest found it still reproduces); each row carries retest {state, label, text, at, sentinel, reason, can_retest}, closure_note, closed_by, closed_at and closed_automatically; host: substring; ai: disputed keeps the findings the AI reviewer called false positives and the server did not close (a person should look at them), real keeps the ones it called real; each row carries ai_review (the reviewer\'s newest verdict: verdict, confidence, reason_code, note, model, outcome, in plain words too) or null; kev: true keeps only CVE matches of a CVE listed as exploited, whatever their heat (a match that rests on its version alone is smoke at most, KEV or not). counts gives each type\'s total; every row is reachable by page (has_more and next_page say whether more follow). group: none (default, one row per host) or cve: the same client-side JavaScript library version (jQuery, Bootstrap, ...; never a server, CMS or other server-side product) on sibling hosts of one site is one row, carrying group.member_ids, member_status (each member\'s own status) and the split of heat and status; total then counts rows, findings_total the host findings, groups the rows standing for several hosts. group: product folds the CVE matches that rest on one product version reading of one host (all its names) into one row whatever the CVE (the answer then adds distinct_issues, the rows: the figure the Findings page prints beside findings_total), its group carrying by: product, product, version, host_names, cves, findings, heat, severity, triage, fixed_in and fix_text, the same member_ids and member_status. alert: the alert= value of a link in an emergency email or chat message (one id, or several comma separated) keeps only the findings that alert named; ids: finding keys, comma separated (match-12,vulnerability-3,hygiene-9, at most 200), keeps exactly those. To act on a group, pass the member_ids you mean to change (usually the open and in_progress ones) to bulk_update_finding_status, 200 a call (each host keeps its own status and audit).',
      _schema(_page_props({'project': SLUG_OR_ALL, 'type': {'type': 'string', 'enum': ['all', 'cve', 'scanner', 'hygiene']},
                           'heat': {'type': 'string', 'enum': ['all', 'fire', 'smoke', 'ice']}, 'severity': {'type': 'string'},
-                          'status': {'type': 'string', 'enum': ['actionable', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all']},
+                          'status': {'type': 'string', 'enum': ['actionable', 'review', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all']},
                           'host': {'type': 'string'}, 'kev': {'type': 'boolean'}, 'internal': INTERNAL_PROP,
                           'ai': {'type': 'string', 'enum': ['all', 'disputed', 'real']},
                           'alert': {'type': 'string'}, 'ids': {'type': 'string'},
@@ -406,20 +412,57 @@ TOOLS = [
                      'q': {'type': 'string', 'description': 'part of the host name'}}), ['project']),
      lambda c, a: svc.list_hygiene(c, a.get('project'), a), False),
     ('list_secrets', 'Exposed secrets (API keys, tokens, private keys) the scans found, worst first. Never returns a value: only the mask (AIza…x7Qz), '
-     'provider, kind, class (P browser key, S server secret, I identifier), severity and where it was seen. status: open|quiet|all|<status>; class: P|S|I.',
+     'provider, kind, class (P browser key, S server secret, I identifier), severity, where it was seen and every place it is in (a host, or a '
+     'repository, image, bucket, issues or pages of a connected source). status: open|quiet|all|<status>; class: P|S|I; source: a connected source id.',
      _schema(_page_props({'project': SLUG_OR_ALL, 'status': {'type': 'string'}, 'class': {'type': 'string'}, 'provider': {'type': 'string'},
-                          'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}), ['project']),
+                          'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'source': {'type': ['integer', 'string']},
+                          'q': {'type': 'string'}}), ['project']),
      lambda c, a: secrets_api.list_secrets(c, a.get('project'), a), False),
-    ('get_secret', 'One exposed secret: its occurrences, severity basis, remediation and linked findings. Never returns the value.',
+    ('get_secret', 'One exposed secret: its full value (to hand to the credential\'s owner; audited as secrets.reveal), its access summary when it is active, each place it was found with the URL, line and the text around it (value marked), severity basis, remediation and linked findings.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: secrets_api.get_secret(c, a.get('project'), a.get('id')), False),
+    ('export_secrets', 'The exposed secrets of one project, of every project you can see (project _all) or of every project of one organization you can access, '
+     'as the text of a file: format sarif (default, SARIF 2.1.0) or json (schema cvengine.secrets-export/1). One result per place a secret was seen: the rule, '
+     'a level from its heat (fire error, smoke warning, ice note, closed none), the URL and line, and kind, status, validation outcome, permission level, '
+     'identity, checked_at and the link to the finding. The masked value only, never the value: the value is on the finding (get_secret, audited). '
+     'status, class, provider, severity, host and q filter as list_secrets does (status open by default). Returns {filename, format, secrets, results, '
+     'projects, content}. Read only; written to the audit log (secrets.export). A file too large for an answer here is a 413: download it with GET '
+     'projects/{slug}/secrets/export.',
+     _schema({'project': SLUG_OR_ALL, 'org': {'type': 'string', 'description': 'Organization slug: every project of it you can access (give project or org, not both)'},
+              'format': {'type': 'string', 'enum': ['sarif', 'json']}, 'status': {'type': 'string'}, 'class': {'type': 'string'},
+              'provider': {'type': 'string'}, 'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}),
+     lambda c, a: secret_export.tool(c, a), False),
     ('set_secret_status', 'Record a decision on a secret: status unverified|public_by_design|accepted|revoked|false_positive, with a note. Audited. '
      'A quiet status takes it out of the host scores. Never returns the value.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}, 'status': {'type': 'string'}, 'note': {'type': 'string'}}, ['project', 'id', 'status']),
      lambda c, a: secrets_api.set_secret_status(c, a.get('project'), a.get('id'), a), True),
-    ('request_secret_validation', 'Org Admin or App Admin, for a project that switched secret validation on (never a bug bounty project): queue a '
-     'read-only identity check of one secret by the built-in scanner, with reviewed validators only. Audited. Never returns the value.',
+    ('request_secret_validation', 'A write role (never a bug bounty project): queue a read-only check of one secret with its provider, on any '
+     'Sentinel that runs the secrets scan. Audited.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']),
      lambda c, a: secrets_api.request_validation(c, a.get('project'), a.get('id')), True),
+    ('list_sources', 'The connected sources of a project (code hosts, issue trackers, model hubs, container registries, storage buckets the secrets '
+     'scan reads): kind, label, fields, the identity and scopes the provider reported, expiry, state and how many open secrets each holds. Never a '
+     'credential, only its mask. Also lists every kind with its fields and the credential it takes.',
+     _schema({'project': SLUG, 'kind': {'type': 'string'}}, ['project']), lambda c, a: sources_api.list_sources(c, a.get('project'), a), False),
+    ('add_source', 'A write role: connect a source so the secrets scan reads it. kind is gitlab, bitbucket, azure_repos, gitea, huggingface, docker, '
+     'jira, confluence (token), gcs (key: the service account JSON key), azure_blob (sas_url: a container SAS with sp=rl and an expiry) or s3 '
+     '(role_arn, or none yet: the answer carries the CloudFormation template and external ID to create the role with), git_url (url: one public '
+     'repository, no credential) or archive (no credential; upload its file over REST, projects/{slug}/sources/{id}/upload). The credential is '
+     'write-only: it is checked with its provider first and refused when the provider reports any write scope, stored encrypted and never '
+     'returned. GitHub connects through your own GitHub App from the Targets page (Code and storage, Add source). Audited.',
+     _schema({'project': SLUG, 'kind': {'type': 'string'}, 'label': {'type': 'string'}, 'token': {'type': 'string'}, 'sas_url': {'type': 'string'},
+              'key': {'type': ['string', 'object']}, 'role_arn': {'type': 'string'}, 'trusted_principal': {'type': 'string'},
+              'organization': {'type': 'string'}, 'group': {'type': 'string'}, 'workspace': {'type': 'string'}, 'owner': {'type': 'string'},
+              'devops_project': {'type': 'string'}, 'base_url': {'type': 'string'}, 'username': {'type': 'string'},
+              'images': {'type': ['array', 'string'], 'items': {'type': 'string'}}, 'exclude_repos': {'type': ['array', 'string'], 'items': {'type': 'string'}},
+              'jql': {'type': 'string'}, 'cql': {'type': 'string'}, 'bucket': {'type': 'string'}, 'prefix': {'type': 'string'},
+              'region': {'type': 'string'}, 'url': {'type': 'string'}}, ['project', 'kind']),
+     lambda c, a: sources_api.add_source(c, a.get('project'), a)[0], True),
+    ('remove_source', 'A write role: remove a connected source and delete its credential. The secrets found in it stay in the inventory with the '
+     'place they were found. Audited.',
+     _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: sources_api.remove_source(c, a.get('project'), a.get('id')), True),
+    ('scan_source', 'A write role: ask for a scan of one connected source now: it is handed to a Sentinel that takes source scans at once '
+     '(task_id) or as soon as one can take it (waiting says why). Audited.',
+     _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: sources_api.scan_source(c, a.get('project'), a.get('id'))[0], True),
     ('list_changes', 'Inventory changes since a time (ISO or 24h/7d/30d): hosts appearing or retiring, ports opened or closed, product/version, technology, certificate and auth-state changes.', _schema(
         _page_props({'project': SLUG_OR_ALL, 'since': {'type': 'string'}, 'kind': {'type': 'string'}, 'host': {'type': 'string'},
                      'target_id': {'type': ['integer', 'string']}, 'scan_id': {'type': ['integer', 'string']}}), ['project']),
@@ -948,7 +991,7 @@ def _without_waiting(message):
 # so twenty in one request were twenty of them back to back on one web thread (database review, MCP batch guard).
 HEAVY_TOOLS = frozenset(('search_hosts', 'list_hosts', 'list_situations', 'technology_coverage',
                          'list_findings', 'list_cve_matches', 'list_vulnerabilities', 'list_hygiene_findings', 'list_scan_vulnerabilities',
-                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'get_saved_search_matches'))
+                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'export_secrets', 'get_saved_search_matches'))
 
 
 def _heavy_call(message):

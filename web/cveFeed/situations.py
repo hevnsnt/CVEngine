@@ -3,16 +3,22 @@
 A **situation** is one host of a project together with everything open on it that needs a person, in five tiers:
 
 1. **proven**: a CVE match or scanner finding that one of cvENGINE's own checks reproduced (``Triage.validation_status == 'hit'``, the "Proven
-   on this host" card), unless a person set its heat to ice;
+   on this host" card), a CVE a template check confirmed on the host (reproduced is fire, ``cveFeed.threat``: a CVE match whose template hit
+   showed the flaw, a scanner finding that names a CVE and is its own proof, a TLS audit result that names a CVE and was confirmed), and an
+   exposure cvENGINE observed directly rather than inferred from a version (``OBSERVED``): a database that answered without credentials
+   (``source == 'db_exposure'``), a dangling DNS record or storage reference whose target anyone can claim (rated high or critical), a bucket or
+   Firebase database that lists or reads anonymously (whatever its severity: a bucket whose owner is only guessed is rated medium, and that
+   doubt is context the finding's title states, not a reason to rank it lower), and a secret validation showed live (high or critical);
+   unless a person set its heat to ice. ``finding_tier`` is this rule in SQL for every surface (this page, the weekly email, the findings PDF);
 2. **likely**: a CVE match or scanner finding that shows fire or smoke (``cveFeed.threat``: the one definition of heat, including a heat a
    person set by hand), not proven, and not called a false positive by the AI reviewer;
 3. **hygiene, high** (``HYGIENE``): the hygiene slips that cost something now, and an exposed secret. An expired certificate, a certificate that
    expires within 7 days (the ``tls_expired`` and ``tls_expiring`` checks at high severity or worse, which the hygiene rating has not lowered for a
    development host or a managed platform), a mail domain anyone can spoof (``dmarc_missing`` on a domain that receives mail, or an SPF record that
-   allows every sender: ``spf_allow_all``), a dangling DNS record someone could take over (the dangling-DNS check rated it high or critical, i.e. the
-   target is claimable) and an exposed secret that counts (not public by design, accepted, revoked or a false positive);
-4. **exposure**: an open database (``source == 'db_exposure'``), a dangling DNS record nobody is known to be able to take over, an open admin or
-   cleartext service (Telnet, FTP, r-services, a tailnet admin port);
+   allows every sender: ``spf_allow_all``) and an exposed secret that counts (not public by design, accepted, revoked or a false positive), unless
+   one of these is proven above;
+4. **exposure**: a dangling DNS record nobody is known to be able to take over, an open admin or cleartext service (Telnet, FTP, r-services, a
+   tailnet admin port);
 5. **minor**: everything else that is still open: other hygiene findings and ice-heat matches and findings.
 
 What is closed is not part of it: fixed, accepted risk, false positive (``cveFeed.closure.CLOSED``), a CVE match the AI ruled out, a scanner
@@ -29,10 +35,11 @@ page names it (``agentapi.services._one_per_host``); the other names are ``also_
    (proof beats likelihood, a known-exploited likely finding beats a hygiene slip, a hygiene slip beats the other likely findings, and those beat exposure);
 2. known exploited (the CVE is on the KEV) among its proven and likely CVE matches, yes before no (known-exploited beats severity alone);
 3. internet-facing before inside a declared internal network (``cveFeed.internal_view``);
-4. the worst severity among its items (a CVE by its CVSS band, as the Findings list bands it);
-5. how many proven, likely, high-hygiene and exposure items it has, more first;
-6. the oldest open item, oldest first (age breaks ties);
-7. the host name, then the project id, so the order is total and the same data always gives the same list.
+4. the host's business criticality as a person set it (``HostProfile.criticality``: critical, high, medium, then low; unknown ranks as medium);
+5. the worst severity among its items (a CVE by its CVSS band, as the Findings list bands it);
+6. how many proven, likely, high-hygiene and exposure items it has, more first;
+7. the oldest open item, oldest first (age breaks ties);
+8. the host name, then the project id, so the order is total and the same data always gives the same list.
 
 A heat a person set by hand is respected in the tiers: ice moves an item to minor (even a proven one), fire or smoke makes it at least likely.
 The reason for the rank is the same facts in one short phrase (``rank_reason``).
@@ -78,6 +85,15 @@ HIGH_SEVERITY = 3
 HYGIENE_WHAT = {'tls_expired': 'cert_expired', 'tls_expiring': 'cert_expiring', 'dmarc_missing': 'mail', 'spf_allow_all': 'mail'}
 SOURCE_DB = 'db_exposure'
 DANGLING_NAMES = ('dangling ns', 'dangling cname')  # the names the dangling-DNS check gives its findings (cveFeed.dangling_dns)
+# hygiene findings that are an exposure cvENGINE observed directly (cveFeed.bucket_scan). A bucket or database that answered an anonymous read is
+# proven whatever its severity (the bucket check rates one whose owner it only guessed medium: ownership is context, the exposure was observed);
+# a dangling storage reference is proven when rated high or critical (its target is claimable), as a dangling DNS record is
+OBSERVED_HYGIENE = {'bkt_listing': 'bucket', 'bkt_firebase_read': 'bucket', 'bkt_takeover': 'dns'}
+PUBLIC_READ_HYGIENE = ('bkt_firebase_read', 'bkt_listing')
+TLS_AUDIT_PREFIX, TLS_CONFIRMED = 'tlsa_', 'confirmed'  # cveFeed.tls_audit: its check names, and a test that answered plainly vulnerable
+SECRET_LIVE = 'live'  # cveFeed.secrets_catalog: validation showed the secret works
+# HostProfile.criticality as a rank (higher first); unknown, the default, ranks with medium so marking a host low moves it down
+CRITICALITY_RANK = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 1}
 
 _PRODUCT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._/+()-]{0,59}$')
 _SPACES = re.compile(r'\s+')
@@ -166,9 +182,7 @@ def _matches(ids, disputed=None):
     """``_match_rows`` annotated with ``disputed`` and ``tier`` too. ``disputed``: ``disputed_ids()`` when the caller has read it already."""
     qs = _match_rows(ids)
     qs = qs.annotate(disputed=_disputed_flag(disputed_ids() if disputed is None else disputed))
-    manual_hot = Q(triage__heat_override__in=(FIRE, SMOKE))
-    return qs.annotate(tier=_tier_case(Q(triage__validation_status=VALIDATION_HIT), Q(triage__heat_override=ICE), manual_hot,
-                                       Q(disputed=False, heat__gte=HEAT_RANK[SMOKE]))), Q(triage__heat_override__in=(FIRE, SMOKE, ICE))
+    return qs.annotate(tier=finding_tier('match', Q(disputed=False, heat__gte=HEAT_RANK[SMOKE]))), Q(triage__heat_override__in=(FIRE, SMOKE, ICE))
 
 
 def _dangling_q():
@@ -180,6 +194,82 @@ def _dangling_q():
 
 def _exposure_q():
     return Q(source=SOURCE_DB) | _dangling_q()
+
+
+def _observed_q():
+    """A scanner finding that is an exposure cvENGINE observed directly, so it is proven: a database that answered without credentials, a dangling
+    DNS record whose target anyone can claim (``_takeover_q``)."""
+    return Q(source=SOURCE_DB) | _takeover_q()
+
+
+def _template_confirmed_vuln_q():
+    """A scanner finding that names a CVE and is its own proof (``threat.finding_proves_itself_q``: a template scanner's hit that kept the exchange that showed
+    the flaw from a template that is not a detection template, a confirmed OpenVAS result, cvENGINE's own checks): the template check reproduced the
+    CVE on the host, which is fire (``threat.finding_reproduced``), so it is proven."""
+    from django.db.models import CharField, Exists, Func, OuterRef
+    from django.db.models.functions import Upper
+
+    from cveFeed.threat import CVE_NAME_BLANKS, finding_proves_itself_q
+    from startScan.models import CveId
+    trimmed = Func(F('name'), Value(CVE_NAME_BLANKS), function='BTRIM', output_field=CharField())
+    names = CveId.objects.filter(cve_ids=OuterRef('pk')).annotate(upper=Upper(trimmed)).exclude(upper='')
+    return Q(Exists(names)) & finding_proves_itself_q()
+
+
+def match_proven_q():
+    """A CVE match that is proven: a check reproduced it (``threat.reproduced_q``: a template hit that showed the flaw, or a validation hit)."""
+    from cveFeed.threat import reproduced_q
+    return reproduced_q()
+
+
+def vulnerability_proven_q():
+    """A scanner finding that is proven: a validation hit, an exposure observed directly (``_observed_q``) or a CVE a template check reproduced
+    (``_template_confirmed_vuln_q``)."""
+    return Q(triage__validation_status=VALIDATION_HIT) | _vuln_observed_q()
+
+
+def _vuln_observed_q():
+    """What proves a scanner finding without its Triage row: ``_observed_q`` or ``_template_confirmed_vuln_q`` (the ``observed`` flag of the ranking)."""
+    return _observed_q() | _template_confirmed_vuln_q()
+
+
+def finding_tier(kind, likely):
+    """The Situations tier of a CVE match (``kind`` 'cve' or 'match') or a scanner finding ('scanner' or 'vulnerability') in SQL: the one rule this page,
+    the weekly email's top findings and the findings PDF all rank by. ``likely``: the caller's Q for "smoke or worse and the AI reviewer does not
+    dispute it" over its own heat column. A heat a person set to ice is minor; proven (``match_proven_q``, ``vulnerability_proven_q``); a scanner
+    finding's other exposure (``_exposure_q``) is exposure; a heat a person set to fire or smoke, or ``likely``, is likely."""
+    manual_ice, manual_hot = Q(triage__heat_override=ICE), Q(triage__heat_override__in=(FIRE, SMOKE))
+    if kind in ('cve', 'match'):
+        return _tier_case(match_proven_q(), manual_ice, manual_hot, likely)
+    return _tier_case(vulnerability_proven_q(), manual_ice, manual_hot, likely, exposure=_exposure_q())
+
+
+def _observed_hygiene_q():
+    """A hygiene finding that is an exposure cvENGINE observed directly (``OBSERVED_HYGIENE``): a bucket or database anyone can read, whatever its
+    severity, and a dangling storage reference rated high or critical. Proven."""
+    return Q(check_name__in=PUBLIC_READ_HYGIENE) | Q(check_name__in=sorted(set(OBSERVED_HYGIENE) - set(PUBLIC_READ_HYGIENE)), severity__gte=HIGH_SEVERITY)
+
+
+def _template_confirmed_hygiene_q():
+    """A TLS audit finding that names a CVE and that the test confirmed (``tls_audit.build_finding``: ``evidence['confidence']`` is confirmed, its
+    title says "confirmed on host:port"): the check reproduced the CVE on the host, so it is proven, as a CVE match a template confirmed is."""
+    return (Q(check_name__startswith=TLS_AUDIT_PREFIX, evidence__confidence=TLS_CONFIRMED, evidence__has_key='cve')
+            & ~Q(evidence__cve=[]))
+
+
+def hygiene_tier():
+    """The Situations tier of a hygiene finding in SQL (see the module text), for every surface that ranks one."""
+    return Case(When(_observed_hygiene_q() | _template_confirmed_hygiene_q(), then=Value(PROVEN)), When(check_name__in=EXPOSURE_HYGIENE, then=Value(EXPOSURE)),
+                When(_high_hygiene_q(), then=Value(HYGIENE)), default=Value(MINOR), output_field=IntegerField())
+
+
+def hygiene_tiers(ids, pks=None):
+    """``{hygiene finding id: tier}`` for the open hygiene findings of the projects ``ids`` this page holds (``_hygiene``), one query; ``pks`` limits
+    it. A finding the page does not hold (closed, dismissed, on an archived host) is not in it: the email and the PDF rank it lowest."""
+    qs = _hygiene(sorted(ids))
+    if pks is not None:
+        qs = qs.filter(pk__in=sorted(set(pks)))
+    return dict(qs.values_list('pk', 'tier'))
 
 
 def _takeover_q():
@@ -205,9 +295,7 @@ def _vulns(ids, disputed=None):
     """``_vuln_rows`` annotated with ``disputed`` and ``tier`` too."""
     qs = _vuln_rows(ids)
     qs = qs.annotate(disputed=_disputed_flag(disputed_ids() if disputed is None else disputed))
-    manual_hot = Q(triage__heat_override__in=(FIRE, SMOKE))
-    return qs.annotate(tier=_tier_case(Q(triage__validation_status=VALIDATION_HIT), Q(triage__heat_override=ICE), manual_hot,
-                                       Q(disputed=False, heat__gte=HEAT_RANK[SMOKE]), exposure=_exposure_q(), hygiene=_takeover_q())), Q(triage__heat_override__in=(FIRE, SMOKE, ICE))
+    return qs.annotate(tier=finding_tier('vulnerability', Q(disputed=False, heat__gte=HEAT_RANK[SMOKE]))), Q(triage__heat_override__in=(FIRE, SMOKE, ICE))
 
 
 def _high_hygiene_q():
@@ -220,18 +308,19 @@ def _hygiene(ids):
     from cveFeed.models import HygieneFinding
     qs = counts.actionable_hygiene(HygieneFinding.objects.filter(domain__project_id__in=ids)).filter(~_archived_named('domain__project_id')).order_by()
     return qs.annotate(pid=F('domain__project_id'), lname=Lower('host'), sev=F('severity'), first=F('first_seen'), heat=Value(0, output_field=IntegerField()),
-                       tier=Case(When(check_name__in=EXPOSURE_HYGIENE, then=Value(EXPOSURE)), When(_high_hygiene_q(), then=Value(HYGIENE)),
-                                 default=Value(MINOR), output_field=IntegerField()))
+                       tier=hygiene_tier())
 
 
 def _secrets(ids):
-    """One row per (secret, host) that counts: the Hosts page's Secrets chip, minus the secrets no person needs to act on. An exposed secret is high hygiene."""
+    """One row per (secret, host) that counts: the Hosts page's Secrets chip, minus the secrets no person needs to act on. An exposed secret is high hygiene;
+    one validation showed live, rated high or critical, is proven (a working credential anyone can read)."""
     from cveFeed import secrets_catalog
     from cveFeed.models import SecretOccurrence
     qs = (SecretOccurrence.objects.filter(project_id__in=ids, retired_at__isnull=True, finding__severity__gte=1).exclude(finding__status__in=secrets_catalog.QUIET_STATUSES)
           .exclude(finding__remediation_status__in=CLOSED).filter(~_archived_named('project_id')).order_by())
     return qs.annotate(pid=F('project_id'), lname=Lower('host'), sev=F('finding__severity'), first=F('finding__first_seen'), heat=Value(0, output_field=IntegerField()),
-                       tier=Value(HYGIENE, output_field=IntegerField()))
+                       tier=Case(When(finding__status=SECRET_LIVE, finding__severity__gte=HIGH_SEVERITY, then=Value(PROVEN)), default=Value(HYGIENE),
+                                 output_field=IntegerField()))
 
 
 def _archived_named(project):
@@ -249,7 +338,7 @@ FIELDS = {  # what one row of each source carries: enough to count its host (``_
               'triage__id'),
     'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'triage__heat_override', 'triage__id'),
     'hygiene': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'title', 'check_name'),
-    'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first'),
+    'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first', 'tier'),
 }
 KINDS = ('match', 'vulnerability', 'hygiene', 'secret')
 
@@ -277,13 +366,15 @@ def _flag(q):
 def _ranking_values(kind, qs, disputed):
     """``_values`` for the ranking's one pass. A match's and a scanner finding's tier is worked out here from the columns ``_tier_case`` reads
     (``tier_of``) instead of in SQL: the tier CASE repeats the whole heat expression (a dozen subqueries for a scanner finding), so Postgres planned
-    it twice per statement. The exposure and takeover tests stay SQL (``exposed``, ``takeover``), so a name is matched exactly as before."""
+    it twice per statement. The exposure and observed tests stay SQL (``exposed``, ``observed``), so a name is matched exactly as before."""
     if kind not in ('match', 'vulnerability'):
         return list(_values(kind, qs))
     fields = [f for f in FIELDS[kind] if f != 'tier'] + ['triage__validation_status']
+    if kind == 'match':
+        fields += ['template_result']
     if kind == 'vulnerability':
-        qs = qs.annotate(takeover=_flag(_takeover_q()), exposed=_flag(_exposure_q()))
-        fields += ['takeover', 'exposed']
+        qs = qs.annotate(observed=_flag(_vuln_observed_q()), exposed=_flag(_exposure_q()))
+        fields += ['observed', 'exposed']
     rows = list(qs.values(*fields))
     disputed = set(disputed)
     for r in rows:
@@ -292,16 +383,16 @@ def _ranking_values(kind, qs, disputed):
 
 
 def tier_of(row, disputed):
-    """The tier of one match or scanner finding row, exactly as ``_tier_case`` gives it in SQL (``tests/test_situations_fast.py`` compares the two): a heat a
-    person set to ice is minor, a check's hit proven, a takeover-able dangling record high hygiene, an exposure exposure, then likely when a person set
+    """The tier of one match or scanner finding row, exactly as ``finding_tier`` gives it in SQL (``tests/test_situations_fast.py`` compares the two): a heat a
+    person set to ice is minor, a check's hit, a template hit that showed the flaw (a match's ``template_result``) and what proves a scanner finding
+    by itself (``observed``: an open database, a takeover-able dangling record, a CVE its template reproduced) proven, any
+    other exposure exposure, then likely when a person set
     fire or smoke or the heat is smoke or worse and the AI reviewer does not demote it (``disputed``: ``disputed_ids``)."""
     override = row['triage__heat_override']
     if override == ICE:
         return MINOR
-    if row['triage__validation_status'] == VALIDATION_HIT:
+    if row['triage__validation_status'] == VALIDATION_HIT or row.get('observed') or row.get('template_result') == 'vulnerable':
         return PROVEN
-    if row.get('takeover'):
-        return HYGIENE
     if row.get('exposed'):
         return EXPOSURE
     heat = row['heat']
@@ -379,11 +470,13 @@ def _scope_word(internal):
     return 'internal' if internal else 'internet-facing'
 
 
-def _reason(top, kev, internal, manual):
+def _reason(top, kev, internal, manual, criticality='unknown'):
     parts = [TIER_PHRASE[top]]
     if kev:
         parts.append('known exploited')
     parts.append(_scope_word(internal))
+    if criticality in ('critical', 'high', 'low'):
+        parts.append(f'{criticality} criticality host')
     if manual:
         parts.append('heat set by you')
     return ', '.join(parts)
@@ -447,10 +540,19 @@ def _build_groups(ids):
         g['also'] = sorted(g['all'] - {g['name'].lower()})
         out.append(g)
     items = _items_from_rows(rows, LIST_ITEMS, {(g['pid'], lname) for g in out for lname in g['names']})
+    levels = criticality_levels(ids)
     for g in out:
         g['items'] = _items_of(g, items)[:LIST_ITEMS]
+        g['criticality'] = max((levels.get((g['pid'], n), 'unknown') for n in g['all']), key=CRITICALITY_RANK.get, default='unknown')
     _add_proof([g['items'] for g in out])
     return out, len(reps)
+
+
+def criticality_levels(ids):
+    """``{(project id, lowercase host): criticality}`` of the hosts a person gave a criticality other than unknown (``HostProfile``): one query."""
+    from cveFeed.models import HostProfile
+    return {(pid, (host or '').lower()): level for pid, host, level in
+            HostProfile.objects.filter(project_id__in=list(ids)).exclude(criticality='unknown').values_list('project_id', 'host', 'criticality')}
 
 
 def _gone(groups):
@@ -507,9 +609,10 @@ def _finish(g):
     g['lead'] = lead
     g['internal'] = _is_internal(g['pid'], g['all'])
     worst = max((g['sev'][t] for t in TIER_ORDER if n[t] and (t >= EXPOSURE or top == MINOR)), default=0)
-    g['key'] = (klass, -(1 if g['kev'] else 0), 1 if g['internal'] else 0, -worst, -(n[PROVEN] + n[LIKELY] + n[HYGIENE] + n[EXPOSURE]),
-                g['oldest'].timestamp() if g['oldest'] else float('inf'), g['name'].lower(), g['pid'])
-    g['reason'] = _reason(lead, g['kev'], g['internal'], g['manual'])
+    criticality = g.get('criticality', 'unknown')  # a ranking cached by an older release carries none
+    g['key'] = (klass, -(1 if g['kev'] else 0), 1 if g['internal'] else 0, -CRITICALITY_RANK.get(criticality, 2), -worst,
+                -(n[PROVEN] + n[LIKELY] + n[HYGIENE] + n[EXPOSURE]), g['oldest'].timestamp() if g['oldest'] else float('inf'), g['name'].lower(), g['pid'])
+    g['reason'] = _reason(lead, g['kev'], g['internal'], g['manual'], criticality)
     g['counts'] = {TIER_NAMES[t]: n[t] for t in TIER_ORDER}
     return g
 
@@ -547,18 +650,20 @@ def _match_item(r):
 
 
 def _vulnerability_item(r):
-    what = 'database' if r['source'] == SOURCE_DB else 'dns' if r['tier'] in (EXPOSURE, HYGIENE) else 'finding'
+    name = (r['name'] or '').lower()
+    what = 'database' if r['source'] == SOURCE_DB else 'dns' if name.startswith(DANGLING_NAMES) and r['tier'] in (PROVEN, EXPOSURE, HYGIENE) else 'finding'
     return _item('vulnerability', r['pk'], r['name'], r['tier'], r['sev'], r['heat'], r['first'], what, manual=bool(r['triage__heat_override']), triage=r['triage__id'])
 
 
 def _hygiene_item(r):
-    what = HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == HYGIENE else 'admin' if r['tier'] == EXPOSURE else 'hygiene'
+    what = (HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == HYGIENE else 'admin' if r['tier'] == EXPOSURE
+            else OBSERVED_HYGIENE.get(r['check_name'], 'hygiene') if r['tier'] == PROVEN else 'hygiene')
     return _item('hygiene', r['pk'], r['title'], r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'])
 
 
 def _secret_item(r):
     label = ' '.join(filter(None, [clean(r['finding__provider'], 40) or clean(r['finding__kind'], 40), 'secret', clean(r['finding__masked'], 40)]))
-    return _item('secret', r['finding_id'], label, HYGIENE, r['sev'], 0, r['first'], 'secret')
+    return _item('secret', r['finding_id'], label, r.get('tier', HYGIENE), r['sev'], 0, r['first'], 'secret')
 
 
 ITEM_OF = {'match': _match_item, 'vulnerability': _vulnerability_item, 'hygiene': _hygiene_item, 'secret': _secret_item}
@@ -658,6 +763,8 @@ def _action(item):
         return 'Close the open database port or require a login'
     if what == 'dns':
         return 'Remove the dangling DNS record or claim its target'
+    if what == 'bucket':
+        return f'Block anonymous access: {title}'
     if what == 'cert_expired':
         return 'Renew the certificate'
     if what == 'cert_expiring':
@@ -758,6 +865,7 @@ def _row(g, items, rank, slug, project_name, cap):
     return {
         'rank': rank, 'project': slug, 'project_name': project_name, 'host': g['name'], 'also_known_as': [n for n in g['also'] if n != g['name']],
         'host_id': rep['id'] if rep else None, 'host_link': _host_link(slug, rep, shown), 'internal': g['internal'],
+        'criticality': g.get('criticality', 'unknown'),
         'headline': clean(_headline(g['lead'], items, g['n']), 200), 'rank_reason': g['reason'], 'counts': g['counts'], 'lead': TIER_NAMES[g['lead']],
         'first_action': clean(_action(items[0]) if items else 'Look at the open findings', 200), 'narrative': narrative(g, items),
         'oldest': g['oldest'].isoformat() if g['oldest'] else None,
