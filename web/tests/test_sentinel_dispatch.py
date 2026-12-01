@@ -293,7 +293,7 @@ class DispatchActivityLoggingTests(DispatchBase):
         entries = self._entries()
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].status, 'done')
-        self.assertIn(f'Sentinel {agent.name} checked in openvas work for www.example.test', entries[0].message)
+        self.assertIn(f'Sentinel {agent.name} finished the OpenVAS scan for www.example.test', entries[0].message)
 
     def test_a_sentinel_reported_failure_names_the_reason(self):
         self.make_sentinel(['openvas'])
@@ -303,7 +303,7 @@ class DispatchActivityLoggingTests(DispatchBase):
                 dispatch.dispatch_or_none(self.project, 'openvas', {'addresses': ['192.0.2.10']}, host='www.example.test', timeout=5)
         entries = self._entries()
         self.assertEqual(entries[-1].status, 'failed')
-        self.assertIn('reported openvas failed for www.example.test', entries[-1].message)
+        self.assertIn('reported that the OpenVAS scan failed for www.example.test', entries[-1].message)
 
     def test_a_timeout_says_the_targets_stay_due(self):
         # Never claimed within the (short) overall timeout, so this is the "nobody picked it up" message, not the
@@ -313,7 +313,7 @@ class DispatchActivityLoggingTests(DispatchBase):
             dispatch.dispatch_or_none(self.project, 'openvas', {'addresses': ['192.0.2.10']}, host='www.example.test', timeout=0.2)
         entries = self._entries()
         self.assertEqual(entries[-1].status, 'waiting')  # back-pressure: amber, never a failure
-        self.assertIn('openvas work for www.example.test is waiting for a Sentinel to pick it up; the targets stay due until a scanner can take the work', entries[-1].message)
+        self.assertIn('The OpenVAS scan for www.example.test is waiting for a Sentinel to pick it up; the targets stay due until a scanner can take the work', entries[-1].message)
         self.assertNotIn('locally', entries[-1].message)
 
     def test_the_activity_line_carries_the_tasks_trace_id_from_hand_off_to_ending(self):
@@ -353,7 +353,7 @@ class ClaimTimeoutTests(DispatchBase):
         self.assertLess(elapsed, 8)  # given up at the 0.2 s claim timeout, not at the 10 s completion timeout
         entries = self._entries()
         self.assertEqual(entries[-1].status, 'waiting')
-        self.assertIn('openvas work for www.example.test is waiting for a Sentinel to pick it up', entries[-1].message)
+        self.assertIn('The OpenVAS scan for www.example.test is waiting for a Sentinel to pick it up', entries[-1].message)
         self.assertEqual(SentinelTask.objects.get().status, 'expired')
 
     def test_once_claimed_a_slow_sentinel_still_gets_the_full_completion_timeout(self):

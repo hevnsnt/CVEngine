@@ -3182,23 +3182,43 @@ details[open]>summary .ov-chev{transform:rotate(45deg)}
 /* Fix first beside What changed and the AI activity: equal height, the list's rows share what the right column needs */
 .ov-cols{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-5);align-items:stretch;margin:var(--s-4) 0 var(--s-8)}
 @media (min-width:1000px){.ov-cols{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}}
+@media (min-width:1200px){.ov-cols{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}}
 .ov-fixfirst{display:flex;flex-direction:column;gap:var(--s-3);min-width:0}
 .ov-fix-list{flex:1 1 auto;display:flex;flex-direction:column;list-style:none;margin:0;padding:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);overflow:hidden}
 .ov-fix-list[hidden]{display:none}
-.ov-fix-row{flex:1 1 auto;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-3) var(--s-5);padding:var(--s-4) var(--s-5);border-bottom:1px solid var(--line)}
+/* one grid for every Fix first line, so the columns line up down the list: the number | the host over its sentence | the tier over the action */
+.ov-fix-row{flex:1 1 auto;display:grid;grid-template-columns:1.5rem minmax(0,1fr) 13.5rem;grid-template-areas:"rank head side" "rank text side";align-items:start;gap:var(--s-1) var(--s-4);padding:var(--s-3) var(--s-5);border-bottom:1px solid var(--line)}
 .ov-fix-row:last-child{border-bottom:0}
-.ov-rank{width:16px;flex:none;font:var(--fw-regular) var(--fs-1) var(--mono);color:var(--muted)}
-.ov-fix-mid{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:4px}
-.ov-fix-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2)}
-.ov-fix-host{font-weight:var(--fw-semi);text-decoration:none;overflow-wrap:anywhere}
-.ov-fix-host:is(a):hover{text-decoration:underline}
-.ov-chip{font-size:var(--fs-1);font-weight:var(--fw-semi);padding:2px var(--s-2);border-radius:999px;background:var(--sunk);color:var(--ink-2);white-space:nowrap}
+.ov-fix-row:hover{background:var(--surface-2)}
+.ov-rank{grid-area:rank;align-self:start;padding-top:1px;font:var(--fw-semi) var(--fs-2) var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.ov-fix-main{display:contents}
+.ov-fix-head{grid-area:head;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s-2);min-width:0}
+.ov-fix-host{white-space:nowrap;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-weight:var(--fw-semi);color:var(--ink);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);text-decoration-thickness:1px;text-underline-offset:3px}
+.ov-fix-host:is(a):hover{text-decoration-color:currentColor}
+.ov-fix-also,.ov-fix-tag,.ov-fix-more{font-size:var(--fs-1);color:var(--muted);white-space:nowrap}
+.ov-fix-tag{padding:0 var(--s-1);border-radius:var(--r-s,4px);background:var(--sunk)}
+.ov-fix-side{grid-area:side;display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-2)}
+.ov-chip{justify-self:start;font-size:var(--fs-1);font-weight:var(--fw-semi);line-height:1.5;padding:1px var(--s-2);border-radius:999px;white-space:nowrap;background:var(--sunk);color:var(--ink-2)}
+/* one shape, one scale, strongest first: a filled colour for Proven and Likely real, a soft tint for Fix soon (red), Confirmed setting (slate), Exposed (amber) and Lower priority (plain, a hairline edge) */
 .ov-chip.proven{background:var(--fire);color:var(--on-solid)}
-.ov-chip.likely{background:var(--smoke-bg);color:var(--smoke-ink)}
-.ov-chip.hygiene{background:transparent;color:var(--fire-ink);box-shadow:inset 0 0 0 1px var(--fire)}
-.ov-fix-project{font-size:var(--fs-1);color:var(--muted)}
-.ov-fix-reason{font-size:var(--fs-2);color:var(--ink-2);overflow-wrap:anywhere}
-.ov-fix-action{white-space:normal;text-align:left;max-width:100%;height:auto;min-height:36px;padding-block:var(--s-2)}
+.ov-chip.likely{background:var(--smoke);color:var(--on-smoke)}
+.ov-chip.hygiene{background:var(--fire-bg);color:var(--fire-ink)}
+.ov-chip.confirmed{background:color-mix(in srgb,var(--ice) 45%,var(--surface));color:var(--ink)}
+.ov-chip.exposure{background:var(--smoke-bg);color:var(--smoke-ink)}
+.ov-chip.minor{background:var(--surface-2);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line-2)}
+.ov-nowrap{white-space:nowrap}
+.ov-fix-reason{grid-area:text;margin:0;font-size:var(--fs-3);line-height:1.45;color:var(--ink)}
+.ov-fix-action{align-self:stretch;display:inline-flex;align-items:center;justify-content:space-between;gap:var(--s-2);min-height:32px;padding:0 var(--s-2) 0 var(--s-3);border-radius:var(--r-m,var(--r));background:var(--accent-soft);color:var(--ink);font-size:var(--fs-2);font-weight:var(--fw-semi);text-decoration:none;white-space:nowrap}
+a.ov-fix-action::after{content:"\2192";color:var(--muted)}
+a.ov-fix-action:hover{background:var(--line)}
+.ov-fix-action.primary{background:var(--ink);color:var(--on-ink)}
+a.ov-fix-action.primary::after{color:var(--on-ink-2)}
+a.ov-fix-action.primary:hover{background:var(--ink-2)}
+.ov-fix-others{flex-basis:100%;font-size:var(--fs-2);color:var(--muted)}
+.ov-fix-other{white-space:nowrap;color:var(--ink-2);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);text-underline-offset:3px}
+.ov-fix-other:hover{text-decoration-color:currentColor}
+@media (max-width:719px){.ov-fix-row{grid-template-columns:1.5rem minmax(0,1fr);grid-template-areas:"rank head" "rank text" "rank side";column-gap:var(--s-2);padding:var(--s-3)}.ov-fix-side{flex-direction:row;flex-wrap:wrap;align-items:center}.ov-fix-action{align-self:auto}.ov-fix-host{font-size:var(--fs-2)}}
+.sit-fix{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-3);margin:var(--s-3) 0}
 .ov-side{display:flex;flex-direction:column;gap:var(--s-5);min-width:0}
 .ov-changed{display:flex;flex-direction:column;gap:var(--s-3)}
 .ov-changed-list{list-style:none;margin:0;padding:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);overflow:hidden}
@@ -3225,8 +3245,10 @@ details[open]>summary .ov-chev{transform:rotate(45deg)}
 .ov-det-feed .feed-card{margin-top:0!important;border:0;border-radius:0}
 .ov-det-body .trends{margin:0;padding:0 var(--s-4) var(--s-4)}
 @media (max-width:719px){.ov-headline{font-size:var(--fs-6)}.ov-kpi-value{font-size:var(--fs-7)}.ov-threat{padding:var(--s-4);gap:var(--s-4)}}
-@media (max-width:1023px),(pointer:coarse){.ov-link,a.ov-fix-host{display:inline-flex;align-items:center;min-height:44px}}
+@media (max-width:1023px),(pointer:coarse){.ov-link,a.ov-fix-other{display:inline-flex;align-items:center;min-height:44px}a.ov-fix-host{display:inline-block;line-height:44px}a.ov-fix-action{min-height:44px}}
 
 .sb-row-mfa,.sb-row .sb-mfa{margin:0}
 .sb-row-mfa{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap}
 .sb-row-mfa form{margin:0}
+/* the Hygiene list keeps a host name on one line on a wide screen (a bucket name such as name-static.storage.googleapis.com broke in two) */
+@media (min-width:640px){#section[data-kind="hygiene"] .table td[data-label="Host"]{white-space:nowrap;overflow-wrap:normal}}

@@ -12,7 +12,7 @@
   once overloaded the server), each saying which day it is as of;
 - ``threats``: this week's digest, grouped by product, with the hosts counted over the whole group (the same hosts in four CVEs are four hosts, not sixteen), and
   for each count a link to the Hosts page that lists exactly the hosts it counts (``host_links``: their names, never a looser search unless they are too many);
-- ``fix_first``: the first situations of the ranking (``situations.listing``, at most ``FIX_FIRST_SITUATIONS`` read), the ones in one project that share a first action
+- ``fix_first``: the first situations of the ranking (``situations.listing``, at most ``FIX_FIRST_SITUATIONS`` read), each line naming its lead finding (``situations.fix_of``: a short action, one sentence, a link straight to that finding), the ones in one project that share a first action
   folded into one row;
 - ``what_changed``: the week's changes of the inventory (new exposure, personal data on pages, certificates, hosts found and retired);
 - ``sentinels``: one line about the live Sentinels and their scan slots, only for an App Admin (the numbers are instance-wide), kept apart from the shared entry;
@@ -46,7 +46,6 @@ SUMMARY_SECONDS = 60
 THREATS_SECONDS = 600  # the digest and its host counts move slowly: they are built less often than the rest
 SENTINEL_SECONDS = 30
 STALE_SCAN_DAYS = 7  # no finished scan for this long is said in words
-NAMES_SHOWN = 3  # host names listed in a folded row
 FOLDED_TITLE = 70
 LINK_NAMES = 200  # the most hosts one exact link names (the Hosts page's ``names`` takes as many: agentapi.services.MAX_HOST_NAMES)
 LINK_CHARS = 3500  # the longest link: the page's request line, and its search's, must stay under the 4 KB a gunicorn worker reads (limit_request_line)
@@ -57,8 +56,9 @@ _LINKABLE = re.compile(r'^[^\s,/]+$')  # a name a ``names`` list can carry as it
 
 _WORDS = ('zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten')
 _FIXES = re.compile(r'\s*\(fixes [^)]*\)\s*$')
-_PLURAL_ACTION = {'Renew the certificate': 'Renew the certificates', 'Renew the certificate before it expires': 'Renew the certificates before they expire',
-                  'Revoke the exposed secret and issue a new one': 'Revoke the exposed secrets and issue new ones'}
+_PLURAL_ACTION = {'Renew the certificate': 'Renew the certificates', 'Replace the certificate': 'Replace the certificates', 'Revoke the secret': 'Revoke the secrets',
+                  'Make the bucket private': 'Make the buckets private', 'Remove the DNS record': 'Remove the DNS records',
+                  'Close the database port': 'Close the database ports', 'Close the service': 'Close the services'}
 _SENTENCE_END = re.compile(r'(?<=[.!?])\s+')
 
 
@@ -616,8 +616,9 @@ def row_reason(row):
 
 
 def fix_first_groups(rows, limit=FIX_FIRST_ROWS):
-    """Rows of the ranking folded into at most ``limit`` lines: the hosts of one project that share a first action are one line (one rank, the first host's), the rest are one
-    line each. ``rows`` are ``situations.listing`` results in rank order."""
+    """Rows of the ranking folded into at most ``limit`` lines: the hosts of one project that share a first action are one line (the first host's
+    finding leads it), the rest are one line each. ``rows`` are ``situations.listing`` results in rank order. Lines are numbered 1, 2, 3 in the
+    order shown (``rank``); ``situation_rank`` keeps the first host's place in the whole ranking."""
     out, by_key = [], {}
     for r in rows:
         generic = r['first_action'] == 'Look at the open findings'
@@ -631,37 +632,57 @@ def fix_first_groups(rows, limit=FIX_FIRST_ROWS):
         out.append(g)
         if key is not None:
             by_key[key] = g
-    return [_fix_row(g['members']) for g in out]
+    return [_fix_row(g['members'], i + 1) for i, g in enumerate(out)]
 
 
-def _fix_row(members):
+CHIPS = {'proven': 'Proven', 'likely': 'Likely real', 'hygiene': 'Fix soon', 'exposure': 'Exposed', 'minor': 'Lower priority'}
+CONFIRMED_SETTING = 'Confirmed setting'  # a proven configuration weakness: proven, but it ranks with hygiene (situations.urgency), so it is labelled and styled as hygiene
+
+
+def all_of(n):
+    """How a sentence counts every one of ``n`` things: 'both', 'all three', 'all 12'."""
+    return 'both' if n == 2 else f'all {word(n)}' if n <= 10 else f'all {n:,}'
+
+
+def _fix_row(members, position):
     first = members[0]
     n = len(members)
-    action = first['first_action']
-    label = action_label(action)
-    chip = {'proven': 'Proven', 'likely': 'Likely real', 'hygiene': 'Hygiene · high', 'exposure': 'Exposed', 'minor': 'Lower priority'}[first['lead']]
+    fix = first.get('fix') or {}
+    label = fix.get('label') or action_label(first['first_action'])
+    text = fix.get('text') or row_reason(first)
+    full = fix.get('text_full') or text
+    counts = first.get('counts') or {}
+    # the chip follows the rank: a check confirmed a weak setting (a cipher, renegotiation), which ranks with hygiene, so it is not called Proven
+    lead = 'hygiene' if first['lead'] == 'proven' and fix.get('config') else first['lead']
+    row = {'rank': position, 'situation_rank': first['rank'], 'title': first['host'], 'also': '', 'others': [], 'hosts': [first['host']], 'n': 1, 'lead': lead,
+           'chip': CONFIRMED_SETTING if lead != first['lead'] else CHIPS[lead], 'chip_kind': 'confirmed' if lead != first['lead'] else lead, 'project': first['project'], 'project_name': first['project_name'], 'reason': text, 'reason_full': full,
+           'more': max(0, int(counts.get(first['lead']) or 0) - 1), 'action': label, 'link': fix.get('link') or first['host_link'],
+           'internal': first['internal']}
     if n == 1:
-        return {'rank': first['rank'], 'title': first['host'], 'hosts': [first['host']], 'n': 1, 'lead': first['lead'], 'chip': chip, 'project': first['project'],
-                'project_name': first['project_name'], 'reason': row_reason(first), 'action': label, 'link': first['host_link'], 'internal': first['internal']}
+        return row
     names = [m['host'] for m in members]
-    shown = names[:NAMES_SHOWN]
-    listed = _list_words(shown) if n <= NAMES_SHOWN else f"{', '.join(shown)} and {n - NAMES_SHOWN:,} more"
-    same = 'The same update fixes' if action.startswith('Update') else 'The same step applies to'
-    tail = f"{same} all {word(n)}." if n <= 10 else f'{same} all {n:,}.'
-    return {'rank': first['rank'], 'title': f"{n:,} {first['project_name']} hosts".strip(), 'hosts': names, 'n': n, 'lead': first['lead'], 'chip': chip,
-            'project': first['project'], 'project_name': first['project_name'], 'reason': f"{listed} all need the same fix: {action}. {tail}",
-            'action': _PLURAL_ACTION.get(label, label), 'link': _fold_link(first['project'], names, label), 'internal': first['internal']}
+    same = 'The same update fixes' if label.startswith('Update') else 'The same fix applies to'
+    tail = f'{same} {all_of(n)} hosts.'
+    # the other hosts by name, each opening its own copy of the finding (a host whose row carries no fix opens its host page)
+    others = [{'host': m['host'], 'link': (m.get('fix') or {}).get('link') or m['host_link']} for m in members[1:]]
+    return {**row, 'also': f'and {n - 1:,} more', 'others': others, 'hosts': names, 'n': n, 'more': 0, 'reason': f'{text} {tail}',
+            'reason_full': f'{full} {same} {all_of(n)} hosts: {_list_words(names)}.', 'action': _PLURAL_ACTION.get(label, label),
+            'link': _fold_findings_link(first['project'], members) or row['link']}
 
 
-def _fold_link(slug, names, action):
-    """A folded row names ``NAMES_SHOWN`` of its hosts: its link opens the Hosts page listing every one of them (``?names=``), or the project's Situations
-    when the names cannot all be listed (more than LINK_NAMES, a name the list cannot carry, a link longer than LINK_CHARS)."""
-    listed = sorted(set(names))
-    if len(listed) <= LINK_NAMES and all(_LINKABLE.match(name) for name in listed):
-        href = hosts_href(slug, names=','.join(listed), label=clean(f'{len(listed):,} hosts that need: {action}', LINK_LABEL))
-        if len(href) <= LINK_CHARS:
-            return href
-    return f"/cve/{slug}/situations/"
+def _fold_findings_link(slug, members):
+    """A folded row's link: the Findings list holding exactly the lead finding of each of its hosts (``?ids=``, ``cveFeed.alert_links``) with the
+    first host's finding open, or '' when one of them cannot be named there (a secret) or there are too many to name in one link."""
+    from cveFeed import alert_links
+    fixes = [m.get('fix') for m in members]
+    if not all(fixes) or any(f['kind'] not in alert_links.KEY_KINDS for f in fixes):
+        return ''
+    by_kind = {kind: [f['id'] for f in fixes if f['kind'] == kind] for kind in alert_links.KEY_KINDS}
+    value = alert_links.keys_value(matches=by_kind['match'], vulnerabilities=by_kind['vulnerability'], hygiene=by_kind['hygiene'])
+    if not value:
+        return ''
+    lead = fixes[0]
+    return f"/cve/{quote(slug, safe='')}/vulns/?ids={value.replace(',', '%2C')}&status=all&group=none#{lead['kind']}-{lead['id']}"
 
 
 def _fix_first(ids, groups, hosts, info=None):

@@ -255,7 +255,7 @@ class SituationTests(Base):
         self.assertNotIn('ftpr.zebra.test', rows)  # gone from the inventory: no situation
         mail = rows['mail-only.zebra.test']  # never a host: kept, linked to its finding, not to an empty Hosts search
         self.assertIsNone(mail['host_id'])
-        self.assertEqual(mail['host_link'], f'/cve/fh/hygiene/#hygiene-{self.dmarc.pk}')
+        self.assertEqual(mail['host_link'], f'/cve/fh/vulns/#hygiene-{self.dmarc.pk}')
         self.assertEqual(situations.one([self.project.pk], 'confluence.zebra.test:443')['host'], 'confluence.zebra.test')
 
 

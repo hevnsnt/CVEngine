@@ -390,7 +390,7 @@ class NarrativeTests(Seeded):
 	def test_finding_links_open_the_existing_panes(self):
 		d = self.detail('secret.sa.test')
 		self.assertTrue(d['findings'][0]['link'].startswith('/cve/sa/secrets/?open='))
-		self.assertEqual(self.detail('hygiene.sa.test')['findings'][0]['link'].split('#')[0], '/cve/sa/hygiene/')
+		self.assertEqual(self.detail('hygiene.sa.test')['findings'][0]['link'].split('#')[0], '/cve/sa/vulns/')  # a hygiene finding opens by its anchor on the Findings page
 		self.assertTrue(self.detail('db.sa.test')['findings'][0]['link'].startswith('/cve/sa/vulns/#vulnerability-'))
 		self.assertEqual(self.detail('db.sa.test')['host_link'], '/cve/sa/hosts/?host=db.sa.test')
 
