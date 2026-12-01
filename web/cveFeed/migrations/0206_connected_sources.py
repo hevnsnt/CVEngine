@@ -6,7 +6,7 @@ from django.db import migrations, models
 # Connected sources (cveFeed.sources, docs/SOURCES.md): two new tables that start empty (a project's connected sources, and the GitHub Apps
 # customers create from their server), two columns on the place a secret was seen (the source it was found in, nullable, and its locator, with
 # a database default of empty) and a database default of empty on that place's host, so a secret found in a source needs no host. The beat row
-# `cvengine-source-token-expiry` deletes expired source credentials every 15 minutes.
+# `cvengine-source-token-expiry` deletes expired source credentials every 15 minutes and hands the sources that are due to a Sentinel.
 
 
 def schedule(apps, schema_editor):
@@ -84,6 +84,7 @@ class Migration(migrations.Migration):
                 ('token_deleted_at', models.DateTimeField(blank=True, null=True)),
                 ('scan_requested_at', models.DateTimeField(blank=True, null=True)),
                 ('last_scan_at', models.DateTimeField(blank=True, null=True)),
+                ('scan_state', models.JSONField(blank=True, db_default=models.Value({}, output_field=models.JSONField()), default=dict)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL)),

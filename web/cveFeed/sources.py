@@ -58,11 +58,17 @@ KINDS = {
             'fields': {'bucket': (True, 'The bucket'), 'prefix': (False, 'Only objects under this prefix')}},
     'azure_blob': {'label': 'Azure Blob Storage', 'auth': 'azure_sas', 'place': 'bucket',
                    'fields': {'prefix': (False, 'Only blobs under this prefix')}},
+    'git_url': {'label': 'Git repository', 'auth': 'none', 'place': 'repository',
+                'fields': {'url': (True, 'The https address of one public repository; its whole history is read')}},
+    'archive': {'label': 'Uploaded archive', 'auth': 'upload', 'place': 'file',
+                'fields': {}},
 }
-PLACE_WORDS = {'host': 'Host', 'repository': 'Repository', 'image': 'Image', 'bucket': 'Bucket', 'issue': 'Issues', 'page': 'Pages'}
+PLACE_WORDS = {'host': 'Host', 'repository': 'Repository', 'image': 'Image', 'bucket': 'Bucket', 'issue': 'Issues', 'page': 'Pages', 'file': 'File'}
 LIST_FIELDS = ('exclude_repos', 'images')
-LOCATOR_KEYS = {'repo': str, 'commit': str, 'path': str, 'line': int, 'image': str, 'digest': str, 'layer': str, 'bucket': str, 'key': str,
-                'issue': str, 'field': str, 'page': str}
+LOCATOR_KEYS = {'type': str, 'repo': str, 'commit': str, 'path': str, 'line': int, 'image': str, 'digest': str, 'layer': str, 'archive': str,
+                'bucket': str, 'key': str, 'issue': str, 'field': str, 'page': str, 'url': str}
+LOCATOR_ALIASES = {'repository': 'repo'}  # a Sentinel's locator (contract 14) names the repository ``repository``; it is kept as ``repo``
+LOCATOR_TYPES = ('git', 'image', 'object', 'issue', 'page', 'file')
 
 
 class SourceError(ValueError):
@@ -89,6 +95,22 @@ def clean_base_url(value):
         raise SourceError('base_url must be an https address with no user name, query or fragment')
     if len(raw) > MAX_TEXT:
         raise SourceError(f'base_url is longer than {MAX_TEXT} characters')
+    return raw
+
+
+def clean_repo_url(value):
+    """The ``https`` address of one Git repository: a host, a path naming the repository, no user name, password, query or fragment (a token
+    in the address would be stored as a field; a repository that needs one is connected through its code host instead)."""
+    raw = str(value or '').strip()
+    try:
+        parts = urlsplit(raw)
+        parts.port
+    except ValueError:
+        raise SourceError('url is not a valid address')
+    if parts.scheme != 'https' or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+        raise SourceError('url must be an https address with no user name, password, query or fragment')
+    if not parts.path.strip('/') or len(raw) > 500:
+        raise SourceError('url must name one repository (https://host/owner/name), at most 500 characters')
     return raw
 
 
@@ -129,6 +151,8 @@ def clean_config(kind, body):
             cleaned = _list(name, value or [], IMAGE_RE if name == 'images' else NAME_RE)
         elif name == 'base_url':
             cleaned = clean_base_url(value) if str(value or '').strip() else ''
+        elif name == 'url':
+            cleaned = clean_repo_url(value) if str(value or '').strip() else ''
         elif name == 'bucket':
             cleaned = _text(name, value).lower()
             if cleaned and not BUCKET_RE.match(cleaned):
@@ -150,8 +174,9 @@ def clean_config(kind, body):
 
 def default_label(kind, config):
     spec = kind_spec(kind)
+    repo = urlsplit(config.get('url', '')).path.strip('/').removesuffix('.git') if config.get('url') else ''
     name = (config.get('organization') or config.get('group') or config.get('workspace') or config.get('owner') or config.get('bucket')
-            or config.get('container') or (config.get('images') or [''])[0] or urlsplit(config.get('base_url', '')).hostname or '')
+            or config.get('container') or (config.get('images') or [''])[0] or repo or urlsplit(config.get('base_url', '')).hostname or '')
     return f'{spec["label"]} {name}'.strip()[:120]
 
 
@@ -210,6 +235,7 @@ def clean_locator(value):
     """The allow-listed keys of a locator, each a short string (``line`` a positive number). Anything else is dropped."""
     if not isinstance(value, dict):
         return {}
+    value = {LOCATOR_ALIASES.get(k, k): v for k, v in value.items()}
     out = {}
     for key, kind in LOCATOR_KEYS.items():
         item = value.get(key)
@@ -222,6 +248,13 @@ def clean_locator(value):
                 continue
             if item > 0:
                 out[key] = item
+        elif key == 'type':
+            if item in LOCATOR_TYPES:
+                out[key] = item
+        elif key == 'url':
+            text = str(item)[:2000]
+            if urlsplit(text).scheme in ('https', 'http', 's3', 'gs', 'docker'):
+                out[key] = text
         else:
             out[key] = str(item)[:500]
     return out
@@ -259,7 +292,17 @@ def locator_url(kind, config, locator):
         return f'gs://{loc.get("bucket", "")}/{loc.get("key", "")}'
     if kind == 'azure_blob':
         return f'https://{(config or {}).get("account", "")}.blob.core.windows.net/{loc.get("bucket", "")}/{loc.get("key", "")}'
-    return ''
+    if kind == 'git_url':
+        if loc.get('url'):
+            return loc['url']
+        url = (config or {}).get('url', '').removesuffix('.git').rstrip('/')
+        if urlsplit(url).hostname in ('github.com', 'gitlab.com', 'huggingface.co') and commit and path:
+            sep = '/-/blob/' if 'gitlab' in url else '/blob/'
+            return f'{url}{sep}{commit}/{path}' + (f'#L{line}' if line else '')
+        return url
+    if kind == 'archive':
+        return ''
+    return loc.get('url', '')
 
 
 def place_of(kind, label, locator, host=''):
@@ -275,6 +318,8 @@ def place_of(kind, label, locator, host=''):
         return place, loc.get('image') or label
     if place == 'bucket':
         return place, loc.get('bucket') or label
+    if place == 'file':
+        return place, loc.get('archive') or label
     return place, label
 
 

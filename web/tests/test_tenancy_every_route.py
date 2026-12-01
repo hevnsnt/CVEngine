@@ -94,6 +94,7 @@ def _rest_table():
 		'GET sentinel': OWN, 'PUT sentinel': OWN, 'DELETE sentinel': OWN, 'POST sentinel/heartbeat': OWN,
 		'GET sentinel/secret-rules/bundle': 403, 'GET secrets/rules': ADMIN_ONLY, 'PUT secrets/rules': ADMIN_ONLY,
 		'POST sentinel/tasks/next': OWN, 'GET sentinel/tasks/(?P<task_id>\\d+)': NOT_FOUND, 'GET sentinel/tasks/(?P<task_id>\\d+)/check': NOT_FOUND,
+		'GET sentinel/tasks/(?P<task_id>\\d+)/upload': NOT_FOUND,
 		'POST sentinel/tasks/(?P<task_id>\\d+)/accept': NOT_FOUND, 'POST sentinel/tasks/(?P<task_id>\\d+)/result': NOT_FOUND,
 		'POST sentinel/tasks/(?P<task_id>\\d+)/partial': NOT_FOUND, 'POST sentinel/tasks/(?P<task_id>\\d+)/secret': 403,  # the built-in scanner's only
 		'POST sentinel/tasks/(?P<task_id>\\d+)/release': NOT_FOUND,

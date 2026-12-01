@@ -1,8 +1,8 @@
 // Code and storage: the Targets page tab for a project's connected sources (docs/SOURCES.md). Code hosts, trackers, registries and buckets
 // the secrets scan reads, each with the identity and scopes its provider reported. A credential is typed once into the Add source dialog and
 // never shown again: the API returns only its mask. DOM is built with textContent only.
-import { api, badge, dialog, el, field, selectOf, shortDate, table, text, toast, whatIs } from "/staticfiles/cve/ui.js";
-import { addBody, credentialInput, expiryWords, identityLine, scopesLine, stateOf } from "/staticfiles/cve/sources-logic.js";
+import { api, badge, csrfToken, dialog, el, field, selectOf, shortDate, table, text, toast, whatIs } from "/staticfiles/cve/ui.js";
+import { addBody, credentialInput, expiryWords, identityLine, scanLine, scopesLine, stateOf } from "/staticfiles/cve/sources-logic.js";
 
 // The two tabs of the Targets page, as links: the GitHub App flow comes back to ?tab=sources.
 export function targetsTabs(current, slug) {
@@ -126,6 +126,34 @@ export async function sourcesPage(mount, { slug, base }) {
     }
   }
 
+  // An uploaded archive source takes its file as the request body itself (application/octet-stream), never as a form.
+  function uploadButton(s) {
+    const input = el("input", "", null, { type: "file", "aria-label": `Archive for ${s.label}`, hidden: "" });
+    const pickFile = el("button", "btn ghost sm", s.scan && s.scan.upload ? "Replace archive" : "Upload archive", { type: "button" });
+    pickFile.onclick = () => input.click();
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      pickFile.disabled = true;
+      try {
+        const r = await fetch(`${base}/sources/${s.id}/upload`, {
+          method: "POST", credentials: "same-origin", body: file,
+          headers: { "Content-Type": "application/octet-stream", "X-CSRFToken": csrfToken(), "X-File-Name": file.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) },
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        toast(`Uploaded ${data.upload.name}`);
+        load();
+      } catch (err) {
+        toast(err.message, true);
+      }
+      pickFile.disabled = false;
+    };
+    const wrap = el("span");
+    wrap.append(input, pickFile);
+    return wrap;
+  }
+
   async function load() {
     try {
       const data = await api("GET", `${base}/sources`);
@@ -145,6 +173,7 @@ export async function sourcesPage(mount, { slug, base }) {
         { label: "State", render: (s) => { const st = stateOf(s); return badge(st.words, st.tone); } },
         { label: "Open secrets", render: (s) => s.secrets ? el("a", "", String(s.secrets), { href: `/cve/${encodeURIComponent(slug)}/secrets/?source=${s.id}` }) : "0" },
         { label: "Last scan", render: (s) => shortDate(s.last_scan_at) },
+        { label: "Scan", cls: "clip", render: (s) => scanLine(s) },
         {
           label: "",
           render: (s) => {
@@ -156,7 +185,9 @@ export async function sourcesPage(mount, { slug, base }) {
             const rm = el("button", "btn ghost sm danger", "Remove", { type: "button" });
             rm.title = "Delete the source and its credential; secrets already found in it stay on the Secrets page";
             rm.onclick = () => act(`${s.id}`, "DELETE");
-            if (s.has_credential) box.append(scan, off);
+            if (s.auth === "upload") box.append(uploadButton(s));
+            if (s.has_credential && (s.auth !== "upload" || (s.scan && s.scan.upload))) box.append(scan);
+            if (s.has_credential && s.auth !== "none" && s.auth !== "upload") box.append(off);
             box.append(rm);
             return box;
           },

@@ -33,6 +33,16 @@ export function stateOf(source) {
   return { words: STATE_WORDS[source.status] || source.status, tone: STATE_TONE[source.status] || "info" };
 }
 
+// What the source scan says about a source, in one line: running, waiting (and why), the last outcome.
+export function scanLine(source) {
+  const scan = source.scan || {};
+  if (scan.task_id) return "Running on a Sentinel";
+  if (scan.waiting) return `Waiting: ${scan.waiting}`;
+  if (scan.last_outcome === "failed") return `Failed: ${scan.last_error || "the scan did not finish"}`;
+  if (scan.last_outcome === "done") return `${scan.last_secrets || 0} secret${scan.last_secrets === 1 ? "" : "s"} found`;
+  return "Not scanned yet";
+}
+
 // The expiry of a credential, in words, against now (ms).
 export function expiryWords(iso, now = Date.now()) {
   if (!iso) return "no expiry";
@@ -70,8 +80,8 @@ export function addBody(kind, values) {
 }
 
 // The places the Secrets page groups a secret under, in order: hosts first, then each kind of source place.
-const PLACE_ORDER = ["host", "repository", "image", "bucket", "issue", "page"];
-export const PLACE_WORDS = { host: "Host", repository: "Repository", image: "Image", bucket: "Bucket", issue: "Issues", page: "Pages" };
+const PLACE_ORDER = ["host", "repository", "image", "bucket", "issue", "page", "file"];
+export const PLACE_WORDS = { host: "Host", repository: "Repository", image: "Image", bucket: "Bucket", issue: "Issues", page: "Pages", file: "File" };
 export function groupByPlace(rows) {
   const groups = new Map();
   rows.forEach((row) => {

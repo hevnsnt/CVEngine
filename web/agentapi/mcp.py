@@ -445,7 +445,8 @@ TOOLS = [
      _schema({'project': SLUG, 'kind': {'type': 'string'}}, ['project']), lambda c, a: sources_api.list_sources(c, a.get('project'), a), False),
     ('add_source', 'A write role: connect a source so the secrets scan reads it. kind is gitlab, bitbucket, azure_repos, gitea, huggingface, docker, '
      'jira, confluence (token), gcs (key: the service account JSON key), azure_blob (sas_url: a container SAS with sp=rl and an expiry) or s3 '
-     '(role_arn, or none yet: the answer carries the CloudFormation template and external ID to create the role with). The credential is '
+     '(role_arn, or none yet: the answer carries the CloudFormation template and external ID to create the role with), git_url (url: one public '
+     'repository, no credential) or archive (no credential; upload its file over REST, projects/{slug}/sources/{id}/upload). The credential is '
      'write-only: it is checked with its provider first and refused when the provider reports any write scope, stored encrypted and never '
      'returned. GitHub connects through your own GitHub App from the Targets page (Code and storage, Add source). Audited.',
      _schema({'project': SLUG, 'kind': {'type': 'string'}, 'label': {'type': 'string'}, 'token': {'type': 'string'}, 'sas_url': {'type': 'string'},
@@ -454,12 +455,13 @@ TOOLS = [
               'devops_project': {'type': 'string'}, 'base_url': {'type': 'string'}, 'username': {'type': 'string'},
               'images': {'type': ['array', 'string'], 'items': {'type': 'string'}}, 'exclude_repos': {'type': ['array', 'string'], 'items': {'type': 'string'}},
               'jql': {'type': 'string'}, 'cql': {'type': 'string'}, 'bucket': {'type': 'string'}, 'prefix': {'type': 'string'},
-              'region': {'type': 'string'}}, ['project', 'kind']),
+              'region': {'type': 'string'}, 'url': {'type': 'string'}}, ['project', 'kind']),
      lambda c, a: sources_api.add_source(c, a.get('project'), a)[0], True),
     ('remove_source', 'A write role: remove a connected source and delete its credential. The secrets found in it stay in the inventory with the '
      'place they were found. Audited.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: sources_api.remove_source(c, a.get('project'), a.get('id')), True),
-    ('scan_source', 'A write role: ask for a scan of one connected source now. Audited.',
+    ('scan_source', 'A write role: ask for a scan of one connected source now: it is handed to a Sentinel that takes source scans at once '
+     '(task_id) or as soon as one can take it (waiting says why). Audited.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: sources_api.scan_source(c, a.get('project'), a.get('id'))[0], True),
     ('list_changes', 'Inventory changes since a time (ISO or 24h/7d/30d): hosts appearing or retiring, ports opened or closed, product/version, technology, certificate and auth-state changes.', _schema(
         _page_props({'project': SLUG_OR_ALL, 'since': {'type': 'string'}, 'kind': {'type': 'string'}, 'host': {'type': 'string'},

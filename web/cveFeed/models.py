@@ -3141,8 +3141,9 @@ class SourceConnection(models.Model):
     on disconnect, on removal and once ``expires_at`` passes (``token_deleted_at`` says when). ``identity`` and ``scopes`` are what the provider
     itself reported when the credential was checked, and a credential that reports any write scope is refused before it is stored."""
 
-    KINDS = ("github", "gitlab", "bitbucket", "azure_repos", "gitea", "huggingface", "docker", "jira", "confluence", "s3", "gcs", "azure_blob")
-    AUTHS = ("github_app", "aws_role", "gcp_key", "azure_sas", "token")
+    KINDS = ("github", "gitlab", "bitbucket", "azure_repos", "gitea", "huggingface", "docker", "jira", "confluence", "s3", "gcs", "azure_blob",
+             "git_url", "archive")
+    AUTHS = ("github_app", "aws_role", "gcp_key", "azure_sas", "token", "none", "upload")
     STATUSES = ("connected", "pending", "disconnected", "expired")
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     kind = models.CharField(max_length=20)
@@ -3164,6 +3165,9 @@ class SourceConnection(models.Model):
     token_deleted_at = models.DateTimeField(null=True, blank=True)
     scan_requested_at = models.DateTimeField(null=True, blank=True)
     last_scan_at = models.DateTimeField(null=True, blank=True)
+    # what the source scan keeps between runs (cveFeed.source_scan): the open task, the head each repository was read at (the next read starts
+    # there), the last outcome and its reason, and an uploaded archive's sha256, name and size. Never a secret.
+    scan_state = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)
     created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

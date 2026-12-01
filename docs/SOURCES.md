@@ -24,6 +24,8 @@ Sources are added on the Targets page, **Code and storage** tab, with **Add sour
 | `s3` | A role in your AWS account, made from the CloudFormation template this server gives, with an external ID | bucket, prefix, region | The template grants list and read on the bucket only, and `iam:SimulatePrincipalPolicy` so the scan can prove it holds no write access |
 | `gcs` | A service account JSON key (grant it Storage Object Viewer on the bucket) | bucket, prefix | A read-only Cloud Storage access token is minted from the key, then `testPermissions` on the bucket: create, delete, update or IAM permissions are refused |
 | `azure_blob` | A container SAS URL | prefix | The SAS `sp` must hold only `r` and `l`, and it must have an expiry (`se`); a list request confirms it works |
+| `git_url` | Nothing: one public repository, read anonymously | the repository's `https` address | No credential |
+| `archive` | A file you upload after adding the source (an export of a repository, a `docker save` file, a zip or tarball; at most 256 MB) | none | No credential |
 
 The check runs once, before anything is stored. A refused credential is not stored, and the refusal is written to the audit log
 (`sources.refused`) without the credential.
@@ -66,8 +68,8 @@ Every add, refusal, role, disconnect, removal and scan request is written to the
 ## Where a secret in a source is
 
 A place a secret was seen (`SecretOccurrence`) carries `source_connection` (the source, empty for a host) and `locator`: the repository,
-commit, file and line in a code host; the image, digest and layer in a registry; the bucket and key in storage; the issue key and field in Jira;
-the page in Confluence. Its `host` is empty and its `url` is the place's own address (the file at the commit and line, the issue, `s3://`,
+commit, file and line in a code host or Git repository; the image and the path inside it in a registry; the bucket and key in storage; the
+issue key in Jira; the page in Confluence; the archive and the path inside it for an upload. Its `host` is empty and its `url` is the place's own address (the file at the commit and line, the issue, `s3://`,
 `gs://` or the blob URL without its SAS).
 
 The Secrets page groups its rows by place: each host, repository, image or bucket, hosts first, with a secret found in two places listed under
@@ -83,14 +85,41 @@ same over the API.
 | add (a write role, 201) | `POST projects/{slug}/sources` `{kind, label?, the kind's fields, token or sas_url or key or role_arn}` | `add_source` |
 | remove | `DELETE projects/{slug}/sources/{id}` | `remove_source` |
 | disconnect | `POST projects/{slug}/sources/{id}/disconnect` | |
-| scan now (202) | `POST projects/{slug}/sources/{id}/scan` | `scan_source` |
+| scan now (202: `task_id`, or `waiting` and why) | `POST projects/{slug}/sources/{id}/scan` | `scan_source` |
+| upload an archive (201) | `POST projects/{slug}/sources/{id}/upload` (the file as the body) | |
 | S3 role | `POST .../sources/{id}/role` `{role_arn}`, `GET .../sources/{id}/aws-template?trusted_principal=` | |
 | GitHub App | `POST projects/{slug}/sources/github-app` `{organization, account_type}` and the callbacks `GET .../github-app/created`, `GET .../github-app/installed` | |
 
 No read returns a credential, over either. A failed provider check answers 400 with the provider's reason; a refused write scope adds
 `refused: "write_scope"`.
 
+## Uploaded archives
+
+An `archive` source takes its file after it is added: **Upload archive** on its row, or `POST projects/{slug}/sources/{id}/upload` with the file
+as the body (`Content-Type: application/octet-stream`, `X-File-Name` naming it, at most 256 MB). The file is kept in the scan results volume
+under `source_uploads/`, readable by the web process only, replaced by the next upload and deleted with the source. The Sentinel that runs the
+scan fetches it from `GET sentinel/tasks/{id}/upload` while it holds the task, and checks it against the task's `upload.sha256`.
+
 ## Scans
 
-**Scan now** records the request (`scan_requested_at`). The source scan runs on a Sentinel that takes source scans, which receives the
-credential once per task through the secure read; the scanned content is never kept, only the secrets found in it.
+A source is read by a Sentinel that takes the `source_scan` kind (Sentinel result contract 14), with Kingfisher in one pass: its validators
+and `--blast-radius` on, so every credential found is checked with its provider and the reach of an active one is mapped, as for hosts. A
+project with a bug bounty engagement reads without validating. The scanned content is never kept, only the secrets found in it.
+
+- **When.** **Scan now** (`POST .../sources/{id}/scan`, `scan_source`) hands the source to a Sentinel at once when one is there and answers
+  with its `task_id`; otherwise it answers `waiting` with the reason, and the source goes as soon as a Sentinel can take it. Every source is
+  also read again once its last scan is older than seven days (`CVENGINE_TTL_SOURCE_SCAN`, in hours). The beat task `expire_source_tokens`
+  hands the sources that are due to a Sentinel every 15 minutes. One task per source at a time; a run may take up to four hours.
+- **Which Sentinel.** A source that needs a credential goes to the built-in scanner only, the one Sentinel this server hands stored
+  credentials to. A public repository or an uploaded archive goes to any Sentinel that takes source scans.
+- **The credential** never travels in the task. The Sentinel reads it once through the single-use secure read (`POST
+  sentinel/tasks/{id}/secret`, answered `{source_credential: {...}}`): for GitHub an installation token minted for that task, for S3 a one-hour
+  session of the role, otherwise the stored read-only token, SAS or key. Each read is audited (`sentinel.secret.read`,
+  `sentinel.source_credential.delivered`), never with the value.
+- **Git history.** A `git_url` source reads the whole history the first time, then only the commits after the head the last read reached; a
+  rewritten history is read in full again.
+- **What comes back.** Each secret goes through the same filing as on hosts: fingerprinted, masked, stored encrypted, validated and access
+  mapped, triaged (a restricted or dead credential closes as a false positive, an active one with broad access is Fire and sends the emergency
+  email). Its occurrence carries the source and the locator. A complete read retires the places of the source that no longer hold a secret.
+- **On the source.** `scan` on each source says whether a task is running, why it waits, the last outcome and its reason, and how many secrets
+  the last read found; the Code and storage tab shows it in one line.

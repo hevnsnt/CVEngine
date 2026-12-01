@@ -131,12 +131,14 @@ def _better(new, row):
 
 
 def record(project_id, *, host, url, source, rule_id, value, domain_id=None, scan_id=None, line=None, vulnerability_id=None, confidence='',
-           outcome='', meta=None, now=None, context='', access=None):
+           outcome='', meta=None, now=None, context='', access=None, source_connection_id=None, locator=None):
     """File one sighting of ``value``: the inventory row (made or updated) and its occurrence at ``url``. Returns the row, or None when the value or
     the rule ID cannot be one (too short, too long, a malformed rule ID). ``outcome`` is Kingfisher's validation outcome, when it validated. ``context``
     is the text around the value, if the caller has it: it is masked here (``secrets_catalog.mask_context``) whatever the caller did, and dropped
     when the value could still be read in it (the finding page puts the value back from ``value``). ``access`` is the access summary of a credential
-    the validation found active. The row's ``turned_fire`` says whether this sighting made it Fire (active with broad access) when it was not."""
+    the validation found active. The row's ``turned_fire`` says whether this sighting made it Fire (active with broad access) when it was not.
+    ``source_connection_id`` and ``locator``: a secret found in a connected source (cveFeed.source_scan) has no host, and its occurrence says where
+    in the source it is (``cveFeed.sources.clean_locator``)."""
     from cveFeed.models import SecretFinding, SecretOccurrence
     if source not in SOURCES or not catalog.rule_id_ok(rule_id) or not usable(value):
         return None
@@ -144,8 +146,13 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
     value = catalog.normalise(value)
     kind = catalog.classify(rule_id, value)
     fp = fingerprint(value)
-    host = str(host or urlsplit(str(url or '')).hostname or '').strip().lower()[:255]
-    url = clean_url(url) or host
+    if source_connection_id is not None:  # a place in a connected source: no host, the place's own address and its locator
+        from cveFeed import sources as _sources
+        host, locator = '', _sources.clean_locator(locator)
+        url = clean_url(url) or str(url or '')[:2000]
+    else:
+        host, locator = str(host or urlsplit(str(url or '')).hostname or '').strip().lower()[:255], {}
+        url = clean_url(url) or host
     confidence = confidence if confidence in CONFIDENCE_RANK else ''
     context = catalog.mask_context(context, value, kind.kind) if context else ''
     for attempt in range(2):
@@ -190,7 +197,8 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
                 occurrence, made = SecretOccurrence.objects.select_for_update().get_or_create(
                     finding=row, url=url, source=source, rule_id=rule_id,
                     defaults={'project_id': project_id, 'domain_id': domain_id, 'scan_id': scan_id, 'host': host, 'line': line,
-                              'context': context, 'vulnerability_id': vulnerability_id, 'first_seen': now, 'last_seen': now})
+                              'context': context, 'vulnerability_id': vulnerability_id, 'first_seen': now, 'last_seen': now,
+                              'source_connection_id': source_connection_id, 'locator': locator})
                 moved = made  # whether the secret's live occurrences changed, the only thing its counts are made of
                 if not made:
                     moved = occurrence.retired_at is not None  # a retired occurrence seen again counts again
@@ -199,7 +207,11 @@ def record(project_id, *, host, url, source, rule_id, value, domain_id=None, sca
                     occurrence.line = line if line is not None else occurrence.line
                     occurrence.vulnerability_id = vulnerability_id or occurrence.vulnerability_id
                     occurrence.context = context or occurrence.context  # a read that captured none keeps what an earlier one did
-                    occurrence.save(update_fields=['last_seen', 'retired_at', 'scan_id', 'line', 'vulnerability_id', 'context'])
+                    fields = ['last_seen', 'retired_at', 'scan_id', 'line', 'vulnerability_id', 'context']
+                    if source_connection_id is not None:
+                        occurrence.source_connection_id, occurrence.locator = source_connection_id, locator or occurrence.locator
+                        fields += ['source_connection_id', 'locator']
+                    occurrence.save(update_fields=fields)
                 if moved:  # a repeat sighting of a live occurrence leaves both counts as they are: no recount of every occurrence of the secret
                     _refresh_counts(row)
                 if row.remediation_status in CLOSED_REMEDIATION[:1] and row.status != 'revoked':
@@ -221,6 +233,24 @@ def _refresh_counts(row):
     if (row.occurrence_count, row.host_count) != (live['n'], live['hosts']):
         row.occurrence_count, row.host_count = live['n'], live['hosts']
         row.save(update_fields=['occurrence_count', 'host_count'])
+
+
+def retire_occurrences(project_id, ids, now=None):
+    """Retire the occurrences ``ids`` (of a connected source a complete read no longer found them in, cveFeed.source_scan) and resolve each
+    secret seen nowhere any more, as ``retire_missing`` does for URLs. Returns how many were retired."""
+    from cveFeed.models import SecretFinding, SecretOccurrence
+    ids = list(ids or [])
+    if not ids:
+        return 0
+    now = now or timezone.now()
+    finding_ids = set(SecretOccurrence.objects.filter(project_id=project_id, id__in=ids, retired_at__isnull=True).values_list('finding_id', flat=True))
+    count = SecretOccurrence.objects.filter(project_id=project_id, id__in=ids, retired_at__isnull=True).update(retired_at=now)
+    for row in SecretFinding.objects.filter(id__in=finding_ids):
+        _refresh_counts(row)
+        if row.occurrence_count == 0 and row.remediation_status not in CLOSED_REMEDIATION:
+            row.remediation_status = 'fixed'
+            row.save(update_fields=['remediation_status'])
+    return count
 
 
 def retire_missing(project_id, source, seen_by_url, now=None):
