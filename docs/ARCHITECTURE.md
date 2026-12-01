@@ -69,7 +69,7 @@ Ubuntu 26.04, Python 3.14 (a pinned CPython build, 3.14.10, not Ubuntu's 3.14.4:
 | `ReportSubscription`, `ReportDelivery` | An email report (a project or a whole organization, recipients, schedule, owner, next send, last result) and each email it sent for one period or as a test, with the per-recipient outcome ([REPORTING.md](REPORTING.md#email-reports)) |
 | `AgentActivity`, `AIUsage` | The activity feed, and the AI call ledger ([AI-USAGE.md](AI-USAGE.md)) |
 | `Agent`, `AgentTask` | A registered agent (an API token that identified itself, including a Sentinel: `kind='scanner'`) and remediation/validation work leased to one |
-| `SentinelTask`, `SentinelEnrollment`, `SentinelDefaults` | Scan-stage work (all forty kinds of the result contract) leased to a Sentinel, a one-time secret for a Sentinel's first registration, and the instance-wide Sentinel defaults ([AGENT-API.md](AGENT-API.md#sentinels-scan-stage-agents)) |
+| `SentinelTask`, `SentinelEnrollment`, `SentinelDefaults` | Scan-stage work (all forty-one kinds of the result contract) leased to a Sentinel, a one-time secret for a Sentinel's first registration, and the instance-wide Sentinel defaults ([AGENT-API.md](AGENT-API.md#sentinels-scan-stage-agents)) |
 | `InternalRange` | A private network a project declared internal, and the state of its last host sweep (see Sentinels below) |
 
 ## Sentinels
