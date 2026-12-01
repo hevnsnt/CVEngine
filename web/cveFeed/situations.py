@@ -106,7 +106,7 @@ CRITICALITY_RANK = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 
 # and KEV listing, never on a mix of two findings (a proven weak cipher beside a likely KEV CVE is not "proven and known exploited").
 U_PROVEN, U_LIKELY_KEV, U_HYGIENE, U_LIKELY, U_EXPOSURE, U_MINOR = 5, 4, 3, 2, 1, 0
 # What a check can prove that is still configuration hygiene, not an exploitable flaw: weak or export ciphers, an old protocol version, TLS
-# renegotiation, the preconditions testssl.sh reports (Lucky Thirteen, BREACH, BEAST, CRIME, SWEET32, POODLE, RC4) and HTTP TRACE. A proven one
+# renegotiation, the preconditions the TLS audit reports (Lucky Thirteen, BREACH, BEAST, CRIME, SWEET32, POODLE, RC4) and HTTP TRACE. A proven one
 # ranks with hygiene, below a likely KEV CVE. Matched as lowercase substrings of a CVE id, a scanner finding's name or a hygiene finding's
 # title, the same test in Python and in SQL (``icontains``), so every surface classes a finding alike.
 CONFIG_HYGIENE_CVES = ('cve-2003-1567', 'cve-2004-2320', 'cve-2009-3555', 'cve-2010-0386', 'cve-2011-1473', 'cve-2011-3389', 'cve-2012-4929',
