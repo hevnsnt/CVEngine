@@ -23,7 +23,7 @@ from django.utils.text import slugify
 from dashboard.models import (ApiCredential, AuditLog, Org, OrgMembership, Project, ProjectMembership, SystemTimings,
                               UserProfile)
 from tenancy import audit as audit_trail, roles
-from cveFeed import mailer, openvas_admin, probe_cache
+from cveFeed import bounty_switch, mailer, openvas_admin, probe_cache
 
 
 class AdminError(Exception):
@@ -110,7 +110,7 @@ def user_dict(actor, u, managed=None):
     return {'id': u.id, 'username': u.username, 'first_name': u.first_name, 'last_name': u.last_name,
             'name': u.get_full_name() or u.username, 'email': u.email, 'is_active': u.is_active, 'is_superuser': u.is_superuser,
             'last_login': u.last_login.isoformat() if u.last_login else None, 'date_joined': u.date_joined.isoformat(),
-            'mfa_enabled': bool(p and p.mfa_enabled), 'bugbounty_enabled': u.is_superuser or bool(p and p.bugbounty_enabled),
+            'mfa_enabled': bool(p and p.mfa_enabled), 'bugbounty_enabled': bounty_switch.enabled() and (u.is_superuser or bool(p and p.bugbounty_enabled)),
             'must_change_password': bool(p and p.must_change_password), 'memberships': memberships,
             'invite_pending': bool(p and p.must_change_password) and not u.has_usable_password(),
             'role_label': 'App Admin' if u.is_superuser else (memberships[0]['label'] if memberships else 'No access')}
@@ -137,7 +137,7 @@ def users_list(request, actor):
     for u in users:
         u._profile, u._profile_read = profiles.get(u.pk), True
     managed = roles.managed_org_ids(actor)
-    return {'results': [user_dict(actor, u, managed) for u in users], 'actor': {'is_superuser': actor.is_superuser, 'id': actor.id},
+    return {'results': [user_dict(actor, u, managed) for u in users], 'actor': {'is_superuser': actor.is_superuser, 'id': actor.id, 'bounty_available': bounty_switch.enabled()},
             'email_ready': mailer.ready()}
 
 
@@ -263,6 +263,8 @@ def users_update(request, actor, user_id):
 def users_bug_bounty(request, actor, user_id):
     """Authorize or withdraw one user's bug bounty access. Only an App Admin may: an Org Admin can manage the user's other settings
     but cannot grant a feature that sends data to outside platforms. App Admins have the access without a flag."""
+    if not bounty_switch.enabled():
+        raise AdminError(404, bounty_switch.REASON)
     if not actor.is_superuser:
         raise AdminError(403, 'only an App Admin can authorize bug bounty access')
     data = _body(request)

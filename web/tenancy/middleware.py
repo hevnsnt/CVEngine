@@ -46,6 +46,10 @@ class TenancyMiddleware:
             role, request.method, request.path,
             bugbounty_enabled=bool(profile and profile.bugbounty_enabled), is_superuser=user.is_superuser)
         if reason:
+            if reason == roles.BOUNTY_OFF:  # the feature is turned off on this instance: the routes do not exist
+                if request.path.startswith(('/api/', '/cve/api/')):
+                    return JsonResponse({'error': reason}, status=404)
+                return render(request, '404.html', status=404)
             if reason == 'no access to this project' and slug:
                 # same answer whether the project is missing or off limits (no existence leak); the standalone
                 # 404 page needs no project, so browsers get the themed one

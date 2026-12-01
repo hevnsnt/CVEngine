@@ -10,6 +10,18 @@ The **Bug bounty** page helps you find programs, check what is in scope, work th
 
 It is gated because the feature sends data to outside platforms, and a report and a platform account belong to a person.
 
+## Turning the feature off
+
+Set `CVENGINE_BOUNTY=0` (also `false`, `no` or `off`) in `.env` to turn the whole feature off for everyone on the instance, App Admins included:
+
+- The Bug bounty page and its menu entry are gone, and every `/cve/bounty` and `/cve/api/bounty` request answers 404.
+- The Bug bounty column and the Authorize bug bounty button leave **Administration, People**, and `PUT /cve/api/admin/users/<id>/bug-bounty` answers 404.
+- No engagement can be created, so no project joins the Bug Bounty organization.
+- `bugbounty_enabled` reads `false` in the account page's API, the admin user list and the agent API's `me` answer (REST and MCP).
+- The program catalogue is never fetched, as with `CVENGINE_BOUNTY_CATALOGUE=0`.
+
+Turning it off hides and refuses; it deletes nothing. Stored programs, engagements and reports stay, and a project that already has an engagement keeps every scan limit this page describes (program scope, automated testing only after it is confirmed, no secret validation), so turning the feature off never widens what a scan may touch. Set the variable back to `1`, or remove it, to bring the feature back.
+
 ## What it does
 
 | Tab | What it gives you |
