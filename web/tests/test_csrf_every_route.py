@@ -22,7 +22,7 @@ from tests.test_tenancy import client_for
 
 PATH_ARG = re.compile(r'\(\?P<(\w+)>[^)]*\)')
 # tables a request may write whatever it does: the session (saved on every request), usage stamps, the guard's and the audit log, the MCP history
-LOG_TABLES = {'django_session', 'dashboard_apitoken', 'dashboard_abusestrike', 'dashboard_auditlog', 'cveFeed_mcpcall', 'agentapi_agent'}
+LOG_TABLES = {'django_session', 'dashboard_apitoken', 'dashboard_abusestrike', 'dashboard_auditlog', 'cveFeed_mcpcall', 'cveFeed_apicall', 'agentapi_agent'}
 
 # Every view of the URL configuration (by its dotted name): how it is reached. 'csrf': its non-GET methods are in the lists below and are
 # CSRF-checked. 'get': it only reads (any method other than GET and HEAD changes nothing). 'exempt': refuses CSRF on purpose, with the reason.
@@ -45,6 +45,9 @@ VIEWS = {
 	'startScan.views.create_report': 'get', 'startScan.views.export_subdomains': 'get', 'startScan.views.export_endpoints': 'get',
 	'startScan.views.export_urls': 'get',
 	'tenancy.views.invite_view': 'csrf',
+	# single sign-on (tenancy/oidc_views.py): GETs by the OpenID Connect specification. The start link writes only the session; the provider's return signs
+	# in only with the state this browser's own session holds, so a link from another site finishes nothing
+	'tenancy.oidc_views.start': 'get', 'tenancy.oidc_views.callback': 'get',
 	'cveFeed.report_digest_views.unsubscribe': 'exempt',  # RFC 8058 one-click: the mail client POSTs with no cookie; the signed token is the credential
 	'cvengine.client_probe.probe': 'get',
 	'tenancy.views.MFALoginView': 'csrf', 'tenancy.views.SignOutView': 'csrf', 'cvengine.views.serve_protected_media': 'get',

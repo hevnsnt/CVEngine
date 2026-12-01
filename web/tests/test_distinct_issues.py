@@ -198,12 +198,14 @@ class EmailAndPdfTests(World):
         h = digest['headline']
         self.assertEqual((h['open_findings'], h['open_issues']), (19, 7))
         line = report_digest.issues_line(digest)
-        self.assertEqual(line, '19 findings in 7 distinct issues. Version-only matches on the same product and version of one host are one fix, '
+        # the totals line just above gave the 19, so the issues line does not repeat it (the email said "1,246" twice)
+        self.assertEqual(line, 'They are 7 distinct issues. Version-only matches on the same product and version of one host are one fix, '
                                'so they count as one issue.')
         _subject, text, html = report_digest.render(digest)
         self.assertIn(line, text)
-        self.assertIn('19 findings in 7 distinct issues.', html)
-        self.assertIn(report_digest.totals_line(digest), text)  # the totals line is still there, as it was
+        self.assertIn('They are 7 distinct issues.', html)
+        self.assertRegex(report_digest.totals_line(digest), r'^19 (lower-priority )?items are tracked in cvENGINE: ')
+        self.assertIn(report_digest.totals_line(digest), text)
         self.assertEqual(report_digest.issues_line({'headline': {'open_findings': 0, 'open_issues': 0}}), '')
         self.assertEqual(report_digest.issues_line({'headline': {'open_findings': 3}}), '')  # a digest from before the figure
 
@@ -212,7 +214,7 @@ class EmailAndPdfTests(World):
         s = data['summary']
         self.assertEqual((s['findings'], s['hygiene'], s['distinct_issues'], s['finding_issues']), (18, 1, 7, 6))
         html = report_pdf.build_html(data)
-        self.assertIn('Counted per host as the Findings page and the Overview count them: 19 findings in 7 distinct issues.', html)
+        self.assertIn('The Overview, the Findings page and the weekly email count issues once per host instead: 19 findings in 7 distinct issues.', html)
         self.assertIn(counts.ISSUES_NOTE, html)
         hosts = report_data.collect(self.project, kind='hosts')
         self.assertIn('that is 18 findings in 6 distinct issues.', report_pdf.build_html(hosts))

@@ -18,7 +18,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from cvengine.client_ip import client_ip
-from tenancy import audit, invite, mfa, throttle
+from tenancy import audit, invite, mfa, oidc, throttle
 
 PENDING_KEY = 'mfa_pending'
 SETUP_SECRET_KEY = 'mfa_setup_secret'
@@ -124,7 +124,17 @@ def login_throttled(request, username):
 
 class MFALoginView(LoginView):
     """Password step; users with MFA are not logged in until /mfa/verify/ succeeds. Wrong passwords are counted and, past a limit,
-    refused before the password is even checked, so the login form cannot be used to guess passwords."""
+    refused before the password is even checked, so the login form cannot be used to guess passwords. With single sign-on set up the
+    page also shows its button; with CVENGINE_OIDC_HIDE_PASSWORD_LOGIN on the password form is hidden and kept at /login/?password=1 as a
+    break-glass sign-in that only App Admins can use."""
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        hidden = oidc.hide_password_login()
+        context.update(oidc_enabled=oidc.enabled(), oidc_label=oidc.button_label(),
+                       show_password=not hidden or self.request.GET.get('password') == '1' or self.request.method == 'POST',
+                       break_glass=hidden)
+        return context
 
     def post(self, request, *args, **kwargs):
         if login_throttled(request, request.POST.get('username')):
@@ -150,6 +160,9 @@ class MFALoginView(LoginView):
 
     def form_valid(self, form):
         user = form.get_user()
+        if oidc.hide_password_login() and not user.is_superuser:  # break-glass only: everyone else signs in through the provider
+            audit.record_for_user_quietly(user, 'account.password_login_refused', user, ip=client_ip(self.request) or '')
+            return self.render_to_response(self.get_context_data(form=form, password_off=True), status=403)
         cache.delete(_login_keys(self.request, self.request.POST.get('username'))['pair'])
         profile = getattr(user, 'tenancy_profile', None)
         self.request.session.pop(PENDING_KEY, None)

@@ -1696,7 +1696,7 @@ function renderFinding(d, cfg, row) {
       : scriptOnly
         ? fold("Script read", "The library file cvENGINE fetched and read itself")
         : fold("Request and response", "The exact exchange the scanner matched (excerpts)");
-    const EXCERPT_LABEL = { request: "Request (excerpt)", response: "Response (excerpt)", script_url: "Script fetched", banner: "Banner (excerpt)", testssl_output: "testssl.sh output" };
+    const EXCERPT_LABEL = { request: "Request (excerpt)", response: "Response (excerpt)", script_url: "Script fetched", banner: "Banner (excerpt)", testssl_output: "testssl.sh output", curl_command: "Reproduce with curl (credentials redacted)", oast_request: "Out-of-band callback the target made", oast_response: "Interactsh answer to the callback" };
     excerpts.forEach(([k, v]) => requestFold.body.append(excerpt(EXCERPT_LABEL[k] || k, v)));
   }
 
@@ -1893,6 +1893,8 @@ function renderFinding(d, cfg, row) {
     fix,
     ...[checkFold, advisoryFold, seenFold, notesFold, aiHasDetail ? aiFold : null, requestFold, jobFold].filter(Boolean).map((x) => x.root),
   );
+  // an OpenVAS result is output based on the Greenbone Community Feed: its ODbL notice, word for word as the server sends it
+  if (d.data_notice) out.push(el("p", "note data-notice", d.data_notice));
   return out;
 }
 
@@ -4355,7 +4357,22 @@ const pages = {
     // that opens to its CVEs; "One row per library file" keeps the older grouping (the same jQuery file on sibling hosts of one site); "Show every host"
     // lists each host's finding on its own row. Grouping is display only: every finding keeps its own status, heat and history.
     let groupMode = FG.MODES.includes(wanted.get("group")) ? wanted.get("group") : FG.BY_PRODUCT;
-    const filtersNow = () => ({ type: type.value, severity: sev.value, status: status.value, host: q.value, ...(scope.value ? { internal: scope.value } : {}), ...(kev.value ? { kev: kev.value } : {}), ...(ai.value ? { ai: ai.value } : {}) });
+    // ?alert=12 (or 12,13): the link of an emergency email or a chat message, which opens exactly the findings that alert named (cveFeed.alert_links)
+    let alertFilter = /^\d{1,18}(,\d{1,18}){0,19}$/.test(wanted.get("alert") || "") ? wanted.get("alert") : "";
+    const alertNote = el("div", "tools");
+    const alertWords = el("span", "note");
+    const alertClear = el("button", "btn ghost sm", "Show all findings", { type: "button" });
+    alertNote.append(alertWords, alertClear);
+    const paintAlertNote = () => {
+      alertNote.hidden = !alertFilter;
+      alertWords.textContent = alertFilter.includes(",") ? "Only the findings these alerts named" : "Only the findings this alert named";
+    };
+    alertClear.onclick = () => {
+      alertFilter = "";
+      paintAlertNote();
+      reload();
+    };
+    const filtersNow = () => ({ type: type.value, severity: sev.value, status: status.value, host: q.value, ...(scope.value ? { internal: scope.value } : {}), ...(kev.value ? { kev: kev.value } : {}), ...(ai.value ? { ai: ai.value } : {}), ...(alertFilter ? { alert: alertFilter } : {}) });
     const params = () => FG.listParams(filtersNow(), groupMode);
     const everyHost = select("Rows", [[FG.BY_PRODUCT, "One row per product version"], [FG.GROUPED, "One row per library file"], [FG.EVERY_HOST, "Show every host"]], () => {
       setGroupMode(everyHost.value);
@@ -4406,12 +4423,12 @@ const pages = {
     // closed: fixed, accepted risk and false positive together; false positive alone, to review those decisions
     const status = picker(
       "Status",
-      [["actionable", "Actionable"], ["closed", "Closed"], ["false_positive", "False positive"], ...RT.FILTERS, ["all", "Everything"]],
+      [["actionable", "Actionable"], ["review", "Needs review"], ["closed", "Closed"], ["false_positive", "False positive"], ...RT.FILTERS, ["all", "Everything"]],
       countOf((key) => ({ status: key })),
       () => reload(),
     );
-    const ALLOWED = { type: ["all", "cve", "scanner", "hygiene"], severity: ["all", "critical", "high", "medium", "low", "info"], status: ["actionable", "closed", "false_positive", ...RT.FILTERS.map(([key]) => key), "all"] };
-    const FINDING_DEFAULTS = { type: "all", severity: "all", status: "actionable", host: "", internal: "", kev: "", ai: "", group: FG.BY_PRODUCT };
+    const ALLOWED = { type: ["all", "cve", "scanner", "hygiene"], severity: ["all", "critical", "high", "medium", "low", "info"], status: ["actionable", "review", "closed", "false_positive", ...RT.FILTERS.map(([key]) => key), "all"] };
+    const FINDING_DEFAULTS = { type: "all", severity: "all", status: "actionable", host: "", internal: "", kev: "", ai: "", alert: "", group: FG.BY_PRODUCT };
     const setPicker = (p, key, value) => {
       p.value = value;
       p.node.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-pressed", String(ALLOWED[key][i] === value)));
@@ -4422,7 +4439,7 @@ const pages = {
     });
     // the filters live in the URL (type=, severity=, status=, host=) so a view can be bookmarked or sent; defaults stay out of it
     const syncUrl = () => {
-      writeParams({ type: type.value, severity: sev.value, status: status.value, host: q.value.trim(), internal: scope.value, kev: kev.value, ai: ai.value, group: groupMode }, FINDING_DEFAULTS);
+      writeParams({ type: type.value, severity: sev.value, status: status.value, host: q.value.trim(), internal: scope.value, kev: kev.value, ai: ai.value, alert: alertFilter, group: groupMode }, FINDING_DEFAULTS);
       views.refresh();
     };
     const views = savedViews({
@@ -4463,6 +4480,9 @@ const pages = {
       if (issuesNote) header.append(`. ${issuesNote}`);
       if (truncatedNote) header.append(" ", el("strong", "group-truncated", truncatedNote));
       if (truncated) header.append(` (the list shows the first ${count}; narrow the filters to see the rest)`);
+      // the list holds OpenVAS results: the Greenbone Community Feed's ODbL notice, once, under the counts
+      const notice = (data.results || []).map((r) => r.data_notice).find(Boolean);
+      if (notice) header.append(el("br"), el("span", "data-notice", notice));
     }
     // a group row: how many hosts (or CVEs, grouped by product), their own statuses, and the members themselves (each opens its own finding here)
     const groupHosts = (f) => {
@@ -4518,11 +4538,17 @@ const pages = {
       noun: "finding",
       plural: "findings",
       path: `${base}/findings`,
-      filters: [views.node, q, scope, kev, ai, type.node, sev.node, status.node, everyHost],
+      filters: [alertNote, views.node, q, scope, kev, ai, type.node, sev.node, status.node, everyHost],
       params,
       exportParams: filtersNow, // the CSV is one line per host finding whatever the list shows
       askScanned: (none) => (unscanned = none),
       empty: () => {
+        if (alertFilter)
+          return {
+            icon: "search",
+            title: "Nothing to show for this alert",
+            body: "An alert's link is kept for 90 days. Past that, or when its findings belong to a project you cannot see, it opens an empty list.",
+          };
         const narrowed = type.value !== "all" || sev.value !== "all" || q.value.trim() || scope.value || kev.value;
         if (narrowed)
           return {
@@ -4570,6 +4596,7 @@ const pages = {
           : [rowLine(f.host ? hostLink(f.host, projectOf(f), f.host_label) : "-", f.note ? ` · ${f.note}` : ""), f.description || ""],
       }),
     });
+    paintAlertNote();
     [type, sev, status].forEach((p) => p.refresh());
   },
 
@@ -4990,6 +5017,23 @@ pages.activity = function activity(mount) {
   list.start();
 };
 
+const INVENTORY_KIND = {
+  azure_tenant: "Azure tenant",
+  affiliate_domain: "Affiliate domain",
+  storage_bucket: "Storage bucket",
+  code_repository: "Code repository",
+  email: "Email address",
+  asn: "Network (ASN)",
+};
+
+// One line from an inventory item's detail: the names and domains of a tenant, a bucket's provider, a repository's type, an ASN's name and ranges.
+function inventoryDetail(detail) {
+  return Object.entries(detail || {})
+    .filter(([, v]) => (Array.isArray(v) ? v.length : v))
+    .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.slice(0, 5).join(", ") + (v.length > 5 ? ` and ${v.length - 5} more` : "") : v}`)
+    .join("; ");
+}
+
 pages.scan = async function scanDetail(mount) {
   const scanBase = `${base}/scans/${root.dataset.scan}`;
   const tabs = el("div", "tools", null, { role: "tablist" });
@@ -5023,6 +5067,18 @@ pages.scan = async function scanDetail(mount) {
         ], [["Export endpoints", "endpoints"]]),
     },
     findings: { label: "Findings", open: findings },
+    inventory: {
+      // what discovery learned about the organization that is not a host: its tenant, affiliate domains, buckets, repositories, emails, ASNs
+      label: "Inventory",
+      open: (m) =>
+        listTab(m, "inventory", "Search inventory", [
+          { label: "Kind", render: (r) => INVENTORY_KIND[r.kind] || r.kind },
+          { label: "Value", render: (r) => r.value },
+          { label: "Detail", render: (r) => inventoryDetail(r.detail) || "-" },
+          { label: "Found by", render: (r) => r.module || "-" },
+          { label: "Last seen", render: (r) => shortDate(r.last_seen) },
+        ]),
+    },
     activity: {
       label: "Activity",
       open: (m) =>

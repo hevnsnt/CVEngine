@@ -51,8 +51,10 @@ MAX_PENDING = 40  # batches stored and not yet persisted by the stage, per task,
 REPORT_GRACE = 600  # seconds past a run's own time limit for its last batches and its final result
 # The most of each list one batch may carry, equal to the contract's maxItems (tests.test_sentinel_stream holds them together).
 LIMITS = {'subdomains': 1000, 'ips': 1000, 'ports': 2000, 'urls': 1000, 'technologies': 1000, 'resolutions': 2000, 'edges': 2000,
-          'findings': 200, 'http': 500, 'events': 500, 'screenshots': 4}
+          'findings': 200, 'http': 500, 'events': 500, 'screenshots': 4, 'assets': 500}
 MAX_PROBLEMS = 50
+CONFIDENCES = ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CONFIRMED')  # the discovery scanner's certainty of a finding, as the contract's findings[].confidence names it
+ASSET_KINDS = ('azure_tenant', 'affiliate_domain', 'storage_bucket', 'code_repository', 'email', 'asn')  # cveFeed.DiscoveredAsset.KINDS
 MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
 SCREENSHOT_TYPES = {'image/png': b'\x89PNG\r\n\x1a\n', 'image/jpeg': b'\xff\xd8\xff'}
 SCREENSHOT_EXTENSIONS = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg'}  # the file name's extension must be the type's (cveFeed.shots.IMAGE_EXTENSIONS)
@@ -235,6 +237,8 @@ def clean_partial(task, body):
         out['http'] = [h for h in (_http(item, scope) for item in _list(body, 'http')) if h]
         out['events'] = [e for e in (_event(item, scope) for item in _list(body, 'events')) if e]
         out['screenshots'] = [s for s in (_screenshot(item, scope) for item in _list(body, 'screenshots')) if s]
+        if 'assets' in body:  # optional: an older Sentinel's batch has none and stays as it was
+            out['assets'] = [a for a in (_asset(item, scope) for item in _list(body, 'assets')) if a]
     except (TypeError, AttributeError):
         raise ApiError(400, 'the batch does not match the expected shape for this task kind') from None
     return storage_safe.clean(out)  # a NUL or a lone surrogate from the host would make Postgres refuse the whole batch (agentapi/storage_safe.py)
@@ -259,7 +263,39 @@ def _finding(item, scope):
             'host': scope.host(host) if host else '', 'url': url, 'description': _text(item.get('description'), 4000),
             'module': _text(item.get('module'), 64),
             # contract 5: the port a TCP or TLS finding is about; only when the Sentinel sent one in range, so an older Sentinel's batch is unchanged
-            **({'port': port} if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 else {})}
+            **({'port': port} if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535 else {}),
+            # the discovery scanner's own certainty (CONFIRMED: a tested result such as a verified secret), kept for the ranking (cveFeed.threat.validation_gated)
+            **({'confidence': item['confidence']} if item.get('confidence') in CONFIDENCES else {})}
+
+
+def _asset(item, scope):
+    """One inventory item (an Azure tenant, an affiliate domain, a bucket, a repository, an email address, an ASN). These live on providers' names,
+    so they are not held to the target's scope as hosts are: they are stored as inventory and never become a scan target here. An email address
+    must still be at one of the target's own names, and an affiliate domain must not be one of them (it would then be a host, not an affiliate)."""
+    if not isinstance(item, dict) or item.get('kind') not in ASSET_KINDS:
+        return None
+    value = _text(item.get('value'), 500).strip()
+    if not value:
+        return None
+    kind = item['kind']
+    if kind == 'email':
+        value = value.lower()
+        if value.count('@') != 1 or scope.name(value.rpartition('@')[2]) is None:
+            return None
+    if kind == 'affiliate_domain':
+        value = value.lower().rstrip('.')
+        if not _NAME.match(value) or scope.name(value) is not None:
+            return None
+    detail = {}
+    raw = item.get('detail') if isinstance(item.get('detail'), dict) else {}
+    for key, val in list(raw.items())[:10]:
+        if not isinstance(key, str) or not _MODULE.match(key):
+            continue
+        if isinstance(val, str):
+            detail[key] = _text(val, 500)
+        elif isinstance(val, list):
+            detail[key] = [_text(v, 500) for v in val[:100] if isinstance(v, str)]
+    return {'kind': kind, 'value': value, 'module': _text(item.get('module'), 64), 'detail': detail}
 
 
 def _http(item, scope):
@@ -412,7 +448,17 @@ KEYED_MODULE_FLAGS = {
     'github_codesearch': {'safe', 'passive', 'subdomain-enum', 'code-enum'}, 'github_org': {'safe', 'passive', 'subdomain-enum', 'code-enum'},
     'otx': {'safe', 'subdomain-enum', 'passive'}, 'c99': {'safe', 'subdomain-enum', 'passive'}, 'bevigil': {'safe', 'subdomain-enum', 'passive'},
     'builtwith': {'safe', 'affiliates', 'subdomain-enum', 'passive'}, 'bufferoverrun': {'safe', 'subdomain-enum', 'passive'},
+    'github_usersearch': {'safe', 'passive', 'code-enum'}, 'github_workflows': {'safe', 'passive', 'code-enum', 'download'},
+    'dehashed': {'safe', 'passive', 'email-enum'}, 'credshed': {'safe', 'passive'},
+    'postman': {'safe', 'passive', 'subdomain-enum', 'code-enum'}, 'postman_download': {'safe', 'passive', 'subdomain-enum', 'code-enum', 'download'},
+    'trickest': {'safe', 'affiliates', 'subdomain-enum', 'passive'}, 'subdomainradar': {'safe', 'subdomain-enum', 'passive'},
+    'dnsdumpster': {'safe', 'subdomain-enum', 'passive'}, 'otilabs': {'safe', 'subdomain-enum', 'passive'},
+    'censys_ip': {'safe', 'passive'}, 'shodan_enterprise': {'safe', 'passive'}, 'ip2location': {'safe', 'passive'}, 'ipstack': {'safe', 'passive'},
 }
+# Keyed modules the Sentinel adds by name whenever their key reaches it (the Sentinel client's _KEY_ADDS_MODULE): no preset of a mode needs to turn them on,
+# so a project that stored the key is sent it in every mode whose required flags the module carries.
+KEY_ADDS_MODULE = frozenset({'dehashed', 'credshed', 'censys_ip', 'shodan_enterprise', 'github_usersearch', 'github_workflows', 'ip2location',
+                             'ipstack', 'postman', 'postman_download', 'trickest', 'subdomainradar', 'dnsdumpster', 'otilabs'})
 # The module flags each preset a mode names turns on (the discovery scanner 3.1.0's presets; kitchen-sink includes the others).
 PRESET_FLAGS = {
     'subdomain-enum': {'subdomain-enum'}, 'web': {'web'}, 'web-screenshots': {'web-screenshots'},
@@ -428,7 +474,7 @@ def modules_for(target):
     enabled = set().union(*(PRESET_FLAGS.get(p, set()) for p in options.get('presets') or ()))
     required = set(options.get('require_flags') or ())
     excluded = set(target.get('exclude_modules') or ())
-    return {m for m, flags in KEYED_MODULE_FLAGS.items() if flags & enabled and required <= flags and m not in excluded}
+    return {m for m, flags in KEYED_MODULE_FLAGS.items() if (flags & enabled or m in KEY_ADDS_MODULE) and required <= flags and m not in excluded}
 
 
 def key_levels(agent, project):
@@ -545,7 +591,8 @@ def mode_options(mode):
     args = list(cfg['args'])
     flags = [args[i + 1] for i, a in enumerate(args[:-1]) if a == '-rf']
     flags = [f for part in flags for f in part.split(',') if f]
-    return {'presets': list(cfg['presets']), 'require_flags': flags, 'force': '--force' in args}
+    return {'presets': list(cfg['presets']), 'require_flags': flags, 'force': '--force' in args, 'modules': list(cfg.get('modules') or ()),
+            'exclude': list(cfg.get('exclude') or ())}
 
 
 def _bounty_out_of_scope(project_id, name):
@@ -595,6 +642,8 @@ def bbot_target(domain, mode, timeout, api_keys=False, trufflehog=False):
     from cveFeed import license_safe
     options = mode_options(mode)
     excluded = ([] if trufflehog else ['trufflehog']) + license_safe.excluded_bbot_modules()  # a hosted install leaves out the sources with non-commercial terms
+    excluded += [m for m in options.pop('exclude') if m not in excluded]  # the mode's own: its presets' modules that are not flagged safe
+    options['modules'] = [m for m in options['modules'] if m not in excluded]  # trufflehog not allowed: its downloaders still feed the inventory
     return {'domain': domain.name.strip().lower().rstrip('.'), 'mode': mode if mode in MODES else 'passive', **options,
             'exclude_modules': excluded, 'strict_scope': bool(domain.is_host_scoped()),
             'timeout_seconds': max(60, min(86400, int(timeout))), 'api_keys': bool(api_keys), 'trufflehog': bool(trufflehog),

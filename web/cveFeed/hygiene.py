@@ -156,16 +156,17 @@ def clip_certificate(info):
 
 
 # A DNS finding that says a record is missing opens only when two resolvers agree it is, or when the next run sees the same thing: a
-# one-off timeout or SERVFAIL is not a missing record. By default only the system resolver is asked, so a missing record needs two
-# consecutive observations, and no client name leaves for a third party. CVENGINE_HYGIENE_CONFIRM_RESOLVERS (comma-separated resolver
-# addresses, e.g. "1.1.1.1,8.8.8.8") opts in to confirming in one run: those resolvers are then sent the names whose record seems missing.
-CONFIRM_RESOLVERS = ()
+# one-off timeout or SERVFAIL is not a missing record. By default two public resolvers are asked as well, so a missing SPF or DMARC record (a
+# domain anyone can spoof) opens in the same run; they are sent only the names whose record seems missing, which are public DNS names.
+# CVENGINE_HYGIENE_CONFIRM_RESOLVERS (comma-separated resolver addresses) replaces them, and an empty value asks only the system resolver (an
+# air-gapped install): a missing record then needs two consecutive observations.
+CONFIRM_RESOLVERS = ('1.1.1.1', '8.8.8.8')
 CONFIRM_TIMEOUT = 3
 ABSENCE_CHECKS = ('spf_missing', 'dmarc_missing')
 
 
 def confirm_resolvers():
-    """The extra resolvers asked to confirm an absence: none unless CVENGINE_HYGIENE_CONFIRM_RESOLVERS lists some."""
+    """The extra resolvers asked to confirm an absence: ``CONFIRM_RESOLVERS`` unless CVENGINE_HYGIENE_CONFIRM_RESOLVERS is set (empty: none)."""
     import os
     raw = os.environ.get('CVENGINE_HYGIENE_CONFIRM_RESOLVERS')
     return CONFIRM_RESOLVERS if raw is None else tuple(x.strip() for x in raw.split(',') if x.strip())
@@ -435,6 +436,18 @@ def _cert_info(host, port, cert):
     return info
 
 
+CAA_POLICY_CHECK = 'caa_policy'
+
+
+def _store_caa_policy(domain, name, finding):
+    """Keep the CAA policy a Sentinel read for ``name`` (``cveFeed.ct_issuers.store_caa``). Never fatal."""
+    try:
+        from cveFeed import ct_issuers
+        ct_issuers.store_caa(domain, name, finding.get('evidence') or {})
+    except Exception:  # noqa: BLE001 - the mail review stands without it
+        logger.exception('could not store the CAA policy of %s', name)
+
+
 def _remote_review(domain, targets, hosts):
     """``(review, waiting)``: what a Sentinel's ``hygiene_check`` answered for the TLS endpoints ``targets`` and the mail names of ``domain`` (``hosts``
     limits the run to those names), or ``(None, True)`` when no scanner can take the work (the kind never runs on this server): nothing is recorded and
@@ -475,8 +488,13 @@ def _remote_review(domain, targets, hosts):
             review['unknown_mail'].add(name)
         elif row is not None:
             review['mail_hosts'].append(name)
-            review['mail'][name] = ([Finding(f['check'], f['severity'], f['title'], f['detail'], f['host'], f['evidence']) for f in row['findings']],
-                                    row['has_mx'])
+            # a CAA policy (``caa_policy``, the authorities the domain's CAA records allow) is a fact the certificate transparency watch compares
+            # issuers with (cveFeed.ct_issuers), never a finding of its own
+            policies = [f for f in row['findings'] if f['check'] == CAA_POLICY_CHECK]
+            if policies:
+                _store_caa_policy(domain, name, policies[0])
+            review['mail'][name] = ([Finding(f['check'], f['severity'], f['title'], f['detail'], f['host'], f['evidence']) for f in row['findings']
+                                     if f['check'] != CAA_POLICY_CHECK], row['has_mx'])
         elif always:
             review['unknown_mail'].add(name)
     return review, False

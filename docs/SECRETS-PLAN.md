@@ -7,6 +7,28 @@ credential, the shared code lives in `cvengine_scanner`, and the server decides 
 Slice S0 is a data-handling bug fix, not a Kingfisher feature, and is not part of this branch's work: its first half (stop secrets reaching the AI provider,
 gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its at-rest masking half is planned for 1.3.3 or 1.4 (section 12).
 
+### Since the credential triage change (supersedes 5.2, 5.3 and 5.5, and the notes on `value_enc` and validating tasks below)
+
+cvENGINE checks and keeps the credentials it finds, for the defenders who run it on their own organisation. What
+holds now is in [SECRETS.md](SECRETS.md); in short:
+
+- **Validation is on by default** for every project except a bug bounty one, with no project switch and no attestation, on **any Sentinel**
+  (the broker no longer holds a validating task to the built-in scanner). The Sentinel runs Kingfisher once with its validators on (contract 12)
+  for every rule that has a validator; an outcome is kept only from a reviewed Kingfisher version, never for a custom rule. The per-rule
+  allow-list remains as the list an older Sentinel's second pass loads and as the reviewed hashes CI recomputes.
+- **The access map is in**: the validating pass runs `--blast-radius`, and a credential validated active carries Kingfisher's access summary
+  (account, identity, permission counts by level, resource count, never resource names). The fourth lock of 5.2 is not built.
+- **Triage** (`cveFeed/secret_triage.py`): active with broad access is Fire (critical, emergency email); other active is high; restricted or
+  unusable (revoked or expired, a Google API key limited to its owner's referrer, address or app, an expired token, a publishable key with
+  nothing to check) is closed as a false positive: not shown, counted, scored, put in Situations or emailed, kept in history. `inactive` is now a
+  quiet status too.
+- **The value is stored** (`SecretFinding.value`, `EncryptedTextField`, the field key), with no purge, and shown with a Copy button to anyone who
+  can see the finding, and in the REST and MCP detail (each read audited as `secrets.reveal`). Emails, reports and exports show the mask and a
+  link to the finding. 5.5's "masked everywhere else" now applies to those surfaces only.
+- **Rate limit and log**: one validation request a second per scan, no retry; a host is validated when it serves an unanswered secret, else at
+  most once per `CVENGINE_TTL_SECRETS_VALIDATE`; every request and answer is in the audit log.
+- The update step `recheck_secrets` re-triages the stored rows and queues a validating scan of every host that serves an open secret.
+
 ### Built in 1.4: where the code differs from the plan
 
 - **Where the code is.** Server: `cveFeed/secrets_catalog.py` (mapping, masks, severity), `secrets_inventory.py` (fingerprint key, `record`,
@@ -14,7 +36,7 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
   locks), `secret_rules.py` (custom rules and skip lists), `agentapi/secrets_api.py` (REST and MCP), `static/cve/secrets.js` (the Secrets page),
   the backfill `backfill_secrets_inventory` and migration `cveFeed.0147`. Sentinel: `cvengine_scanner/secrets.py` and `client/tools.py
   run_secrets_scan`.
-- **No `value_enc`.** Re-validation from a stored value is deferred to 1.5 (section 12), and validation happens in the built-in scanner while it
+- **No `value_enc` (superseded: the value is stored now, see above).** Re-validation from a stored value is deferred to 1.5 (section 12), and validation happens in the built-in scanner while it
   holds the value (5.2), so nothing in 1.4 would read a stored copy. Storing one anyway would only add exposure; the column is left out, and
   with it the 30-day purge. 1.5 adds it with the feature that reads it.
 - **The 7-day validation limit is per host, not per secret.** The scanner cannot compute the inventory's keyed fingerprint (it has no install
@@ -22,11 +44,14 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
   a person's "Validate now" ignores the window. Kingfisher itself validates each distinct value once per run.
 - **Settings names.** The ledger services are `secrets-scan` and `secrets-validate`, so the windows are `CVENGINE_TTL_SECRETS_SCAN` and
   `CVENGINE_TTL_SECRETS_VALIDATE` (the ledger derives the variable from the service name).
-- **Validating tasks.** A `secrets_scan` task with `validate: true` is held to the built-in scanner the same way signed-in work is
+- **Validating tasks (superseded: any Sentinel validates now, see above).** A `secrets_scan` task with `validate: true` is held to the built-in scanner the same way signed-in work is
   (`sentinel_broker.validating`): refused to any other Sentinel, left out of its queue, and not counted against another Sentinel's slots. The task
-  also names the Kingfisher version the allow-list was reviewed against (`validate_kingfisher`); a scanner running another version detects only.
-- **Validation outcomes.** The server keeps an outcome only for an allow-listed rule of a task that was told to validate
-  (`secrets_validation.allowed_outcome`); any other finding is `not_attempted`, whatever the Sentinel says.
+  also names a Kingfisher version the allow-list was reviewed for (`validate_kingfisher`): the one the built-in scanner reports in its
+  `tool_versions` when that is a reviewed version (`kingfisher_versions` in the allow-list holds more than one, so a scanner that has not updated
+  yet keeps validating), otherwise the pinned Sentinel's. A scanner running another version detects only.
+- **Validation outcomes.** The server keeps an outcome only for an allow-listed rule of a task that was told to validate, and only when the
+  result's `stats.kingfisher_version` is the reviewed version the task named (`secrets_validation.ran_reviewed_version`,
+  `secrets_validation.allowed_outcome`); any other finding is `not_attempted`, whatever the Sentinel says.
 - **Scoring.** By the inventory row's severity: critical or high 25, medium 10, low or info 5. A browser key alone is therefore 5, a server secret
   25 (8.2); a host the inventory covers no longer scores its routes' credential samples, but still scores their personal data.
 - **Contract version.** `secrets_scan` is `kind_since: 3`, and `min_supported_contract_version` stays 1.
@@ -183,9 +208,9 @@ Existing safety machinery this plan reuses:
   - URLs on hosts in the task's scope policy;
   - same-origin `<script src>` targets of pages already probed;
   - `sourceMappingURL` targets on the same origin as their script.
-  Caps: 8 scripts per host, 2 MB per script, 8 MB per map, 32 MB in total per task.
+  Caps: 24 scripts per host, 2 MB per script, 8 MB per map, 96 MB in total per task (contract 13; a Sentinel of contract 12 or older keeps 8 scripts and 32 MB).
 
-### 5.2 Validation (off by default; three locks)
+### 5.2 Validation (as planned for 1.4: off by default, three locks; superseded, see the top of this document)
 
 1. **Project opt-in** `secrets_validation`. Only an Org Owner or App Admin can turn it on. The switch shows the attestation "the targets of this project and
    the cloud and SaaS accounts behind them are ours, and we authorise read-only credential checks against them". Who accepted it and the attestation text are
@@ -193,9 +218,11 @@ Existing safety machinery this plan reuses:
 2. **Gates.** A project in a bug-bounty engagement **never** validates, whatever its confirmation. Program rules almost always forbid using found
    credentials, and cvENGINE cannot read a program's exceptions reliably. `Gate.refusal(project, host)` must also pass for the host where the secret was found.
 3. **Per-rule allow-list.** Only Kingfisher rule IDs whose validator is a read-only identity or metadata call are listed in
-   `web/cveFeed/data/secrets_validation_allowlist.json` as `{rule_id: sha256(validator block)}`. A CI test extracts the validator blocks from the pinned
-   Kingfisher rule bundle (`kingfisher-rule-bundle.tgz`, attested like the binary). If a hash changes, the rule leaves the allow-list until a person
-   re-reviews it.
+   `web/cveFeed/data/secrets_validation_allowlist.json` as `{rule_id: sha256(validator block)}`. The same file lists each reviewed Kingfisher version
+   with the sha256 of its rule bundle (`kingfisher_versions`) and what changed in validation from the version before (`reviewed_changes`). A CI test
+   extracts the validator blocks from every reviewed version's rule bundle (`kingfisher-rule-bundle.tgz`, attested like the binary). If a hash
+   changes in any of them, the rule leaves the allow-list until a person re-reviews it. A new Kingfisher version is added here after a review of its
+   release notes and its validation source diff, before the Sentinel pin moves to it; until then a Sentinel on that version detects only.
 
    Rules for the list: no POST except named identity endpoints (for example Slack `auth.test`), no billable method, no write. The first list covers AWS
    access key + secret (`sts:GetCallerIdentity`), GitHub PAT (`GET /user`), GitLab PAT (`GET /user`), Slack (`auth.test`), the Google API key (Kingfisher's
@@ -264,8 +291,8 @@ Shape:
   `scanner_state` does. Until then, D1 and D3 still feed the inventory (S1), so a server without a scanner still gets an inventory.
 - **Dispatch.** A new pipeline stage `secrets_scan` runs right after `route_auth_scan` (`cveFeed/discovery.py:652-655`), so it can use the routes just
   probed. The target is one task per batch of up to 25 hosts:
-  - per host, the probed URLs (RouteAuth rows with a 2xx or 404 status and a text content type, up to 20) and the root page's same-host script URLs (stored
-    by S2 in `RouteAuth.evidence['script_urls']`, up to 8; today they are popped and lost, `route_auth.py:357`);
+  - per host, the probed URLs (RouteAuth rows with a 2xx or 404 status and a text content type, up to 60) and the root page's same-host script URLs (stored
+    by S2 in `RouteAuth.evidence['script_urls']`, up to 24; today they are popped and lost, `route_auth.py:357`);
   - the scope policy (in-scope names, exclusions, range floor);
   - the limits;
   - `validate` and the allow-listed rule IDs (built-in only);

@@ -17,7 +17,7 @@ from django.contrib.postgres.expressions import ArraySubquery
 from django.db.models import AutoField, Lookup
 from django.utils import timezone
 
-from cveFeed import match_policy, result_cuts
+from cveFeed import feed_notice, match_policy, result_cuts
 from cveFeed.counts import running_window
 from cveFeed.discovery import NUCLEI_SCAN_ACTIVITY_NAMES
 from cvengine.state_machines import SCAN
@@ -740,6 +740,25 @@ def list_scan_endpoints(ctx, slug, scan_id, params):
     if _digits(params.get('http_status')):
         qs = qs.filter(http_status=int(params['http_status']))
     return paginate(qs, params, _scan_endpoint)
+
+
+def _inventory_item(a):
+    return {'id': a.id, 'kind': a.kind, 'value': a.value, 'detail': a.detail or {}, 'module': a.module, 'first_seen': _iso(a.first_seen),
+            'last_seen': _iso(a.last_seen), 'scan_id': a.scan_id}
+
+
+def list_scan_inventory(ctx, slug, scan_id, params):
+    """The organization's inventory items discovery found for the scan's target (``cveFeed.DiscoveredAsset``): its Azure tenant, affiliate domains,
+    storage buckets, code repositories and container images, email addresses at its own names and its networks (ASN). ``kind`` narrows to one,
+    ``q`` searches the value."""
+    from cveFeed.models import DiscoveredAsset
+    scan = _scan_in_project(ctx, slug, scan_id)
+    qs = DiscoveredAsset.objects.filter(domain_id=scan.domain_id).order_by('kind', 'value', 'id')
+    if params.get('kind') in DiscoveredAsset.KINDS:
+        qs = qs.filter(kind=params['kind'])
+    if params.get('q'):
+        qs = qs.filter(value__icontains=params['q'])
+    return paginate(qs, params, _inventory_item)
 
 
 def list_scan_vulnerabilities(ctx, slug, scan_id, params):
@@ -1519,8 +1538,33 @@ def _heat_reasons(sub, capped=True, hot_names=None):
         reasons.append({'kind': 'finding', 'label': v.name, 'detail': SEVERITY_NAMES.get(v.severity, str(v.severity)) + (f': {why}' if why else ''),
                         'temp': temp, 'finding': 'vulnerability', 'id': v.id, **({'heat_reason': why} if why else {}),
                         'classification': _classification_of(v)})
+    if capped:  # an exposed secret's own heat (cveFeed.secret_heat): a live credential is fire, an untested one is never clean
+        reasons.extend(_secret_reasons(sub))
     rank = {'fire': 0, 'smoke': 1, 'ice': 2}
     return sorted(reasons, key=lambda r: rank.get(r['temp'], 3))
+
+
+def _project_of(sub):
+    domain = getattr(sub, 'target_domain', None) if sub.target_domain_id else None
+    return getattr(domain, 'project_id', None)
+
+
+def _prime_secrets(*groups):
+    """Read the secret heat reasons (``cveFeed.secret_heat.reasons_for``) of every host row of ``groups`` at once: one query, where ``_heat_reasons``
+    asked once per host. A row already primed is left as it is."""
+    from cveFeed import secret_heat
+    rows = [r for group in groups for r in group if not hasattr(r, '_secret_reasons')]
+    if not rows:
+        return
+    found = secret_heat.reasons_for({(_project_of(r), r.name.lower()) for r in rows if _project_of(r)})
+    for r in rows:
+        r._secret_reasons = found.get((_project_of(r), r.name.lower()), [])
+
+
+def _secret_reasons(sub):
+    if not hasattr(sub, '_secret_reasons'):
+        _prime_secrets([sub])
+    return list(sub._secret_reasons)
 
 
 NUCLEI_STAGES = NUCLEI_SCAN_ACTIVITY_NAMES  # see cveFeed.discovery.NUCLEI_SCAN_ACTIVITY_NAMES: the one shared list of stage names that mean "nuclei ran"
@@ -1619,6 +1663,7 @@ def _merge_group(sub, others, hot_names=None):
     reasons, seen_reasons = [], {}
     vulns, seen_vulns = {}, set()
     cves = set()
+    _prime_secrets([sub, *others])  # one query for the whole group, whether or not the page primed it
     for row in [sub, *others]:
         for ip in row.ip_addresses.all():
             entry = ips.setdefault(ip.address, {'ip': ip, 'ports': []})
@@ -1685,7 +1730,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
             # what version and identity probes and the WordPress scan found, and where a WordPress candidate stands (detected how, scanned when, or why not)
             'probes': [{'probe': r.probe, 'kind': r.kind, 'product': r.product, 'version': r.version, 'variant': r.variant, 'outcome': r.outcome,
                         'confidence': r.confidence, 'source': r.source, 'observed_at': r.observed_at.isoformat()}
-                       for r in probe_rows if r.kind in ('version', 'identity', 'edge')][:40],
+                       for r in probe_rows if r.kind in ('version', 'identity', 'edge') and r.outcome != 'absent'][:40],  # a product a probe did not find is no panel row
             'also_served': _also_served(sub, ips, shared),
             'served_from': [{'address': r.product, 'status': (r.evidence or {}).get('answer', {}).get('status'), 'title': (r.evidence or {}).get('answer', {}).get('title', '')}
                             for r in probe_rows if r.kind == 'vhost' and r.outcome == 'found'][:10],
@@ -1696,10 +1741,11 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
             'version_sources': ((shared or {}).get('versions') or {}).get(host_key) or [],
             # what Shodan's InternetDB reported for the host's address: leads for our own checks, never products seen on the host (cveFeed.source_versions.leads_of);
             # each says whether our probe ruled it out or the address is a shared edge, whose data is about another site
-            'shodan_leads': _shodan_leads(sub, probe_rows),
+            # a lead our own check ruled out names a product the host does not run: it stays in the data (leads_of), not on the host page
+            'shodan_leads': [lead for lead in _shodan_leads(sub, probe_rows) if lead.get('state') != 'ruled_out'],
             # what Sentinels read about the features of the host's services (cveFeed.service_features): HTTP/2 per TLS port, with when and how
             'service_features': ((shared or {}).get('features') or {}).get(host_key) or [],
-            'wordpress': host_context.wordpress_summary(probe_rows), 'heat': _host_heat_merged(sub, others, reasons), 'heat_reasons': reasons[:12], 'host': sub.name,
+            'wordpress': host_context.wordpress_panel(probe_rows), 'heat': _host_heat_merged(sub, others, reasons), 'heat_reasons': reasons[:12], 'host': sub.name,
             'target': sub.target_domain.name if sub.target_domain else None, 'target_id': sub.target_domain_id,
             'http_status': http['status'], 'title': http['title'], 'score': display_score, 'score_detail': score_detail, 'zombie': False,
             **_screenshot_fields(sub, http, ips, (shared or {}).get('shots', {}).get(host_key, []), (shared or {}).get('legacy_shots', {}).get(host_key), network),
@@ -2265,6 +2311,7 @@ def _hosts_page(project, qs, params, extra=None, coverage=True, load=None, page_
     subs = page['results']
     others = _name_siblings(project, subs)
     _prime_nuclei(subs, *others.values())
+    _prime_secrets(subs, *others.values())
     labels = _labels_for(project, subs)
     profiles, excluded, tags = _profiles_for(project, subs, others)
     roots, shared = _roots_for(project, subs), _shared_for(project, subs)
@@ -3175,6 +3222,12 @@ def _heat_facets(project, qs):
                       .annotate(_r=finding_heat_rank_expr()).order_by().values('subdomain_id').annotate(top=Max('_r')).values_list('subdomain_id', 'top')):
         rank[sub_id] = max(rank.get(sub_id, 0), r or 0)
     has_finding = set(findings.order_by().values_list('subdomain_id', flat=True).distinct())
+    from cveFeed import secret_heat  # an exposed secret's heat, read by host name (cveFeed.secret_heat), as _heat_reasons reads it
+    names = {i: (p, (n or '').lower()) for i, n, p in Subdomain.objects.filter(id__in=wanted_ids).values_list('id', 'name', 'target_domain__project_id')}
+    secret_rank = secret_heat.rank_for(set(names.values()))
+    for sub_id, key in names.items():
+        if key in secret_rank:
+            rank[sub_id] = max(rank.get(sub_id, 0), secret_rank[key])
     done = set(ScanActivity.objects.filter(scan_of_id__in={s for s in scans.values() if s}, name__in=NUCLEI_STAGES, status=2)
                .order_by().values_list('scan_of_id', flat=True).distinct())
     names = {3: 'fire', 2: 'smoke', 1: 'ice'}
@@ -3203,6 +3256,7 @@ def _heat_facets_walk(project, qs):
     subs = subs[:HEAT_FACET_CAP]
     others = _name_siblings(project, subs)
     _prime_nuclei(subs, *others.values())
+    _prime_secrets(subs, *others.values())
     hot = _hot_names_for(subs, *others.values())
     counts = {v: 0 for v in HEAT_FACET_VALUES}
     heat_by_id = {}
@@ -3537,7 +3591,7 @@ def _vuln(v):
     return {'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)),
             'url': v.http_url, 'host': v.subdomain.name if v.subdomain else None, 'open': v.open_status,
             'cves': [c.name for c in v.cve_ids.all()], 'cve_matches': _cve_match_ids(v), 'discovered': _iso(v.discovered_date),
-            'description': v.description, 'remediation': v.remediation, 'source': v.source,
+            'description': v.description, 'remediation': v.remediation, 'source': v.source, **feed_notice.row_fields(v.source),
             'remediation_status': v.remediation_status, 'remediation_note': v.remediation_note,
             'remediation_updated': _iso(v.remediation_updated_at),
             'status_changed_at': _iso(v.remediation_updated_at), 'status_changed_by': _user_brief(v.remediation_by),
@@ -4223,7 +4277,7 @@ def _match(m):
             'version_proven': match_policy.version_proven(m), 'heat_reason': heat_reason(m, cve['tier']),
             'heat_override': _heat_override(_triage_of(m)),
             'product': m.matched_product, 'version': m.matched_version, 'in_affected_range': m.version_in_range,
-            'confidence': m.confidence, 'source': m.source, 'host_reported': m.source == 'host',
+            'confidence': m.confidence, 'source': m.source, 'host_reported': m.source == 'host', **feed_notice.row_fields(m.source),
             'ai_verdict': m.ai_verdict, 'ai_reason': m.ai_reason,
             'assessment_status': ('closed_not_applicable' if m.ai_verdict == 'not_affected' and
                                   (m.ai_reason or '').startswith('Closed automatically:')
@@ -4403,10 +4457,11 @@ FINDING_TYPES = {'cve': 'match', 'scanner': 'vulnerability', 'hygiene': 'hygiene
 # the Findings list's status facet: actionable (the default), closed (any closing status), one closing status on its own, or all
 # verified_fixed, unverified_fixed (fixed and not verified by a retest) and reopened (a retest found it still reproduces) read the retest state
 # (cveFeed.counts.retest_q)
-FINDING_STATUS_FACETS = ('actionable', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all')
+# review: the review queue (cveFeed.counts.held_q): CVE matches whose CVE publishes no affected version range and nuclei hits the false-positive
+# screen could not check, open and not closed; neither is counted or actionable until a range is published, a person decides or a run screens the hit
+FINDING_STATUS_FACETS = ('actionable', 'review', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all')
 RETEST_FACETS = ('verified_fixed', 'unverified_fixed', 'reopened')
 HEAT_FACETS = {'fire': 3, 'smoke': 2, 'ice': 1}
-MAX_FINDINGS = 2000  # rows the merged list can page through; the counts stay exact beyond it
 # the Findings list's AI facet: what the AI reviewer's newest verdict on a finding says. disputed: it called the finding a false positive and
 # the server did not close it (a person should look); real: it called the finding real (any true_* verdict)
 AI_FACETS = ('disputed', 'real', 'all')
@@ -4479,8 +4534,10 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if kev:
             qs = qs.filter(cve_entry__kev=True)
         if status == 'actionable':
-            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED)
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('match'))
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
+        elif status == 'review':
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).filter(counts_lib.held_q('match'))
         elif by_status is not None:
             qs = qs.filter(by_status)
         elif status in RETEST_FACETS:
@@ -4498,8 +4555,11 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
                 .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'),
                           comment_count=_comment_count_annotation('vulnerability'))
         if status == 'actionable':
-            qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED)
+            qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('vulnerability'))
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
+        elif status == 'review':
+            qs = qs.filter(open_status=True, severity__gte=1, pk__in=Vulnerability.objects.filter(counts_lib.held_q('vulnerability')).values('pk')) \
+                .exclude(remediation_status__in=CLOSED)
         elif by_status is not None:
             qs = qs.filter(by_status)
         elif status in RETEST_FACETS:
@@ -4518,6 +4578,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if status == 'actionable':
             qs = qs.filter(status='open', severity__gte=1).exclude(remediation_status__in=CLOSED)
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
+        elif status == 'review':
+            qs = qs.none()  # a hygiene finding is never held for review
         elif by_status is not None:
             qs = qs.filter(by_status)
         elif status in RETEST_FACETS:
@@ -4545,6 +4607,35 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     return sources
 
 
+def match_location(match):
+    """``(port, protocol, url)`` of a CVE match: the listener its evidence names (a port match's ``port`` and ``protocol``, an OpenVAS match's
+    ``443/tcp``, a version reading's port) and the page it was read from (``url``), each ``None`` (protocol ``tcp``) when the evidence names none. Read
+    from the row's own evidence, so the list adds no query."""
+    ev = match.evidence if isinstance(getattr(match, 'evidence', None), dict) else {}
+    port, protocol = ev.get('port'), str(ev.get('protocol') or 'tcp').lower()[:5]
+    if isinstance(port, str):
+        number, _, named = port.partition('/')
+        port, protocol = (int(number), (named or protocol).lower()[:5]) if number.isdigit() else (None, protocol)
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+        port = None
+    url = ev.get('url') if isinstance(ev.get('url'), str) and ev['url'].startswith(('http://', 'https://')) else None
+    return port, protocol, (url[:2000] if url else None)
+
+
+def scanner_location(vuln):
+    """``(port, url)`` of a scanner finding, from the address it was filed at (``http_url``: a URL, ``rdp://host:3389`` or ``host:port``)."""
+    from urllib.parse import urlsplit
+    where = (getattr(vuln, 'http_url', '') or '').strip()
+    if not where:
+        return None, None
+    try:
+        parts = urlsplit(where if '://' in where else f'//{where}')
+        port = parts.port or {'https': 443, 'http': 80}.get(parts.scheme)
+    except ValueError:
+        port = None
+    return port, where[:2000]
+
+
 def _finding_row(kind, obj):
     """One row of the unified list: enough for the list card and the badges; the detail comes from finding_detail."""
     from cveFeed.threat import HEAT_RANK
@@ -4553,6 +4644,9 @@ def _finding_row(kind, obj):
         cve, sub = obj.cve_entry, obj.subdomain
         title, host = cve.cve_id, sub.name if sub else None
         note = ' '.join(filter(None, [obj.matched_product, obj.matched_version])) or ''
+        port, protocol, url = match_location(obj)
+        if port:
+            note += f' on port {port}/{protocol}'
         if obj.source == 'host':
             note += ' (reported by the host)'
         status = 'ruled out' if obj.ai_verdict == 'not_affected' else obj.remediation_status
@@ -4561,10 +4655,11 @@ def _finding_row(kind, obj):
         extra = {'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
                  'version_only': match_policy.is_version_only(obj), 'version_proven': match_policy.version_proven(obj),
                  'heat_capped': heat != validation_heat(obj),  # held below the heat it would have once proven
-                 'heat_reason': heat_reason(obj, heat)}
+                 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
     elif kind == 'scanner':
         title, host, note = obj.name, obj.subdomain.name if obj.subdomain else None, obj.source or ''
-        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {}
+        port, url = scanner_location(obj)
+        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {'port': port, 'url': url}
         from cveFeed.threat import manual_heat_reason
         manual = manual_heat_reason(obj)  # a heat set by hand says who and why (no extra query: the list joins the row and the user)
         if manual:
@@ -4576,6 +4671,7 @@ def _finding_row(kind, obj):
                   'hygiene': lambda o: o.domain.project_id}[kind](obj)
     return {'type': kind, 'kind': FINDING_TYPES[kind], 'id': obj.id, 'title': title, 'host': host, 'note': note,
             'internal': _internal_row(project_id, host or ''), 'host_label': _host_label(project_id, host),
+            **({'reach': REACH_NAMES.get(obj.reach, 'unobserved')} if hasattr(obj, 'reach') else {}),
             'heat': heat, 'severity': SEVERITY_NAMES.get(obj.sev, str(obj.sev)), 'status': status,
             'remediation_note': getattr(obj, 'remediation_note', ''),
             'status_changed_at': _iso(getattr(obj, 'remediation_updated_at', None)),
@@ -4585,7 +4681,7 @@ def _finding_row(kind, obj):
             'heat_override': _heat_override(_triage_of(obj)) if kind != 'hygiene' else None, 'triage': _triage_brief(_triage_of(obj)),
             'retest': _retest_of(obj),
             'ai_review': None, '_triage_id': getattr(_triage_of(obj), 'pk', None), '_review_read': hasattr(obj, 'review_row'),
-            '_review': _review_from_row(obj), **extra}
+            '_review': _review_from_row(obj), **(feed_notice.row_fields(obj.source) if kind != 'hygiene' else {}), **extra}
 
 
 def _review_from_row(obj):
@@ -4627,6 +4723,35 @@ def _finding_project(kind, obj):
             'hygiene': lambda o: o.domain.project}[kind](obj)
 
 
+CRITICALITY_ORDER = {'critical': 4, 'high': 3, 'medium': 2, 'unknown': 2, 'low': 1}  # cveFeed.situations.CRITICALITY_RANK: unknown ranks as medium
+REACH_NAMES = {2: 'observed', 1: 'unobserved', 0: 'internal'}
+
+
+def _with_priority(key, qs):
+    """A Findings source annotated with ``reach`` and ``crit`` and ordered by them inside a heat: ``reach`` 2 when a scan observed the host answer on
+    a public address (its stored score has an observed exposure line, ``scoring.exposure_line``), 0 inside a declared internal network, else 1;
+    ``crit`` the host's business criticality as a person set it (``HostProfile``, ``CRITICALITY_ORDER``). The order is heat, then
+    internet-reachable first, then criticality, then severity, newest and id (audit items 5 and 6)."""
+    from django.db.models import Case, F, IntegerField, OuterRef, Subquery, Value, When
+    from django.db.models.functions import Coalesce, Lower
+
+    from cveFeed import internal_view
+    from cveFeed.models import HostProfile
+    rank = Case(*[When(criticality=level, then=Value(n)) for level, n in CRITICALITY_ORDER.items()], default=Value(2), output_field=IntegerField())
+    if key == 'hygiene':
+        internal = internal_view.internal_q('', 'host', 'domain__project_id')
+        reach = Case(When(internal, then=Value(0)), default=Value(1), output_field=IntegerField())
+        profile = HostProfile.objects.filter(project_id=OuterRef('domain__project_id'), host=Lower(OuterRef('host')))
+    else:
+        internal = internal_view.internal_q('subdomain__')
+        reach = Case(When(internal, then=Value(0)), When(subdomain__score_detail__contains=[{'kind': 'exposure', 'observed': True}], then=Value(2)),
+                     default=Value(1), output_field=IntegerField())
+        project = 'subdomain__target_domain__project_id' if key == 'cve' else 'target_domain__project_id'
+        profile = HostProfile.objects.filter(project_id=OuterRef(project), host=Lower(OuterRef('subdomain__name')))
+    crit = Coalesce(Subquery(profile.annotate(n=rank).values('n')[:1]), Value(2), output_field=IntegerField())
+    return qs.annotate(reach=reach, crit=crit).order_by('-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
+
+
 GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on sibling hosts is one row (cveFeed.finding_groups); group=product: the CVE
 # matches of one product version on one host (its names) are one row (cveFeed.version_groups)
 
@@ -4634,8 +4759,9 @@ GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on siblin
 def list_findings(ctx, slug, params):
     """Every finding of the project in one list, hottest first: CVE matches, scanner findings and hygiene findings. Facets:
     type (all|cve|scanner|hygiene), heat (all|fire|smoke|ice), severity (all|critical|high|medium|low|info), status
-    (actionable, the default, or all), host, and kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat). ``counts`` holds the total of each type under the same facets; the list itself
-    pages through at most MAX_FINDINGS rows (``truncated`` says when there are more).
+    (actionable, the default, or all), host, kev=1 (CVE matches of a CVE listed as exploited only, whatever their heat), and alert (the ids of
+    one or more alerts, comma separated: only the findings those alerts named, ``cveFeed.alert_links``). ``counts`` holds the total of each type under the same facets; the list
+    pages through every row (``has_more`` and ``next_page`` say whether more follow; ``truncated`` is always false and kept for older callers).
 
     ``group=cve`` folds the CVE matches of one script on sibling hosts into one row (``_grouped_findings``); ``group=product`` folds
     the CVE matches that rest on one product version reading of one host (every name of it) into one row (``cveFeed.version_groups``);
@@ -4646,18 +4772,22 @@ def list_findings(ctx, slug, params):
     if group not in GROUP_MODES:
         raise ApiError(400, 'group must be none, cve or product')
     sources = _finding_sources(project, params)
+    if params.get('alert'):  # the findings one alert named (an emergency email's or a chat message's link: cveFeed.alert_links), exactly those
+        from cveFeed import alert_links
+        sources = alert_links.narrow(sources, params['alert'])
     counts = _finding_counts(project, params, sources) if not size else {key: qs.count() for key, qs in sources.items()}
     if group in ('cve', 'product'):
         return _grouped_findings(project, sources, counts, page, size, by=group)
     total = sum(counts.values())
-    start, stop = (page - 1) * size, min(page * size, MAX_FINDINGS)
+    start, stop = (page - 1) * size, page * size  # every row is reachable: only the ordering columns of the rows above this page are read
     merged = []
+    sources = {key: _with_priority(key, qs) for key, qs in sources.items()}  # inside a heat: internet-reachable, then criticality (items 5, 6)
     for key, qs in sources.items():  # the top ``stop`` of each source holds the top ``stop`` of the merged order
         # the order is cut on the ordering columns alone, and only the page's rows are loaded whole (``page_slice``): the wide related rows of the top
         # ``stop`` of every source were joined and sorted before
-        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'sev', 'when')[:stop] if stop > start else [])]
+        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)  # not now().replace(year=1970): that raises on 29 February
-    merged.sort(key=lambda row: (row[2], row[3], row[4] or epoch, row[1]), reverse=True)
+    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6] or epoch, row[1]), reverse=True)
     wanted = merged[start:stop]
     loaded = {key: {obj.pk: obj for obj in sources[key].filter(pk__in=[row[1] for row in wanted if row[0] == key])} for key in {row[0] for row in wanted}}
     everywhere = _is_all(project)
@@ -4671,13 +4801,19 @@ def list_findings(ctx, slug, params):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': min(total, MAX_FINDINGS), 'total': total, 'truncated': total > MAX_FINDINGS, 'page': page,
+    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
             'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results}
+
+
+def _next_page(total, page, size):
+    """``has_more`` (rows follow this page) and ``next_page`` (the ``page`` that holds them, ``None`` on the last page)."""
+    more = bool(size) and total > page * size
+    return {'has_more': more, 'next_page': page + 1 if more else None}
 
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal')  # every parameter ``_finding_sources`` reads
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):
@@ -4736,24 +4872,33 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
         row_counts['cve'] = len(built) + overflow
     multi = [g for g in built if len(g['members']) > 1]
     total = sum(row_counts.values())
-    start, stop = (page - 1) * size, min(page * size, MAX_FINDINGS)
+    start, stop = (page - 1) * size, page * size  # every row is reachable: the rows above this page are read by their ordering columns only
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
     merged = []
+    keys = ('pk', 'heat_rank', 'sev', 'when')
     if stop > start:
         merged += [('cve', g) for g in built[:stop]]
         if overflow and len(built) < stop:  # past the pass's cap: the remaining matches, one row each, in the list's order
-            merged += [('cve-obj', obj) for obj in cve_qs[scanned:scanned + stop - len(built)]]
+            merged += [('cve-obj', row) for row in cve_qs.values_list(*keys)[scanned:scanned + stop - len(built)]]
         for key in ('scanner', 'hygiene'):
             if key in sources:
-                merged += [(key, obj) for obj in sources[key][:stop]]
+                merged += [(key, row) for row in sources[key].values_list(*keys)[:stop]]
 
     def order(pair):
         key, item = pair
         if key == 'cve':
             return finding_groups.sort_key({**item['rep'], 'when': item['rep'].get('when') or item['rep'].get('created_at')} if by == 'product' else item['rep'])
-        return (item.heat_rank, item.sev, item.when or epoch, item.id)
+        return (item[1], item[2], item[3] or epoch, item[0])
     merged.sort(key=order, reverse=True)
     page_items = merged[start:stop]
+    # only this page's rows are loaded whole
+    whole = {}
+    for key, qs in (('cve-obj', cve_qs), ('scanner', sources.get('scanner')), ('hygiene', sources.get('hygiene'))):
+        ids = [item[0] for k, item in page_items if k == key]
+        if ids:
+            whole[key] = {obj.pk: obj for obj in qs.filter(pk__in=ids)}
+    page_items = [(key, item if key == 'cve' else whole.get(key, {}).get(item[0])) for key, item in page_items]
+    page_items = [(key, item) for key, item in page_items if item is not None]  # gone between the two reads: the next page load settles it
     affected = version_groups.affected_of([item for key, item in page_items if key == 'cve' and len(item['members']) > 1]) if by == 'product' else None
     rep_ids = [item['rep']['id'] for key, item in page_items if key == 'cve']
     reps = {obj.id: obj for obj in cve_qs.filter(id__in=rep_ids).select_related('subdomain__target_domain')} if rep_ids else {}
@@ -4775,7 +4920,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': min(total, MAX_FINDINGS), 'total': total, 'truncated': total > MAX_FINDINGS, 'page': page, 'page_size': size,
+    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page, 'page_size': size,
             'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'group': by, 'row_counts': row_counts,
             'findings_total': sum(counts.values()), 'groups': len(multi), 'grouped_findings': sum(len(g['members']) for g in multi),
             # group=product: the rows are the distinct issues (a group of version-only matches on one product version of a host is one fix, every other
@@ -5812,12 +5957,29 @@ def _how_found_match(m):
     return {'steps': steps, 'excerpts': excerpts}
 
 
+def _oast_line(interaction):
+    """One sentence of an out-of-band callback: what called back, from where and when (``Vulnerability.oast_interaction``), or ''."""
+    if not isinstance(interaction, dict) or not interaction.get('protocol'):
+        return ''
+    what = str(interaction['protocol']).upper() + (f" {interaction['q_type']}" if interaction.get('q_type') else '')
+    return (f'confirmed out-of-band: the target made a {what} call back to the interactsh server'
+            + (f" from {interaction['remote_address']}" if interaction.get('remote_address') else '')
+            + (f" at {interaction['timestamp']}" if interaction.get('timestamp') else ''))
+
+
 def _how_found_vulnerability(v):
     names = [c.name for c in v.cve_ids.all()]
-    steps = [_kv('Source', v.source or 'scanner'), _kv('Template', v.template_id), _kv('Matcher', v.matcher_name),
-             _kv('Matched at', v.http_url), _kv('CVE', ', '.join(names)),
+    cwes = [c.name for c in v.cwe_ids.all()]
+    interaction = getattr(v, 'oast_interaction', None) if isinstance(getattr(v, 'oast_interaction', None), dict) else {}
+    reached = f'{v.ip_address}:{v.port}' if getattr(v, 'ip_address', None) and getattr(v, 'port', None) else (getattr(v, 'ip_address', None) or '')
+    verified = {True: 'yes: its authors confirmed it against a real vulnerable target', False: 'no'}.get(getattr(v, 'verified', None), '')
+    steps = [_kv('Source', v.source or 'scanner'), _kv('Template', v.template_id), _kv('Template verified', verified), _kv('Matcher', v.matcher_name),
+             _kv('Matched at', v.http_url), _kv('Address reached', reached), _kv('Out-of-band proof', _oast_line(interaction)),
+             _kv('CVE', ', '.join(names)), _kv('CWE', ', '.join(cwes)), _kv('CVSS vector', v.cvss_metrics or ''),
              _kv('Extracted', '; '.join((v.extracted_results or [])[:5]))]
-    return {'steps': [s for s in steps if s['value']], 'excerpts': {'request': _cap_text(v.request), 'response': _cap_text(v.response)}}
+    excerpts = {'request': _cap_text(v.request), 'response': _cap_text(v.response), 'curl_command': _cap_text(v.curl_command),
+                'oast_request': _cap_text(interaction.get('raw_request')), 'oast_response': _cap_text(interaction.get('raw_response'))}
+    return {'steps': [s for s in steps if s['value']], 'excerpts': excerpts}
 
 
 def _how_found_route(r):
@@ -5825,7 +5987,19 @@ def _how_found_route(r):
     steps = [_kv('URL', r.url), _kv('Anonymous GET answered', f'{r.http_status} ({r.auth_state.replace("_", " ")})'),
              _kv('Markers', ', '.join(ev.get('markers') or [])), _kv('Cookies set', ', '.join(ev.get('cookies') or [])),
              _kv('Sensitive data', ', '.join(f'{k}: {(v or {}).get("count", 0)}' for k, v in (r.sensitive or {}).items()))]
-    return {'steps': [s for s in steps if s['value']], 'excerpts': {}}
+    listed = sensitive_lines(r)
+    return {'steps': [s for s in steps if s['value']], 'excerpts': {'response': _cap_text('\n'.join(listed))} if listed else {}}
+
+
+def sensitive_lines(route):
+    """One line per value the route serves (``RouteAuth.sensitive_items``): ``email, line 12: jo@example.com``, in the stored order. Only the finding
+    detail shows them; lists, exports and emails keep the counts and the masked sample."""
+    out = []
+    for kind, listed in (route.sensitive_items or {}).items():
+        for item in listed if isinstance(listed, list) else ():
+            if isinstance(item, dict) and item.get('value'):
+                out.append(f'{kind.replace("_", " ")}' + (f', line {item["line"]}' if item.get('line') else '') + f': {item["value"]}')
+    return out
 
 
 def _rating_text(evidence):
@@ -5980,6 +6154,7 @@ def finding_detail(ctx, slug, kind, finding_id):
         'heat_override': _heat_override(t) if kind in HEAT_KINDS else None,
         'confidence': obj.confidence if kind == 'match' else None,  # the rules' match score; the detail pane no longer needs the list row for it
         'host_reported': kind == 'match' and obj.source == 'host', 'assessment_status': assessment_status,
+        **(feed_notice.row_fields(obj.source) if kind in ('match', 'vulnerability') else {}),  # the Community Feed's ODbL notice
         'assessment_reason': obj.ai_reason if assessment_status == 'closed_not_applicable' else '',
         'automatic_validation': automatic,
         'ai_review': _review_of(t),
@@ -6169,11 +6344,71 @@ def finding_audit(ctx, slug, kind, finding_id, params=None):
 MAX_SLA_DAYS = 3650
 
 
+def _emergency_settings(project):
+    """The project's emergency emails (cveFeed.emergency_email): the switch (on by default), the extra addresses, how many addresses used the
+    unsubscribe link, and whether outgoing mail is set up."""
+    from cveFeed import mailer
+    from cveFeed.models import ProjectSettings
+    row = ProjectSettings.objects.filter(project=project).first()
+    return {'enabled': True if row is None else bool(row.emergency_email), 'recipients': list((row.emergency_recipients if row else None) or []),
+            'opted_out': len((row.emergency_opted_out if row else None) or []), 'mail_ready': mailer.ready()}
+
+
+def _set_emergency(ctx, project, value):
+    """Change the emergency emails of ``project``: ``{enabled, recipients, confirm_opted_out}``, each optional. ``recipients`` replaces the extra
+    addresses (at most ``emergency_email.MAX_EXTRA``); an address that used the unsubscribe link is added back only with ``confirm_opted_out``. A token
+    (any API key or MCP call) may switch the emails off and remove addresses, never switch them on or add an address: what is sent, and to whom, is
+    widened only by a person in the web interface."""
+    from cveFeed import emergency_email, mailer
+    from cveFeed.models import ProjectSettings
+    if not isinstance(value, dict):
+        raise ApiError(400, 'emergency_email must be an object: {enabled, recipients}')
+    unknown = [k for k in value if k not in ('enabled', 'recipients', 'confirm_opted_out')]
+    if unknown:
+        raise ApiError(400, f'emergency_email does not take: {", ".join(map(str, unknown))}')
+    row, _created = ProjectSettings.objects.get_or_create(project=project)
+    fields = ['updated_by', 'updated_at']
+    if 'enabled' in value:
+        if not isinstance(value['enabled'], bool):
+            raise ApiError(400, 'emergency_email.enabled must be true or false')
+        if ctx.token is not None and value['enabled'] and not row.emergency_email:
+            raise ApiError(403, 'only a person switches emergency emails on, in the web interface; an API key may only switch them off')
+        row.emergency_email = value['enabled']
+        fields.append('emergency_email')
+    if 'recipients' in value:
+        given = value['recipients']
+        if not isinstance(given, list) or not all(isinstance(e, str) for e in given):
+            raise ApiError(400, 'emergency_email.recipients must be a list of email addresses')
+        emails = list(dict.fromkeys(e.strip() for e in given if e.strip()))
+        bad = [e for e in emails if not mailer.EMAIL_RE.match(e)]
+        if bad:
+            raise ApiError(400, f'not an email address: {bad[0][:80]}')
+        if len(emails) > emergency_email.MAX_EXTRA:
+            raise ApiError(400, f'at most {emergency_email.MAX_EXTRA} extra addresses')
+        current = {e.lower() for e in row.emergency_recipients or []}
+        added = [e for e in emails if e.lower() not in current]
+        if ctx.token is not None and added:
+            raise ApiError(403, 'only a person adds an address, in the web interface; an API key may only remove one')
+        opted = {str(e).lower() for e in row.emergency_opted_out or []}
+        back = [e for e in added if e.lower() in opted]
+        if back and value.get('confirm_opted_out') is not True:
+            raise ApiError(409, f'{back[0][:80]} used the unsubscribe link; send confirm_opted_out to add it back')
+        row.emergency_recipients = emails
+        row.emergency_opted_out = [e for e in row.emergency_opted_out or [] if str(e).lower() not in {b.lower() for b in back}]
+        fields += ['emergency_recipients', 'emergency_opted_out']
+    row.updated_by = ctx.user
+    row.save(update_fields=fields)
+    from tenancy import audit
+    audit.record(ctx.user, 'project.emergency_email', project.name, org=project.org_id, project=project.slug, enabled=row.emergency_email,
+                 recipients=len(row.emergency_recipients or []))
+
+
 def _project_settings(project, sla):
     from agentapi.inventory import project_policy
     from cveFeed import host_review
     from cveFeed.models import DEFAULT_SLA_DAYS
-    return {'sla_days': sla, 'sla_defaults': DEFAULT_SLA_DAYS, 'inventory': project_policy(project), 'host_review_mode': host_review.mode_of(project)}
+    return {'sla_days': sla, 'sla_defaults': DEFAULT_SLA_DAYS, 'inventory': project_policy(project), 'host_review_mode': host_review.mode_of(project),
+            'emergency_email': _emergency_settings(project)}
 
 
 def get_project_settings(ctx, slug):
@@ -6194,6 +6429,10 @@ def set_project_settings(ctx, slug, body):
     only proposes it, ``off`` stops reviewing hosts here."""
     from cveFeed.models import DEFAULT_SLA_DAYS, ProjectSettings
     project, _ = get_one_project(ctx, slug, write=True)
+    if isinstance(body, dict) and 'emergency_email' in body:  # the emergency emails (cveFeed.emergency_email), alone or beside the rest
+        _set_emergency(ctx, project, body['emergency_email'])
+        if not any(k in body for k in ('host_review_mode', 'inventory', 'sla_days')):
+            return _project_settings(project, ProjectSettings.sla_for(project))
     if isinstance(body, dict) and 'host_review_mode' in body:
         mode = body['host_review_mode']
         if mode not in ProjectSettings.HOST_REVIEW_MODES:

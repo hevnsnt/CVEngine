@@ -952,6 +952,15 @@ def retriage_cve_strategy(cve_entry_id):
         return {'error': str(exc)[:200]}
 
 
+@app.task(name='apply_fp_rules', bind=False, queue='cve_feed_queue')
+def apply_fp_rules(match_ids):
+    """Apply cvENGINE's own false-positive rules (``cveFeed.fp_rules``) to these CVE matches once a validation or a template outcome that may
+    close or reopen them is committed (``fp_rules.apply_after_commit``)."""
+    from cveFeed import fp_rules
+    ids = [int(pk) for pk in (match_ids or [])][:2000]
+    return fp_rules.apply_ids(ids)
+
+
 @app.task(name='retriage_matches', bind=False, queue='cve_feed_queue')
 def retriage_matches(match_ids):
     """Track and triage CVE matches a correlation outside a scan created or changed (``correlation.retriage_after_commit``): their Triage row takes the
@@ -1036,6 +1045,9 @@ def correlate_cves(scan_history_id=None, project_slug=None, min_confidence=0.4, 
     verdict_tenancy.release_once()  # once after the upgrade: findings closed by another tenant's stored verdict are reopened (task 256)
     from cveFeed import library_reopen
     library_reopen.reopen_once()  # once after the upgrade: library matches an earlier build closed on the page's own files are reopened
+    from cveFeed import module_line_recheck
+    module_line_recheck.recheck_once()  # once after the upgrade: matches a package registry's entry put in range are judged again (#987)
+    module_line_recheck.restore_once()  # once: matches of a product whose release is a package version (RELEASE_PACKAGES) open again
     from cveFeed import locality
     locality.refresh()  # new or changed CVEs: which are only usable from the host itself
     locality.close_local_matches()  # ...never a finding, so any open match on one is closed
@@ -2861,6 +2873,23 @@ def sync_zero_wire():
     off, and a failure is stored for the Reporting page and retried at the next run."""
     from cveFeed import zero_wire
     return zero_wire.sync()
+
+
+@app.task(name="send_emergency_emails", bind=False, queue="report_queue", time_limit=900, soft_time_limit=840)
+def send_emergency_emails():
+    """Every minute: page the proven exposures not alerted yet (cveFeed.exposure_alerts), then send the emergency emails whose short hold has
+    passed (cveFeed.emergency_email). One run at a time; each event is claimed before it is sent, so a repeated run never sends it twice."""
+    from django.core.cache import cache
+
+    from cveFeed import emergency_email
+    if not cache.add("cvengine:emergency-emails", 1, timeout=900):
+        return {"skipped": "another run is sending"}
+    try:
+        from cveFeed import exposure_alerts
+        exposure_alerts.sweep()  # proven exposures that are not CVEs (an open database, a takeover, ...) become events first; never raises
+        return emergency_email.send_due()
+    finally:
+        cache.delete("cvengine:emergency-emails")
 
 
 @app.task(name="send_report_digests", bind=False, queue="report_queue", time_limit=3600, soft_time_limit=3300)

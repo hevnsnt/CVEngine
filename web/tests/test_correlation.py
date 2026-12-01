@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+from cveFeed import correlation
 from cveFeed.correlation import (
     _match_candidates,
     affected_product_tokens,
@@ -724,3 +725,221 @@ class TestEsxiBuildRanges(unittest.TestCase):
         self.assertEqual(parse_version("7.0.3-21930508").revision, 21930508)
         self.assertTrue(version_in_range(parse_version("7.0.3-21930508"), {"introduced": "7.0.3", "fixed": "7.0.3-24585291"}))
         self.assertEqual(parse_version("2.4.57-11.el9"), (2, 4, 57))  # a distribution build is still no revision
+
+
+# Issue #987: one host running Grafana 12.3.3 (a web probe's fingerprint) matched 182 Grafana CVEs through the Go vulnerability database's
+# entries for github.com/grafana/grafana, which list the module as affected from 0, from a +incompatible version or from a pseudo-version,
+# with no fix. The records below keep the shapes the issue names.
+def _go(ranges, advisory="GO-2024-2523"):
+    return {"package": "github.com/grafana/grafana", "advisory": advisory, "ecosystem": "Go", "ranges": ranges}
+
+
+def _ghsa(ranges, advisory="GHSA-XXXX"):
+    return {"package": "github.com/grafana/grafana", "advisory": advisory, "ecosystem": "Go", "ranges": ranges}
+
+
+GRAFANA_987 = [
+    # CVE-2020-11110: GHSA says introduced 0, fixed 6.7.2; GO-2024-2523 only introduced 0
+    FakeCVE(2011110, [_ghsa([{"introduced": "0", "fixed": "6.7.2"}]), _go([{"introduced": "0"}])]),
+    # CVE-2020-13430: the CNA's product entry (before 7.0.0) beside an open Go entry
+    FakeCVE(2013430, [{"vendor": "grafana", "product": "grafana", "ranges": [{"fixed": "7.0.0"}]}, _go([{"introduced": "0"}])]),
+    # CVE-2022-39229: branch fixes 8.5.14 and 9.1.8, and a Go entry open from a +incompatible version
+    FakeCVE(2239229, [{"vendor": "grafana", "product": "grafana", "ranges": [{"introduced": "0", "fixed": "8.5.14"},
+                                                                             {"introduced": "9.0.0", "fixed": "9.1.8"}]},
+                      _go([{"introduced": "5.0.0-beta1+incompatible"}])]),
+    # CVE-2024-1442: fixed in the 9.5 to 10.3 lines, and a Go entry open from a pseudo-version
+    FakeCVE(241442, [{"vendor": "grafana", "product": "grafana", "ranges": [{"introduced": "9.5.0", "fixed": "9.5.16"},
+                                                                            {"introduced": "10.3.0", "fixed": "10.3.3"}]},
+                     _go([{"introduced": "0.0.0-20250101000000-0123456789ab"}])]),
+    # CVE-2018-15727 shape: the only Go database entry is on the module's +incompatible line, beside the GHSA's own bounds
+    FakeCVE(1815727, [_ghsa([{"introduced": "0", "fixed": "4.6.4"}]),
+                      _go([{"introduced": "0", "fixed": "4.6.4+incompatible"}, {"introduced": "5.0.0+incompatible", "fixed": "5.2.3+incompatible"}],
+                          advisory="GO-2022-0707")]),
+]
+
+
+class TestFingerprintAgainstGoModuleEntries(unittest.TestCase):
+    """#987: a version read from a product fingerprint is never compared with a Go module entry (a package registry's entry applies only
+    to a version read from that registry's own files), and a version read from the module itself is not compared with the module's own
+    version line, nor with an open entry when the CVE has bounded ranges for the product."""
+
+    def hits(self, cves, version, read_from=None, name="Grafana"):
+        index = build_product_index(cves)
+        return {cve.id: in_range for cve, _m, in_range in _match_candidates(name, parse_version(version), _norm(name), index,
+                                                                             {c.id: c for c in cves}, read_from=read_from)}
+
+    def test_grafana_12_3_3_matches_none_of_the_issues_cves(self):
+        hits = self.hits(GRAFANA_987, "12.3.3")
+        self.assertNotIn(True, hits.values(), hits)
+        self.assertNotIn(2011110, hits)  # only Go entries: not compared with a web probe's version at all
+        self.assertNotIn(1815727, hits)
+
+    def test_the_products_own_entries_still_decide_an_affected_release(self):
+        hits = self.hits(GRAFANA_987, "6.7.1")
+        self.assertIs(hits[2013430], True)
+        self.assertIs(hits[2239229], True)  # before 8.5.14
+        self.assertNotIn(2011110, hits)  # the GHSA's Go entry is the module's, not the fingerprint's
+        self.assertIs(self.hits(GRAFANA_987, "10.3.1")[241442], True)
+
+    def test_a_module_version_reads_the_bounded_go_entries(self):
+        hits = self.hits(GRAFANA_987, "6.7.1", read_from="go")
+        self.assertIs(hits[2011110], True)
+        self.assertIs(hits[1815727], False)  # past 4.6.4, and the +incompatible range from 5.0.0 is never read
+        self.assertIs(self.hits(GRAFANA_987, "4.6.3", read_from="go")[1815727], True)
+        self.assertEqual(self.hits(GRAFANA_987, "12.3.3", read_from="go")[2011110], False)  # the GHSA's fix 6.7.2 decides, not the open GO entry
+
+    def test_an_open_go_entry_alone_is_compared_only_with_a_module_version(self):
+        alone = [FakeCVE(1, [_go([{"introduced": "0"}])])]
+        self.assertEqual(self.hits(alone, "12.3.3"), {})
+        self.assertIs(self.hits(alone, "12.3.3", read_from="go")[1], True)
+
+    def test_an_entry_only_on_the_module_line_is_not_compared(self):
+        only = [FakeCVE(2, [_go([{"introduced": "0", "fixed": "20.10.0-beta1+incompatible"}])])]
+        self.assertEqual(self.hits(only, "12.3.3", read_from="go"), {})
+
+    def test_a_bounded_npm_entry_still_matches_a_library_version(self):
+        jquery = [FakeCVE(3, [{"package": "jquery", "ecosystem": "npm", "ranges": [{"introduced": "1.2.0", "fixed": "3.5.0"}]}])]
+        self.assertIs({c: r for c, r, _ in _hits(jquery, "jquery", "3.4.1")}[3], True)
+
+    def test_the_deciding_entry_is_the_bounded_one(self):
+        cve = GRAFANA_987[0]
+        details = {}
+        index = build_product_index([cve])
+        list(_match_candidates("Grafana", parse_version("6.7.1"), _norm("Grafana"), index, {cve.id: cve}, details=details, read_from="go"))
+        self.assertEqual(details[cve.id]["affected_index"], 0)
+        self.assertEqual(details[cve.id]["range"], {"introduced": "0", "fixed": "6.7.2"})
+
+
+# CVE-2018-1000120 as the feed stores it: the CNA names no product ("n/a"), and GHSA-674j-7m97-j2p9 lists the NuGet package "curl" (a .NET
+# packaging of libcurl published as 7.30.0.1 and 7.30.0.2 and never updated) as affected from 7.12.3 with no fix. curl 8.5.0 from an Ubuntu
+# package, a banner or a web probe was put inside that open NuGet range.
+CURL_NUGET = FakeCVE(181000120, [{"vendor": "n/a", "product": "n/a", "ranges": []},
+                                 {"package": "curl", "advisory": "GHSA-674J-7M97-J2P9", "ecosystem": "NuGet", "versions": ["7.30.0.1", "7.30.0.2"],
+                                  "ranges": [{"introduced": "7.12.3"}]}])
+CURL_OWN = FakeCVE(242398, [{"vendor": "curl", "product": "curl", "ranges": [{"introduced": "8.5.0", "lastAffected": "8.6.0"}]},
+                            {"package": "curl", "ecosystem": "NuGet", "ranges": [{"introduced": "7.12.3"}]}])
+
+
+class TestPackageRegistryEntries(unittest.TestCase):
+    """A package registry's entry (NuGet, npm, PyPI, Go, Maven, crates.io) describes that package's own release line: it is compared only
+    with a version read from that registry's own files, never with a version a fingerprint or an operating system package states."""
+
+    def hits(self, cves, name, version, read_from=None):
+        index = build_product_index(cves)
+        return {cve.id: in_range for cve, _m, in_range in _match_candidates(name, parse_version(version), _norm(name), index,
+                                                                             {c.id: c for c in cves}, read_from=read_from)}
+
+    def test_curl_8_5_0_is_not_read_against_the_nuget_curl_package(self):
+        for name in ("curl", "libcurl"):
+            self.assertNotIn(CURL_NUGET.id, self.hits([CURL_NUGET], name, "8.5.0"), name)
+        self.assertEqual(_hits([CURL_NUGET], "curl/8.5.0"), [])
+
+    def test_a_nuget_version_still_reads_the_nuget_entry(self):
+        self.assertIs(self.hits([CURL_NUGET], "curl", "7.30.0.2", read_from="NuGet")[CURL_NUGET.id], True)
+        self.assertNotIn(CURL_NUGET.id, self.hits([CURL_NUGET], "curl", "7.30.0.2", read_from="npm"))
+
+    def test_the_products_own_entry_still_decides(self):
+        details = {}
+        index = build_product_index([CURL_OWN])
+        found = {c.id: r for c, _m, r in _match_candidates("curl", parse_version("8.5.0"), _norm("curl"), index, {CURL_OWN.id: CURL_OWN},
+                                                            details=details)}
+        self.assertIs(found[CURL_OWN.id], True)
+        self.assertEqual(details[CURL_OWN.id]["affected_index"], 0)
+        self.assertIs(self.hits([CURL_OWN], "curl", "8.7.1")[CURL_OWN.id], False)  # past the product's range; the open NuGet range is not read
+
+    def test_each_registry_is_left_out_for_a_fingerprint(self):
+        for ecosystem in ("NuGet", "npm", "PyPI", "Go", "Maven", "crates.io", "PyPI:3"):
+            cve = FakeCVE(7, [{"package": "widget", "ecosystem": ecosystem, "ranges": [{"introduced": "0", "fixed": "9.0"}]}])
+            self.assertEqual(self.hits([cve], "widget", "1.0"), {}, ecosystem)
+            self.assertIs(self.hits([cve], "widget", "1.0", read_from=ecosystem.split(":")[0].lower())[7], True, ecosystem)
+
+    def test_other_ecosystems_keep_their_reading(self):
+        for ecosystem in ("Packagist", "RubyGems", "Debian:12", "Bitnami"):
+            cve = FakeCVE(8, [{"package": "widget", "ecosystem": ecosystem, "ranges": [{"introduced": "0", "fixed": "9.0"}]}])
+            self.assertIs(self.hits([cve], "widget", "1.0")[8], True, ecosystem)
+
+    def test_a_client_librarys_own_packagings_stay(self):
+        cve = FakeCVE(9, [{"package": "jQuery", "ecosystem": "NuGet", "ranges": [{"introduced": "1.2", "fixed": "3.5.0"}]},
+                          {"package": "org.webjars.npm:jquery", "ecosystem": "Maven", "ranges": [{"introduced": "1.2", "fixed": "3.5.0"}]}])
+        self.assertIs(self.hits([cve], "jQuery", "3.4.1")[9], True)
+        self.assertIs(self.hits([cve], "jQuery", "3.5.1")[9], False)
+
+
+# GHSA-VPP8-G58W-M8MP as production stores it: one PyPI entry for the package twisted, fixed in 26.10.0rc1 (the version list cut short)
+TWISTED_VPP8 = FakeCVE(39264, [{"package": "twisted", "ecosystem": "PyPI", "ranges": [{"introduced": "0", "fixed": "26.10.0rc1"}],
+                                "versions": ["21.7.0", "22.1.0", "22.2.0", "24.3.0", "26.4.0"]}])
+# CVE-2025-1974 shape: the only entry is the Go module k8s.io/ingress-nginx, whose numbers are the controller's, not nginx's
+INGRESS_NGINX = FakeCVE(251974, [{"package": "k8s.io/ingress-nginx", "ecosystem": "Go", "ranges": [{"introduced": "0", "fixed": "1.11.5"}]},
+                                 {"package": "github.com/kubernetes/ingress-nginx", "ecosystem": "Go",
+                                  "ranges": [{"introduced": "0", "fixed": "1.31.3"}]}])
+
+
+class TestReleasePackages(unittest.TestCase):
+    """A product whose release IS one package's version (``correlation.RELEASE_PACKAGES``) is read against that exact package's entries,
+    under the rules of every fingerprint: never a Go module's own version line, and an open entry beside a bounded one is dropped (#989)."""
+
+    def hits(self, cves, name, version, read_from=None, os_package=False, details=None):
+        index = build_product_index(cves)
+        return {cve.id: in_range for cve, _m, in_range in _match_candidates(name, parse_version(version), _norm(name), index,
+                                                                             {c.id: c for c in cves}, raw=version, read_from=read_from,
+                                                                             os_package=os_package, details=details)}
+
+    def test_twisted_web_22_1_0_matches_ghsa_vpp8_g58w_m8mp(self):
+        for name in ("Twisted Web", "TwistedWeb", "Twisted httpd", "TwistedWeb httpd"):
+            details = {}
+            self.assertIs(self.hits([TWISTED_VPP8], name, "22.1.0", details=details)[TWISTED_VPP8.id], True, name)
+            self.assertEqual(details[TWISTED_VPP8.id]["affected_index"], 0)
+        self.assertIs(self.hits([TWISTED_VPP8], "Twisted Web", "26.10.0")[TWISTED_VPP8.id], False)
+        self.assertEqual(sorted(cve for cve, in_range, _c in _hits([TWISTED_VPP8], "Twisted Web:22.1.0") if in_range), [TWISTED_VPP8.id])
+
+    def test_only_that_registry_and_that_package(self):
+        for item in ({"package": "twisted", "ecosystem": "npm"}, {"package": "twisted", "ecosystem": "NuGet"},
+                     {"package": "twisted-iocpsupport", "ecosystem": "PyPI"}, {"package": "txtwisted", "ecosystem": "PyPI"}):
+            cve = FakeCVE(11, [{**item, "ranges": [{"introduced": "0", "fixed": "99.0"}]}])
+            self.assertNotIn(True, self.hits([cve], "Twisted Web", "22.1.0").values(), item)
+        self.assertEqual(correlation.release_packages(_norm("Twisted Web")), frozenset({("pypi", "twisted")}))
+
+    def test_an_operating_system_package_is_not_read_against_the_registry(self):
+        # python3-twisted 24.3.0-1ubuntu0.3 on a host: the distribution's own build and patches, never the PyPI release line
+        self.assertNotIn(TWISTED_VPP8.id, self.hits([TWISTED_VPP8], "twisted", "24.3.0", os_package=True))
+        self.assertIs(self.hits([TWISTED_VPP8], "twisted", "24.3.0")[TWISTED_VPP8.id], True)  # the same version from a fingerprint
+
+    def test_grafana_stays_unmatched(self):
+        self.assertEqual(correlation.release_packages(_norm("Grafana")), frozenset())
+        for version in ("12.3.3", "6.7.1"):
+            hits = self.hits(GRAFANA_987, "Grafana", version)
+            self.assertNotIn(2011110, hits)  # its only entries are the Go module's
+            self.assertNotIn(1815727, hits)
+
+    def test_curl_and_libcurl_stay_unmatched_against_the_nuget_curl_package(self):
+        for name in ("curl", "libcurl"):
+            self.assertEqual(correlation.release_packages(_norm(name)), frozenset(), name)
+            self.assertNotIn(CURL_NUGET.id, self.hits([CURL_NUGET], name, "8.5.0"), name)
+
+    def test_nginx_stays_unmatched_against_ingress_nginx(self):
+        self.assertEqual(correlation.release_packages(_norm("nginx")), frozenset())
+        for version in ("1.31.2", "1.10.0"):
+            self.assertNotIn(True, self.hits([INGRESS_NGINX], "nginx", version).values(), version)
+
+    def test_a_listed_go_module_never_reads_its_module_line(self):
+        gitea = FakeCVE(12, [{"package": "code.gitea.io/gitea", "ecosystem": "Go",
+                              "ranges": [{"introduced": "0", "fixed": "1.4.3+incompatible"},
+                                         {"introduced": "0.0.0-20250101000000-0123456789ab"}]}])
+        self.assertEqual(self.hits([gitea], "Gitea", "1.2.0"), {})
+        bounded = FakeCVE(13, [{"package": "code.gitea.io/gitea", "ecosystem": "Go", "ranges": [{"introduced": "0", "fixed": "1.22.2"}]}])
+        self.assertIs(self.hits([bounded], "Gitea", "1.22.1")[13], True)
+        self.assertIs(self.hits([bounded], "Gitea", "1.22.2")[13], False)
+
+    def test_the_bounded_entry_still_wins_over_an_open_package_entry(self):
+        # #989: the CVE's bounded entry for the product decides; the package's open entry beside it is dropped
+        cve = FakeCVE(14, [{"vendor": "twistedmatrix", "product": "twisted", "ranges": [{"introduced": "0", "fixed": "22.4.0"}]},
+                           {"package": "twisted", "ecosystem": "PyPI", "ranges": [{"introduced": "0"}]}])
+        self.assertIs(self.hits([cve], "Twisted Web", "22.1.0")[14], True)
+        self.assertIs(self.hits([cve], "Twisted Web", "24.3.0")[14], False)
+
+    def test_every_row_names_a_package_registry_and_says_why(self):
+        for names, ecosystem, packages, why in correlation.RELEASE_PACKAGES:
+            self.assertIn(ecosystem, correlation.PACKAGE_ONLY_ECOSYSTEMS, names)
+            self.assertTrue(names and packages and len(why) > 20, names)
+            for name in names:
+                self.assertNotIn(_norm(name), {"grafana", "nginx", "curl", "libcurl"}, name)

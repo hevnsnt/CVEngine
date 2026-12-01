@@ -475,6 +475,8 @@ export function versionBlock(d, { onChange, builtin = false }) {
     el("span", "note", "Version"),
     el("b", "mono", d.version || "not reported"),
   );
+  // the release number of a tagged Sentinel image (1.5.0), beside the commit; display only, and nothing is drawn for a build that reports none
+  if (d.release) line.append(el("span", "note", "Release"), el("b", "mono", d.release));
   const u = d.update || {};
   const pending = Boolean(u.requested_at);
   if (u.status && u.status !== "idle") {

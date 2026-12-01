@@ -29,6 +29,7 @@ SCOPES = {
     'startScan.ScanActivity': 'scan_of__domain__project_id',
     'cveFeed.CVEMatch': 'subdomain__target_domain__project_id',
     'cveFeed.DiscoveryEvent': 'domain__project_id',
+    'cveFeed.DiscoveredAsset': 'project_id',  # the organization's inventory items from discovery (tenant, affiliate domains, buckets, repositories, emails, ASNs)
     'cveFeed.AgentActivity': 'project_id',
     'cveFeed.TlsCertificate': 'domain__project_id',
     'cveFeed.ServiceFeature': 'domain__project_id',
@@ -83,6 +84,7 @@ SCOPES = {
     'cveFeed.StatsSnapshot': 'project_id',
     'cveFeed.ProjectSettings': 'project_id',
     'cveFeed.RunZeroSync': 'project_id',
+    'cveFeed.EmergencyAlert': 'project_id',  # a fire event waiting for its emergency email (cveFeed.emergency_email), read by the sender with no scope
     'cveFeed.SecretFinding': 'project_id',  # the exposed-secrets inventory (cveFeed.secrets_inventory)
     'cveFeed.SecretOccurrence': 'project_id',
     'cveFeed.ResourceRef': 'project_id',

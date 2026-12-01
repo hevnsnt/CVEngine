@@ -11,13 +11,14 @@ from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.core.exceptions import RequestDataTooBig
 
-from agentapi import db_timeout, mcp_log, storage_safe
+from agentapi import db_timeout, mcp_log, storage_safe, token_limit
 from agentapi import agent_broker as broker
 from agentapi import host_export
 from agentapi import host_export_one
 from agentapi import host_manage as hosts
 from agentapi import report_subscriptions as subscriptions
 from agentapi import saved_search as saved
+from agentapi import secret_export
 from agentapi import secrets_api
 from agentapi import inventory
 from agentapi import reports
@@ -238,6 +239,10 @@ TOOLS = [
      lambda c, a: svc.list_scan_endpoints(c, a.get('project'), int(a['scan_id']), a), False),
     ('list_scan_vulnerabilities', 'Findings from one scan.', _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}, 'severity': {'type': 'string'}}), ['project', 'scan_id']),
      lambda c, a: svc.list_scan_vulnerabilities(c, a.get('project'), int(a['scan_id']), a), False),
+    ('list_scan_inventory', 'The organization inventory items discovery found for one scan target: Azure tenant, affiliate domains, storage buckets, code repositories and images, email addresses, ASNs.',
+     _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}, 'q': {'type': 'string'},
+                          'kind': {'type': 'string', 'enum': ['azure_tenant', 'affiliate_domain', 'storage_bucket', 'code_repository', 'email', 'asn']}}), ['project', 'scan_id']),
+     lambda c, a: svc.list_scan_inventory(c, a.get('project'), int(a['scan_id']), a), False),
     ('get_scan_activity', 'Task timeline of one scan (what ran, failures).', _schema(_page_props({'project': SLUG, 'scan_id': {'type': 'integer'}}), ['project', 'scan_id']),
      lambda c, a: svc.scan_activity(c, a.get('project'), int(a['scan_id']), a), False),
     ('start_scan', 'Start a scan of a target: bbot discovery, then nmap and nuclei (work already done recently is reused). engine_id is optional and ignored.', _schema(
@@ -343,12 +348,13 @@ TOOLS = [
      lambda c, a: tailscale.tailscale_devices(c, a.get('project'), a), False),
     ('sync_tailscale', "Sync the project's tailnet now: refresh its devices, run the Tailscale checks and, if auto-scan is on, queue scans for new and changed devices. Project administrators only.", _schema({'project': SLUG}, ['project']),
      lambda c, a: tailscale.tailscale_sync(c, a.get('project')), True),
-    ('list_findings', 'Every finding in one list, hottest first: CVE matches on hosts, scanner findings and hygiene findings. type: all|cve|scanner|hygiene; heat: fire|smoke|ice; severity: critical|high|medium|low|info; status: actionable (default: what heats a host), all, closed (fixed, accepted_risk or false_positive) or one of those three, or verified_fixed (a retest ran the check that proved it and it no longer reproduces), unverified_fixed (marked fixed, not verified) or reopened (a retest found it still reproduces); each row carries retest {state, label, text, at, sentinel, reason, can_retest}, closure_note, closed_by, closed_at and closed_automatically; host: substring; ai: disputed keeps the findings the AI reviewer called false positives and the server did not close (a person should look at them), real keeps the ones it called real; each row carries ai_review (the reviewer\'s newest verdict: verdict, confidence, reason_code, note, model, outcome, in plain words too) or null; kev: true keeps only CVE matches of a CVE listed as exploited, whatever their heat (a match that rests on its version alone is smoke at most, KEV or not). counts gives each type\'s total. group: none (default, one row per host) or cve: the same client-side JavaScript library version (jQuery, Bootstrap, ...; never a server, CMS or other server-side product) on sibling hosts of one site is one row, carrying group.member_ids, member_status (each member\'s own status) and the split of heat and status; total then counts rows, findings_total the host findings, groups the rows standing for several hosts. group: product folds the CVE matches that rest on one product version reading of one host (all its names) into one row whatever the CVE (the answer then adds distinct_issues, the rows: the figure the Findings page prints beside findings_total), its group carrying by: product, product, version, host_names, cves, findings, heat, severity, triage, fixed_in and fix_text, the same member_ids and member_status. To act on a group, pass the member_ids you mean to change (usually the open and in_progress ones) to bulk_update_finding_status, 200 a call (each host keeps its own status and audit).',
+    ('list_findings', 'Every finding in one list, hottest first: CVE matches on hosts, scanner findings and hygiene findings. type: all|cve|scanner|hygiene; heat: fire|smoke|ice; severity: critical|high|medium|low|info; status: actionable (default: what heats a host), review (the review queue, not counted: CVE matches whose CVE publishes no affected version range and nuclei hits the false-positive screen could not check), all, closed (fixed, accepted_risk or false_positive) or one of those three, or verified_fixed (a retest ran the check that proved it and it no longer reproduces), unverified_fixed (marked fixed, not verified) or reopened (a retest found it still reproduces); each row carries retest {state, label, text, at, sentinel, reason, can_retest}, closure_note, closed_by, closed_at and closed_automatically; host: substring; ai: disputed keeps the findings the AI reviewer called false positives and the server did not close (a person should look at them), real keeps the ones it called real; each row carries ai_review (the reviewer\'s newest verdict: verdict, confidence, reason_code, note, model, outcome, in plain words too) or null; kev: true keeps only CVE matches of a CVE listed as exploited, whatever their heat (a match that rests on its version alone is smoke at most, KEV or not). counts gives each type\'s total; every row is reachable by page (has_more and next_page say whether more follow). group: none (default, one row per host) or cve: the same client-side JavaScript library version (jQuery, Bootstrap, ...; never a server, CMS or other server-side product) on sibling hosts of one site is one row, carrying group.member_ids, member_status (each member\'s own status) and the split of heat and status; total then counts rows, findings_total the host findings, groups the rows standing for several hosts. group: product folds the CVE matches that rest on one product version reading of one host (all its names) into one row whatever the CVE (the answer then adds distinct_issues, the rows: the figure the Findings page prints beside findings_total), its group carrying by: product, product, version, host_names, cves, findings, heat, severity, triage, fixed_in and fix_text, the same member_ids and member_status. alert: the alert= value of a link in an emergency email or chat message (one id, or several comma separated) keeps only the findings that alert named. To act on a group, pass the member_ids you mean to change (usually the open and in_progress ones) to bulk_update_finding_status, 200 a call (each host keeps its own status and audit).',
      _schema(_page_props({'project': SLUG_OR_ALL, 'type': {'type': 'string', 'enum': ['all', 'cve', 'scanner', 'hygiene']},
                           'heat': {'type': 'string', 'enum': ['all', 'fire', 'smoke', 'ice']}, 'severity': {'type': 'string'},
-                          'status': {'type': 'string', 'enum': ['actionable', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all']},
+                          'status': {'type': 'string', 'enum': ['actionable', 'review', 'closed', 'fixed', 'accepted_risk', 'false_positive', 'verified_fixed', 'unverified_fixed', 'reopened', 'all']},
                           'host': {'type': 'string'}, 'kev': {'type': 'boolean'}, 'internal': INTERNAL_PROP,
                           'ai': {'type': 'string', 'enum': ['all', 'disputed', 'real']},
+                          'alert': {'type': 'string'},
                           'group': {'type': 'string', 'enum': ['none', 'cve', 'product']}}), ['project']),
      lambda c, a: svc.list_findings(c, a.get('project'), a), False),
     ('list_situations', 'What needs you, one host at a time, ranked: the same list and order as the Situations page. Each row is one host with everything open on it that needs a person (proven findings first, then likely real ones that are known exploited, high-priority hygiene such as an expired certificate, a spoofable mail domain, a takeover-able dangling DNS record or an exposed secret, the other likely ones, exposures, then the rest of hygiene and low-heat items; closed, false positive, accepted and ruled out are not part of it): rank, rank_reason (why it is where it is), headline, narrative (two to four plain sentences built from the data, not by a model), counts {proven, likely, hygiene, exposure, minor}, lead (the tier that decides its rank), first_action, host_link and findings (the top ones, each with a link and its proof when a check reproduced it). state is attention, clear (scanned and nothing needs you) or unscanned (nothing scanned yet: not the same thing). q: part of a host name. tier: all (default), exposure, hygiene, likely or proven keeps the situations whose worst tier is at least that. Rank rule: proven, then likely and known exploited, then high-priority hygiene, then the other likely, exposure and minor; then known exploited, internet-facing before internal, worst severity, how many, oldest, then name; a heat a person set is respected.',
@@ -409,14 +415,25 @@ TOOLS = [
      _schema(_page_props({'project': SLUG_OR_ALL, 'status': {'type': 'string'}, 'class': {'type': 'string'}, 'provider': {'type': 'string'},
                           'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}), ['project']),
      lambda c, a: secrets_api.list_secrets(c, a.get('project'), a), False),
-    ('get_secret', 'One exposed secret: its occurrences, severity basis, remediation and linked findings. Never returns the value.',
+    ('get_secret', 'One exposed secret: its full value (to hand to the credential\'s owner; audited as secrets.reveal), its access summary when it is active, each place it was found with the URL, line and the text around it (value marked), severity basis, remediation and linked findings.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: secrets_api.get_secret(c, a.get('project'), a.get('id')), False),
+    ('export_secrets', 'The exposed secrets of one project, of every project you can see (project _all) or of every project of one organization you can access, '
+     'as the text of a file: format sarif (default, SARIF 2.1.0) or json (schema cvengine.secrets-export/1). One result per place a secret was seen: the rule, '
+     'a level from its heat (fire error, smoke warning, ice note, closed none), the URL and line, and kind, status, validation outcome, permission level, '
+     'identity, checked_at and the link to the finding. The masked value only, never the value: the value is on the finding (get_secret, audited). '
+     'status, class, provider, severity, host and q filter as list_secrets does (status open by default). Returns {filename, format, secrets, results, '
+     'projects, content}. Read only; written to the audit log (secrets.export). A file too large for an answer here is a 413: download it with GET '
+     'projects/{slug}/secrets/export.',
+     _schema({'project': SLUG_OR_ALL, 'org': {'type': 'string', 'description': 'Organization slug: every project of it you can access (give project or org, not both)'},
+              'format': {'type': 'string', 'enum': ['sarif', 'json']}, 'status': {'type': 'string'}, 'class': {'type': 'string'},
+              'provider': {'type': 'string'}, 'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}),
+     lambda c, a: secret_export.tool(c, a), False),
     ('set_secret_status', 'Record a decision on a secret: status unverified|public_by_design|accepted|revoked|false_positive, with a note. Audited. '
      'A quiet status takes it out of the host scores. Never returns the value.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}, 'status': {'type': 'string'}, 'note': {'type': 'string'}}, ['project', 'id', 'status']),
      lambda c, a: secrets_api.set_secret_status(c, a.get('project'), a.get('id'), a), True),
-    ('request_secret_validation', 'Org Admin or App Admin, for a project that switched secret validation on (never a bug bounty project): queue a '
-     'read-only identity check of one secret by the built-in scanner, with reviewed validators only. Audited. Never returns the value.',
+    ('request_secret_validation', 'A write role (never a bug bounty project): queue a read-only check of one secret with its provider, on any '
+     'Sentinel that runs the secrets scan. Audited.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']),
      lambda c, a: secrets_api.request_validation(c, a.get('project'), a.get('id')), True),
     ('list_changes', 'Inventory changes since a time (ISO or 24h/7d/30d): hosts appearing or retiring, ports opened or closed, product/version, technology, certificate and auth-state changes.', _schema(
@@ -553,13 +570,14 @@ TOOLS = [
      _schema(_page_props({'project': SLUG, 'kind': {'type': 'string', 'enum': ['match', 'vulnerability', 'hygiene']}, 'id': {'type': 'integer'}}),
              ['project', 'kind', 'id']),
      lambda c, a: svc.finding_audit(c, a.get('project'), a['kind'], int(a['id']), a), False),
-    ('get_project_settings', "The project's settings: sla_days (days to fix per severity: critical, high, medium, low; default 7/30/90/180), sla_defaults, the host inventory policy and host_review_mode (auto, recommend or off).",
+    ('get_project_settings', "The project's settings: sla_days (days to fix per severity: critical, high, medium, low; default 7/30/90/180), sla_defaults, the host inventory policy, host_review_mode (auto, recommend or off) and emergency_email {enabled, recipients, opted_out, mail_ready}: the email the project's people get when a CVE turns fire on one of its hosts.",
      _schema({'project': SLUG}, ['project']),
      lambda c, a: svc.get_project_settings(c, a.get('project')), False),
-    ('set_project_settings', "Change the project's SLA days (send only the severities to change: critical, high, medium, low, each 1 to 3650 days, or null for the default) and/or host_review_mode: auto (the AI host review starts its read-only next step by itself), recommend (it only proposes steps) or off, and/or inventory, the host inventory policy {create_hosts, stale_days}. A token (any API token or MCP call) may only lower host_review_mode (auto, then recommend, then off) and cannot switch inventory create_hosts on; a person does both in the web interface.",
+    ('set_project_settings', "Change the project's SLA days (send only the severities to change: critical, high, medium, low, each 1 to 3650 days, or null for the default) and/or host_review_mode: auto (the AI host review starts its read-only next step by itself), recommend (it only proposes steps) or off, and/or inventory, the host inventory policy {create_hosts, stale_days}, and/or emergency_email {enabled, recipients (extra addresses, at most 10), confirm_opted_out}. A token (any API token or MCP call) may only lower host_review_mode (auto, then recommend, then off), cannot switch inventory create_hosts on, and may switch emergency emails off or remove an address but never switch them on or add one; a person does those in the web interface.",
      _schema({'project': SLUG, 'sla_days': {'type': 'object', 'properties': {sev: {'type': ['integer', 'null']} for sev in ('critical', 'high', 'medium', 'low')}},
               'host_review_mode': {'type': 'string', 'enum': ['auto', 'recommend', 'off']},
-              'inventory': {'type': 'object', 'description': 'the host inventory policy: create_hosts (true or false) and/or stale_days'}},
+              'inventory': {'type': 'object', 'description': 'the host inventory policy: create_hosts (true or false) and/or stale_days'},
+              'emergency_email': {'type': 'object', 'description': 'the emergency emails: enabled (true or false), recipients (extra addresses), confirm_opted_out'}},
              ['project']),
      lambda c, a: svc.set_project_settings(c, a.get('project'), a), True),
     ('get_runzero_sync', "The project's runZero asset-inventory sync: whether a token is saved, whether importing unknown addresses as targets is on and its runZero search, when it last ran, the counts of the last good run (assets read, hosts matched and updated, CVE reports, targets imported, what was skipped and why) or the last error, and how often it runs. Needs the organization admin or App Admin role. Never returns the token.",
@@ -768,6 +786,10 @@ def _rpc_result(rpc_id, result):
     return {'jsonrpc': '2.0', 'id': rpc_id, 'result': result}
 
 
+RATE_LIMITED_CODE = -32029  # a server-defined JSON-RPC error: the key is over its read limit (HTTP 429 with Retry-After on a single message)
+RATE_LIMITED_ERROR = 'rate limited'
+
+
 def _rpc_error(rpc_id, code, message):
     return {'jsonrpc': '2.0', 'id': rpc_id, 'error': {'code': code, 'message': message}}
 
@@ -857,6 +879,13 @@ def handle_message(ctx, msg):
             return _rpc_error(rpc_id, -32602, f"unknown tool {params['name'][:80]!r}")  # the spec: an unknown tool is a protocol error
         name, started = params['name'], time.monotonic()
         writes = BY_NAME[name][4]
+        if token_limit.counts_tool(ctx.token, name, writes):  # the key's read limit, as for a REST read (agentapi.token_limit)
+            over = token_limit.check(ctx.token)
+            if over is not None:
+                wait, message = over
+                ctx.retry_after = max(wait, getattr(ctx, 'retry_after', 0) or 0)  # the endpoint answers 429 with Retry-After
+                mcp_log.record(ctx, name, params.get('arguments'), ok=False, error=f'{RATE_LIMITED_ERROR}: {message}', writes=writes)
+                return {'jsonrpc': '2.0', 'id': rpc_id, 'error': {'code': RATE_LIMITED_CODE, 'message': message, 'data': {'retry_after_seconds': wait}}}
         try:
             data = call_tool(ctx, name, params.get('arguments'))
         except ApiError as e:
@@ -935,7 +964,7 @@ def _without_waiting(message):
 # so twenty in one request were twenty of them back to back on one web thread (database review, MCP batch guard).
 HEAVY_TOOLS = frozenset(('search_hosts', 'list_hosts', 'list_situations', 'technology_coverage',
                          'list_findings', 'list_cve_matches', 'list_vulnerabilities', 'list_hygiene_findings', 'list_scan_vulnerabilities',
-                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'get_saved_search_matches'))
+                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'export_secrets', 'get_saved_search_matches'))
 
 
 def _heavy_call(message):
@@ -1023,6 +1052,17 @@ def endpoint(request):
             response = _internal_error(ctx, _without_waiting(message))
             if response is not None:
                 responses.append(_bounded_result(response, item_limit))
-        return HttpResponse(b'[' + b','.join(responses) + b']', content_type='application/json') if responses else HttpResponse(status=202)
+        if not responses:
+            return HttpResponse(status=202)
+        out = HttpResponse(b'[' + b','.join(responses) + b']', content_type='application/json')
+        if getattr(ctx, 'retry_after', 0):  # some calls were over the key's read limit: their own errors say so, the rest answered
+            out['Retry-After'] = str(ctx.retry_after)
+        return out
     response = _internal_error(ctx, payload)
-    return HttpResponse(_bounded_result(response, MAX_RESPONSE_BYTES), content_type='application/json') if response is not None else HttpResponse(status=202)
+    if response is None:
+        return HttpResponse(status=202)
+    out = HttpResponse(_bounded_result(response, MAX_RESPONSE_BYTES), content_type='application/json')
+    if getattr(ctx, 'retry_after', 0):
+        out.status_code = 429
+        out['Retry-After'] = str(ctx.retry_after)
+    return out

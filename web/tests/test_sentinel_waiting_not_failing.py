@@ -68,6 +68,24 @@ class WaitingIsNotFailingTests(Fixture):
         _sentinels(problems)
         self.assertTrue([p for p in problems if 'failed or stopped reporting' in p], problems)
 
+    def test_few_waits_are_an_ok_verdict(self):
+        self.add(reviewer.SENTINEL_FAILED_PROBLEM - 1, 'expired', WAIT)
+        self.assertEqual(self.check('sentinel_waiting')['state'], 'ok')
+
+    def test_a_waiting_alert_resolves_once_the_waits_age_out(self):
+        # a new server's first scan: 16 tasks expired before its Sentinel came up, then every slot was free. Six hours later the waits are out of
+        # the window, and the alert they raised must close instead of telling the Overview that tasks wait for a slot
+        from cveFeed.models import AdminAlert
+        from tests.fake_scanner import FakeScanner
+        FakeScanner(external=True, name='sentinel-1', kinds=['web_screenshot']).start_for(self)
+        self.add(16, 'expired', WAIT)
+        reviewer.run_ops_checks()
+        self.assertTrue(AdminAlert.objects.filter(code='sentinel_waiting', resolved_at__isnull=True).exists())
+        SentinelTask.objects.filter(status='expired').update(finished_at=timezone.now() - timedelta(hours=7))
+        reviewer.run_ops_checks()
+        self.assertFalse(AdminAlert.objects.filter(code='sentinel_waiting', resolved_at__isnull=True).exists())
+        self.assertNotIn('sentinel_waiting', [a['code'] for a in reviewer.open_alerts()])
+
     def test_the_waiting_prefixes_are_what_the_dispatcher_writes(self):
         from agentapi import sentinel_dispatch
         text = sentinel_dispatch.outcome_text('nmap')

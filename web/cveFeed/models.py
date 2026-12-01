@@ -13,7 +13,7 @@ from django.dispatch import receiver
 from django.db.models import Value
 from django.db.models.functions import Lower, Now
 
-from cvengine.crypto_fields import ENCRYPTED_COLUMN_LENGTH, EncryptedCharField, EncryptedJSONField
+from cvengine.crypto_fields import ENCRYPTED_COLUMN_LENGTH, EncryptedCharField, EncryptedJSONField, EncryptedTextField
 from django.utils import timezone
 from targetApp.alias_note import ALIAS_MAX, NOTE_MAX
 from django.utils.dateparse import parse_datetime
@@ -1181,6 +1181,33 @@ class UnresolvedArchiveReview(models.Model):
     finished_at = models.DateTimeField(null=True, blank=True)
 
 
+class DiscoveredAsset(models.Model):
+    """Something discovery learned about the organization that is inventory, not a host to scan: its Azure tenant, an affiliate domain (one bbot
+    tagged as the organization's, or a domain its tenant lists), a storage bucket, a code repository or container image, an email address at one
+    of its own names, or one of its networks (ASN). One row per target, kind and value, refreshed by every discovery that sees it again. Never a
+    scan target by itself: anything later done with one (a bucket check, a new target from an affiliate domain) goes through the scope and
+    do-not-scan gates like any other target."""
+
+    KINDS = ("azure_tenant", "affiliate_domain", "storage_bucket", "code_repository", "email", "asn")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    domain = models.ForeignKey("targetApp.Domain", on_delete=models.CASCADE, related_name="+")
+    scan = models.ForeignKey("startScan.ScanHistory", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    kind = models.CharField(max_length=24)
+    value = models.CharField(max_length=500)
+    detail = models.JSONField(default=dict, blank=True)
+    module = models.CharField(max_length=64, blank=True, default="")
+    first_seen = models.DateTimeField(default=timezone.now)
+    last_seen = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["kind", "value"]
+        constraints = [models.UniqueConstraint(fields=["domain", "kind", "value"], name="discasset_dom_kind_value_uniq")]
+        indexes = [models.Index(fields=["project", "kind"], name="discasset_proj_kind_idx")]
+
+    def __str__(self):
+        return f"{self.kind} {self.value}"
+
+
 class AssetChange(models.Model):
     """One observed difference between two snapshots of a host. Append only; pruned after a retention period."""
 
@@ -1231,6 +1258,9 @@ class RouteAuth(models.Model):
     evidence = models.JSONField(default=dict, blank=True)  # markers matched, www_authenticate, cookie names, bytes sampled
     # sensitive data seen in the sampled body: {type: {"count", "sample"}} with the sample already masked; never a raw value
     sensitive = models.JSONField(default=dict, blank=True)
+    # the values themselves of the personal data and internal kinds, {type: [{"value", "line"}]} (cveFeed.sensitive.split_items), encrypted like every
+    # stored secret and shown only in the route's finding detail; null on a row stored before 0201 (or by the previous release after a rollback)
+    sensitive_items = EncryptedJSONField(default=dict, blank=True, null=True)
     sensitive_score = models.IntegerField(default=0)
     content_type = models.CharField(max_length=100, blank=True, default="")
     retired_at = models.DateTimeField(null=True, blank=True)  # the route once answered and now says not found
@@ -1353,6 +1383,72 @@ class McpCall(models.Model):
 
     def __str__(self):
         return f"{self.username} {self.tool} {self.at:%Y-%m-%d %H:%M}"
+
+
+class ApiCallQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise TypeError('ApiCall rows are append only: they are never changed (agentapi.api_log)')
+
+
+class ApiCall(models.Model):
+    """One REST request an API key made on ``/api/v1/`` (``agentapi.api_log``): the key, its user, the method, the route's template (never the
+    path as sent, the query string or the body), the status and the time it took. Refused requests are kept too (403, 404, 429). Append only:
+    never updated (the model and a database trigger refuse it) and deleted only by age, in the weekly maintenance, after
+    ``api_log.retention_days()`` (90 at least, and never less than the input guard's retention). The key and user are plain ids, not foreign
+    keys, so deleting a key or a person never rewrites a row. Read by the Audit log tab of Administration (App Admins)."""
+
+    at = models.DateTimeField(default=timezone.now, db_index=True)
+    token_id = models.BigIntegerField(null=True, blank=True)
+    token_name = models.CharField(max_length=100, blank=True, default="")
+    user_id = models.BigIntegerField(null=True, blank=True)
+    username = models.CharField(max_length=150, blank=True, default="")
+    method = models.CharField(max_length=8)
+    path = models.CharField(max_length=200)  # the route template, /api/v1/projects/{slug}/findings
+    status = models.PositiveSmallIntegerField()
+    duration_ms = models.PositiveIntegerField(default=0)
+    # the project slug a /projects/{slug}/ route named, '' for any other route: what a legal hold on a project keeps (cveFeed.legal_holds)
+    project = models.CharField(max_length=100, blank=True, default="", db_default="")
+
+    objects = ApiCallQuerySet.as_manager()
+
+    class Meta:
+        indexes = [models.Index(fields=["token_id", "-at"], name="apicall_token_at"),
+                   models.Index(fields=["user_id", "-at"], name="apicall_user_at")]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise TypeError('ApiCall rows are append only: they are never changed (agentapi.api_log)')
+        return super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.username} {self.method} {self.path} {self.status}"
+
+
+class LegalHold(models.Model):
+    """A legal hold on one project or one API key (``cveFeed.legal_holds``): while it is in force, the REST call log (``ApiCall``), the MCP call
+    log (``McpCall``) and the audit log rows of that project or key are kept past their normal retention, live and in the weekly archives, and a
+    lawful erasure refuses them. Placed and cleared by ``manage.py legal_hold``; each step writes an audit row (``legal.hold.place``,
+    ``legal.hold.clear``). The project and key are plain values, not foreign keys, so deleting the project or the key never ends the hold."""
+
+    KINDS = (("project", "project"), ("token", "API key"))
+    kind = models.CharField(max_length=10, choices=KINDS)
+    project = models.CharField(max_length=100, blank=True, default="")  # the project slug, for kind project
+    token_id = models.BigIntegerField(null=True, blank=True)  # the API key id, for kind token
+    token_name = models.CharField(max_length=100, blank=True, default="")
+    reason = models.CharField(max_length=500)
+    reference = models.CharField(max_length=200)  # the court order, case or request reference
+    placed_by = models.CharField(max_length=150)
+    placed_at = models.DateTimeField(default=timezone.now)
+    cleared_at = models.DateTimeField(null=True, blank=True)  # null while the hold is in force
+    cleared_by = models.CharField(max_length=150, blank=True, default="")
+    clear_reason = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        ordering = ["-id"]
+
+    def __str__(self):
+        what = self.project if self.kind == "project" else f"key {self.token_id}"
+        return f"hold {self.pk} on {what}{' (cleared)' if self.cleared_at else ''}"
 
 
 class AIUsage(models.Model):
@@ -1944,9 +2040,10 @@ class ProjectSettings(models.Model):
 
     project = models.OneToOneField("dashboard.Project", on_delete=models.CASCADE, related_name="cve_settings")
     sla_days = models.JSONField(default=dict, blank=True)  # only the severities changed from DEFAULT_SLA_DAYS
-    # host inventory reports (cveFeed.host_inventory): whether a report from a host nobody scans yet may add it to the project (off:
-    # it waits for an administrator to adopt it), and how old a report may get before it stops creating findings
-    inventory_create_hosts = models.BooleanField(default=False, db_default=False)
+    # host inventory reports (cveFeed.host_inventory): whether a report from a host nobody scans yet may add it to the project (on by default since
+    # 0200, within ``agentapi.inventory._may_create``'s checks; off: it waits for an administrator to adopt it), and how old a report may get before
+    # it stops creating findings. A project with no row reads the default.
+    inventory_create_hosts = models.BooleanField(default=True, db_default=True)
     inventory_stale_days = models.PositiveSmallIntegerField(default=14, db_default=14)
     # opt-in secret validation (cveFeed.secrets_validation): read-only identity checks of found credentials, by the built-in scanner only, never for a
     # project in a bug bounty engagement. Who switched it on, when, and the attestation they accepted, word for word
@@ -1958,6 +2055,11 @@ class ProjectSettings(models.Model):
     # only a person sets it, never an agent token) or off
     HOST_REVIEW_MODES = ("auto", "recommend", "off")
     host_review_mode = models.CharField(max_length=10, default="recommend", db_default="recommend")
+    # emergency emails (cveFeed.emergency_email): an email to the project's people when a CVE turns fire on one of its hosts. On by default;
+    # ``emergency_recipients`` are extra addresses beside the members, and ``emergency_opted_out`` the extra addresses that used the unsubscribe link
+    emergency_email = models.BooleanField(default=True, db_default=True)
+    emergency_recipients = models.JSONField(default=list, db_default=Value([], output_field=models.JSONField()), blank=True)
+    emergency_opted_out = models.JSONField(default=list, db_default=Value([], output_field=models.JSONField()), blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
 
@@ -1966,6 +2068,80 @@ class ProjectSettings(models.Model):
         """The effective {severity: days} of ``project``: the defaults with its own overrides on top."""
         row = cls.objects.filter(project=project).first()
         return {**DEFAULT_SLA_DAYS, **{k: v for k, v in ((row.sla_days if row else None) or {}).items() if k in DEFAULT_SLA_DAYS}}
+
+
+class AlertPreference(models.Model):
+    """One person's choice about emails cvENGINE sends them on its own (cveFeed.emergency_email). A person without a row gets the defaults:
+    emergency emails on. Saved from My account, or turned off by the unsubscribe link of an emergency email."""
+
+    user = models.OneToOneField("auth.User", on_delete=models.CASCADE, related_name="alert_preference")
+    emergency_email = models.BooleanField(default=True, db_default=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    @classmethod
+    def wants_emergency(cls, user):
+        row = cls.objects.filter(user=user).first()
+        return True if row is None else bool(row.emergency_email)
+
+
+class EmergencyAlert(models.Model):
+    """One fire event of one project waiting for (or done with) its emergency email (cveFeed.emergency_email). Written when a page claims the
+    matches (cveFeed.notify), so a match is in at most one event per heat rule; sent by the beat task ``send_emergency_emails`` after a short hold,
+    one email per event, or one summary when several events of the project arrive together or the project's hourly limit is reached."""
+
+    KINDS = ("new", "confirmed", "turned_hot", "template", "secret", "db_exposure", "takeover", "bucket", "admin")  # secret: a credential validated live; cve_ids then holds credential kinds
+    STATUSES = ("pending", "sending", "sent", "digested", "skipped", "failed")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    kind = models.CharField(max_length=12)
+    cve_ids = models.JSONField(default=list, blank=True)  # the CVEs, most severe first (all of them, up to emergency_email.KEEP)
+    hosts = models.JSONField(default=list, blank=True)  # the host names, in the same order (all of them, up to emergency_email.KEEP)
+    # an exposure event (db_exposure, takeover, bucket, admin): one line per finding, worst first ("Open MongoDB on db.example.com")
+    labels = models.JSONField(default=list, blank=True, db_default=Value([], output_field=models.JSONField()))
+    # the findings view of exactly this event's items (cveFeed.alert_links); null for an event written before it existed
+    link = models.ForeignKey("cveFeed.AlertLink", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    kev = models.BooleanField(default=False)  # one of the CVEs is on the KEV
+    exploit = models.BooleanField(default=False)  # one of the CVEs has a known exploit
+    match_count = models.PositiveIntegerField(default=0)
+    host_count = models.PositiveIntegerField(default=0)
+    status = models.CharField(max_length=10, default="pending")
+    detail = models.CharField(max_length=200, blank=True, default="")  # why it was skipped or failed (never an address)
+    recipients = models.PositiveSmallIntegerField(default=0)  # how many addresses the email went to
+    attempts = models.PositiveSmallIntegerField(default=0)  # sends tried; a send that reached nobody for a passing reason is tried again
+    created_at = models.DateTimeField(default=timezone.now)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "created_at"], name="emergencyalert_status_idx"),
+                   models.Index(fields=["project", "sent_at"], name="emergencyalert_sent_idx")]
+
+
+class AlertLink(models.Model):
+    """The exact findings one alert named (cveFeed.alert_links): an emergency email or a chat message links to the Findings list filtered to
+    these ids (``?alert=<id>``), not to the whole list. ``project_id`` is null for a chat message that spans projects (the all-projects view
+    opens it). The row holds ids only, never a finding's text: the list it filters is the reader's own scoped Findings list, so an id of a
+    project the reader cannot see shows nothing. Deleted after ``alert_links.KEEP_DAYS``."""
+
+    project_id = models.BigIntegerField(null=True, blank=True)
+    kind = models.CharField(max_length=16)
+    match_ids = models.JSONField(default=list, blank=True)  # CVEMatch ids, all of them
+    vulnerability_ids = models.JSONField(default=list, blank=True)  # scanner finding (Vulnerability) ids
+    hygiene_ids = models.JSONField(default=list, blank=True)  # HygieneFinding ids
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class ExposureAnnounced(models.Model):
+    """A high-risk exposure finding that has been alerted once (cveFeed.exposure_alerts): an open database, a takeover, a public bucket with
+    sensitive objects, an exposed admin service. A finding is alerted at most once; the unique key makes the claim safe between workers."""
+
+    source = models.CharField(max_length=13)  # "vulnerability" or "hygiene": the table of item_id
+    item_id = models.BigIntegerField()
+    kind = models.CharField(max_length=12)  # the emergency kind (EmergencyAlert.KINDS)
+    project_id = models.BigIntegerField(null=True)
+    announced_at = models.DateTimeField(default=timezone.now)
+    sent = models.BooleanField(default=False)  # False: marked when alerts started (the backlog), never sent
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "item_id"], name="exposure_announced_uniq")]
 
 
 class RunZeroSync(models.Model):
@@ -2074,7 +2250,7 @@ class TailscaleLink(models.Model):
     ROUTING_CHOICES = (("auto", "this server's tailscale sidecar"), ("host", "already routed (the Docker host is on the tailnet)"))
     routing = models.CharField(max_length=8, choices=ROUTING_CHOICES, default="auto")  # how scans reach the tailnet; "host" is the operator's word
     scan_reachable = models.BooleanField(default=False)  # the scanner can reach this tailnet (checked at each sync); only then may its devices be scanned
-    auto_scan = models.BooleanField(default=False)  # queue the normal pipeline for new and changed devices
+    auto_scan = models.BooleanField(default=True, db_default=True)  # queue the normal pipeline for new and changed devices; only ever when scan_reachable (on by default since 0200)
     max_devices = models.PositiveIntegerField(default=100)  # most devices one sync imports or queues; the rest follow on the next run
     only_tags = models.JSONField(default=list, blank=True)  # import only devices carrying one of these tags (empty: any)
     skip_tags = models.JSONField(default=list, blank=True)  # never import devices carrying one of these tags
@@ -2714,19 +2890,21 @@ class ReviewerSettings(models.Model):
     chooses a model per job ('' = ``claude-sonnet-5-5`` / ``claude-haiku-5-5`` on Anthropic, else the provider's own model), whether a false
     positive is closed or only recorded, the daily review cap and the UTC hours of the operations check. Instance-wide.
 
-    Both switches ship OFF: the review and the operations check are billed by the AI provider and ``auto_close`` lets the model close findings, so an
-    update never starts them. An administrator answers "Do you want AI validation?" (``cveFeed.setup_questions``) or changes them in Settings."""
+    The review ships OFF: the review and the operations check are billed by the AI provider, so an update never starts them. An administrator answers
+    "Do you want AI validation?" (``cveFeed.setup_questions``) or changes them in Settings. ``auto_close`` and ``host_review_auto_close`` ship ON (since
+    migration 0200): once the review runs, a high-confidence false positive that passes the server's own checks (``reviewer.close_gate``: no hard
+    evidence, nobody worked it, no planted text, no earlier real verdict) is closed, with its reason, and a person can reopen it. A person turns them off."""
 
     enabled = models.BooleanField(default=False)
     review_model = models.CharField(max_length=100, blank=True, default="")
     ops_model = models.CharField(max_length=100, blank=True, default="")
-    auto_close = models.BooleanField(default=False)
+    auto_close = models.BooleanField(default=True)
     review_daily_max = models.PositiveIntegerField(default=300)
     ops_hours = models.JSONField(default=list, blank=True)  # UTC hours; [] = the default (3, 9, 15, 21)
     last_ops_at = models.DateTimeField(null=True, blank=True)  # when the operations job last reported
     # the host review (cveFeed.host_review): one call per host state instead of one per finding. db_default: old code still inserting rows during an update
     host_review_enabled = models.BooleanField(default=False, db_default=False)  # OFF until a person switches it on in Settings: every review is a billed AI call
-    host_review_auto_close = models.BooleanField(default=False, db_default=False)  # a host review's false positive closes the finding by itself: off, a person decides (HV-1)
+    host_review_auto_close = models.BooleanField(default=True, db_default=True)  # a host review's high-confidence false positive closes the finding through close_gate (0200)
     host_review_daily_max = models.PositiveIntegerField(default=100, db_default=100)  # hosts reviewed a day, for the whole install
     host_review_auto_per_project_day = models.PositiveIntegerField(default=50, db_default=50)  # next steps a project's reviews start by themselves a day
     # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft
@@ -2879,9 +3057,10 @@ class SecretFingerprintKey(models.Model):
 
 
 class SecretFinding(models.Model):
-    """One exposed secret of a project, however many hosts, URLs, scans and detectors saw it (docs/SECRETS-PLAN.md section 7). The value itself is
-    never stored: ``fingerprint`` is a keyed HMAC of it and ``masked`` its prefix and last four characters. Opt-in validation happens in the scanner
-    while it holds the value (cveFeed.secrets_validation), so nothing here needs it."""
+    """One exposed secret of a project, however many hosts, URLs, scans and detectors saw it (docs/SECRETS-PLAN.md section 7). ``fingerprint`` is a
+    keyed HMAC of the value (the row's identity) and ``masked`` its prefix and last four characters (what emails, reports and exports show);
+    ``value`` is the value itself, encrypted at rest with the field key, shown with a Copy button on the finding page and in the finding's API detail
+    to anyone who can see the finding. ``access`` is Kingfisher's access summary of a credential validated active (cveFeed.secret_triage)."""
 
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     domain = models.ForeignKey("targetApp.Domain", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")  # where it was first seen
@@ -2905,6 +3084,8 @@ class SecretFinding(models.Model):
     validation_outcome = models.CharField(max_length=20, blank=True, default="", db_default="")
     validated_at = models.DateTimeField(null=True, blank=True)
     validation_meta = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)  # allow-listed keys only, short strings (cveFeed.secrets_inventory.clean_meta)
+    access = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)  # cveFeed.secret_triage.clean_access
+    value = EncryptedTextField(null=True, blank=True)  # the secret itself, encrypted at rest (cvengine.crypto_fields); null for a row filed before it was kept
     first_seen = models.DateTimeField(default=timezone.now, db_default=Now())
     last_seen = models.DateTimeField(default=timezone.now, db_default=Now())
     occurrence_count = models.PositiveIntegerField(default=0, db_default=0)

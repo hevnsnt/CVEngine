@@ -12,7 +12,7 @@ from cvengine.usage_stamps import durable_commit
 from django.http.response import HttpResponseBase
 
 from agentapi import agent_broker as broker
-from agentapi import db_timeout, storage_safe
+from agentapi import api_log, db_timeout, storage_safe
 from agentapi import host_manage as hosts
 from agentapi import host_export
 from agentapi import host_export_one
@@ -33,6 +33,7 @@ from agentapi import tech_coverage_api
 from agentapi import authcheck
 from agentapi import reports
 from agentapi import reviewer_api
+from agentapi import secret_export
 from agentapi import secrets_api
 from agentapi import internal_ranges, sentinel_settings, tailscale
 from agentapi import auth
@@ -116,9 +117,9 @@ def tokens_create(request, ctx, **_):
             raise ApiError(409, f'You already have an API key named "{name}". Pick another name, or revoke the old one first.')
         if scope == auth.SCOPE_INVENTORY:  # a host reporter's token: one project, inventory reports only
             return inventory.create_token(ctx, str(data.get('project') or ''), name), 201
-        token, raw = create_token(ctx.user, name, read_only=bool(data.get('read_only')))
-        audit.record_for_user(ctx.user, 'token.create', ctx.user, token=token.prefix, read_only=token.read_only)
-        return {'id': token.id, 'name': token.name, 'read_only': token.read_only,
+        token, raw = create_token(ctx.user, name, read_only=bool(data.get('read_only')), scope=scope)
+        audit.record_for_user(ctx.user, 'token.create', ctx.user, token=token.prefix, read_only=token.read_only, scope=token.scope)
+        return {'id': token.id, 'name': token.name, 'read_only': token.read_only, 'scope': token.scope,
                 'token': raw, 'note': 'Store this now. It is not shown again.'}, 201
 
 
@@ -281,6 +282,8 @@ ROUTES = [
      lambda r, c, slug, scan_id, **k: svc.list_scan_endpoints(c, slug, int(scan_id), r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/scans/(?P<scan_id>\d+)/vulnerabilities', 'Findings from a scan',
      lambda r, c, slug, scan_id, **k: svc.list_scan_vulnerabilities(c, slug, int(scan_id), r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/scans/(?P<scan_id>\d+)/inventory', 'The organization\'s inventory items discovery found for the scan\'s target (Azure tenant, affiliate domains, buckets, repositories, emails, ASNs); kind= and q= narrow it',
+     lambda r, c, slug, scan_id, **k: svc.list_scan_inventory(c, slug, int(scan_id), r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/scans/(?P<scan_id>\d+)/activity', 'Task timeline of a scan',
      lambda r, c, slug, scan_id, **k: svc.scan_activity(c, slug, int(scan_id), r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/hosts', 'Inventory: hosts with IPs, ports, product/version, a score, highest score first (sort=name), and check_coverage (which of the checks that apply to the host have run); archived hosts are left out unless archived=1 (include them) or archived=only',
@@ -388,19 +391,23 @@ ROUTES = [
      lambda r, c, slug, **k: svc.stats_history(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/activity', 'What the AI engine did, newest first: this project, plus the system-wide entries (no project) for an App Admin only (?kind=). Each entry has a status: running, done, failed, waiting (back-pressure), notice (said once, nothing wrong), skipped (refused on purpose) or deferred (put off and retried); only failed is a failure',
      lambda r, c, slug, **k: svc.list_activity(c, slug, r.GET)),
-    ('GET', r'projects/(?P<slug>[-\w]+)/secrets', 'Exposed secrets, worst first, masked: never a value (status=open|quiet|all|<status>, class=P|S|I, provider=, severity=, host=, q=, paged)',
+    ('GET', r'projects/(?P<slug>[-\w]+)/secrets', 'Exposed secrets, worst first, masked (the full value is in GET .../secrets/{id}) (status=open|quiet|all|<status>, class=P|S|I, provider=, severity=, host=, q=, paged)',
      lambda r, c, slug, **k: secrets_api.list_secrets(c, slug, r.GET)),
-    ('GET', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'The project\'s secret validation switch: {validation: {enabled, blocked_reason, bounty_project, can_switch, by, at, attestation, rules}}',
+    ('GET', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Whether the project\'s found credentials are checked with their provider: {validation: {enabled, always_on, blocked_reason, bounty_project, any_sentinel}} (always, except a bug bounty project)',
      lambda r, c, slug, **k: secrets_api.secrets_settings(c, slug)),
-    ('PUT', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Org Admin or App Admin: switch secret validation on ({validation: {enabled: true, attestation}}: the attestation word for word) or off; never on for a bug bounty project. Audited. A token (any API token or MCP call) may switch validation off, never on',
+    ('GET', r'projects/(?P<slug>[-\w]+)/secrets/export', 'Download the project\'s exposed secrets as a file (_all: every project you can see), streamed with no row cap: ?format=sarif|json (default sarif: SARIF 2.1.0; json: schema cvengine.secrets-export/1), one result per place a secret was seen with the rule, a level from its heat, the URL and line, and kind, status, validation outcome, permission level, identity, checked_at and the link to the finding. The masked value only, never the value (it stays on the finding, where each read is audited). ?status= (open by default), class=, provider=, severity=, host= and q= as for the list. Any role that can read the project. The answer carries X-Export-Secrets and X-Export-Results and is written to the audit log (secrets.export)',
+     lambda r, c, slug, **k: secret_export.response(c, r.GET, slug=slug)),
+    ('GET', r'orgs/(?P<org>[-\w]+)/secrets/export', 'The same download for every project of the organization that you can access (never a project you cannot see); the same parameters as projects/{slug}/secrets/export',
+     lambda r, c, org, **k: secret_export.response(c, r.GET, org=org)),
+    ('PUT', r'projects/(?P<slug>[-\w]+)/secrets/settings', 'Refused (410) to a person, and a token is refused too: secret checks are always on, so there is no switch',
      lambda r, c, slug, **k: secrets_api.set_secrets_settings(c, slug, _body(r))),
-    ('GET', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)', 'One secret: where it was seen, why it is rated as it is, how to fix it, the findings it came from. Never the value',
+    ('GET', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)', 'One secret: its full value (audited as secrets.reveal), its access summary when active, where it was seen (URL, line, the text around it with the value marked), why it is rated as it is, how to fix it, the findings it came from',
      lambda r, c, slug, secret_id, **k: secrets_api.get_secret(c, slug, secret_id)),
     ('POST', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)/status', 'Set a secret\'s status {status: unverified|public_by_design|accepted|revoked|false_positive, note}; a write role. Audited',
      lambda r, c, slug, secret_id, **k: secrets_api.set_secret_status(c, slug, secret_id, _body(r))),
     ('POST', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)/assign', 'Give a secret to a person {assignee: <user id from members>|null}; a write role. Audited',
      lambda r, c, slug, secret_id, **k: secrets_api.set_secret_assignee(c, slug, secret_id, _body(r))),
-    ('POST', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)/validate', 'Org Admin or App Admin, a project with validation on: queue a read-only check of this secret by the built-in scanner (202). Audited',
+    ('POST', r'projects/(?P<slug>[-\w]+)/secrets/(?P<secret_id>\d+)/validate', 'A write role: queue a read-only check of this secret with its provider, on any Sentinel that runs the secrets scan (202); never in a bug bounty project. Audited',
      lambda r, c, slug, secret_id, **k: (secrets_api.request_validation(c, slug, secret_id), 202)),
     ('POST', r'projects/(?P<slug>[-\w]+)/hygiene/run', 'Run the hygiene checks now (all targets, or {target_id})',
      lambda r, c, slug, **k: (svc.run_hygiene_checks(c, slug, _body(r).get('target_id')), 202)),
@@ -562,9 +569,9 @@ ROUTES = [
      lambda r, c, **k: reports.set_zero_wire(c, _body(r))),
     ('GET', r'reporting/reports', 'The reports you asked for that have not expired, newest first (at most 20), each as the state of GET projects/{slug}/reports/{id}',
      lambda r, c, **k: reports.list_my_reports(c, r.GET)),
-    ('GET', r'projects/(?P<slug>[-\w]+)/settings', "The project's settings: sla_days (days to fix per severity: critical, high, medium, low) and the defaults",
+    ('GET', r'projects/(?P<slug>[-\w]+)/settings', "The project's settings: sla_days (days to fix per severity: critical, high, medium, low) and the defaults, the host inventory policy, host_review_mode and emergency_email {enabled, recipients, opted_out, mail_ready}",
      lambda r, c, slug, **k: svc.get_project_settings(c, slug)),
-    ('PUT', r'projects/(?P<slug>[-\w]+)/settings', "Change the project's settings; sla_days is a partial update, a severity set to null goes back to its default; host_review_mode; inventory {create_hosts, stale_days}. A token (any API token or MCP call) may only lower host_review_mode and cannot switch create_hosts on",
+    ('PUT', r'projects/(?P<slug>[-\w]+)/settings', "Change the project's settings; sla_days is a partial update, a severity set to null goes back to its default; host_review_mode; inventory {create_hosts, stale_days}; emergency_email {enabled, recipients, confirm_opted_out}. A token (any API token or MCP call) may only lower host_review_mode, cannot switch create_hosts on, and may switch emergency emails off or remove an address but never switch them on or add one",
      lambda r, c, slug, **k: svc.set_project_settings(c, slug, _body(r))),
     ('GET', r'projects/(?P<slug>[-\w]+)/members', "The project's members, for an assignee picker",
      lambda r, c, slug, **k: svc.list_members(c, slug, r.GET)),
@@ -690,7 +697,7 @@ ROUTES = [
     ('POST', r'projects/(?P<slug>[-\w]+)/sentinel-tasks/(?P<task_id>\d+)/cancel', 'Cancel a queued or leased SentinelTask',
      lambda r, c, slug, task_id, **k: sentinels.cancel_task(c, slug, task_id)),
     ('GET', r'tokens', 'Your API tokens (session only)', tokens_list),
-    ('POST', r'tokens', 'Create an API token (session only); body {name, read_only} or {name, scope: "inventory", project} for a host reporter token that can only post that project\'s inventory', tokens_create),
+    ('POST', r'tokens', 'Create an API token (session only); body {name, read_only} or {name, scope: "inventory", project} for a host reporter token that can only post that project\'s inventory, or {name, scope: "findings", read_only} for an integration token that can only read findings and hosts and set remediation status and notes', tokens_create),
     ('DELETE', r'tokens/(?P<token_id>\d+)', 'Revoke a token (session only)', tokens_revoke),
 ]
 NO_TOKEN_ROUTES = ('sentinels/bootstrap',)  # authenticated by their own one-time secret, not a bearer token
@@ -698,6 +705,8 @@ MAX_ID_DIGITS = 18  # an id in a path longer than this cannot exist (the keys ar
 READ_ONLY_POSTS =re.compile(r'^(projects|orgs)/[-\w]+/reports$')  # asking for a report changes nothing a read-only token protects
 SELF_GATED_POSTS = re.compile(r'^sentinel/tasks/\d+/secret$')  # refuses a read-only token itself, so that the refusal is audited (sentinel_broker.read_secret)
 COMPILED = [(m, re.compile(f'^{pat}/?$'), summary, fn) for m, pat, summary, fn in ROUTES]
+# (method, regex, template) for the REST call log (agentapi.api_log): the route a request took, never the path as sent
+TEMPLATES = [(m, regex, api_log.template_of(pat)) for (m, regex, _, _), (_, pat, _, _) in zip(COMPILED, ROUTES)]
 
 
 def openapi_spec():
@@ -765,13 +774,16 @@ def dispatch(request, path):
         return JsonResponse(openapi_spec())
     ctx = Ctx(user=request.user, token=getattr(request, 'api_token', None), org=roles.scope_org(request))
     allowed = []
-    for method, regex, _, fn in COMPILED:
+    for index, (method, regex, _, fn) in enumerate(COMPILED):
         match = regex.match(path)
         if not match:
             continue
         allowed.append(method)
         if method != request.method:
             continue
+        request.api_route = TEMPLATES[index][2]  # the REST call log keeps the template, not the path
+        if '/projects/{slug}' in request.api_route:  # and the project it named, for a legal hold on that project (cveFeed.legal_holds)
+            request.api_project = str(match.groupdict().get('slug') or '')[:100]
         if any(len(v) > MAX_ID_DIGITS for k, v in match.groupdict().items() if k.endswith('id') and v.isdigit()):
             return JsonResponse({'error': 'not found'}, status=404)  # no such id: and int() of thousands of digits is refused by Python
         not_modified = _live_304(request, ctx, path)

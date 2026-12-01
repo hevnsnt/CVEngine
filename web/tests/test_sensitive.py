@@ -97,11 +97,13 @@ class PatternTests(SimpleTestCase):
 		self.assertEqual(sv.mask(EMAIL), 'jo**@****.io')
 		self.assertNotIn('johndoe', sv.mask(EMAIL))
 
-	def test_scan_text_returns_only_counts_and_masked_samples(self):
+	def test_scan_text_masks_credentials_and_lists_personal_data_apart(self):
 		found = sv.scan_text(f'{EMAIL} {AWS_KEY}')
 		self.assertEqual(found['aws_key'], {'count': 1, 'sample': 'AWS access key, 20 chars (AKIA...)'})
 		self.assertNotIn(AWS_KEY, json.dumps(found))
-		self.assertNotIn('johndoe', json.dumps(found))
+		counts, listed = sv.split_items(found)
+		self.assertNotIn('johndoe', json.dumps(counts))  # what lists, exports and emails read
+		self.assertEqual(listed, {'email': [{'value': EMAIL, 'line': 1}]})
 
 	def test_score_tiers(self):
 		self.assertEqual(sv.sensitive_score({}), 0)
@@ -153,9 +155,14 @@ class RunnerTests(RouteFixture, TestCase):
 		self.assertEqual(row.sensitive['email'], {'count': 1, 'sample': 'jo**@****.io'})
 		self.assertEqual((row.sensitive_score, row.content_type), (25, 'application/json'))
 		self.assertEqual(RouteAuth.objects.get(path='/admin').sensitive, {})
+		self.assertEqual(row.sensitive_items, {'email': [{'value': EMAIL, 'line': 1}]})  # the personal data itself, for the finding detail only
+		from django.db import connection
+		with connection.cursor() as cursor:
+			cursor.execute('SELECT sensitive::text, sensitive_items::text FROM "cveFeed_routeauth" WHERE id = %s', [row.pk])
+			self.assertNotIn('johndoe', ' '.join(cursor.fetchone()))  # stored encrypted, never in the clear
 		stored = self.everything_stored()
 		self.assertNotIn(AWS_KEY, stored)
-		self.assertNotIn('johndoe', stored)
+		self.assertNotIn('johndoe', stored.replace(json.dumps(EMAIL), ''))  # only the decrypted items column (read back by .values()) holds it
 		self.assertNotIn('aws_access_key', stored)  # the body itself is not stored either
 		self.assertTrue(AgentActivity.objects.filter(message__contains='1 routes serve sensitive data').exists())
 

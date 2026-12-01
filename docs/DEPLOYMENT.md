@@ -119,6 +119,17 @@ make admin               # create your admin account: its password is generated 
 
 To choose the password yourself instead, put it in `DJANGO_SUPERUSER_PASSWORD` in `.env` before `make up`, or run `make username`. To serve it on the Internet under a real name with a trusted certificate, see [HOSTING-ONLINE.md](HOSTING-ONLINE.md).
 
+## Running the published release images
+
+Each release from 1.5.1 on publishes its images to GHCR: `ghcr.io/hevnsnt/cvengine-web` (the application: web, celery, celery-beat, migrate and ownership all run it) and `ghcr.io/hevnsnt/cvengine-reviewer` (the AI reviewer), for amd64 and arm64, built from the release tag by the release workflow with an SBOM, build provenance and a signed GitHub attestation. The release's `images.json` asset and the Images section of its notes give their digests. To run them instead of building from the checkout:
+
+1. Check out the release tag (the compose file, scripts and config come from the checkout, the code from the image, so both must be the same release).
+2. Add to `.env`: `CVENGINE_COMPOSE_FILES=docker-compose.yml,docker-compose.release.yml`, `CVENGINE_WEB_IMAGE=ghcr.io/hevnsnt/cvengine-web@sha256:<digest>` and `CVENGINE_REVIEWER_IMAGE=ghcr.io/hevnsnt/cvengine-reviewer@sha256:<digest>`.
+3. Optionally verify each image: `gh attestation verify oci://ghcr.io/hevnsnt/cvengine-web@sha256:<digest> --repo hevnsnt/CVEngine`.
+4. `docker compose -f docker-compose.yml -f docker-compose.release.yml pull`, then start as usual (`make up`).
+
+The overlay removes the `build` section of those services, so nothing is built, and it refuses to start when either variable is unset. The in-app updater moves the checkout but not the two digests, so an install on this layout changes version by checking out the new tag and setting the new digests together, then pulling and starting again. It suits operators who manage versions themselves (a fleet, a provider). Without the overlay nothing changes: the images are built from the checkout as before.
+
 ## Linux, Mac, and Windows
 
 `install.sh` checks that this is Linux, that it is root (it re-runs itself through `sudo`), the architecture, memory (it warns below about 3.5 GB), free disk on the checkout's filesystem (it warns below about 14 GiB), that ports 443 and 8082 (or the ones set in `.env`) are free (it stops if not), and whether Docker's registry and GitHub answer (it only warns). On Debian and Ubuntu it installs curl, make, python3, git, openssl, and the Compose plugin with `apt`. Docker comes from `get.docker.com` on any distribution that script supports. On other Linux it stops at the first missing one of those tools and names it, so install them and run it again, or follow the README steps. It needs Compose 2.24 or newer and stops, naming the requirement, when the installed one is older. When a step fails it prints the last 25 log lines of `web`, `proxy`, and `db`. It also installs the update watcher into root's crontab, so the Approve button works straight away (it only warns when `crontab` is missing, and skips it when automatic deployment is installed).
@@ -334,7 +345,7 @@ Read the state from a terminal: `scripts/update.sh --check` prints the memory th
 
 ## Screenshots and AppArmor
 
-The screenshot browser (Chromium, in the built-in scanner container) is sandboxed with user namespaces. Docker's seccomp profile refuses them, which is why `docker-compose.yml` gives the scanner Playwright's seccomp profile (`config/seccomp/playwright-chromium.json`). On a host whose **AppArmor** also restricts unprivileged user namespaces (Ubuntu 24.04 and later, recent Debian and Kali) Docker's own `docker-default` AppArmor profile refuses them as well, and the browser dies at launch: Chromium prints `FATAL credentials.cc ... Check failed: Permission denied (13)`. The seccomp profile alone is not enough there.
+The screenshot browser (Chromium, in the built-in scanner container) is sandboxed with user namespaces. Docker's seccomp profile refuses them, which is why `docker-compose.yml` gives the scanner its own seccomp profile (`config/seccomp/playwright-chromium.json`): Docker's current default profile with every rule kept, plus the `clone`, `setns` and `unshare` rule from Playwright's profile. On a host whose **AppArmor** also restricts unprivileged user namespaces (Ubuntu 24.04 and later, recent Debian and Kali) Docker's own `docker-default` AppArmor profile refuses them as well, and the browser dies at launch: Chromium prints `FATAL credentials.cc ... Check failed: Permission denied (13)`. The seccomp profile alone is not enough there.
 
 What you see: **Settings, System status** and the Sentinels page say *the host's AppArmor profile blocks Chromium's sandbox*, and the scanner stops taking `web_screenshot` work (it no longer declares it), so the pages stay queued instead of failing one by one. Everything else is unaffected. Once the host is fixed, the scanner proves its sandbox again within ten minutes (or at its next restart) and takes screenshots again.
 

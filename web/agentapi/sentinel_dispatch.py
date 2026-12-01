@@ -45,7 +45,7 @@ DEFAULT_CEILING = 900
 PERSON_PRIORITY = 4  # a Sentinel task of a host run a person asked for (Rescan host): above fire (3), smoke (2), ice (1) and the planner (0)
 # Added to a kind's ceiling for each target beyond the first (an address of a chunk, a template-pass target): a chunk of 64 addresses takes longer than one.
 # Only the kinds that take a chunk of targets are listed; any other adds nothing.
-PER_TARGET_SECONDS = {'nmap': 90, 'naabu': 150, 'nuclei_light': 20, 'nuclei_targeted': 30, 'nuclei_deep': 60, 'nuclei_validate': 15, 'ssh_probe': 20}
+PER_TARGET_SECONDS = {'nmap': 90, 'naabu': 150, 'nuclei_light': 20, 'nuclei_targeted': 30, 'nuclei_deep': 60, 'nuclei_validate': 15, 'ssh_probe': 75}  # ssh_probe: the host key and pre-authentication bypass checks, up to 75 s an endpoint (Sentinel 1.5.0)
 # A Sentinel limits its own nmap run to min(3600, max(600, 90 x addresses)) seconds (client/tools.py) and its naabu run to max(900, 150 x addresses): the stage waits for at least as
 # long, or it gives a chunk up while the Sentinel is still working and the late result is thrown away (``tests.test_sentinel_capacity`` pins the relation).
 # The cap keeps the wait finite for a chunk of 64 addresses.
@@ -1144,20 +1144,29 @@ def _bare_host(target):
 def _finding_to_nuclei_line(finding):
     """One Sentinel-reported template finding, reshaped into the same dict ``cvengine.tasks.parse_nuclei_result`` and
     ``cveFeed.nuclei_scan.host_of`` read from the scanner's own ``-jsonl`` output. Fields the full output carries
-    that a Sentinel's typed, clipped result does not carry (a curl command; the request/response transcript, ``type`` from a client that
+    that a Sentinel's typed, clipped result does not carry (the curl command, the request/response transcript and ``type`` from a client that
     does not send these optional fields) are left out, not guessed: the untyped result line already tolerates them being absent, and a
     finding without ``type`` reads as ``http`` as before. ``matcher-name`` is carried through from
     the Sentinel's own ``matcher_name`` field so a tech-detect template hit names a technology
     (``cveFeed.nuclei_scan.tech_name_from``)."""
-    return {'host': finding.get('host') or finding.get('matched_at') or '', 'matched-at': finding.get('matched_at') or '',
+    classification = {'cve-id': list(finding.get('cve_ids') or []), **({'cvss-score': finding['cvss_score']} if 'cvss_score' in finding else {}),
+                      **({'cwe-id': list(finding['cwe_ids'])} if finding.get('cwe_ids') else {}),
+                      **({'cvss-metrics': finding['cvss_metrics']} if finding.get('cvss_metrics') else {})}
+    line = {'host': finding.get('host') or finding.get('matched_at') or '', 'matched-at': finding.get('matched_at') or '',
             'type': finding.get('type') or 'http', 'template': finding.get('template_id') or '', 'template-id': finding.get('template_id') or '',
-            'template-url': [], 'matcher-name': finding.get('matcher_name') or '', 'curl-command': None, 'request': finding.get('request'),
+            'template-url': [], 'matcher-name': finding.get('matcher_name') or '', 'curl-command': finding.get('curl_command'), 'request': finding.get('request'),
             'response': finding.get('response'), 'extracted-results': finding.get('extracted_results') or [],
             'info': {'name': finding.get('name') or '', 'severity': finding.get('severity') or 'unknown',
                      'description': finding.get('description') or '',
-                     'classification': {'cve-id': list(finding.get('cve_ids') or []), **({'cvss-score': finding['cvss_score']} if 'cvss_score' in finding else {})},
+                     'classification': classification,
                      'reference': list(finding.get('references') or []), 'remediation': finding.get('remediation') or '',
-                     'tags': finding.get('tags') or []}}
+                     'tags': finding.get('tags') or [],
+                     **({'metadata': {'verified': finding['verified']}} if isinstance(finding.get('verified'), bool) else {})}}
+    # what a newer Sentinel adds (audit N1 and N3): the address and port the template scanner reached and the out-of-band callback, under the scanner's own key names
+    for key in ('ip', 'port', 'interaction'):
+        if finding.get(key):
+            line[key] = finding[key]
+    return line
 
 
 def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False):

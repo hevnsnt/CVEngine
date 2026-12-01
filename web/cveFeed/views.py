@@ -20,7 +20,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET, require_POST
 from rolepermissions.decorators import has_permission_decorator
 
-from cveFeed import snapshot_cache
+from cveFeed import feed_notice, snapshot_cache
 from cveFeed.discovery import NUCLEI_SCAN_ACTIVITY_NAMES
 from cveFeed.models import (AgentActivity, AutoFireRun, CVEEntry, CVEMatch, DiscoveryEvent, GeneratedTemplate, HygieneFinding,
                             TlsCertificate)
@@ -226,6 +226,12 @@ def graph_payload(domain_id=None, scan_id=None):
     tags = {(project_id, host): {'alias': alias, 'note': note}
             for project_id, host, alias, note in HostProfile.objects.filter(host__in=wanted).exclude(alias='', note='')
             .values_list('project_id', 'host', 'alias', 'note')}
+    # an exposed secret's heat (cveFeed.secret_heat), read for every drawn host and its other names at once, as the host card reads it
+    from cveFeed import secret_heat
+    def _pid(s):
+        return s.target_domain.project_id if s.target_domain_id else None
+    secret_ranks = secret_heat.rank_for({(_pid(s), n.lower()) for s in sub_list if _pid(s) for n in [s.name, *(n for _, n in siblings.get(s.pk, []))]})
+    secret_names = {r: t for t, r in secret_heat.RANK.items()}
     cut = False  # the node cap stopped the drawing before every host was in
     for sub in sub_list:
         sid = f'sub:{sub.pk}'
@@ -251,6 +257,7 @@ def graph_payload(domain_id=None, scan_id=None):
         if status != 'vulnerable' and (live or sev):
             status = 'vulnerable'
         tiers = [match_heat(m) for m in live] + temps
+        tiers += [secret_names[secret_ranks[(_pid(sub), n.lower())]] for n in [sub.name, *(n for _, n in sibs)] if (_pid(sub), n.lower()) in secret_ranks]
         heat = host_heat(status, tiers, [])
         given = alias_and_note(sub, [SimpleNamespace(name=n, target_domain=sub.target_domain) for _, n in sibs], tags)
         host_ips = ips.get(sub.pk, [])
@@ -850,7 +857,7 @@ def account_page(request):
 
 # The version this page's claims were last checked against. Bump it, after rereading cveFeed/how.html, whenever web/.version moves
 # (tests/test_how_it_works.py fails until it matches, so a release cannot ship a stale page).
-HOW_REVIEWED_VERSION = '1.5.0'
+HOW_REVIEWED_VERSION = '1.5.1'
 
 
 def how_page(request):
@@ -862,7 +869,7 @@ def about_page(request):
     groups = software.inventory()
     from agentapi import sentinel_source
     context = {'inventory': groups, 'inventory_count': sum(g['count'] for g in groups), 'source_groups': software.source_groups(),
-               'sentinel_contract_line': sentinel_source.contract_line()}
+               'sentinel_contract_line': sentinel_source.contract_line(), 'openvas_feed_notice': feed_notice.OPENVAS_ODBL_NOTICE}
     return render(request, 'cveFeed/about.html', {**ui_context(request, 'about'), **context, 'no_scanner_bar': True})  # reference text: no scanner status strip
 
 
@@ -878,7 +885,9 @@ def mcp_page(request):
     as the viewer (an App Admin sees everyone's). Every signed-in person may open it: the History is filtered to what they may read
     (``agentapi.mcp_log.visible_to``)."""
     from cveFeed import mcp_page as page
-    url = request.build_absolute_uri('/mcp/')
+    from cvengine import public_url
+    base = public_url.base_url()  # CVENGINE_PUBLIC_API_URL when set: the address agents are meant to use, not this origin's own name
+    url = f'{base}/mcp/' if base else request.build_absolute_uri('/mcp/')
     return render(request, 'cveFeed/mcp.html', {**ui_context(request, 'mcp'), 'mcp_url': url, 'mcp_clients': page.clients(url),
                                                 'mcp_examples': page.EXAMPLES, 'mcp_fix_loop': page.FIX_LOOP, **page.history(request),
                                                 'no_scanner_bar': True})
@@ -898,8 +907,17 @@ def settings_page(request):
     return render(request, 'cveFeed/settings.html', ui_context(request, 'settings'))
 
 
+def _public_host_context(request):
+    """``host`` and ``api_origin`` for the API keys and Sentinels pages: CVENGINE_PUBLIC_API_URL when set, else this request's own host."""
+    from cvengine import public_url
+    base = public_url.base_url()
+    if base:
+        return {'host': public_url.host(), 'api_origin': base}
+    return {'host': request.get_host(), 'api_origin': ''}
+
+
 def agents_page(request):
-    return render(request, 'cveFeed/agents.html', {'host': request.get_host(), **ui_context(request, 'agents')})
+    return render(request, 'cveFeed/agents.html', {**_public_host_context(request), **ui_context(request, 'agents')})
 
 
 def sentinels_page(request):
@@ -908,7 +926,7 @@ def sentinels_page(request):
     # the organizations this person may provision an organization-wide Sentinel for: the same check the enroll endpoint applies
     enroll_orgs = list(Org.objects.filter(pk__in=roles.managed_org_ids(request.user)).order_by('name').values('slug', 'name'))
     from agentapi import sentinel_source
-    return render(request, 'cveFeed/sentinels.html', {'host': request.get_host(), 'enroll_orgs': enroll_orgs, 'sentinel_contract_line': sentinel_source.contract_line(),
+    return render(request, 'cveFeed/sentinels.html', {**_public_host_context(request), 'enroll_orgs': enroll_orgs, 'sentinel_contract_line': sentinel_source.contract_line(),
                                                       **ui_context(request, 'sentinels')})
 
 

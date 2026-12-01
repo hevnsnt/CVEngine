@@ -589,10 +589,9 @@ def generate_instance_enrollment(ctx, network='external'):
 
 
 def _server_url():
-    import os
-    domain = os.environ.get('DOMAIN_NAME', 'localhost').strip() or 'localhost'
-    scheme = 'http' if domain in ('localhost', '127.0.0.1') else 'https'
-    return f'{scheme}://{domain}'
+    """The address a Sentinel is told to reach: ``CVENGINE_PUBLIC_API_URL`` when set (a hosted server's shared host), else ``DOMAIN_NAME``."""
+    from cvengine import public_url
+    return public_url.base_url() or public_url.domain_base_url()
 
 
 # --- provisioning blob: no new crypto, just one copy-pasteable string for generate_enrollment's own payload -------------
@@ -1010,8 +1009,6 @@ class SentinelEff:
         why = secret_refusal(self, task)
         if why:
             return 'capability', why  # signed-in work is the built-in scanner's alone; a discovery's keys go only where ``sentinel_stream.key_delivery_decision`` allows
-        if validating(task) and not self.builtin:
-            return 'capability', VALIDATING  # opt-in secret validation is the built-in scanner's alone (cveFeed.secrets_validation)
         if INTERNAL_CAPABILITY not in self.caps and self._internal(task):
             return 'capability', INTERNAL_CAPABILITY  # a Sentinel outside the network cannot reach it and would report an empty result as clean
         why = self.external_refusal(task)
@@ -1161,7 +1158,6 @@ CREDENTIAL_FEATURE = 'credential_filter'  # ``info.features`` entry of a client 
 CREDENTIAL_KINDS = ('nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'nuclei_validate')  # the kinds that run installed templates against a host
 CREDENTIAL_FILTER = 'too old to leave out checks that send credentials'  # the refusal reason of such a task offered to a Sentinel that does not declare the filter
 CREDENTIAL_NOTE = ('This Sentinel is too old to leave out checks that send credentials: update it; its web checks wait until then.')
-VALIDATING = 'secret validation (built-in scanner only)'
 
 
 def credential_work(kind):
@@ -1170,14 +1166,6 @@ def credential_work(kind):
         return False
     from cveFeed import validation
     return not validation.credential_checks_allowed()
-VALIDATING_Q = Q(kind='secrets_scan', target__validate=True)  # a secrets scan that validates what it finds (cveFeed.secrets_validation)
-
-
-def validating(task):
-    """Whether ``task`` is a secrets scan told to validate what it finds: offered to the built-in scanner only, like signed-in work."""
-    return task.kind == 'secrets_scan' and isinstance(task.target, dict) and task.target.get('validate') is True
-
-
 def builtin_pk():
     """The id of the built-in scanner's Agent, or ``None`` while there is none. Inside ``sentinel_policy.shared_lookups`` it is read once and reused (the claim
     pass asks for it per task)."""
@@ -1400,7 +1388,7 @@ def capacity_state(project, kind, internal=False, now=None, exclude=None, builti
     if free:
         waiting = SentinelTask.objects.filter(project=project, kind=kind, status='queued', created_at__gte=now - queued_ttl(kind))
         if not builtin_only and not bbot_keys and not signin:
-            waiting = waiting.filter(secret_ref__isnull=True).exclude(VALIDATING_Q)
+            waiting = waiting.filter(secret_ref__isnull=True)
         if exclude is not None:
             waiting = waiting.exclude(pk__in=[exclude] if isinstance(exclude, int) else list(exclude))
         free = max(0, free - waiting.count())
@@ -1801,7 +1789,7 @@ def queued_for(agent, now=None):
         return {}
     queued = SentinelTask.objects.filter(status='queued', kind__in=eff.caps, project__slug__in=eff.projects)
     if not eff.builtin:
-        queued = eff.secret_filter(queued).exclude(VALIDATING_Q)  # signed-in and validating work is not this Sentinel's to take (a discovery's keys only if the gate allows it)
+        queued = eff.secret_filter(queued)  # signed-in work is not this Sentinel's to take (a discovery's keys only if the gate allows it)
     return {kind: n for kind, n in queued.values_list('kind').annotate(n=Count('id'))}
 
 
@@ -2207,8 +2195,6 @@ def _claimable(eff, kinds, now):
         # (has_key first: a key lookup on a target without the key is NULL in SQL, and an exclude over it would drop every ordinary light task too)
         queued = queued.filter(~Q(kind='nuclei_light') | ~Q(target__has_key='network_detection') | Q(target__network_detection=False))
     queued = eff.secret_filter(queued)  # a task that needs a stored credential goes only to a built-in scanner image that reads one; a discovery's keys also to a Sentinel the gate allows
-    if not eff.builtin:
-        queued = queued.exclude(VALIDATING_Q)  # a task that validates found secrets is never offered to any Sentinel but the built-in one
     queued = queued.exclude(avoid_agent=eff.agent.pk)  # a confirming lookup is never offered to the Sentinel whose answer it checks (agentapi.dns_crosscheck)
     if eff.internal_only:  # inside a private network: only a project that declared an internal range can have work for it (``internal_work_refusal`` checks each task)
         from cveFeed.models import InternalRange
@@ -2395,7 +2381,7 @@ def _claim(agent, kinds, now):
                 continue  # a Sentinel inside a private network takes internal work only: left for an external Sentinel
             if INTERNAL_CAPABILITY not in eff.caps and eff._internal(task):
                 continue  # only a Sentinel inside the private network can reach it
-            if eff.secret_refusal(task) or (validating(task) and not eff.builtin):
+            if eff.secret_refusal(task):
                 continue  # (the query already left it out; this is the same rule where the task is actually taken)
             if not eff.builtin and builtin_only_kind(task.kind) and not gated_signin_kind(task):
                 continue  # the built-in scanner's while it is in use (a signed-in route check: unless the sign-in gate allowed it above)
@@ -3002,6 +2988,59 @@ def _evidence(item):
     return out
 
 
+_CWE_ID = re.compile(r'CWE-[0-9]{1,6}')
+_CVSS_VECTOR = re.compile(r'CVSS:[0-9.]{1,4}/[A-Za-z0-9:/.]{1,180}')
+MAX_CWE_IDS = 20
+MAX_INTERACTION_TEXT = 2048  # each of an out-of-band callback's raw request and response (cvengine_scanner.parsers.INTERACTION_LIMIT)
+_INTERACTION_FIELDS = {'protocol': 20, 'unique_id': 100, 'full_id': 255, 'q_type': 20, 'remote_address': 100, 'timestamp': 40}
+
+
+def _interaction(value):
+    """The out-of-band proof of a Sentinel nuclei finding (its ``interaction``: the call the target made back to the interactsh server), clipped and typed,
+    or None. A callback with no protocol is no callback."""
+    from cveFeed.nuclei_fp import bounded
+    if not isinstance(value, dict):
+        return None
+    out = {k: _text(value[k], n).strip() for k, n in _INTERACTION_FIELDS.items() if isinstance(value.get(k), str) and value[k].strip()}
+    for key in ('raw_request', 'raw_response'):
+        if isinstance(value.get(key), str) and value[key]:
+            out[key] = bounded(value[key], MAX_INTERACTION_TEXT)
+    return out if out.get('protocol') else None
+
+
+def _nuclei_extras(item):
+    """The optional fields a newer Sentinel adds to a nuclei finding (audit N1 and N3): the one-line reproduction (``curl_command``, already redacted
+    there), the address and port nuclei reached, the CWE ids, the CVSS vector, the template's verified flag and the out-of-band ``interaction``. Each is
+    kept only when well formed; a client that sends none gets none."""
+    from cveFeed.nuclei_fp import bounded
+    out = {}
+    if isinstance(item.get('curl_command'), str) and item['curl_command'].strip():
+        out['curl_command'] = bounded(item['curl_command'], MAX_EVIDENCE)
+    ip = item.get('ip')
+    if isinstance(ip, str):
+        try:
+            out['ip'] = str(ipaddress.ip_address(ip.strip()))
+        except ValueError:
+            pass
+    port = item.get('port')
+    if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:
+        out['port'] = port
+    cwe = item.get('cwe_ids')
+    if isinstance(cwe, list):
+        ids = list(dict.fromkeys(v.strip().upper() for v in cwe[:MAX_CWE_IDS] if isinstance(v, str) and _CWE_ID.fullmatch(v.strip().upper())))
+        if ids:
+            out['cwe_ids'] = ids
+    vector = item.get('cvss_metrics')
+    if isinstance(vector, str) and _CVSS_VECTOR.fullmatch(vector.strip()):
+        out['cvss_metrics'] = vector.strip()
+    if isinstance(item.get('verified'), bool):
+        out['verified'] = item['verified']
+    interaction = _interaction(item.get('interaction'))
+    if interaction:
+        out['interaction'] = interaction
+    return out
+
+
 def _clean_findings(findings):
     """``(findings, dropped)`` for a nuclei result: at most ``MAX_FINDINGS`` findings, strongest first. A pass over many hosts can legitimately
     report more than that (most of them informational), and rejecting the whole result for it lost every finding and sent the stage back to run
@@ -3027,7 +3066,7 @@ def _clean_findings(findings):
                     'matcher_name': _clip(item.get('matcher_name'), 'matcher_name'),
                     'extracted_results': [_text(v, 300) for v in extracted[:MAX_EXTRACTED] if isinstance(v, str)],
                     'tags': [_clip(v, 'tag') for v in tags[:MAX_TAGS] if isinstance(v, str)],
-                    **_evidence(item)}
+                    **_evidence(item), **_nuclei_extras(item)}
         # the CVEs the template names (nuclei's ``classification.cve-id``), when the client reports them: optional (only when the client sent the
         # field, so a client that does not send them gets its result back unchanged, as the contract's pass-through tests hold), and only
         # well-formed ids are kept
@@ -3221,7 +3260,22 @@ def _clean_openvas_result(body):
     unreached = body.get('unreached_hosts')
     if isinstance(unreached, list):  # hosts gvmd listed but that never answered (offline, firewalled): not scanned, whatever the report says
         cleaned['unreached_hosts'] = [ov_clean(a, 60) for a in unreached[:MAX_ADDRESSES] if isinstance(a, str)]
-    return cleaned  # a scan stopped at its time budget: what it found is kept, nothing earlier is resolved by it
+    details = body.get('host_details')
+    if isinstance(details, list):  # contract 12: the OS and application CPEs of gvmd's Host Details, per scanned host
+        cleaned['host_details'] = [d for d in (_openvas_detail(item, _CPE_RE, ov_clean) for item in details[:MAX_ADDRESSES]) if d]
+    return cleaned
+
+
+def _openvas_detail(item, cpe_re, ov_clean):
+    """One host of an OpenVAS result's ``host_details``, clipped: CPEs that are not CPEs are dropped, at most 100 applications."""
+    if not isinstance(item, dict) or not isinstance(item.get('address'), str) or _address(item['address']) is None:
+        return None
+    apps = []
+    for app in (item.get('apps') if isinstance(item.get('apps'), list) else [])[:100]:
+        if isinstance(app, dict) and isinstance(app.get('cpe'), str) and cpe_re.match(app['cpe']):
+            apps.append({'cpe': app['cpe'][:200], 'location': ov_clean(app.get('location'), 200)})
+    os_cpe = item.get('os_cpe') if isinstance(item.get('os_cpe'), str) and cpe_re.match(item.get('os_cpe') or '') else ''
+    return {'address': ov_clean(item['address'], 60), 'os_cpe': os_cpe[:200], 'os': ov_clean(item.get('os'), 200), 'apps': apps}  # a scan stopped at its time budget: what it found is kept, nothing earlier is resolved by it
 
 
 def _clean_waf_result(body):
@@ -4093,11 +4147,12 @@ def _live_overview(ctx):
             'contract_version': (agent.info or {}).get('contract_version'), 'contract_state': sentinel_contract.state((agent.info or {}).get('contract_version')),
             'contract_note': sentinel_contract.note((agent.info or {}).get('contract_version')), 'version_since': (agent.info or {}).get('version_since'),
             'version': (agent.info or {}).get('version'), 'version_label': (agent.info or {}).get('version') or 'unknown (built without the updater)',
+            'release': (agent.info or {}).get('release'), 'release_label': (agent.info or {}).get('release') or 'not reported',  # the release number beside the commit, display only
             'version_state': sentinel_version.state(agent, sentinel_settings.explicit(agent).get('self_update') or instance_update),
             'tools_state': sentinel_tools.state(agent),  # "tools behind" next to "version behind": the tool versions it reports against the ones this release ships
             'auto_update': sentinel_autoupdate.view(agent, now, keep=keep_newest, instance_update=instance_update),  # "running abc1234, newest def5678, update requested 10:42"
             # moves when what the Sentinel's detail card shows (settings, version, update request) can have: the page refreshes the detail only then
-            'revision': '|'.join(str(x) for x in (svc._iso(agent.updated_at), svc._iso(agent.update_requested_at), (agent.info or {}).get('version'), (agent.info or {}).get('auto_update', {}).get('status'), json.dumps((agent.info or {}).get('tool_versions') or {}, sort_keys=True))),
+            'revision': '|'.join(str(x) for x in (svc._iso(agent.updated_at), svc._iso(agent.update_requested_at), (agent.info or {}).get('version'), (agent.info or {}).get('release'), (agent.info or {}).get('auto_update', {}).get('status'), json.dumps((agent.info or {}).get('tool_versions') or {}, sort_keys=True))),
             'current': [_live_task(t, allowed, since=svc._iso(t.accepted_at or t.claimed_at), lease_expires_at=svc._iso(t.lease_expires_at))
                         for t in mine],
             'recent': [_live_task(t, allowed, finished=svc._iso(t.finished_at), outcome=task_outcome(t),

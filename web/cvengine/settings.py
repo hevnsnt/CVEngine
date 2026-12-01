@@ -42,6 +42,9 @@ CSRF_COOKIE_SECURE = not DEBUG
 # their public TLS path; never preload or include sibling subdomains implicitly.
 SECURE_HSTS_SECONDS = env.int('CVENGINE_HSTS_SECONDS', default=0 if DEBUG else 3600)
 DOMAIN_NAME = env('DOMAIN_NAME', default='localhost:8000')
+# A public address in front of this server that is not DOMAIN_NAME (a hosted server's shared host): Sentinel enrollments, email links, the MCP
+# address and the API keys and Sentinels pages use it when set (cvengine.public_url).
+CVENGINE_PUBLIC_API_URL = env('CVENGINE_PUBLIC_API_URL', default='')
 SECRET_FILE = os.path.join(CVENGINE_HOME, 'secret')
 
 # Globals
@@ -238,6 +241,8 @@ STATICFILES_DIRS = [
 
 LOGIN_REQUIRED_IGNORE_VIEW_NAMES = [
     'login',
+    'oidc_start',  # single sign-on: the start link and the provider's return (tenancy/oidc_views.py)
+    'oidc_callback',
     'mfa_verify',
     'admin_login_redirect',
     'invite',
@@ -432,6 +437,12 @@ def _cache_url():
         db = 1
     return urlunsplit((parts.scheme, parts.netloc, f'/{db}', '', ''))
 
+
+# The read limit of each API key over REST and MCP (agentapi.token_limit): at most CVENGINE_TOKEN_READ_LIMIT reads in
+# CVENGINE_TOKEN_READ_WINDOW_SECONDS and CVENGINE_TOKEN_DAILY_READ_LIMIT in a day (UTC). 0 turns a limit off. Sessions, Sentinels and the AI reviewer are not counted.
+CVENGINE_TOKEN_READ_LIMIT = env.int('CVENGINE_TOKEN_READ_LIMIT', default=600)
+CVENGINE_TOKEN_READ_WINDOW_SECONDS = env.int('CVENGINE_TOKEN_READ_WINDOW_SECONDS', default=600)
+CVENGINE_TOKEN_DAILY_READ_LIMIT = env.int('CVENGINE_TOKEN_DAILY_READ_LIMIT', default=20000)
 
 # `manage.py test --parallel` gives every worker Redis databases of its own (see cvengine/test_runner.py)
 TEST_RUNNER = 'cvengine.test_runner.IsolatedRedisRunner'

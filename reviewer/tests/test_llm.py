@@ -339,6 +339,15 @@ class HttpTests(unittest.TestCase):
         path, headers, body = self.server.seen[0]
         self.assertEqual((path, headers['Authorization'], body), ('/v1/chat/completions', 'Bearer k', {'model': 'm'}))
 
+    def test_the_request_names_the_reviewer_not_python_urllib(self):
+        # Cloudflare refuses the Python-urllib agent with a 403 (error 1010) in front of a gateway, which read as a refused key
+        self.server.plan = [(200, {'ok': 1})]
+        self.post()
+        self.server.plan = [(200, {'ok': 2})]
+        with mock.patch.dict('os.environ', {'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1'}):
+            self.assertEqual(llm._post(self.url, {'Authorization': 'Bearer k'}, {'model': 'm'}, 5), {'ok': 2})  # the review and ops call path
+        self.assertEqual([seen[1]['User-Agent'] for seen in self.server.seen], ['cvengine-reviewer', 'cvengine-reviewer'])
+
     def test_each_failure_has_its_category(self):
         self.server.plan = [(401, b'bad key'), (429, b'slow'), (400, b'{"error": "unsupported response_format"}'), (200, b'not json'),
                             (200, b'x' * 2000), ('sleep', None)]

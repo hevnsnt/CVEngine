@@ -188,15 +188,18 @@ def _probes(project, names):
 
 
 def _secrets(project, names):
-    """The exposed secrets the host's names serve or served, masked (``secrets_api._secret``: the mask, never the value), with where each was seen."""
+    """The exposed secrets the host's names serve or served, masked (``secrets_api._secret``: the mask, never the value) with a link to the finding
+    (where the value is), and where each was seen."""
     from agentapi import secrets_api
+    from cveFeed import mailer, secret_triage
     from cveFeed.models import SecretFinding, SecretOccurrence
     ids = list(SecretOccurrence.objects.filter(project=project, host__in=names).order_by().values_list('finding_id', flat=True).distinct()[:MAX_ROWS])
     findings = list(SecretFinding.objects.filter(project=project, pk__in=ids).order_by('-severity', '-last_seen', 'id'))
     where = {}
     for o in SecretOccurrence.objects.filter(project=project, finding_id__in=ids, host__in=names).order_by('finding_id', '-last_seen', 'id')[:MAX_ROWS]:
         where.setdefault(o.finding_id, []).append(secrets_api._where(o))
-    return [{**secrets_api._secret(f), 'where': where.get(f.pk, [])} for f in findings]
+    base = mailer.base_url()
+    return [{**secrets_api._secret(f), 'link': secret_triage.link(project.slug, f.pk, base), 'where': where.get(f.pk, [])} for f in findings]
 
 
 def _scans(project, names):
@@ -394,6 +397,9 @@ class HostExport:
             lines.append(f'{len(left)} screenshot(s) were left out; host.json says which and why (screenshots, left_out).')
         else:
             lines.append('Every stored screenshot is included.')
+        notices = self.record.get('data_notices') or []
+        if notices:  # OpenVAS findings are output based on the Greenbone Community Feed
+            lines += ['', 'Third-party data', '', *notices]
         return '\r\n'.join(lines) + '\r\n'
 
     def chunks(self):
@@ -510,6 +516,8 @@ def build(ctx, slug, host_id):
                 'served_from': row.get('served_from'), 'subdirectory_apps': row.get('subdirectory_apps'), 'routes': routes, 'certificates': certificates},
         'findings': findings,
         'finding_counts': {kind: len(rows) for kind, rows in findings.items()},
+        # the Greenbone Community Feed's ODbL notice when any finding came from OpenVAS (each such finding also carries it as data_notice)
+        'data_notices': sorted({r['data_notice'] for rows in findings.values() for r in rows if r.get('data_notice')}),
         'secrets': _secrets(project, names),
         'history': {'changes': history},
         'inventory': {'report': inventory_report, 'java_runtimes': row.get('java_runtimes') or [], 'version_sources': row.get('version_sources') or [],

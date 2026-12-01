@@ -37,7 +37,7 @@ MAX_PATH_LENGTH = 200
 CHUNK = 500
 STATIC_EXT = ('.js', '.css', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.woff', '.woff2', '.map', '.pdf', '.xml', '.txt')
 STORED_FIELDS = ('domain_id', 'host', 'path', 'auth_state', 'http_status', 'redirect_to', 'provider', 'title', 'evidence',
-                 'checked_at', 'sensitive', 'sensitive_score', 'content_type', 'retired_at', 'zombie_since', 'previous_state')
+                 'checked_at', 'sensitive', 'sensitive_items', 'sensitive_score', 'content_type', 'retired_at', 'zombie_since', 'previous_state')
 
 # (host regex, vendor label, optional path regex that must also match)
 SSO_PROVIDERS = (
@@ -499,12 +499,14 @@ def _persist(scan, project, probed, now, retired_endpoints=None):
     _judge_php_links(project, probed)
     new_rows, old_rows, by_state = [], [], {}
     for url, result in probed.items():
-        state, evidence, found = result['state'], result['evidence'], result['sensitive']
+        from cveFeed import sensitive as sensitive_data
+        state, evidence = result['state'], result['evidence']
+        found, listed = sensitive_data.split_items(result['sensitive'])  # the values go to the encrypted column only
         host = urlparse(url).hostname or ''
         fields = {'domain_id': scan.domain_id, 'host': host.lower(), 'path': (urlparse(url).path or '/')[:500], 'auth_state': state,
                   'http_status': result.get('status'), 'redirect_to': evidence.get('redirect_to', '')[:2000],
                   'provider': evidence.get('provider', '')[:100], 'title': result['title'], 'evidence': evidence,
-                  'checked_at': now, 'sensitive': found, 'sensitive_score': result['sensitive_score'],
+                  'checked_at': now, 'sensitive': found, 'sensitive_items': listed, 'sensitive_score': result['sensitive_score'],
                   'content_type': result['content_type']}
         row = previous.get(url)
         by_state[state] = by_state.get(state, 0) + 1

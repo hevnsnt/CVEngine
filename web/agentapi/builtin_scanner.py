@@ -209,13 +209,13 @@ def status(now=None):
 
 
 def release(agent):
-    """What the running built-in scanner is: its build (``version``, the Sentinel commit), the contract it speaks and whether this server accepts it, whether it is
+    """What the running built-in scanner is: its build (``version``, the Sentinel commit), its ``release`` number when the image is a tagged release (display only), the contract it speaks and whether this server accepts it, whether it is
     the newest build of the Sentinel's main branch the server saw (``newest``: True, False, or None while that is not known: the check is cached, never made here),
     and ``version_since`` (when it last changed). The scanner follows the newest published image, so ``newest`` False is a scanner that has not been updated yet."""
     from agentapi import sentinel_contract, sentinel_version
     info = agent.info or {}
     found = sentinel_version.state(agent)
-    return {'version': info.get('version'), 'contract_version': info.get('contract_version'), 'contract_state': sentinel_contract.state(info.get('contract_version')),
+    return {'version': info.get('version'), 'release': info.get('release'), 'contract_version': info.get('contract_version'), 'contract_state': sentinel_contract.state(info.get('contract_version')),
             'contract_note': sentinel_contract.note(info.get('contract_version')),
             'newest': {'current': True, 'behind': False}.get(found['status']), 'newest_version': found['latest'], 'behind_by': found['behind_by'], 'newest_checked_at': found['checked_at'],
             'version_since': info.get('version_since')}

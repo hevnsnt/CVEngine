@@ -5,6 +5,8 @@
   system, the distribution or OS CPE the services report does (cveFeed.os_detection.from_services).
 * ``ftp-anon`` says whether the FTP server lets anyone sign in. That is a finding, with the top-level listing nmap read as the
   evidence.
+* The industrial (Modbus, S7, EtherNet/IP ...), medical (DICOM) and exposure scripts (X11, VNC, NFS, Java RMI, LDAP root DSE) prove the
+  findings ``cveFeed.exposure_scripts`` lists, each with the lines nmap read as evidence.
 
 Everything here reads output already stored by the nmap stage; nothing connects to a host.
 """
@@ -104,6 +106,11 @@ def apply_host_facts(ip_obj):
     return bool(changed)
 
 
+def _script_text(port, name):
+    """The output nmap's ``name`` script wrote for ``port``, as stored: the proof of a finding it raised (``None`` when there is none)."""
+    return (((port.extra or {}).get('scripts') or {}).get(name) or '')[:5000] or None
+
+
 def anonymous_ftp(port):
     """The listing lines nmap read when this FTP port lets anyone in, ``None`` when it does not (or nmap did not say)."""
     text = ((port.extra or {}).get('scripts') or {}).get('ftp-anon', '')
@@ -165,8 +172,10 @@ def record_service_findings(scan):
                                      'screen and the pre-authentication protocol are exposed to anyone who can reach the port. Security '
                                      'layers accepted without CredSSP: ' + ', '.join(layers) + '.'),
                         remediation='Require Network Level Authentication, and keep RDP off the internet behind a VPN or gateway.',
-                        extracted_results=[f'{name}: SUCCESS' for name in layers], tags=['rdp', 'misconfiguration'])
+                        extracted_results=[f'{name}: SUCCESS' for name in layers], tags=['rdp', 'misconfiguration'],
+                        request=f'nmap rdp-enum-encryption against {ip.address}:{port.number}', response=_script_text(port, 'rdp-enum-encryption'))
                     new += int(created)
+                new += _record_exposures(scan, sub, ip, port)
                 listing = anonymous_ftp(port) if port.number == 21 or (port.service_name or '') == 'ftp' else None
                 if listing is None:
                     continue
@@ -176,8 +185,32 @@ def record_service_findings(scan):
                     description=('The FTP server accepts the anonymous account, so anyone on the internet can read what it serves '
                                  'and may be able to write to it. nmap signed in without credentials and listed the top level.'),
                     remediation='Disable anonymous access, or serve only files that are meant to be public from a read-only area.',
-                    extracted_results=listing, tags=['ftp', 'misconfiguration'])
+                    extracted_results=listing, tags=['ftp', 'misconfiguration'],
+                    request=f'nmap ftp-anon against {ip.address}:{port.number}: USER anonymous, then a listing of the top level',
+                    response=_script_text(port, 'ftp-anon') or '\n'.join(listing)[:5000])
                 new += int(created)
+    return new
+
+
+_SCHEMES = {'dicom-exposed': 'dicom', 'x11-access': 'x11', 'vnc-no-auth': 'vnc', 'realvnc-auth-bypass': 'vnc', 'nfs-showmount': 'nfs',
+            'rmi-dumpregistry': 'rmi', 'ldap-rootdse': 'ldap'}
+
+
+def _record_exposures(scan, sub, ip, port):
+    """The findings the industrial, medical and exposure scripts proved on one port (``cveFeed.exposure_scripts``). Returns how many were new."""
+    from cveFeed import exposure_scripts
+    from cvengine.tasks import save_vulnerability
+    new = 0
+    for proof in exposure_scripts.proofs((port.extra or {}).get('scripts'), port.number):
+        scheme = _SCHEMES.get(proof.check, 'tcp')
+        _vuln, created = save_vulnerability(
+            target_domain=scan.domain, scan_history=scan, subdomain=sub, http_url=f'{scheme}://{ip.address}:{port.number}',
+            name=proof.name, severity=proof.severity, source='nmap', template_id=proof.check, type=scheme,
+            description=proof.description + ' nmap read: ' + '; '.join(proof.lines[:3]), remediation=proof.remediation,
+            extracted_results=proof.lines, tags=proof.tags,
+            request=f'nmap exposure scripts against {ip.address}:{port.number} (check {proof.check})',
+            response='\n'.join(proof.lines)[:5000] or None)
+        new += int(created)
     return new
 
 

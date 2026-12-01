@@ -1,0 +1,231 @@
+name: 📦 Release images
+
+# Builds the application image (web/, the one web, celery, celery-beat, migrate and ownership run) and the AI reviewer image (reviewer/) from a
+# release tag, for amd64 and arm64, and pushes them to ghcr.io/hevnsnt/cvengine-web and ghcr.io/hevnsnt/cvengine-reviewer with an SBOM, build
+# provenance and a signed GitHub attestation. The tag's GitHub release then records the digests (an images.json asset and an Images section in
+# its notes), so an install can run exactly the images of a release by digest instead of building them (docker-compose.release.yml,
+# docs/DEPLOYMENT.md "Running the published release images").
+#
+# release.yml calls this after it publishes a release. A manual run builds the images of a release that exists already (for example one cut
+# before this workflow): it refuses a tag that has no published GitHub release. Pull requests never push; build-pr.yml builds and tests them.
+# Registry tags are X.Y.Z and X.Y; a registry tag is only a name, what an install pins is the digest.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag, vX.Y.Z'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag whose images to build (vX.Y.Z, must have a published GitHub release)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-images-${{ inputs.tag }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: The tag is a published release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - name: Tag shape, release published, commit
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$TAG' is not a release tag (vX.Y.Z)"; exit 1; }
+          state=$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"') \
+            || { echo "::error::$TAG has no GitHub release"; exit 1; }
+          [ "$state" = "false false" ] || { echo "::error::the release of $TAG is a draft or a prerelease ($state)"; exit 1; }
+          commit=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve $TAG to a commit"; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.name }} ${{ matrix.slug }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - {name: web, context: web, image: ghcr.io/hevnsnt/cvengine-web, platform: linux/amd64, runner: ubuntu-24.04, slug: amd64}
+          - {name: web, context: web, image: ghcr.io/hevnsnt/cvengine-web, platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64}
+          - {name: reviewer, context: reviewer, image: ghcr.io/hevnsnt/cvengine-reviewer, platform: linux/amd64, runner: ubuntu-24.04, slug: amd64}
+          - {name: reviewer, context: reviewer, image: ghcr.io/hevnsnt/cvengine-reviewer, platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: The checkout is the tag's commit
+        env:
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: '[ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "::error::checked out $(git rev-parse HEAD), the tag is $COMMIT"; exit 1; }'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest, with an SBOM and provenance
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: ${{ matrix.platform }}
+          pull: true
+          no-cache: true  # a release image is built from the Dockerfile's pins, never from a layer an older build left in a cache
+          sbom: true
+          provenance: mode=max
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.check.outputs.commit }}
+            org.opencontainers.image.version=${{ inputs.tag }}
+          outputs: type=image,name=${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
+      - name: Keep the digest for the join
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build returned no digest ($DIGEST)"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/digests"
+          echo "$DIGEST" > "$RUNNER_TEMP/digests/${{ matrix.name }}-${{ matrix.slug }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.name }}-${{ matrix.slug }}
+          path: ${{ runner.temp }}/digests/${{ matrix.name }}-${{ matrix.slug }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Join ${{ matrix.name }}, tag, attest
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write  # the signed attestation
+      attestations: write
+    strategy:
+      matrix:
+        include:
+          - {name: web, image: ghcr.io/hevnsnt/cvengine-web}
+          - {name: reviewer, image: ghcr.io/hevnsnt/cvengine-reviewer}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.name }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join amd64 and arm64 under X.Y.Z and X.Y, check SBOM and provenance
+        id: digest
+        env:
+          IMAGE: ${{ matrix.image }}
+          NAME: ${{ matrix.name }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          version=${TAG#v}
+          sources=()
+          for slug in amd64 arm64; do sources+=("${IMAGE}@$(cat "$RUNNER_TEMP/digests/$NAME-$slug")"); done
+          docker buildx imagetools create -t "${IMAGE}:${version}" -t "${IMAGE}:${version%.*}" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "${IMAGE}:${version}" --format '{{json .Manifest}}' | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the digest of ${IMAGE}:${version}"; exit 1; }
+          for arch in amd64 arm64; do
+            docker buildx imagetools inspect "${IMAGE}@${digest}" --format "{{ json (index .SBOM \"linux/$arch\") }}" | python3 -c 'import json, sys; d = json.load(sys.stdin); assert d and d.get("SPDX"), "no SBOM"' \
+              || { echo "::error::no SBOM for linux/$arch"; exit 1; }
+            docker buildx imagetools inspect "${IMAGE}@${digest}" --format "{{ json (index .Provenance \"linux/$arch\") }}" | python3 -c 'import json, sys; d = json.load(sys.stdin); assert d and d.get("SLSA"), "no provenance"' \
+              || { echo "::error::no provenance for linux/$arch"; exit 1; }
+          done
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/out"
+          echo "${IMAGE}@${digest}" > "$RUNNER_TEMP/out/$NAME"
+      - name: Signed build provenance attestation (gh attestation verify)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ matrix.image }}
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/${{ matrix.name }}
+          if-no-files-found: error
+          retention-days: 1
+
+  record:
+    name: Record the digests in the release
+    needs: [check, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write  # uploads images.json to the release and adds the Images section to its notes
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+      - name: images.json and the Images section
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: |
+          web=$(cat "$RUNNER_TEMP/images/web")
+          reviewer=$(cat "$RUNNER_TEMP/images/reviewer")
+          for ref in "$web" "$reviewer"; do
+            [[ $ref =~ ^ghcr\.io/hevnsnt/cvengine-(web|reviewer)@sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected image reference $ref"; exit 1; }
+          done
+          WEB="$web" REVIEWER="$reviewer" python3 -c 'import json, os; print(json.dumps({"tag": os.environ["TAG"], "commit": os.environ["COMMIT"], "images": {"web": os.environ["WEB"], "reviewer": os.environ["REVIEWER"]}}, indent=2))' > "$RUNNER_TEMP/images.json"
+          gh release upload "$TAG" "$RUNNER_TEMP/images.json" --repo "$REPO" --clobber
+          gh release view "$TAG" --repo "$REPO" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          marker='<!-- release-images -->'
+          python3 - "$RUNNER_TEMP/body.md" "$marker" "$web" "$reviewer" "$REPO" <<'PY'
+          import sys
+          path, marker, web, reviewer, repo = sys.argv[1:]
+          body = open(path, encoding='utf-8').read()
+          body = body.split('\n' + marker)[0].rstrip('\n')
+          section = (f'\n{marker}\n## Images\n\n'
+                     f'- Application (web, celery, celery-beat, migrate, ownership): `{web}`\n'
+                     f'- AI reviewer: `{reviewer}`\n\n'
+                     f'Run them with docker-compose.release.yml (see docs/DEPLOYMENT.md). Verify one with '
+                     f'`gh attestation verify oci://<image>@<digest> --repo {repo}`.\n')
+          open(path, 'w', encoding='utf-8').write(body + '\n' + section)
+          PY
+          gh release edit "$TAG" --repo "$REPO" --notes-file "$RUNNER_TEMP/body.md"
+          {
+            echo "## Release images for $TAG"
+            echo
+            echo "- \`$web\`"
+            echo "- \`$reviewer\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -15,7 +15,7 @@ What comes back (``agentapi.sentinel_broker`` cleaned and bound it to the task f
 * storage and database references as ``ResourceRef`` rows, which the bucket sweep checks (``cveFeed.bucket_scan``);
 * a source map that is served as the hygiene finding ``src_sourcemap_public`` (info, low when it embeds the sources).
 
-Validation (``cveFeed.secrets_validation``) only for a project that opted in, by the built-in scanner only, for hosts the gate allows.
+Validation (``cveFeed.secrets_validation``) by default, on any Sentinel, for hosts the gate allows (never a bug bounty project).
 """
 import logging
 from urllib.parse import urlsplit
@@ -27,13 +27,14 @@ logger = logging.getLogger(__name__)
 KIND = 'secrets_scan'
 SERVICE = 'secrets-scan'
 MAX_HOSTS = 25
-MAX_URLS = 20
-MAX_SCRIPT_URLS = 8
+MAX_URLS = 60  # contract 13's ceilings (a Sentinel of contract 12 or older still reads 20 pages and 8 scripts a host)
+MAX_SCRIPT_URLS = 24
 MAX_FINDINGS = 500
-MAX_FETCHED = 1000
+MAX_FETCHED = 3000
 MAX_REFERENCES = 200
 MAX_EXCLUSIONS = 500
-LIMITS = {'max_scripts_per_host': 8, 'max_script_bytes': 2 * 1024 * 1024, 'max_map_bytes': 8 * 1024 * 1024, 'max_total_bytes': 32 * 1024 * 1024,
+LIMITS = {'max_urls_per_host': MAX_URLS, 'max_scripts_per_host': MAX_SCRIPT_URLS, 'max_script_bytes': 2 * 1024 * 1024, 'max_map_bytes': 8 * 1024 * 1024,
+          'max_total_bytes': 96 * 1024 * 1024,
           'follow_sourcemaps': True}
 CHECK_SOURCEMAP = 'src_sourcemap_public'
 REFERENCE_KINDS = ('s3', 'gcs', 'azure', 'firebase_rtdb', 'firebase_storage', 'gcr', 'ecr', 'ghcr', 'dockerhub', 'url')
@@ -129,10 +130,8 @@ def run_for_scan(scan_id, force=False, dispatch=None):
 def _send(project, domain, scan, rows, dispatch, force, summary):
     """Send the planned ``rows`` (``plan``) of ``domain`` in tasks of at most ``MAX_HOSTS`` hosts and file what comes back, as the stage does: validation only
     where ``secrets_validation.plan`` allows it. ``scan`` is the scan the tasks belong to (None for the work planner's, which has none). Adds to ``summary``."""
-    from agentapi import sentinel_broker
     from cveFeed import exclusions, ledger, secrets_validation
-    builtin = sentinel_broker.any_scanner_for(project, KIND, builtin_only=True)
-    validate, validating = secrets_validation.plan(project.pk, sorted(rows), builtin, force=force)
+    validate, validating = secrets_validation.plan(project.pk, sorted(rows), True, force=force)  # any Sentinel validates
     banned = exclusions.excluded_names(project.pk)
     batches = [(b, True) for b in _batches(sorted(validating))] + [(b, False) for b in _batches(sorted(set(rows) - set(validating)))]
     with ledger.claim_many(f'{SERVICE}@{project.pk}', sorted(rows)) as won:
@@ -142,7 +141,7 @@ def _send(project, domain, scan, rows, dispatch, force, summary):
             if not hosts:
                 continue
             target = build_target(hosts, rows, banned, validate=validating_batch)
-            if validating_batch:
+            if target['validate']:
                 secrets_validation.audit_requested(project, hosts)
             result = dispatch(project, target, hosts, scan)
             summary['tasks'] += 1
@@ -156,7 +155,7 @@ def _send(project, domain, scan, rows, dispatch, force, summary):
             summary['hosts'] += len(read)
             summary['findings'] += filed['findings']
             summary['secrets'] += filed['secrets']
-            if validating_batch and filed['validated']:
+            if target['validate'] and filed['validated']:
                 ledger.record(secrets_validation.LEDGER, read, project.pk, scan)
 
 
@@ -181,8 +180,9 @@ def run_for_hosts(project, domain, hosts, dispatch=None, priority=1):
 
 
 def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
-    """A validation a person asked for (``agentapi.secrets_api.request_validation``): the named hosts read again by the built-in scanner with
-    ``validate: true``, whatever the ledgers say. Every lock is checked again here, at run time. Returns the summary of ``run_for_scan``."""
+    """A validation a person asked for (``agentapi.secrets_api.request_validation``) or the update's re-check (``recheck_secrets``): the named
+    hosts read again by a Sentinel with ``validate: true``, whatever the ledgers say. The bug bounty gate is checked again here, at run time.
+    Returns the summary of ``run_for_scan``."""
     from django.contrib.auth import get_user_model
 
     from agentapi import sentinel_broker, sentinel_dispatch
@@ -192,8 +192,8 @@ def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
     project = Project.objects.select_related('org').get(pk=project_id)
     user = get_user_model().objects.filter(pk=user_id).first() if user_id else None
     summary = {'hosts': 0, 'tasks': 0, 'findings': 0, 'secrets': 0, 'waiting': 0}
-    builtin = dispatch is not None or sentinel_broker.any_scanner_for(project, KIND, builtin_only=True)
-    validate, allowed = secrets_validation.plan(project.pk, list(hosts or ()), builtin, force=True)
+    available = dispatch is not None or sentinel_broker.any_scanner_for(project, KIND)
+    validate, allowed = secrets_validation.plan(project.pk, list(hosts or ()), available, force=True)
     if not validate:
         return {**summary, 'skipped': secrets_validation.blocked_reason(project.pk) or 'no host may be validated now'}
     rows = plan(project.pk, hosts=allowed, force=True)
@@ -214,7 +214,7 @@ def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
             if result is None or result.get('outcome') != 'done':
                 summary['waiting'] += len(batch)
                 continue
-            filed = persist(project, domain, None, target, result)
+            filed = persist(project, domain, None, target, result, user=user)
             read = _record(batch, result, project.pk)
             summary['hosts'] += len(read)
             summary['findings'] += filed['findings']
@@ -240,11 +240,11 @@ def _aws_pairs(findings):
     return {id(f): keys[f['url']] for f in findings if f['rule_id'] == AWS_SECRET_RULE and f['url'] in keys}
 
 
-def persist(project, domain, scan_id, target, result, now=None):
+def persist(project, domain, scan_id, target, result, now=None, user=None):
     """File one ``secrets_scan`` result (see ``_persist``), then drop the secret values from the task row. The scrub runs whether filing worked or raised:
     the values are in the row only for this step, and a failed filing is asked again from a fresh scan, never from the stored values."""
     try:
-        return _persist(project, domain, scan_id, target, result, now=now)
+        return _persist(project, domain, scan_id, target, result, now=now, user=user)
     finally:
         if getattr(result, 'task_id', None):
             from agentapi import sentinel_broker
@@ -254,19 +254,19 @@ def persist(project, domain, scan_id, target, result, now=None):
                 logger.exception('could not scrub the secret values of task %s', result.task_id)
 
 
-def _persist(project, domain, scan_id, target, result, now=None):
+def _persist(project, domain, scan_id, target, result, now=None, user=None):
     """File a cleaned ``secrets_scan`` result of hosts of ``domain`` (the target), read by scan ``scan_id`` (None for a validation a person asked
     for). Returns ``{'findings', 'secrets', 'validated'}``."""
     from cveFeed import secrets_inventory, secrets_validation
     if result.get('values_scrubbed'):  # a result read again after its values were filed and dropped (``sentinel_broker.scrub_values``): nothing left to file
         return {'findings': 0, 'secrets': 0, 'validated': False}
     now = now or timezone.now()
-    validating = bool(target.get('validate'))
+    validating = bool(target.get('validate')) and secrets_validation.ran_reviewed_version(target, result)
     findings = list(result.get('findings') or [])
     pairs = _aws_pairs(findings)
     paired_keys = {id(k) for k in pairs.values()}
     seen = {f['url']: set() for f in result.get('fetched') or []}
-    filed, validated = {}, False
+    filed, validated, turned_fire = {}, False, {}
     for f in findings:
         if id(f) in paired_keys:
             continue  # filed with its secret key
@@ -275,7 +275,8 @@ def _persist(project, domain, scan_id, target, result, now=None):
         outcome = secrets_validation.allowed_outcome(judged['rule_id'], (judged.get('validation') or {}).get('outcome'), validating)
         row = secrets_inventory.record(project.pk, host=_host_of(f['url']), url=f['url'], source='kingfisher', rule_id=f['rule_id'], value=f['secret'],
                                        domain_id=domain.pk, scan_id=scan_id, line=f.get('line'), confidence=f.get('confidence') or '',
-                                       outcome=outcome, meta=judged.get('validation_meta'), now=now, context=f.get('context') or '')
+                                       outcome=outcome, meta=judged.get('validation_meta'), now=now, context=f.get('context') or '',
+                                       access=judged.get('access'))
         if row is None:
             continue
         if key is not None and AWS_KEY_RULE not in row.rule_ids:
@@ -285,13 +286,18 @@ def _persist(project, domain, scan_id, target, result, now=None):
         filed[row.pk] = row
         if outcome != 'not_attempted':
             validated = True
-            secrets_validation.audit_result(project, row, judged['rule_id'], outcome)
+            secrets_validation.audit_result(project, row, judged['rule_id'], outcome, user=user)
+        if getattr(row, 'turned_fire', False):
+            turned_fire.setdefault(row.pk, (row, set()))[1].add(_host_of(f['url']))
     secrets_inventory.retire_missing(project.pk, 'kingfisher', seen, now=now)
     _store_references(project, domain, result.get('references') or [], now)
     _store_sourcemaps(domain, result.get('fetched') or [], target)
     if filed:
         from cveFeed import scoring
         scoring.rescore_quietly(project.pk, sorted({_host_of(f['url']) for f in findings}))
+    if turned_fire:  # an active credential with broad access: the emergency email (masked value and a link to the finding, never the value)
+        from cveFeed import emergency_email
+        emergency_email.record_secrets(project.pk, [(row, sorted(hosts)) for row, hosts in turned_fire.values()])
     return {'findings': len(findings), 'secrets': len(filed), 'validated': validated}
 
 
@@ -402,6 +408,10 @@ def clean_result(body, task_target=None):
         meta = secrets_inventory.clean_meta(item.get('validation_meta'))
         if meta:
             row['validation_meta'] = meta
+        from cveFeed import secret_triage
+        access = secret_triage.clean_access(item.get('access'))  # contract 12: the access summary of a credential validated active
+        if access:
+            row['access'] = access
         context = catalog.clean_context(item.get('context'))  # optional, masked by the Sentinel; masked again with the value in hand when it is filed (secrets_inventory.record)
         if context:
             row['context'] = context

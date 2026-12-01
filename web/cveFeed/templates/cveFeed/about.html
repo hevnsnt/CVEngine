@@ -60,6 +60,8 @@
           <li>Off until you choose "Full: also runs OpenVAS" when you add a Sentinel</li>
           <li>Checks for known weaknesses with a large, regularly updated set of tests</li>
         </ul>
+        <p class="note">Greenbone Community Edition (gvmd and ospd-openvas under AGPL-3.0, openvas-scanner under GPL-2.0) runs as Greenbone publishes it, unmodified, in its own containers. cvENGINE uses OpenVAS; Greenbone and OpenVAS did not make, approve or certify cvENGINE. Source: <a href="https://github.com/greenbone" rel="noopener" target="_blank">github.com/greenbone</a>.</p>
+        <p class="note data-notice">{{ openvas_feed_notice }}</p>
         <details class="tech">
           <summary>Details</summary>
           <p class="note">For engineers and auditors: it is switched on with <code>COMPOSE_PROFILES=openvas</code> on a Sentinel.</p>

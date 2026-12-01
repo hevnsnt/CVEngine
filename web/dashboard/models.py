@@ -150,6 +150,24 @@ class UserProfile(models.Model):
 		return f'profile of {self.user}'
 
 
+class OidcIdentity(models.Model):
+	"""A person's account at an OpenID Connect provider, linked to one user (tenancy.oidc). The provider's issuer and subject identify it,
+	never the email: an address can change hands, the subject cannot. A link is made on a first sign-in whose verified email matches the
+	user (with CVENGINE_OIDC_MATCH_EMAIL on), when single sign-on creates the user, or by an administrator (manage.py oidc_link)."""
+	user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='oidc_identities')
+	issuer = models.CharField(max_length=300)
+	subject = models.CharField(max_length=255)
+	email = models.CharField(max_length=254, blank=True, default='')  # the verified address at the last sign-in, for the admin's eyes only
+	created_at = models.DateTimeField(auto_now_add=True)
+	last_login_at = models.DateTimeField(null=True, blank=True)
+
+	class Meta:
+		constraints = [models.UniqueConstraint(fields=['issuer', 'subject'], name='uniq_oidc_issuer_subject')]
+
+	def __str__(self):
+		return f'{self.issuer} {self.subject} for {self.user}'
+
+
 class ApiToken(models.Model):
 	"""Bearer token for agents (REST /api/v1 and MCP /mcp/). Only a hash is stored.
 
@@ -218,9 +236,10 @@ class ScanPolicy(models.Model):
 	# On (the default): every template Nuclei ships may run (the AI-written ones always stay read-only). Off: only Nuclei templates
 	# whose own text is a read-only check run.
 	nuclei_all_templates = models.BooleanField(default=True, db_default=True)
-	# Off (the default, for a new install and for an upgraded one): no check that sends credentials runs (Nuclei's default-login and bruteforce templates, which
-	# post vendor default logins to login forms), and the targeted pass never picks those tags. On: an App Admin turned it on; the web pass may run them.
-	allow_credential_checks = models.BooleanField(default=False, db_default=False)
+	# On (the default since dashboard 0042, for a new install and for an upgraded one where no person chose off): Nuclei's default-login and bruteforce
+	# templates, which try a product's vendor default logins on its login form, run and the targeted pass may pick them, so a panel still on its factory
+	# password is found. Off: an App Admin turned it off; no check that sends credentials runs and the targeted pass never picks those tags.
+	allow_credential_checks = models.BooleanField(default=True, db_default=True)
 
 	@classmethod
 	def current(cls):

@@ -156,7 +156,9 @@ class FlagTests(SimpleTestCase):
 		self.assertEqual(udp_scan.ports(), list(udp_scan.DEFAULT_PORTS))  # the sweep's flags (rate, retries, scripts) are the scanner library's
 
 	def test_the_default_list_is_the_documented_exposure_list(self):
-		self.assertEqual(set(udp_scan.DEFAULT_PORTS), set(udp_scan.PORT_NOTES))
+		self.assertLessEqual(set(udp_scan.DEFAULT_PORTS), set(udp_scan.PORT_NOTES))  # every swept port is named (the notes may run ahead of the pinned library)
+		for port in (111, 3671, 9600, 44818, 47808):  # the ports the scanner library's UDP_PORTS gained with the industrial and open resolver checks
+			self.assertIn(port, udp_scan.PORT_NOTES)
 		for port in (53, 67, 68, 69, 123, 137, 161, 500, 514, 623, 1194, 1812, 1813, 1900, 4500, 5060, 5353, 11211):
 			self.assertIn(port, udp_scan.DEFAULT_PORTS)
 
@@ -419,6 +421,24 @@ class FindingTests(UdpBase):
 		udp_scan.store_findings(self.ip1)
 		self.assertEqual(set(self.findings()), {'udp_ssdp', 'udp_ipmi'})
 		self.assertEqual(self.findings()['udp_ipmi'].severity, udp_scan.HIGH)
+
+	def test_an_open_resolver_and_building_or_industrial_controllers_are_findings_only_with_the_scripts_answer(self):
+		xml = udp_xml('192.0.2.10', {53: 'open', 47808: 'open', 3671: 'open', 44818: 'open', 9600: 'open', 161: 'closed'})
+		udp_scan.record_run(self.ip1, self.host_of(xml, '192.0.2.10'))
+		udp_scan.store_findings(self.ip1)
+		self.assertEqual(self.findings(), {})  # open ports without the scripts' own answers prove nothing
+		answers = {53: {'dns-recursion': 'Recursion appears to be enabled'}, 47808: {'bacnet-info': 'Vendor ID: Siemens (7)\n  Firmware: 3.2'},
+		           3671: {'knx-gateway-info': 'Body:\n  Device: KNX IP Router 750'}, 44818: {'enip-info': 'Vendor: Rockwell Automation/Allen-Bradley (1)'},
+		           9600: {'omron-info': 'Controller Model: CJ2M-CPU32'}}
+		# stored as the scripts would be once the scanner library that runs them is pinned (record_run keeps only reviewed script ids)
+		for number, scripts in answers.items():
+			Port.objects.filter(protocol='udp', number=number).update(extra={'scripts': scripts})
+		udp_scan.store_findings(self.ip1)
+		found = self.findings()
+		self.assertEqual(set(found), {'udp_dns_open_resolver', 'udp_bacnet', 'udp_knx', 'udp_enip', 'udp_omron'})
+		self.assertEqual(found['udp_dns_open_resolver'].severity, udp_scan.HIGH)
+		self.assertEqual({found[c].severity for c in ('udp_bacnet', 'udp_knx', 'udp_enip', 'udp_omron')}, {udp_scan.CRITICAL})
+		self.assertEqual(found['udp_dns_open_resolver'].evidence['answer'], 'Recursion appears to be enabled')
 
 	def test_a_silent_port_is_never_a_finding(self):
 		xml = udp_xml('192.0.2.10', {11211: 'open|filtered', 1900: 'open|filtered', 53: 'closed'})

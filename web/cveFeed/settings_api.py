@@ -1270,6 +1270,10 @@ def factory_reset_post(request):
     if not request.user.check_password(str(data.get('password') or '')):
         throttle.count(key, RESET_LOCK_SECONDS)
         raise SettingsError(403, 'that is not your password')
+    from cveFeed.models import LegalHold
+    held = LegalHold.objects.filter(cleared_at__isnull=True).count()
+    if held:  # a reset deletes every log row, which a legal hold must keep (cveFeed.legal_holds)
+        raise SettingsError(409, f'{held} legal hold(s) are in force; a factory reset would delete the log rows they keep (manage.py legal_hold list)')
     running = factory_reset.running_scans()
     if running and not data.get('force'):
         raise SettingsError(409, f'{running} scan(s) are still running or queued; abort them first, or tick "reset anyway"')

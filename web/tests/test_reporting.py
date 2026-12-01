@@ -265,10 +265,11 @@ class CsvTests(ReportingBase):
         rows = self.csv_rows(self.queue(self.org_member, org='acme-org', fmt='csv'))[1:]
         by_cve = {r[4]: r for r in rows if r[4]}
         row = by_cve['CVE-2099-2001']
-        self.assertEqual((row[1], row[2], row[9], row[10]), ('fire', 'critical', 'Acme Web', 'Acme Org'))
-        self.assertEqual(row[6], 'yes')
-        self.assertIn(f'/cve/acme-web/vulns/#match-{self.match.pk}', row[17])
-        self.assertIn('1.20.0', row[14])
+        col = report_csv.FINDING_COLUMNS.index
+        self.assertEqual((row[col('Heat')], row[col('Severity')], row[col('Project')], row[col('Organization')]), ('fire', 'critical', 'Acme Web', 'Acme Org'))
+        self.assertEqual(row[col('Known exploited')], 'yes')
+        self.assertIn(f'/cve/acme-web/vulns/#match-{self.match.pk}', row[col('Link')])
+        self.assertIn('1.20.0', row[col('Fixed in')])
 
     def test_the_row_cap_is_reported_as_omitted(self):
         with mock.patch.dict(os.environ, {'CVENGINE_REPORT_CSV_MAX_ROWS': '1'}):

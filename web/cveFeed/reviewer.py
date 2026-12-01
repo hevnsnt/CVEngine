@@ -747,6 +747,13 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
     elif outcome == 'disputed':
         activity.log('remediation', f'AI reviewer disputes {triage.kind} finding #{finding.pk} on {triage.host or "?"} (kept open: {held})',
                      project=triage.project, finding_kind=AUDIT_KIND[triage.kind], finding_id=finding.pk, review_id=review.pk)
+    elif host_review is None:
+        # A verdict that keeps the finding open is work too: without this line the AI activity feed showed only closures and disputes, so a
+        # reviewer that confirmed every finding it read looked idle. The host review writes its own one line per host, not one per finding.
+        activity.log('confirm', f'AI reviewer checked {triage.kind} finding #{finding.pk} on {triage.host or "?"}: '
+                     f'{FEED_WORDS.get(parsed["verdict"], parsed["verdict"])}, kept open',
+                     project=triage.project, finding_kind=AUDIT_KIND[triage.kind], finding_id=finding.pk, review_id=review.pk,
+                     verdict=parsed['verdict'], confidence=parsed['confidence'], outcome=outcome)
     return {'outcome': outcome, 'reason': held, 'review_id': review.pk, 'echo_marker': 'echo_marker' in injection}
 
 
@@ -801,6 +808,15 @@ VERDICT_WORDS = {
     'uncertain': 'The AI reviewer could not decide.',
 }
 REAL_VERDICTS = tuple(v for v in VERDICTS if v.startswith('true_'))
+# The verdict as a few words for the AI activity feed line of a finding review that kept the finding open.
+FEED_WORDS = {
+    'false_positive': 'likely a false positive',
+    'true_open': 'real',
+    'true_in_progress': 'real, being worked on',
+    'true_fixed': 'real but looks fixed',
+    'true_accepted_risk': 'real, risk accepted',
+    'uncertain': 'undecided',
+}
 
 
 def outcome_words(outcome, held_reason=''):
@@ -1221,6 +1237,10 @@ def ops_checks(now=None, templates_release=None, _out=None):
                              f"{waited} task(s) waited for a Sentinel slot in the last six hours ({', '.join(str(r['n']) + ' ' + r['kind'] for r in held[:5])}); "
                              f'their targets stay due and are asked again. {where} {advice}', facts,
                              severity='info' if fleet['live_sentinels'] and not not_claiming else 'warning'))
+    else:
+        # fewer waits than the threshold in six hours is a verdict too: without this 'ok' an alert raised by a burst (the first scan of a new server,
+        # before its Sentinel came up) was never resolved, and the Overview kept saying tasks wait for a slot while every slot was free
+        checks.append(_check('sentinel_waiting', 'ok', 'Sentinel tasks find a free slot', '', {'waited': waited}))
 
     # the maintainer's checks (cveFeed/maintainer_checks.py): what the signals say about memory, starved queues and refused claims. A part that could not be read is
     # no verdict ('unknown'): it neither raises an alert nor resolves one.

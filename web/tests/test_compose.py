@@ -121,17 +121,58 @@ class BuiltinScannerComposeTests(unittest.TestCase):
             self.assertNotIn('cap_add', text, name)
             self.assertNotIn('cap_drop', text, name)
 
-    def test_the_built_in_scanner_can_give_chromium_its_sandbox(self):
-        # Playwright's seccomp profile (Docker's default plus user namespaces), vendored unchanged from microsoft/playwright v1.64.1: the web_screenshot
-        # kind runs Chromium in this container, and it proves the sandbox engaged before it opens a page
-        import hashlib
+    # Docker's current default seccomp profile, vendored unchanged as config/seccomp/moby-default.json from
+    # https://github.com/moby/profiles/blob/9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae/seccomp/default.json (commit of 2026-11-10, fetched 2026-11-28).
+    MOBY_SOURCE = 'https://github.com/moby/profiles/blob/9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae/seccomp/default.json'
+    MOBY_DATE = '2026-11-10'
+    MOBY_SHA256 = '3320527d4568265ac97a077609b1bfd4cfd0d789eeb9239b7e094b1526675406'
+    CHROMIUM_RULE = {'names': ['clone', 'setns', 'unshare'], 'action': 'SCMP_ACT_ALLOW'}
+
+    def _profiles(self):
         import json
+        profile = json.loads((ROOT / 'config/seccomp/playwright-chromium.json').read_text())
+        moby = json.loads((ROOT / 'config/seccomp/moby-default.json').read_text())
+        return profile, moby
+
+    def test_the_built_in_scanner_can_give_chromium_its_sandbox(self):
+        # Docker's default seccomp profile plus Playwright's user namespace rule: the web_screenshot kind runs Chromium in this container, and it
+        # proves the sandbox engaged before it opens a page
         path = 'config/seccomp/playwright-chromium.json'
         self.assertIn(f'seccomp=./{path}', self.scanner.get('security_opt', []))
-        data = (ROOT / path).read_bytes()
-        self.assertEqual(hashlib.sha256(data).hexdigest(), 'cc3e61cabda6bbc1e53e54d27ba4d55a9d3be829b6dd1a596f4a7b31b1cc7849')
-        rule = json.loads(data)['syscalls'][0]
-        self.assertEqual((sorted(rule['names']), rule['action']), (['clone', 'setns', 'unshare'], 'SCMP_ACT_ALLOW'))
+        profile, _ = self._profiles()
+        rule = {k: v for k, v in profile['syscalls'][0].items() if k != 'comment'}
+        self.assertEqual(rule, self.CHROMIUM_RULE)
+
+    def test_the_vendored_moby_profile_is_the_named_upstream_file(self):
+        import hashlib
+        data = (ROOT / 'config/seccomp/moby-default.json').read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(), self.MOBY_SHA256)
+        third_party = (ROOT / 'THIRD-PARTY.md').read_text()
+        self.assertIn(self.MOBY_SOURCE, third_party)
+        self.assertIn(self.MOBY_SHA256, third_party)
+        self.assertIn(self.MOBY_DATE, third_party)
+
+    def test_the_chromium_profile_is_a_superset_of_dockers_default(self):
+        # Issue #898: a profile older than the syscalls runc and libpathrs use while starting a container (openat2, close_range, statx, the new mount
+        # API, pidfd_*) made runc 1.5 crash before the scanner started. Every rule of Docker's current default is kept unchanged, with its default
+        # action and errno, so runc sees what it sees in any default container, and the only addition is Chromium's user namespace rule.
+        profile, moby = self._profiles()
+        for key in ('defaultAction', 'defaultErrnoRet', 'archMap'):
+            self.assertEqual(profile.get(key), moby.get(key), key)
+        self.assertEqual(profile['defaultErrnoRet'], 1)  # EPERM, as Docker; not ENOSYS
+
+        def allowed(data):
+            return {name for rule in data['syscalls'] if rule['action'] == 'SCMP_ACT_ALLOW' for name in rule['names']}
+        missing = allowed(moby) - allowed(profile)
+        self.assertEqual(missing, set(), f'syscalls Docker allows that this profile does not: {sorted(missing)}')
+        rest = list(profile['syscalls'])
+        for rule in moby['syscalls']:
+            self.assertIn(rule, rest)  # each upstream rule verbatim, conditions (caps, arches, args, errnoRet) included
+            rest.remove(rule)
+        self.assertEqual([{k: v for k, v in r.items() if k != 'comment'} for r in rest], [self.CHROMIUM_RULE])
+        for name in ('openat2', 'close_range', 'statx', 'pidfd_open', 'pidfd_send_signal', 'faccessat2', 'epoll_pwait2', 'landlock_create_ruleset',
+                     'name_to_handle_at', 'clone', 'setns', 'unshare'):
+            self.assertIn(name, allowed(profile), name)
 
     def test_it_is_built_in_mode_reading_its_enrollment_from_the_shared_volume(self):
         env = self.scanner['environment']
@@ -141,6 +182,12 @@ class BuiltinScannerComposeTests(unittest.TestCase):
         self.assertIn('web', env['NO_PROXY'])
         self.assertIn('scanner_bootstrap:/bootstrap:ro', self.scanner['volumes'])
         self.assertNotIn('entrypoint', self.scanner)
+
+    def test_the_interactsh_setting_reaches_the_scanner(self):
+        # audit N1: the out-of-band templates call back to the server .env names, or to nuclei's public pool when it names none
+        env = self.scanner['environment']
+        self.assertEqual(env['CVENGINE_INTERACTSH_SERVER'], '${CVENGINE_INTERACTSH_SERVER:-}')
+        self.assertEqual(env['CVENGINE_INTERACTSH_TOKEN'], '${CVENGINE_INTERACTSH_TOKEN:-}')
 
     def test_the_health_check_and_restart_policy_restart_a_wedged_scanner(self):
         self.assertEqual(self.scanner['healthcheck']['test'], ['CMD', 'python3', '-m', 'client.control', 'health'])

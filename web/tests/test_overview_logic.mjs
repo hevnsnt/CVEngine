@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {allHostsText, changesHref, foldedTitle, hostsHref, hostsLinkHref, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sparkLabel, sparkPoints, toneClass} from '../static/cve/overview-logic.js';
+import {AI_RECENT_MS, aiBadge, allHostsText, changesHref, foldedTitle, hostsHref, hostsLinkHref, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sparkLabel, sparkPoints, toneClass} from '../static/cve/overview-logic.js';
 
 test('a sparkline puts the lowest value at the bottom and the newest at the right', () => {
   const pts = sparkPoints([1, 2, 3]).split(' ').map((p) => p.split(',').map(Number));
@@ -130,4 +130,24 @@ test('the changes link is the Changes page since the start of the week', () => {
   assert.equal(changesHref('acme', '2026-11-14T15:54:00+00:00'), '/cve/acme/changes/?since=2026-11-14');
   assert.equal(changesHref('acme', null), '/cve/acme/changes/');
   assert.equal(changesHref('a b', '2026-11-14'), '');
+});
+
+test('the AI badge reads working only while a step runs or a line is recent, idle when quiet, offline when the feed fails', () => {
+  const now = Date.parse('2026-11-28T12:00:00Z');
+  const iso = (ms) => new Date(now - ms).toISOString();
+  assert.deepEqual(aiBadge({online: true, running: 0, newest: null, now}), {text: 'idle', cls: 'live off'});
+  assert.deepEqual(aiBadge({online: true, running: 1, newest: null, now}), {text: 'working', cls: 'live'});
+  assert.deepEqual(aiBadge({online: true, running: 0, newest: iso(60 * 1000), now}), {text: 'working', cls: 'live'});
+  assert.deepEqual(aiBadge({online: true, running: 0, newest: iso(AI_RECENT_MS + 1000), now}), {text: 'idle', cls: 'live off'});
+  assert.deepEqual(aiBadge({online: false, running: 2, newest: iso(1000), now}), {text: 'offline', cls: 'live off'});
+  assert.deepEqual(aiBadge({online: true, newest: 'not a date', now}), {text: 'idle', cls: 'live off'});
+});
+
+test('the dashboard never ships the AI badge as working: it starts idle and is set from the feed', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const html = await readFile(new URL('../cveFeed/templates/cveFeed/dashboard.html', import.meta.url), 'utf8');
+  assert.match(html, /<span class="live off" id="ai-live">idle<\/span>/);
+  const js = await readFile(new URL('../static/cve/dashboard.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(js, /\$\("ai-live"\)\.className = ok/);
+  assert.match(js, /aiBadge\(/);
 });

@@ -16,6 +16,13 @@ is marked as announced under it without a message (``baseline_heat_policy``): th
 made under one rule never holds back a page that is new under another, and a match still waiting for its page (its scan is running, or it was
 made just before the switch) is left to that page.
 
+Every fire page except ``fire_set_by_hand`` also hands the matches it claimed to the emergency emails (``cveFeed.emergency_email``), which email
+each project's people once per event, after a short hold that folds a burst into one summary. Proven exposures that are not CVEs (an open
+database, a takeover, a public bucket with sensitive files, an exposed admin service) are paged by ``cveFeed.exposure_alerts`` the same way.
+
+Every message names up to ``SAMPLE`` findings, counts the rest, and ends with a link to exactly the findings it counts (``link_for``,
+``cveFeed.alert_links``): the Findings list filtered to those ids, never the whole list.
+
 The senders are the inherited helpers (Slack, Discord, Telegram, Lark), which read the one Notification row and do nothing
 for a channel that is off or incomplete. Sending is best effort: a failure is logged without its text (a Telegram error
 carries the bot token in its URL) and never reaches the caller.
@@ -101,6 +108,41 @@ def _listing(pairs, total):
     return shown + (f' and {more} more' if more > 0 else '')
 
 
+def _wants(flag):
+    """True when a message of this kind could go out (the Notification row allows it and a channel is on): only then is a link stored."""
+    try:
+        row = _settings()
+        return bool(row and getattr(row, flag) and any(getattr(row, f'send_to_{c}') for c in CHANNEL_SENDERS))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def link_for(kind, matches=(), vulnerabilities=(), hygiene=(), project_id=None, flag='send_vuln_notif'):
+    """The address of the Findings list filtered to exactly these findings (``cveFeed.alert_links``), for a chat message about them: the
+    project's list when they are all of one project, else the all-projects view. None when no message of this kind can go out or the link could
+    not be stored. Underscores are escaped (%5F) because Telegram's Markdown reads them as italics. Never raises."""
+    try:
+        if not _wants(flag):
+            return None
+        from cveFeed import alert_links
+        matches = list(matches or ())
+        if project_id is None and matches and not (vulnerabilities or hygiene):
+            project_id = alert_links.project_of_matches(matches)
+        link = alert_links.create(kind, project_id, matches, vulnerabilities, hygiene)
+        address = alert_links.url_for_project_id([link], project_id) if link else None
+        return address.replace('_', '%5F') if address else None
+    except Exception as exc:  # noqa: BLE001 - a message without its link still goes out
+        logger.warning('could not build an alert link (%s)', type(exc).__name__)
+        return None
+
+
+def with_link(text, link, total):
+    """``text`` with the link to every finding it counts: a message that names five of 42 says where the other 37 are."""
+    if not link:
+        return text
+    return f'{text}. All {total} in cvENGINE: {link}' if total > 1 else f'{text}. Open in cvENGINE: {link}'
+
+
 def fire_matches(since, scan=None, cve_ids=None):
     """One message for the fire-tier CVE matches created since ``since``: those of one scan, or, with no scan, those a feed sync's
     new CVEs (``cve_ids``, when given) made on the inventory. A feed match belongs to the scan whose host row it sits on, so it is
@@ -138,13 +180,15 @@ def fire_matches(since, scan=None, cve_ids=None):
         claimed = _claim(rows.values_list('pk', flat=True)[:MAX_MARK])
         if claimed is None:
             return False
+        _emergency('new', claimed)
         total = claimed.count()
         hosts = claimed.values('subdomain_id').distinct().count()
         sample = list(claimed.order_by('-cve_entry__cvss', 'id').values_list('cve_entry__cve_id', 'subdomain__name')[:SAMPLE])
         where = f' in {_name(scan.domain.name)}' if scan is not None else ''
         text = (f'CVEngine: {total} new fire-tier CVE match{"es" if total != 1 else ""} on {hosts} host{"s" if hosts != 1 else ""}'
                 f'{where}: {_listing([(_name(c), _name(h)) for c, h in sample], total)}')
-        return _send(text, 'send_vuln_notif')
+        link = link_for('new', claimed.values_list('pk', flat=True), project_id=scan.domain.project_id if scan is not None else None)
+        return _send(with_link(text, link, total), 'send_vuln_notif')
     except Exception as exc:  # noqa: BLE001
         logger.warning('fire match notification failed (%s)', type(exc).__name__)
         return False
@@ -174,6 +218,7 @@ def fire_confirmed(match_ids):
         if claimed is None:
             return False
         current = claimed.filter(latest_scan_q('subdomain__'))
+        _emergency('confirmed', current)
         total = current.count()
         if not total:
             return False
@@ -181,7 +226,7 @@ def fire_confirmed(match_ids):
         hosts = current.values('subdomain__name').distinct().count()
         text = (f'CVEngine: {total} CVE match{"es" if total != 1 else ""} confirmed, now fire-tier, on {hosts} '
                 f'host{"s" if hosts != 1 else ""}: {_listing([(_name(c), _name(h)) for c, h in sample], total)}')
-        return _send(text, 'send_vuln_notif')
+        return _send(with_link(text, link_for('confirmed', current.values_list('pk', flat=True)), total), 'send_vuln_notif')
     except Exception as exc:  # noqa: BLE001
         logger.warning('fire confirmation notification failed (%s)', type(exc).__name__)
         return False
@@ -214,7 +259,7 @@ def fire_set_by_hand(match_ids):
         hosts = claimed.values('subdomain__name').distinct().count()
         text = (f'CVEngine: {total} CVE match{"es" if total != 1 else ""} re-rated fire-tier by hand on {hosts} '
                 f'host{"s" if hosts != 1 else ""}: {_listing([(_name(c), _name(h)) for c, h in sample], total)}')
-        return _send(text, 'send_vuln_notif')
+        return _send(with_link(text, link_for('by_hand', claimed.values_list('pk', flat=True)), total), 'send_vuln_notif')
     except Exception as exc:  # noqa: BLE001
         logger.warning('manual fire notification failed (%s)', type(exc).__name__)
         return False
@@ -271,13 +316,14 @@ def cves_turned_hot(cve_ids):
             logger.warning('could not keep the CVEs whose turned-fire matches are still to be paged')
         if not claimed_ids:
             return False
+        _emergency('turned_hot', claimed_ids)
         claimed = CVEMatch.objects.filter(pk__in=claimed_ids)
         total = len(claimed_ids)
         sample = list(claimed.order_by('-cve_entry__cvss', 'id').values_list('cve_entry__cve_id', 'subdomain__name')[:SAMPLE])
         hosts = claimed.values('subdomain__name').distinct().count()
         text = (f'CVEngine: {total} CVE match{"es" if total != 1 else ""} turned fire-tier on {hosts} host{"s" if hosts != 1 else ""}: the CVE '
                 f'is now on the KEV or has a known exploit: {_listing([(_name(c), _name(h)) for c, h in sample], total)}')
-        return _send(text, 'send_vuln_notif')
+        return _send(with_link(text, link_for('turned_hot', claimed_ids), total), 'send_vuln_notif')
     except Exception as exc:  # noqa: BLE001
         logger.warning('turned-hot notification failed (%s)', type(exc).__name__)
         return False
@@ -380,6 +426,16 @@ def _claim(ids):
     return CVEMatch.objects.filter(pk__in=ids, fire_notified_at=now, fire_notified_rule=rule)
 
 
+def _emergency(kind, matches):
+    """Hand what a page just claimed to the emergency emails (``cveFeed.emergency_email``): a queryset of matches or their ids. Never raises."""
+    try:
+        from cveFeed import emergency_email
+        ids = list(matches.values_list('pk', flat=True)) if hasattr(matches, 'values_list') else list(matches)
+        emergency_email.record(kind, ids)
+    except Exception as exc:  # noqa: BLE001 - the emergency email never stops the page
+        logger.warning('could not record an emergency email event (%s)', type(exc).__name__)
+
+
 def _hot_only(hits):
     """The (CVE id, host) pairs whose CVE can be fire on a host under the heat policy: all of them under ``legacy``; under ``kev`` every
     pair but those of a stored CVE that is neither on the KEV nor exploited (ice). A CVE that is not stored, or a lookup that fails, keeps
@@ -466,12 +522,27 @@ def template_hits(hits, scan=None, project=None):
     hits = _hot_only(list(dict.fromkeys((cve, host) for cve, host, _owner in keyed)))
     if not hits:
         return False
+    kept = set(hits)
+    try:
+        from cveFeed import emergency_email
+        emergency_email.record_hits([hit for hit in keyed if (hit[0], hit[1]) in kept])
+    except Exception as exc:  # noqa: BLE001 - the emergency email never stops the page
+        logger.warning('could not record the template hits for an emergency email (%s)', type(exc).__name__)
     cves = len({cve for cve, _ in hits})
     where = f' in {_name(scan.domain.name)}' if scan is not None else ''
     text = (f'CVEngine: template test confirmed {len(hits)} vulnerable host{"s" if len(hits) != 1 else ""} '
             f'across {cves} CVE{"s" if cves != 1 else ""}{where}: '
             f'{_listing([(_name(c), _name(h)) for c, h in hits], len(hits))}')
-    return _send(text, 'send_vuln_notif')
+    link = None
+    if _wants('send_vuln_notif'):
+        try:
+            from cveFeed import alert_links
+            by_project = alert_links.matches_of_hits([hit for hit in keyed if (hit[0], hit[1]) in kept])
+            owners = [p for p in by_project if p]
+            link = link_for('template', [i for ids in by_project.values() for i in ids], project_id=owners[0] if len(owners) == 1 else None)
+        except Exception as exc:  # noqa: BLE001 - the message goes out without its link
+            logger.warning('could not link the template hits (%s)', type(exc).__name__)
+    return _send(with_link(text, link, len(hits)), 'send_vuln_notif')
 
 
 def fix_not_holding(host, title):

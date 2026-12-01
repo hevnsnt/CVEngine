@@ -19,7 +19,7 @@
 | Your data | Stays on your server. Nothing is sent to the authors. | Managed service. It states SOC 2 Type II and zero data retention. | Different |
 | AI models | Bring your own: Anthropic, OpenAI, OpenRouter, or a local Ollama, vLLM or LM Studio, on every install | Standard and frontier models. Bring your own key is enterprise only. | cvENGINE |
 | Support | Community, through GitHub | Vendor support | ProjectDiscovery |
-| Maturity | New: 1.5.0 is a young release, written quickly and tested far less | Years in production | ProjectDiscovery |
+| Maturity | New: 1.5.1 is a young release, written quickly and tested far less | Years in production | ProjectDiscovery |
 
 ## Discovery
 
@@ -42,7 +42,7 @@
 
 | Area | cvENGINE | ProjectDiscovery | Edge |
 | --- | --- | --- | --- |
-| Template library | The whole installed Nuclei library by default, except the default-login and brute-force checks, which send vendor passwords and run only after an App Admin allows them (904 of the 14,225 community templates are left out while that is off); denial-of-service templates stay excluded. An App Admin can also limit scans to templates that pass a read-only check, about half the community set at last count. | The full Nuclei library, stated as over 9,000 community templates | Even |
+| Template library | The whole installed Nuclei library by default, including the default-login and brute-force checks, which send a product's vendor default logins (an App Admin can turn them off), and the out-of-band templates that prove blind flaws by a callback; denial-of-service templates stay excluded. An App Admin can also limit scans to templates that pass a read-only check, about half the community set at last count. | The full Nuclei library, stated as over 9,000 community templates | Even |
 | Custom templates | The AI drafts one when none exists. It runs on a host only after the system validated it (a harmless control on a Sentinel, an offline test against an affected and a fixed response, a second AI pass), and that automatic validation ships off until an administrator switches it on. | Private custom checks and AI-assisted generation | Even |
 | Protocols | HTTP, plus network service checks through nmap and the exposure checks, and, with the optional off-by-default [OpenVAS (Greenbone) add-on](OPENVAS.md), its network-level vulnerability tests for the hosts you list (slow, version-based results are not treated as confirmed) | HTTP(S), TCP, DNS, SMB, and more | ProjectDiscovery |
 | Extra scanners | wafw00f to name the firewall in front of a host, WPScan, testssl.sh for the TLS configuration and the named TLS vulnerabilities, cloud storage bucket exposure checks (public and dangling S3, GCS and Azure Blob storage), a read-only node2shell check (off by default), unauthenticated-database checks (Redis, Memcached, PostgreSQL, MySQL, MongoDB, Elasticsearch, CouchDB), web route auth and sensitive-data checks, and email and DNS hygiene | Not stated | cvENGINE |
@@ -70,7 +70,7 @@
 | --- | --- | --- | --- |
 | Search | [Shodan-style filters](SEARCH.md) over your whole inventory, and saved searches that alert on new matches | A search-like experience with filtering and grouping | cvENGINE |
 | API and agents | REST API and an MCP server ([details](AGENT-API.md)) | REST APIs | Even |
-| Access control | Organizations, projects, roles (admin, user, audit), TOTP two-step sign-in, an IP allowlist, and an audit log | Team enrollment, SSO (SAML and OIDC), and scoped runs | ProjectDiscovery |
+| Access control | Organizations, projects, roles (admin, user, audit), TOTP two-step sign-in, single sign-on with any OpenID Connect provider (no SAML), API keys scoped to findings work with a read limit, an IP allowlist, and an audit log with a retention you set | Team enrollment, SSO (SAML and OIDC), and scoped runs | ProjectDiscovery |
 | Notifications | Slack, Discord, Telegram, and Lark | Slack, Teams, email, and webhooks | Even |
 | Ticketing | Not supported | Jira | ProjectDiscovery |
 | Reports | A one-click PDF of a project, a host or an organization, laid out like a penetration test report: executive summary, a numbered summary of findings by severity, one write-up per serious issue with every affected host, its evidence, the exact check and fix status, then the method and its limits and appendices ([details](FRONTEND.md#pdf-reports)). Not a compliance or audit-framework report. | Per-scan export as JSONL, CSV, and PDF, from a [January 2024 changelog entry](https://projectdiscovery.featurebase.app/en/changelog/v056-export-early-templates-and-new-teams-tier). The current pricing and docs pages read for this page do not describe reports, so what a report holds today is not verified. | Not compared |

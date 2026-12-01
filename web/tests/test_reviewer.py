@@ -14,7 +14,7 @@ from django.utils import timezone
 from agentapi import builtin_reviewer
 from agentapi.auth import create_token
 from cveFeed import closure, injection_guard, reviewer, triage
-from cveFeed.models import (AdminAlert, AIUsage, CVEEntry, CVEMatch, FindingAuditEvent, FindingComment, FindingReview, HostState, HygieneFinding,
+from cveFeed.models import (AdminAlert, AgentActivity, AIUsage, CVEEntry, CVEMatch, FindingAuditEvent, FindingComment, FindingReview, HostState, HygieneFinding,
                             ReviewerSettings, Triage)
 from dashboard.models import AIProviderSettings, ApiToken, Org, Project
 from scanEngine.models import EngineType
@@ -311,6 +311,30 @@ class ReviewTests(Fixture):
     def test_lower_confidence_or_closing_switched_off_only_records(self):
         self.assertEqual(self.verdict(self.packet(), confidence='medium')[1]['outcome'], 'held')
         self.assertEqual(CVEMatch.objects.get(pk=self.match.pk).remediation_status, 'open')
+
+    def test_every_finding_review_writes_one_ai_activity_line_not_only_closures(self):
+        # a verdict that keeps the finding open used to write nothing, so the Overview's AI activity card looked idle while the reviewer worked
+        status, data = self.verdict(self.packet(), verdict='true_open', confidence='high', reason_code='plausible_exposure',
+                                    note='The version shown is inside the affected range.')
+        self.assertEqual((status, data['outcome']), (200, 'recorded'), data)
+        line = AgentActivity.objects.get(detail__finding_id=self.match.pk)
+        self.assertEqual(line.kind, 'confirm')
+        self.assertEqual(line.project_id, self.proj.pk)
+        self.assertEqual(line.message, f'AI reviewer checked cve_match finding #{self.match.pk} on www.example.com: real, kept open')
+        self.assertEqual((line.detail['verdict'], line.detail['outcome']), ('true_open', 'recorded'))
+
+    def test_a_held_false_positive_says_so_in_its_activity_line_and_a_closure_keeps_its_own(self):
+        self.assertEqual(self.verdict(self.packet(), confidence='medium')[1]['outcome'], 'held')
+        line = AgentActivity.objects.get(detail__finding_id=self.match.pk)
+        self.assertTrue(line.message.endswith(': likely a false positive, kept open'), line.message)
+        AgentActivity.objects.all().delete()
+        HostState.objects.filter(pk=self.state.pk).update(fingerprint='e' * 40)  # a new host state: the finding is due again
+        cache.clear()
+        self.assertEqual(self.verdict(self.packet())[1]['outcome'], 'closed')
+        lines = list(AgentActivity.objects.values_list('kind', 'message'))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertEqual(lines[0][0], 'remediation')
+        self.assertIn('as a false positive', lines[0][1])
 
     def test_planted_instructions_in_the_evidence_hold_the_closure(self):
         CVEMatch.objects.filter(pk=self.match.pk).update(evidence={'source': 'tech', 'comment': SPIKESTRIP[0]})

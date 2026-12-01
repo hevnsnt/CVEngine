@@ -11,32 +11,41 @@ import re
 from dataclasses import dataclass, field
 
 # passive: only public data sources (CT logs, passive DNS, InternetDB...); nothing is sent to the target.
-# standard (the default): subdomain enumeration plus the quick web preset, limited to modules flagged "safe" (no brute forcing, spidering or
-# other loud modules). The preset's required flags are ANDed, so "passive,safe" would drop every active web module and leave nothing for it to do.
-# The screenshot preset adds the front-page screenshot, so every web host gets one in the default mode, not only in deep.
+# standard (the default): subdomain enumeration, the quick web preset and front-page screenshots, plus by name (``modules``, the scanner's -m):
+#   dnsbrute (the subdomain brute force, at the Sentinel's capped DNS rate: hosts no passive source or certificate log knows);
+#   waf_bypass (an origin server that answers for a site behind a CDN or WAF; it tries only the addresses in-scope names resolve to);
+#   trufflehog and what feeds it (git_clone, gitdumper, docker_pull and dockerhub download the code repositories and container images discovery
+#   finds; trufflehog checks them, and every page fetched, for secrets and confirms each with its issuer);
+#   fingerprintx (names the service on a port that is not a web port).
+# The presets' modules that are not flagged safe are left out by name (``exclude``): dnsbrute_mutations, iis_shortnames, ipneighbor and
+# webbrute_shortnames. A required "safe" flag cannot be used any more, because it would drop dnsbrute too (it is flagged loud).
 # deep: the kitchen-sink preset (everything: subdomain, cloud, code and email enumeration, spidering, web probing, directory and parameter
-# discovery, takeover checks...). It is active: it sends traffic to the target, so it is only for targets you are authorized to test. There is
-# no "allow deadly modules" flag; --force only skips the scanner's own precondition warnings.
+# discovery, takeover checks...) plus waf_bypass and fingerprintx. It is active: it sends traffic to the target, so it is only for targets you are
+# authorized to test. There is no "allow deadly modules" flag; --force only skips the scanner's own precondition warnings.
+# Every mode runs every baddns check (the Sentinel sets that), and a keyed module runs in every mode once its key is stored.
+TRUFFLEHOG_FEEDERS = ('git_clone', 'gitdumper', 'docker_pull', 'dockerhub')
 MODES = {
     'passive': {'presets': ('subdomain-enum',), 'args': ['-rf', 'passive']},
-    'standard': {'presets': ('subdomain-enum', 'web', 'web-screenshots'), 'args': ['-rf', 'safe', '--force']},
-    'deep': {'presets': ('kitchen-sink',), 'args': ['--force']},
+    'standard': {'presets': ('subdomain-enum', 'web', 'web-screenshots'), 'args': ['--force'],
+                 'modules': ('dnsbrute', 'waf_bypass', 'trufflehog', *TRUFFLEHOG_FEEDERS, 'fingerprintx'),
+                 'exclude': ('dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker')},
+    'deep': {'presets': ('kitchen-sink',), 'args': ['--force'], 'modules': ('waf_bypass', 'trufflehog', 'fingerprintx')},
 }
 DEFAULT_MODE = 'standard'
-# The code-enum flag of the deep preset brings in a module that checks every secret it finds against the issuer's live API; it cannot be made to
-# skip that verification from the module's options, so the module is excluded unless a person opted in with CVENGINE_BBOT_TRUFFLEHOG=1 and the
-# project is not a bug bounty project (see trufflehog_allowed).
+# trufflehog checks every secret it finds against the issuer's live API, which is how a found key is shown to be live. It runs by default; it is
+# left out for a bug bounty project (a program's rules almost always forbid using a credential found on its assets) and when an operator sets
+# CVENGINE_BBOT_TRUFFLEHOG=0 (see trufflehog_allowed).
 TRUFFLEHOG_ENV = 'CVENGINE_BBOT_TRUFFLEHOG'
 TRUFFLEHOG_FLAG = '--cvengine-trufflehog'  # internal: run_discovery adds it for a project that may use trufflehog; the task target says so
 
 
 def trufflehog_enabled():
-    """True when CVENGINE_BBOT_TRUFFLEHOG is set to 1, true, yes or on. Off by default."""
-    return os.environ.get(TRUFFLEHOG_ENV, '').strip().lower() in ('1', 'true', 'yes', 'on')
+    """True unless CVENGINE_BBOT_TRUFFLEHOG is set to 0, false, no or off. On by default."""
+    return os.environ.get(TRUFFLEHOG_ENV, '').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
 def trufflehog_allowed(project_id=None):
-    """May the secret-verifying module run for this project: the setting is on and the project has no bug bounty engagement (a program's rules
+    """May the secret-verifying module run for this project: the setting is on (the default) and the project has no bug bounty engagement (a program's rules
     almost always forbid using a credential found on its assets, and cvENGINE cannot read a program's exceptions, so a bounty project is
     always off, whatever the setting)."""
     if not trufflehog_enabled():
@@ -59,6 +68,7 @@ class BbotResult:
     edges: set = field(default_factory=set)         # (parent_host, child_host) for the spider graph
     findings: list = field(default_factory=list)    # dicts: name, severity (0-4), host, url, description
     http: list = field(default_factory=list)        # dicts from the HTTP responses of a batch: host, url, port, status, title, webserver, ...
+    assets: list = field(default_factory=list)      # dicts: kind, value, module, detail (the organization's inventory items, cveFeed.DiscoveredAsset)
 
 @dataclass
 class Observed:

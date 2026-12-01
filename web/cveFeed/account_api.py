@@ -8,6 +8,7 @@ from django.core.exceptions import ValidationError
 from django.http import JsonResponse
 from django.db import transaction
 from cvengine.usage_stamps import durable_commit
+from cveFeed.models import AlertPreference
 
 from dashboard.models import ApiToken, OrgMembership, ProjectMembership, UserProfile
 from tenancy import audit, mfa, roles, throttle
@@ -47,6 +48,7 @@ def account_payload(user):
         'bugbounty_enabled': user.is_superuser or bool(profile and profile.bugbounty_enabled),
         'must_change_password': bool(profile and profile.must_change_password),
         'tokens': ApiToken.objects.filter(user=user, revoked=False).count(),
+        'emergency_email': AlertPreference.wants_emergency(user),
         'last_login': user.last_login.isoformat() if user.last_login else None, 'date_joined': user.date_joined.isoformat(),
     }
 
@@ -62,6 +64,10 @@ def update_profile(request):
         raise AccountError(400, 'that does not look like an email address')
     user.first_name = str(data.get('first_name', user.first_name)).strip()[:150]
     user.last_name = str(data.get('last_name', user.last_name)).strip()[:150]
+    if 'emergency_email' in data:  # the emergency emails (cveFeed.emergency_email): on unless the person turns them off
+        if not isinstance(data['emergency_email'], bool):
+            raise AccountError(400, 'emergency_email must be true or false')
+        AlertPreference.objects.update_or_create(user=user, defaults={'emergency_email': data['emergency_email']})
     user.email = email
     user.save(update_fields=['first_name', 'last_name', 'email'])
     return account_payload(user)

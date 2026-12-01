@@ -9,8 +9,10 @@ Start with the [project README](../README.md) for what cvENGINE is and how to in
 | [FRONTEND.md](FRONTEND.md)             | The interface: design system, the left rail, every page and route, the Overview (formerly Live) dashboard, Hosts, Findings, Suppliers, Sentinels, Settings, PDF reports, the rebuilding page, themes, and keyboard shortcuts |
 | [SITUATIONS.md](SITUATIONS.md)         | The Situations page: what needs you, one host at a time, ranked, with a plain narrative, how the rank is decided, and the REST and MCP that give an agent the same answer |
 | [REPORTING.md](REPORTING.md)           | The Reporting page: findings and hosts reports of a project or an organization as PDF or CSV, who may ask for what, and the REST and MCP routes                           |
+| [NOTIFICATIONS.md](NOTIFICATIONS.md)   | Emergency emails: who gets an email when a CVE turns fire on a project's host, the defaults, the hold, the summary and the hourly limit, and how to turn them off |
 | [SEARCH.md](SEARCH.md)                 | Shodan-style search over your inventory: filters, examples, the Shodan equivalents, and saved searches with alerts                                                                        |
 | [FIRE-SMOKE-ICE.md](FIRE-SMOKE-ICE.md) | How cvENGINE rates every CVE and why                                                                                                                                                      |
+| [SECRETS.md](SECRETS.md)               | Exposed secrets: how every found credential is checked, what makes one Fire, what closes as a false positive, the stored value and the one-time re-check |
 | [BUG-BOUNTY.md](BUG-BOUNTY.md)         | The bug bounty page: who may use it, program scope, reports, and submission                                                                                                               |
 | [AI-USAGE.md](AI-USAGE.md)             | AI model usage, tokens, and cost estimates                                                                                                                                                |
 | [AI-DATA.md](AI-DATA.md)               | What each AI job sends, what MCP agents can read, how to send nothing                                                                                                                     |
@@ -44,6 +46,7 @@ Start with the [project README](../README.md) for what cvENGINE is and how to in
 | [DEPLOYMENT.md](DEPLOYMENT.md)         | Ports, HTTPS, proxies and client addresses, AI models, database roles, who the containers run as, backups and restore checks, dev stack, factory reset, uninstall |
 | [HOSTING-ONLINE.md](HOSTING-ONLINE.md) | Putting an install on the Internet under a real name: DNS, Let's Encrypt, Cloudflare, a Cloudflare Tunnel with no inbound port, your own proxy                   |
 | [CONFIGURATION.md](CONFIGURATION.md)   | Every environment variable: memory, workers, scan windows, Sentinels, AI limits, feeds, retention, PDF reports, access |
+| [OIDC.md](OIDC.md)                     | Single sign-on with Google, Microsoft Entra ID, Okta or any OpenID Connect provider: setup, the checks, account linking, the break-glass sign-in |
 | [UPDATES.md](UPDATES.md)               | Automatic deployment, in-app approval, and the manual updater                                                          |
 | [UPGRADE.md](UPGRADE.md)               | Moving an older install to the current release: the 1.4.2 to 1.5.0 notes, rolling back, and the older notes             |
 | [1.5-OPERATOR-NOTES.md](1.5-OPERATOR-NOTES.md) | What an operator must know when updating to 1.5.0: before you update, what the update does, the host proxy step, scanning changes, new settings |

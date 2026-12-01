@@ -459,7 +459,7 @@ services:
   # else of the stack (not PostgreSQL, not Redis). The Tailscale sidecar joins this container's namespace, and the host network and macvlan overlays
   # (docker-compose.hostnet.yml, docker-compose.macvlan.yml) move this container, not celery. Nothing connects to it.
   scanner:
-    image: "${CVENGINE_SCANNER_IMAGE:-${CVENGINE_SCANNER_ROLLBACK_IMAGE:-ghcr.io/hevnsnt/cvengine-sentinel@sha256:5fa3998d3d93c6b70942ea87b53502b19f40bf0c5163b2c201f996776c4618c7}}"
+    image: "${CVENGINE_SCANNER_IMAGE:-${CVENGINE_SCANNER_ROLLBACK_IMAGE:-ghcr.io/hevnsnt/cvengine-sentinel@sha256:e3316aac08b9b6707565a2d878d302ed809b9038bd98ebe98aa11ffa9f872e16}}"
     pull_policy: "${CVENGINE_SCANNER_PULL_POLICY:-missing}"
     restart: unless-stopped
     init: true
@@ -486,8 +486,8 @@ services:
       - SYS_CHROOT
       - "${CVENGINE_SCANNER_EXTRA_CAP:-SYS_CHROOT}"
     # Chromium's sandbox for the web screenshots (kind web_screenshot, docs/PIPELINE.md, "Web screenshots") needs user namespaces, which Docker's default
-    # seccomp profile refuses. This is Playwright's own profile for running Chromium with its sandbox in Docker (Docker's default plus clone, setns and
-    # unshare), vendored unchanged from microsoft/playwright v1.64.1 (see THIRD-PARTY.md). The browser runs in this container and nowhere else; without
+    # seccomp profile refuses. The profile is Docker's current default (config/seccomp/moby-default.json, vendored unchanged) plus Playwright's rule
+    # for clone, setns and unshare (see THIRD-PARTY.md), so runc starts this container as it starts any default one (issue #898). The browser runs in this container and nowhere else; without
     # the profile the scanner's sandbox proof fails and it takes no picture, with the reason shown. `make up` and the update scripts recreate this
     # container, so an upgrade applies it with no manual step.
     # On a host whose AppArmor refuses user namespaces (Ubuntu 24.04+, recent Debian and Kali) the browser still cannot start: load
@@ -508,6 +508,9 @@ services:
       CVENGINE_SENTINEL_BUILTIN: "1"
       CVENGINE_SENTINEL_BLOB_FILE: /bootstrap/blob  # the enrollment the server writes (agentapi/builtin_scanner.py); read again whenever it re-enrols
       CVENGINE_SENTINEL_ALLOW_INSECURE: "1"  # it talks to the server over the compose network, in plain http
+      # where nuclei's out-of-band templates call back (docs/CONFIGURATION.md, "Out-of-band checks"): unset, nuclei's public interactsh pool; off, none
+      CVENGINE_INTERACTSH_SERVER: "${CVENGINE_INTERACTSH_SERVER:-}"
+      CVENGINE_INTERACTSH_TOKEN: "${CVENGINE_INTERACTSH_TOKEN:-}"
       HTTPS_PROXY: "${HTTPS_PROXY:-}"
       HTTP_PROXY: "${HTTP_PROXY:-}"
       NO_PROXY: "${NO_PROXY:-},web,localhost,127.0.0.1"  # the server is never reached through a host proxy
