@@ -511,6 +511,8 @@ class EveryRouteTenancyTests(TestCase):
 			by_name['id'] = v['generated_id']
 		if name in ('get_setting', 'change_setting'):
 			by_name['name'] = 'ai'
+		if name == 'list_findings':
+			by_name['ids'] = f"match-{v['match']}"  # a finding key string (cveFeed.alert_links): the victim's match, named directly
 		args = {}
 		for key, spec in props.items():
 			if key not in by_name:
