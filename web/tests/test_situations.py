@@ -259,16 +259,18 @@ class HygieneTierTests(Seeded):
 
 class RankTests(Seeded):
 	def test_the_order(self):
-		# proven (a check's hit, then what a check observed directly: an open database, a takeover-able dangling record); likely and known exploited;
-		# high hygiene (an exposed secret); the other likely; minor
-		self.assertEqual(self.names(), ['proven.sa.test', 'db.sa.test', 'dangling.sa.test', 'likely-kev.sa.test', 'secret.sa.test', 'likely-hot.sa.test',
+		# proven (a check's hit and what a check observed directly: an open database, a takeover-able dangling record), by that finding's own severity
+		# (the critical open database, the high dangling record, then the check's hit on a medium KEV CVE); likely and known exploited; high hygiene
+		# (an exposed secret); the other likely; minor
+		self.assertEqual(self.names(), ['db.sa.test', 'dangling.sa.test', 'proven.sa.test', 'likely-kev.sa.test', 'secret.sa.test', 'likely-hot.sa.test',
 										'hygiene.sa.test'])
 
 	def test_rank_numbers_and_reasons(self):
 		rows = self.api('projects/sa/situations')[1]['results']
 		self.assertEqual([r['rank'] for r in rows], list(range(1, len(rows) + 1)))
-		self.assertEqual(rows[0]['rank_reason'], 'Proven by a check, known exploited, internet-facing')
+		self.assertEqual(rows[0]['rank_reason'], 'Proven by a check, internet-facing')
 		self.assertEqual(rows[1]['rank_reason'], 'Proven by a check, internet-facing')
+		self.assertEqual(rows[2]['rank_reason'], 'Proven by a check, known exploited, internet-facing')
 		self.assertEqual(rows[3]['rank_reason'], 'Likely real, known exploited, internet-facing')
 		self.assertEqual(rows[4]['rank_reason'], 'High-priority hygiene, internet-facing')
 		self.assertEqual(rows[5]['rank_reason'], 'Likely real, internet-facing')
@@ -293,7 +295,7 @@ class RankTests(Seeded):
 		row = [r for r in data['results'] if r['host'] == 'a-inside.sa.test'][0]
 		self.assertTrue(row['internal'])
 		self.assertEqual(row['rank_reason'], 'Likely real, internal')
-		self.assertEqual(names[0], 'proven.sa.test')  # proof still beats everything
+		self.assertEqual(names[0], 'db.sa.test')  # proof (here an open database seen directly) still beats everything
 
 	def test_a_heat_set_by_hand_is_respected(self):
 		Triage.objects.filter(match=self.m_proven).update(heat_override='ice', heat_override_reason='tested, not exploitable')
