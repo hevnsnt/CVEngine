@@ -1191,6 +1191,7 @@ def ops_checks(now=None, templates_release=None, _out=None):
     if waited >= SENTINEL_FAILED_PROBLEM and restarting:
         checks.append(_restarting('sentinel_waiting', 'Sentinel tasks are waiting for a free slot'))
     elif waited >= SENTINEL_FAILED_PROBLEM:
+        from agentapi import sentinel_policy
         recent = held_rows.filter(finished_at__gte=now - timedelta(hours=3)).count()
         earlier = waited - recent
         queued_now = SentinelTask.objects.filter(status='queued').count()
@@ -1221,8 +1222,8 @@ def ops_checks(now=None, templates_release=None, _out=None):
             advice = (f'Work is falling behind: waits grew from {earlier} in the earlier three hours to {recent} in the latest three, and the queue holds '
                       f'{queued_now} against {slots} slots. Add a Sentinel, or give the ones you have more slots.')
         elif saturated:
-            advice = (f'The Sentinels are at capacity: {waited} of {waited + completed} tasks ({share_waited * 100:.0f}%) found no free slot in six hours '
-                      f'({earlier} then {recent}, so it is not getting worse). Nothing is broken; raise the slot count of a Sentinel or bring another online '
+            advice = (f'The Sentinels are at capacity: {waited} of {waited + completed} tasks, {share_waited * 100:.0f}%, found no free slot in six hours, '
+                      f'{earlier} then {recent}, so it is not getting worse. Nothing is broken; raise the slot count of a Sentinel or bring another online '
                       'if you want this work done sooner.')
         elif growing:
             advice = f'Waits grew ({earlier} then {recent}) but only {queued_now} are queued against {slots} slots, so work is not falling behind.'
@@ -1234,8 +1235,9 @@ def ops_checks(now=None, templates_release=None, _out=None):
         # with no Sentinel live nothing is being done at all: that is a problem (a warning, not a note); with Sentinels live it is back-pressure, a note
         checks.append(_check('sentinel_waiting', 'warning' if fleet['live_sentinels'] else 'problem',
                              'Sentinels are not claiming work' if not_claiming else 'Sentinel tasks are waiting for a free slot',
-                             f"{waited} task(s) waited for a Sentinel slot in the last six hours ({', '.join(str(r['n']) + ' ' + r['kind'] for r in held[:5])}); "
-                             f'their targets stay due and are asked again. {where} {advice}', facts,
+                             f"{waited:,} task{'s' if waited != 1 else ''} waited for a Sentinel slot in the last six hours: "
+                             f"{', '.join(str(r['n']) + ' ' + sentinel_policy.label(r['kind']) for r in held[:5])}. Their targets stay due and are asked again. "
+                             f'{where} {advice}', facts,
                              severity='info' if fleet['live_sentinels'] and not not_claiming else 'warning'))
     else:
         # fewer waits than the threshold in six hours is a verdict too: without this 'ok' an alert raised by a burst (the first scan of a new server,

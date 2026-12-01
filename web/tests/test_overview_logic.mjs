@@ -122,6 +122,12 @@ test('the small words', () => {
 test('a row opens a host or a situations page of a project and nothing else', () => {
   assert.equal(rowHref('/cve/a/hosts/?host=x.example.com'), '/cve/a/hosts/?host=x.example.com');
   assert.equal(rowHref('/cve/a/situations/'), '/cve/a/situations/');
+  // a Fix first line opens the finding it names: its own anchor, or the Findings list of a folded row with the lead finding open
+  assert.equal(rowHref('/cve/a/vulns/#hygiene-12'), '/cve/a/vulns/#hygiene-12');
+  assert.equal(rowHref('/cve/a/vulns/#match-3'), '/cve/a/vulns/#match-3');
+  assert.equal(rowHref('/cve/a/vulns/?ids=match-1%2Cmatch-3&status=all&group=none#match-1'), '/cve/a/vulns/?ids=match-1%2Cmatch-3&status=all&group=none#match-1');
+  assert.equal(rowHref('/cve/a/secrets/?open=4'), '/cve/a/secrets/?open=4');
+  assert.equal(rowHref('/cve/a/vulns/#x"onmouseover'), '');
   assert.equal(rowHref('https://evil.example/'), '');
   assert.equal(rowHref('javascript:alert(1)'), '');
 });

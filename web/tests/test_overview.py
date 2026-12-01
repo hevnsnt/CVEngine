@@ -131,10 +131,13 @@ class SentinelLineTests(SimpleTestCase):
         self.assertEqual(overview.sentinel_line_text(0, 0, 0), 'No Sentinel is live')
 
 
-def row(host, action, project='a', lead='likely', rank=1, **kw):
+def row(host, action, project='a', lead='likely', rank=1, fix_id=None, kind='match', **kw):
+    fix = {'kind': kind, 'id': fix_id or rank, 'label': overview.action_label(action), 'text': 'CVE-2026-1 in OpenSSH 8.9, known to be exploited.',
+           'text_full': 'CVE-2026-1 in OpenSSH 8.9, known to be exploited.',
+           'link': f"/cve/{project}/{'secrets' if kind == 'secret' else 'vulns'}/#{kind}-{fix_id or rank}"}
     return {'rank': rank, 'host': host, 'project': project, 'project_name': project.upper(), 'first_action': action, 'lead': lead, 'internal': False,
             'host_link': f'/cve/{project}/hosts/?host={host}', 'headline': '', 'counts': {'proven': 0, 'likely': 1, 'hygiene': 0, 'exposure': 0, 'minor': 0},
-            'findings': [{'title': 'CVE-2026-1', 'known_exploited': True}], **kw}
+            'findings': [{'title': 'CVE-2026-1', 'known_exploited': True}], 'fix': fix, **kw}
 
 
 class FixFirstTests(SimpleTestCase):
@@ -143,33 +146,71 @@ class FixFirstTests(SimpleTestCase):
         rows = [row('vpn.x.org', action, rank=1), row('other.y.org', 'Update Sudo (fixes CVE-2025-32463)', project='b', rank=2), row('mail.x.org', action, rank=3),
                 row('test.x.org', action, rank=4), row('same.z.org', action, project='b', rank=5)]
         got = overview.fix_first_groups(rows)
-        self.assertEqual([(g['rank'], g['n']) for g in got], [(1, 3), (2, 1), (5, 1)])  # the project is part of the key
+        # numbered 1, 2, 3 as shown (a folded row takes up ranks 3 and 4): situation_rank keeps the place in the whole ranking
+        self.assertEqual([(g['rank'], g['situation_rank'], g['n']) for g in got], [(1, 1, 3), (2, 2, 1), (3, 5, 1)])  # the project is part of the key
         first = got[0]
-        self.assertEqual((first['title'], first['action'], first['hosts']), ('3 A hosts', 'Update OpenSSH', ['vpn.x.org', 'mail.x.org', 'test.x.org']))
-        self.assertEqual(first['reason'], 'vpn.x.org, mail.x.org and test.x.org all need the same fix: Update OpenSSH (fixes CVE-2026-123158). The same update fixes all three.')
-        # the row names three hosts: its link lists exactly those three on the Hosts page (?names=), not the whole Situations list
-        self.assertEqual(first['link'], overview.hosts_href('a', names='mail.x.org,test.x.org,vpn.x.org', label='3 hosts that need: Update OpenSSH'))
-        self.assertTrue(first['link'].startswith('/cve/a/hosts/?names=mail.x.org%2Ctest.x.org%2Cvpn.x.org&'))
-        self.assertEqual(got[1]['link'], '/cve/b/hosts/?host=other.y.org')
+        self.assertEqual((first['title'], first['also'], first['action'], first['hosts']), ('vpn.x.org', 'and 2 more', 'Update OpenSSH', ['vpn.x.org', 'mail.x.org', 'test.x.org']))
+        self.assertEqual(first['reason'], 'CVE-2026-1 in OpenSSH 8.9, known to be exploited. The same update fixes all three hosts.')
+        self.assertIn('vpn.x.org, mail.x.org and test.x.org', first['reason_full'])
+        # the row links to exactly the finding it asks about on each of its hosts, the first one open, never the Hosts page
+        self.assertEqual(first['link'], '/cve/a/vulns/?ids=match-1%2Cmatch-3%2Cmatch-4&status=all&group=none#match-1')
+        # the other hosts are named, each opening its own copy of the finding
+        self.assertEqual(first['others'], [{'host': 'mail.x.org', 'link': '/cve/a/vulns/#match-3'}, {'host': 'test.x.org', 'link': '/cve/a/vulns/#match-4'}])
+        self.assertEqual(got[1]['others'], [])
+        self.assertEqual(got[1]['link'], '/cve/b/vulns/#match-2')
+        for g in got:
+            self.assertNotIn('/hosts/', g['link'])
 
-    def test_many_hosts_are_listed_by_three_and_counted(self):
-        rows = [row(f'h{i}.x.org', 'Renew the certificate', lead='hygiene', rank=i) for i in range(1, 6)]
+    def test_two_hosts_are_both_never_all_two(self):
+        rows = [row('a.x.org', 'Update nginx (fixes CVE-2099-1)', rank=1), row('b.x.org', 'Update nginx (fixes CVE-2099-1)', rank=2)]
         (g,) = overview.fix_first_groups(rows)
-        self.assertEqual((g['n'], g['action'], g['chip']), (5, 'Renew the certificates', 'Hygiene · high'))
-        self.assertEqual(g['reason'], 'h1.x.org, h2.x.org, h3.x.org and 2 more all need the same fix: Renew the certificate. The same step applies to all five.')
-        self.assertIn('names=h1.x.org%2Ch2.x.org%2Ch3.x.org%2Ch4.x.org%2Ch5.x.org&', g['link'])  # "and 2 more": the link holds all five
-        many = overview.fix_first_groups([row(f'h{i}.x.org', 'Renew the certificate', rank=i) for i in range(overview.LINK_NAMES + 1)])
-        self.assertEqual(many[0]['link'], '/cve/a/situations/')  # too many to list by name
+        self.assertTrue(g['reason'].endswith('The same update fixes both hosts.'), g['reason'])
+        self.assertNotIn('all two', g['reason'] + g['reason_full'])
+        self.assertEqual([overview.all_of(n) for n in (2, 3, 10, 11)], ['both', 'all three', 'all ten', 'all 11'])
+
+    def test_many_hosts_take_the_plural_action(self):
+        rows = [row(f'h{i}.x.org', 'Renew the certificate', lead='hygiene', rank=i, kind='hygiene') for i in range(1, 6)]
+        (g,) = overview.fix_first_groups(rows)
+        self.assertEqual((g['n'], g['action'], g['chip'], g['also']), (5, 'Renew the certificates', 'Fix soon', 'and 4 more'))
+        self.assertTrue(g['reason'].endswith('The same fix applies to all five hosts.'), g['reason'])
+        self.assertEqual(g['link'], '/cve/a/vulns/?ids=hygiene-1%2Chygiene-2%2Chygiene-3%2Chygiene-4%2Chygiene-5&status=all&group=none#hygiene-1')
+
+    def test_a_folded_row_that_cannot_be_named_in_one_list_opens_its_lead_finding(self):
+        rows = [row(f's{i}.x.org', 'Revoke the exposed secret and issue a new one', rank=i, kind='secret') for i in (1, 2)]
+        (g,) = overview.fix_first_groups(rows)
+        self.assertEqual(g['link'], '/cve/a/secrets/#secret-1')
+
+    def test_the_chip_follows_the_rank(self):
+        weak = row('v.x.org', 'Fix Client-initiated TLS renegotiation', lead='proven', kind='hygiene')
+        weak['fix'].update(config=True)
+        bucket = row('b.x.org', 'Block anonymous access: bucket', lead='proven', rank=2, kind='hygiene')
+        bucket['fix'].update(config=False)
+        got = overview.fix_first_groups([weak, bucket])
+        # a confirmed weak setting ranks with hygiene, so it is labelled and styled as hygiene; Proven stays for vulnerabilities and exposures
+        self.assertEqual([(g['chip'], g['lead'], g['chip_kind']) for g in got], [('Confirmed setting', 'hygiene', 'confirmed'), ('Proven', 'proven', 'proven')])
+
+    def test_numbering_is_continuous(self):
+        action = 'Update OpenSSH (fixes CVE-2026-1)'
+        rows = [row('a.x.org', action, rank=1), row('b.x.org', 'Update Sudo', rank=2), row('c.x.org', action, rank=3), row('d.x.org', 'Update PHP', rank=4),
+                row('e.x.org', action, rank=5), row('f.x.org', 'Update Exim', rank=6)]
+        self.assertEqual([g['rank'] for g in overview.fix_first_groups(rows)], [1, 2, 3, 4])
 
     def test_at_most_the_limit_of_rows_but_a_late_host_still_joins_an_early_row(self):
         rows = [row(f'a{i}.x.org', f'Update P{i}', rank=i) for i in range(1, 12)] + [row('late.x.org', 'Update P1', rank=12)]
         got = overview.fix_first_groups(rows, limit=8)
         self.assertEqual(len(got), 8)
         self.assertEqual(got[0]['n'], 2)
+        self.assertEqual([g['rank'] for g in got], list(range(1, 9)))
 
     def test_the_generic_action_is_never_a_group(self):
         rows = [row('a.x.org', 'Look at the open findings'), row('b.x.org', 'Look at the open findings', rank=2)]
         self.assertEqual([g['n'] for g in overview.fix_first_groups(rows)], [1, 1])
+
+    def test_a_row_without_its_fix_reads_its_reason_and_host(self):
+        old = row('o.x.org', 'Update Sudo (fixes CVE-2026-1)')
+        del old['fix']
+        (g,) = overview.fix_first_groups([old])
+        self.assertEqual((g['action'], g['link'], g['reason']), ('Update Sudo', '/cve/a/hosts/?host=o.x.org', 'CVE-2026-1 (known exploited). Internet-facing.'))
 
     def test_one_line_reasons(self):
         base = {'proven': 1, 'likely': 0, 'hygiene': 0, 'exposure': 0, 'minor': 0}
@@ -185,6 +226,78 @@ class FixFirstTests(SimpleTestCase):
     def test_the_button_says_the_action_without_its_cve(self):
         self.assertEqual(overview.action_label('Update nginx (fixes CVE-2099-1)'), 'Update nginx')
         self.assertEqual(overview.action_label('Renew the certificate'), 'Renew the certificate')
+
+
+class FixOfTests(SimpleTestCase):
+    """The lead finding of a row: a short action, one plain sentence, a link straight to that finding (situations.fix_of)."""
+
+    def item(self, kind, pk, title, what='finding', **kw):
+        return {'kind': kind, 'id': pk, 'title': title, 'what': what, **kw}
+
+    def test_every_kind_links_to_its_own_anchor(self):
+        cases = [(self.item('match', 1, 'CVE-2021-41773', 'cve', product='Apache HTTP Server', version='2.4.49'), '/cve/p/vulns/#match-1'),
+                 (self.item('vulnerability', 2, 'Apache Struts RCE'), '/cve/p/vulns/#vulnerability-2'),
+                 (self.item('hygiene', 3, 'Weak cipher suites offered', 'hygiene'), '/cve/p/vulns/#hygiene-3'),
+                 (self.item('vulnerability', 4, 'Open PostgreSQL port', 'database'), '/cve/p/vulns/#vulnerability-4'),
+                 (self.item('hygiene', 5, 'Google Cloud Storage bucket b lists its objects to anyone', 'bucket'), '/cve/p/vulns/#hygiene-5'),
+                 (self.item('secret', 6, 'AWS secret AKIA', 'secret'), '/cve/p/secrets/?open=6')]
+        for item, link in cases:
+            with self.subTest(kind=item['kind'], what=item['what']):
+                fix = situations.fix_of('p', item, 'h.example')
+                self.assertEqual((fix['link'], fix['kind'], fix['id']), (link, item['kind'], item['id']))
+                self.assertFalse(fix['config'])
+                self.assertNotIn('/hosts/', fix['link'])
+
+    def test_short_actions_are_verbs_never_the_title(self):
+        cases = {('match', 'CVE-2099-1', 'cve', 'nginx'): 'Update nginx',
+                 ('match', 'CVE-2099-2', 'cve', 'A product with a very long name indeed'): 'Update the software',
+                 ('hygiene', 'support.principlesyou.com:443 offers 3DES or IDEA ciphers', 'hygiene', ''): 'Disable 3DES and IDEA',
+                 ('hygiene', 'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed on vpn2.x.com:443', 'hygiene', ''): 'Disable renegotiation',
+                 ('hygiene', 'TLS 1.0 is enabled', 'hygiene', ''): 'Turn off TLS 1.0 and 1.1',
+                 ('hygiene', 'Google Cloud Storage bucket b lists its objects to anyone', 'bucket', ''): 'Make the bucket private',
+                 ('hygiene', 'Certificate expired', 'cert_expired', ''): 'Renew the certificate',
+                 ('vulnerability', 'Open MySQL port', 'database', ''): 'Close the database port',
+                 ('vulnerability', 'Some scanner finding', 'finding', ''): 'See how to fix',
+                 ('secret', 'GitHub token', 'secret', ''): 'Revoke the secret'}
+        for (kind, title, what, product), label in cases.items():
+            with self.subTest(title=title):
+                got = situations.fix_label(self.item(kind, 1, title, what, product=product))
+                self.assertEqual(got, label)
+                self.assertLessEqual(len(got), situations.FIX_LABEL_MAX)
+                self.assertNotIn(title, got)
+
+    def test_a_proven_weak_setting_is_marked_config(self):
+        weak = self.item('hygiene', 1, 'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed on v.x.com:443', 'hygiene', tier=situations.PROVEN, check='tlsa_renegotiation')
+        bucket = self.item('hygiene', 2, 'Bucket b lists its objects to anyone', 'bucket', tier=situations.PROVEN, check='bkt_listing')
+        self.assertEqual([situations.fix_of('p', i)['config'] for i in (weak, bucket)], [True, False])
+
+    def test_the_sentence_names_the_finding_without_the_host_the_row_names(self):
+        text, _full = situations.fix_text(self.item('hygiene', 1, 'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed on vpn2.x.com:443', 'hygiene'), 'vpn2.x.com')
+        self.assertEqual(text, 'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed.')
+        text, _full = situations.fix_text(self.item('hygiene', 1, 'support.x.com:443 offers 3DES or IDEA ciphers', 'hygiene'), 'support.x.com')
+        self.assertEqual(text, 'Offers 3DES or IDEA ciphers.')
+        text, _full = situations.fix_text(self.item('hygiene', 1, 'Certificate for billing.x.com:443 expired 12 days ago', 'cert_expired'), 'billing.x.com')
+        self.assertEqual(text, 'Certificate expired 12 days ago.')
+        text, _full = situations.fix_text(self.item('match', 1, 'CVE-2021-41773', 'cve', product='Apache HTTP Server', version='2.4.49', kev=True))
+        self.assertEqual(text, 'CVE-2021-41773 in Apache HTTP Server 2.4.49, known to be exploited.')
+
+    def test_a_long_sentence_is_cut_at_a_word_and_kept_whole_for_the_tooltip(self):
+        title = 'An extremely long finding title that goes on and on about the configuration of a server ' * 3
+        text, full = situations.fix_text(self.item('vulnerability', 1, title))
+        self.assertLessEqual(len(text), situations.FIX_TEXT_MAX)
+        self.assertTrue(text.endswith('\u2026'), text)
+        self.assertTrue(full.startswith(text[:-1].rstrip()), (text, full))
+        self.assertIn(text[:-1].split()[-1], full.split())  # the last word shown is a whole word of the title
+        self.assertEqual(situations.shorten('Bucket b lists its objects (name guess, ownership unconfirmed) here', 40), 'Bucket b lists its objects\u2026')
+
+    def test_the_bucket_title_loses_the_ownership_hedge(self):
+        r = {'pk': 9, 'title': 'Google Cloud Storage bucket principles-static lists its objects to anyone (name guess, ownership unconfirmed)', 'tier': situations.PROVEN,
+             'sev': 2, 'first': None, 'check_name': 'bkt_listing'}
+        item = situations._hygiene_item(r)
+        self.assertEqual(item['title'], 'Google Cloud Storage bucket principles-static lists its objects to anyone')
+        fix = situations.fix_of('p', item, 'principles-static.storage.googleapis.com')
+        self.assertEqual((fix['label'], fix['text'], fix['link']),
+                         ('Make the bucket private', 'Google Cloud Storage bucket principles-static lists its objects to anyone.', '/cve/p/vulns/#hygiene-9'))
 
 
 def entry(cve, product='PHP', matched=(), unknown=(), cvss=9.2, source='kev', kev_added='2026-11-20', title=None, summary='A first sentence. A second one.', **kw):
@@ -538,11 +651,15 @@ class SummaryTests(Fixture):
         # proven first, then the two PHP hosts that share a fix as one row, then the hygiene host
         self.assertEqual([(r['title'], r['n'], r['lead']) for r in ff['rows']][0], ('proven.sa.test', 1, 'proven'))
         folded = next(r for r in ff['rows'] if r['n'] == 2)
-        self.assertEqual((folded['title'], folded['lead']), ('2 A hosts', 'likely'))
+        self.assertEqual((folded['also'], folded['lead']), ('and 1 more', 'likely'))
         self.assertTrue(folded['action'].startswith('Update nginx'))
+        self.assertTrue(folded['reason'].endswith('The same update fixes both hosts.'), folded['reason'])
         cert = next(r for r in ff['rows'] if r['title'] == 'cert.sa.test')
-        self.assertEqual((cert['chip'], cert['action']), ('Hygiene · high', 'Renew the certificate'))
-        self.assertLess([r['title'] for r in ff['rows']].index('2 A hosts'), [r['title'] for r in ff['rows']].index('cert.sa.test'))  # likely and known exploited, then the hygiene slip
+        self.assertEqual((cert['chip'], cert['action']), ('Fix soon', 'Renew the certificate'))
+        self.assertLess(ff['rows'].index(folded), ff['rows'].index(cert))  # likely and known exploited, then the hygiene slip
+        self.assertEqual([r['rank'] for r in ff['rows']], list(range(1, len(ff['rows']) + 1)))
+        for r in ff['rows']:  # every line opens the finding it names, never the host page
+            self.assertRegex(r['link'], r'^/cve/[-\w]+/(vulns|hygiene|secrets)/.*(#(match|vulnerability|hygiene)-\d+|open=\d+)$')
         self.assertEqual(data['status']['headline'], '1 host has a confirmed vulnerability, and 2 more likely have one and need review.')
         self.assertEqual(data['status']['pill'], 'Needs you now')
         self.assertEqual(ff['total'], len(situations.ranked([self.pa.pk])[0]))

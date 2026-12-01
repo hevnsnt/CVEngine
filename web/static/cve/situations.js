@@ -24,6 +24,13 @@ function findingNode(f) {
 export function detailNode(r, { onMore } = {}) {
   const box = el("div", "sit-detail");
   box.append(el("p", "sit-narrative", r.narrative));
+  // the first thing to do, as a link straight to the finding it is about (never the host page)
+  const fix = r.fix && safeLink(r.fix.link);
+  if (fix) {
+    const line = el("p", "sit-fix");
+    line.append(el("a", "btn sm", r.fix.label, { href: fix }), " ", el("span", "note", r.fix.text, r.fix.text_full !== r.fix.text ? { title: r.fix.text_full } : {}));
+    box.append(line);
+  }
   box.append(el("p", "note", `Why it is here: ${r.rank_reason}.`));
   const list = el("ul", "sit-findings");
   (r.findings || []).forEach((f) => list.append(findingNode(f)));

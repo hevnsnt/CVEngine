@@ -1587,7 +1587,11 @@ function renderFinding(d, cfg, row) {
   // the detail has no cve_id of its own; a match's list row carries its CVE, else its title starts with the id
   const cveId = d.kind === "match" ? (row && row.cve && row.cve.cve_id) || (d.title || "").split(" ")[0] : "";
   const head = el("div", "host-head");
-  head.append(el("h2", "host-title", d.title), copyButton(() => location.href, "link to this finding", "link"));
+  // the bucket check's hedge on a bucket it found by guessing the name is quiet context under the title, not part of it (cveFeed.situations.OWNERSHIP_HEDGE)
+  const hedge = /\s*\((?:name guess, )?ownership unconfirmed\)\s*$/i;
+  const guessed = hedge.test(d.title || "");
+  head.append(el("h2", "host-title", guessed ? d.title.replace(hedge, "") : d.title), copyButton(() => location.href, "link to this finding", "link"));
+  if (guessed) head.append(el("p", "note finding-owner-note", "Found by guessing the bucket name from your domain: check that it is yours."));
   const detailAge = agingOf(row || {});
   // the heat it shows on its host (a heat a person set wins; the tooltip says who and why), for a CVE match or a scanner finding
   let heatChip = d.heat ? heatBadge(d.heat, d.heat_reason) : null;

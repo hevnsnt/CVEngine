@@ -115,7 +115,7 @@ class QueueTests(CapacityBase):
                 mock.patch('cveFeed.activity.log', wraps=activity.log) as log:
             out = self.dispatch(timeout=120)
         self.assertEqual(out, RESULT)  # well past the 8 s claim timeout: the queue budget, not the claim timeout, governed the wait
-        self.assertIn('Queued openvas work', log.call_args_list[0].args[1])
+        self.assertIn('Queued the OpenVAS scan', log.call_args_list[0].args[1])
         self.assertIn('Sentinel slot', log.call_args_list[0].args[1])
 
     def test_the_queue_budget_ending_leaves_the_targets_due_and_says_no_slot_freed_up(self):

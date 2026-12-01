@@ -168,20 +168,44 @@ if (root) {
   }
 
   // --- fix first ----------------------------------------------------------------------
-  const CHIP = { proven: "proven", likely: "likely", hygiene: "hygiene", exposure: "exposure", minor: "minor" };
+  const CHIP = { proven: "proven", likely: "likely", confirmed: "confirmed", hygiene: "hygiene", exposure: "exposure", minor: "minor" };
+  // One line of Fix first, on one grid so every line lines up: the number, the host (a link to the finding), the tier, one sentence that names the
+  // finding, and one action of the same shape on every line. Both links open the exact finding the line asks about, never the host page.
   function fixRow(r) {
     const li = el("li", "ov-fix-row");
     li.append(el("span", "ov-rank", String(r.rank), { "aria-hidden": "true" }));
-    const mid = el("div", "ov-fix-mid");
-    const head = el("div", "ov-fix-head");
     const href = rowHref(r.link);
-    head.append(href ? el("a", "ov-fix-host", r.title, { href }) : el("span", "ov-fix-host", r.title));
-    head.append(el("span", `ov-chip ${CHIP[r.lead] || ""}`, r.chip));
-    if (all && r.project_name) head.append(el("span", "ov-fix-project", r.project_name));
-    if (r.internal) head.append(el("span", "ov-fix-project", "internal"));
-    mid.append(head, el("span", "ov-fix-reason", r.reason));
-    li.append(mid);
-    if (href) li.append(el("a", "btn ghost sm ov-fix-action", r.action, { href }));
+    const main = el("div", "ov-fix-main");
+    const head = el("div", "ov-fix-head");
+    const hostAttrs = { title: (r.hosts && r.hosts.length ? r.hosts : [r.title]).join(", ") };  // the whole name, should a phone cut it
+    head.append(href ? el("a", "ov-fix-host", r.title, { href, ...hostAttrs }) : el("span", "ov-fix-host", r.title, hostAttrs));
+    if (all && r.project_name) head.append(el("span", "ov-fix-tag", r.project_name));
+    if (r.internal) head.append(el("span", "ov-fix-tag", "internal"));
+    // a folded line names its other hosts on a quiet line of their own, each a link to that host's copy of the finding
+    const others = (r.others || []).filter((o) => o && o.host);
+    if (others.length) {
+      const also = el("span", "ov-fix-others");
+      also.append("Also ");
+      others.forEach((o, i) => {
+        const to = rowHref(o.link);
+        also.append(to ? el("a", "ov-fix-other", o.host, { href: to }) : el("span", "", o.host));
+        if (i < others.length - 2) also.append(", ");
+        else if (i === others.length - 2) also.append(" and ");
+      });
+      head.append(also);
+    } else if (r.also) head.append(el("span", "ov-fix-also", r.also, hostAttrs));
+    const line = el("p", "ov-fix-reason", null, r.reason_full && r.reason_full !== r.reason ? { title: r.reason_full } : {});
+    // a CVE id never breaks at its hyphens
+    String(r.reason || "").split(/(CVE-\d{4}-\d+)/).forEach((part, i) => part && line.append(i % 2 ? el("span", "ov-nowrap", part) : part));
+    if (r.more) line.append(" ", el("span", "ov-fix-more", `${r.more} more on this host`));
+    main.append(head, line);
+    // the tier and the action stack in one column that starts on the host line, so every row's badge and button sit at the same height
+    const side = el("div", "ov-fix-side");
+    side.append(el("span", `ov-chip ${CHIP[r.chip_kind || r.lead] || ""}`, r.chip));
+    // the first line's action is the one filled button of the card: the most important thing first
+    const cls = r.rank === 1 ? "ov-fix-action primary" : "ov-fix-action";
+    side.append(href ? el("a", cls, r.action, { href }) : el("span", cls, r.action));
+    li.append(main, side);
     return li;
   }
   function paintFix(f) {

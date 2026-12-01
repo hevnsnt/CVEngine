@@ -79,7 +79,7 @@ TIER_PHRASE = {PROVEN: 'Proven by a check', LIKELY: 'Likely real', HYGIENE: 'Hig
 LIST_ITEMS = 12  # items of one host a list row carries
 DETAIL_ITEMS = 200  # items of one host the detail carries
 TEXT_MAX = 160  # characters of any text that came from a scan
-TITLE_MAX = 90
+TITLE_MAX = 160  # a finding title; a surface with less room shortens it at a word boundary (shorten)
 HEAT_NAMES = {rank: name for name, rank in HEAT_RANK.items()}
 
 # hygiene findings that are an open service (cveFeed.cleartext, cveFeed.tailscale_checks), not a configuration slip
@@ -201,6 +201,26 @@ def clean(value, limit=TEXT_MAX):
     white space one space, at most ``limit`` characters. Everything a scan wrote that reaches a narrative goes through here."""
     text = _SPACES.sub(' ', _CONTROL.sub(' ', str(value or ''))).strip()
     return text[:limit].rstrip()
+
+
+def shorten(value, limit):
+    """``value`` as one clean line of at most ``limit`` characters, cut at a word boundary and ended with an ellipsis when it is longer, never inside a
+    word or inside a bracket it opened ("(name guess, own." was a title cut at a fixed width)."""
+    text = clean(value, 4000)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    space = cut.rfind(' ')
+    if space >= limit // 2:
+        cut = cut[:space]
+    if cut.count('(') > cut.count(')'):
+        cut = cut[:cut.rfind('(')]
+    return cut.rstrip(' ,;:(-') + '\u2026'
+
+
+# The bucket check's hedge on a bucket it found by guessing a name (cveFeed.bucket_scan): ownership is context, shown quietly on the finding itself
+# (report_data._ownership words it), never in a title a list or a headline names the finding by. The exposure was observed either way.
+OWNERSHIP_HEDGE = re.compile(r'\s*\((?:name guess, )?ownership unconfirmed\)\s*$', re.I)
 
 
 def product(value):
@@ -759,7 +779,7 @@ def _windowed(kind, qs, wanted, cap, extra_order=()):
 
 
 def _item(kind, pk, title, tier, sev, heat, first, what, **extra):
-    return {'kind': kind, 'id': pk, 'title': clean(title, TITLE_MAX) or kind, 'tier': tier, 'severity_n': sev or 0, 'heat_n': heat or 0, 'first': first,
+    return {'kind': kind, 'id': pk, 'title': shorten(title, TITLE_MAX) or kind, 'tier': tier, 'severity_n': sev or 0, 'heat_n': heat or 0, 'first': first,
             'what': what, **extra}
 
 
@@ -778,7 +798,7 @@ def _vulnerability_item(r):
 def _hygiene_item(r):
     what = (HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == HYGIENE else 'admin' if r['tier'] == EXPOSURE
             else OBSERVED_HYGIENE.get(r['check_name'], 'hygiene') if r['tier'] == PROVEN else 'hygiene')
-    return _item('hygiene', r['pk'], r['title'], r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'])
+    return _item('hygiene', r['pk'], OWNERSHIP_HEDGE.sub('', r['title'] or ''), r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'])
 
 
 def _secret_item(r):
@@ -971,9 +991,111 @@ def narrative(g, items):
 def _link(slug, item):
     if item['kind'] == 'secret':
         return f"/cve/{slug}/secrets/?open={item['id']}"
-    if item['kind'] == 'hygiene':
-        return f"/cve/{slug}/hygiene/#hygiene-{item['id']}"
+    # a hygiene finding opens on the Findings page too: the Hygiene page is a table that cannot open one finding by its anchor
     return f"/cve/{slug}/vulns/#{item['kind']}-{item['id']}"
+
+
+# ----------------------------------------------------------------------------------------------------------------- the fix of one finding
+
+FIX_TEXT_MAX = 110  # characters of the one-line sentence that names a row's lead finding (the Fix first card, the email)
+FIX_LABEL_MAX = 24  # characters of a short action; a longer product name reads "Update the software"
+
+
+def _has(text, word):
+    return re.search(r'(?<![a-z0-9])' + re.escape(word) + r'(?![a-z0-9])', text) is not None
+
+
+# What to do about configuration hygiene, from the words of the finding's title (the words ``CONFIG_HYGIENE_WORDS`` classes it by): the first match wins.
+_CONFIG_ACTIONS = (
+    (('renegotiation', 'cve-2009-3555', 'cve-2011-1473'), 'Disable renegotiation'),
+    (('rc4', 'cve-2013-2566', 'cve-2015-2808'), 'Disable RC4'),
+    (('export cipher', 'export-grade', 'cve-2015-0204', 'cve-2015-4000'), 'Disable export ciphers'),
+    (('sweet32', 'cve-2016-2183', 'cve-2016-6329'), 'Disable 3DES'),
+    (('poodle', 'sslv3', 'ssl 3.0', 'sslv2', 'ssl 2.0', 'deprecated ssl', 'cve-2014-3566', 'cve-2014-8730'), 'Turn off SSL'),
+    (('tlsv1.0', 'tlsv1.1', 'tls 1.0', 'tls 1.1', 'deprecated tls', 'beast', 'cve-2011-3389'), 'Turn off TLS 1.0 and 1.1'),
+    (('lucky thirteen', 'lucky13', 'lucky 13', 'cve-2013-0169'), 'Disable CBC ciphers'),
+    (('breach', 'http compression', 'cve-2013-3587'), 'Disable HTTP compression'),
+    (('crime', 'tls compression', 'cve-2012-4929'), 'Disable TLS compression'),
+    (('trace', 'track', 'debugging methods', 'cve-2003-1567', 'cve-2004-2320', 'cve-2010-0386'), 'Disable HTTP TRACE'),
+    (('weak cipher', 'cipher suites', 'cipher suite'), 'Remove weak ciphers'),
+    (('hsts',), 'Turn on HSTS'),
+    (('caa',), 'Add a CAA record'),
+    (('dnssec',), 'Turn on DNSSEC'),
+    (('spf', 'dmarc', 'dkim'), 'Publish SPF and DMARC'),
+    (('telnet', 'ftp', 'cleartext'), 'Close the service'),
+    (('certificate',), 'Replace the certificate'),
+)
+
+
+def fix_label(item):
+    """The short action for one finding, a verb and its object ("Update nginx", "Disable 3DES and IDEA", "Make the bucket private"), at most
+    ``FIX_LABEL_MAX`` characters: the button a list shows beside the finding. ``_action`` is the longer phrase the narrative uses."""
+    kind, what = item['kind'], item.get('what')
+    fixed = {'secret': 'Revoke the secret'}.get(kind) or {
+        'database': 'Close the database port', 'dns': 'Remove the DNS record', 'bucket': 'Make the bucket private',
+        'cert_expired': 'Renew the certificate', 'cert_expiring': 'Renew the certificate', 'mail': 'Publish SPF and DMARC',
+        'admin': 'Close the service'}.get(what)
+    if fixed:
+        return fixed
+    text = (item.get('title') or '').lower()
+    weak = [name for name, word in (('3DES', '3des'), ('IDEA', 'idea')) if _has(text, word)]
+    if weak:
+        return f"Disable {' and '.join(weak)}"
+    for words, label in _CONFIG_ACTIONS:
+        if any(_has(text, w) for w in words):
+            return label
+    if kind == 'match':
+        name = item.get('product') or ''
+        return f'Update {name}' if name and len(name) <= FIX_LABEL_MAX - 7 else 'Update the software'
+    return 'See how to fix'
+
+
+def _drop_host(text, names):
+    """``text`` without the host the row names already: "on host:443" or "for host:443" inside it, "host:443 " at its start."""
+    for name in sorted(names, key=len, reverse=True):
+        port = r'(?::\d+)?'
+        text = re.sub(r'\s+(?:on|for)\s+' + re.escape(name) + port + r'(?=[\s,.;:)]|$)', '', text, flags=re.I)
+        text = re.sub(r'^' + re.escape(name) + port + r':?\s+', '', text, flags=re.I)
+    return ' '.join(text.split()).strip(' ,;:')
+
+
+def fix_text(item, host=''):
+    """One plain sentence naming one finding: "CVE-2021-41773 in Apache HTTP Server 2.4.49, known to be exploited.", a scanner finding's or a
+    hygiene finding's own title (without the host the row names already). ``(sentence, full)``: ``sentence`` is cut at a word boundary to
+    ``FIX_TEXT_MAX`` characters, ``full`` the whole sentence for a tooltip."""
+    kind, title = item['kind'], item.get('title') or ''
+    if kind == 'match':
+        product_ = ' '.join(x for x in (item.get('product') or '', item.get('version') or '') if x)
+        text = f'{title} in {product_}' if product_ else title
+        if item.get('kev'):
+            text += ', known to be exploited'
+    elif kind == 'secret':
+        text = f'Exposed {title}'
+    else:
+        if kind == 'vulnerability':
+            from cveFeed.report_data import finding_title
+            text = finding_title(title)
+        else:
+            text = title
+        text = _drop_host(text, {n.split(':')[0].lower() for n in (host, item.get('on') or '') if n})
+    text = clean(text, 400).rstrip(' .')
+    if not text:
+        text = 'An open finding'
+    text = text[:1].upper() + text[1:]
+    full = f'{text}.'
+    short = shorten(full, FIX_TEXT_MAX)
+    return short, full
+
+
+def fix_of(slug, item, host=''):
+    """``{kind, id, label, text, text_full, link, config}`` for a row's lead finding: what to do (``fix_label``), the sentence that names it (``fix_text``),
+    the link that opens exactly that finding (``_link``), and whether it is a proven configuration weakness (``config``: it ranks with hygiene, see
+    ``is_config_hygiene``). None when the row has no finding."""
+    if not item:
+        return None
+    text, full = fix_text(item, host)
+    config = item.get('tier') == PROVEN and is_config_hygiene(item['kind'], item.get('title') or '', item.get('check') or '')
+    return {'kind': item['kind'], 'id': item['id'], 'label': fix_label(item), 'text': text, 'text_full': full, 'link': _link(slug, item), 'config': bool(config)}
 
 
 def _host_link(slug, rep, shown):
@@ -995,6 +1117,7 @@ def _row(g, items, rank, slug, project_name, cap):
         'criticality': g.get('criticality', 'unknown'),
         'headline': clean(_headline(g['lead'], items, g['n']), 200), 'rank_reason': g['reason'], 'counts': g['counts'], 'lead': TIER_NAMES[g['lead']],
         'first_action': clean(_action(items[0]) if items else 'Look at the open findings', 200), 'narrative': narrative(g, items),
+        'fix': fix_of(slug, items[0] if items else None, g['name']),
         'oldest': g['oldest'].isoformat() if g['oldest'] else None,
         'findings_total': sum(g['n'].values()), 'findings_truncated': sum(g['n'].values()) > len(shown),
         'findings': [{'kind': i['kind'], 'id': i['id'], 'title': i['title'], 'tier': TIER_NAMES[i['tier']], 'severity': SEVERITY_NAMES.get(i['severity_n'], str(i['severity_n'])),

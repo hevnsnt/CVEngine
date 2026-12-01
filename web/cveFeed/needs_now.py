@@ -6,7 +6,8 @@ reader hunting, so ``build`` lists the hosts of each count from the same ranking
 rule (``overview.host_class``): every host counted is either listed or in the "and N more" of its group, and nothing is listed that is not counted.
 
 Each group is ``{key, title, count, hosts, more}``: ``key`` is ``proven``, ``likely`` or ``hygiene``; ``hosts`` the first ``HOSTS_SHOWN`` in rank order,
-each ``{host, address, label, project, link, items, more}``. ``label`` is ``hostname (address)``, or the bare name when no address is known. ``items``
+each ``{host, address, label, project, link, host_link, items, more}``. ``label`` is ``hostname (address)``, or the bare name when no address is known;
+``link`` opens the host's first listed finding (the one to fix), ``host_link`` the host. ``items``
 are the host's findings of that group, one per distinct finding (the same CVE on two names of one host is one), at most ``ITEMS_SHOWN``, each ``{text,
 link, proof, heat_note}``: ``text`` is the CVE with its product and version or the finding's title (with the name it was found under when that is another name of
 the host), ``proof`` (a confirmed finding) the check that
@@ -152,8 +153,10 @@ def build(ids, base, ranking=None, org_slug=None):
             items, more = _host_items(g, items_of(g), TIER_OF[key], base, slug, notes)
             address = addresses.get(g['rep']['id'], '') if g.get('rep') else ''
             name = clean(g['name'], 120)
+            host_link = f'{base}{situations._host_link(quote(slug, safe=""), g.get("rep"), items_of(g))}'
+            # the host's name opens the finding the line asks the reader to fix (its first item), never the host page; "and N more" opens the host
             hosts.append({'host': name, 'address': address, 'label': f'{name} ({address})' if address else name, 'project': clean(project, 80),
-                          'link': f'{base}{situations._host_link(quote(slug, safe=""), g.get("rep"), items_of(g))}', 'items': items, 'more': more})
+                          'link': items[0]['link'] if items else host_link, 'host_link': host_link, 'items': items, 'more': more})
         if by_class[key]:
             out.append({'key': key, 'title': TITLES[key], 'count': len(by_class[key]), 'hosts': hosts, 'more': len(by_class[key]) - len(hosts)})
     return {'groups': out, 'link': situations_link(base, ids, info, org_slug)}

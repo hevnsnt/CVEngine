@@ -76,3 +76,13 @@ test('a host with more findings than the row carried says so and offers all of t
   assert.equal(find(box, (n) => n.tag === 'button' && n.textContent === 'Show all').length, 1);
   assert.equal(find(detailNode(row({findings_total: 40, findings_truncated: true})), (n) => n.tag === 'button').length, 0);
 });
+
+test('the opened row leads with its fix: a short action linking straight to the finding, and the sentence that names it', () => {
+  const fix = {kind: 'match', id: 5, label: 'Update nginx', text: 'CVE-2099-1 in nginx 1.2.3.', text_full: 'CVE-2099-1 in nginx 1.2.3.', link: '/cve/sa/vulns/#match-5'};
+  const box = detailNode(row({fix}));
+  const links = find(box, (n) => n.tag === 'a');
+  assert.equal(links[0].attrs.href, '/cve/sa/vulns/#match-5');
+  assert.equal(links[0].textContent, 'Update nginx');
+  assert.ok(box.textContent.includes('CVE-2099-1 in nginx 1.2.3.'));
+  assert.equal(find(detailNode(row({fix: {...fix, link: 'https://evil.example/'}})), (n) => n.tag === 'a' && n.textContent === 'Update nginx').length, 0);
+});
