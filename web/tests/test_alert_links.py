@@ -242,6 +242,49 @@ class ExposureTests(Base):
         self.assertTrue(EmergencyAlert.objects.filter(kind='db_exposure').exists())
 
 
+class FullListLinkTests(Base):
+    """A score line or a report row that names three to five of a list ends with a link to all of it (``?ids=``, ``?names=``)."""
+
+    def test_ids_keep_exactly_the_named_findings(self):
+        matches = self.matches(4)
+        db = self.vuln()
+        hyg = self.hygiene('bkt_listing', 4)
+        value = alert_links.keys_value(matches[:3], [db.pk], [hyg.pk])
+        self.assertEqual(value, f'match-{matches[0]},match-{matches[1]},match-{matches[2]},vulnerability-{db.pk},hygiene-{hyg.pk}')
+        _data, rows = self.findings('al-web', ids=value + ',bogus,match-x')
+        self.assertEqual(rows, sorted([('cve', m) for m in matches[:3]] + [('scanner', db.pk), ('hygiene', hyg.pk)]))
+        theirs = self.matches(1, scan=self.other_scan)
+        self.assertEqual(self.findings('al-web', ids=f'match-{theirs[0]}')[1], [])  # another project's finding is not in this list
+
+    def test_a_set_too_large_for_one_link_gets_none(self):
+        self.assertIsNone(alert_links.keys_value(range(1, alert_links.MAX_KEYS + 2)))
+        self.assertIsNotNone(alert_links.keys_value(range(1, alert_links.MAX_KEYS + 1)))
+
+    def test_the_unknown_versions_score_line_carries_every_match_it_counts(self):
+        from cveFeed import scoring
+        unknown = [{'id': f'CVE-2099-{i}', 'match_id': 100 + i, 'version_unknown': True} for i in range(12)]
+        (line,) = scoring._unknown_line(unknown)
+        self.assertIn('(CVE-2099-0, CVE-2099-1, CVE-2099-10)', line['label'])  # names three
+        self.assertEqual(line['ref'], {'type': 'matches', 'ids': list(range(100, 112))})  # links to all twelve
+        too_many = [{'id': 'CVE-2099-1', 'match_id': i, 'version_unknown': True} for i in range(1, scoring.UNKNOWN_IDS + 2)]
+        self.assertEqual(scoring._unknown_line(too_many)[0]['ref'], {'type': 'matches'})  # too many: the host's matches
+
+    def test_a_report_rows_more_opens_all_of_its_findings_and_new_hosts_all_of_them(self):
+        from types import SimpleNamespace
+
+        from cveFeed import report_digest
+        ids = self.matches(7)
+        scope = SimpleNamespace(kind='project', projects=[self.project], project=self.project)
+        link = report_digest._group_link('https://cve.test', scope, 'cve', CVEMatch.objects.filter(pk__in=ids), self.project, 'fallback')
+        value = link.split('ids=')[1].split('&')[0]
+        self.assertEqual(sorted(alert_links.parse_keys(value)['cve']), sorted(ids))
+        self.assertTrue(link.startswith('https://cve.test/cve/al-web/vulns/?ids='))
+        hosts = [(self.project.pk, f'n{i}.al.test') for i in range(8)]
+        href = report_digest._hosts_link('https://cve.test', scope, hosts, 'New hosts of the period')
+        self.assertIn('/cve/al-web/hosts/?names=' + '%2C'.join(f'n{i}.al.test' for i in range(8)), href)
+        self.assertEqual(report_digest._hosts_link('https://cve.test', scope, [(self.project.pk, 'bad name')], 'x'), '')
+
+
 class SecretFireTests(Base):
     """The credential Fire emails (kind ``secret``, ``emergency_email.record_secrets``) keep their own words and link beside the exposure alerts:
     the email names the credential's kind and mask, opens that secret, and a summary that mixes them with an exposure still renders both."""

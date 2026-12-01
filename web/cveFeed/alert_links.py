@@ -123,6 +123,40 @@ def merge(alert_ids, project_id=None):
     return link.pk if link else None
 
 
+KEY_KINDS = {'match': 'cve', 'vulnerability': 'scanner', 'hygiene': 'hygiene'}  # a finding's key on the Findings page (match-12) -> its list type
+MAX_KEYS = 200  # findings one ``?ids=`` link may name (a score line, a digest row); a longer set links to a broader view instead
+MAX_KEYS_CHARS = 3000  # and its value stays well under the 4 KB request line a worker reads
+
+
+def keys_value(matches=(), vulnerabilities=(), hygiene=()):
+    """The ``?ids=`` value naming exactly these findings (``match-12,vulnerability-3,hygiene-9``), or None when there are more than MAX_KEYS
+    or the value would be longer than MAX_KEYS_CHARS: the caller then links to a broader view."""
+    keys = [f'match-{i}' for i in _ids(matches)] + [f'vulnerability-{i}' for i in _ids(vulnerabilities)] + [f'hygiene-{i}' for i in _ids(hygiene)]
+    value = ','.join(keys)
+    return value if keys and len(keys) <= MAX_KEYS and len(value) <= MAX_KEYS_CHARS else None
+
+
+def findings_href(slug, value):
+    """The Findings list of ``slug`` (None: all projects) holding exactly the findings of an ``ids`` value, every status, one row per host."""
+    return f'/cve/{quote(str(slug or ALL))}/vulns/?ids={value}&status=all&group=none'
+
+
+def parse_keys(value):
+    """``{type: [ids]}`` (cve, scanner, hygiene) of an ``?ids=`` value; anything that is not a finding key is ignored, at most MAX_KEYS."""
+    out = {key: set() for key in SOURCES}
+    for part in str(value or '').split(',')[:MAX_KEYS]:
+        kind, _, number = part.strip().partition('-')
+        if kind in KEY_KINDS and number.isdigit() and len(number) < 19:
+            out[KEY_KINDS[kind]].add(int(number))
+    return {key: sorted(ids) for key, ids in out.items()}
+
+
+def narrow_keys(sources, value):
+    """``sources`` cut to the findings an ``?ids=`` value names (a score line's or a digest row's link to its full list)."""
+    wanted = parse_keys(value)
+    return {key: qs.filter(pk__in=wanted.get(key) or []) for key, qs in sources.items()}
+
+
 def prune(now=None):
     """Delete links older than KEEP_DAYS. Returns how many."""
     from cveFeed.models import AlertLink

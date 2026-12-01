@@ -26,7 +26,7 @@ THIS {{ period_word|upper }}'S MOST IMPORTANT VULNERABILITIES
 {% endif %}{% if t.fixed_in %}  Fixed in {{ t.fixed_in|join:", " }}
 {% endif %}  Found on {{ t.hosts_total }} of your hosts:
 {% for h in t.hosts %}    {{ h.host }} - {{ h.project }}
-{% endfor %}{% if t.hosts_more %}    +{{ t.hosts_more }} more host{{ t.hosts_more|pluralize }}
+{% endfor %}{% if t.hosts_more %}    +{{ t.hosts_more }} more host{{ t.hosts_more|pluralize }}{% if t.hosts_link %}: {{ t.hosts_link }}{% endif %}
 {% endif %}{% if t.unknown %}  Version unknown on {{ t.unknown }} more host{{ t.unknown|pluralize }}.
 {% endif %}{% if t.link %}  {{ t.link }}
 {% endif %}{% empty %}{{ d.threats_empty }}
@@ -35,7 +35,7 @@ THIS {{ period_word|upper }}'S MOST IMPORTANT VULNERABILITIES
 {% endif %}{% endif %}
 TOP FINDINGS
 {% for f in d.top_findings %}- [{{ f.heat|upper }}]{% if f.proven %} [CONFIRMED]{% endif %} {{ f.title }}{% if f.count > 1 %}: {{ f.count }} hosts{% if f.project %} in {{ f.project }}{% endif %}
-  {{ f.hosts|join:", " }}{% if f.more %}, +{{ f.more }} more{% endif %}
+  {{ f.hosts|join:", " }}{% if f.more %}, +{{ f.more }} more: {{ f.more_link }}{% endif %}
 {% else %}
   {{ f.host }}{% if f.project %} in {{ f.project }}{% endif %}{% if f.age_days is not None %}, open {{ f.age_days }} day{{ f.age_days|pluralize }}{% endif %}, {{ f.status }}
 {% endif %}  {{ f.link }}
@@ -44,7 +44,7 @@ TOP FINDINGS
 {% endif %}{% for n in d.data_notices %}{{ n }}
 {% endfor %}
 NEW HOSTS
-{% if d.new_hosts.count %}{{ d.new_hosts.count }} new host{{ d.new_hosts.count|pluralize }} this {{ period_word }}: {% for n in d.new_hosts.names %}{{ n.host }}{% if n.project %} ({{ n.project }}){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}{% if d.new_hosts.more %} and {{ d.new_hosts.more }} more{% endif %}.{% else %}No new hosts this {{ period_word }}.{% endif %}{% if d.new_hosts.gone %} {{ d.new_hosts.gone }} host{{ d.new_hosts.gone|pluralize }} went away.{% endif %}
+{% if d.new_hosts.count %}{{ d.new_hosts.count }} new host{{ d.new_hosts.count|pluralize }} this {{ period_word }}: {% for n in d.new_hosts.names %}{{ n.host }}{% if n.project %} ({{ n.project }}){% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}{% if d.new_hosts.more %} and {{ d.new_hosts.more }} more{% if d.new_hosts.link %} ({{ d.new_hosts.link }}){% endif %}{% endif %}.{% else %}No new hosts this {{ period_word }}.{% endif %}{% if d.new_hosts.gone %} {{ d.new_hosts.gone }} host{{ d.new_hosts.gone|pluralize }} went away.{% endif %}
 
 HYGIENE
 {{ d.hygiene.open }} open hygiene issue{{ d.hygiene.open|pluralize }} ({{ d.hygiene.certs_expiring }} certificate{{ d.hygiene.certs_expiring|pluralize }} expire{{ d.hygiene.certs_expiring|pluralize:"s," }} within 30 days).

@@ -11,6 +11,9 @@ test('every kind of evidence has a link target, and an unknown kind has none', (
   assert.equal(refHref({type: 'match', id: 7}, ctx), '/cve/acme%20web/matches/#7');
   assert.equal(refHref({type: 'match'}, ctx), '/cve/acme%20web/matches/?host=a.example.com');
   assert.equal(refHref({type: 'matches'}, ctx), '/cve/acme%20web/matches/?host=a.example.com');
+  // a line naming three of twelve carries all twelve: it opens exactly those, every status, one row per host
+  assert.equal(refHref({type: 'matches', ids: [4, 9]}, ctx), '/cve/acme%20web/vulns/?ids=match-4,match-9&status=all&group=none');
+  assert.equal(refHref({type: 'matches', ids: ['x', -2]}, ctx), '/cve/acme%20web/matches/?host=a.example.com');
   assert.equal(refHref({type: 'vulnerability', id: 9}, ctx), '/cve/acme%20web/vulns/#vulnerability-9');
   assert.equal(refHref({type: 'hygiene', id: 3}, ctx), '/cve/acme%20web/vulns/#hygiene-3');
   assert.equal(refHref({type: 'hygiene_list'}, ctx), '/cve/acme%20web/hygiene/');
