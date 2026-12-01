@@ -147,7 +147,9 @@ class FixFirstTests(SimpleTestCase):
         first = got[0]
         self.assertEqual((first['title'], first['action'], first['hosts']), ('3 A hosts', 'Update OpenSSH', ['vpn.x.org', 'mail.x.org', 'test.x.org']))
         self.assertEqual(first['reason'], 'vpn.x.org, mail.x.org and test.x.org all need the same fix: Update OpenSSH (fixes CVE-2026-123158). The same update fixes all three.')
-        self.assertEqual(first['link'], '/cve/a/situations/')
+        # the row names three hosts: its link lists exactly those three on the Hosts page (?names=), not the whole Situations list
+        self.assertEqual(first['link'], overview.hosts_href('a', names='mail.x.org,test.x.org,vpn.x.org', label='3 hosts that need: Update OpenSSH'))
+        self.assertTrue(first['link'].startswith('/cve/a/hosts/?names=mail.x.org%2Ctest.x.org%2Cvpn.x.org&'))
         self.assertEqual(got[1]['link'], '/cve/b/hosts/?host=other.y.org')
 
     def test_many_hosts_are_listed_by_three_and_counted(self):
@@ -155,6 +157,9 @@ class FixFirstTests(SimpleTestCase):
         (g,) = overview.fix_first_groups(rows)
         self.assertEqual((g['n'], g['action'], g['chip']), (5, 'Renew the certificates', 'Hygiene · high'))
         self.assertEqual(g['reason'], 'h1.x.org, h2.x.org, h3.x.org and 2 more all need the same fix: Renew the certificate. The same step applies to all five.')
+        self.assertIn('names=h1.x.org%2Ch2.x.org%2Ch3.x.org%2Ch4.x.org%2Ch5.x.org&', g['link'])  # "and 2 more": the link holds all five
+        many = overview.fix_first_groups([row(f'h{i}.x.org', 'Renew the certificate', rank=i) for i in range(overview.LINK_NAMES + 1)])
+        self.assertEqual(many[0]['link'], '/cve/a/situations/')  # too many to list by name
 
     def test_at_most_the_limit_of_rows_but_a_late_host_still_joins_an_early_row(self):
         rows = [row(f'a{i}.x.org', f'Update P{i}', rank=i) for i in range(1, 12)] + [row('late.x.org', 'Update P1', rank=12)]

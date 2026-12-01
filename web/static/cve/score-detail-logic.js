@@ -11,7 +11,11 @@ export function refHref(ref, { slug, host }) {
   const id = Number.isInteger(ref.id) && ref.id > 0 ? ref.id : null;
   switch (ref.type) {
     case "match": return id ? `${base}/matches/#${id}` : `${base}/matches/?host=${enc(host || "")}`;
-    case "matches": return `${base}/matches/?host=${enc(host || "")}`;
+    case "matches": {
+      // a line that names a few of many ("12 CVE matches ... (CVE-a, CVE-b, CVE-c)") carries every match it counts: it opens exactly those
+      const ids = Array.isArray(ref.ids) ? ref.ids.filter((i) => Number.isInteger(i) && i > 0).slice(0, 200) : [];
+      return ids.length ? `${base}/vulns/?ids=${ids.map((i) => `match-${i}`).join(",")}&status=all&group=none` : `${base}/matches/?host=${enc(host || "")}`;
+    }
     case "vulnerability": return id ? `${base}/vulns/#vulnerability-${id}` : `${base}/vulns/?type=scanner`;
     case "hygiene": return id ? `${base}/vulns/#hygiene-${id}` : `${base}/hygiene/`;
     case "hygiene_list": return `${base}/hygiene/`;
@@ -23,7 +27,7 @@ export function refHref(ref, { slug, host }) {
 
 const EVIDENCE_WORDS = {
   match: "Open the CVE match",
-  matches: "See the CVE matches of this host",
+  matches: "See every CVE match this line counts",
   vulnerability: "Open the finding",
   hygiene: "Open the configuration finding",
   hygiene_list: "See the configuration checks",

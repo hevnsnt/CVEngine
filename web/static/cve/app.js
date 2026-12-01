@@ -4363,20 +4363,23 @@ const pages = {
     let groupMode = FG.MODES.includes(wanted.get("group")) ? wanted.get("group") : FG.BY_PRODUCT;
     // ?alert=12 (or 12,13): the link of an emergency email or a chat message, which opens exactly the findings that alert named (cveFeed.alert_links)
     let alertFilter = /^\d{1,18}(,\d{1,18}){0,19}$/.test(wanted.get("alert") || "") ? wanted.get("alert") : "";
+    // ?ids=match-12,vulnerability-3: the link at the end of a score line or a report row that names a few of a list, which opens exactly that list
+    let idsFilter = /^(match|vulnerability|hygiene)-\d{1,18}(,(match|vulnerability|hygiene)-\d{1,18}){0,199}$/.test(wanted.get("ids") || "") ? wanted.get("ids") : "";
     const alertNote = el("div", "tools");
     const alertWords = el("span", "note");
     const alertClear = el("button", "btn ghost sm", "Show all findings", { type: "button" });
     alertNote.append(alertWords, alertClear);
     const paintAlertNote = () => {
-      alertNote.hidden = !alertFilter;
-      alertWords.textContent = alertFilter.includes(",") ? "Only the findings these alerts named" : "Only the findings this alert named";
+      alertNote.hidden = !alertFilter && !idsFilter;
+      alertWords.textContent = alertFilter ? (alertFilter.includes(",") ? "Only the findings these alerts named" : "Only the findings this alert named") : "Only the findings of the list you opened";
     };
     alertClear.onclick = () => {
       alertFilter = "";
+      idsFilter = "";
       paintAlertNote();
       reload();
     };
-    const filtersNow = () => ({ type: type.value, severity: sev.value, status: status.value, host: q.value, ...(scope.value ? { internal: scope.value } : {}), ...(kev.value ? { kev: kev.value } : {}), ...(ai.value ? { ai: ai.value } : {}), ...(alertFilter ? { alert: alertFilter } : {}) });
+    const filtersNow = () => ({ type: type.value, severity: sev.value, status: status.value, host: q.value, ...(scope.value ? { internal: scope.value } : {}), ...(kev.value ? { kev: kev.value } : {}), ...(ai.value ? { ai: ai.value } : {}), ...(alertFilter ? { alert: alertFilter } : {}), ...(idsFilter ? { ids: idsFilter } : {}) });
     const params = () => FG.listParams(filtersNow(), groupMode);
     const everyHost = select("Rows", [[FG.BY_PRODUCT, "One row per product version"], [FG.GROUPED, "One row per library file"], [FG.EVERY_HOST, "Show every host"]], () => {
       setGroupMode(everyHost.value);
@@ -4432,7 +4435,7 @@ const pages = {
       () => reload(),
     );
     const ALLOWED = { type: ["all", "cve", "scanner", "hygiene"], severity: ["all", "critical", "high", "medium", "low", "info"], status: ["actionable", "review", "closed", "false_positive", ...RT.FILTERS.map(([key]) => key), "all"] };
-    const FINDING_DEFAULTS = { type: "all", severity: "all", status: "actionable", host: "", internal: "", kev: "", ai: "", alert: "", group: FG.BY_PRODUCT };
+    const FINDING_DEFAULTS = { type: "all", severity: "all", status: "actionable", host: "", internal: "", kev: "", ai: "", alert: "", ids: "", group: FG.BY_PRODUCT };
     const setPicker = (p, key, value) => {
       p.value = value;
       p.node.querySelectorAll("button").forEach((b, i) => b.setAttribute("aria-pressed", String(ALLOWED[key][i] === value)));
@@ -4443,7 +4446,7 @@ const pages = {
     });
     // the filters live in the URL (type=, severity=, status=, host=) so a view can be bookmarked or sent; defaults stay out of it
     const syncUrl = () => {
-      writeParams({ type: type.value, severity: sev.value, status: status.value, host: q.value.trim(), internal: scope.value, kev: kev.value, ai: ai.value, alert: alertFilter, group: groupMode }, FINDING_DEFAULTS);
+      writeParams({ type: type.value, severity: sev.value, status: status.value, host: q.value.trim(), internal: scope.value, kev: kev.value, ai: ai.value, alert: alertFilter, ids: idsFilter, group: groupMode }, FINDING_DEFAULTS);
       views.refresh();
     };
     const views = savedViews({
@@ -4547,11 +4550,13 @@ const pages = {
       exportParams: filtersNow, // the CSV is one line per host finding whatever the list shows
       askScanned: (none) => (unscanned = none),
       empty: () => {
-        if (alertFilter)
+        if (alertFilter || idsFilter)
           return {
             icon: "search",
-            title: "Nothing to show for this alert",
-            body: "An alert's link is kept for 90 days. Past that, or when its findings belong to a project you cannot see, it opens an empty list.",
+            title: alertFilter ? "Nothing to show for this alert" : "Nothing to show for this list",
+            body: alertFilter
+              ? "An alert's link is kept for 90 days. Past that, or when its findings belong to a project you cannot see, it opens an empty list."
+              : "The findings of this list are gone, or belong to a project you cannot see.",
           };
         const narrowed = type.value !== "all" || sev.value !== "all" || q.value.trim() || scope.value || kev.value;
         if (narrowed)

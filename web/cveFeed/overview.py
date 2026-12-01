@@ -650,7 +650,18 @@ def _fix_row(members):
     tail = f"{same} all {word(n)}." if n <= 10 else f'{same} all {n:,}.'
     return {'rank': first['rank'], 'title': f"{n:,} {first['project_name']} hosts".strip(), 'hosts': names, 'n': n, 'lead': first['lead'], 'chip': chip,
             'project': first['project'], 'project_name': first['project_name'], 'reason': f"{listed} all need the same fix: {action}. {tail}",
-            'action': _PLURAL_ACTION.get(label, label), 'link': f"/cve/{first['project']}/situations/", 'internal': first['internal']}
+            'action': _PLURAL_ACTION.get(label, label), 'link': _fold_link(first['project'], names, label), 'internal': first['internal']}
+
+
+def _fold_link(slug, names, action):
+    """A folded row names ``NAMES_SHOWN`` of its hosts: its link opens the Hosts page listing every one of them (``?names=``), or the project's Situations
+    when the names cannot all be listed (more than LINK_NAMES, a name the list cannot carry, a link longer than LINK_CHARS)."""
+    listed = sorted(set(names))
+    if len(listed) <= LINK_NAMES and all(_LINKABLE.match(name) for name in listed):
+        href = hosts_href(slug, names=','.join(listed), label=clean(f'{len(listed):,} hosts that need: {action}', LINK_LABEL))
+        if len(href) <= LINK_CHARS:
+            return href
+    return f"/cve/{slug}/situations/"
 
 
 def _fix_first(ids, groups, hosts, info=None):
