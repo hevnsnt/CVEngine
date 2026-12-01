@@ -374,7 +374,7 @@ def clean_result(body, task_target=None):
         secret = item.get('secret')
         if not isinstance(secret, str) or not secrets_inventory.MIN_VALUE <= len(secret) <= secrets_inventory.MAX_VALUE:
             continue
-        locator = sources.clean_locator(item.get('locator'))
+        locator = contract_locator(item.get('locator'))
         if not locator.get('type'):
             continue
         line = item.get('line')
@@ -419,6 +419,30 @@ def clean_result(body, task_target=None):
         out['summary'] = body['summary'][:300]
     if clean_stats:
         out['stats'] = clean_stats
+    return out
+
+
+CONTRACT_LOCATOR = {'type': str, 'repository': str, 'commit': str, 'path': str, 'line': int, 'image': str, 'archive': str, 'bucket': str, 'key': str,
+                    'issue': str, 'page': str, 'url': str}
+
+
+def contract_locator(value):
+    """A finding's locator in the contract's own fields, clipped (what the task row keeps, which stays in contract); filing turns it into the
+    occurrence's locator (``sources.clean_locator``)."""
+    if not isinstance(value, dict) or value.get('type') not in sources.LOCATOR_TYPES:
+        return {}
+    out = {}
+    for key, kind in CONTRACT_LOCATOR.items():
+        item = value.get(key)
+        if kind is int:
+            if isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                out[key] = item
+        elif isinstance(item, str) and item:
+            limit = {'repository': 2000, 'url': 2000, 'path': 1000, 'key': 1024, 'image': 500, 'archive': 255, 'bucket': 255, 'page': 200,
+                     'issue': 100}.get(key, 100)
+            if key == 'commit' and not COMMIT_RE.match(item):
+                continue
+            out[key] = item[:limit]
     return out
 
 
