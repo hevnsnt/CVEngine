@@ -122,7 +122,7 @@ scripts/update.sh --force        # do not wait: stop scans and the workers, then
 It:
 
 1. fetches the code and builds the images while everything keeps running;
-2. checks that no host service holds a port the stack publishes, and that no old PostgreSQL 12 volume needs [UPGRADE.md](UPGRADE.md) first;
+2. checks that no host service holds a port the stack publishes (a port Docker holds for a running container of this Compose project counts as the stack's own, with or without the userland proxy), and that no old PostgreSQL 12 volume needs [UPGRADE.md](UPGRADE.md) first;
 3. pauses the scheduler and the workers' queue consumers and waits for active, reserved, and scheduled tasks, reporting every 30 seconds (up to three hours). With `--stop-scans`, every running and queued scan is stopped through the app first, so the wait takes seconds. It stops, and resumes the old workers, when the time limit passes, a worker misses 12 status polls in a row, a worker keeps consuming after three pauses, or a worker cannot be inspected or paused. The error names the worker or queue;
 4. applies migrations, publishes static files, and recreates web, the workers, the scheduler, and the proxy;
 5. waits up to ten minutes until the site, every worker queue, and the scheduler answer, then queues any stopped discovery scans again, as new scans in their original mode. Other kinds of scan stay stopped.
