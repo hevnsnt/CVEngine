@@ -9,6 +9,7 @@ from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from agentapi import agent_broker as broker
+from agentapi import agent_scope
 from agentapi import agent_tasks
 from agentapi.auth import create_token
 from agentapi.models import Agent, AgentTask
@@ -142,7 +143,7 @@ class RegistrationTests(AgentBrokerTestCase):
 	def test_bad_fields_are_rejected(self):
 		bad = [{'kind': 'wizard'}, {'name': '  '}, {'scope': {'projects': ['proj-a'], 'extra': 1}}, {'scope': {'hosts': ['.*']}},
 			{'scope': {'hosts': ['a b']}}, {'scope': {'hosts': ['10.0.0.0/33']}}, {'scope': {'projects': ['a b']}}, {'scope': 'all'},
-			{'capabilities': ['Validate Network']}, {'capabilities': 'validate:network'}, {'capabilities': ['x'] * 41},
+			{'capabilities': ['Validate Network']}, {'capabilities': 'validate:network'}, {'capabilities': ['x'] * (agent_scope.MAX_CAPABILITIES + 1)},
 			{'os': ['plan9']}, {'tools': ['rm -rf /']}, {'max_concurrent': 0}, {'max_concurrent': 11}, {'max_concurrent': True}]
 		for override in bad:
 			self.assertEqual(register(self.t['alice'], **override)[0], 400, override)

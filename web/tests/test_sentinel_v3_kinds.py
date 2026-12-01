@@ -152,8 +152,9 @@ class BuiltinOnlyKindTests(RouteFixture, TestCase):
                 self.assertTrue(dispatch.any_scanner_for(self.project, kind), kind)
 
     def test_every_kind_now_has_a_stage(self):
-        self.assertEqual(scanner_state.NO_STAGE, ())
-        self.assertEqual(set(dispatch.COMPLETION_CEILING), set(sentinel_broker.SentinelTask.KINDS))
+        # source_scan is the one kind no stage waits for: a connected source is filed when its result is reported (cveFeed.source_scan)
+        self.assertEqual(scanner_state.NO_STAGE, ('source_scan',))
+        self.assertEqual(set(dispatch.COMPLETION_CEILING) | set(scanner_state.NO_STAGE), set(sentinel_broker.SentinelTask.KINDS))
 
 
 # ============================================================================== each stage, served and offline
@@ -433,3 +434,12 @@ class NucleiValidateTests(StageBase):
                 templategen.validate_anywhere(self.TEMPLATE, self.project)
             outcomes = dispatch.try_template_test(self.TEMPLATE, ['https://www.rt.test'], self.project.id)
         self.assertIn('not tested', outcomes[0]['error'])
+
+
+class CapabilityLimitTests(SimpleTestCase):
+    def test_a_sentinel_listing_every_contract_kind_and_its_grants_registers(self):
+        """A Sentinel lists every kind it runs plus its grants; a limit below that refuses its registration (40 refused contract 14's 41 kinds)."""
+        from agentapi import agent_scope
+        listed = list(sentinel_contract.KINDS) + ['network:internal', 'validate:network']
+        self.assertEqual(agent_scope.clean_capabilities(listed), listed)
+        self.assertGreater(agent_scope.MAX_CAPABILITIES, len(sentinel_contract.KINDS) + 8, 'leave room for the next kinds and grants')

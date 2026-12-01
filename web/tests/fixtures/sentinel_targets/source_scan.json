@@ -1,0 +1,26 @@
+{
+  "source": {
+    "kind": "git_url",
+    "url": "https://github.com/example-org/app.git",
+    "provider": "github"
+  },
+  "mode": "scan",
+  "credential": true,
+  "history": {
+    "since_commit": "f91751ecf7d52cfedbc17d94beef873155a23893"
+  },
+  "limits": {
+    "max_file_mb": 8,
+    "repo_clone_limit": 200,
+    "git_repo_timeout": 1800,
+    "max_results": 100,
+    "object_budget_mb": 4096,
+    "timeout_seconds": 14400
+  },
+  "validate": true,
+  "validate_kingfisher": "2.20.0",
+  "rules_bundle_sha256": null,
+  "skip_words": [
+    "EXAMPLE"
+  ]
+}
