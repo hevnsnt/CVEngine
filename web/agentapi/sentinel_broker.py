@@ -1870,7 +1870,7 @@ def scrub_values(task_id):
     if task is None or not isinstance(task.result, dict) or task.result.get('values_scrubbed'):
         return False
     result = dict(task.result)
-    if task.kind == 'secrets_scan':
+    if task.kind in ('secrets_scan', 'source_scan'):
         result['findings'] = [{**{k: v for k, v in f.items() if k != 'context'}, 'secret': catalog.mask(f.get('secret'))}
                               for f in result.get('findings') or [] if isinstance(f, dict)]
     elif task.kind == 'route_probe':
@@ -2015,7 +2015,7 @@ def scrub_stale_values(now=None):
             return 0
     except Exception:  # noqa: BLE001 - without the cache it runs every call, bounded by the batch
         pass
-    ids = list(SentinelTask._base_manager.filter(kind__in=('secrets_scan', 'route_probe'), status='done', finished_at__lt=now - STALE_VALUES_AFTER)
+    ids = list(SentinelTask._base_manager.filter(kind__in=('secrets_scan', 'route_probe', 'source_scan'), status='done', finished_at__lt=now - STALE_VALUES_AFTER)
                .exclude(result__has_key='values_scrubbed').order_by('id').values_list('id', flat=True)[:STALE_VALUES_BATCH])
     return sum(1 for task_id in ids if scrub_values(task_id))
 
@@ -2133,6 +2133,9 @@ def max_runtime(task):
         seconds = target['max_hours'] * 3600 + 600
     elif task.kind == 'bbot_discovery' and isinstance(target.get('timeout_seconds'), int) and not isinstance(target['timeout_seconds'], bool):
         seconds = max(60, target['timeout_seconds']) + sentinel_stream.REPORT_GRACE  # the run's own limit (up to six hours), as the stage waits
+    elif task.kind == 'source_scan':  # one connected source: the run's own limit (up to four hours, cveFeed.source_scan.LIMITS), and nothing waits for it
+        limit = (target.get('limits') or {}).get('timeout_seconds') if isinstance(target.get('limits'), dict) else None
+        seconds = (min(14400, max(300, limit)) if isinstance(limit, int) and not isinstance(limit, bool) else 14400) + sentinel_stream.REPORT_GRACE
     elif task.kind == 'wpscan_thorough' and isinstance(target.get('timeout_seconds'), int) and not isinstance(target['timeout_seconds'], bool):
         seconds = min(86400, max(600, target['timeout_seconds'])) + sentinel_stream.REPORT_GRACE  # the one site's own limit (hours), as the stage waits
     else:
@@ -2585,6 +2588,35 @@ def get_task(ctx, task_id):
     return task_payload(task)
 
 
+def get_upload(ctx, task_id):
+    """``GET sentinel/tasks/<id>/upload``: the archive a person uploaded to a connected source, streamed to the Sentinel that holds the ``source_scan``
+    task naming it (claimed or running), and to no one else. The Sentinel checks the bytes against the task's ``upload.sha256``. Audited."""
+    from django.http import FileResponse
+
+    from cveFeed import source_scan
+    agent = _sentinel_agent(ctx, usable=False, write=False)
+    task = SentinelTask.objects.select_related('project').filter(pk=_int(task_id), agent=agent).first()
+    if task is None or task.kind != source_scan.KIND or not isinstance((task.target or {}).get('upload'), dict):
+        raise ApiError(404, 'task not found')
+    if task.status not in SECRET_ACTIVE:
+        raise ApiError(409, 'the task is not in progress on this Sentinel')
+    conn = source_scan.connection_of(task)
+    path = source_scan.upload_path(conn) if conn is not None else None
+    if path is None or ((conn.scan_state or {}).get('upload') or {}).get('sha256') != task.target['upload'].get('sha256'):
+        raise ApiError(410, 'the uploaded file is no longer there')
+    try:
+        handle = open(path, 'rb')
+    except OSError:
+        raise ApiError(410, 'the uploaded file is no longer there')
+    audit.record(ctx.user, 'sentinel.source_upload.read', f'sentinel task #{task.pk}', org=task.project.org_id, task_id=task.pk, agent_id=agent.pk,
+                 source_id=conn.pk)
+    response = FileResponse(handle, content_type='application/octet-stream')
+    import os
+    response['Content-Length'] = str(os.fstat(handle.fileno()).st_size)
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
 # --- signed-in work: the one secure read of a stored credential ---------------------------------------------
 
 SECRET_REF_PREFIX = 'authcred:'  # a ``SentinelTask.secret_ref`` names an ``AuthCredential`` (cveFeed.models) this way: a reference, never a value
@@ -2646,6 +2678,24 @@ def _credential_payload(credential_id, project_id, now, external=False):
     return {'headers': headers, 'cookie': cookie, 'target': cred.domain.name, 'host': cred.host or None, 'origins': list(cred.origins or []),
             'host_scoped': bool(cred.domain.is_host_scoped()), 'allow_untrusted_certificate': bool(cred.allow_untrusted_certificate), 'expires_at': svc._iso(cred.expires_at),
             'revision': auth_checks.revision(cred)}
+
+
+def _source_connection(source_id, task):
+    """``(source, None)`` when the connected source a ``source_scan`` task names can hand over a credential for it, else ``(None, (status, reason))``.
+    Reads the row's plain columns only: nothing is decrypted or minted before ``read_secret`` has won the single-use update."""
+    from cveFeed.models import SourceConnection
+    conn = SourceConnection.objects.filter(pk=source_id).select_related('github_app').first()
+    if conn is None:
+        return None, (410, 'the connected source no longer exists')
+    if conn.project_id != task.project_id:
+        return None, (403, "the connected source belongs to another project than the task's")
+    if task.kind != 'source_scan':
+        return None, (403, 'only a source scan reads a connected source\'s credential')
+    if conn.status not in ('connected', 'pending') or (conn.auth not in ('github_app', 'aws_role') and conn.token_deleted_at is not None):
+        return None, (410, 'the connected source has no credential any more')
+    if conn.expires_at is not None and conn.expires_at <= timezone.now():
+        return None, (410, 'the connected source\'s credential has expired')
+    return conn, None
 
 
 def read_secret(ctx, task_id):
@@ -2719,9 +2769,15 @@ def read_secret(ctx, task_id):
         refuse(403, "the task is outside the built-in scanner's rights" if eff.builtin else f'the secret is not sent to this Sentinel ({refusal[1]})',
                'this Sentinel does not cover that task')
     keys_project = sentinel_stream.keys_ref_project(task.secret_ref)  # a bbot discovery's module keys (bbotkeys:<project id>), not an AuthCredential
+    from cveFeed import source_scan
+    source_id = source_scan.connection_id(task.secret_ref)  # a connected source's credential (srccred:<source id>, cveFeed.source_scan)
+    source_conn = None
     if keys_project is not None:
         credential_id = None
         problem = None if keys_project == task.project_id else (403, "the keys named belong to another project than the task's")
+    elif source_id is not None:
+        credential_id = None
+        source_conn, problem = _source_connection(source_id, task)
     else:
         credential_id = _credential_id(task.secret_ref)
         problem = _stored_credential(credential_id, task, now) if credential_id is not None else (410, 'the task names no readable credential')
@@ -2737,12 +2793,17 @@ def read_secret(ctx, task_id):
         if keys_project is not None:
             config, withheld = sentinel_stream.keys_payload(task, agent)  # only the levels its enrolling user administers, only the modules its mode runs
             body = {'bbot_config': config} if config else None
+        elif source_conn is not None:
+            body = {'source_credential': source_scan.credential_payload(source_conn, now)}  # minted or decrypted only now, after the read was won
         else:
             credential = _credential_payload(credential_id, task.project_id, now, external=external)
             body = {'credential': credential} if credential is not None else None
     except Exception as exc:  # noqa: BLE001 - nothing of the credential may reach a log or a message: the type is all that is kept
         body = None
         logger.error('could not read the stored credential for sentinel task %s (%s)', task.pk, type(exc).__name__)
+        from cveFeed.sources import SourceError
+        if source_conn is not None and isinstance(exc, SourceError):  # the provider's refusal in words (a role that may write): never a value
+            source_scan._note(source_conn, last_error=str(exc)[:300])
     if withheld:  # keys stored at a level this Sentinel's enrolling user does not administer: held back, and said so (levels only, never a value)
         audit.record(ctx.user, 'sentinel.discovery_keys.withheld',
                      f'discovery keys stored at the {" and ".join(withheld)} level withheld from {agent.name} for {task.project.name} '
@@ -2751,6 +2812,9 @@ def read_secret(ctx, task_id):
     if body is None:
         refuse(410, 'the stored credential could not be read', 'the stored credential is not available for this task')
     _secret_audit(ctx, 'granted', task.pk, agent_id=agent.pk, ref=task.secret_ref, org=seen['org'])
+    if source_conn is not None:  # a connected source's credential left this server: for which source and to which Sentinel, never what
+        audit.record(ctx.user, 'sentinel.source_credential.delivered', f'the credential of source {source_conn.label} delivered to {agent.name} for {task.project.name}',
+                     org=seen['org'], task_id=task.pk, agent_id=agent.pk, project_id=task.project_id, source_id=source_conn.pk, kind=source_conn.kind)
     if external and credential_id is not None:  # a stored sign-in left this server for a machine it does not run: said where, never what
         audit.record(ctx.user, 'sentinel.signin.delivered', f'stored sign-in #{credential_id} delivered to {agent.name} for {task.project.name}',
                      org=seen['org'], task_id=task.pk, agent_id=agent.pk, project_id=task.project_id, credential_id=credential_id, kind=task.kind)
@@ -3711,6 +3775,7 @@ def report_result(ctx, task_id, body):
                          agent_id=agent.pk, agent=agent.name, outcome=result['outcome'])
             _note_cuts(task, agent, result)
             _file_dns_answers(task, agent, result, status)
+            _file_source_scan(task, result, status)
             if status == 'done' and sentinel_adopt.orphaned(task, now):  # nothing waits for it (the update that ran while it was held ended its stage): filed here
                 task.refresh_from_db()
                 adopted = _adopted(ctx, agent, task, result)
@@ -3745,6 +3810,19 @@ def _file_dns_answers(task, agent, result, status):
             dns_crosscheck.ingest(task, agent.pk, result)
     except Exception:  # noqa: BLE001 - the result is filed whatever happens to the cross-check; an unrecorded answer is only one fewer source
         logger.exception('could not record the DNS answers of task %s', task.pk)
+
+
+def _file_source_scan(task, result, status):
+    """A ``source_scan`` result is filed as it is stored (``cveFeed.source_scan.file_result``): no stage waits for a source scan, which may run for
+    hours, so this is where its secrets reach the inventory. A failure to file leaves the result on the task row and is logged."""
+    if task.kind != 'source_scan':
+        return
+    from cveFeed import source_scan
+    try:
+        with transaction.atomic():
+            source_scan.file_result(task, result, status)
+    except Exception:  # noqa: BLE001 - the task is done whatever happens to the filing; the next scan of the source files it again
+        logger.exception('could not file the source scan result of task %s', task.pk)
 
 
 def _note_left_out_on_purpose(task, agent, result):

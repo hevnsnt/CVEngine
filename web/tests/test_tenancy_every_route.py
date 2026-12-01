@@ -94,6 +94,7 @@ def _rest_table():
 		'GET sentinel': OWN, 'PUT sentinel': OWN, 'DELETE sentinel': OWN, 'POST sentinel/heartbeat': OWN,
 		'GET sentinel/secret-rules/bundle': 403, 'GET secrets/rules': ADMIN_ONLY, 'PUT secrets/rules': ADMIN_ONLY,
 		'POST sentinel/tasks/next': OWN, 'GET sentinel/tasks/(?P<task_id>\\d+)': NOT_FOUND, 'GET sentinel/tasks/(?P<task_id>\\d+)/check': NOT_FOUND,
+		'GET sentinel/tasks/(?P<task_id>\\d+)/upload': NOT_FOUND,
 		'POST sentinel/tasks/(?P<task_id>\\d+)/accept': NOT_FOUND, 'POST sentinel/tasks/(?P<task_id>\\d+)/result': NOT_FOUND,
 		'POST sentinel/tasks/(?P<task_id>\\d+)/partial': NOT_FOUND, 'POST sentinel/tasks/(?P<task_id>\\d+)/secret': 403,  # the built-in scanner's only
 		'POST sentinel/tasks/(?P<task_id>\\d+)/release': NOT_FOUND,
@@ -237,6 +238,9 @@ class EveryRouteTenancyTests(TestCase):
 		v['credential_id'] = AuthCredential.objects.create(project=cls.vproj, domain_id=v['target_id'], label='victim sign-in').id
 		v['inventory_id'] = HostInventory.objects.create(project=cls.vproj, key='h:victim-inventory.example.com', hostname='victim-inventory').id
 		v['comment'] = FindingComment.objects.create(project=cls.vproj, finding_kind='match', finding_id=match.id, author=cls.victim, text='victim comment').id
+		from cveFeed.models import SourceConnection
+		v['source_id'] = SourceConnection.objects.create(project=cls.vproj, kind='gitlab', auth='token', label='victim source',
+		                                                 config={'group': 'victim'}, secret={'token': 'glpat-' + 'V1c2t3m4S5o6u7r8c9e0'}).id
 		v['excluded_entry'] = ExcludedAddress.objects.create(org=cls.vorg, cidr='192.0.2.250/32', note='victim exclusion', created_by=cls.victim).id
 		# rows the victim's admin creates through the API, so they are shaped as the service writes them
 		made = {}

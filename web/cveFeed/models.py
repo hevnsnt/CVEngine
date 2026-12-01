@@ -3104,15 +3104,96 @@ class SecretFinding(models.Model):
         return f"{self.provider or self.kind} {self.masked}"
 
 
+class GitHubAppRegistration(models.Model):
+    """A GitHub App the customer created from this server through GitHub's App manifest flow (cveFeed.github_app). The app belongs to the
+    customer's own GitHub organization or account, asks for read access to repository contents and metadata only, and is used to mint a
+    short installation token for each task. The private key, client secret and webhook secret GitHub returns are encrypted at rest and never
+    returned by any read."""
+
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    app_id = models.BigIntegerField()
+    slug = models.CharField(max_length=120)
+    name = models.CharField(max_length=120)
+    owner_login = models.CharField(max_length=120, blank=True, default="")
+    owner_type = models.CharField(max_length=20, blank=True, default="")
+    html_url = models.CharField(max_length=300, blank=True, default="")
+    client_id = models.CharField(max_length=80, blank=True, default="")
+    permissions = models.JSONField(default=dict, blank=True)  # what GitHub says the app may do
+    private_key = EncryptedTextField(null=True, blank=True)
+    client_secret = EncryptedTextField(null=True, blank=True)
+    webhook_secret = EncryptedTextField(null=True, blank=True)
+    created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "app_id"], name="uniq_ghapp_project_app")]
+
+    def __str__(self):
+        return f"GitHub App {self.slug} ({self.owner_login})"
+
+
+class SourceConnection(models.Model):
+    """A connected source of a project: a code host, an issue tracker, a model hub, a container registry or a storage bucket whose content the
+    secrets scan reads (cveFeed.sources, docs/SOURCES.md). The connection belongs to the customer: a GitHub App they created, an AWS role they
+    created from the template this server gives them, a Google service account key, an Azure SAS, or a read-only token they pasted.
+
+    ``secret`` holds the credential (a token, a SAS, a key), encrypted at rest and write-only: no read returns it, only ``masked``. It is emptied
+    on disconnect, on removal and once ``expires_at`` passes (``token_deleted_at`` says when). ``identity`` and ``scopes`` are what the provider
+    itself reported when the credential was checked, and a credential that reports any write scope is refused before it is stored."""
+
+    KINDS = ("github", "gitlab", "bitbucket", "azure_repos", "gitea", "huggingface", "docker", "jira", "confluence", "s3", "gcs", "azure_blob",
+             "git_url", "archive")
+    AUTHS = ("github_app", "aws_role", "gcp_key", "azure_sas", "token", "none", "upload")
+    STATUSES = ("connected", "pending", "disconnected", "expired")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
+    kind = models.CharField(max_length=20)
+    label = models.CharField(max_length=120)
+    config = models.JSONField(default=dict, blank=True)  # the kind's own fields (organization, bucket and prefix, JQL, image names); never a secret
+    auth = models.CharField(max_length=20)
+    secret = EncryptedJSONField(default=dict, blank=True)  # {"token": ...}, {"sas": ...} or {"key": {...}}; write-only
+    masked = models.CharField(max_length=80, blank=True, default="")
+    github_app = models.ForeignKey(GitHubAppRegistration, on_delete=models.SET_NULL, null=True, blank=True, related_name="connections")
+    installation_id = models.BigIntegerField(null=True, blank=True)
+    role_arn = models.CharField(max_length=300, blank=True, default="")
+    external_id = models.CharField(max_length=80, blank=True, default="")
+    identity = models.JSONField(default=dict, blank=True)  # the account the provider says the credential belongs to
+    scopes = models.JSONField(default=list, blank=True)  # the scopes or permissions the provider reported
+    expires_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=20, default="connected")
+    status_reason = models.CharField(max_length=300, blank=True, default="")
+    checked_at = models.DateTimeField(null=True, blank=True)
+    token_deleted_at = models.DateTimeField(null=True, blank=True)
+    scan_requested_at = models.DateTimeField(null=True, blank=True)
+    last_scan_at = models.DateTimeField(null=True, blank=True)
+    # what the source scan keeps between runs (cveFeed.source_scan): the open task, the head each repository was read at (the next read starts
+    # there), the last outcome and its reason, and an uploaded archive's sha256, name and size. Never a secret.
+    scan_state = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)
+    created_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["project", "kind"], name="sourceconn_proj_kind_idx"),
+                   models.Index(fields=["expires_at"], name="sourceconn_expires_idx")]
+        ordering = ["kind", "label", "id"]
+
+    def __str__(self):
+        return f"{self.kind} {self.label}"
+
+
 class SecretOccurrence(models.Model):
-    """Where an inventory secret was seen: one row per URL, detector and rule. ``url`` carries no query string."""
+    """Where an inventory secret was seen: one row per URL, detector and rule. ``url`` carries no query string. A secret found in a connected
+    source (``source_connection``) has no host: ``locator`` says where it is (repository, commit, file and line; image digest and layer; bucket
+    and key; issue key and field, cveFeed.sources.clean_locator) and ``url`` is the place's own address."""
 
     SOURCES = ("kingfisher", "nuclei", "route", "bbot")
     finding = models.ForeignKey(SecretFinding, on_delete=models.CASCADE, related_name="occurrences")
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+")
     domain = models.ForeignKey("targetApp.Domain", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     scan = models.ForeignKey("startScan.ScanHistory", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
-    host = models.CharField(max_length=255)
+    host = models.CharField(max_length=255, blank=True, default="", db_default="")  # empty for a secret found in a connected source
+    source_connection = models.ForeignKey(SourceConnection, on_delete=models.SET_NULL, null=True, blank=True, related_name="occurrences")
+    locator = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()), blank=True)
     url = models.CharField(max_length=2000)
     source = models.CharField(max_length=20)
     rule_id = models.CharField(max_length=120)

@@ -35,6 +35,8 @@ import { STORED, canDiscover, defaultChoice, discoverBody, discoverHint, discove
 import { suppliersPage } from "/staticfiles/cve/suppliers.js";
 import { situationsPage } from "/staticfiles/cve/situations.js";
 import { secretsPage } from "/staticfiles/cve/secrets.js";
+import { sourcesPage, targetsTabs } from "/staticfiles/cve/sources.js";
+import { targetsTab } from "/staticfiles/cve/sources-logic.js";
 import { scoreList } from "/staticfiles/cve/score-detail.js";
 import { openSecret } from "/staticfiles/cve/secret-panel.js";
 import * as FG from "/staticfiles/cve/finding-groups-logic.js";
@@ -2698,9 +2700,11 @@ function globalScanControl() {
 const pages = {
   async targets(mount) {
     if (ALL) return allTargets(mount);
+    // the Code and storage tab: the project's connected sources (static/cve/sources.js)
+    if (targetsTab(location.search) === "sources") return sourcesPage(mount, { slug, base });
     const tools = el("div", "tools");
     const q = searchBox("Search targets", () => reload());
-    tools.append(q);
+    tools.append(q, targetsTabs("targets", slug));
     mount.append(tools);
     const post = (path, body) => api("POST", `${base}/${path}`, body);
     const signIns = await loadSignIns(base); // null unless the viewer is an App Admin or the organization's admin

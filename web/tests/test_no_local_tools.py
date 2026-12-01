@@ -429,6 +429,7 @@ LOOKUP_ALLOWED = {
     'cveFeed/self_exclusion.py': "this server's own public names (DOMAIN_NAME, CVENGINE_ALLOWED_HOSTS), so no scan is ever sent at the server itself",
     'cveFeed/settings_api.py': 'the SSRF check of an outbound URL an App Admin enters (SMTP host, AI base URL), not a scan target',
     'cvengine/ai_providers.py': "the SSRF check of the AI provider's base URL, not a scan target",
+    'cveFeed/source_checks.py': 'the SSRF check of a connected source provider address (a code host, tracker, registry or cloud API) before its credential is checked, not a scan target',
     'cvengine/hook_guard.py': 'the SSRF check of a notification webhook URL (Slack, Discord, Lark), at save and before each send, not a scan target',
 }
 

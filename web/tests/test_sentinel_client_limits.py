@@ -85,7 +85,7 @@ class NginxResultRouteTests(SimpleTestCase):
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         conf = open(os.path.join(repo, 'config', 'nginx', 'cvengine.conf'), encoding='utf-8').read()
         sizes = re.findall(r'client_max_body_size\s+(\d+)M', conf)
-        self.assertEqual(sizes, ['4', '24', '260'])  # the server default, the Sentinel result route, and the App Admin seed import (the one other upload)
+        self.assertEqual(sizes, ['4', '24', '260', '260'])  # the server default, the Sentinel result route, the App Admin seed import and a connected source's archive
         block = conf[conf.index('location ~ ^/api/v1/sentinel/tasks/'):]
         block = block[:block.index('proxy_pass')]
         self.assertIn('24M', block)
