@@ -8,6 +8,7 @@ from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from agentapi import sentinel_dispatch as dispatch
+from agentapi import sentinel_policy
 from cveFeed import discovery, ledger, nuclei_scan, performance_review, port_stage, tls_audit, udp_scan, wpscan_scan
 from cveFeed.models import AgentActivity, BackgroundCursor, ServiceRun
 from cvengine import resources
@@ -44,9 +45,10 @@ class WaitsMixin:
         for message, status in lines:
             if status == 'waiting':  # the dispatch's own line for work nobody claimed in time (one per scan, amber)
                 self.assertRegex(message, r'is waiting for a (free )?Sentinel')
+                self.assertIn(sentinel_policy.label(kind), message)  # named in plain words, never by its code
             else:
                 self.assertIn('no scanner could take this work', message)
-            self.assertIn(kind, message)
+                self.assertIn(kind, message)
             self.assertNotIn('memory', message.lower())
             self.assertNotEqual(status, 'failed')
             self.assertNotEqual(status, 'running')
