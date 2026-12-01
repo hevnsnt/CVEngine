@@ -13,7 +13,7 @@ To roll back, check out the previous commit and start it. It still uses the unto
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
 
 - pulls the built-in scanner image of Sentinel v1.5.0 (pinned by digest, as before) and recreates the scanner;
-- runs the migrations (`cveFeed` 0197 to 0205, `dashboard` 0041 and 0042, `startScan` 0038), after a database dump; each one adds a table or a nullable or defaulted column, or switches a default on ([what each does](#what-the-151-migrations-do));
+- runs the migrations (`cveFeed` 0197 to 0206, `dashboard` 0041 and 0042, `startScan` 0038), after a database dump; each one adds a table or a nullable or defaulted column, or switches a default on ([what each does](#what-the-151-migrations-do));
 - re-checks the stored exposed secrets once (`recheck_secrets`): closes the restricted and unusable ones as false positives and queues a validating scan of every host that still serves an open one, 25 hosts a task, a minute apart ([SECRETS.md](SECRETS.md#after-the-update-the-one-time-re-check));
 - closes the known false positives once (`close_known_false_positives`, [below](#known-false-positives-close-by-rule));
 - from the first correlation after it, correlates again the hosts whose open matches came from a registry package read against a product version (#987), so those matches close by the usual stale rule, and a match a person worked is kept as not affected; the Ubuntu rows a withdrawn record had confirmed are deleted the next time the daily distribution sync reads that record, which correlates their matches again (#985).
@@ -28,8 +28,13 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 - **The AI reviewer closes high-confidence false positives** by default once a person switches the review on (`cveFeed` 0203); the review itself stays off.
 - **API keys have a read limit**: 600 reads in 10 minutes and 20,000 a day per key. An integration over it gets `429` with `Retry-After`; raise or switch off the limits with `CVENGINE_TOKEN_READ_LIMIT`, `CVENGINE_TOKEN_READ_WINDOW_SECONDS` and `CVENGINE_TOKEN_DAILY_READ_LIMIT` ([AGENT-API.md](AGENT-API.md)).
 - **The Findings list** pages through every row, and matches whose CVE gives no affected range wait under **Needs review** instead of being counted.
+- **Hosts rank by their single worst finding** on Situations, the Overview's Fix first box, the weekly email and the findings PDF, judged on that finding's own evidence, severity and KEV listing, so a host's place in those lists can move after the update. A scanner finding that names a CVE on the KEV now counts as known exploited.
+- **Connected sources** ([SOURCES.md](SOURCES.md)) change nothing until a person connects one on a project; the 15-minute task `cvengine-source-token-expiry` (`cveFeed` 0206) deletes expired source credentials and hands the sources that are due to a Sentinel, so with no source connected it does nothing. Reading an S3 bucket needs `CVENGINE_AWS_ACCESS_KEY_ID` and `CVENGINE_AWS_SECRET_ACCESS_KEY`.
+- **Bug bounty stays on.** `CVENGINE_BOUNTY=0` in `.env` turns it off for everyone ([BUG-BOUNTY.md](BUG-BOUNTY.md)); stored rows are kept.
 
-**Sentinels.** Update your external Sentinels to v1.5.0 from the Sentinels page after the server. An older one keeps working; v1.5.0 adds the access summary of a validated credential, the SSH bypass, industrial and exposure checks, OpenVAS over UDP, the third-party script inventory and its release number on the Sentinels page.
+**Sentinels.** Update your external Sentinels to v1.5.0 from the Sentinels page after the server. An older one keeps working; v1.5.0 adds the access summary of a validated credential, the SSH bypass, industrial and exposure checks, OpenVAS over UDP, the third-party script inventory, its release number on the Sentinels page and the connected sources scan (`source_scan`, result contract 14); connected sources wait for a Sentinel of contract 14, and the built-in scanner is one after the update.
+
+**From the first 1.5.1 build.** v1.5.1 was published again with the changes above (from commit `32596ab` to this one). An install on the first build gets it as an ordinary update: the same steps run, and of the migrations only `cveFeed` 0206 is new to it.
 
 If something goes wrong, see [Rolling back to 1.5.0](#rolling-back-to-150).
 
@@ -61,6 +66,7 @@ The sign-in page can show a button for Google, Microsoft Entra ID, Okta or any o
 | `cveFeed` 0201, 0203, `dashboard` 0042 | Switch on, with a database default, the reporting-host targets, the tailnet auto-scan, the AI reviewer's two closing switches and the checks that send vendor default logins | They stay on; turn them off on their pages if 1.5.0 should run without them. |
 | `cveFeed` 0202, `startScan` 0038 | Nullable columns: a route's sensitive items, and the nuclei address, port, verified flag and out-of-band callback of a scanner finding | Harmless. |
 | `cveFeed` 0204, 0205, `dashboard` 0041 | New tables: alert links and the exposures already alerted, the discovery inventory items, the single sign-on links | Harmless: 1.5.0 never reads them. |
+| `cveFeed` 0206 | Connected sources: two new tables, a nullable source and a defaulted locator on the place a secret was seen, a database default on that place's host, and the beat schedule `cvengine-source-token-expiry` | The schedule is an "unregistered task" error in the worker log: disable it, below. |
 
 ### Rolling back to 1.5.0
 
@@ -71,13 +77,13 @@ git checkout v1.5.0
 env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
 ```
 
-with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). Then, as the owner (`docker compose exec db psql -U "$POSTGRES_USER" "$POSTGRES_DB"`), stop the schedule 1.5.0 does not have:
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). Then, as the owner (`docker compose exec db psql -U "$POSTGRES_USER" "$POSTGRES_DB"`), stop the two schedules 1.5.0 does not have:
 
 ```sql
-UPDATE django_celery_beat_periodictask SET enabled = false WHERE name = 'cvengine-emergency-emails';
+UPDATE django_celery_beat_periodictask SET enabled = false WHERE name IN ('cvengine-emergency-emails', 'cvengine-source-token-expiry');
 ```
 
-Coming forward again does not switch it on by itself, so set `enabled = true` after that update. Matches and secrets closed by the 1.5.1 rules stay closed on 1.5.0, and the migrations stay applied, as the table above says. The only complete way back is the dump the update took before it migrated.
+Coming forward again does not switch them on by itself, so set `enabled = true` after that update. Matches and secrets closed by the 1.5.1 rules stay closed on 1.5.0, and the migrations stay applied, as the table above says. The only complete way back is the dump the update took before it migrated.
 
 ## Upgrading from 1.4.2 to 1.5.0
 

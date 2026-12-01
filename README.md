@@ -69,11 +69,12 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 
 ### New in 1.5.1
 
-- **One risk order everywhere.** The weekly email, the PDF report and Situations rank findings the same way, and a CVE cvENGINE reproduced on a host is Fire even when it is not on the KEV list. The email names each host and finding behind its counts, and its totals add up.
+- **One risk order everywhere.** The weekly email, the PDF report and Situations rank findings the same way, a host ranks by its single worst finding, the Overview's Fix first box opens each one directly, and a CVE cvENGINE reproduced on a host is Fire even when it is not on the KEV list. The email names each host and finding behind its counts, and its totals add up.
 - **Exposed keys, triaged.** Every exposed credential is checked live and mapped to what it can reach; broad access is Fire and emails you, locked-down keys close as false positives, and the secrets list exports as SARIF or JSON.
+- **Connected sources.** Connect GitHub, GitLab, Bitbucket, Azure Repos, Gitea, Hugging Face, container registries, Jira, Confluence, S3, Google Cloud Storage or Azure Blob storage read-only, and the secrets scan reads them on a Sentinel and checks every key it finds.
 - **Fewer false positives.** Distribution backports, CDN edge banners and matches our own check did not reproduce close by rule, unclear matches wait in a review queue, and registry packages are no longer read against product versions.
 - **More proof and more checks.** Findings keep the request and response that proved them, nuclei runs its out-of-band checks, discovery runs more of bbot by default, and new network checks cover SSH pre-login bypasses, industrial and medical ports, open DNS resolvers, certificate authorities and third-party scripts.
-- **For teams.** Single sign-on through any OpenID Connect provider, API keys limited to findings work, alerts for proven exposures, audit log retention and signed release images.
+- **For teams.** Single sign-on through any OpenID Connect provider, API keys limited to findings work, alerts for proven exposures, audit log retention, signed release images, and a switch that turns bug bounty off for an install.
 
 
 - **Internal networks, done right.** An internal Sentinel scans only the ranges you declared, the new **Internal network** page shows those hosts by name (`printer-2 (192.168.1.71)`), and printers are scanned gently: no tool ever sends data to a raw print port.
