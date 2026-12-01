@@ -238,8 +238,8 @@ class BundledProxyTests(SimpleTestCase):
                         self.assertEqual(client_ip(request), visitor)
 
     def test_every_proxied_route_uses_the_same_rule(self):
-        self.assertEqual(len(re.findall(r'X-Forwarded-For \$cvengine_forwarded_for;', CONF)), 4)
-        self.assertEqual(len(re.findall(r'X-CVEngine-Upstream "";', CONF)), 4)  # and none passes the secret on
+        self.assertEqual(len(re.findall(r'X-Forwarded-For \$cvengine_forwarded_for;', CONF)), 5)
+        self.assertEqual(len(re.findall(r'X-CVEngine-Upstream "";', CONF)), 5)  # and none passes the secret on
         self.assertNotIn('X-Forwarded-For $remote_addr', CONF)
 
     # The 443 listener and the upstream secret (review r3 S2): a host nginx that sends the install's secret has its X-Forwarded-For believed.

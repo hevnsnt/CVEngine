@@ -330,7 +330,7 @@ class NoticeTests(TestCase):
         probe_block = probe_block[:probe_block.index('\n    }')]
         self.assertIn('X-CVEngine-Probe-Forwarded $cvengine_probe_forwarded', probe_block)
         # the chain the application gets is decided exactly as before: the label is a separate map that feeds nothing else
-        self.assertEqual(len(re.findall(r'X-Forwarded-For \$cvengine_forwarded_for;', conf)), 4)
+        self.assertEqual(len(re.findall(r'X-Forwarded-For \$cvengine_forwarded_for;', conf)), 5)
 
     def test_the_check_script_asks_the_server_for_the_verdict(self):
         script = (ROOT / 'scripts' / 'client-address.sh').read_text()
