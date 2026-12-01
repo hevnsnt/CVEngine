@@ -8,9 +8,80 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.0 to 1.5.1
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- pulls the built-in scanner image of Sentinel v1.5.0 (pinned by digest, as before) and recreates the scanner;
+- runs the migrations (`cveFeed` 0197 to 0205, `dashboard` 0041 and 0042, `startScan` 0038), after a database dump; each one adds a table or a nullable or defaulted column, or switches a default on ([what each does](#what-the-151-migrations-do));
+- re-checks the stored exposed secrets once (`recheck_secrets`): closes the restricted and unusable ones as false positives and queues a validating scan of every host that still serves an open one, 25 hosts a task, a minute apart ([SECRETS.md](SECRETS.md#after-the-update-the-one-time-re-check));
+- closes the known false positives once (`close_known_false_positives`, [below](#known-false-positives-close-by-rule));
+- from the first correlation after it, correlates again the hosts whose open matches came from a registry package read against a product version (#987), so those matches close by the usual stale rule, and a match a person worked is kept as not affected; the Ubuntu rows a withdrawn record had confirmed are deleted the next time the daily distribution sync reads that record, which correlates their matches again (#985).
+
+**What changes for you after the update.**
+
+- **Exposed credentials are checked live** with their provider's read-only validator in every project except a bug bounty one, on any Sentinel; the per-project switch is gone. A credential with broad access is Fire and sends an emergency email; the full value is stored encrypted and shown on the finding to anyone who can see it, each read audited ([SECRETS.md](SECRETS.md)).
+- **Checks on by default**: vendor default logins, node2shell, hosts that report their inventory added as targets, tailnet auto-scan, and SPF and DMARC absence confirmed through two public resolvers ([below](#checks-on-by-default)).
+- **Out-of-band templates run.** They call back to nuclei's public interactsh pool, whose servers see the random names the targets look up, unless `CVENGINE_INTERACTSH_SERVER` names your own server or `off` ([Out-of-band checks](CONFIGURATION.md#out-of-band-checks)).
+- **Discovery runs more of bbot**: the subdomain brute force, `waf_bypass`, `fingerprintx` and `trufflehog`, which downloads the code repositories and images discovery finds to read their secrets (`CVENGINE_BBOT_TRUFFLEHOG=0` turns it off; [CONFIGURATION.md](CONFIGURATION.md)).
+- **Emergency emails are on** for every project and person once outgoing mail is set up: a CVE that turns Fire on a host, a proven exposure, or a live credential with broad access ([NOTIFICATIONS.md](NOTIFICATIONS.md#emergency-emails)).
+- **The AI reviewer closes high-confidence false positives** by default once a person switches the review on (`cveFeed` 0203); the review itself stays off.
+- **API keys have a read limit**: 600 reads in 10 minutes and 20,000 a day per key. An integration over it gets `429` with `Retry-After`; raise or switch off the limits with `CVENGINE_TOKEN_READ_LIMIT`, `CVENGINE_TOKEN_READ_WINDOW_SECONDS` and `CVENGINE_TOKEN_DAILY_READ_LIMIT` ([AGENT-API.md](AGENT-API.md)).
+- **The Findings list** pages through every row, and matches whose CVE gives no affected range wait under **Needs review** instead of being counted.
+
+**Sentinels.** Update your external Sentinels to v1.5.0 from the Sentinels page after the server. An older one keeps working; v1.5.0 adds the access summary of a validated credential, the SSH bypass, industrial and exposure checks, OpenVAS over UDP, the third-party script inventory and its release number on the Sentinels page.
+
+If something goes wrong, see [Rolling back to 1.5.0](#rolling-back-to-150).
+
+### Known false positives close by rule
+
+The update closes, once and by itself, the CVE matches cvENGINE's own evidence shows are not real (`close_known_false_positives`): a package whose fix the distribution backported into the host's build, a web server banner read from the CDN edge the host's DNS points at, and a version-only match cvENGINE's own check did not reproduce. Each closes as an automatic false positive with its reason in the note and an audit event, reopens by itself when its rule stops holding, and a person reopens one with the ordinary status change. A match a person worked, assigned or commented on, or one with hard evidence, is never closed. From the update on the same rules run after every scan, validation and template test. `python3 manage.py close_known_false_positives` counts what each rule would close; `--apply` writes. The AI reviewer's **Close false positives** and **Let the host review close false positives by itself** are on by default (`cveFeed` 0203), so once a person switches the review on, a high-confidence false positive that passes the server's checks closes; turn them off in Settings, AI reviewer. See [Known false positives close by rule](FIRE-SMOKE-ICE.md#known-false-positives-close-by-rule).
+
+### Checks on by default
+
+Five checks that shipped off are on after this update, because each finds a real, exploitable exposure and is bounded:
+
+- **Checks that try vendor default logins** (nuclei's `default-login` and `bruteforce` templates, `dashboard` 0042). On for a new install, and for an upgraded one unless a person turned them off (an audit entry for **Settings, Scan policy, Allow checks that send credentials**, or the answer No to the 1.4 update question). Turn them off on the same switch.
+- **node2shell** (CVE-2026-111497): `CVENGINE_NODE2SHELL` now defaults to `1`, still held to `CVENGINE_NODE2SHELL_MAX_HOSTS` fingerprinted hosts a scan. Set it to `0` to turn it off.
+- **A host that reports its own inventory is added as a target** (`create_hosts`, `cveFeed` 0201), within the checks in [HOST-INVENTORY.md](HOST-INVENTORY.md). Every project is turned on, because no record shows whether a person chose off; turn it off in the project's Host inventory dialog.
+- **Tailnet auto-scan** (`cveFeed` 0201): a connected tailnet's new and changed devices are scanned while the scanner can reach the tailnet. Every link is turned on; turn it off on the project's Tailscale card.
+- **SPF and DMARC absence confirmed in one run** by `1.1.1.1` and `8.8.8.8` (`CVENGINE_HYGIENE_CONFIRM_RESOLVERS`). Set it empty on an air-gapped install.
+
+### Single sign-on with an OpenID Connect provider
+
+The sign-in page can show a button for Google, Microsoft Entra ID, Okta or any other OpenID Connect provider ([OIDC.md](OIDC.md)). Nothing changes until `CVENGINE_OIDC_ISSUER` and `CVENGINE_OIDC_CLIENT_ID` are set in `.env`: the button stays hidden, the new routes answer 404, and password sign-in with its two-step code works as before. `dashboard` 0041 adds one new table for the links between users and their provider accounts; a rollback leaves it unused.
+
+### What the 1.5.1 migrations do
+
+| Migration | What it does | On 1.5.0 after a rollback |
+| --- | --- | --- |
+| `cveFeed` 0197, 0198 | The REST call log (`ApiCall`, append only through a trigger) and legal holds (`LegalHold`), plus `project` on the call log with a database default | Harmless: 1.5.0 never reads or writes them. |
+| `cveFeed` 0199 | The emergency emails: two tables, three project settings columns with a database default, and the beat schedule `cvengine-emergency-emails` | The schedule is an "unregistered task" error in the worker log: disable it, below. |
+| `cveFeed` 0200 | The exposed secret's `value` (nullable, encrypted) and `access` (database default) | Harmless: 1.5.0 writes rows without them; the values stay encrypted in the table. |
+| `cveFeed` 0201, 0203, `dashboard` 0042 | Switch on, with a database default, the reporting-host targets, the tailnet auto-scan, the AI reviewer's two closing switches and the checks that send vendor default logins | They stay on; turn them off on their pages if 1.5.0 should run without them. |
+| `cveFeed` 0202, `startScan` 0038 | Nullable columns: a route's sensitive items, and the nuclei address, port, verified flag and out-of-band callback of a scanner finding | Harmless. |
+| `cveFeed` 0204, 0205, `dashboard` 0041 | New tables: alert links and the exposures already alerted, the discovery inventory items, the single sign-on links | Harmless: 1.5.0 never reads them. |
+
+### Rolling back to 1.5.0
+
+Set **Settings, Updates** to Manual first, then build the previous release again from its tag:
+
+```bash
+git checkout v1.5.0
+env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
+```
+
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). Then, as the owner (`docker compose exec db psql -U "$POSTGRES_USER" "$POSTGRES_DB"`), stop the schedule 1.5.0 does not have:
+
+```sql
+UPDATE django_celery_beat_periodictask SET enabled = false WHERE name = 'cvengine-emergency-emails';
+```
+
+Coming forward again does not switch it on by itself, so set `enabled = true` after that update. Matches and secrets closed by the 1.5.1 rules stay closed on 1.5.0, and the migrations stay applied, as the table above says. The only complete way back is the dump the update took before it migrated.
+
 ## Upgrading from 1.4.2 to 1.5.0
 
-Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after on a standard install. The first press runs the host's 1.4.2 `apply-update.sh` up to the merge, then the 1.5.0 `scripts/update-deploy.sh` does the rest in the same run. In that run the update, by itself:
+A 1.4.2 install updates straight to the newest release, so this update also does what [Upgrading from 1.5.0 to 1.5.1](#upgrading-from-150-to-151) lists. Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after on a standard install. The first press runs the host's 1.4.2 `apply-update.sh` up to the merge, then the 1.5.0 `scripts/update-deploy.sh` does the rest in the same run. In that run the update, by itself:
 
 - renames the old variables, certificate files, overlay references and network to the cvENGINE names, with backups ([The rename to cvENGINE names](#the-rename-to-cvengine-names));
 - writes `CVENGINE_DB_APP_PASSWORD`, creates the least-privilege database role `cvengine_app` and moves `web`, `celery` and `celery-beat` onto it, with the owner password only in the one-off `migrate` service ([Database roles](#database-roles-the-server-no-longer-runs-as-the-database-owner), [The owner password leaves the application containers](#the-owner-password-leaves-the-application-containers));
@@ -108,24 +179,6 @@ Update from 1.4.2 the way you always do: the Update button, `scripts/update.sh`,
 - **Update your external Sentinels** after the server, from the Sentinels page. An older client keeps working; the new client is needed for the ban backoff, signed-in checks on external Sentinels, the printer rules and host names on internal networks.
 
 What the update does, and how to go back, is below. [Rolling back](#rolling-back) covers the way back to 1.4.2.
-
-### Known false positives close by rule
-
-The update closes, once and by itself, the CVE matches cvENGINE's own evidence shows are not real (`close_known_false_positives`): a package whose fix the distribution backported into the host's build, a web server banner read from the CDN edge the host's DNS points at, and a version-only match cvENGINE's own check did not reproduce. Each closes as an automatic false positive with its reason in the note and an audit event, reopens by itself when its rule stops holding, and a person reopens one with the ordinary status change. A match a person worked, assigned or commented on, or one with hard evidence, is never closed. From the update on the same rules run after every scan, validation and template test. `python3 manage.py close_known_false_positives` counts what each rule would close; `--apply` writes. The AI reviewer's **Close false positives** and **Let the host review close false positives by itself** are on by default (`cveFeed` 0203), so once a person switches the review on, a high-confidence false positive that passes the server's checks closes; turn them off in Settings, AI reviewer. See [Known false positives close by rule](FIRE-SMOKE-ICE.md#known-false-positives-close-by-rule).
-
-### Checks on by default
-
-Five checks that shipped off are on after this update, because each finds a real, exploitable exposure and is bounded:
-
-- **Checks that try vendor default logins** (nuclei's `default-login` and `bruteforce` templates, `dashboard` 0042). On for a new install, and for an upgraded one unless a person turned them off (an audit entry for **Settings, Scan policy, Allow checks that send credentials**, or the answer No to the 1.4 update question). Turn them off on the same switch.
-- **node2shell** (CVE-2026-111497): `CVENGINE_NODE2SHELL` now defaults to `1`, still held to `CVENGINE_NODE2SHELL_MAX_HOSTS` fingerprinted hosts a scan. Set it to `0` to turn it off.
-- **A host that reports its own inventory is added as a target** (`create_hosts`, `cveFeed` 0201), within the checks in [HOST-INVENTORY.md](HOST-INVENTORY.md). Every project is turned on, because no record shows whether a person chose off; turn it off in the project's Host inventory dialog.
-- **Tailnet auto-scan** (`cveFeed` 0201): a connected tailnet's new and changed devices are scanned while the scanner can reach the tailnet. Every link is turned on; turn it off on the project's Tailscale card.
-- **SPF and DMARC absence confirmed in one run** by `1.1.1.1` and `8.8.8.8` (`CVENGINE_HYGIENE_CONFIRM_RESOLVERS`). Set it empty on an air-gapped install.
-
-### Single sign-on with an OpenID Connect provider
-
-The sign-in page can show a button for Google, Microsoft Entra ID, Okta or any other OpenID Connect provider ([OIDC.md](OIDC.md)). Nothing changes until `CVENGINE_OIDC_ISSUER` and `CVENGINE_OIDC_CLIENT_ID` are set in `.env`: the button stays hidden, the new routes answer 404, and password sign-in with its two-step code works as before. `dashboard` 0041 adds one new table for the links between users and their provider accounts; a rollback leaves it unused.
 
 ### Duplicate rows merged before unique constraints
 
