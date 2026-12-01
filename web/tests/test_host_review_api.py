@@ -5,9 +5,11 @@ import json
 from unittest import mock
 
 from django.contrib.auth.models import User
+from django.test import SimpleTestCase
 
 from agentapi.auth import create_token
-from cveFeed import host_actions, host_review
+from agentapi import host_review_api
+from cveFeed import host_actions, host_review, situations
 from cveFeed.models import AIJob, CVEMatch, HostReview, HostScreenshot, HostState, ProjectSettings, ReviewerSettings
 from dashboard.models import AIProviderSettings, Org, OrgMembership
 from startScan.models import Port, Subdomain
@@ -45,6 +47,21 @@ class ApiFixture(Fixture):
         body = self.body(verdicts or {'f1': ('true_open', 'high')}, action=action, target=target, reason='needs_proof', step_note='A fresh assessment would settle it.', **kw)
         with mock.patch.object(host_actions, 'run', return_value={'action': action, 'target': target, 'state': 'started', 'detail': 'queued'}):
             return self.deliver(review, body)
+
+
+
+class FindingLinkTests(SimpleTestCase):
+    """A review's finding link opens that one finding, as the Situations and Fix first links do."""
+
+    def test_a_hygiene_finding_links_to_the_findings_page_at_that_finding_not_the_hygiene_table(self):
+        project = mock.Mock(slug='hra-proj')
+        self.assertEqual(host_review_api._link(project, 'hygiene', 9), '/cve/hra-proj/vulns/#hygiene-9')
+        self.assertNotIn('/hygiene/', host_review_api._link(project, 'hygiene', 9))
+
+    def test_every_kind_a_review_names_links_where_situations_links_it(self):
+        project = mock.Mock(slug='hra-proj')
+        for kind in ('match', 'vulnerability', 'route', 'hygiene'):
+            self.assertEqual(host_review_api._link(project, kind, 7), situations._link('hra-proj', {'kind': kind, 'id': 7}), kind)
 
 
 class ReadTests(ApiFixture):

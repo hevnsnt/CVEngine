@@ -104,9 +104,8 @@ def readiness(project, host, facts=None):
 
 
 def _link(project, kind, finding_id):
-    """The page that opens one finding (the same links Situations uses)."""
-    if kind == 'hygiene':
-        return f'/cve/{project.slug}/hygiene/#hygiene-{finding_id}'
+    """The page that opens one finding (the same links Situations uses, ``situations._link``). A hygiene finding opens on the Findings page
+    too: the Hygiene page is a table that cannot open one finding by its anchor."""
     return f'/cve/{project.slug}/vulns/#{kind}-{finding_id}'
 
 
