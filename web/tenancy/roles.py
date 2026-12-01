@@ -66,6 +66,15 @@ BUGBOUNTY = re.compile(r'^/cve/(api/)?bounty(/|$)|^/(?!cve/)[^/]+/bountyhub(/|$)
 ALWAYS_OPEN = re.compile(r'^/((logout|login|invite|unsubscribe|mfa|staticfiles|404)(/|$)|mcp/|api/v1/|cve/account(/|$)|cve/api/account(/|$)|cve/about(/|$)|cve/ai(/|$)|cve/mcp(/|$)|cve/how-it-works(/|$))')
 
 
+def bounty_on():
+    """The instance switch (CVENGINE_BOUNTY): off hides the bug bounty routes from everyone, App Admins included."""
+    from cveFeed import bounty_switch
+    return bounty_switch.enabled()
+
+
+BOUNTY_OFF = 'bug bounty is turned off on this instance'
+
+
 def best_role(roles):
     roles = [r for r in roles if r]
     return max(roles, key=RANK.get) if roles else None
@@ -82,6 +91,8 @@ def check_access(role, method, path, bugbounty_enabled=False, is_superuser=False
     """Return None if allowed, else a short reason string."""
     if ALWAYS_OPEN.match(path):
         return None
+    if BUGBOUNTY.search(path) and not bounty_on():
+        return BOUNTY_OFF
     if SUPERUSER_ONLY.match(path) and not is_superuser:
         return 'instance-wide settings are restricted to superusers'
     if role is None:
