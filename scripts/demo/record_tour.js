@@ -1,10 +1,11 @@
-// Records the 1.5 tour: a scripted walk through a demo instance (the rebranded scripts/demo/seed_demo.py plus seed_tour_projects.py) as a WebM, which
+// Records the 1.5.1 tour: a scripted walk through a demo instance (the rebranded scripts/demo/seed_demo.py plus seed_tour_projects.py and seed_tour_secrets.py) as a WebM, which
 // make_gif.sh turns into the README GIF. Run it through make_gif.sh (one command, from a fresh seed); on its own:
 //   BASE=http://127.0.0.1:8001 OUT=/tmp/tour STAGE='python3 manage.py shell < /tmp/tour-seed/stage_live.py' STAGE_CWD=web NODE_PATH=$(npm root -g) node scripts/demo/record_tour.js
 // Scenes: Overview (the Hosts with open findings tile, the Live discovery card), the All-projects graph (every project a constellation, a card), the demo
 // company's own constellations (one per domain, the dive host by host), Shodan-style search typed on camera, CVEs landing on the constellations while a scan
-// runs (the second seed step stage_live.py writes them through the product's own code while this records), the CVE matches page, the Internal network page
-// (internal hosts by name and address), a printer that is scanned gently, the Sentinels outside and inside the network, and back to the Overview.
+// runs (the second seed step stage_live.py writes them through the product's own code while this records), the Findings list in risk order with the proof
+// of the reproduced CVE, the Secrets page (a key checked live, its access summary and Copy, the SARIF and JSON export), the Internal network page
+// (internal hosts by name and address), the Sentinels outside and inside the network, and back to the Overview.
 const { chromium } = require('playwright');
 const { exec } = require('child_process');
 const fs = require('fs');
@@ -230,49 +231,63 @@ const stage = (phase, outDir) => {
   await still(true);
   await cap('');
   await smoothScroll(0);
-  await click(nav('Findings'), 500);
-  await click(tab('CVE matches'), 900);
-  await cap('Every match shows its heat, the exploited-in-the-wild mark, and the proof');
-  const row = p.locator('.host-row').filter({ hasText: 'CVE-2020-1938' }).first();  // the confirmed match: its detail shows the check that reproduced it
+  await click(nav('Findings'), 900);
+  await cap('<b>Findings</b> in risk order: what a cvENGINE check reproduced comes first');
+  await sleep(1600);
+  await mark('5-findings');
+  // the scanner finding the template check filed: its detail keeps the exact request and response
+  const row = p.locator('.host-row').filter({ hasText: 'Ghostcat' }).first();
   if (await row.count()) {
     await row.scrollIntoViewIfNeeded();
     const rb = await row.boundingBox();
     await p.mouse.move(rb.x + 250, rb.y + rb.height / 2, { steps: 20 }); await sleep(250); await p.mouse.click(rb.x + 250, rb.y + rb.height / 2); await settle(900);
   }
-  await sleep(1200);
+  const proof = p.locator('summary, button').filter({ hasText: /^\s*Request and response/ }).first();
+  if (await proof.count()) {
+    await moveTo(proof); await sleep(200); await proof.click(); await sleep(400);
+    await proof.evaluate((e) => e.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+  }
+  await cap('Reproduced on the host is <b>fire</b>, KEV or not, with the request and response as proof');
+  await sleep(2600);
   await mark('5-matches');
 
-  // 6. The internal network: hosts only a Sentinel inside the network scans, written by the name they go by and their address
+  // 6. Exposed keys: each one checked live with its provider; broad access is fire, and the detail maps what the key reaches, with the full key to copy
+  await cap('');
+  await go(`${BASE}/cve/${PROJECT}/secrets/`); await settle(700);
+  await cap('<b>Exposed keys</b>, each checked live with its provider; locked-down ones close as false positives');
+  const exportBtn = p.locator('main button, main a').filter({ hasText: /^\s*Export secrets\s*$/ }).first();
+  if (await exportBtn.count()) await moveTo(exportBtn);
+  await sleep(1500);
+  await cap('Export the list as <b>SARIF</b> or JSON');
+  await sleep(1300);
+  await mark('6-secrets');
+  const key = p.locator('button[aria-label^="Open the secret gh"]').first();  // the row's Open button: the GitHub key of the tour seed
+  if (await key.count()) {
+    await click(key, 700);
+    await p.mouse.move(700, 600, { steps: 10 });  // off the row, so the detail reads clearly
+  }
+  const capSide = (left, width) => p.evaluate(([l, w]) => { const c = document.getElementById('__cap'); if (c) { c.style.left = l; c.style.maxWidth = w; } }, [left, width]);
+  await capSide('30%', '52%');  // the detail opens over the right of the page, in the top layer: keep the caption on the left
+  await cap('Broad access is <b>fire</b>: what the key reaches, and the full key with <b>Copy</b>');
+  await sleep(2800);
+  await mark('6-secret-detail');
+  const closeKey = p.locator('button').filter({ hasText: /^Close$/ }).first();
+  if (await closeKey.isVisible()) await click(closeKey, 300);
+  await capSide('50%', '86%');
+
+  // 7. The internal network: hosts only a Sentinel inside the network scans, written by the name they go by and their address
   await cap('');
   await click(nav('Internal network'), 900);
   await cap('<b>Internal network</b>: hosts only a Sentinel inside the network scans');
   await sleep(2200);
-  await mark('6-internal');
+  await mark('7-internal');
   const findings = p.locator('#in-find-h');
   const fy = (await findings.count()) ? await findings.evaluate((h) => h.getBoundingClientRect().top + window.scrollY - 84) : 330;  // just under the top bar
   await smoothScroll(fy);
   await cap('Internal hosts by the name they go by: <code>build01 (10.30.0.15)</code>');
   await sleep(2600);
-  await mark('6-internal-findings');
+  await mark('7-internal-findings');
   await smoothScroll(0);
-
-  // 7. A printer on the internal network: its fingerprint showed one, so it is scanned gently
-  await cap('');
-  await go(`${BASE}/cve/${PROJECT}/hosts/?internal=1`); await settle(500);
-  const hostBox = p.locator('input[placeholder^="Search hosts"]');
-  await moveTo(hostBox); await sleep(150); await hostBox.click();
-  await hostBox.pressSequentially('port:631', { delay: 60 });
-  await settle(400);
-  const printer = p.locator('.host-row').filter({ hasText: 'print-hq-2f' }).first();
-  if (await printer.count()) {
-    const pb = await printer.boundingBox();
-    await p.mouse.move(pb.x + 120, pb.y + pb.height / 2, { steps: 18 }); await sleep(250);
-    await p.mouse.click(pb.x + 120, pb.y + pb.height / 2); await settle(700);
-    await p.mouse.move(pb.x + 120, pb.y + pb.height + 160, { steps: 10 });  // off the row, so the badges read clearly
-  }
-  await cap('A printer is <b>scanned gently</b>: read-only web checks, nothing sent to its print ports');
-  await sleep(2600);
-  await mark('7-printer');
 
   // 8. The Sentinels, then back to the Overview
   await cap('');

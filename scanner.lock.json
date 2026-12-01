@@ -5,7 +5,7 @@
     "commit": "aa09b227984ec5befee1c189c0d74cfcced66572",
     "version": "aa09b227984e",
     "contract_version": 13,
-    "digest": "sha256:2cb685829e22e1ac78ef5eb697da467426a3b643fafab17cafc77dcea2ca3367"
+    "digest": "sha256:e3316aac08b9b6707565a2d878d302ed809b9038bd98ebe98aa11ffa9f872e16"
   },
   "source": {
     "repository": "https://github.com/hevnsnt/cvENGINE-sentinel.git"

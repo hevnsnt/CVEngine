@@ -6,6 +6,7 @@ import { openSecret } from "/staticfiles/cve/secret-panel.js";
 import { pageAnchor, pageUrl } from "/staticfiles/cve/links.js";
 import { STATUS_WORDS } from "/staticfiles/cve/secret-detail-logic.js";
 import { groupByPlace, PLACE_WORDS } from "/staticfiles/cve/sources-logic.js";
+import { secretsExportButton } from "/staticfiles/cve/secrets-export.js";
 
 const SEV_BADGE = { critical: "critical", high: "high", medium: "medium", low: "low", info: "info" };
 const CLASS_WORDS = { P: "Browser key", S: "Server secret", I: "Identifier" };
@@ -56,6 +57,12 @@ export async function secretsPage(mount, { slug, all, canWrite, listHead }) {
   const lh = listHead({ page: "secrets", lead: [bar.q], panelNodes: bar.panel, meta: metaRow });
   const list = el("div");
   root.append(lh.head, list);
+  // "Export secrets" sits in the page head, as "Export all hosts" does on the Hosts page: a SARIF or JSON file the server makes, with the list's filters
+  const pageHead = document.querySelector(".page-head");
+  if (pageHead) {
+    pageHead.querySelectorAll(".head-action").forEach((n) => n.remove());
+    pageHead.append(secretsExportButton({ slug, all, filters: () => bar.params() }));
+  }
 
   async function settings() {
     if (all) return;

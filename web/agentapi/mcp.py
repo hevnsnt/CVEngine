@@ -18,6 +18,7 @@ from agentapi import host_export_one
 from agentapi import host_manage as hosts
 from agentapi import report_subscriptions as subscriptions
 from agentapi import saved_search as saved
+from agentapi import secret_export
 from agentapi import secrets_api
 from agentapi import sources_api
 from agentapi import inventory
@@ -419,6 +420,17 @@ TOOLS = [
      lambda c, a: secrets_api.list_secrets(c, a.get('project'), a), False),
     ('get_secret', 'One exposed secret: its full value (to hand to the credential\'s owner; audited as secrets.reveal), its access summary when it is active, each place it was found with the URL, line and the text around it (value marked), severity basis, remediation and linked findings.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}}, ['project', 'id']), lambda c, a: secrets_api.get_secret(c, a.get('project'), a.get('id')), False),
+    ('export_secrets', 'The exposed secrets of one project, of every project you can see (project _all) or of every project of one organization you can access, '
+     'as the text of a file: format sarif (default, SARIF 2.1.0) or json (schema cvengine.secrets-export/1). One result per place a secret was seen: the rule, '
+     'a level from its heat (fire error, smoke warning, ice note, closed none), the URL and line, and kind, status, validation outcome, permission level, '
+     'identity, checked_at and the link to the finding. The masked value only, never the value: the value is on the finding (get_secret, audited). '
+     'status, class, provider, severity, host and q filter as list_secrets does (status open by default). Returns {filename, format, secrets, results, '
+     'projects, content}. Read only; written to the audit log (secrets.export). A file too large for an answer here is a 413: download it with GET '
+     'projects/{slug}/secrets/export.',
+     _schema({'project': SLUG_OR_ALL, 'org': {'type': 'string', 'description': 'Organization slug: every project of it you can access (give project or org, not both)'},
+              'format': {'type': 'string', 'enum': ['sarif', 'json']}, 'status': {'type': 'string'}, 'class': {'type': 'string'},
+              'provider': {'type': 'string'}, 'severity': {'type': 'string'}, 'host': {'type': 'string'}, 'q': {'type': 'string'}}),
+     lambda c, a: secret_export.tool(c, a), False),
     ('set_secret_status', 'Record a decision on a secret: status unverified|public_by_design|accepted|revoked|false_positive, with a note. Audited. '
      'A quiet status takes it out of the host scores. Never returns the value.',
      _schema({'project': SLUG, 'id': {'type': 'integer'}, 'status': {'type': 'string'}, 'note': {'type': 'string'}}, ['project', 'id', 'status']),
@@ -977,7 +989,7 @@ def _without_waiting(message):
 # so twenty in one request were twenty of them back to back on one web thread (database review, MCP batch guard).
 HEAVY_TOOLS = frozenset(('search_hosts', 'list_hosts', 'list_situations', 'technology_coverage',
                          'list_findings', 'list_cve_matches', 'list_vulnerabilities', 'list_hygiene_findings', 'list_scan_vulnerabilities',
-                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'get_saved_search_matches'))
+                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'export_secrets', 'get_saved_search_matches'))
 
 
 def _heavy_call(message):

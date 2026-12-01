@@ -299,17 +299,29 @@ port_conflicts() {
     listeners=$(ss -ltnpH 2>/dev/null) || listeners=''
     # Run as an ordinary user (a member of the docker group), ss cannot name the process behind docker's own listeners: those say "an unknown
     # process" and must not be taken for a stranger. The ports Docker itself publishes are known from docker, whoever runs this.
-    local docker_ports
+    local docker_ports project own_ports=''
     docker_ports=$(docker ps --format '{{.Ports}}' 2>/dev/null) || docker_ports=''
-    printf '%s\0%s\0%s' "$config" "$listeners" "$docker_ports" | python3 -c '
+    # With "userland-proxy": false in daemon.json there is no docker-proxy: dockerd holds the published port itself (or nothing listens and
+    # the kernel forwards it), so ss names dockerd. A port that a running container of THIS Compose project publishes is ours either way.
+    project=$(printf '%s' "$config" | python3 -c 'import json, sys
+try: print(json.load(sys.stdin).get("name") or "")
+except ValueError: pass' 2>/dev/null) || project=''
+    if [[ -n $project ]]; then
+        own_ports=$(docker ps --filter "label=com.docker.compose.project=$project" --format '{{.Ports}}' 2>/dev/null) || own_ports=''
+    fi
+    printf '%s\0%s\0%s\0%s' "$config" "$listeners" "$docker_ports" "$own_ports" | python3 -c '
 import json, re, sys
-config, listeners, docker_ports = sys.stdin.buffer.read().split(b"\0", 2)
+config, listeners, docker_ports, own_ports = sys.stdin.buffer.read().split(b"\0", 3)
 docker_published = set(re.findall(r"(\d+)->\d+/", docker_ports.decode(errors="replace")))
+# (host address, port) pairs the project publishes, from entries like 0.0.0.0:443->443/tcp or [::]:443->443/tcp
+own_published = {(ip.strip("[]"), port) for ip, port in re.findall(r"([^\s,]*):(\d+)->\d+/", own_ports.decode(errors="replace"))}
 try:
     services = json.loads(config).get("services") or {}
 except ValueError:
     sys.exit(0)
 wild = {"", "0.0.0.0", "::", "*", "[::]"}
+def ours(address, port):
+    return any(p == port and (ip in wild or address in wild or ip == address) for ip, p in own_published)
 held = []
 for line in listeners.decode(errors="replace").splitlines():
     parts = line.split()
@@ -325,6 +337,8 @@ for name, service in services.items():
             if port != published or process == "docker-proxy":
                 continue
             if not pid and port in docker_published:  # an owner ss could not name, on a port one of the Docker containers publishes
+                continue
+            if process in ("dockerd", "an unknown process") and ours(address, port):  # Docker holds it for this project, proxy or not
                 continue
             if address in wild or host_ip in wild or address == host_ip:
                 print(name + "|" + (host_ip or "0.0.0.0") + "|" + published + "|" + process + ((" (pid " + pid + ")") if pid else ""))
