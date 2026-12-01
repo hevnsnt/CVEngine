@@ -3190,7 +3190,7 @@ details[open]>summary .ov-chev{transform:rotate(45deg)}
 .ov-fix-row{flex:1 1 auto;display:grid;grid-template-columns:1.5rem minmax(0,1fr) 13.5rem;grid-template-areas:"rank head side" "rank text side";align-items:start;gap:var(--s-1) var(--s-4);padding:var(--s-3) var(--s-5);border-bottom:1px solid var(--line)}
 .ov-fix-row:last-child{border-bottom:0}
 .ov-fix-row:hover{background:var(--surface-2)}
-.ov-rank{grid-area:rank;align-self:start;padding-top:1px;font:var(--fw-semi) var(--fs-2) var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.ov-rank{grid-area:rank;align-self:start;line-height:1.6;font:var(--fw-semi) var(--fs-2) var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
 .ov-fix-main{display:contents}
 .ov-fix-head{grid-area:head;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--s-2);min-width:0}
 .ov-fix-host{white-space:nowrap;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-weight:var(--fw-semi);color:var(--ink);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 40%,transparent);text-decoration-thickness:1px;text-underline-offset:3px}
@@ -3198,7 +3198,7 @@ details[open]>summary .ov-chev{transform:rotate(45deg)}
 .ov-fix-also,.ov-fix-tag,.ov-fix-more{font-size:var(--fs-1);color:var(--muted);white-space:nowrap}
 .ov-fix-tag{padding:0 var(--s-1);border-radius:var(--r-s,4px);background:var(--sunk)}
 .ov-fix-side{grid-area:side;display:flex;flex-direction:column;align-items:flex-start;gap:var(--s-2)}
-.ov-chip{justify-self:start;font-size:var(--fs-1);font-weight:var(--fw-semi);line-height:1.5;padding:1px var(--s-2);border-radius:999px;white-space:nowrap;background:var(--sunk);color:var(--ink-2)}
+.ov-chip{justify-self:start;font-size:var(--fs-1);font-weight:var(--fw-semi);line-height:1.6;padding:0 var(--s-2);border-radius:999px;white-space:nowrap;background:var(--sunk);color:var(--ink-2)}
 /* one shape, one scale, strongest first: a filled colour for Proven and Likely real, a soft tint for Fix soon (red), Confirmed setting (slate), Exposed (amber) and Lower priority (plain, a hairline edge) */
 .ov-chip.proven{background:var(--fire);color:var(--on-solid)}
 .ov-chip.likely{background:var(--smoke);color:var(--on-smoke)}
