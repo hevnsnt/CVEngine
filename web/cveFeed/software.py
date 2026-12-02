@@ -257,6 +257,9 @@ DATA_SOURCES = [
     source('FIRST EPSS', 'https://www.first.org/epss/', 'Exploit prediction scores for every CVE', used_by='cveFeed/intel.py'),
     source('Exploit-DB', 'https://www.exploit-db.com/', 'Public exploit references (GPL-2.0 or later)', used_by='cveFeed/intel.py'),
     source('Metasploit Framework', 'https://github.com/rapid7/metasploit-framework', 'Exploit module references (BSD-3-Clause)', used_by='cveFeed/intel.py'),
+    source('tl;drCVE', 'https://tldrcve.com', 'Plain-English write-ups of the CVEs drawing the most attention: verdict, scare level, who is '
+           'affected and the first fixed versions, shown on matched findings and given to AI triage as a hint. Content CC BY 4.0, credit '
+           'tldrcve.com (code MIT, github.com/streichsbaer/tldrcve); shortened here, the check commands are left out', used_by='cveFeed/intel.py'),
     source('CVE List V5', 'https://github.com/CVEProject/cvelistV5', 'CVE records imported for exploited CVEs the feed does not carry', used_by='cveFeed/intel.py'),
     source('OSV', 'https://osv.dev', 'Distribution fix data for Ubuntu and Debian packages (backport detection)', used_by='cveFeed/distro_sync.py'),
     source('Debian security tracker', 'https://security-tracker.debian.org', 'Debian fix data', used_by='cveFeed/distro_sync.py'),

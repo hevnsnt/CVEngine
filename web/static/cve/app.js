@@ -11,6 +11,7 @@ import { fold, glance } from "/staticfiles/cve/finding-glance.js";
 import { fmtDateTime, fmtDay, fmtTime, zoneLabel } from "/staticfiles/cve/prefs.js";
 import { isNewSince, newTag, newToggle, sinceLastVisit } from "/staticfiles/cve/seen.js";
 import { featureLine } from "/staticfiles/cve/service-features-logic.js";
+import { tldrcveConditions, tldrcveCredit, tldrcveFixed, tldrcveRows, tldrcveSummary } from "/staticfiles/cve/tldrcve-logic.js";
 import {
   ask,
   button as uiButton,
@@ -1582,6 +1583,7 @@ function renderFinding(d, cfg, row) {
   const out = [];
   let jobFold = null;
   let advisoryFold = null;
+  let tldrFold = null;
   let requestFold = null;
   const project = projectOf(row); // the finding's own project: its host, history and screenshots live there
   // the detail has no cve_id of its own; a match's list row carries its CVE, else its title starts with the id
@@ -1682,6 +1684,38 @@ function renderFinding(d, cfg, row) {
         advisory.append(line);
       });
     }
+  }
+
+  if (d.kind === "match" && d.cve && d.cve.tldrcve) {
+    // tl;drCVE's plain-English write-up (CC BY 4.0): its verdict is a person's reading of the CVE, not of this host, so it sits beside the
+    // advisory with the credit and links the license asks for, and no check command (the server keeps none)
+    const t = d.cve.tldrcve;
+    tldrFold = fold("tl;drCVE write-up", tldrcveSummary(t));
+    const box = tldrFold.body;
+    if (t.tldr) box.append(el("p", "", t.tldr));
+    const rows = tldrcveRows(t);
+    if (rows.length) box.append(kvBox(rows));
+    const conditions = tldrcveConditions(t);
+    if (conditions.length) {
+      box.append(el("h3", "sec", "Affected when all of these are true"));
+      conditions.forEach((c) => {
+        const line = el("div", "find");
+        line.append(el("b", "", c.label));
+        if (c.text) line.append(el("p", "note", c.text));
+        box.append(line);
+      });
+    } else if (!t.page_read) box.append(el("p", "note", "The affected conditions and fixed versions are read from the page on the next threat-intel run."));
+    const fixed = tldrcveFixed(t);
+    if (fixed.length) {
+      box.append(el("h3", "sec", "First fixed versions"));
+      fixed.forEach((f) => box.append(el("div", "find", f)));
+    }
+    const credit = tldrcveCredit(t);
+    const pageLine = el("p", "");
+    pageLine.append(el("a", "", credit.page.label, { href: credit.page.href, target: "_blank", rel: "noopener noreferrer" }));
+    const note = el("p", "note tldrcve-credit", `${credit.text} License: `);
+    note.append(el("a", "", credit.license.label, { href: credit.license.href, target: "_blank", rel: "noopener noreferrer" }));
+    box.append(pageLine, note);
   }
 
   // "Waiting for AI triage." is true only while a model is connected to do it: with none, a finding that has no verdict yet never gets one
@@ -1897,7 +1931,7 @@ function renderFinding(d, cfg, row) {
     ...glance(d, { row, aiBadge: aiBadge(d.ai, { project, kind: d.kind, id: d.id }), note: noAssessment[waitingForNobody(d.ai) ? "not_triaged" : d.ai.status] }),
     ...(explainNode ? [explainNode] : []),
     fix,
-    ...[checkFold, advisoryFold, seenFold, notesFold, aiHasDetail ? aiFold : null, requestFold, jobFold].filter(Boolean).map((x) => x.root),
+    ...[checkFold, advisoryFold, tldrFold, seenFold, notesFold, aiHasDetail ? aiFold : null, requestFold, jobFold].filter(Boolean).map((x) => x.root),
   );
   // an OpenVAS result is output based on the Greenbone Community Feed: its ODbL notice, word for word as the server sends it
   if (d.data_notice) out.push(el("p", "note data-notice", d.data_notice));

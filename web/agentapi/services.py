@@ -4116,7 +4116,10 @@ def _cve_context(c):
             if isinstance(item.get('range_corrections'), list) and item['range_corrections']:
                 part['range_corrections'] = item['range_corrections'][:5]  # a bound cvENGINE corrected, with its sources (range_corrections)
             affected.append(part)
-    return {'description': (c.original_description or c.summary or c.title or '').strip()[:12000],
+    from cveFeed.intel import tldrcve_view
+    writeup = tldrcve_view(getattr(c, 'intel', None))  # tl;drCVE's write-up, with its CC BY 4.0 credit and links, when it has one
+    return {**({'tldrcve': writeup} if writeup else {}),
+            'description': (c.original_description or c.summary or c.title or '').strip()[:12000],
             'summary': (c.summary or '').strip()[:3000], 'affected': affected, 'references': list(dict.fromkeys(refs))[:40],
             'sources': [s for s in (c.sources if isinstance(c.sources, list) else [])[:20]
                         if isinstance(s, (str, dict))],

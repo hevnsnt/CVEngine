@@ -484,6 +484,49 @@ def affected_brief(affected, names=()):
     return out
 
 
+TLDRCVE_HINT_NOTE = ('A plain-English write-up of this CVE from tl;drCVE (tldrcve.com, CC BY 4.0). It is a hint about who is affected: '
+                     'the scan evidence above decides, and its verdict is not a reading of this host.')
+
+
+def _tldrcve_of(cve):
+    intel = getattr(cve, 'intel', None)
+    writeup = intel.get('tldrcve') if isinstance(intel, dict) else None
+    return writeup if isinstance(writeup, dict) else None
+
+
+def tldrcve_hint(cve, names=()):
+    """The tl;drCVE write-up of a CVE as a triage hint (cveFeed.intel ``tldrcve``): verdict, scare level, what it needs, the affected
+    conditions and the first fixed versions. The check commands are never stored, so none reach the model. None without a write-up."""
+    from cveFeed.intel import TLDRCVE_VERDICTS
+    writeup = _tldrcve_of(cve)
+    if not writeup:
+        return None
+    page = writeup.get('page') if isinstance(writeup.get('page'), dict) else {}
+    out = {'note': TLDRCVE_HINT_NOTE, 'verdict': TLDRCVE_VERDICTS.get(writeup.get('verdict') or '', ''),
+           'scare': writeup.get('scare'), 'scare_label': _s(writeup.get('scare_label'), 40),
+           'needs': {'no_login': writeup.get('no_login'), 'exploit': _s(writeup.get('exploit'), 40), 'attacks': _s(writeup.get('attacks'), 40)},
+           'tldr': _prose(writeup.get('tldr'), 800, names), 'updated': _s(writeup.get('updated'), 40)}
+    affected = [{'condition': _prose(a.get('label'), 200, names), 'detail': _prose(a.get('text'), 800, names)}
+                for a in (page.get('affected') or [])[:8] if isinstance(a, dict) and a.get('label')]
+    if affected:
+        out['affected_when_all_true'] = affected
+    fixed = [{k: _s(f.get(k), 80, names) for k in ('product', 'line', 'fixed') if f.get(k)} for f in (page.get('fixed_in') or [])[:20] if isinstance(f, dict)]
+    if fixed:
+        out['fixed_in'] = fixed
+    return out
+
+
+def intelligence_key(cve):
+    """The ``intelligence`` signature field of a CVE match: what the CVE feed and the threat sources say of the CVE. A new tl;drCVE verdict or
+    page update asks the finding again; a CVE with no write-up keeps the key it had before tl;drCVE was read, so adding the source asks nothing."""
+    blob = [cve.affected, cve.cvss, cve.kev, cve.epss_reached, cve.exploit_db, cve.original_description or cve.summary]
+    writeup = _tldrcve_of(cve)
+    if writeup:
+        page = writeup.get('page') if isinstance(writeup.get('page'), dict) else {}
+        blob.append({'tldrcve': [writeup.get('verdict') or '', page.get('updated') or writeup.get('updated') or '']})
+    return hashlib.sha1(json.dumps(blob, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
 def describe_cve_match(m):
     """The facts, prompt payload and signature fields of one CVEMatch (``m.cve_entry`` and ``m.subdomain`` loaded)."""
     from cveFeed import detection
@@ -531,6 +574,9 @@ def describe_cve_match(m):
     guidance = detection.prompt_guidance(cve)  # earlier notes on what makes this CVE apply or not: a hint, the evidence above decides
     if guidance:
         payload['cve']['guidance'] = guidance
+    writeup = tldrcve_hint(cve, names)  # a person's plain-English write-up of the CVE (tl;drCVE): a hint, the evidence above decides
+    if writeup:
+        payload['cve']['tldrcve'] = writeup
     library = library_brief(evidence, names)
     if library:
         payload['library'] = library
@@ -555,8 +601,7 @@ def describe_cve_match(m):
               **({'preconditions': facts['preconditions']} if preconditions else {}),  # a new reading of a needed feature asks again
               **({'library': hashlib.sha1(json.dumps(library, sort_keys=True).encode()).hexdigest()[:16]} if library else {}),
               **({'openvas': [scanner.get('qod'), scanner.get('qod_type'), scanner.get('fixed_version', '')]} if scanner else {}),
-              'intelligence': hashlib.sha1(json.dumps([cve.affected, cve.cvss, cve.kev, cve.epss_reached, cve.exploit_db,
-                                                       cve.original_description or cve.summary], sort_keys=True, default=str).encode()).hexdigest()[:16]}
+              'intelligence': intelligence_key(cve)}
     cvss = cve.cvss
     base = 4 if cvss and cvss >= 9 else 3 if cvss and cvss >= 7 else 2 if cvss and cvss >= 4 else 1 if cvss else 0
     # a match the distribution has a fixed build for (distro backport) and that rests on its version alone is asked after every match with no
