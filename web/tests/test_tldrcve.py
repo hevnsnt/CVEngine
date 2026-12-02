@@ -270,7 +270,7 @@ class CreditTests(SimpleTestCase):
 
     def test_third_party_md_credits_it(self):
         text = (self.ROOT / 'THIRD-PARTY.md').read_text()
-        line = next(x for x in text.splitlines() if 'tldrcve.com' in x)
+        line = next(x for x in text.splitlines() if x.startswith('| [tl;drCVE]('))
         self.assertIn('CC BY 4.0', line)
         self.assertIn('creativecommons.org/licenses/by/4.0', line)
         self.assertIn('streichsbaer/tldrcve', line)
