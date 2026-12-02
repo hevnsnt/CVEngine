@@ -8,6 +8,20 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.1 to 1.5.2
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it; it runs no migration, and the built-in scanner keeps Sentinel v1.5.0 (the same pin and image digest as 1.5.1), so it is not pulled again.
+
+**What changes for you after the update.**
+
+- **tl;drCVE write-ups.** The hourly threat-intel run reads [tl;drCVE](https://tldrcve.com)'s index once a day and, for the CVEs matched in your inventory, at most 20 of its pages a run, one a second. A matched CVE it covers shows a tl;drCVE fold on the match detail, and AI triage gets it as a hint the scan evidence overrides. `CVENGINE_INTEL_SOURCES` without `tldrcve` turns it off ([CONFIGURATION.md](CONFIGURATION.md)).
+- **Connected sources with a credential** go to any Sentinel of result contract 14 or later whose scope and capability policy cover the project, not only the built-in scanner ([SOURCES.md](SOURCES.md)). A source that waited because the built-in scanner is off is taken by such a Sentinel on its next turn.
+- **All projects with an organization chosen** shows only that organization's projects on every page, and a request that changes nothing in the browser session no longer writes its values back.
+
+**Rolling back to 1.5.1.** No migration ran, so set **Settings, Updates** to Manual and build v1.5.1 again from its tag, as in [Rolling back](#rolling-back). 1.5.1 does not show the tl;drCVE write-ups a 1.5.2 run stored.
+
+A 1.5.0 install updates straight to 1.5.2 and gets [Upgrading from 1.5.0 to 1.5.1](#upgrading-from-150-to-151) in the same run.
+
 ## Upgrading from 1.5.0 to 1.5.1
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
@@ -87,7 +101,7 @@ Coming forward again does not switch them on by itself, so set `enabled = true` 
 
 ## Upgrading from 1.4.2 to 1.5.0
 
-A 1.4.2 install updates straight to the newest release, so this update also does what [Upgrading from 1.5.0 to 1.5.1](#upgrading-from-150-to-151) lists. Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after on a standard install. The first press runs the host's 1.4.2 `apply-update.sh` up to the merge, then the 1.5.0 `scripts/update-deploy.sh` does the rest in the same run. In that run the update, by itself:
+A 1.4.2 install updates straight to the newest release, so this update also does what [Upgrading from 1.5.0 to 1.5.1](#upgrading-from-150-to-151) and [Upgrading from 1.5.1 to 1.5.2](#upgrading-from-151-to-152) list. Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after on a standard install. The first press runs the host's 1.4.2 `apply-update.sh` up to the merge, then the 1.5.0 `scripts/update-deploy.sh` does the rest in the same run. In that run the update, by itself:
 
 - renames the old variables, certificate files, overlay references and network to the cvENGINE names, with backups ([The rename to cvENGINE names](#the-rename-to-cvengine-names));
 - writes `CVENGINE_DB_APP_PASSWORD`, creates the least-privilege database role `cvengine_app` and moves `web`, `celery` and `celery-beat` onto it, with the owner password only in the one-off `migrate` service ([Database roles](#database-roles-the-server-no-longer-runs-as-the-database-owner), [The owner password leaves the application containers](#the-owner-password-leaves-the-application-containers));

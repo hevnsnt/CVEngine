@@ -2,7 +2,13 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.2 (2026-12-02)
+
+### Highlights
+
+- **tl;drCVE write-ups on the CVEs you match.** [tl;drCVE](https://tldrcve.com)'s plain-English write-ups are a new threat-intel source, read daily: a matched CVE it covers shows its verdict, scare level, TL;DR, affected conditions and first fixed versions in a tl;drCVE fold with a link and the CC BY 4.0 credit, and AI triage reads it as a hint that the scan evidence overrides.
+- **Connected sources work without the built-in scanner.** A connected source that needs a credential (a GitHub App, an S3 role, a token, a SAS or a key) now goes to any of your own Sentinels of result contract 14 or later whose scope covers the project, so it no longer waits for ever where the built-in scanner is off.
+- **All projects stays inside the organization you chose.** Choosing an organization and then All projects shows only that organization's hosts and findings on the Overview, Situations, Findings, Hygiene, Hosts, Suppliers and Reporting.
 
 ### Added
 
