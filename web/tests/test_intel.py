@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import pathlib
 import tempfile
 from unittest import mock
 
@@ -21,6 +22,7 @@ EXPLOITDB = 'id,file,description,codes\n50592,exploits/java/remote/50592.py,Log4
             '50593,exploits/php/webapps/50593.txt,Widget,CVE-2099-0004\n'
 MSF = {'exploit_multi_http_log4shell': {'fullname': 'exploit/multi/http/log4shell_header_injection',
                                         'references': ['CVE-2021-44228', 'URL-https://example.com']}}
+TLDRCVE_INDEX = (pathlib.Path(__file__).parent / 'fixtures' / 'tldrcve' / 'cves.json').read_bytes()
 EUVD_PAGES = [{'items': [{'id': 'EUVD-2021-0001', 'aliases': 'CVE-2099-0005\nGHSA-xxxx\n', 'exploitedSince': 'Oct 1, 2026'}], 'total': 1}]
 
 LOG4SHELL_RECORD = {
@@ -64,6 +66,8 @@ def fake_get(url, headers=None, **_kw):
         return Resp(body=json.dumps(LOG4SHELL_RECORD).encode())
     if 'cvelistV5' in url:
         return Resp(status=404)
+    if url == intel.SOURCES['tldrcve']['url']:  # the recorded tl;drCVE index (tests/fixtures/tldrcve); its pages are tests/test_tldrcve.py's
+        return Resp(body=TLDRCVE_INDEX)
     raise AssertionError(f'unexpected request {url}')
 
 
@@ -115,7 +119,8 @@ class RunTests(TestCase):
 	def test_a_historical_exploited_cve_is_imported_with_its_record_and_signals(self):
 		result = self.run_intel()
 		self.assertEqual(result['errors'], {})
-		self.assertEqual(result['sources'], {'cisa_kev': 2, 'euvd': 1, 'epss': 3, 'exploit_db': 2, 'metasploit': 1})
+		self.assertEqual(result['sources'], {'cisa_kev': 2, 'euvd': 1, 'epss': 3, 'exploit_db': 2, 'metasploit': 1,
+											 'tldrcve': len(intel.parse_tldrcve(TLDRCVE_INDEX))})
 		log4shell = CVEEntry.objects.get(cve_id='CVE-2021-44228')
 		self.assertEqual((log4shell.kev, log4shell.exploit_db, log4shell.epss_reached, log4shell.cvss), (True, True, True, 10.0))
 		self.assertEqual(log4shell.threat_tier, 'fire')

@@ -110,12 +110,17 @@ project with a bug bounty engagement reads without validating. The scanned conte
   with its `task_id`; otherwise it answers `waiting` with the reason, and the source goes as soon as a Sentinel can take it. Every source is
   also read again once its last scan is older than seven days (`CVENGINE_TTL_SOURCE_SCAN`, in hours). The beat task `expire_source_tokens`
   hands the sources that are due to a Sentinel every 15 minutes. One task per source at a time; a run may take up to four hours.
-- **Which Sentinel.** A source that needs a credential goes to the built-in scanner only, the one Sentinel this server hands stored
-  credentials to. A public repository or an uploaded archive goes to any Sentinel that takes source scans.
+- **Which Sentinel.** Any Sentinel that takes source scans and whose scope and capability policy cover the project: the built-in scanner, or
+  a remote Sentinel of result contract 14 or later. A source that needs a credential goes the same way (`agentapi/source_delivery.py`, the one
+  gate for it, checked wherever the task is offered, claimed, counted or read): the source must still hold its credential, belong to the task's
+  project and be unexpired, and the Sentinel must be usable with a sentinel token that is not read only. Only an admin of the project, its
+  organization or the instance can enroll a Sentinel, so one whose scope reaches the project was put there by someone who may connect its
+  sources. A public repository or an uploaded archive needs no credential.
 - **The credential** never travels in the task. The Sentinel reads it once through the single-use secure read (`POST
   sentinel/tasks/{id}/secret`, answered `{source_credential: {...}}`): for GitHub an installation token minted for that task, for S3 a one-hour
-  session of the role, otherwise the stored read-only token, SAS or key. Each read is audited (`sentinel.secret.read`,
-  `sentinel.source_credential.delivered`), never with the value.
+  session of the role, otherwise the stored read-only token, SAS or key. The Sentinel keeps it in memory for that one run. Each read is
+  audited (`sentinel.secret.read`, `sentinel.source_credential.delivered`), never with the value; a refused read names the gate's reason
+  (`source_client_outdated`, `source_no_credential`, `source_expired`, `source_gone`, `source_wrong_project`).
 - **Git history.** A `git_url` source reads the whole history the first time, then only the commits after the head the last read reached; a
   rewritten history is read in full again.
 - **What comes back.** Each secret goes through the same filing as on hosts: fingerprinted, masked, stored encrypted, validated and access

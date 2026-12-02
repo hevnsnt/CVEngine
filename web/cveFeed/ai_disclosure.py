@@ -24,7 +24,8 @@ JOBS = [
                 'Capped at 100 a run, 500 a project a day and 2,000 a day.',
         'sends': ['The finding: product, version, CPE, matched range, template name and matcher, URL path (not the host), HTTP status code, '
                   'extracted values (secrets masked), hygiene evidence such as an SPF record',
-                  'For a CVE match: the CVE text, its guidance and the host context (below)',
+                  'For a CVE match: the CVE text, its guidance, the tl;drCVE write-up when one exists (public text, without its check commands) '
+                  'and the host context (below)',
                   'For a web route: the page title, content type and cookie names, and counts of sensitive data types (never a sample)',
                   'On a retry after a rejected answer: the model\'s own previous answer'],
         'never': ['Raw HTTP requests, response bodies, headers or cookie values', 'Fields named host, IP, URL, password, token, key or secret',

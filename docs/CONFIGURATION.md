@@ -375,7 +375,7 @@ Spend is the AI usage ledger priced at the rates entered on the AI usage page, c
 | `CVENGINE_CVE_WATCH_TECHS` | `php` | Technology slugs whose cve.now feed the coverage task also reads. |
 | `CVENGINE_INTEL_IMPORT_PER_RUN` | `2000` | Most exploited CVEs the hourly threat-intel run imports from the CVE List when the feed does not carry them (0 to 20000; `0` turns the import off). |
 | `CVENGINE_INTEL` | `1` | `0` turns off the exploitation sources ([PIPELINE.md](PIPELINE.md#cve-intelligence)). |
-| `CVENGINE_INTEL_SOURCES` | all | A subset of `cisa_kev,euvd,vulncheck_kev,epss,exploit_db,metasploit`. |
+| `CVENGINE_INTEL_SOURCES` | all | A subset of `cisa_kev,euvd,vulncheck_kev,epss,exploit_db,metasploit,tldrcve`. |
 | `CVENGINE_VULNCHECK_API_KEY` | none | A free VulnCheck community key adds VulnCheck KEV. |
 | `CVENGINE_INTEL_IMPORT`, `_IMPORT_PER_RUN` | `kev,metasploit,epss,exploit_db`, `2000` | Which missing CVEs are imported from the CVE List, in order, and how many per hourly run (`0` imports none). |
 | `CVENGINE_RANGE_REPAIR_PER_RUN` | `200` | How many stored CVEs each hourly threat-intel run may re-read from the CVE List to repair their version ranges (0 to 5000; `0` turns the repair off). It walks the stored CVEs in id order and resumes where the last run stopped; it only reads a record for an entry imported from the CVE List by an older conversion or one whose block states no range. Ranges in cve.now's "unspecified", wildcard or comma shapes are rewritten locally with no request and do not count against this number (each run looks at the next 1,000 candidates). A changed entry is correlated again. `manage.py repair_cve_ranges [--limit N --passes N --reset]` runs it by hand. |

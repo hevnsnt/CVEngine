@@ -64,6 +64,7 @@ cvENGINE uses only the Community Feed, never a Greenbone Enterprise Feed or tria
 | [Bishop Fox panos-scanner](https://github.com/noperator/panos-scanner) (MIT, Copyright 2020 @noperator; `version-table.txt` at commit `6f58127f`, its notice kept in `web/cveFeed/data/edge_fingerprints.json`) | The PAN-OS releases a GlobalProtect static file's build date can be (`cveFeed.edge_builds`) |
 | [Exploit-DB](https://gitlab.com/exploit-database/exploitdb) (GPL-2.0 or later) | Public exploit references |
 | [Metasploit Framework](https://github.com/rapid7/metasploit-framework) (BSD-3-Clause) | Exploit module references |
+| [tl;drCVE](https://tldrcve.com) (content [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), credit tldrcve.com; code MIT, [streichsbaer/tldrcve](https://github.com/streichsbaer/tldrcve)) | Plain-English write-ups of CVEs drawing attention: the TL;DR, verdict, scare level, affected conditions and first fixed versions shown on a matched CVE, and a hint for AI triage. Shortened: the check commands the pages carry are left out. Each place that shows it names tl;drCVE and links the page and the license |
 | [CVE List V5](https://github.com/CVEProject/cvelistV5) | CVE records |
 | [OSV](https://osv.dev) (Apache-2.0 code) and [Debian security tracker](https://security-tracker.debian.org) | Distribution fix data for backport detection |
 | [Red Hat Security Data API](https://access.redhat.com/security/data) (CC BY 4.0) | RHEL fix states, fixed builds and advisories for backport detection |

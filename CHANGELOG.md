@@ -2,6 +2,23 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.2 (2026-12-02)
+
+### Highlights
+
+- **tl;drCVE write-ups on the CVEs you match.** [tl;drCVE](https://tldrcve.com)'s plain-English write-ups are a new threat-intel source, read daily: a matched CVE it covers shows its verdict, scare level, TL;DR, affected conditions and first fixed versions in a tl;drCVE fold with a link and the CC BY 4.0 credit, and AI triage reads it as a hint that the scan evidence overrides.
+- **Connected sources work without the built-in scanner.** A connected source that needs a credential (a GitHub App, an S3 role, a token, a SAS or a key) now goes to any of your own Sentinels of result contract 14 or later whose scope covers the project, so it no longer waits for ever where the built-in scanner is off.
+- **All projects stays inside the organization you chose.** Choosing an organization and then All projects shows only that organization's hosts and findings on the Overview, Situations, Findings, Hygiene, Hosts, Suppliers and Reporting.
+
+### Added
+
+- **tl;drCVE write-ups on matched CVEs** (issue 1013, thanks @hashtaginfosec). [tl;drCVE](https://tldrcve.com) is a new threat-intel source, read daily: a CVE it covers gets its verdict, scare level and TL;DR, and for a CVE matched in the inventory the page's affected conditions and first fixed versions (at most 20 page reads an hour, one a second). The match detail shows them in a tl;drCVE fold with a link to the page and the CC BY 4.0 credit, AI triage gets them as a hint the scan evidence overrides, and a new verdict or page update asks the finding again. The check commands on the pages are never stored, shown or sent to a model. `CVENGINE_INTEL_SOURCES` without `tldrcve` turns it off.
+
+### Fixed
+
+- **Connected sources with a credential scan on remote Sentinels.** A source that needs a credential (a GitHub App, an S3 role, a token, a SAS or a key) went only to the built-in scanner, so with the built-in scanner off it waited for ever. It now goes to any Sentinel of result contract 14 or later whose scope and policy cover the project, which reads the credential once through the per-task secure read and keeps it in memory for that run (`agentapi/source_delivery.py`, docs/SOURCES.md).
+- **An organization with All projects shows only that organization.** Choosing an organization and then All projects for the first time could show every organization's hosts and findings under that organization's name: a request of the previous page that was still running put the old choice back into the browser session, and the page's own requests followed the session. Every All projects page now names its organization on each request and link, on the Overview, Situations, Findings, Hygiene, Hosts, Suppliers and Reporting, and a request that changes nothing in the session no longer writes its values back. The organization only ever narrows what a person may already see.
+
 ## v1.5.1 (2026-12-01)
 
 ### Highlights
