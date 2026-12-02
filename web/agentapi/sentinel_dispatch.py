@@ -294,12 +294,14 @@ def _refuse(project, kind, target, host, ips, scan=None):
 
 
 def capacity_flags(secret_ref):
-    """The ``capacity_state`` arguments that count the right slots for a task with ``secret_ref``: a\n    discovery's keys (``bbotkeys:``) go to the built-in scanner or a Sentinel that may be sent them (``bbot_keys``, the one gate ``sentinel_stream.key_delivery_decision``),\n    and a stored sign-in (``authcred:``) to the built-in scanner or an external Sentinel its owner allowed (``signin``, the one gate ``signin_delivery.decision``).
-    Any other reference is the built-in scanner's alone."""
+    """The ``capacity_state`` arguments that count the right slots for a task with ``secret_ref``: a\n    discovery's keys (``bbotkeys:``) go to the built-in scanner or a Sentinel that may be sent them (``bbot_keys``, the one gate ``sentinel_stream.key_delivery_decision``),\n    and a stored sign-in (``authcred:``) to the built-in scanner or an external Sentinel its owner allowed (``signin``, the one gate ``signin_delivery.decision``),
+    and a connected source's credential (``srccred:``) the same way through its own gate (``source_delivery.decision``). Any other reference is the built-in scanner's alone."""
     if isinstance(secret_ref, str) and secret_ref.startswith('bbotkeys:'):
         return {'bbot_keys': True}
-    from agentapi import signin_delivery
+    from agentapi import signin_delivery, source_delivery
     if signin_delivery.is_ref(secret_ref):  # a stored sign-in: the built-in scanner, or an external Sentinel the owner allowed (``signin_delivery.decision``)
+        return {'signin': secret_ref}
+    if source_delivery.is_ref(secret_ref):  # a connected source's credential: the built-in scanner, or a Sentinel of contract 14 or later (``source_delivery.decision``)
         return {'signin': secret_ref}
     return {'builtin_only': bool(secret_ref), 'secret': bool(secret_ref)}
 

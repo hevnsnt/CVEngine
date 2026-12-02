@@ -372,7 +372,8 @@ class UploadTests(TestCase):
 
 @NEEDS_14
 class SecureReadTests(SecretBase):
-    """The single-use secure read answers a source scan with ``source_credential``, to the built-in scanner only, once."""
+    """The single-use secure read answers a source scan with ``source_credential``, once: to the built-in scanner here, and never to a client older
+    than contract 14 (``RemoteSentinelTests`` has the remote Sentinels that may read it)."""
 
     def setUp(self):
         super().setUp()
@@ -448,3 +449,108 @@ class SecureReadTests(SecretBase):
         self.assertEqual(repo.scan_state['heads'], {'https://github.com/acme/app': HEAD})
         self.assertNotIn(FOUND, json.dumps(SentinelTask.objects.get(pk=out['task_id']).result))
 
+
+
+@NEEDS_14
+class RemoteSentinelTests(SecretBase):
+    """A source that needs a credential also goes to a Sentinel that is not the built-in scanner (``agentapi.source_delivery``): one of contract 14 or
+    later whose scope and policy cover the project, the credential read once through the secure read. With the built-in scanner off it no longer waits."""
+
+    def setUp(self):
+        super().setUp()
+        Agent.objects.filter(pk=self.builtin.pk).update(capabilities=[*self.builtin.capabilities, source_scan.KIND],
+                                                        info={'builtin': True, 'features': ['secret_read', 'vantage', 'credential_filter'], 'contract_version': 14})
+        self.builtin.refresh_from_db()
+        self.conn = make(self.pa, 'gitlab', {'group': 'acme'}, secret={'token': TOKEN})
+        self.remote(self.external)
+
+    def source_task(self, agent='builtin', conn=None):
+        conn = conn or self.conn
+        return self.task(agent=agent, kind=source_scan.KIND, ref=source_scan.ref_for(conn))
+
+    def remote(self, agent, contract=14):
+        caps = sorted({*(agent.capabilities or []), source_scan.KIND})
+        Agent.objects.filter(pk=agent.pk).update(capabilities=caps, info={'features': ['credential_filter'], 'contract_version': contract})
+        agent.refresh_from_db()
+        self.touch(agent)
+
+    def builtin_off(self):
+        """The built-in scanner not there for the work, as on an install that runs with CVENGINE_BUILTIN_SCANNER=0 and remote Sentinels only."""
+        Agent.objects.filter(pk=self.builtin.pk).update(last_seen=timezone.now() - datetime.timedelta(days=2))
+
+    def test_a_contract_14_sentinel_reads_the_source_credential_once(self):
+        task = self.source_task(agent=self.external)
+        self.assertIsNone(sentinels.SentinelEff(self.external, timezone.now()).refusal(task))
+        status, out = self.read('external', task)
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out['source_credential'], {'token': TOKEN})
+        status, _out = self.read('external', task)
+        self.assertEqual(status, 409)
+        delivered = AuditLog.objects.filter(action='sentinel.source_credential.delivered')
+        self.assertEqual(delivered.count(), 1)
+        self.assertNotIn(TOKEN, str(list(AuditLog.objects.values())))
+
+    def test_a_client_older_than_contract_14_is_neither_offered_nor_sent_the_credential(self):
+        self.remote(self.external, contract=13)
+        task = self.source_task(agent=self.external)
+        self.assertIsNotNone(sentinels.SentinelEff(self.external, timezone.now()).refusal(task))
+        status, _out = self.read('external', task)
+        self.assertEqual(status, 403)
+        self.assertIsNone(SentinelTask.objects.get(pk=task.pk).secret_read_at)
+
+    def test_a_sentinel_whose_scope_misses_the_project_is_refused(self):
+        other = make(self.pb, 'gitlab', {'group': 'other'}, secret={'token': TOKEN})
+        task = SentinelTask.objects.create(project=self.pb, kind=source_scan.KIND, host='', target={}, status='claimed', agent=self.external,
+                                           secret_ref=source_scan.ref_for(other), lease_expires_at=timezone.now() + datetime.timedelta(minutes=5))
+        self.assertIsNotNone(sentinels.SentinelEff(self.external, timezone.now()).refusal(task))
+        status, _out = self.read('external', task)
+        self.assertEqual(status, 403)
+
+    def test_a_reference_to_another_project_s_source_is_refused(self):
+        other = make(self.pb, 'gitlab', {'group': 'other'}, secret={'token': TOKEN})
+        task = self.source_task(agent=self.external, conn=other)
+        self.assertEqual(sentinels.SentinelEff(self.external, timezone.now()).refusal(task)[0], 'capability')
+        status, _out = self.read('external', task)
+        self.assertEqual(status, 403)
+
+    def test_a_disconnected_or_expired_source_is_never_offered(self):
+        from agentapi import source_delivery
+        eff = sentinels.SentinelEff(self.external, timezone.now())
+        ref = source_scan.ref_for(self.conn)
+        self.assertEqual(source_delivery.decision(eff, source_scan.KIND, ref, self.pa.pk), (True, ''))
+        SourceConnection.objects.filter(pk=self.conn.pk).update(expires_at=timezone.now() - datetime.timedelta(minutes=1))
+        self.assertEqual(source_delivery.decision(eff, source_scan.KIND, ref, self.pa.pk), (False, 'source_expired'))
+        sources.forget(self.conn, 'disconnected', 'by a person')
+        self.assertEqual(source_delivery.decision(eff, source_scan.KIND, ref, self.pa.pk), (False, 'source_no_credential'))
+        self.assertEqual(source_delivery.decision(eff, 'nuclei_light', ref, self.pa.pk), (False, 'source_wrong_kind'))
+
+    def test_with_the_builtin_scanner_off_scan_now_goes_to_the_remote_sentinel_end_to_end(self):
+        """Scan now, the wake-up, the claim, the accept and the secure read over HTTP, with only the remote Sentinel there to take it."""
+        self.builtin_off()
+        ref = source_scan.ref_for(self.conn)
+        capacity = sentinels.capacity_state(self.pa, source_scan.KIND, False, signin=ref)
+        self.assertNotEqual(capacity['state'], 'none', capacity)
+        woken = sentinels.eligible_sentinels(self.pa, source_scan.KIND, live_only=True, signin=ref)
+        self.assertEqual([e.agent.pk for e in woken if not e.builtin], [self.external.pk])
+        status, out = call(self.t['alice'], 'POST', f'/api/v1/projects/{self.pa.slug}/sources/{self.conn.pk}/scan')
+        self.assertEqual(status, 202, out)
+        self.assertTrue(out.get('task_id'), out)
+        task = SentinelTask.objects.get(pk=out['task_id'])
+        self.assertEqual(task.secret_ref, ref)
+        self.assertNotIn(TOKEN, json.dumps(task.target))
+        status, offer = call(self.t['external'], 'POST', '/api/v1/sentinel/tasks/next', {'kinds': [source_scan.KIND]})
+        self.assertEqual(status, 200, offer)
+        self.assertEqual((offer.get('task') or {}).get('id'), task.pk, offer)
+        self.assertNotIn(TOKEN, json.dumps(offer))
+        self.assertEqual(call(self.t['external'], 'POST', f'/api/v1/sentinel/tasks/{task.pk}/accept')[0], 200)
+        status, secret = self.read('external', task.pk)
+        self.assertEqual(status, 200, secret)
+        self.assertEqual(secret['source_credential'], {'token': TOKEN})
+
+    def test_without_any_sentinel_that_may_read_it_the_source_says_why_it_waits(self):
+        self.builtin_off()
+        self.remote(self.external, contract=13)
+        task, why = source_scan.queue(self.conn)
+        self.assertIsNone(task)
+        self.assertIn('credential', why)
+        self.assertFalse(SentinelTask.objects.filter(kind=source_scan.KIND).exists())
