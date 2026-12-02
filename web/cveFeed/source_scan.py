@@ -11,9 +11,9 @@ of the result contract (version 14, docs/SOURCES.md).
 * **The credential** never travels in the task. The task names it (``secret_ref`` ``srccred:<source id>``) and the Sentinel reads it once through the
   single-use secure read (``sentinel_broker.read_secret``), answered ``{source_credential: {...}}`` by ``credential_payload``: a GitHub App
   installation token minted for the task, an AWS session of the source's role (``cveFeed.aws_role``, refused when the role may write), the stored
-  token, SAS or service account. A task that names a credential goes to the built-in scanner only, the one Sentinel the server hands stored
-  credentials to (``sentinel_broker.secret_refusal``); a source that needs none (a public repository, an uploaded archive) to any Sentinel that takes
-  the kind.
+  token, SAS or service account. A task that names a credential goes to the built-in scanner or to any other Sentinel of contract 14 or later
+  whose scope and policy cover the project, through the one gate ``agentapi.source_delivery`` (checked where the task is offered, claimed,
+  counted and read); a source that needs none (a public repository, an uploaded archive) to any Sentinel that takes the kind.
 * **What comes back** goes through the same filing as the secrets found on hosts (``secrets_inventory.record``): each value fingerprinted, masked
   and stored encrypted, validated and access-mapped by default, triaged (a restricted or dead credential closes as a false positive, an active one with
   broad access is Fire and sends the emergency email), with the place it was found (``locator``: repository, commit, file and line; image and path;
@@ -303,7 +303,7 @@ def queue(conn, user=None, now=None):
     project = conn.project
     capacity = sentinel_broker.capacity_state(project, KIND, False, **sentinel_dispatch.capacity_flags(secret_ref))
     if capacity['state'] == 'none':
-        why = ('no built-in scanner that reads stored credentials takes source scans' if secret_ref
+        why = ('no Sentinel online for this project may read the source\'s credential for a source scan' if secret_ref
                else 'no Sentinel that takes source scans is online for this project')
         _note(conn, waiting=why)
         return None, why
