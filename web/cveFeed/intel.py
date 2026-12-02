@@ -10,6 +10,7 @@ and are each one file or a short paged API:
   epss           FIRST EPSS scores for every CVE (daily CSV)                      probability of exploitation in 30 days
   exploit_db     Exploit-DB exploit index (CSV)                                   public exploit code
   metasploit     Metasploit module metadata (JSON)                                weaponized exploit
+  tldrcve        tl;drCVE index (JSON) and, for matched CVEs, one page each       plain-English write-up: verdict, scare, who is affected
 
 How they are reconciled into the three signals the fire / smoke / ice tiers read (cveFeed.threat):
   kev           True when cve.now or any exploited-in-the-wild source lists the CVE
@@ -60,6 +61,9 @@ SOURCES = {
                    "url": "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv"},
     "metasploit": {"label": "Metasploit", "kind": "exploit", "every": timedelta(hours=24),
                    "url": "https://raw.githubusercontent.com/rapid7/metasploit-framework/master/db/modules_metadata_base.json"},
+    # plain-English write-ups of the CVEs drawing the most attention (CC BY 4.0, credit tldrcve.com): context for people and a hint for the AI
+    # triage, never a signal (it sets no KEV, exploit or EPSS flag; the scan evidence decides)
+    "tldrcve": {"label": "tl;drCVE", "kind": "writeup", "every": timedelta(hours=24), "url": "https://tldrcve.com/api/cves.json"},
 }
 KEV_SOURCES = tuple(name for name, s in SOURCES.items() if s["kind"] == "kev")
 EXPLOIT_SOURCES = tuple(name for name, s in SOURCES.items() if s["kind"] == "exploit")
@@ -246,7 +250,166 @@ def parse_metasploit(raw):
     return out
 
 
-PARSERS = {"cisa_kev": parse_cisa_kev, "epss": parse_epss, "exploit_db": parse_exploit_db, "metasploit": parse_metasploit}
+# ----------------------------------------------------------------------------- tl;drCVE (https://tldrcve.com)
+# Content CC BY 4.0: every surface that shows it names tl;drCVE with a link to the page and to the license, and says it was shortened (the check
+# commands the pages carry are never stored, shown or sent to a model). The pages are written by people; their verdict is a hint, and the scan
+# evidence decides a finding.
+
+TLDRCVE_SITE = "https://tldrcve.com"
+TLDRCVE_PAGE_URL = TLDRCVE_SITE + "/{slug}.json"
+TLDRCVE_LICENSE = "CC BY 4.0"
+TLDRCVE_LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/"
+TLDRCVE_CREDIT = ("From tl;drCVE (tldrcve.com), licensed CC BY 4.0. Shortened here: the check commands are left out. "
+                  "A write-up is a hint; the scan evidence decides.")
+TLDRCVE_VERDICTS = {"now": "Patch now", "if": "Patch now if", "cycle": "Next cycle", "watch": "Watching"}
+TLDRCVE_PAGES_PER_RUN = 20  # page files one threat-intel run may read (a polite rate: one at a time, TLDRCVE_PAGE_PAUSE apart)
+TLDRCVE_PAGE_PAUSE = 1.0  # seconds between two page requests
+TLDRCVE_PAGE_BYTES = 1024 * 1024  # a page file is a few KB
+_TLDRCVE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,99}$")
+
+
+def _tldrcve_scare(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(value, 1) if 0 <= value <= 4 else None
+
+
+def _tldrcve_no_login(value):
+    return value if isinstance(value, bool) else None  # absent on pages where it does not apply (an incident)
+
+
+def parse_tldrcve(raw):
+    """``{CVE id: brief}`` from the tl;drCVE index (api/cves.json). A page can name several CVEs, and the index lists the newest update first, so
+    a CVE two pages name keeps the newer one. Incident pages that name no CVE are left out."""
+    doc = json.loads(raw)
+    out = {}
+    for page in (doc.get("pages") if isinstance(doc, dict) else None) or []:
+        if not isinstance(page, dict):
+            continue
+        slug = str(page.get("slug") or "")
+        if not _TLDRCVE_SLUG.match(slug):
+            continue
+        verdict = str(page.get("verdict") or "")
+        brief = {"slug": slug, "name": _clean(page.get("name"), 120), "url": f"{TLDRCVE_SITE}/{slug}/",
+                 "kind": "incident" if page.get("kind") == "incident" else "vulnerability",
+                 "verdict": verdict if verdict in TLDRCVE_VERDICTS else "", "scare": _tldrcve_scare(page.get("scare")),
+                 "scare_label": _clean(page.get("scare_label"), 40), "exploit": _clean(page.get("exploit"), 40),
+                 "attacks": _clean(page.get("attacks"), 40), "kev": _date((page.get("kev") or {}).get("added") if isinstance(page.get("kev"), dict) else page.get("kev")), "no_login": _tldrcve_no_login(page.get("no_login")),
+                 "updated": _date(page.get("updated")), "tldr": _clean(page.get("tldr"), 800)}
+        for cve in page.get("cves") or []:
+            cve = str(cve).strip().upper()
+            if CVE_RE.match(cve) and cve not in out:
+                out[cve] = brief
+    return out
+
+
+def parse_tldrcve_page(raw, slug):
+    """The part of one tl;drCVE page a finding shows: its affected conditions (label and text; the ``cmd`` check command is dropped on purpose)
+    and the first fixed version of each product line. Refuses a file that is not the page asked for."""
+    doc = json.loads(raw)
+    if not isinstance(doc, dict) or doc.get("slug") != slug:
+        raise SourceError(f"tl;drCVE page {slug} did not answer with that page")
+    affected = []
+    for item in (doc.get("affected") if isinstance(doc.get("affected"), list) else [])[:12]:
+        if isinstance(item, dict) and item.get("label"):
+            affected.append({"label": _clean(item.get("label"), 200), "text": _clean(item.get("text"), 1500)})
+    names = {str(v.get("id")): _clean(v.get("name"), 80) for v in (doc.get("safe_versions") or []) if isinstance(v, dict) and v.get("id")}
+    fixed = []
+    for product, lines in (doc.get("fixed_in") if isinstance(doc.get("fixed_in"), dict) else {}).items():
+        if not isinstance(lines, dict):
+            continue
+        for line, version in lines.items():
+            if isinstance(version, (str, int, float)) and len(fixed) < 40:
+                fixed.append({"product": names.get(str(product)) or _clean(product, 80), "line": _clean(line, 40), "fixed": _clean(version, 60)})
+    return {"updated": _date(doc.get("updated")), "affected": affected, "fixed_in": fixed}
+
+
+def tldrcve_pages(index, get=None, sleep=None, limit=None):
+    """Read the page file of each tl;drCVE page that names a CVE matched in the inventory, when it is new or the index says it changed
+    (``updated``), at most ``limit`` a run, one at a time and ``TLDRCVE_PAGE_PAUSE`` apart; then put each page read so far on its CVEs'
+    briefs in ``index`` (``page``). A page that fails keeps its last copy, and the run stops asking for more until the next one.
+    Returns ``(changed, error)``."""
+    from cveFeed.models import CVEMatch
+    folder = os.path.join(cache_dir(), "tldrcve-pages")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    limit = TLDRCVE_PAGES_PER_RUN if limit is None else limit
+    sleep = time.sleep if sleep is None else sleep
+    briefs = {}
+    for brief in index.values():
+        briefs.setdefault(brief["slug"], brief)
+    matched = set()
+    ids = list(index)
+    for start in range(0, len(ids), 1000):
+        matched.update(CVEMatch.objects.filter(cve_entry__cve_id__in=ids[start:start + 1000])
+                       .values_list("cve_entry__cve_id", flat=True).distinct())
+    wanted = list(dict.fromkeys(index[c]["slug"] for c in index if c in matched))
+    pages = {}
+    for slug in briefs:
+        path = os.path.join(folder, f"{slug}.json")
+        if os.path.exists(path):
+            try:
+                with open(path) as fh:
+                    pages[slug] = json.load(fh)
+            except (OSError, ValueError):
+                pass
+    for name in os.listdir(folder):  # a page the index no longer lists
+        if name.endswith(".json") and name[:-5] not in briefs:
+            os.remove(os.path.join(folder, name))
+    changed, error, asked = False, "", 0
+    for slug in wanted:
+        cached = pages.get(slug)
+        if cached is not None and cached.get("updated") == briefs[slug]["updated"]:
+            continue
+        if asked >= limit:
+            break
+        if asked:
+            sleep(TLDRCVE_PAGE_PAUSE)
+        asked += 1
+        try:
+            resp = _get(TLDRCVE_PAGE_URL.format(slug=slug), {"Accept": "application/json"}, get)
+            if resp.status_code != 200:
+                resp.close()
+                raise SourceError(f"answered HTTP {resp.status_code}")
+            body = _body(resp)
+            if len(body) > TLDRCVE_PAGE_BYTES:
+                raise SourceError("the page is larger than the limit")
+            page = parse_tldrcve_page(body, slug)
+        except Exception as exc:  # noqa: BLE001 - the cached page stays in use; one failure ends this run's page reads
+            error = _clean(f"page {slug}: {type(exc).__name__}: {exc}", 300)
+            logger.warning("threat intel tldrcve: %s", error)
+            break
+        tmp = os.path.join(folder, f"{slug}.json.partial")
+        with open(tmp, "w") as fh:
+            json.dump(page, fh)
+        os.replace(tmp, os.path.join(folder, f"{slug}.json"))
+        changed |= page != cached
+        pages[slug] = page
+    for brief in index.values():
+        if brief["slug"] in pages:
+            brief["page"] = pages[brief["slug"]]
+    return changed, error
+
+
+def tldrcve_view(intel):
+    """What a person sees of a CVE's tl;drCVE write-up (``intel['tldrcve']``), with the credit and links its license asks for, or None."""
+    tl = intel.get("tldrcve") if isinstance(intel, dict) else None
+    if not isinstance(tl, dict) or not tl.get("url"):
+        return None
+    page = tl.get("page") if isinstance(tl.get("page"), dict) else {}
+    return {"name": tl.get("name") or "", "url": tl["url"], "kind": tl.get("kind") or "vulnerability",
+            "verdict": tl.get("verdict") or "", "verdict_label": TLDRCVE_VERDICTS.get(tl.get("verdict") or "", ""),
+            "scare": tl.get("scare"), "scare_label": tl.get("scare_label") or "", "exploit": tl.get("exploit") or "",
+            "attacks": tl.get("attacks") or "", "kev": tl.get("kev") or "", "no_login": tl.get("no_login"),
+            "updated": page.get("updated") or tl.get("updated") or "", "tldr": tl.get("tldr") or "",
+            "affected": [a for a in page.get("affected") or [] if isinstance(a, dict)],
+            "fixed_in": [f for f in page.get("fixed_in") or [] if isinstance(f, dict)], "page_read": bool(page),
+            "source": "tl;drCVE", "site": TLDRCVE_SITE, "license": TLDRCVE_LICENSE, "license_url": TLDRCVE_LICENSE_URL, "credit": TLDRCVE_CREDIT}
+
+
+PARSERS = {"cisa_kev": parse_cisa_kev, "epss": parse_epss, "exploit_db": parse_exploit_db, "metasploit": parse_metasploit,
+           "tldrcve": parse_tldrcve}
 PAGED = {"euvd": parse_euvd, "vulncheck_kev": parse_vulncheck}
 
 
@@ -310,6 +473,9 @@ def intel_for(cve, data):
     exploits = {name: data[name][cve] for name in EXPLOIT_SOURCES if cve in (data.get(name) or {})}
     if exploits:
         out["exploits"] = exploits
+    writeup = (data.get("tldrcve") or {}).get(cve)
+    if writeup:
+        out["tldrcve"] = writeup  # context and a triage hint only: merged_flags never reads it
     return out
 
 
@@ -1767,6 +1933,15 @@ def run(now=None, get=None):
         err = IntelSource.objects.filter(name=name).values_list("last_error", flat=True).first()
         if err:
             errors[name] = err
+    if data.get("tldrcve"):  # the page files of the write-ups that name a matched CVE (the index alone has no affected conditions)
+        try:
+            pages_moved, page_error = tldrcve_pages(data["tldrcve"], get=get)
+        except Exception as exc:  # noqa: BLE001 - the write-ups are context: a failure here must not stop the run
+            pages_moved, page_error = False, _clean(f"pages: {type(exc).__name__}: {exc}", 300)
+            logger.warning("threat intel tldrcve: %s", page_error)
+        any_changed |= pages_moved
+        if page_error:
+            errors["tldrcve"] = "; ".join(e for e in (errors.get("tldrcve"), page_error) if e)
     marker, _ = IntelSource.objects.get_or_create(name="_reconcile")
     since = None if (any_changed or not marker.last_checked) else marker.last_checked - timedelta(minutes=5)
     turned_hot = []

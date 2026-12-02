@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Added
+
+- **tl;drCVE write-ups on matched CVEs** (issue 1013, thanks @hashtaginfosec). [tl;drCVE](https://tldrcve.com) is a new threat-intel source, read daily: a CVE it covers gets its verdict, scare level and TL;DR, and for a CVE matched in the inventory the page's affected conditions and first fixed versions (at most 20 page reads an hour, one a second). The match detail shows them in a tl;drCVE fold with a link to the page and the CC BY 4.0 credit, AI triage gets them as a hint the scan evidence overrides, and a new verdict or page update asks the finding again. The check commands on the pages are never stored, shown or sent to a model. `CVENGINE_INTEL_SOURCES` without `tldrcve` turns it off.
+
 ## v1.5.1 (2026-12-01)
 
 ### Highlights
