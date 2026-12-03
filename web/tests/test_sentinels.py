@@ -1092,7 +1092,7 @@ class LiveOverviewTests(SentinelBase):
         self.assertEqual((current['id'], current['label'], current['project'], current['project_name']), (live.pk, 'hc.oceanx.example, oceanx.example', 'sen-a', self.pa.name))
         outcomes = {t['id']: t['outcome'] for t in mine['recent']}
         self.assertEqual(outcomes[ended['stopped'].pk], 'stopped before it finished')
-        for name, words in (('cancelled', 'cancelled by an administrator'), ('lost', 'lost (the Sentinel stopped answering)')):
+        for name, words in (('cancelled', 'canceled by an administrator'), ('lost', 'lost (the Sentinel stopped answering)')):
             self.assertEqual(sentinels.task_outcome(ended[name]), words)  # an expired task has no Sentinel any more, so it is not in a Sentinel's own history
         self.assertEqual(outcomes[ended['broke'].pk], 'failed')
         self.assertEqual(outcomes[ended['partial'].pk], 'completed at its time budget (partial)')

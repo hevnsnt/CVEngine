@@ -124,7 +124,7 @@ JOBS = [
     {
         'id': 'cve_detection', 'stages': ('cve_detection',), 'group': 'improve',
         'title': 'CVE guidance (detection records)',
-        'purpose': 'Writes, for one CVE, how to recognise it, how to confirm it safely and what a false positive looks like. One record is '
+        'purpose': 'Writes, for one CVE, how to recognize it, how to confirm it safely and what a false positive looks like. One record is '
                    'shared by every project.',
         'when': 'Twice an hour, for the CVEs attackers use first (KEV, public exploits, high EPSS or CVSS). 25 a day by default; '
                 '"Write guidance now" in Settings can ask for up to 5,000 at once.',

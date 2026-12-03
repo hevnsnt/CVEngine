@@ -37,7 +37,7 @@ docker compose exec -T web python3 manage.py oidc_link USERNAME --unlink --subje
 
 ## Two-step sign-in
 
-A sign-in through the provider does not ask for this server's two-step code, and an organization that requires two-step sign-in does not send a single sign-on session to enrol one. **Turn on MFA at your provider instead**: Google 2-Step Verification, Entra ID Conditional Access or security defaults, an Okta sign-on policy. The server's own two-step code (TOTP) still protects every password sign-in, including the break-glass one below. A user with a temporary password who signs in through the provider is not sent to choose a password either, because they did not use one.
+A sign-in through the provider does not ask for this server's two-step code, and an organization that requires two-step sign-in does not send a single sign-on session to enroll one. **Turn on MFA at your provider instead**: Google 2-Step Verification, Entra ID Conditional Access or security defaults, an Okta sign-on policy. The server's own two-step code (TOTP) still protects every password sign-in, including the break-glass one below. A user with a temporary password who signs in through the provider is not sent to choose a password either, because they did not use one.
 
 ## Hiding the password form
 

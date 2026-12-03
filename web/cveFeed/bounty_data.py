@@ -24,7 +24,7 @@ SOURCES = {
     "intigriti": BASE + "intigriti_data.json",
     "yeswehack": BASE + "yeswehack_data.json",
 }
-USER_AGENT = "CVEngine bounty catalogue (+https://github.com/hevnsnt/CVEngine)"
+USER_AGENT = "CVEngine bounty catalog (+https://github.com/hevnsnt/CVEngine)"
 MAX_BYTES = 120 * 1024 * 1024
 MAX_PROGRAMS = 5000
 MAX_ASSETS_PER_PROGRAM = 20000
@@ -275,7 +275,7 @@ def fetch(url, etag="", get=None):
     """``(payload, etag)``, or ``(None, etag)`` when the file has not changed. Only the fixed addresses in SOURCES are fetched."""
     import requests
     if url not in SOURCES.values():
-        raise ValueError("not a catalogue address")
+        raise ValueError("not a catalog address")
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if etag:
         headers["If-None-Match"] = etag
@@ -367,7 +367,7 @@ def sync_platform(platform, fetcher=fetch, now=None):
     def fail(message):
         source.last_checked, source.last_error = now, clean_text(message, 300)
         source.save(update_fields=["last_checked", "last_error"])
-        logger.warning("bounty catalogue %s: %s", platform, message)
+        logger.warning("bounty catalog %s: %s", platform, message)
         return {"platform": platform, "status": "error", "error": source.last_error}
 
     try:
@@ -384,7 +384,7 @@ def sync_platform(platform, fetcher=fetch, now=None):
         return fail(str(exc))
     stored = BountyProgram.objects.filter(platform=platform, removed_at__isnull=True).count()
     if not programs and stored:
-        return fail("the data file has no programs; the stored catalogue was kept")
+        return fail("the data file has no programs; the stored catalog was kept")
     if stored and len(programs) < stored * SHRINK_LIMIT:
         return fail(f"the data file lists {len(programs)} programs against {stored} stored; treated as truncated and ignored")
     first_run = not BountyProgram.objects.filter(platform=platform).exists()

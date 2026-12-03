@@ -69,7 +69,7 @@ def blocked_networks(project_id, extra=()):
     if len(merged) > MAX_BLOCKED:
         raise AddressExcluded('probe', exclusions.Refusal(f'the do-not-scan list and the blocked ranges are {len(merged)} separate networks, more than the '
                                                           f'{MAX_BLOCKED} a probe task can carry to its scanner, so no probe runs for this project until the '
-                                                          'list is shorter (merge neighbouring networks)'))
+                                                          'list is shorter (merge neighboring networks)'))
     return merged
 
 

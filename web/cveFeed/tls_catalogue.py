@@ -135,7 +135,7 @@ CATALOGUE = {
         'Some TLS 1.0 to 1.2 implementations (load balancers in particular) do not check CBC padding after decryption, which gives the SSLv3 POODLE '
         'attack against TLS. Needs a man-in-the-middle and a vulnerable product.',
         (_s('Run the one testssl.sh test', '{ts} --poodle {target}', 'testssl.sh 3.2 does not implement this half of the check and prints no result for it.'),),
-        'Apply the vendor patch of the TLS terminator (the 2014 advisories from F5, A10 and others), or drop CBC suites in favour of AES-GCM and ChaCha20.',
+        'Apply the vendor patch of the TLS terminator (the 2014 advisories from F5, A10 and others), or drop CBC suites in favor of AES-GCM and ChaCha20.',
         MEDIUM, ('CVE-2014-8730',),
         read=('The vendor advisory lists the product and version as affected.', 'The product is patched or does not use CBC suites.'),
         note='testssl.sh 3.2 reports no result for this test, so cvENGINE normally never records it.'),

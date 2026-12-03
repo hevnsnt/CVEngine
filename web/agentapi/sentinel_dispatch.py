@@ -506,7 +506,7 @@ class _Dispatch:
         if self.task.status in TERMINAL:
             return
         sentinel_broker.expire(self.task, reason)
-        activity.settle(self.entry, 'expired', message=f'{_cap(work_words(self.kind))} for {self.label} was cancelled: {reason}', trace_id=self.task.trace_id)
+        activity.settle(self.entry, 'expired', message=f'{_cap(work_words(self.kind))} for {self.label} was canceled: {reason}', trace_id=self.task.trace_id)
 
     @property
     def result(self):

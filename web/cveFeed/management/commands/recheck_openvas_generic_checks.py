@@ -85,7 +85,7 @@ def unconfirm(matches, now=None):
 
 
 class Command(BaseCommand):
-    help = ('Un-confirm OpenVAS CVE matches a generic NVT (a behaviour check whose CVE record names no vendor or product, or a protocol, cipher '
+    help = ('Un-confirm OpenVAS CVE matches a generic NVT (a behavior check whose CVE record names no vendor or product, or a protocol, cipher '
             'or end-of-life policy check) confirmed; a dry run unless --apply.')
 
     def add_arguments(self, parser):
@@ -106,7 +106,7 @@ class Command(BaseCommand):
             total += count
             self.stdout.write(line(project, {'unconfirmed' if apply else 'would unconfirm': count}))
             if apply and count:
-                activity.log('confirm', f'{count} OpenVAS CVE match(es) are no longer confirmed by their NVT: it checks a behaviour or a protocol, '
+                activity.log('confirm', f'{count} OpenVAS CVE match(es) are no longer confirmed by their NVT: it checks a behavior or a protocol, '
                                         'cipher or end-of-life setting, not the CVE itself; the AI triage judges them again',
                              project=project.pk, decision='recheck_openvas_generic_checks', unconfirmed=count)
         verb = 'unconfirmed' if apply else 'would unconfirm (dry run, nothing written)'

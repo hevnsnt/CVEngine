@@ -172,7 +172,7 @@ def draft_from_vulnerability(vuln):
     if not steps:
         notes.append("The finding carries no request, so the steps are empty.")
     steps_text = "\n\n".join(f"{i}. {s}" if "\n" not in s else f"{i}. {s.replace(chr(10), chr(10) + '   ')}" for i, s in enumerate(steps, 1))
-    steps_text += ("\n\n" if steps_text else "") + "TODO: add what you observed and how someone else confirms it (expected versus actual behaviour)."
+    steps_text += ("\n\n" if steps_text else "") + "TODO: add what you observed and how someone else confirms it (expected versus actual behavior)."
     cwes = [str(c) for c in (vuln.get("cwe_ids") or [])][:6]
     cves = [str(c) for c in (vuln.get("cve_ids") or [])][:6]
     refs = [str(r) for r in (vuln.get("references") or []) if re.match(r"^https?://", str(r))][:20]

@@ -304,7 +304,7 @@ class TemplateGateTests(RouteFixture, TestCase):
 
     def test_a_patched_wordpress_is_held_back(self):
         self.techs('WordPress:7.1.4')
-        self.assertIn('the patched behaviour', template_gates.held_back(USERS_HIT, self.sub))
+        self.assertIn('the patched behavior', template_gates.held_back(USERS_HIT, self.sub))
 
     def test_an_affected_or_unknown_wordpress_keeps_the_hit(self):
         self.techs('WordPress:6.3.1')

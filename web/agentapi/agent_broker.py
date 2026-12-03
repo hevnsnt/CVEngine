@@ -861,7 +861,7 @@ def accept_task(ctx, task_id):
     won = AgentTask.objects.filter(pk=task.pk, agent=agent, status='assigned', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:
-        raise ApiError(409, 'the task is no longer assigned to this agent (its lease expired or it was cancelled)')
+        raise ApiError(409, 'the task is no longer assigned to this agent (its lease expired or it was canceled)')
     task.refresh_from_db()
     audit.record(ctx.user, 'agent.task.accept', _target(task), org=task.project.org_id, task_id=task.pk, agent_id=agent.pk, agent=agent.name)
     match = _match_with_host(task.match_id)
@@ -955,7 +955,7 @@ def report_result(ctx, task_id, body):
                 return {'task': task_brief(task), 'duplicate': True}
             raise ApiError(409, f'the task already finished as {task.status}')
         if task.status not in ('assigned', 'running') or not task.lease_expires_at or task.lease_expires_at < now:
-            raise ApiError(409, 'the task is no longer assigned to this agent (its lease expired or it was cancelled)')
+            raise ApiError(409, 'the task is no longer assigned to this agent (its lease expired or it was canceled)')
         if result['outcome'] == 'error':
             return _fail(task, agent, ctx.user, result)
         AgentTask.objects.filter(pk=task.pk).update(status='completed', result=result, finished_at=now, lease_expires_at=None, error='')
