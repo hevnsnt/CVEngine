@@ -275,6 +275,28 @@ STAGE_ANSWER_CAPS = {
 # servers. Without room of its own it can take the whole limit before the first word of the answer (stop reason max_tokens, no text), so
 # the limit sent is the answer's room PLUS this reserve; the reserve follows the Reasoning setting and is 0 when no thinking can happen.
 THINKING_RESERVE = {None: 2048, 'off': 0, 'low': 2048, 'medium': 4096, 'high': 8192, 'max': 16384}
+# The reasoning effort each stage asks for when the operator chose no Reasoning level (Settings, AI model, or CVENGINE_AI_REASONING), sent only to a
+# model whose effort is a request field (mechanism 'effort': OpenAI's o-series and GPT-5 family). Naming it also gives the request a reply limit,
+# the stage's answer room (STAGE_ANSWER_CAPS) plus the level's THINKING_RESERVE, where OpenAI is otherwise sent none, so one answer cannot run on.
+# The levels were measured, not assumed: on 50 finding triages of a live install, GPT-5 mini at medium (the provider's default) agreed with the
+# stored verdicts on 41 and at low on only 34, and low kept 7 of 16 closures where medium kept 11. So every stage that judges a finding, plans a check,
+# picks scan tags or writes or checks a detection stays at medium, and only the advisory stages a person reads go to low. A stage that is not
+# listed gets nothing (the provider's default, no limit). CVENGINE_AI_STAGE_REASONING=off sends no stage level and no stage limit, as before.
+STAGE_REASONING = {
+	'finding_triage': 'medium', 'finding_triage_repair': 'medium', 'nuclei_targeting': 'medium', 'validation_plan': 'medium', 'cve_detection': 'medium',
+	'template_validation': 'medium', 'rdp_screenshot': 'medium', 'local_check_suggestion': 'low', 'autotune_advisor': 'low',
+}
+
+
+def stage_reasoning(stage):
+	"""The reasoning level ``stage`` asks for when the operator set none (``STAGE_REASONING``), or None: a stage that is not listed, or every stage
+	when ``CVENGINE_AI_STAGE_REASONING`` is ``off``, ``0``, ``false`` or ``no``."""
+	import os
+	if os.environ.get('CVENGINE_AI_STAGE_REASONING', '').strip().lower() in ('off', '0', 'false', 'no'):
+		return None
+	return STAGE_REASONING.get(stage)
+
+
 REPLY_CEILING = 32768  # the largest reply limit ever sent: the Settings range's top
 # A reply cut off at its limit is asked once more with RETRY_FACTOR times the answer room, never more than RETRY_CEILING tokens in all (the
 # operator's own limit is the base, the retry may exceed it only up to this ceiling, and a limit already at it is not retried).

@@ -125,6 +125,39 @@ class RequestShapeTests(unittest.TestCase):
         self.assertEqual((body['thinking'], body['output_config']), ({'type': 'adaptive'}, {'effort': 'low'}))
 
 
+class StageEffortTests(unittest.TestCase):
+    """A stage's own reasoning level (``stage_reasoning``, sent by the server when the operator chose none) on a model whose effort is a request
+    field, with the reply limit that goes with it; everything else is sent as before."""
+    STAGE = {**TRIAGE, 'stage_reasoning': 'low'}
+
+    def setUp(self):
+        llm._STRUCTURED.clear()
+        llm._RESOLVED.clear()
+
+    def test_an_effort_model_gets_the_stage_level_and_a_limit_of_its_answer_room_and_reserve(self):
+        body = ask('openai', options=self.STAGE, model='gpt-5-mini')[1][0]['body']
+        self.assertEqual((body['reasoning_effort'], body['max_completion_tokens']), ('low', 400 + llm.profiles.THINKING_RESERVE['low']))
+        proxy = ask('openai', options=self.STAGE, model='gpt-5-mini', base='https://scanner.example.com/ai/v1')[1][0]['body']
+        self.assertEqual((proxy['reasoning_effort'], proxy['max_tokens']), ('low', 2448))  # a gateway in front of OpenAI takes max_tokens
+
+    def test_a_level_the_operator_chose_wins_and_keeps_its_old_request(self):
+        body = ask('openai', options=self.STAGE, model='gpt-5-mini', reasoning='medium')[1][0]['body']
+        self.assertEqual(body['reasoning_effort'], 'medium')
+        self.assertNotIn('max_completion_tokens', body)
+
+    def test_other_models_and_providers_are_sent_what_they_were(self):
+        for name, model in (('openai', 'gpt-4.1-mini'), ('openrouter', 'openai/gpt-5-mini'), ('anthropic', 'claude-haiku-5-5'), ('vllm', 'qwen3-8b')):
+            plain = ask(name, options=TRIAGE, model=model)[1][0]['body']
+            staged = ask(name, options=self.STAGE, model=model)[1][0]['body']
+            self.assertEqual(json.dumps(plain, sort_keys=True), json.dumps(staged, sort_keys=True), name)
+
+    def test_a_cut_off_reply_at_the_stage_level_is_asked_once_more_with_more_room(self):
+        cut = {'choices': [{'message': {'content': '{"classif'}, 'finish_reason': 'length'}]}
+        (_, calls, _), sent = ask('openai', cut, answer('openai'), options=self.STAGE, model='gpt-5-mini')
+        self.assertEqual([r['body']['max_completion_tokens'] for r in sent], [2448, 400 * llm.profiles.RETRY_FACTOR + 2048])
+        self.assertEqual([c['status'] for c in calls], ['failed', 'succeeded'])
+
+
 class OwnJobsPinTests(unittest.TestCase):
     """The reviewer's own jobs (``llm.call``): the same packet gives the same answer on a self-hosted model (AR-5)."""
 

@@ -126,7 +126,7 @@ class StateTests(Base):
         self.budget(monthly=Decimal('90'))
         current = ai_budget.state(at(2026, 11, 26, 8))
         self.assertEqual(current['reached'], 'month')
-        self.assertEqual(current['message'], 'AI budget reached: $90.00 of $90.00 this month, resumes 2026-12-01 (UTC).')
+        self.assertEqual(current['message'], 'AI is paused until 2026-12-01 (UTC): $90.00 of the $90.00 monthly AI limit is spent.')
         self.assertEqual(current['resumes'], '2026-12-01')
 
     def test_a_december_month_resumes_in_january(self):
@@ -139,7 +139,30 @@ class StateTests(Base):
         self.budget(monthly=Decimal('1000'), daily=Decimal('15'))
         current = ai_budget.state(at(2026, 11, 26, 8))
         self.assertEqual(current['reached'], 'day')
-        self.assertEqual(current['message'], 'AI budget reached: $18.00 of $15.00 today, resumes 2026-11-27 00:00 UTC.')
+        self.assertEqual(current['message'], "AI is paused for the rest of today: $18.00 of today's $15.00 AI limit is spent. It starts again at 00:00 UTC on 2026-11-27.")
+
+    def test_the_page_line_says_the_spend_against_each_limit_and_when_work_starts_again(self):
+        self.usage(at(2026, 11, 26, 1), inp=1_000_000, out=1_000_000)  # 18.00 today, 108.00 this month
+        self.budget(monthly=Decimal('1000'), daily=Decimal('15'))
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'],
+                         "AI is paused for the rest of today: $18.00 of today's $15.00 AI limit is spent. It starts again at 00:00 UTC on 2026-11-27. "
+                         'This month: $108.00 of the $1,000.00 monthly limit.')
+        self.budget(monthly=Decimal('1000'), daily=Decimal('40'))
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'],
+                         'AI spend: today $18.00 of the $40.00 daily limit, this month $108.00 of the $1,000.00 monthly limit.')
+        self.budget(monthly=Decimal('100'))
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'], 'AI is paused until 2026-12-01 (UTC): $108.00 of the $100.00 monthly AI limit is spent.')
+        self.budget()
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'], '')
+
+    def test_the_usage_page_carries_the_same_line(self):
+        from cveFeed.ai_usage import snapshot
+        self.budget(monthly=Decimal('1000'), daily=Decimal('40'))
+        page = snapshot(1, with_cost=False)['budget']
+        self.assertEqual(page['line'], ai_budget.state(row=self.row)['line'])
+        self.assertTrue(page['line'].startswith('AI spend: today '))
+        self.budget()
+        self.assertIsNone(snapshot(1, with_cost=False)['budget'])
 
     def test_a_warning_at_80_percent(self):
         self.budget(monthly=Decimal('110'))
@@ -189,7 +212,7 @@ class QueueTests(Base):
         with mock.patch('django.utils.timezone.now', return_value=at(2026, 11, 30, 23, 59)):
             ok, why = ai_jobs.serving()
         self.assertFalse(ok)
-        self.assertTrue(why.startswith('AI budget reached: $90.00 of $80.00 this month, resumes 2026-12-01'))
+        self.assertTrue(why.startswith('AI is paused until 2026-12-01 (UTC): $90.00 of the $80.00 monthly AI limit'))
         handed = self.hand_out(at(2026, 12, 1, 0, 0, 5))
         self.assertEqual([j['id'] for j in handed], [self.job.pk])
 
@@ -198,6 +221,18 @@ class QueueTests(Base):
         self.budget(daily=Decimal('2'))
         self.assertEqual(self.hand_out(at(2026, 11, 26, 23)), [])
         self.assertEqual(len(self.hand_out(at(2026, 11, 27, 0, 1))), 1)
+
+    def test_a_spent_limit_is_said_once_not_again_as_waiting_for_the_container(self):
+        """The strip says the limit, the spend and when work resumes. The queue held by it is not a second notice about the reviewer container
+        (that repeated the budget sentence and ended with two periods)."""
+        self.budget(monthly=Decimal('80'))
+        with mock.patch('django.utils.timezone.now', return_value=at(2026, 11, 30, 12)):
+            ai_budget.clear_cache()
+            state = ai_jobs.waiting()
+            self.assertEqual((state['held_by_budget'], state['waiting_for_reviewer']), (True, False))
+            self.assertEqual(ai_jobs.waiting_message(state), '')
+        held = {'queued': 3, 'oldest_minutes': 9, 'why': 'the AI reviewer container is turned off (CVENGINE_REVIEWER=0).', 'waiting_for_reviewer': True}
+        self.assertNotIn('..', ai_jobs.waiting_message(held))
 
     def test_no_budget_hands_out_as_before(self):
         self.assertEqual(len(self.hand_out(at(2026, 11, 30, 12))), 1)
@@ -213,7 +248,7 @@ class QueueTests(Base):
             out = reviewer.config()
         self.assertFalse(out['enabled'])
         self.assertFalse(out['jobs_enabled'])
-        self.assertIn('AI budget reached', out['why'])
+        self.assertIn('AI is paused', out['why'])
 
 
 class RoutingTests(Base):
@@ -295,7 +330,7 @@ class SettingsAndStripTests(Base):
         self.budget(monthly=Decimal('20'))
         body = self.c.get('/cve/api/scanner').json()
         self.assertEqual(body['ai_budget_level'], 'reached')
-        self.assertTrue(body['ai_budget_message'].startswith('AI budget reached: $30.00 of $20.00 this month, resumes '))
+        self.assertTrue(body['ai_budget_message'].startswith('AI is paused until '))
         member = Client()
         member.force_login(User.objects.create_user('budget-user', password='x'))
         self.assertNotIn('ai_budget_message', member.get('/cve/api/scanner').json())
