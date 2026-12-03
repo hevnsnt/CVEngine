@@ -10,6 +10,8 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **Celery's daily result cleanup no longer piles up in a queue nobody reads.** The scheduler wrote its row with no queue, so one message a day went to the default `celery` queue, which no worker lane consumes, and stayed there. The row now names `cve_feed_queue` at every scheduler start.
+
 - **Deleting a large project or organization no longer times out or holds up the Sentinels.** Delete answers at once with "Deleting NAME...": the project leaves every page, count and Sentinel scope straight away, and a background job removes its rows bottom-up, each table by its own key in small batches with a short pause between them, then takes the row out of the list. A stopped job (a restart, a timeout) is picked up again within 15 minutes, a project an earlier version deleted part way is finished by deleting it again, and the audit log records when the deletion started and when it finished.
 - **Error messages say what happened, not an internal code.** When a request fails, every page now shows the server's own sentence (its `message`) instead of its machine code (`error`), so a refusal reads as a plain explanation rather than a word like `updates_managed`. An answer with no readable sentence shows a plain one for its status (for example "This action is not available to you on this server."), and an error toast never shows a bare code. One helper, `static/cve/api-error.js`, does this for the shared `api()` and `toast()` and for every page script that read the response itself.
 
