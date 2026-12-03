@@ -234,6 +234,14 @@ def _for_container(job, row=None):
         routed = ai_routing.model_for_stage(job.stage, row)
         if routed:
             options['model'] = routed
+    if row is not None and 'stage_reasoning' not in options:
+        # the stage's own effort (``ai_profiles.STAGE_REASONING``) when the operator chose no Reasoning level: '' on the Settings page and nothing in
+        # CVENGINE_AI_REASONING. ``default`` there means send nothing, so it sends no stage level either. The container applies it only to a model
+        # whose effort is a request field, and an older container ignores it.
+        from cvengine.ai_profiles import stage_reasoning
+        level = stage_reasoning(job.stage)
+        if level and getattr(row, 'reasoning', '') != 'default' and runtime_block(row).get('reasoning') is None:
+            options['stage_reasoning'] = level
     out = {'id': job.pk, 'kind': job.kind, 'stage': job.stage, 'attempt': job.attempt, 'lease': job.lease,
            'system': job.packet.get('system') or '', 'parts': job.packet.get('parts') or [], 'schema': job.packet.get('schema'),
            'options': options}

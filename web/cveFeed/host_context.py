@@ -83,7 +83,7 @@ def _root_route(sub, project_id, rows=None):
     caller read them already (``host_contexts``)."""
     from cveFeed.models import RouteAuth
     if rows is None:
-        rows = RouteAuth.objects.filter(project_id=project_id, host=sub.name.lower(), path='/', retired_at__isnull=True).order_by('checked_at')
+        rows = RouteAuth.objects.filter(project_id=project_id, host=sub.name.lower(), path='/', retired_at__isnull=True).order_by('checked_at', 'id')
     chosen = None
     for row in rows:
         if chosen is None or row.url.startswith('https'):
@@ -205,7 +205,7 @@ def _certificates(project_id, host, rows=None):
     from cveFeed.triage import note_raw
     from cveFeed.models import TlsCertificate
     if rows is None:
-        rows = TlsCertificate.objects.filter(domain__project_id=project_id, host=host)[:MAX_CERTS]
+        rows = TlsCertificate.objects.filter(domain__project_id=project_id, host=host).order_by('not_after', 'id')[:MAX_CERTS]
     return [{'port': r.port, 'issuer': _s(r.issuer, 80), 'days_left': r.days_left, 'protocol': note_raw(r.protocol), 'legacy_tls': r.legacy_tls,
              'san_count': len(r.sans or [])} for r in rows]
 
@@ -217,7 +217,7 @@ def _inventory(project_id, host, row=_UNREAD):
     except ImportError:
         return None
     if row is _UNREAD:
-        row = HostInventory.objects.filter(project_id=project_id, host=host).order_by('-reported_at').first()
+        row = HostInventory.objects.filter(project_id=project_id, host=host).order_by('-reported_at', '-id').first()
     if row is None:
         return None
     return {'os': _s(f'{row.os_name} {row.os_version}', 100), 'kernel': _s(row.os_kernel, 60), 'packages': row.package_count,
@@ -228,7 +228,7 @@ def _steps(project_id, host, rows=None, names=()):
     from cveFeed.models import Triage
     out = []
     if rows is None:
-        rows = Triage.objects.filter(project_id=project_id, host=host).exclude(validation_steps=[]).order_by('-validated_at')[:4]
+        rows = Triage.objects.filter(project_id=project_id, host=host).exclude(validation_steps=[]).order_by('-validated_at', '-id')[:4]
     for row in rows:
         for step in (row.validation_steps or [])[-3:]:
             out.append({'kind': _s(step.get('kind'), 20), 'result': _s(step.get('result'), 20), 'summary': _s(step.get('summary'), 160, names)})
@@ -248,10 +248,18 @@ def _matches(sub, names, rows=None):
             for cve, product, version, in_range, verdict in rows]
 
 
+PROBE_ORDER = ('-observed_at', '-id')  # a host's probe rows, newest first, in one fixed order for the one-host and the batched read (``_probe_rows``)
+
+
 def _probe_rows(project_id, host):
+    # ``-id`` breaks ties of ``observed_at`` (one probe run writes its rows with one time) the way ``_read_together`` does. The two reads must give the
+    # same rows in the same order: the order feeds ``signal_digest`` and so a match's signature. When they differed, an answer applied through
+    # ``triage._job_group`` (one host at a time) saw a signature the sweep had not asked with, the rows were left pending, and the next sweep
+    # asked the same question again, every few minutes, for as long as the ties lasted. Every per-host read here follows its batched twin's order.
     from cveFeed.models import ProbeObservation
     # the virtual host sweep's rows name an address in ``product``: the model is never given an address; the OpenVAS add-on's rows are its own evidence, not version probes
-    return list(ProbeObservation.objects.filter(project_id=project_id, host=host).exclude(kind='vhost').exclude(probe='openvas').order_by('-observed_at')[:MAX_PROBES])
+    return list(ProbeObservation.objects.filter(project_id=project_id, host=host).exclude(kind='vhost').exclude(probe='openvas')
+                .order_by(*PROBE_ORDER)[:MAX_PROBES])
 
 
 def _probes(rows, names):
@@ -367,7 +375,7 @@ def _read_together(project_id, subs):
     for row in RouteAuth.objects.filter(project_id=project_id, host__in=hosts, path='/', retired_at__isnull=True).order_by('checked_at', 'id'):
         pre[row.host]['routes'].append(row)
     probes = ProbeObservation.objects.filter(project_id=project_id, host__in=hosts).exclude(kind='vhost').exclude(probe='openvas')
-    for row in _top(probes, 'host', ('-observed_at', '-id'), MAX_PROBES):
+    for row in _top(probes, 'host', PROBE_ORDER, MAX_PROBES):
         pre[row.host]['probes'].append(row)
     for host, label in HostLabel.objects.filter(project_id=project_id, host__in=hosts).order_by('host', 'id').values_list('host', 'label'):
         if len(pre[host]['labels']) < 30:

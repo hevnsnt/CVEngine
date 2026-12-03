@@ -141,6 +141,29 @@ class StateTests(Base):
         self.assertEqual(current['reached'], 'day')
         self.assertEqual(current['message'], 'AI budget reached: $18.00 of $15.00 today, resumes 2026-11-27 00:00 UTC.')
 
+    def test_the_page_line_says_the_spend_against_each_limit_and_when_work_starts_again(self):
+        self.usage(at(2026, 11, 26, 1), inp=1_000_000, out=1_000_000)  # 18.00 today, 108.00 this month
+        self.budget(monthly=Decimal('1000'), daily=Decimal('15'))
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'],
+                         "AI work is paused for the rest of today: $18.00 of today's $15.00 limit is spent. It starts again at 00:00 UTC on 2026-11-27. "
+                         'This month: $108.00 of the $1,000.00 monthly limit.')
+        self.budget(monthly=Decimal('1000'), daily=Decimal('40'))
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'],
+                         'AI spend: today $18.00 of the $40.00 daily limit, this month $108.00 of the $1,000.00 monthly limit.')
+        self.budget(monthly=Decimal('100'))
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'], 'AI work is paused until 2026-12-01 (UTC): $108.00 of the $100.00 monthly limit is spent.')
+        self.budget()
+        self.assertEqual(ai_budget.state(at(2026, 11, 26, 8))['line'], '')
+
+    def test_the_usage_page_carries_the_same_line(self):
+        from cveFeed.ai_usage import snapshot
+        self.budget(monthly=Decimal('1000'), daily=Decimal('40'))
+        page = snapshot(1, with_cost=False)['budget']
+        self.assertEqual(page['line'], ai_budget.state(row=self.row)['line'])
+        self.assertTrue(page['line'].startswith('AI spend: today '))
+        self.budget()
+        self.assertIsNone(snapshot(1, with_cost=False)['budget'])
+
     def test_a_warning_at_80_percent(self):
         self.budget(monthly=Decimal('110'))
         current = ai_budget.state(at(2026, 11, 26, 8))

@@ -194,9 +194,17 @@ def snapshot(days=7, with_cost=True):
               'last_verified_over_24h_ago' if verified and cfg.verified_at < recent_cutoff else
               'verified_at_setup' if verified else 'no_recent_activity')
     extra = {}
+    try:
+        from cveFeed import ai_budget
+        current = ai_budget.state(now, row=cfg) if cfg else None
+    except Exception:  # noqa: BLE001 - the usage page never breaks on the budget; the queue holds the work when the ledger cannot be read
+        current = None
+    # the spend against the AI money limits in force (Settings, AI model), in the words the page shows: ``ai_budget.state``, as the strip and the queue read it
+    extra['budget'] = ({key: current[key] for key in ('monthly_usd', 'daily_usd', 'month_spent_usd', 'day_spent_usd', 'reached', 'warn', 'resumes', 'line')}
+                       if current and current['line'] else None)
     if with_cost:
         rows = cost_by_stage_day(days, rates={key: rate for key, rate in rates.items() if key[0] == 'anthropic'}, limit=COST_ROWS_MAX + 1)
-        extra = {'cost_by_stage_day': rows[:COST_ROWS_MAX], 'cost_by_stage_day_has_more': len(rows) > COST_ROWS_MAX}
+        extra.update(cost_by_stage_day=rows[:COST_ROWS_MAX], cost_by_stage_day_has_more=len(rows) > COST_ROWS_MAX)
     return {'connected': bool(cfg and cfg.enabled), 'provider': cfg.provider if cfg else None,
             'configured_model': cfg.model or None if cfg else None,
             'verified_model': cfg.verified_model or None if verified else None,
