@@ -4,7 +4,7 @@
 import { api, dialog, el, field, selectOf, toast } from "/staticfiles/cve/ui.js";
 import {
   CONTAINS, DEFAULTS, FORMATS, HOST_CONTAINS, HOST_NOTE, SCOPES, buttonLabel, buttonTitle, canExport, countsFrom, doneMessage, exportPath, exportQuery,
-  filenameFrom, hostCountsFrom, hostDoneMessage, hostExportPath, hostIdFromHash, organizationsOf,
+  fallbackName, filenameFrom, formatNote, hostCountsFrom, hostDoneMessage, hostExportPath, hostIdFromHash, organizationsOf, splitMessage,
 } from "/staticfiles/cve/host-export-logic.js";
 
 // shared with the Secrets page's export (secrets-export.js)
@@ -51,7 +51,14 @@ export function openHostExport({ slug, all = false }) {
     archived.checked = DEFAULTS.archived;
     const archivedRow = el("label", "note");
     archivedRow.append(archived, document.createTextNode(" Include archived hosts"));
-    body.append(field("Format", format), field("Which hosts", scope, "Internet-facing only leaves out hosts in a declared internal network and private addresses."), archivedRow);
+    const formatHelp = el("p", "note", formatNote(format.value));
+    formatHelp.hidden = !formatNote(format.value);
+    formatHelp.dataset.formatNote = "1";
+    format.addEventListener("change", () => {
+      formatHelp.textContent = formatNote(format.value);
+      formatHelp.hidden = !formatNote(format.value);
+    });
+    body.append(field("Format", format), formatHelp, field("Which hosts", scope, "Internet-facing only leaves out hosts in a declared internal network and private addresses."), archivedRow);
     const status = el("p", "note", "", { role: "status", "aria-live": "polite" });
     const actions = el("div", "actions");
     const cancel = el("button", "btn ghost", "Cancel", { type: "button" });
@@ -91,8 +98,16 @@ export function openHostExport({ slug, all = false }) {
       go.textContent = "Exporting…";
       status.textContent = "";
       try {
-        const counts = await saveDownload(url, `cvengine-hosts.${choice.format}`);
+        const counts = await saveDownload(url, fallbackName(choice.format));
         toast(doneMessage({ ...counts, format: choice.format }));
+        const split = choice.format === "cvengine" ? splitMessage(counts) : "";
+        if (split) {
+          // over the import limits: the dialog stays open to say the ZIP holds numbered files and how to import them
+          status.textContent = split;
+          go.textContent = "Export";
+          ready();
+          return;
+        }
         close();
       } catch (err) {
         status.textContent = err.message;
