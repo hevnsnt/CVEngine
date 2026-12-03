@@ -10,6 +10,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **Celery's daily result cleanup no longer piles up in a queue nobody reads.** The scheduler wrote its row with no queue, so one message a day went to the default `celery` queue, which no worker lane consumes, and stayed there. The row now names `cve_feed_queue` at every scheduler start.
 - **The work planner no longer spins on checks that are not due.** A planned batch whose check found nothing due at run time (a version read that failed today waits a day, while the census still counted it) used to end at once, ask for the next tick, and be planned again: on a busy install that was tens of thousands of empty batches an hour on the classic lane, each with its own database and broker connections, which ran the lane out of open files. Such a batch now leaves its units alone for 30 minutes and asks for no tick.
 
 - **Deleting a large project or organization no longer times out or holds up the Sentinels.** Delete answers at once with "Deleting NAME...": the project leaves every page, count and Sentinel scope straight away, and a background job removes its rows bottom-up, each table by its own key in small batches with a short pause between them, then takes the row out of the list. A stopped job (a restart, a timeout) is picked up again within 15 minutes, a project an earlier version deleted part way is finished by deleting it again, and the audit log records when the deletion started and when it finished.
