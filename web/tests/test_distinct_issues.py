@@ -31,7 +31,7 @@ NGINX_RANGE = {'introduced': '1.31.0', 'fixed': '1.31.9'}
 
 
 class World(TestCase):
-    """economicprinciples.org and www. on one address are one host, each stored twice (a scanless copy beside the scan's). nginx 1.31.1 matches
+    """initech.example and www. on one address are one host, each stored twice (a scanless copy beside the scan's). nginx 1.31.1 matches
     three CVEs on every copy (12 matches) and jQuery 1.12.1 one on each scanned copy (2): two issues. stage. runs nginx 1.18.0 (one issue). Two
     more nginx 1.31.1 matches have hard evidence (a template hit, a validation hit): each stays its own issue. A fixed and a ruled-out match are
     not open. One scanner and one hygiene finding are open. Open: 17 CVE matches in 5 issues, 19 findings in 7 issues."""
@@ -40,18 +40,18 @@ class World(TestCase):
     def setUpTestData(cls):
         org = Org.objects.create(name='Distinct', slug='di-org')
         cls.project = Project.objects.create(name='Distinct', slug='di-p', insert_date=NOW, org=org)
-        cls.domain = domain = Domain.objects.create(name='economicprinciples.org', project=cls.project, insert_date=NOW)
+        cls.domain = domain = Domain.objects.create(name='initech.example', project=cls.project, insert_date=NOW)
         scan = ScanHistory.objects.create(start_scan_date=NOW, scan_status=2, domain=domain, tasks=[],
                                           scan_type=EngineType.objects.create(engine_name='di', yaml_configuration='x'))
         ip = IpAddress.objects.create(address='203.0.113.90')
         cls.copies = {}
-        for name in ('economicprinciples.org', 'www.economicprinciples.org'):
+        for name in ('initech.example', 'www.initech.example'):
             old = Subdomain.objects.create(name=name, target_domain=domain)
             new = Subdomain.objects.create(name=name, target_domain=domain, scan_history=scan)
             old.ip_addresses.add(ip)
             new.ip_addresses.add(ip)
             cls.copies[name] = (old, new)
-        cls.stage = Subdomain.objects.create(name='stage.economicprinciples.org', target_domain=domain, scan_history=scan)
+        cls.stage = Subdomain.objects.create(name='stage.initech.example', target_domain=domain, scan_history=scan)
         cls.stage.ip_addresses.add(IpAddress.objects.create(address='203.0.113.91'))
         nginx = [CVEEntry.objects.create(cve_id=f'CVE-2026-{950 + i}', cvss=7.5, title='nginx', published_at=NOW, affected=[]) for i in range(3)]
         jq = CVEEntry.objects.create(cve_id='CVE-2020-11022', cvss=6.9, title='jQuery', published_at=NOW, affected=[])
@@ -60,7 +60,7 @@ class World(TestCase):
             for sub in (old, new):
                 cls.version_only += [cls.match(cve, sub, 'NGINX Open Source', '1.31.1') for cve in nginx]
             cls.version_only.append(cls.match(jq, new, 'jQuery', '1.12.1'))
-        apex, www = cls.copies['economicprinciples.org'][1], cls.copies['www.economicprinciples.org'][1]
+        apex, www = cls.copies['initech.example'][1], cls.copies['www.initech.example'][1]
         cls.on_stage = cls.match(nginx[0], cls.stage, 'nginx', '1.18.0')
         cls.proven = cls.match(nginx[1], apex, 'nginx', '1.31.1', template_result='vulnerable')
         cls.hit = cls.match(nginx[2], www, 'nginx', '1.31.1', validation_status='hit')
@@ -69,8 +69,8 @@ class World(TestCase):
         cls.ruled_out = cls.match(CVEEntry.objects.create(cve_id='CVE-2026-991', cvss=7.5, published_at=NOW, affected=[]), apex, 'nginx', '1.31.1',
                                   ai_verdict='not_affected')
         Vulnerability.objects.create(name='Exposed admin', severity=3, subdomain=cls.stage, target_domain=domain, open_status=True,
-                                     discovered_date=NOW, http_url='https://stage.economicprinciples.org/admin')
-        HygieneFinding.objects.create(domain=domain, host='economicprinciples.org', check_name='spf_missing', severity=2, status='open', title='no spf')
+                                     discovered_date=NOW, http_url='https://stage.initech.example/admin')
+        HygieneFinding.objects.create(domain=domain, host='initech.example', check_name='spf_missing', severity=2, status='open', title='no spf')
         cls.user = User.objects.create_user('di-alice', password='x')
         ProjectMembership.objects.create(user=cls.user, project=cls.project, role='admin')
         cls.ctx = Ctx(user=cls.user)
@@ -101,7 +101,7 @@ class CountTests(World):
     def test_a_confirmed_match_counts_on_its_own_as_the_helper_shows_it(self):
         hard = self.open_matches().filter(pk__in=[self.proven.pk, self.hit.pk])
         self.assertEqual(counts.match_issues(hard), (2, 2))  # the same product and version on the same host, but each has evidence of its own
-        soft = self.open_matches().filter(subdomain__name='economicprinciples.org', matched_product='NGINX Open Source')
+        soft = self.open_matches().filter(subdomain__name='initech.example', matched_product='NGINX Open Source')
         self.assertEqual(counts.match_issues(soft), (6, 1))
 
     def test_without_the_hosts_fold_the_two_names_would_be_two_issues(self):

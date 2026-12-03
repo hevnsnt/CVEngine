@@ -14,8 +14,8 @@ from dashboard.models import Org, Project, ProjectMembership
 from targetApp.models import Domain
 from tests.test_agentapi import call
 
-WHERE = 'links.greetings.daliofamilyoffice.com:443'
-HOST = 'links.greetings.daliofamilyoffice.com'
+WHERE = 'links.greetings.acme-family.example:443'
+HOST = 'links.greetings.acme-family.example'
 
 
 def ccs(result='likely VULNERABLE with 00', level='CRITICAL'):
@@ -238,7 +238,7 @@ class TriageRuleTests(SimpleTestCase):
         self.assertEqual(out['classification'], 'confirmed')  # the old rule, for every other hygiene finding
 
     def test_the_description_carries_the_confidence_into_the_signature(self):
-        row = SimpleNamespace(host=WHERE, domain=SimpleNamespace(name='daliofamilyoffice.com'), check_name='tlsa_ccs', severity=2, title='t', detail='d',
+        row = SimpleNamespace(host=WHERE, domain=SimpleNamespace(name='acme-family.example'), check_name='tlsa_ccs', severity=2, title='t', detail='d',
                               evidence=ccs()['evidence'])
         d = triage.describe_hygiene(row)
         self.assertEqual(d['facts']['testssl'], 'unconfirmed')
@@ -297,8 +297,8 @@ class FindingPageTests(TestCase):
     def setUpTestData(cls):
         now = timezone.now()
         org = Org.objects.create(name='T', slug='t-org')
-        cls.project = Project.objects.create(name='Dalio', slug='dalio', insert_date=now, org=org)
-        cls.domain = Domain.objects.create(name='daliofamilyoffice.com', project=cls.project, insert_date=now)
+        cls.project = Project.objects.create(name='Acme', slug='acme', insert_date=now, org=org)
+        cls.domain = Domain.objects.create(name='acme-family.example', project=cls.project, insert_date=now)
         user = User.objects.create_user('tlsuser', password='x')
         ProjectMembership.objects.create(user=user, project=cls.project, role='user')
         _, cls.token = create_token(user, 'agent')
@@ -309,7 +309,7 @@ class FindingPageTests(TestCase):
                                              title=finding['title'], detail=finding['detail'], evidence=finding['evidence'], **kw)
 
     def detail(self, row):
-        status, data = call(self.token, 'GET', f'/api/v1/projects/dalio/findings/hygiene/{row.id}')
+        status, data = call(self.token, 'GET', f'/api/v1/projects/acme/findings/hygiene/{row.id}')
         self.assertEqual(status, 200)
         return data
 
@@ -328,7 +328,7 @@ class FindingPageTests(TestCase):
         self.assertIn('does not run these commands', data['confirm']['notice'])
 
     def test_a_finding_of_another_kind_has_no_tls_context(self):
-        row = HygieneFinding.objects.create(domain=self.domain, host='www.daliofamilyoffice.com', check_name='spf_missing', severity=2, title='No SPF',
+        row = HygieneFinding.objects.create(domain=self.domain, host='www.acme-family.example', check_name='spf_missing', severity=2, title='No SPF',
                                             detail='The domain publishes no SPF record.', evidence={'record': 'none', 'mx': ['a', 'b']})
         data = self.detail(row)
         self.assertEqual(data['confirm']['class'], 'hygiene')  # its own read-only check (cveFeed.finding_confirm), not a TLS audit guide
@@ -345,7 +345,7 @@ class RewriteTests(TestCase):
     def setUpTestData(cls):
         org = Org.objects.create(name='R', slug='rw-org')
         cls.project = Project.objects.create(name='RW', slug='rw', insert_date=timezone.now(), org=org)
-        cls.domain = Domain.objects.create(name='daliofamilyoffice.com', project=cls.project, insert_date=timezone.now())
+        cls.domain = Domain.objects.create(name='acme-family.example', project=cls.project, insert_date=timezone.now())
 
     def legacy(self, **kw):
         """A finding as the old code stored it: testssl.sh's own severity, "may apply", the raw string as the description."""
@@ -393,8 +393,8 @@ class RewriteTests(TestCase):
 
     def test_closed_findings_other_checks_and_a_persons_work_are_left_alone(self):
         closed = self.legacy(status='resolved')
-        spf = self.legacy(check_name='spf_missing', host='daliofamilyoffice.com', evidence={'record': 'none'})
-        worked = self.legacy(check_name='tlsa_rc4', host='x.daliofamilyoffice.com:443', remediation_status='accepted_risk', remediation_note='vendor',
+        spf = self.legacy(check_name='spf_missing', host='acme-family.example', evidence={'record': 'none'})
+        worked = self.legacy(check_name='tlsa_rc4', host='x.acme-family.example:443', remediation_status='accepted_risk', remediation_note='vendor',
                              evidence={'source': 'testssl.sh', 'test': 'RC4', 'result': 'VULNERABLE, Detected ciphers: RC4-SHA', 'cve': []})
         tls_audit.rewrite_open(apply=True)
         closed.refresh_from_db()
@@ -403,7 +403,7 @@ class RewriteTests(TestCase):
         self.assertEqual((closed.severity, closed.title), (4, f'{WHERE}: CCS injection may apply'))
         self.assertEqual(spf.evidence, {'record': 'none'})
         self.assertEqual((worked.remediation_status, worked.remediation_note), ('accepted_risk', 'vendor'))
-        self.assertEqual(worked.title, 'RC4 cipher suites (CVE-2013-2566, CVE-2015-2808) confirmed on x.daliofamilyoffice.com:443')
+        self.assertEqual(worked.title, 'RC4 cipher suites (CVE-2013-2566, CVE-2015-2808) confirmed on x.acme-family.example:443')
 
     def test_a_severity_an_endpoint_rule_lowered_stays_lowered_and_other_evidence_is_kept(self):
         row = self.legacy(check_name='tlsa_breach', severity=1,
@@ -418,9 +418,9 @@ class RewriteTests(TestCase):
 
     def test_a_row_with_no_test_result_is_not_touched_and_the_run_is_bounded(self):
         bare = self.legacy(check_name='tlsa_no_handshake', evidence={'source': 'testssl.sh', 'test': 'protocols', 'result': 'TLS1: not offered'})
-        odd = self.legacy(check_name='tlsa_fs', host='odd.daliofamilyoffice.com:443', evidence={'source': 'testssl.sh', 'test': 'FS'})
+        odd = self.legacy(check_name='tlsa_fs', host='odd.acme-family.example:443', evidence={'source': 'testssl.sh', 'test': 'FS'})
         for i in range(3):
-            self.legacy(host=f'h{i}.daliofamilyoffice.com:443')
+            self.legacy(host=f'h{i}.acme-family.example:443')
         self.assertEqual(tls_audit.rewrite_open(apply=True, limit=2)['rows'], 2)
         self.assertEqual(HygieneFinding.objects.filter(pk__in=[bare.pk, odd.pk], title__startswith='Possible').count(), 0)
 

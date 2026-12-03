@@ -1077,7 +1077,7 @@ class LiveOverviewTests(SentinelBase):
         now = timezone.now()
         Agent.objects.filter(pk=row['id']).update(last_seen=now)
         agent = Agent.objects.get(pk=row['id'])
-        gvm = {'hosts': {'93.184.216.5': 'oceanx.example', '93.184.216.6': 'hc.oceanx.example'}}
+        gvm = {'hosts': {'93.184.216.5': 'hooli.example', '93.184.216.6': 'hc.hooli.example'}}
         live = SentinelTask.objects.create(project=self.pa, kind='openvas', target=gvm, ips=sorted(gvm['hosts']), status='running', agent=agent,
                                            claimed_at=now - timedelta(minutes=9), accepted_at=now - timedelta(minutes=9))
         ended = {}
@@ -1089,7 +1089,7 @@ class LiveOverviewTests(SentinelBase):
         out = call(self.t['dana'], 'GET', '/api/v1/sentinels/live')[1]
         mine = {r['name']: r for r in out['results']}['rows']
         current = mine['current'][0]
-        self.assertEqual((current['id'], current['label'], current['project'], current['project_name']), (live.pk, 'hc.oceanx.example, oceanx.example', 'sen-a', self.pa.name))
+        self.assertEqual((current['id'], current['label'], current['project'], current['project_name']), (live.pk, 'hc.hooli.example, hooli.example', 'sen-a', self.pa.name))
         outcomes = {t['id']: t['outcome'] for t in mine['recent']}
         self.assertEqual(outcomes[ended['stopped'].pk], 'stopped before it finished')
         for name, words in (('cancelled', 'canceled by an administrator'), ('lost', 'lost (the Sentinel stopped answering)')):
