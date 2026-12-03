@@ -403,7 +403,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
     activity.settle(running, 'done', message=(
         f"Nuclei finished {domain.name}: {new} finding{'s' if new != 1 else ''} "
         f"({counts['critical']} critical, {counts['high']} high, {counts['medium']} medium, "
-        f"{counts['low']} low, {counts['info']} info)" + (f'; set aside as scanner artefacts: {set_aside}' if set_aside else '')
+        f"{counts['low']} low, {counts['info']} info)" + (f'; set aside as scanner artifacts: {set_aside}' if set_aside else '')
         + (f'; {screen.unscreened} kept unscreened (the control read for a catch-all page could not be made)' if screen.unscreened else '')), **counts)
     out = {'targets': len(targets), 'findings': new, 'reused': reused, **counts}
     if screen.dropped:

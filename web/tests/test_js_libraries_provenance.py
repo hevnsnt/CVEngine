@@ -443,7 +443,7 @@ class SystemicLibraryTests(Hosts):
         for product, version in (('Bootstrap', '3.3.7'), ('Lodash', '4.17.4')):
             skip, evidence, _cap = libraries.judge(product, version)
             self.assertFalse(skip)
-            self.assertIn('is not recognised wherever it appears', evidence['version_note'])
+            self.assertIn('is not recognized wherever it appears', evidence['version_note'])
 
     def test_a_themes_ver_never_closes_bootstrap_or_lodash_and_their_own_files_still_prove_them(self):
         page = ('<script src="/js/lodash.min.js"></script><script src="/js/bootstrap.min.js?ver=3.3.7"></script>'

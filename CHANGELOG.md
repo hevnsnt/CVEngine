@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **American English in every screen, message and doc.** Text people read now uses American spelling. Changed strings include: on the Bug bounty pages "Program catalog", "Load the catalog" and "Loading the catalog now"; in Settings "Accent color" and "Heading color", and the toasts "Approval canceled", "Task canceled" and "waiting task(s) canceled"; on the AI model page "CVEngine recognizes the provider" and "Not a recognized key format"; the Overview map label "colored by its worst threat"; the sign-in error "The sign-in was canceled or refused at your provider"; a Sentinel task's outcome "canceled by an administrator"; and in finding, report and API text: catalog, behavior, license, recognize, organization, labeled, authorized, summarize, enroll, analyze, program, artifacts, neighboring and favor. Stored values keep their spelling (the task status `cancelled`, the task error `cancelled by a person`, the evidence value `behaviour`), as do module, setting and route names. A guard test (tests/test_american_english.py) fails on British spellings in user-visible text.
+
 ## v1.5.2 (2026-12-02)
 
 ### Highlights

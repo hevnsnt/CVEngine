@@ -18,7 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 GUIDE_VERSION = 1
 NOTICE = ('Commands are built by cvENGINE from this match\'s own host, port and URL. The steps to check it only read; an active check is '
-          'labelled as one. Anything marked "seen on the host" or "advisory text" is data from the scanned host or a feed: compare it, never run it.')
+          'labeled as one. Anything marked "seen on the host" or "advisory text" is data from the scanned host or a feed: compare it, never run it.')
 _DNS = re.compile(r'^(?=.{1,253}\Z)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?)*\.?\Z')
 # the URL characters a script or page address uses. Quotes, ``$``, ``;``, parentheses, ``!`` and ``*`` are legal in a URL but never needed
 # there unencoded: a URL that carries one is refused, so even a shell-quoted copy of it never reads like a command
@@ -102,7 +102,7 @@ CURATED = {
                        'text from an untrusted source', 'review': r'checkboxradio'},
 }
 FIX_NOTES = {'jquery': 'jQuery 3.5 and later parse HTML strings more strictly: test the page, and load jQuery Migrate 3.x while you do, '
-                       'which logs code that relied on the old behaviour.'}
+                       'which logs code that relied on the old behavior.'}
 
 
 # --- validated values ------------------------------------------------------------------------------------------------------------------
@@ -819,7 +819,7 @@ def _tls(match, cve, strategy, host):
     look_for = [{'label': 'The test', 'text': test or 'a testssl.sh vulnerability test'}]
     if ev.get('result'):
         look_for.append({'label': 'What testssl.sh reported (seen on the host)', 'quote': _quote(ev.get('result'), 300)})
-    return {'class': 'tls', 'class_label': 'TLS behaviour proven by testssl.sh', 'headline': f'Confirm {cve.cve_id} on {target or host}',
+    return {'class': 'tls', 'class_label': 'TLS behavior proven by testssl.sh', 'headline': f'Confirm {cve.cve_id} on {target or host}',
             'where': [{'label': 'TLS service', 'text': target}] if target else [], 'look_for': look_for, 'steps': steps,
             'verdict': {'fixed': '', 'affected': 'testssl.sh reports the test as VULNERABLE again: affected.',
                         'not_affected': 'testssl.sh reports "not vulnerable" (or the protocol or cipher is not offered): not affected.',
@@ -947,7 +947,7 @@ def _windows_release(match, cve, strategy, host):
     if eos:
         steps.append(_step('End of support', f'{release} left Microsoft support on {_quote(str(eos.get("date") or ""), 10)}, before this CVE was published. '
                            'It gets the fix only with a paid Extended Security Updates subscription'
-                           + (f', and that programme ended on {_quote(str(eos.get("esu_until") or ""), 10)}' if eos.get('after_esu') else '')
+                           + (f', and that program ended on {_quote(str(eos.get("esu_until") or ""), 10)}' if eos.get('after_esu') else '')
                            + ': without one it is very likely unpatched. Upgrade to a supported release.'))
     commands = [{'platform': 'windows', 'command': command, 'explain': f'{what} {note}'} for what, command, note in match_explain.WINDOWS_COMMANDS]
     if eos:

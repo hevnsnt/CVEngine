@@ -150,7 +150,7 @@ TUNABLES = [
             'also needs two hours without trouble for that setting, work waiting and room to spare, and never reaches a level that caused trouble in the last day.',
             'autotune_pace', 'CVENGINE_AUTOTUNE_RAISE_COOLDOWN_MINUTES', 120, 10, 1440, 'minutes', auto_tunable=False),
     Tunable('autotune_window_hours', 'Hours of measurements the auto-tuner reads',
-            'How far back the auto-tuner looks at its own measurements (taken every ten minutes) when it summarises them for a decision and for the AI advisor. '
+            'How far back the auto-tuner looks at its own measurements (taken every ten minutes) when it summarizes them for a decision and for the AI advisor. '
             'An upward probe also needs the last three measurements in a row to show queued work and room to spare.',
             'autotune_pace', 'CVENGINE_AUTOTUNE_WINDOW_HOURS', 3, 1, 24, 'hours', auto_tunable=False),
     Tunable('autotune_ai_interval_hours', 'Hours between two questions to the AI advisor',

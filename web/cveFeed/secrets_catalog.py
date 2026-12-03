@@ -60,7 +60,7 @@ class Kind:
         return (self.provider + words[len(self.provider):]) if self.provider else words  # ``rapidapi-access-token`` of RapidAPI names its provider already: said once
 
 
-_ROTATE = 'Rotate the credential at the provider, remove it from what the site serves, and check the provider\'s logs for use you do not recognise.'
+_ROTATE = 'Rotate the credential at the provider, remove it from what the site serves, and check the provider\'s logs for use you do not recognize.'
 _GOOGLE = ('A browser key is meant to be embedded. Confirm in the Google Cloud console that it has an HTTP referrer (or app) restriction and is '
            'limited to the APIs the site uses; an unrestricted key can be used by anyone, at your cost.')
 
@@ -280,7 +280,7 @@ CLASS_EXPLAIN = {
           'abuse': 'Anyone who loads the page can copy it and call the provider as you: read or change what the account holds and run up its bill, '
                    'for as long as the credential stays valid.',
           'fix': 'Rotate it at the provider now: make a new one, switch your server to it, then revoke this one. After that move the call that '
-                 'needs it to your server, so the value is never sent to a browser, and check the provider\'s logs for use you do not recognise.'},
+                 'needs it to your server, so the value is never sent to a browser, and check the provider\'s logs for use you do not recognize.'},
     'P': {'what': 'a browser key: a key that is meant to sit in a page, and is protected by the restrictions you set at its provider, not by being secret',
           'abuse': 'Anyone can use it from their own page or script and spend your quota; if the provider does not restrict it, they can also run '
                    'up charges on APIs you pay for.',

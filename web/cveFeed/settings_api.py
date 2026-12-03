@@ -892,7 +892,7 @@ def report_put(request):
     for key in ('primary_color', 'secondary_color'):
         if key in data:
             if not re.fullmatch(r'#[0-9a-fA-F]{6}', str(data[key])):
-                raise SettingsError(400, 'colours look like #FFB74D')
+                raise SettingsError(400, 'colors look like #FFB74D')
             setattr(row, key, data[key])
     for name, field in REPORT_FLAGS.items():
         if name in data:

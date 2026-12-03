@@ -2880,7 +2880,7 @@ def _term_filter(field, value, project=None):
             raise ApiError(400, {'component': 'component: takes a product read from a version source (component:grafana, component:docker@24), or any',
                                  'runtime': 'runtime: takes a language runtime (runtime:python, runtime:go@1.21, runtime:dotnet, runtime:nodejs, '
                                             'runtime:php, runtime:ruby, runtime:erlang), or any',
-                                 'vsource': 'vsource: takes a version source of the catalogue (vsource:grafana, vsource:prometheus-metrics), header or any'}[field])
+                                 'vsource': 'vsource: takes a version source of the catalog (vsource:grafana, vsource:prometheus-metrics), header or any'}[field])
         return _hosts_named_in(rows, project)
     if field in ('distro', 'pkg'):  # the distribution and package build a service banner names (cveFeed.distro_releases)
         from cveFeed import distro_releases
