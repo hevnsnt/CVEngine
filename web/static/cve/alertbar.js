@@ -1,7 +1,7 @@
 // App Admins only: one notice per open admin alert, in the status strip (cveFeed.reviewer: the operations checks raise and resolve them, and the AI reviewer adds its
 // diagnosis; docs/AI-REVIEWER.md). Every word is set with textContent: an alert can quote a Sentinel's error or what a scanned host said,
 // and none of it is ever HTML.
-import { LIVE_NOTE, setNotices } from "/staticfiles/cve/statusstrip.js";
+import { setNotices } from "/staticfiles/cve/statusstrip.js";
 import { localTimes } from "/staticfiles/cve/watchdog-text.js";
 import { afterPoll } from "/staticfiles/cve/statusstrip-logic.js";
 import { snippetBlock } from "/staticfiles/cve/client-address-notice.js";
@@ -14,6 +14,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 const SHOWN = 3;
+const LIVE_NOTE = "Clears by itself once this is no longer true."; // the words statusstrip.js shows on a row with no Dismiss; the server sends its own (live_note)
 const RANK = { critical: 0, warning: 1, info: 2 }; // red facts first in the strip, then warnings, then notes
 
 // A detail as text nodes, with a command written between backticks shown as code instead of with the backticks around it
@@ -21,7 +22,7 @@ function detailNode(text) {
   const p = el("p", "ab-detail");
   String(text).split(/(`[^`\n]{1,200}`)/).forEach((part) => {
     if (/^`[^`]+`$/.test(part)) p.append(el("code", "", part.slice(1, -1)));
-    else if (part) p.append(document.createTextNode(part));
+    else if (part) p.append(part); // a string is appended as text, never as HTML
   });
   return p;
 }

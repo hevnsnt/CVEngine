@@ -14,7 +14,7 @@ CSS = (STATIC / 'cve.css').read_text()
 class StatusStripTests(SimpleTestCase):
     def test_both_scripts_report_to_the_one_strip_and_none_draws_its_own_bar(self):
         self.assertIn('import { setNotices } from "/staticfiles/cve/statusstrip.js"', SCANNER)
-        self.assertIn('import { LIVE_NOTE, setNotices } from "/staticfiles/cve/statusstrip.js"', ALERTS)
+        self.assertIn('import { setNotices } from "/staticfiles/cve/statusstrip.js"', ALERTS)
         self.assertNotIn('"scannerbar"', SCANNER)
         self.assertNotIn('"alertbar"', ALERTS)
         self.assertNotIn('.alertbar', CSS)
