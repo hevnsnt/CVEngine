@@ -78,6 +78,18 @@ def day_text(day):
     return f'{day:%b} {day.day}'
 
 
+def period_text(first, last):
+    """A span of days in words, such as Nov 27 to Dec 3. Never a dash: a screen reader reads one aloud as a symbol, and the house style leaves it out."""
+    return f'{day_text(first)} to {day_text(last)}'
+
+
+def threats_window(now):
+    """``(start, last_day)`` of this week's threats: ``WINDOW_DAYS`` calendar days ending today, so the subtitle names seven days (Nov 27 to Dec 3),
+    not eight. ``start`` is midnight at the start of the first day; the period handed to ``report_threats.top`` ends after ``last_day``."""
+    first = (now - timedelta(days=WINDOW_DAYS - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return first, now.date()
+
+
 def since_words(base, ref):
     """"last Saturday" when ``base`` is exactly a week before ``ref``, else the date ("Nov 15"): the sentence never claims a week it did not compare."""
     return f'last {base:%A}' if (ref - base).days == WINDOW_DAYS else day_text(base)
@@ -553,13 +565,15 @@ def host_links(groups, ids, slugs, labels_of=None):
 
 def _threats(ids, label, names, now, slugs=None):
     """The digest of the week, grouped (cached ``THREATS_SECONDS``, see the module text)."""
-    start, end = now - timedelta(days=WINDOW_DAYS), now
+    start, last_day = threats_window(now)
+    end = now
+    period = period_text(start.date(), last_day)
     scope = SimpleNamespace(ids=list(ids), label=label)
     try:
         entries, note = report_threats.top(scope, start, end + timedelta(days=1), limit=THREAT_LIMIT, keep_hosts=True)  # the period ends at a day: today's KEV additions count
     except Exception:  # noqa: BLE001 - the section is a bonus: a failure in it never stops the page (as in the email)
         logger.warning('could not build the threats of the week', exc_info=True)
-        return {'groups': [], 'folded': [], 'folded_note': '', 'period': f'{day_text(start.date())} – {day_text(end.date())}', 'note': '', 'empty': '', 'failed': True}
+        return {'groups': [], 'folded': [], 'folded_note': '', 'period': period, 'note': '', 'empty': '', 'failed': True}
 
     def links(live):
         try:
@@ -569,7 +583,7 @@ def _threats(ids, label, names, now, slugs=None):
     groups, folded = threat_groups(entries, names, len(ids) > 1, links=links)
     all_kev = bool(folded) and all('KEV' in f['detail'] for f in folded)
     return {'groups': groups, 'folded': folded, 'folded_note': 'all added to CISA KEV this week' if all_kev else '',
-            'period': f'{day_text(start.date())} – {day_text(end.date())}', 'note': note,
+            'period': period, 'note': note,
             'empty': '' if (groups or folded) else 'No new KEV or critical CVEs this week.'}
 
 

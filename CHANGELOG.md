@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **This week's threats covers seven days.** The Overview's threats subtitle joined its dates with a dash and named eight calendar days (Nov 26 to Dec 3), and the digest counted KEV additions from all eight. It now covers seven days ending today and reads "Nov 27 to Dec 3", and a test keeps dashes out of the Overview's date ranges.
+
 ## v1.5.2 (2026-12-02)
 
 ### Highlights
