@@ -11,7 +11,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from cveFeed import detection, detection_author, seed
-from cveFeed.models import CVEDetection, CVEEntry
+from cveFeed.models import CVEDetection, CVEEntry, IntelSource
 
 NGINX = [{'vendor': 'f5', 'product': 'nginx', 'package': 'nginx', 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}]
 
@@ -279,6 +279,7 @@ class FirstRunTests(TestCase):
 	def test_a_small_existing_install_is_offered_the_seed_once_a_day(self):
 		from cveFeed import tasks
 		CVEEntry.objects.create(cve_id='CVE-2099-300', published_at=timezone.now())
+		IntelSource.objects.create(name='cisa_kev', last_checked=timezone.now())  # not a first start: its threat intelligence was read
 		with mock.patch.object(tasks.load_cve_seed, 'apply_async') as queued:
 			tasks.bootstrap_first_run()
 			tasks.bootstrap_first_run()
