@@ -192,11 +192,12 @@ def state(now=None, row=None):
     if monthly is not None and spent['month'] >= monthly:
         resume = _next_month(month_start)
         out.update(reached='month', resumes=resume.date().isoformat(),
-                   message=f'AI budget reached: {_usd(spent["month"])} of {_usd(monthly)} this month, resumes {resume:%Y-%m-%d} (UTC).')
+                   message=f'AI is paused until {resume:%Y-%m-%d} (UTC): {_usd(spent["month"])} of the {_usd(monthly)} monthly AI limit is spent.')
     elif daily is not None and spent['day'] >= daily:
         resume = day_start + timedelta(days=1)
         out.update(reached='day', resumes=resume.date().isoformat(),
-                   message=f'AI budget reached: {_usd(spent["day"])} of {_usd(daily)} today, resumes {resume:%Y-%m-%d} 00:00 UTC.')
+                   message=(f'AI is paused for the rest of today: {_usd(spent["day"])} of today\'s {_usd(daily)} AI limit is spent. '
+                            f'It starts again at 00:00 UTC on {resume:%Y-%m-%d}.'))
     elif monthly is not None and monthly > 0 and spent['month'] >= monthly * WARN_SHARE:
         out.update(warn='month', message=f'AI spend is at {int(spent["month"] * 100 / monthly)} percent of the monthly budget: '
                                          f'{_usd(spent["month"])} of {_usd(monthly)} this month.')
@@ -218,10 +219,9 @@ def spend_line(current):
         return ''
     month = f'{_usd(current["month_spent_usd"])} of the {_usd(monthly)} monthly limit' if monthly is not None else ''
     if current['reached'] == 'month':
-        return f'AI work is paused until {current["resumes"]} (UTC): {month} is spent.'
+        return current['message']
     if current['reached'] == 'day':
-        return (f'AI work is paused for the rest of today: {_usd(current["day_spent_usd"])} of today\'s {_usd(daily)} limit is spent. '
-                f'It starts again at 00:00 UTC on {current["resumes"]}.' + (f' This month: {month}.' if month else ''))
+        return current['message'] + (f' This month: {month}.' if month else '')
     parts = [f'today {_usd(current["day_spent_usd"])} of the {_usd(daily)} daily limit'] if daily is not None else []
     if month:
         parts.append(f'this month {month}')

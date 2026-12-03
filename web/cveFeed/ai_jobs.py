@@ -521,7 +521,14 @@ def waiting(now=None):
                        f"{status.get('last_seen')}), and these are held back by their stage (a daily AI limit reached, or work not due yet)")
             else:
                 ok, why = False, f"the reviewer container has not taken work for {minutes} minutes (last call: {status.get('last_seen') or 'never'})"
-    return {'queued': count, 'oldest_minutes': minutes, 'serving': ok, 'why': why, 'waiting_for_reviewer': bool(count and not ok)}
+    # held by the AI money limit (``ai_budget``): the container is fine and the strip already says the limit, when it resumes and the spend, once.
+    # Not reported again as waiting for the container (that repeated the budget sentence inside a second notice).
+    budget = False
+    if not ok:
+        from cveFeed import ai_budget
+        budget = bool(why) and why == ai_budget.blocked()[1]
+    return {'queued': count, 'oldest_minutes': minutes, 'serving': ok, 'why': why, 'held_by_budget': budget,
+            'waiting_for_reviewer': bool(count and not ok and not budget)}
 
 
 def _parsed(value):
@@ -545,7 +552,7 @@ def waiting_message(state=None):
     if not state['waiting_for_reviewer']:
         return ''
     return (f"AI is waiting for the reviewer container: {state['queued']} AI job(s) queued, the oldest for {state['oldest_minutes']} "
-            f"minute(s), because {state['why']}.")
+            f"minute(s), because {str(state['why']).rstrip('.')}.")
 
 
 def digest(text_value):
