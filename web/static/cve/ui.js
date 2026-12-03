@@ -1,3 +1,4 @@
+import { apiErrorText, readableMessage } from '/staticfiles/cve/api-error.js';
 import { fmtDateTime } from '/staticfiles/cve/prefs.js';
 import { readWithin } from '/staticfiles/cve/poll.js';
 
@@ -32,7 +33,7 @@ export async function api(method, url, body) {
     return { res: r, data: body };
   };
   const { res, data } = method === 'GET' ? await readWithin(url, init, read) : await read(await fetch(url, init));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(apiErrorText(data, res.status)), { status: res.status, data });
   return data;
 }
 
@@ -77,6 +78,8 @@ export function toast(message, isError = false) {
     setTimeout(() => t.remove(), 4000);
     return;
   }
+  // an error card never shows a bare code ("updates_managed") or nothing at all: a page that passes one gets the plain sentence instead
+  message = readableMessage(message instanceof Error ? message.message : message);
   const same = errors.find((e) => e.message === message);
   if (same) same.count += 1;
   else errors.push({ message, count: 1 });

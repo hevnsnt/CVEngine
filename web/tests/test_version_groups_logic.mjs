@@ -133,10 +133,10 @@ test('opening a group draws every CVE beneath it, each a link to its own finding
 test('a host with nothing grouped says so, and a failure says it could not load', async () => {
   const card = await draw([]);
   assert.match(card.textContent, /No open CVE matches on this host\./);
-  globalThis.fetch = async () => ({ok: false, status: 500, json: async () => ({error: 'boom'})});
+  globalThis.fetch = async () => ({ok: false, status: 500, json: async () => ({error: 'The match index is rebuilding.'})});
   const failed = versionGroupsCard({base: '/b', project: 'p', host: 'h', names: ['h']});
   await new Promise((r) => setImmediate(r));
-  assert.match(failed.textContent, /could not be loaded: boom/);
+  assert.match(failed.textContent, /could not be loaded: The match index is rebuilding\./);
 });
 
 test('the Findings page groups by product by default and keeps the other modes', () => {

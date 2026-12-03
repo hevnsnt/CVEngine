@@ -1,6 +1,7 @@
 // Shodan-style search inside the Ctrl+K palette. The query language is the one the Hosts page already speaks (the server parses
 // it): filter:value, "quoted phrases", -negation, and a space means AND. This module adds filter suggestions as you type, a live
 // preview of the matching hosts, and a help sheet. Nothing here parses the query itself; the server is the single authority.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { dialog, el } from "/staticfiles/cve/ui.js";
 import { cvePaletteRow, looksLikeId } from "/staticfiles/cve/explorer-logic.js";
 
@@ -131,7 +132,7 @@ export async function previewHosts(slug, q, signal) {
   if (!res.ok) {
     let why = `Search failed (${res.status})`;
     try {
-      why = (await res.json()).error || why;
+      why = apiErrorText(await res.json(), res.status);
     } catch (_) {
       /* keep the generic message */
     }

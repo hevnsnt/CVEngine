@@ -1,6 +1,7 @@
 // The model drop-down shared by Settings > AI model, the setup wizard and the Connect-a-model page. One component, so a model is chosen the
 // same way everywhere: a real drop-down filled from the provider's own list, the saved value always in it, and a typed name only where the
 // list cannot know. The logic is in ai-models-logic.js (tested with node); this file only draws it, always with textContent.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { OTHER, CHOOSE, buildOptions, checkModel, connectionLine, createModelSource, valueOf } from "/staticfiles/cve/ai-models-logic.js";
 
 const node = (tag, cls, text, attrs = {}) => {
@@ -29,7 +30,7 @@ export function modelsFetcher(csrf = csrfToken()) {
     } catch (_) {
       /* empty */
     }
-    if (!res.ok) throw new Error(data.error || (res.status === 403 ? "only an administrator can load the list" : `the server answered ${res.status}`));
+    if (!res.ok) throw new Error(res.status === 403 && !data.message ? "only an administrator can load the list" : apiErrorText(data, res.status));
     return data;
   };
 }
