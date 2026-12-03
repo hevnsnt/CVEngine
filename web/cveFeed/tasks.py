@@ -2827,13 +2827,27 @@ def load_cve_seed():
     return {"loaded": True, **counts}
 
 
+def _threat_intel_never_read():
+    """Whether this install has never read its threat intelligence: no source of ``cveFeed.intel.SOURCES`` and no ``feed:threat_intel``
+    record (``feed_health``) has a time it was last checked. Any install that ran the hourly sync once has one, so an update or a restart
+    never counts as a first start."""
+    from cveFeed import feed_health, intel
+    from cveFeed.models import IntelSource
+    names = [*intel.SOURCES, feed_health.PREFIX + 'threat_intel']
+    return not IntelSource.objects.filter(name__in=names, last_checked__isnull=False).exists()
+
+
 @app.task(name="bootstrap_first_run", bind=False, queue="cve_feed_queue")
 def bootstrap_first_run():
     """Once, when a brand-new install's workers come up: load the CVE feed and the threat intelligence now, instead of waiting for
     the first scheduled run (up to 30 minutes for the feed, an hour for threat intelligence), so the first dashboard already has
     CVEs, tiers and matches to show. The sync tasks go on to correlate and auto-fire by themselves. "First run" means the CVE
     table is empty, so an existing install (an update, a restart) never repeats it, and a first attempt that found no network
-    simply tries again the next time a worker starts. A lock keeps several workers starting together from queuing it more than once."""
+    simply tries again the next time a worker starts. A lock keeps several workers starting together from queuing it more than once.
+
+    An install whose catalog was imported before its workers came up (``manage.py import_cve_seed`` during setup) has CVEs but has never
+    read its threat intelligence: KEV additions, EPSS and exploit signals would wait for the first hourly run, and the dashboard's threats of
+    the week would read as empty meanwhile. Such an install gets the same syncs now, threat intelligence first, without loading the seed again."""
     from celery import chain
     from django.core.cache import cache
 
@@ -2841,7 +2855,14 @@ def bootstrap_first_run():
     if CVEEntry.objects.exists():
         if CVEEntry.objects.count() < SEED_BELOW and cache.add("cvengine:seed-offer", 1, timeout=24 * 3600):
             load_cve_seed.apply_async()  # an install that predates the seed and has only a few CVEs gets the catalog too
-        return {"skipped": "the CVE feed is already loaded"}
+        if not _threat_intel_never_read():
+            return {"skipped": "the CVE feed is already loaded"}
+        if not cache.add(BOOTSTRAP_LOCK, 1, timeout=1800):
+            return {"skipped": "a first-run load is already under way"}
+        activity.log("feed", "First start with the CVE catalog already loaded: reading threat intelligence and the CVE feed now, "
+                             "instead of waiting for the schedule")
+        chain(sync_threat_intel.si(), sync_cve_now_feed.si(), backfill_cve_now_feed.si()).apply_async()
+        return {"started": True, "catalog_loaded": True}
     if not cache.add(BOOTSTRAP_LOCK, 1, timeout=1800):
         return {"skipped": "a first-run load is already under way"}
     activity.log("feed", "First start: loading the CVE feed and threat intelligence now, instead of waiting for the schedule")
