@@ -123,16 +123,18 @@ def effective_role(user, project):
 def allowed_project_ids(user):
     """None = unrestricted (superuser); otherwise the set of project ids the user may see."""
     from dashboard.models import OrgMembership, Project, ProjectMembership
+    from tenancy import deleting
+    hidden = deleting.ids()  # projects being deleted (cveFeed.tenant_delete): gone from every view at once, for App Admins too
     if user.is_superuser:
-        return None
+        return None if not hidden else set(Project._base_manager.exclude(pk__in=hidden).values_list('id', flat=True))
     snap = snapshot.for_user(user)
     if snap is not None:
-        return snap.allowed_project_ids()
+        return snap.allowed_project_ids() - hidden
     ids = set(ProjectMembership.objects.filter(user=user).values_list('project_id', flat=True))
     org_ids = list(OrgMembership.objects.filter(user=user).values_list('org_id', flat=True))
     if org_ids:
         ids |= set(Project.objects.filter(org_id__in=org_ids).values_list('id', flat=True))
-    return ids
+    return ids - hidden
 
 
 def user_best_role(user):
