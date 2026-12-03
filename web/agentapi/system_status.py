@@ -587,7 +587,7 @@ def _workers_and_jobs(user):
 
 def schedule_label(name):
     """A schedule's name as words: the product prefix and the dashes dropped (``cvengine-cve-sync`` reads ``cve sync``)."""
-    text = re.sub(r'^(?:cvengine|rengine)[-_]', '', str(name or ''))
+    text = re.sub(r'^cvengine[-_]', '', str(name or ''))
     return re.sub(r'[-_]+', ' ', text).strip() or str(name)
 
 

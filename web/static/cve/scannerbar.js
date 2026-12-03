@@ -23,7 +23,7 @@ function twelveHour(hm) {
   return `${h % 12 || 12}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
 }
 
-// When AI work resumes, in the reader's terms: "at 6:00 PM your time", "on Dec 4 at 6:00 PM your time", or the UTC time when the page shows UTC
+// When AI work starts again, in the reader's terms: "at 6:00 PM your time", "on Dec 4 at 6:00 PM your time", or the UTC time when the page shows UTC
 export function resumeText(iso) {
   const time = twelveHour(fmtTime(iso, false));
   if (!time) return "";
@@ -32,8 +32,8 @@ export function resumeText(iso) {
   return `${day === "Today" ? "at" : `on ${day} at`} ${time} ${zone}`;
 }
 
-// The server's budget line names the moment AI work starts again in UTC ("It starts again at 00:00 UTC on <date>." for the day, "paused until <date>
-// (UTC)" for the month): that moment is said in the reader's own time instead, in the same sentence
+// The server's budget line names the moment AI work starts again in UTC ("It starts again at 00:00 UTC on <date>." for the day, "until <date> (UTC)"
+// for the month): that moment is said in the reader's own time instead, in the same sentence
 export function budgetText(s) {
   const message = s.ai_budget_message || "";
   if (s.ai_budget_level !== "reached" || !s.ai_budget_resumes_at) return message;
@@ -41,7 +41,7 @@ export function budgetText(s) {
   if (!when) return message;
   return message
     .replace(/It starts again at 00:00 UTC on \d{4}-\d\d-\d\d\./, `It starts again ${when}.`)
-    .replace(/paused until \d{4}-\d\d-\d\d \(UTC\)/, `paused until ${when.replace(/^(at|on) /, "")}`);
+    .replace(/ until \d{4}-\d\d-\d\d \(UTC\)/, ` until ${when.replace(/^(at|on) /, "")}`);
 }
 
 function paint(s) {

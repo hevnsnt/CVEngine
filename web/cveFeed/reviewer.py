@@ -1512,7 +1512,7 @@ def ops_checks(now=None, templates_release=None, _out=None):
     else:
         checks.append(_check('scan_errors', 'ok', 'Scans and tasks succeed', '', {}))
 
-    # a new server's first fill of the CVE catalog (feed_health.first_load): a status with its time left, grey, never inside the red problems below
+    # a new server's first fill of the CVE catalog (feed_health.first_load): a status with its time left, gray, never inside the red problems below
     loading = ((system.get('feeds') or {}).get('cve_feed_watermark') or {}).get('first_load') if isinstance(system.get('feeds'), dict) else None
     if isinstance(loading, dict) and loading.get('text'):
         checks.append(_check('catalog_loading', 'warning', 'Your server is new: the CVE catalog is loading', loading['text'],
