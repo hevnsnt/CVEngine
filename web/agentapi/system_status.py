@@ -646,7 +646,7 @@ def _feeds():
     cve_entries = guidance['cves'] if guidance else CVEEntry.objects.count()
     return {'cve_entries': cve_entries, 'newest_cve_published': _iso(newest), 'last_feed_dispatch': _iso(last),
             'cve_feed_watermark': health['watermark'], 'cve_guidance': guidance, 'health': health['feeds'], 'intel_sources': health['intel'],
-            'problems': health['problems']}
+            'problems': health['problems'], 'notes': health.get('notes') or []}
 
 
 def _os_detection():
@@ -778,10 +778,16 @@ def _sentinels(problems):
     from agentapi import sentinel_broker as _sb
     waiting = tasks.filter(_sb.waiting_q(), finished_at__gte=day_ago).count()  # expired only because no slot was free: the targets stay due, not a failure
     finished_24h['waiting_for_slot'] = waiting
-    bad = finished_24h['failed'] + finished_24h['expired'] - waiting
-    finished_total -= waiting
+    # handed back as outside the scope the Sentinel may scan: a refusal, said on its own line and never counted as a Sentinel failure
+    refused = tasks.filter(_sb.scope_refusal_q(), finished_at__gte=day_ago).exclude(_sb.waiting_q()).count()
+    finished_24h['refused_out_of_scope'] = refused
+    bad = finished_24h['failed'] + finished_24h['expired'] - waiting - refused
+    finished_total -= waiting + refused
     if finished_total >= 5 and bad / finished_total >= SENTINEL_ERROR_RATE_PROBLEM:
-        problems.append(f"sentinels: {bad} of the last {finished_total} SentinelTasks in 24h failed or stopped reporting")
+        problems.append(f"sentinels: {bad:,} of the last {finished_total:,} Sentinel tasks in 24 hours failed or stopped reporting")
+    if refused >= 5:
+        problems.append(f"sentinels: {refused:,} task{'s' if refused != 1 else ''} in 24 hours were refused by a Sentinel because the target is outside "
+                        "the scope it may scan; that work was not done")
     recent_errors = list(tasks.filter(status__in=('failed', 'expired'), finished_at__gte=day_ago).exclude(_sb.waiting_q()).order_by('-finished_at')
                          .values('id', 'kind', 'error', 'finished_at', 'agent__name')[:SENTINEL_RECENT_ERRORS])
     from agentapi import sentinel_broker
@@ -986,6 +992,7 @@ def _system(user, problems, notes, run=None):
         problems.append(f"disk: only {out['disk']['free_percent']}% free ({out['disk']['free_mb']} MB)")
     out['feeds'] = take('feeds')
     problems.extend(out['feeds'].pop('problems', None) or [])  # each feed's failures and staleness (cveFeed.feed_health)
+    notes.extend(out['feeds'].pop('notes', None) or [])  # a new server's first catalog load: its status, not a fault
     last = out['feeds'].get('last_feed_dispatch')
     if last:
         age = (timezone.now() - datetime.fromisoformat(last)).total_seconds() / 3600

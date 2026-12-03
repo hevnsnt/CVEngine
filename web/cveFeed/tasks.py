@@ -786,7 +786,9 @@ def _record_backfill(row, result):
         return
     from cveFeed import feed_health
     ok = result['status'] == 'ok'
-    feed_health.record('cve_now_backfill', ok, '' if ok else (result.get('window') or result['status']))
+    # the walk's progress, for the new server's loading notice (feed_health.first_load): the entries it still found missing and how many it read
+    progress = f"left {max(0, int(result.get('wanted') or 0) - int(result.get('created') or 0))} read {int(result.get('created') or 0)}" if ok else None
+    feed_health.record('cve_now_backfill', ok, '' if ok else (result.get('window') or result['status']), detail=progress)
 
 
 @app.task(name='sync_bounty_catalogue', bind=False, queue='cve_feed_queue')

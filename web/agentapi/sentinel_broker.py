@@ -3965,6 +3965,15 @@ def _adopt_late(ctx, agent, task, body, now):
 
 RELEASED = 'released by the Sentinel'  # how every release's error begins: the Sentinel's own words only ever follow it
 
+SCOPE_REFUSAL = r'out[ _-]of[ _-]scope|outside (?:the |its |this Sentinel.s )?scope'  # what a release reason says when the target is outside the scope the Sentinel may scan
+
+
+def scope_refusal_q():
+    """A ``Q`` for the tasks a Sentinel handed back (``RELEASED``) because their target is outside the scope it may scan: a refusal the Sentinel had to
+    make, counted apart from the failures on every surface that counts failures (``reviewer.ops_checks``, ``system_status``)."""
+    return Q(status='expired', error__startswith=RELEASED, error__iregex=SCOPE_REFUSAL)
+
+
 
 def release_reason(reason):
     """The ``error`` a released task keeps: ``RELEASED``, then the Sentinel's reason after a colon. The reason is the Sentinel's text, so it never stands at

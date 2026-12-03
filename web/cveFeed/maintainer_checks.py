@@ -342,13 +342,24 @@ def ai_budget(signals):
             return unknown('none of the AI call counters could be read')
         return {'state': 'ok', 'title': 'AI budgets have room', 'detail': '', 'facts': facts}
     parts = [f"{r.get('label') or r.get('key')}: {r.get('used')} of {r.get('cap')}" + (' (the busiest project)' if r.get('scope') == 'busiest project' else '')
-             + (f" {r['window']}" if r.get('window') else '') for r in full]
-    return {'state': 'warning', 'title': 'An AI budget is used up',
-            'detail': ('The AI work below has used its whole cap, so it stops until the window resets and nothing else says so: ' + '; '.join(parts)
-                       + '. Findings it would have judged wait (the triage backlog check shows how long). Next step: raise the cap where it is set '
-                       '(Settings, configMaxxing for the triage, validation, template and other per-day call caps; Settings, AI reviewer for the finding and host '
-                       'reviews; Settings, AI model for the CVE guidance and validation planning), or accept the wait.'),
+             + (f" {r['window']}" if r.get('window') else '') + f", set in {CAP_PLACE.get(r.get('key'), 'Settings')}" for r in full]
+    return {'state': 'warning', 'title': 'A daily AI limit is reached',
+            'detail': ('This AI work has reached its limit and pauses until the limit resets: ' + '; '.join(parts)
+                       + '. The work is not lost: it waits in the queue and continues after the reset. To get it done sooner, raise the limit where it is set.'),
             'facts': facts}
+
+
+# where a person raises each AI call cap, in the words the Settings page shows: the per-day call caps sit on the AI spend card of the section whose
+# intro reads "configMaxxing is for advanced performance settings" (static/cve/config-maxxing-logic.js), so the plain words come first and the section's
+# own name follows, which is the label a person finds on the page
+_SPEND_CARD = 'Settings, advanced performance settings (configMaxxing), AI spend card'
+CAP_PLACE = {
+    'triage_max_per_day': _SPEND_CARD, 'triage_max_per_project_day': _SPEND_CARD,
+    'validate_max_per_day': _SPEND_CARD, 'template_gen_max_per_day': _SPEND_CARD,
+    'autotune_ai_max_per_day': _SPEND_CARD, 'nuclei_ai_max_per_day': _SPEND_CARD,
+    'review_daily_max': 'Settings, AI reviewer', 'host_review_daily_max': 'Settings, AI reviewer',
+    'cve_guidance_daily': 'Settings, AI model', 'plan_daily_total': 'Settings, AI model', 'plan_daily_per_project': 'Settings, AI model',
+}
 
 
 # --- the triage backlog -----------------------------------------------------------------------------------------------------------------
