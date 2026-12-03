@@ -4,7 +4,22 @@
 export const FORMATS = [
   ["csv", "Spreadsheet (CSV)"],
   ["txt", "Plain list for tools (one host or address per line)"],
+  ["cvengine", "cvENGINE format (to import into another cvENGINE)"],
 ];
+
+// What the cvENGINE format is, shown under the Format choice while it is picked (agentapi/host_export_cvengine.py writes the file).
+export const CVENGINE_NOTE =
+  "A text file for Add targets on another cvENGINE: it recreates this organization, its projects, targets and exclusions, and adds the discovered hosts as exactly-this-host targets. An export over the import limits (entries, projects or text size) is split into numbered files in a ZIP, each importable on its own.";
+
+/** The note under the Format choice: the cvENGINE format says what it does; the other formats need none. */
+export function formatNote(format) {
+  return format === "cvengine" ? CVENGINE_NOTE : "";
+}
+
+/** The name to save under when the server's is missing: the cvENGINE format is a text file (or a ZIP of them, which the server names). */
+export function fallbackName(format) {
+  return `cvengine-hosts.${format === "cvengine" ? "txt" : format}`;
+}
 
 export const SCOPES = [
   ["external", "Internet-facing only"],
@@ -50,8 +65,19 @@ export function filenameFrom(disposition, fallback) {
 
 const plural = (n, one, many) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
+/** What the dialog says when a cvENGINE export was over the import limits: how many files, why, and how to import them. Empty otherwise. */
+export function splitMessage({ parts, split }) {
+  if (!Number.isFinite(parts) || parts < 2) return "";
+  return `This export is over the import limits${split ? ` (${split})` : ""}, so it was saved as ${parts} numbered files in a ZIP. Paste or load each file in Add targets on its own, in order.`;
+}
+
 /** The toast after a download: how many hosts the file holds (and, for the plain list, how many lines). */
-export function doneMessage({ hosts, entries, format }) {
+export function doneMessage({ hosts, entries, format, parts }) {
+  if (format === "cvengine") {
+    const what = Number.isFinite(parts) && parts > 1 ? `${parts} cvENGINE import files in a ZIP` : "a cvENGINE import file";
+    if (!Number.isFinite(hosts)) return `Exported ${what}`;
+    return `Exported ${plural(hosts, "host", "hosts")} as ${what}`;
+  }
   if (!Number.isFinite(hosts)) return "Exported the host list";
   if (hosts === 0) return "Exported an empty list: no host matches these choices";
   const base = `Exported ${plural(hosts, "host", "hosts")}`;
@@ -64,7 +90,8 @@ export function countsFrom(headers) {
     const v = headers && typeof headers.get === "function" ? headers.get(name) : null;
     return v == null || v === "" ? NaN : Number(v);
   };
-  return { hosts: num("X-Export-Hosts"), entries: num("X-Export-Entries") };
+  const split = headers && typeof headers.get === "function" ? headers.get("X-Export-Split") || "" : "";
+  return { hosts: num("X-Export-Hosts"), entries: num("X-Export-Entries"), parts: num("X-Export-Parts"), split };
 }
 
 /** Whether the dialog may start: an organization export needs one chosen. */

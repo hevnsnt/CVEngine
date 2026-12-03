@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **Export all hosts in the cvENGINE format.** The Export all hosts dialog (and `format=cvengine` on `GET projects/{slug}/hosts/export`, `GET orgs/{org}/hosts/export` and the MCP tool `export_hosts`) now writes a text file that pastes straight into Add targets on another cvENGINE: `##Organization`, `#Project` with each target as stored and its `=` mark, the organization's `-domain` exclusions, and the discovered hosts the dialog's choices keep as `=host` lines, so they are scanned without discovery from each one. No findings, notes, owners or scores are in it. An export over the import limits (entries, projects, exclusions or text size) is split into numbered files in a ZIP, each importable on its own, and the dialog says so. A project or organization name that starts with `#`, a space or a backslash is written with a backslash in front, which Add targets now reads. See [The cvENGINE format](docs/AGENT-API.md#the-cvengine-format).
+
 ### Fixed
 
 - **This week's threats covers seven days.** The Overview's threats subtitle joined its dates with a dash and named eight calendar days (Nov 26 to Dec 3), and the digest counted KEV additions from all eight. It now covers seven days ending today and reads "Nov 27 to Dec 3", and a test keeps dashes out of the Overview's date ranges.

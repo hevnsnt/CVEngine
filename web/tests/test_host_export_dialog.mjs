@@ -67,6 +67,7 @@ const PROJECTS = [
   {slug: 'x', name: 'X', org: 'zeta', org_name: 'Zeta Corp'},
 ];
 let projects = PROJECTS;
+let cvParts = 1;
 globalThis.fetch = async (url, opts = {}) => {
   calls.push(url);
   if (String(url).startsWith('/api/v1/projects?') || url === '/api/v1/projects') return {ok: true, status: 200, json: async () => ({results: projects})};
@@ -74,6 +75,12 @@ globalThis.fetch = async (url, opts = {}) => {
   if (/\/hosts\/\d+\/export$/.test(String(url))) {
     const one = new Map([['Content-Disposition', 'attachment; filename="host-www.example.com-2026-11-24.zip"'], ['X-Export-Findings', '7'], ['X-Export-Screenshots', '2']]);
     return {ok: true, status: 200, headers: one, blob: async () => new Blob(['zip'])};
+  }
+  if (String(url).includes('format=cvengine')) {
+    const name = cvParts > 1 ? 'cvengine-import-web-2026-12-02.zip' : 'cvengine-import-web-2026-12-02.txt';
+    const cv = new Map([['Content-Disposition', `attachment; filename="${name}"`], ['X-Export-Hosts', '12'], ['X-Export-Entries', '15'], ['X-Export-Parts', String(cvParts)],
+      ['X-Export-Split', cvParts > 1 ? 'more than 10,000 entries' : '']]);
+    return {ok: true, status: 200, headers: cv, blob: async () => new Blob(['x'])};
   }
   const headers = new Map([['Content-Disposition', 'attachment; filename="cvengine-hosts-web-2026-11-14.csv"'], ['X-Export-Hosts', '12'], ['X-Export-Entries', '12']]);
   return {ok: true, status: 200, headers, blob: async () => new Blob(['x'])};
@@ -124,6 +131,43 @@ test('Export downloads from the project route with the choices, saves the file t
   assert.equal(clicks[0].attrs.download, 'cvengine-hosts-web-2026-11-14.csv');
   assert.ok(toasts().includes('Exported 12 hosts (12 names and addresses)'), toasts().join('|'));
   assert.equal(d.open, false);
+});
+
+test('the cvENGINE format: its note shows while it is picked, and one file saves and closes the dialog', async () => {
+  calls.length = 0;
+  clicks.length = 0;
+  cvParts = 1;
+  openHostExport({slug: 'web'});
+  const d = dialogOf();
+  assert.match(d.textContent, /cvENGINE format/);
+  const note = find(d, (n) => n.dataset.formatNote === '1')[0];
+  assert.ok(note && note.hidden, 'the note is hidden while CSV is picked');
+  const [format] = selects(d);
+  format.value = 'cvengine';
+  format.fire('change');
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /Add targets on another cvENGINE/);
+  await named(d, 'Export').onclick();
+  assert.deepEqual(calls, ['/api/v1/projects/web/hosts/export?format=cvengine&scope=external&archived=0']);
+  assert.equal(clicks.at(-1).attrs.download, 'cvengine-import-web-2026-12-02.txt');
+  assert.ok(toasts().includes('Exported 12 hosts as a cvENGINE import file'), toasts().join('|'));
+  assert.equal(d.open, false);
+});
+
+test('a cvENGINE export over the import limits keeps the dialog open and says it was split into numbered files', async () => {
+  cvParts = 3;
+  openHostExport({slug: 'web'});
+  const d = dialogOf();
+  const [format] = selects(d);
+  format.value = 'cvengine';
+  format.fire('change');
+  await named(d, 'Export').onclick();
+  cvParts = 1;
+  assert.equal(clicks.at(-1).attrs.download, 'cvengine-import-web-2026-12-02.zip');
+  assert.ok(d.open, 'the dialog stays to say why');
+  assert.match(d.textContent, /over the import limits \(more than 10,000 entries\), so it was saved as 3 numbered files in a ZIP/);
+  assert.equal(named(d, 'Export').disabled, false);
+  d.close();
 });
 
 test('the defaults reach the server as csv, external, archived 0', async () => {

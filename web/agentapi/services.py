@@ -1221,6 +1221,13 @@ def parse_target_list(text):
 
 BULK_MAX_PROJECTS = 50
 BULK_MAX_EXCLUSIONS = 100  # ``-domain`` lines one Add targets paste may carry; each one purges a whole domain tree organization-wide
+NAME_ESCAPE = '\\'  # "#\\#1 Web" is the project "#1 Web": a name that starts with #, a space or a backslash is written with one in front
+
+
+def unescape_name(name):
+    """A ``##`` or ``#`` header's name with its escape removed: a leading backslash keeps the character after it (the export writes one in front of a
+    name that starts with ``#``, a space or a backslash, see ``agentapi.host_export_cvengine.escape_name``)."""
+    return name[1:] if name.startswith(NAME_ESCAPE) and len(name) > 1 else name
 
 
 def parse_org_text(text, default_project=None, max_entries=None, max_projects=None):
@@ -1229,7 +1236,8 @@ def parse_org_text(text, default_project=None, max_entries=None, max_projects=No
     Targets above the first project header go to ``default_project`` when given, else they are reported; a second
     ``##`` header is reported. ``# comment`` lines are ignored. Linear in the size of the paste (a set per project does
     the de-duplication); ``max_entries`` / ``max_projects`` stop the parse with a 400 as soon as the paste carries more, so
-    an oversized paste is refused before it is walked to the end."""
+    an oversized paste is refused before it is walked to the end. A header name that starts with a backslash loses it (``unescape_name``), so
+    ``#\\#1 Web`` opens the project ``#1 Web`` and ``#\\ Web`` the project `` Web``."""
     org, groups, errors, current = None, [], [], None
     by_name, seen, total = {}, {}, 0  # project name (lower case) -> group; id(group) -> its entries as a set; entries kept so far
 
@@ -1250,6 +1258,7 @@ def parse_org_text(text, default_project=None, max_entries=None, max_projects=No
             name = line.lstrip('#').strip()
             if not name:
                 continue
+            name = unescape_name(name)
             if org is not None and name.lower() != org.lower():
                 errors.append({'value': f'##{name}', 'error': 'only one organization per paste'})
             elif org is None:
@@ -1258,7 +1267,7 @@ def parse_org_text(text, default_project=None, max_entries=None, max_projects=No
         if line.startswith('#'):
             name = line[1:].strip()
             if name and not line[1:2].isspace():  # "#Name" opens a project; "# note" is a comment
-                current = open_project(name)
+                current = open_project(unescape_name(name))
             continue
         for entry in parse_target_list(line):
             if current is None and default_project:
