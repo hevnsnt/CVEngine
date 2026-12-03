@@ -12,6 +12,7 @@ turns into ``{"error": ...}`` and a line in ``problems`` (``<probe>: timed out a
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timedelta
@@ -584,6 +585,24 @@ def _workers_and_jobs(user):
     return admin_api.scheduler_health(None, user)  # the App Admin check there is the one system_status already made
 
 
+def schedule_label(name):
+    """A schedule's name as words: the product prefix and the dashes dropped (``cvengine-cve-sync`` reads ``cve sync``)."""
+    text = re.sub(r'^(?:cvengine|rengine)[-_]', '', str(name or ''))
+    return re.sub(r'[-_]+', ' ', text).strip() or str(name)
+
+
+OVERDUE_NAMED = 3  # the overdue schedules a status line names; the rest are counted
+
+
+def overdue_schedules_text(names):
+    """One short line for the overdue schedules: how many, the first few by name, and how many more."""
+    names = list(names or [])
+    shown = [schedule_label(n) for n in names[:OVERDUE_NAMED]]
+    more = len(names) - len(shown)
+    listed = ', '.join(shown) + (f' and {more} more' if more > 0 else '')
+    return f"schedules: {len(names)} scheduled job{'s are' if len(names) != 1 else ' is'} overdue ({listed})"
+
+
 def _schedules(health):
     past_due = [s['name'] for s in health.get('schedules', []) if s.get('next_due_state') == 'past_due_unconfirmed']
     return {'enabled': len(health.get('schedules', [])), 'past_due': past_due,
@@ -776,13 +795,17 @@ def _sentinels(problems):
     finished_24h = {status: tasks.filter(status=status, finished_at__gte=day_ago).count() for status in ('done', 'failed', 'expired')}
     finished_total = sum(finished_24h.values())
     from agentapi import sentinel_broker as _sb
-    waiting = tasks.filter(_sb.waiting_q(), finished_at__gte=day_ago).count()  # expired only because no slot was free: the targets stay due, not a failure
+    # expired only because no slot was free, or handed back because the target was busy: the targets stay due, not a failure
+    waiting = tasks.filter(_sb.waiting_q() | _sb.busy_refusal_q(), finished_at__gte=day_ago).count()
     finished_24h['waiting_for_slot'] = waiting
+    # cut off by a restart of the server or of a Sentinel: not a fault of the task, counted apart
+    cut = tasks.filter(_sb.restart_cut_q(), finished_at__gte=day_ago).count()
+    finished_24h['cut_by_restart'] = cut
     # handed back as outside the scope the Sentinel may scan: a refusal, said on its own line and never counted as a Sentinel failure
     refused = tasks.filter(_sb.scope_refusal_q(), finished_at__gte=day_ago).exclude(_sb.waiting_q()).count()
     finished_24h['refused_out_of_scope'] = refused
-    bad = finished_24h['failed'] + finished_24h['expired'] - waiting - refused
-    finished_total -= waiting + refused
+    bad = finished_24h['failed'] + finished_24h['expired'] - waiting - refused - cut
+    finished_total -= waiting + refused + cut
     if finished_total >= 5 and bad / finished_total >= SENTINEL_ERROR_RATE_PROBLEM:
         problems.append(f"sentinels: {bad:,} of the last {finished_total:,} Sentinel tasks in 24 hours failed or stopped reporting")
     if refused >= 5:
@@ -970,7 +993,7 @@ def _system(user, problems, notes, run=None):
         if beat.get('state') == 'silent':
             problems.append(f"celery beat has not ticked for {beat.get('seconds_since_tick', 0) // 60} minutes; no schedule is being dispatched")
         elif out['schedules']['past_due']:
-            problems.append('schedules past due: ' + ', '.join(out['schedules']['past_due'][:10]))
+            problems.append(overdue_schedules_text(out['schedules']['past_due']))
     out['work'] = take('work')
     beat_state = ((out.get('schedules') or {}).get('beat') or {}).get('state')
     problem = _work_problem(out['work'], beat_state)

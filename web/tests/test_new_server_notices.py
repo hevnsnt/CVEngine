@@ -51,13 +51,12 @@ class FailureNoticeTests(Base):
         found = self.check('sentinel_errors')
         detail = found['detail']
         self.assertEqual(found['state'], 'problem')
-        self.assertEqual(detail.count('example-node-0001'), 1, detail)
-        self.assertIn('name resolution 30 failed and 2 completed', detail)
-        self.assertIn('43 of 110 finished tasks failed or stopped reporting', detail)
+        self.assertLessEqual(detail.count('example-node-0001'), 1, detail)  # one Sentinel: named at most once, never on every line
+        self.assertIn('name resolution: 30 failed, 2 completed; boom.', detail)
+        self.assertIn('43 of 110 finished Sentinel tasks failed', detail)
         listed = found['facts']['listed_failed']
         self.assertEqual(listed, 42)
-        self.assertIn(f'The kinds above hold {listed} of the failures; the other 1 are', detail)
-        self.assertIn(f"{67 - found['facts']['listed_completed']} of the completed tasks are of kinds not listed above", detail)
+        self.assertIn(f"All other kinds together: 1 failed, {67 - found['facts']['listed_completed']} completed.", detail)
 
     def test_scope_refusals_are_named_apart_and_not_counted_as_failures(self):
         self.tasks(20, 'expired', 'dns_resolve', SCOPE, agent=False)
@@ -65,8 +64,8 @@ class FailureNoticeTests(Base):
         self.assertEqual(self.check('sentinel_errors')['state'], 'ok')
         refused = self.check('sentinel_scope_refusals')
         self.assertEqual((refused['state'], refused['facts']['refused']), ('warning', 20))
-        self.assertIn('outside the scope', refused['detail'])
-        self.assertIn('not Sentinel failures', refused['detail'])
+        self.assertIn('outside what may be scanned', refused['detail'])
+        self.assertIn('These are not failures', refused['detail'])
         self.assertIn('name resolution (20)', refused['detail'])
 
     def test_a_refusal_for_another_reason_is_still_a_failure(self):

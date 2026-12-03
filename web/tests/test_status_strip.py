@@ -14,7 +14,7 @@ CSS = (STATIC / 'cve.css').read_text()
 class StatusStripTests(SimpleTestCase):
     def test_both_scripts_report_to_the_one_strip_and_none_draws_its_own_bar(self):
         self.assertIn('import { setNotices } from "/staticfiles/cve/statusstrip.js"', SCANNER)
-        self.assertIn('import { setNotices } from "/staticfiles/cve/statusstrip.js"', ALERTS)
+        self.assertIn('import { LIVE_NOTE, setNotices } from "/staticfiles/cve/statusstrip.js"', ALERTS)
         self.assertNotIn('"scannerbar"', SCANNER)
         self.assertNotIn('"alertbar"', ALERTS)
         self.assertNotIn('.alertbar', CSS)
@@ -77,8 +77,9 @@ class WaitingForASlotNoteTests(SimpleTestCase):
         self.assertNotIn('--fire', info[0])
         self.assertNotIn('--smoke', info[0])
 
-    def test_only_a_critical_alert_ranks_above_a_calm_note(self):
-        self.assertIn('rank: a.severity === "critical" ? 0 : 2', ALERTS)
+    def test_red_alerts_lead_and_a_calm_note_comes_last(self):
+        self.assertIn('const RANK = { critical: 0, warning: 1, info: 2 };', ALERTS)
+        self.assertIn('rank: RANK[a.severity] ?? 1', ALERTS)
 
     def test_the_server_raises_it_as_info_with_the_count_by_kind(self):
         src = (STATIC.parent.parent / 'cveFeed' / 'reviewer.py').read_text()

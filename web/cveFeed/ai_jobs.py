@@ -543,7 +543,7 @@ def waiting_message(state=None):
         return ''
     queued, minutes = state['queued'], state['oldest_minutes']
     return (f"AI is waiting for the reviewer container: {queued:,} AI job{'s' if queued != 1 else ''} queued, the oldest for {minutes} "
-            f"minute{'s' if minutes != 1 else ''}, because {state['why']}.")
+            f"minute{'s' if minutes != 1 else ''}, because {str(state['why']).rstrip('. ')}.")
 
 
 def digest(text_value):

@@ -1,7 +1,7 @@
 // App Admins only: one notice per open admin alert, in the status strip (cveFeed.reviewer: the operations checks raise and resolve them, and the AI reviewer adds its
 // diagnosis; docs/AI-REVIEWER.md). Every word is set with textContent: an alert can quote a Sentinel's error or what a scanned host said,
 // and none of it is ever HTML.
-import { setNotices } from "/staticfiles/cve/statusstrip.js";
+import { LIVE_NOTE, setNotices } from "/staticfiles/cve/statusstrip.js";
 import { localTimes } from "/staticfiles/cve/watchdog-text.js";
 import { afterPoll } from "/staticfiles/cve/statusstrip-logic.js";
 import { snippetBlock } from "/staticfiles/cve/client-address-notice.js";
@@ -14,6 +14,17 @@ const el = (tag, cls, text) => {
   return n;
 };
 const SHOWN = 3;
+const RANK = { critical: 0, warning: 1, info: 2 }; // red facts first in the strip, then warnings, then notes
+
+// A detail as text nodes, with a command written between backticks shown as code instead of with the backticks around it
+function detailNode(text) {
+  const p = el("p", "ab-detail");
+  String(text).split(/(`[^`\n]{1,200}`)/).forEach((part) => {
+    if (/^`[^`]+`$/.test(part)) p.append(el("code", "", part.slice(1, -1)));
+    else if (part) p.append(document.createTextNode(part));
+  });
+  return p;
+}
 const POLL_MS = 120000;
 
 // Each open alert is one notice in the status strip (statusstrip.js), drawn there as its own row with the Dismiss button; the strip's first line
@@ -32,17 +43,27 @@ function render(alerts, force = false) {
     const row = el("div", `ab-row ab-${["info", "warning", "critical"].includes(a.severity) ? a.severity : "warning"}`);
     const text = el("div", "ab-text");
     text.append(el("strong", "", localTimes(a.title)));
-    if (a.detail) text.append(el("p", "ab-detail", localTimes(a.detail)));
+    if (a.detail) text.append(detailNode(localTimes(a.detail)));
     if (a.ai_detail) {
       const ai = el("p", "ab-ai");
       ai.append(el("span", "ab-label", `AI reviewer${a.ai_model ? ` (${a.ai_model})` : ""}: `), document.createTextNode(a.ai_detail));
       text.append(ai);
     }
     if (a.snippet) text.append(snippetBlock({ onChecked: (body) => { if (!body.notice) render(current.filter((x) => x.id !== a.id), true); } })); // the host nginx lines (client-address-notice.js)
-    if (a.decision_id != null) {  // auto-tune answered this alert: the link opens its line in Settings, configMaxxing, Auto-tuning
+    if (a.link && a.link.href && a.link.label) {  // the one place this notice sends a person (where to add a domain, for one)
+      const go = el("a", "ab-link", a.link.label);
+      go.setAttribute("href", a.link.href);
+      if (/^https:/.test(a.link.href)) go.setAttribute("rel", "noopener");
+      text.append(go);
+    }
+    if (a.decision_id != null) {  // auto-tune made a change for this alert that is still in place: the link opens its line in Settings, configMaxxing, Auto-tuning
       const link = el("a", "ab-decision", "See what auto-tune did about this");
       link.setAttribute("href", `/cve/settings/#configmaxxing/autotune/${encodeURIComponent(a.decision_id)}`);
       text.append(link);
+    }
+    if (a.dismissible === false) {  // a live fact about money or safety: no Dismiss, and the row says why
+      row.append(text, el("span", "ab-live", a.live_note || LIVE_NOTE));
+      return { kind: "alert", text: localTimes(a.title), node: row, rank: RANK[a.severity] ?? 1 };
     }
     const dismiss = el("button", "btn sm ab-dismiss", "Dismiss");
     dismiss.type = "button";
@@ -63,7 +84,7 @@ function render(alerts, force = false) {
       else dismissedAt.delete(a.id); // not stored: the next poll shows it again, as the server still has it open
     });
     row.append(text, dismiss);
-    return { kind: "alert", text: localTimes(a.title), node: row, rank: a.severity === "critical" ? 0 : 2 };
+    return { kind: "alert", text: localTimes(a.title), node: row, rank: RANK[a.severity] ?? 1 };
   });
   if (alerts.length > SHOWN) {
     const n = alerts.length - SHOWN;
