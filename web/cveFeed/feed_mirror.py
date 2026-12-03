@@ -9,7 +9,8 @@ that holds a copy of those files and ``CVENGINE_FEED_MIRROR_KEY`` at the mirror'
 - ``manifest.sig``: the base64 Ed25519 signature of the exact bytes of ``manifest.json``.
 
 A file is used only when the signature verifies with the configured key, the manifest is younger than ``CVENGINE_FEED_MIRROR_MAX_AGE`` hours
-and the file's size and sha256 match its entry. Anything else (the mirror unreachable, a bad signature, an old manifest, a missing file or
+and the file's size and sha256 match its entry. A file the manifest does not list is read from its original source with no alert (a mirror
+may carry only some files). Anything else (the mirror unreachable, a bad signature, an old manifest, a missing file or
 a different checksum) means the file is read from its original source exactly as without a mirror, and one admin alert says the mirror was
 not used and why; it is resolved by the next file the mirror serves. ``CVENGINE_FEED_MIRROR_ONLY=1`` never goes to the original sources for
 these files (an install with no internet access): the failure is then the source's failure. Nothing is ever sent to the mirror.
@@ -45,6 +46,10 @@ _cached = {'at': 0.0, 'key': None, 'manifest': None}
 
 class MirrorError(Exception):
     """The mirror could not serve a file that can be trusted; the reason is safe to show an admin."""
+
+
+class NotCarried(MirrorError):
+    """The mirror's verified manifest does not list this file: a mirror may carry only some files, so this is not a fault of the mirror."""
 
 
 def base_url():
@@ -172,7 +177,7 @@ def entry(name, get=None, now=None):
     files = manifest(get=get, now=now)['files']
     item = files.get(name)
     if not isinstance(item, dict):
-        raise MirrorError(f'the mirror does not carry {name}')
+        raise NotCarried(f'the mirror does not carry {name}')
     path, digest, size = item.get('path'), item.get('sha256'), item.get('bytes')
     if not (isinstance(path, str) and _PATH.fullmatch(path) and '..' not in path and not path.startswith('/')
             and isinstance(digest, str) and _HEX.fullmatch(digest) and isinstance(size, int) and 0 < size <= MAX_FILE_BYTES):
@@ -195,7 +200,10 @@ def fetch(name, have_sha256='', get=None, now=None):
 
 
 def note_failure(name, reason, now=None):
-    """Open (or refresh) the one admin alert that says the mirror was not used. Never raises."""
+    """Open (or refresh) the one admin alert that says the mirror was not used. A file the mirror does not carry is no failure unless
+    ``CVENGINE_FEED_MIRROR_ONLY`` is on. Never raises."""
+    if isinstance(reason, NotCarried) and not only():
+        return None
     try:
         from django.utils import timezone
 

@@ -126,8 +126,15 @@ class IntelFromMirrorTests(MirrorSetup, TestCase):
     def test_a_file_that_does_not_match_the_signed_checksum_is_not_used(self):
         self.check_falls_back(Mirror({'cisa_kev': KEV}, tamper=['cisa_kev']), 'does not match the signed manifest')
 
-    def test_a_file_the_mirror_does_not_carry_comes_from_the_source(self):
-        self.check_falls_back(Mirror({'epss': gzip.compress(b'cve,epss,percentile\n')}), 'does not carry cisa_kev')
+    def test_a_file_the_mirror_does_not_carry_comes_from_the_source_with_no_alert(self):
+        m = Mirror({'epss': gzip.compress(b'cve,epss,percentile\n')})
+        with env(m):
+            raw, etag, _ = intel.fetch_file('cisa_kev', get=m.get)
+        self.assertEqual((raw, etag), (UPSTREAM_KEV, '"up1"'))
+        self.assertFalse(self.open_alerts().exists(), 'a mirror may carry only some files')
+        with env(m, CVENGINE_FEED_MIRROR_ONLY='1'), self.assertRaises(intel.SourceError):
+            intel.fetch_file('cisa_kev', get=m.get)
+        self.assertIn('does not carry cisa_kev', self.open_alerts().get().detail)
 
     def test_the_max_age_setting_is_read(self):
         m = Mirror({'cisa_kev': KEV}, age=timedelta(hours=40))

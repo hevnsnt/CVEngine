@@ -379,7 +379,8 @@ def download_seed(url=None, directory=None, session=None):
                 feed_mirror.note_failure('cve_seed', exc)
                 if feed_mirror.only():
                     raise ValueError(f'the feed mirror could not serve the seed: {exc}') from None
-                logger.warning('CVE seed: feed mirror not used (%s); reading %s', exc, seed_url())
+                if not isinstance(exc, feed_mirror.NotCarried):
+                    logger.warning('CVE seed: feed mirror not used (%s); reading %s', exc, seed_url())
             else:
                 feed_mirror.note_success()
                 return path

@@ -148,7 +148,8 @@ def fetch_file(name, etag="", modified="", get=None):
             feed_mirror.note_failure(name, exc)
             if feed_mirror.only():
                 raise SourceError(f"{SOURCES[name]['label']}: {exc}") from None
-            logger.warning("threat intel %s: feed mirror not used (%s); reading the original source", name, exc)
+            if not isinstance(exc, feed_mirror.NotCarried):
+                logger.warning("threat intel %s: feed mirror not used (%s); reading the original source", name, exc)
         else:
             feed_mirror.note_success()
             return raw, MIRROR_ETAG + digest, ""
