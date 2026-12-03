@@ -9,7 +9,7 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.1" src="https://img.shields.io/badge/release-1.5.1-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.2" src="https://img.shields.io/badge/release-1.5.2-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
@@ -67,6 +67,12 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
 
+### New in 1.5.2
+
+- **tl;drCVE write-ups.** A matched CVE that [tl;drCVE](https://tldrcve.com) covers shows its plain-English verdict, scare level and who is affected, and AI triage reads it as a hint.
+- **Connected sources on your own Sentinels.** A connected source with a credential is read by any of your Sentinels of result contract 14 or later, not only the built-in scanner.
+- **All projects keeps to one organization.** Choosing an organization and then All projects shows only that organization on every page.
+
 ### New in 1.5.1
 
 - **One risk order everywhere.** The weekly email, the PDF report and Situations rank findings the same way, a host ranks by its single worst finding, the Overview's Fix first box opens each one directly, and a CVE cvENGINE reproduced on a host is Fire even when it is not on the KEV list. The email names each host and finding behind its counts, and its totals add up.
@@ -83,7 +89,7 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 - **AI spend you can cap.** A monthly or daily dollar budget, and a cheaper bulk model for the high-volume stages.
 - **Safer updates.** The update checks the proxy configuration before it changes anything and puts the previous version back when it fails.
 
-Upgrading from 1.5.0? Press Update, then read [what 1.5.1 turns on](docs/1.5-OPERATOR-NOTES.md#updating-from-150-to-151). Upgrading from 1.4.2? Read the [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) and [upgrading to 1.5.0](docs/UPGRADE.md#upgrading-to-150) first: back up, check free disk, clear hand edits in the checkout, and update your Sentinels afterwards. Every change is in the [changelog](CHANGELOG.md).
+Upgrading from 1.5.1? Press Update; [nothing has to be done by hand](docs/1.5-OPERATOR-NOTES.md#updating-from-151-to-152). Upgrading from 1.5.0? Press Update, then read [what 1.5.1 turns on](docs/1.5-OPERATOR-NOTES.md#updating-from-150-to-151). Upgrading from 1.4.2? Read the [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) and [upgrading to 1.5.0](docs/UPGRADE.md#upgrading-to-150) first: back up, check free disk, clear hand edits in the checkout, and update your Sentinels afterwards. Every change is in the [changelog](CHANGELOG.md).
 
 ## From domain to verdict
 
@@ -166,7 +172,7 @@ Only scan systems you own or are authorized to test.
 | Doc | What it covers |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md) | Install, HTTPS, Cloudflare, backups, small hosts |
-| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0 and 1.5.1 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
+| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1 and 1.5.2 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
 | [Sentinels](docs/SENTINELS.md) and [Built-in scanner](docs/BUILTIN-SCANNER.md) | Where every scan runs, scaling out and scanning private networks |
 | [Pipeline](docs/PIPELINE.md) and [Architecture](docs/ARCHITECTURE.md) | How it works, stage by stage |
 | [Search](docs/SEARCH.md), [Situations](docs/SITUATIONS.md) and [Fire, smoke, and ice](docs/FIRE-SMOKE-ICE.md) | Finding what matters, and how CVEs are rated |
