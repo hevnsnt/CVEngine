@@ -127,10 +127,12 @@ def outcome_text(kind):
 def _no_local(kind, why, waiting=False):
     """Where a stage found no Sentinel that took (or finished) ``kind``: ``ScannerUnavailable``, always. The kind never runs on this server, so the targets
     stay due and nothing is recorded as done. The scan running in this context is told it waited for ``kind`` (``scanner_wait.noted``): its hosts are
-    queued again for when a scanner is back."""
-    from cveFeed import scanner_wait
+    queued again for when a scanner is back. A kind the hosted license-safe switch turns off (``cveFeed.license_safe``) is not noted: no scanner will
+    ever take it, so queueing the hosts again would only repeat the wait."""
+    from cveFeed import license_safe, scanner_wait
     from cvengine.resources import ScannerUnavailable
-    scanner_wait.noted(kind)
+    if not (license_safe.enabled() and kind in license_safe.licensed_kinds()):  # a kind the install turns off never comes back: nothing waits for it
+        scanner_wait.noted(kind)
     raise ScannerUnavailable(kind, why, waiting=waiting)
 
 
