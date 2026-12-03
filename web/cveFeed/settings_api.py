@@ -1459,7 +1459,10 @@ def client_address_recheck(request):
 
 def alert_dismiss(request, alert_id):
     from cveFeed import reviewer
-    if not reviewer.dismiss_alert(int(alert_id), request.user):
+    done = reviewer.dismiss_alert(int(alert_id), request.user)
+    if done == 'live':
+        raise SettingsError(409, 'This notice cannot be dismissed: it states a live fact and ' + reviewer.LIVE_FACT_NOTE[0].lower() + reviewer.LIVE_FACT_NOTE[1:])
+    if not done:
         raise SettingsError(404, 'no such open alert')
     return {'ok': True}
 

@@ -3965,6 +3965,72 @@ def _adopt_late(ctx, agent, task, body, now):
 
 RELEASED = 'released by the Sentinel'  # how every release's error begins: the Sentinel's own words only ever follow it
 
+# what a release reason says when the target is outside the scope the Sentinel may scan: the code a gateway gives, or its plain sentence
+SCOPE_REFUSAL = r'out[ _-]of[ _-]scope|outside (?:the |its |this Sentinel.s )?scope|not in what we may scan'
+
+
+def scope_refusal_q():
+    """A ``Q`` for the tasks a Sentinel handed back (``RELEASED``) because their target is outside the scope it may scan: a refusal the Sentinel had to
+    make, counted apart from the failures on every surface that counts failures (``reviewer.ops_checks``, ``system_status``)."""
+    return Q(status='expired', error__startswith=RELEASED, error__iregex=SCOPE_REFUSAL)
+
+
+# A Sentinel that hands a task back because its target is busy with another task right now (a per target or per network limit): back-pressure like
+# a task that waited for a free slot, never a failure. The targets stay due and the next sweep asks again.
+BUSY_REFUSAL = r'refused \((?:per_target|per_net|discovery_busy)\)'
+
+
+def busy_refusal_q():
+    """A ``Q`` for the tasks a Sentinel handed back only because the target was busy (``BUSY_REFUSAL``)."""
+    return Q(status='expired', error__startswith=RELEASED, error__iregex=BUSY_REFUSAL)
+
+
+# Work cut off by a restart, on either side: the server's stage ended while the task ran (its worker was restarted or recreated), the Sentinel
+# restarted and gave back the leases it held, or its capabilities changed under the task. Not a fault of the task or of its target: counted apart
+# from the failures and said in one sentence beside them.
+RESTART_ERRORS = ('the stage stopped before the task finished', 'the agent no longer covers this work', 'the Sentinel no longer covers this work')
+RESTART_RELEASE = r'shutting down|lease left by a restart|not running the task'
+
+
+def restart_cut_q():
+    """A ``Q`` for the tasks a restart cut off (``RESTART_ERRORS`` and the Sentinel's own restart release reasons)."""
+    q = Q(error__startswith=RELEASED, error__iregex=RESTART_RELEASE)
+    for prefix in RESTART_ERRORS:
+        q |= Q(error__startswith=prefix)
+    return Q(status='expired') & q
+
+
+# The reasons a Sentinel or the gateway in front of it gives for refusing a task, in plain words. The code itself is never shown to a person.
+REFUSAL_WORDS = {
+    'max_addresses': 'the plan\'s limit on how many hosts may be scanned was reached',
+    'openvas_hosts': 'the OpenVAS task named host names, and OpenVAS takes only addresses',
+    'bad_target': 'the target is not a valid host name or address',
+    'not_read_only': 'the template set was not limited to read-only checks',
+    'kind_disabled': 'this Sentinel does not run this kind of task',
+    'no_target': 'the task named no target',
+    'paused': 'scanning of the target is paused',
+    'denylist': 'the target is on the list of addresses that are never scanned',
+    'opt_out': 'the owner of the target opted out of scanning',
+    'expired': 'the permission to scan the target has expired',
+}
+
+
+def failure_reason(error):
+    """One short plain sentence for why a task failed, from its stored ``error``: a refusal code becomes words (``REFUSAL_WORDS``), a timeout says
+    it stopped reporting, anything else is the Sentinel's own text cut to one line. Never the raw code."""
+    text = ' '.join(str(error or '').split())
+    found = re.search(r'refused \((\w+)\)', text)
+    if found:
+        return 'the Sentinel refused it: ' + REFUSAL_WORDS.get(found.group(1), 'it gave no reason a person can act on')
+    low = text.lower()
+    if low.startswith(tuple(e.lower() for e in LATE_SERVABLE_ERRORS)) or low.startswith('no live sentinel is left'):
+        return 'the Sentinel stopped reporting before the task finished'
+    if low.startswith(RELEASED.lower()):
+        text = text[len(RELEASED):].lstrip(' :')
+        return 'the Sentinel gave it back: ' + (text[:160] or 'it gave no reason')
+    return text[:160] or 'no error was recorded'
+
+
 
 def release_reason(reason):
     """The ``error`` a released task keeps: ``RELEASED``, then the Sentinel's reason after a colon. The reason is the Sentinel's text, so it never stands at

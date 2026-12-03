@@ -8,6 +8,7 @@ the last attempt, ``last_changed`` the last success, ``last_error`` what the las
 the catalog, so the status page answers inside its probe budget.
 """
 import logging
+import re
 from datetime import timedelta
 
 from django.utils import timezone
@@ -89,12 +90,57 @@ def status(now=None):
             problems.append(f'feeds: threat intelligence source {name} has not been read for '
                             f'{int((now - row.last_checked).total_seconds() // 3600)} hours')
     watermark = feed_watermark.status(now)
+    notes, loading = [], None
     if watermark.get('behind') and watermark.get('covered_through'):
-        problems.append(f"feeds: the CVE catalog is known complete only through {watermark['covered_through']} "
-                        f"({watermark['lag_hours']} hours behind)")
+        through = _parse(watermark['covered_through'])
+        loading = first_load(watermark, rows.get(PREFIX + 'cve_now_backfill'), now)
+        if loading:
+            # a new server whose first coverage walk has not finished: its status, said as such, not a fault
+            notes.append('feeds: ' + loading['text'])
+        else:
+            problems.append(f'feeds: the CVE catalog is known complete only through {when(through)} ({behind_text(now - through)} behind)')
+    watermark['first_load'] = loading
     if watermark.get('unreadable'):
         problems.append(f"feeds: cve.now entries listed but unreadable on every try: {', '.join(watermark['unreadable'][:5])}")
-    return {'feeds': feeds, 'intel': sources, 'watermark': watermark, 'problems': problems}
+    return {'feeds': feeds, 'intel': sources, 'watermark': watermark, 'problems': problems, 'notes': notes}
+
+
+def when(stamp):
+    """A time as a reader writes it: ``Nov 6, 2026 00:00 UTC``."""
+    return f"{stamp.strftime('%b')} {stamp.day}, {stamp.year} {stamp.strftime('%H:%M')} UTC" if stamp else 'an unknown time'
+
+
+def behind_text(delta):
+    """How far behind, in the unit a reader can check against the dates: whole hours under two days, else days and hours."""
+    hours = int(max(0, delta.total_seconds()) // 3600)
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    days, rest = divmod(hours, 24)
+    return f"{days} days" + (f" {rest} hour{'s' if rest != 1 else ''}" if rest else '')
+
+
+PROGRESS = re.compile(r'^left (\d+) read (\d+)$')
+WALK_EVERY = timedelta(hours=1)  # the coverage walk's schedule (cveFeed migration 0061)
+
+
+def first_load(watermark, walk_row, now):
+    """The first fill of the CVE catalog on a new install (``install_age.is_new``) whose coverage walk has never finished: ``{text, covered_through,
+    left, per_run, hours_left}``, or None when the install is not new or a walk has finished once (from then on a gap is a fault, reported as one).
+    ``hours_left`` is the entries the last walk found still missing over what it read, one walk an hour; None until a walk has said both."""
+    from cveFeed import install_age
+    if watermark.get('last_complete_walk') or not install_age.is_new(now):
+        return None
+    through = _parse(watermark.get('covered_through'))
+    left = per_run = hours = None
+    found = PROGRESS.match(str(getattr(walk_row, 'last_modified', '') or ''))
+    if found:
+        left, per_run = int(found.group(1)), int(found.group(2))
+        hours = max(1, -(-left // per_run)) * int(WALK_EVERY.total_seconds() // 3600) if per_run else None
+    eta = (f'about {hours} hour{"s" if hours != 1 else ""} left at the current pace ({left:,} entries to read, about {per_run:,} an hour)' if hours
+           else 'no estimate yet: the first walk has not reported its progress')
+    text = (f'Your server is new: the CVE catalog is loading. It is complete through {when(through)} and older entries are being read in, {eta}. '
+            'Matches against older CVEs appear as they arrive.')
+    return {'text': text, 'covered_through': watermark.get('covered_through'), 'left': left, 'per_run': per_run, 'hours_left': hours}
 
 
 def _parse(value):

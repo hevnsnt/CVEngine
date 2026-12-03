@@ -86,13 +86,14 @@ class DismissalTests(Base):
 
     def test_a_severity_rise_ends_the_hold(self):
         t0 = timezone.now() - timedelta(hours=1)
-        reviewer.sync_alerts([check('sentinels_offline', 'problem', {'silent': ['s1']}, severity='warning')], t0)
-        self.dismiss('sentinels_offline', t0)
+        # (a check that can be dismissed: sentinels_offline is a live fact now, reviewer.LIVE_FACT_CODES)
+        reviewer.sync_alerts([check('scan_errors', 'problem', {'kinds': {'s1': 30}}, severity='warning')], t0)
+        self.dismiss('scan_errors', t0)
         at = t0 + timedelta(minutes=30)
-        reviewer.sync_alerts([check('sentinels_offline', 'problem', {'silent': ['s1', 's2']}, severity='warning')], at)
+        reviewer.sync_alerts([check('scan_errors', 'problem', {'kinds': {'s1': 30, 's2': 25}}, severity='warning')], at)
         self.assertEqual(self.shown(at), [], 'the same severity: held')
-        reviewer.sync_alerts([check('sentinels_offline', 'problem', {'silent': ['s1', 's2']}, severity='critical')], at)
-        self.assertEqual(self.shown(at), ['sentinels_offline'], 'warning to critical shows it inside the hold')
+        reviewer.sync_alerts([check('scan_errors', 'problem', {'kinds': {'s1': 30, 's2': 25}}, severity='critical')], at)
+        self.assertEqual(self.shown(at), ['scan_errors'], 'warning to critical shows it inside the hold')
 
     def test_resolve_then_reopen_within_six_hours_keeps_the_dismissal_and_later_does_not(self):
         t0 = timezone.now() - timedelta(hours=20)

@@ -519,8 +519,13 @@ def waiting(now=None):
                 # review from an earlier day), not left unserved. Said so, and not counted as the container being down.
                 why = (f'{count} AI job(s) queued, the oldest for {minutes} minutes: the reviewer container is taking work (last call: '
                        f"{status.get('last_seen')}), and these are held back by their stage (a daily AI limit reached, or work not due yet)")
+            elif seen is None:
+                # never heard from: say so, rather than a number of minutes that is really the age of the oldest job
+                ok, why = False, 'the reviewer container has never asked this server for work since it was set up'
             else:
-                ok, why = False, f"the reviewer container has not taken work for {minutes} minutes (last call: {status.get('last_seen') or 'never'})"
+                silent = int(max(0, (now - seen).total_seconds()) // 60)
+                ok, why = False, (f"the reviewer container last asked for work {silent} minute{'s' if silent != 1 else ''} ago "
+                                  f"({seen.strftime('%Y-%m-%d %H:%M')} UTC) and has not asked since")
     # held by the AI money limit (``ai_budget``): the container is fine and the strip already says the limit, when it resumes and the spend, once.
     # Not reported again as waiting for the container (that repeated the budget sentence inside a second notice).
     budget = False
@@ -551,8 +556,9 @@ def waiting_message(state=None):
     state = state or waiting()
     if not state['waiting_for_reviewer']:
         return ''
-    return (f"AI is waiting for the reviewer container: {state['queued']} AI job(s) queued, the oldest for {state['oldest_minutes']} "
-            f"minute(s), because {str(state['why']).rstrip('.')}.")
+    queued, minutes = state['queued'], state['oldest_minutes']
+    return (f"AI is waiting for the reviewer container: {queued:,} AI job{'s' if queued != 1 else ''} queued, the oldest for {minutes} "
+            f"minute{'s' if minutes != 1 else ''}, because {str(state['why']).rstrip('. ')}.")
 
 
 def digest(text_value):

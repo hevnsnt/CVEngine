@@ -35,8 +35,18 @@ class HeldJobsAreNotAStalledReviewerTests(AIBase):
         ApiToken.objects.filter(scope='reviewer').update(last_used_at=timezone.now() - datetime.timedelta(hours=1))
         state = ai_jobs.waiting()
         self.assertTrue(state['waiting_for_reviewer'])
-        self.assertIn('has not taken work for 40 minutes', state['why'])
+        self.assertIn('last asked for work 60 minutes ago', state['why'])  # the container's silence, not the age of the oldest job
+        self.assertNotIn('40 minutes', state['why'])
 
+
+    def test_a_reviewer_never_heard_from_is_said_so_without_a_number_of_minutes(self):
+        self.queue_old_job()
+        ApiToken.objects.filter(scope='reviewer').update(last_used_at=None)
+        state = ai_jobs.waiting()
+        self.assertTrue(state['waiting_for_reviewer'])
+        self.assertIn('never asked this server for work', state['why'])
+        self.assertNotIn('minutes', state['why'])  # the old text gave the oldest job's age as the container's silence beside "last call: never"
+        self.assertIn('the oldest for 40 minutes', ai_jobs.waiting_message(state))
 
 class SentinelDetailTests(DispatchBase):
     def test_nuclei_kinds_of_a_client_before_the_template_index_say_outdated(self):

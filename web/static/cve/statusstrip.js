@@ -11,6 +11,7 @@ const el = (tag, cls, text, attrs) => {
   if (attrs) for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
   return n;
 };
+export const LIVE_NOTE = "Clears by itself once this is no longer true.";
 const KEY = "cve.statusstrip.dismissed"; // sessionStorage: notes the viewer dismissed in this browser session, by their exact text
 const sources = new Map(); // source -> {items: [{kind, text, node?, rank, dismissible}], count?}
 let strip = null;
@@ -66,6 +67,8 @@ function paint(force = false) {
       const b = el("button", "btn sm ghost sb-dismiss", "Dismiss for this session", { type: "button" });
       b.addEventListener("click", () => dismiss(i.text));
       row.append(b);
+    } else if (i.live) {
+      row.append(el("span", "sb-live", LIVE_NOTE)); // a live fact about money or safety: it cannot be dismissed, and the row says so
     }
     details.append(row);
   }
