@@ -140,10 +140,10 @@ class SystemNoticeTests(SimpleTestCase):
 
 
 class RestartNoticeTests(SimpleTestCase):
-    def lanes(self, last_starts, restarts=12):
+    def lanes(self, last_starts, restarts=(11, 12, 12, 12)):  # one lane one start short, as the live lanes were
         return {'lanes': {'state': 'known', 'lanes': [{'lane': n, 'state': 'known', 'rss_mb': 300, 'limit_mb': 4096, 'percent_of_limit': 7.3,
-                                                         'restarts_24h': restarts, 'last_restart': {'at': at, 'last_rss_mb': 300}}
-                                                        for n, at in zip(('classic', 'discovery', 'cve_feed', 'validation_priority'), last_starts)]},
+                                                         'restarts_24h': count, 'last_restart': {'at': at, 'last_rss_mb': 300}}
+                                                        for n, at, count in zip(('classic', 'discovery', 'cve_feed', 'validation_priority'), last_starts, restarts)]},
                 'containers': {'state': 'unknown'}}
 
     def test_lanes_that_start_together_without_the_watchdog_are_a_container_start(self):
@@ -153,6 +153,8 @@ class RestartNoticeTests(SimpleTestCase):
         self.assertIn('worker container itself is started again', out['detail'])
         self.assertIn('not a crash', out['detail'])
         self.assertNotIn('`', out['detail'])
+        self.assertIn('together 12 times', out['detail'])
+        self.assertEqual(maintainer_checks.memory(self.lanes([now] * 4, restarts=(3, 12, 12, 12)), {'count': 0})['state'], 'problem')  # far apart counts
 
     def test_lanes_restarting_apart_or_after_the_watchdog_are_not_called_a_container_start(self):
         now = timezone.now().timestamp()

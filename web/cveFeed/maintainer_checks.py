@@ -129,16 +129,17 @@ TOGETHER_SECONDS = 180  # lanes whose last starts lie this close together starte
 
 
 def started_together(quiet_restarts, watchdog_restarts):
-    """True when every lane that keeps restarting did so the same number of times, its last start within ``TOGETHER_SECONDS`` of the others, and
+    """True when every lane that keeps restarting did so about the same number of times (at most one apart), its last start within ``TOGETHER_SECONDS`` of the others, and
     the watchdog carried out no worker restart in the window: the container was started again, which no lane does on its own."""
     if len(quiet_restarts) < 2:
         return False
     wd = watchdog_restarts if isinstance(watchdog_restarts, dict) else {}
     if wd.get('count') != 0:
         return False  # the watchdog restarted them, or its events could not be read: no claim about who started the container
-    counts = {row['restarts_24h'] for row, _ in quiet_restarts}
+    counts = [row['restarts_24h'] for row, _ in quiet_restarts]
     lasts = [last for _, last in quiet_restarts]
-    if len(counts) != 1 or any(not isinstance(v, (int, float)) for v in lasts):
+    # a lane whose first start of the window fell just outside it, or was not recorded, counts one fewer: still the same container starts
+    if max(counts) - min(counts) > 1 or any(not isinstance(v, (int, float)) for v in lasts):
         return False
     return max(lasts) - min(lasts) <= TOGETHER_SECONDS
 
@@ -218,7 +219,7 @@ def memory(signals, watchdog_restarts=None):
         lasts = [last for _, last in quiet_restarts if last]
         facts['started_together'] = True
         return {'state': 'warning', 'severity': 'info', 'title': 'The worker container was started again several times',
-                'detail': (f"All {len(rows)} worker lanes started again together {rows[0]['restarts_24h']} times in 24 hours"
+                'detail': (f"All {len(rows)} worker lanes started again together {max(r['restarts_24h'] for r in rows)} times in 24 hours"
                            + (f' (last at {_utc(max(lasts))})' if lasts else '') + '. Lanes start together when the worker container itself is started '
                            'again: by an update, a deploy or a restart of the container. The watchdog restarted none of them, and their memory is low, so this '
                            'is not a crash and not a memory limit. Work that was running at those moments was cut off and is asked again. If no update or deploy '
