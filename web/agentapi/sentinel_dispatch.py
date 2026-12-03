@@ -316,6 +316,17 @@ def person_priority(scan, priority):
     return max(priority, PERSON_PRIORITY) if HOST_PIPELINE_TASK in (getattr(scan, 'tasks', None) or []) else priority
 
 
+def released_reason(task):
+    """The reason a Sentinel gave when it handed ``task`` back (``sentinel_broker.release_reason``: the error after ``released by the Sentinel: ``),
+    '' when it gave none, or None when the task was not ended by a release. A stage that reports a released task names this reason rather than a
+    timeout, so a refusal (for example a scope check in front of the Sentinel) reads as what it was."""
+    from agentapi import sentinel_broker
+    error = (getattr(task, 'error', '') or '').strip()
+    if getattr(task, 'status', '') != 'expired' or not error.startswith(sentinel_broker.RELEASED):
+        return None
+    return error[len(sentinel_broker.RELEASED):].lstrip(': ').strip()[:160]
+
+
 class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
@@ -495,8 +506,14 @@ class _Dispatch:
         task = self.task
         if task.status == 'done' or self.internal:
             return
-        _no_local(self.kind, f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time' if task.status != 'failed'
-                  else f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}',
+        released = released_reason(task)
+        if task.status == 'failed':
+            why = f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}'
+        elif released is not None:  # the Sentinel handed it back and said why: that is what the scan says, not a timeout
+            why = f'the Sentinel handed it back: {released}' if released else 'the Sentinel handed it back without a reason'
+        else:
+            why = f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time'
+        _no_local(self.kind, why,
                   waiting=self.never_claimed and not self.vanished and task.status != 'failed')  # it never got a slot: back-pressure, not a failure
 
     def cancel(self, reason):
