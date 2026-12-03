@@ -2482,10 +2482,13 @@ def work_planner_batch(batch_id):
     """One batch of due checks the planner chose, run through the same entry the scan stage uses (``cveFeed.work_planner.execute_batch``): one Sentinel task
     at a time, waited for here. When it ends the planner is asked for the next batch."""
     from cveFeed import work_planner
+    result = None
     try:
-        return work_planner.execute_batch(batch_id)
+        result = work_planner.execute_batch(batch_id)
+        return result
     finally:
-        work_planner.kick()
+        if not (isinstance(result, dict) and result.get('sent') == 0):  # a batch that sent nothing freed no slot: no tick for it
+            work_planner.kick()
 
 
 @app.task(name="ensure_builtin_scanner", bind=False, queue="cve_feed_queue")
