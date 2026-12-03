@@ -7,7 +7,7 @@ from django.test import SimpleTestCase
 from cveFeed import overview
 
 NOW = datetime(2026, 12, 3, 15, 54, tzinfo=dt_timezone.utc)
-DASHES = ('\u2013', '\u2014', '--')
+DASHES = ('\u2013', '\u2014', '-' * 2)  # en dash, em dash, double hyphen
 
 
 def strings(value):
