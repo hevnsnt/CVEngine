@@ -1,6 +1,7 @@
 // "Export all hosts" and "Export host": a button in the Hosts page head and the small dialog behind it. The server writes the file
 // (agentapi/host_export.py for every host, agentapi/host_export_one.py for one); this fetches it with the page's own sign-in and saves it.
 // Not the CSV button of the list: that one exports the current filter, with the internal columns.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { api, dialog, el, field, selectOf, toast } from "/staticfiles/cve/ui.js";
 import {
   CONTAINS, DEFAULTS, FORMATS, HOST_CONTAINS, HOST_NOTE, SCOPES, buttonLabel, buttonTitle, canExport, countsFrom, doneMessage, exportPath, exportQuery,
@@ -11,9 +12,9 @@ import {
 export async function saveDownload(url, fallbackName, counts = countsFrom) {
   const res = await fetch(url, { credentials: "same-origin" });
   if (!res.ok) {
-    let message = `Export failed (${res.status})`;
+    let message = `Export failed: ${apiErrorText({}, res.status)}`;
     try {
-      message = (await res.json()).error || message;
+      message = apiErrorText(await res.json(), res.status);
     } catch (_) {
       /* not JSON */
     }
