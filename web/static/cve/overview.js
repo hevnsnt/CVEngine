@@ -6,8 +6,9 @@
 import { renderKeepingState } from "/staticfiles/cve/keep-state.js";
 import { fmtTime } from "/staticfiles/cve/prefs.js";
 import { createGet, createPace, every } from "/staticfiles/cve/poll.js";
+import { threatHostsLine } from "/staticfiles/cve/reports-logic.js";
 import {
-  allHostsText, changesHref, foldedTitle, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sentinelText, sparkLabel, sparkPoints, toneClass,
+  allHostsText, changesHref, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sentinelText, sparkLabel, sparkPoints, toneClass,
 } from "/staticfiles/cve/overview-logic.js";
 
 const root = document.getElementById("ov");
@@ -97,16 +98,28 @@ if (root) {
     const art = el("article", "ov-threat");
     const main = el("div", "ov-threat-main");
     const badges = el("div", "ov-badges");
-    badges.append(el("span", "ov-badge reach", g.matched ? "Reaches your hosts" : "May reach your hosts"));
-    (g.badges || []).forEach((b) => badges.append(badge(b)));
-    main.append(badges, el("h3", "", g.title));
-    if (g.summary) main.append(el("p", "ov-threat-text", g.summary));
-    if (g.fix) {
+    // only what affects a host here is sent (cveFeed.report_threats): the card leads with those hosts and what to do, the advisory's text comes last, folded
+    main.append(el("h3", "", g.title));
+    main.append(el("p", "ov-threat-hosts", threatHostsLine({ hosts: g.hosts, host_total: g.affected || g.matched || g.product_only, confirmed: g.confirmed })));
+    if (g.action) {
+      const p = el("p", "ov-fix-line");
+      p.append(el("strong", "", "Do:"), ` ${g.action}`);
+      main.append(p);
+    } else if (g.fix) {
       const p = el("p", "ov-fix-line");
       p.append(el("strong", "", "Fix:"), ` ${g.fix}`);
       main.append(p);
     }
-    if (g.cve_ids && g.cve_ids.length) main.append(el("p", "ov-cves", g.cve_ids.join(" · ")));
+    badges.append(el("span", "ov-badge reach", g.matched ? "Reaches your hosts" : "Runs on your hosts"));
+    (g.badges || []).forEach((b) => badges.append(badge(b)));
+    main.append(badges);
+    if (g.summary || (g.cve_ids && g.cve_ids.length)) {
+      const about = el("details", "ov-det ov-threat-about", null, { "data-keep-key": `about-${g.key || g.title}` });
+      about.append(el("summary", "", "About this advisory"));
+      if (g.summary) about.append(el("p", "ov-threat-text", g.summary));
+      if (g.cve_ids && g.cve_ids.length) about.append(el("p", "ov-cves", g.cve_ids.join(" · ")));
+      main.append(about);
+    }
     const side = el("div", "ov-impact");
     const panel = impactPanel(g);
     // a count is a link to exactly the hosts it counts, and so is each project's share in the sentence under it (overview-logic.js checked every href)
@@ -143,26 +156,9 @@ if (root) {
         return blocks;
       }
       t.groups.forEach((g, i) => keyed(threatCard(g), `threat-${g.key || i}`));
-      if (t.folded.length) {
-        const d = el("details", "ov-folded", null, { "data-keep-key": "folded" });
-        const sum = el("summary");
-        sum.append(el("span", "ov-chev", null, { "aria-hidden": "true" }), el("span", "ov-folded-title", foldedTitle(t.folded.length)));
-        if (t.folded_note) sum.append(el("span", "ov-folded-note", t.folded_note));
-        const ul = el("ul");
-        t.folded.forEach((f) => {
-          const li = el("li");
-          const what = el("span", "ov-folded-what");
-          what.append(el("strong", "", f.product || "Unknown product"), f.title ? ` ${f.title}` : "");
-          li.append(what, el("span", "ov-folded-detail", f.detail));
-          ul.append(li);
-        });
-        d.append(sum, ul);
-        const wrap = el("div", "ov-folded-wrap");
-        wrap.append(d);
-        keyed(wrap, "folded-wrap");
-      }
-      if (!t.groups.length && !t.folded.length) keyed(el("p", "ov-empty", t.empty || "No new KEV or critical CVEs this week."), "empty");
-      if (t.note && (t.groups.length || t.folded.length)) keyed(el("p", "ov-note", t.note), "note");
+      // nothing new affects a host here: one sentence, never a list of what does not
+      if (!t.groups.length) keyed(el("p", "ov-empty", t.empty || "Nothing new this week affects your hosts."), "empty");
+      if (t.note && t.groups.length) keyed(el("p", "ov-note", t.note), "note");
       return blocks;
     });
   }

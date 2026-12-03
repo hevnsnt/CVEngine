@@ -99,7 +99,6 @@ export function impactPanel(group) {
   return out;
 }
 
-export const foldedTitle = (n) => `${n} more checked: none of your hosts run ${n === 1 ? "it" : "them"}`;
 export const allHostsText = (total) => `All ${Number(total).toLocaleString("en-US")} ${Number(total) === 1 ? "host that needs" : "hosts that need"} you →`;
 export const seeHostsText = (n) => `See the ${plural(n, "host", "hosts")}`;
 

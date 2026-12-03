@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {AI_RECENT_MS, aiBadge, allHostsText, changesHref, foldedTitle, hostsHref, hostsLinkHref, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sparkLabel, sparkPoints, toneClass} from '../static/cve/overview-logic.js';
+import {AI_RECENT_MS, aiBadge, allHostsText, changesHref, hostsHref, hostsLinkHref, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sparkLabel, sparkPoints, toneClass} from '../static/cve/overview-logic.js';
 
 test('a sparkline puts the lowest value at the bottom and the newest at the right', () => {
   const pts = sparkPoints([1, 2, 3]).split(' ').map((p) => p.split(',').map(Number));
@@ -110,8 +110,6 @@ test('a count link may only open a Hosts page of this site with an encoded query
 });
 
 test('the small words', () => {
-  assert.equal(foldedTitle(6), '6 more checked: none of your hosts run them');
-  assert.equal(foldedTitle(1), '1 more checked: none of your hosts run it');
   assert.equal(allHostsText(693), 'All 693 hosts that need you →');
   assert.equal(allHostsText(1), 'All 1 host that needs you →');
   assert.equal(allHostsText(1345), 'All 1,345 hosts that need you →');

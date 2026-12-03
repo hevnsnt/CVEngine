@@ -20,14 +20,15 @@ AT A GLANCE
 {% if not d.headline.compared %}{{ d.headline.compared_note }}
 {% endif %}{% if d.threats or d.threats_empty %}
 THIS {{ period_word|upper }}'S MOST IMPORTANT VULNERABILITIES
-{% for t in d.threats %}- {{ t.title }}{% if t.badges %} [{{ t.badges|join:", " }}]{% endif %}
-{% if t.cves and t.cves|length > 1 %}  {{ t.cve_ids|join:", " }}
-{% endif %}{% if t.summary %}  {{ t.summary }}
-{% endif %}{% if t.fixed_in %}  Fixed in {{ t.fixed_in|join:", " }}
-{% endif %}  Found on {{ t.hosts_total }} of your hosts:
+{% for t in d.threats %}- {{ t.title }}
+  On {{ t.hosts_total }} of your host{{ t.hosts_total|pluralize }}{% if t.proven %} ({{ t.proven }} confirmed by a check){% endif %}:
 {% for h in t.hosts %}    {{ h.host }} - {{ h.project }}
 {% endfor %}{% if t.hosts_more %}    +{{ t.hosts_more }} more host{{ t.hosts_more|pluralize }}{% if t.hosts_link %}: {{ t.hosts_link }}{% endif %}
+{% endif %}{% if t.action %}  {{ t.action }}
 {% endif %}{% if t.unknown %}  Version unknown on {{ t.unknown }} more host{{ t.unknown|pluralize }}.
+{% endif %}{% if t.badges %}  [{{ t.badges|join:", " }}]
+{% endif %}{% if t.summary %}  {{ t.summary }}
+{% endif %}{% if t.cves and t.cves|length > 1 %}  {{ t.cve_ids|join:", " }}
 {% endif %}{% if t.link %}  {{ t.link }}
 {% endif %}{% empty %}{{ d.threats_empty }}
 {% endfor %}{% if d.threats_more %}plus {{ d.threats_more }} more in cvENGINE: {{ d.links.overview }}
