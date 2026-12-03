@@ -339,6 +339,56 @@ class WpscanTests(WaitsMixin, RouteFixture, TestCase):
         self.assertNotIn('memory', message)
 
 
+class HostedLicenseSafeWpscanTests(WaitsMixin, RouteFixture, TestCase):
+    """With ``CVENGINE_HOSTED_LICENSE_SAFE`` on, WPScan is turned off for good: the stage asks no Sentinel for it, says it is off, and the scan is
+    not queued again as waiting for a scanner (it used to be, every few minutes, because the runner was built before the switch was read)."""
+
+    def setUp(self):
+        super().setUp()
+        self.scan_obj = self.scan(names=('www.rt.test', 'plain.rt.test'))
+        Subdomain.objects.get(scan_history=self.scan_obj, name='www.rt.test').technologies.add(Technology.objects.create(name='WordPress'))
+        mock.patch.dict(os.environ, {'CVENGINE_HOSTED_LICENSE_SAFE': '1'}).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_the_stage_is_off_and_nothing_waits_for_a_scanner(self):
+        from cveFeed import scanner_wait
+        from cveFeed.models import DeferredRetest
+        guard = assert_ran_nowhere_locally(self, 'wpscan')
+        wrapped = scanner_wait.requeues(lambda result, args, kwargs: None)(lambda scan_id: {**wpscan_scan.run_wpscan(scan_id), 'scan_id': scan_id})
+        # detection is the http_probe kind's, which waits for its own scanner here (no Sentinel in this test); this test is about WPScan alone
+        with mock.patch('agentapi.sentinel_dispatch.wrap_wpscan_runner') as wrap, mock.patch('cveFeed.wpscan_scan.detect', return_value={}):
+            out = wrapped(self.scan_obj.id)
+        wrap.assert_not_called()
+        self.assertEqual(guard.calls, [])
+        self.assertEqual(out['skipped'], wpscan_scan.WPSCAN_OFF)
+        self.assertNotIn('wpscan', out.get('scanner_waited', []))
+        self.assertFalse(DeferredRetest.objects.filter(signature=scanner_wait.SIGNATURE).exists())
+        self.assertFalse(AgentActivity.objects.filter(message__icontains='waited for a scanner').exists())
+        self.assertNothingRecorded('wpscan')
+
+
+class NoLocalLicensedKindTests(SimpleTestCase):
+    def noted(self, kind, env):
+        from cveFeed import scanner_wait
+        kinds = set()
+        token = scanner_wait._waited.set(kinds)
+        try:
+            with mock.patch.dict(os.environ, env), self.assertRaises(resources.ScannerUnavailable):
+                dispatch._no_local(kind, 'no Sentinel is live for this project')
+        finally:
+            scanner_wait._waited.reset(token)
+        return kinds
+
+    def test_a_kind_the_hosted_switch_turns_off_is_not_waited_for(self):
+        on = {'CVENGINE_HOSTED_LICENSE_SAFE': '1'}
+        self.assertEqual(self.noted('wpscan', on), set())
+        self.assertEqual(self.noted('wpscan_thorough', on), set())
+        self.assertEqual(self.noted('nmap', on), {'nmap'})  # every other kind still waits for its scanner
+
+    def test_without_the_switch_wpscan_still_waits(self):
+        self.assertEqual(self.noted('wpscan', {'CVENGINE_HOSTED_LICENSE_SAFE': ''}), {'wpscan'})
+
+
 class PerformanceReviewTests(SimpleTestCase):
     def test_work_waiting_for_a_scanner_is_never_a_capacity_failure(self):
         for text in ('no scanner could run nmap work: the Sentinel reported it failed: timed out; it stays due until one can',
