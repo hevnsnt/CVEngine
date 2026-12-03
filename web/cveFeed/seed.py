@@ -343,9 +343,46 @@ def _fetch_manifest(session, url):
         raise ValueError('the seed manifest is missing or not understood') from None
 
 
+def _download_from_mirror(directory, get=None):
+    """The seed from the feed mirror (``cveFeed.feed_mirror``), checked against the mirror's signed manifest and against the seed's own
+    manifest; returns the local path. Raises ``feed_mirror.MirrorError`` when either check fails or the mirror does not carry a seed."""
+    from cveFeed import feed_mirror
+    item = feed_mirror.entry('cve_seed', get=get)
+    if item['bytes'] > MAX_DOWNLOAD_BYTES:
+        raise feed_mirror.MirrorError('the seed on the mirror is larger than the download limit')
+    own, _ = feed_mirror.fetch('cve_seed_manifest', get=get)
+    try:
+        own = json.loads(own.decode('utf-8'))
+    except ValueError:
+        raise feed_mirror.MirrorError('the seed manifest on the mirror is not JSON') from None
+    if not isinstance(own, dict) or own.get('format') != FORMAT or own.get('sha256') != item['sha256'] or own.get('bytes') != item['bytes']:
+        raise feed_mirror.MirrorError('the seed manifest on the mirror does not describe the signed seed')
+    body, _ = feed_mirror.fetch('cve_seed', get=get)
+    handle, path = tempfile.mkstemp(prefix='cve-seed-', suffix='.jsonl.gz', dir=directory or tempfile.gettempdir())
+    with os.fdopen(handle, 'wb') as out:
+        out.write(body)
+    return path
+
+
 def download_seed(url=None, directory=None, session=None):
-    """Fetch the seed and verify it against its manifest; returns the local path. Raises when the manifest or the checksum is missing or wrong."""
+    """Fetch the seed and verify it against its manifest; returns the local path. Raises when the manifest or the checksum is missing or wrong.
+
+    With no ``url`` given and a feed mirror configured, the mirror's signed seed is used first; any failure there falls back to
+    ``CVENGINE_CVE_SEED_URL`` (or the published seed), unless ``CVENGINE_FEED_MIRROR_ONLY`` is on."""
     import requests
+    if url is None:
+        from cveFeed import feed_mirror
+        if feed_mirror.enabled():
+            try:
+                path = _download_from_mirror(directory)
+            except feed_mirror.MirrorError as exc:
+                feed_mirror.note_failure('cve_seed', exc)
+                if feed_mirror.only():
+                    raise ValueError(f'the feed mirror could not serve the seed: {exc}') from None
+                logger.warning('CVE seed: feed mirror not used (%s); reading %s', exc, seed_url())
+            else:
+                feed_mirror.note_success()
+                return path
     url = url or seed_url()
     if not url.startswith('https://'):
         raise ValueError('the seed URL must be https')
