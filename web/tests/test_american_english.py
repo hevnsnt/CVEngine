@@ -60,10 +60,10 @@ def js_copy(src):
 
 
 def html_copy(src):
-    src = re.sub(r'<!--[\s\S]*?-->|\{#[\s\S]*?#\}|\{%\s*comment\s*%\}[\s\S]*?\{%\s*endcomment\s*%\}', '', src)
-    src = re.sub(r'<style\b[\s\S]*?</style>', '', src, flags=re.I)
-    out = [lit for m in re.finditer(r'<script\b[^>]*>([\s\S]*?)</script>', src, re.I) for lit in js_copy(m.group(1))]
-    body = re.sub(r'<script\b[\s\S]*?</script>', '', src, flags=re.I)
+    src = re.sub(r'<!--[\s\S]*?--!?>|\{#[\s\S]*?#\}|\{%\s*comment\s*%\}[\s\S]*?\{%\s*endcomment\s*%\}', '', src)
+    src = re.sub(r'<style\b[\s\S]*?</style[^>]*>', '', src, flags=re.I)
+    out = [lit for m in re.finditer(r'<script\b[^>]*>([\s\S]*?)</script[^>]*>', src, re.I) for lit in js_copy(m.group(1))]
+    body = re.sub(r'<script\b[\s\S]*?</script[^>]*>', '', src, flags=re.I)
     out += [m.group(2) for m in re.finditer(r'\b(alt|title|aria-label|placeholder|data-tip)="([^"]*)"', body)]
     out.append(re.sub(r'<[^>]*>', ' ', re.sub(r'\{%[\s\S]*?%\}|\{\{[\s\S]*?\}\}', ' ', body)))
     return out
