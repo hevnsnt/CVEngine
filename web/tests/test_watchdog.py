@@ -1457,12 +1457,12 @@ class SentinelWatchdogNoticeTests(WatchdogCase):
         return {'watchdog': {'last_tick': int(T0.timestamp()) - 5, 'actions_last_hour': 0, 'kills': 0, 'actions': [], 'withheld': [], 'reasons': [], **over}}
 
     def test_a_stuck_sentinel_watchdog_raises_one_notice_and_it_resolves_when_it_ticks_again(self):
-        agent = self.sentinel('zebra', self.report(last_tick=int(T0.timestamp()) - 900))
+        agent = self.sentinel('umbrella', self.report(last_tick=int(T0.timestamp()) - 900))
         self.sentinel('quiet', self.report())
         out = self.tick()
         self.assertEqual(out['sentinel_watchdog_problems'], 1)
         alert = self.alerts().get()
-        self.assertIn('zebra', alert.detail)
+        self.assertIn('umbrella', alert.detail)
         self.assertNotIn('quiet', alert.detail)
         self.tick(60)
         self.assertEqual(self.alerts().count(), 1)  # kept, not repeated
@@ -1480,7 +1480,7 @@ class SentinelWatchdogNoticeTests(WatchdogCase):
         self.assertIn('stopped 3 stuck tasks', self.alerts().get().detail)
 
     def test_nothing_is_raised_while_the_watchdog_is_switched_off(self):
-        self.sentinel('zebra', self.report(kills=5))
+        self.sentinel('umbrella', self.report(kills=5))
         os.environ['CVENGINE_WATCHDOG'] = '0'
         self.tick()
         self.assertEqual(self.alerts().count(), 0)

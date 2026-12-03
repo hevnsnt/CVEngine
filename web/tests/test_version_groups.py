@@ -33,7 +33,7 @@ def row(mid, cve, host, product='NGINX Open Source', version='1.31.1', heat=1, s
 			'triage__last_seen': None, 'heat_rank': heat, 'sev': sev, 'own_range': rng, 'affected_index': 0, 'hard': hard, **extra}
 
 
-ALIASES = {(1, 'economicprinciples.org'): ('h', 7), (1, 'www.economicprinciples.org'): ('h', 7)}
+ALIASES = {(1, 'initech.example'): ('h', 7), (1, 'www.initech.example'): ('h', 7)}
 
 
 def site_of(project, name):
@@ -43,12 +43,12 @@ def site_of(project, name):
 class GroupingHelperTests(SimpleTestCase):
 	def test_the_same_version_on_two_aliases_is_one_group(self):
 		rows = [row(i * 2 + n, f'CVE-2026-{100 + i}', host) for i in range(3)
-				for n, host in enumerate(('economicprinciples.org', 'www.economicprinciples.org'))]
+				for n, host in enumerate(('initech.example', 'www.initech.example'))]
 		built = vg.build(rows, site_of)
 		self.assertEqual(len(built), 1)
 		g = vg.summary(built[0])
 		self.assertEqual((g['product'], g['version'], g['cves'], g['findings'], g['hosts']), ('nginx', '1.31.1', 3, 6, 2))
-		self.assertEqual(g['host_names'], ['economicprinciples.org', 'www.economicprinciples.org'])
+		self.assertEqual(g['host_names'], ['initech.example', 'www.initech.example'])
 		self.assertEqual(sorted(g['member_ids']), [r['id'] for r in rows])
 		# without the fold every name is its own site: two groups
 		self.assertEqual(len(vg.build(rows)), 2)
@@ -137,25 +137,25 @@ class GroupingHelperTests(SimpleTestCase):
 
 
 class GroupedListTests(TestCase):
-	"""Two names on one address serve one site (economicprinciples.org and www.), each stored twice (a scanless copy beside the scan's),
+	"""Two names on one address serve one site (initech.example and www.), each stored twice (a scanless copy beside the scan's),
 	with nginx 1.31.1 and jQuery 1.12.1 read from the fingerprint."""
 
 	@classmethod
 	def setUpTestData(cls):
-		org = Org.objects.create(name='Principles', slug='vg-org')
-		cls.project = Project.objects.create(name='Principles', slug='vg-p', insert_date=NOW, org=org)
-		cls.domain = Domain.objects.create(name='economicprinciples.org', project=cls.project, insert_date=NOW)
+		org = Org.objects.create(name='Initech', slug='vg-org')
+		cls.project = Project.objects.create(name='Initech', slug='vg-p', insert_date=NOW, org=org)
+		cls.domain = Domain.objects.create(name='initech.example', project=cls.project, insert_date=NOW)
 		scan = ScanHistory.objects.create(start_scan_date=NOW, scan_status=2, domain=cls.domain,
 										  scan_type=EngineType.objects.create(engine_name='vg', yaml_configuration='x'))
 		ip = IpAddress.objects.create(address='203.0.113.80')
 		cls.subs = {}
-		for name in ('economicprinciples.org', 'www.economicprinciples.org'):
+		for name in ('initech.example', 'www.initech.example'):
 			old = Subdomain.objects.create(name=name, target_domain=cls.domain)
 			new = Subdomain.objects.create(name=name, target_domain=cls.domain, scan_history=scan)
 			old.ip_addresses.add(ip)
 			new.ip_addresses.add(ip)
 			cls.subs[name] = (old, new)
-		cls.stage = Subdomain.objects.create(name='stage.economicprinciples.org', target_domain=cls.domain, scan_history=scan)
+		cls.stage = Subdomain.objects.create(name='stage.initech.example', target_domain=cls.domain, scan_history=scan)
 		cls.stage.ip_addresses.add(IpAddress.objects.create(address='203.0.113.81'))
 		cls.nginx = [CVEEntry.objects.create(cve_id=f'CVE-2026-{900 + i}', cvss=7.5 if i % 2 else 5.3, title='nginx', published_at=NOW,
 											 affected=[{'product': 'NGINX Open Source', 'ranges': [{'introduced': '1.31.0', 'fixed': '1.31.9'},
@@ -170,7 +170,7 @@ class GroupedListTests(TestCase):
 					cls.matches.append(cls.match(cve, sub, 'NGINX Open Source', '1.31.1', {'introduced': '1.31.0', 'fixed': '1.31.9'}))
 			cls.matches.append(cls.match(cls.jq, new, 'jQuery', '1.12.1', {'introduced': '1.2.0', 'fixed': '3.5.0'}))
 		cls.on_stage = cls.match(cls.nginx[0], cls.stage, 'nginx', '1.18.0', {'introduced': '1.0.0', 'fixed': '1.31.9'})
-		cls.proven = cls.match(cls.nginx[1], cls.subs['economicprinciples.org'][1], 'nginx', '1.31.1', {'introduced': '1.31.0', 'fixed': '1.31.9'},
+		cls.proven = cls.match(cls.nginx[1], cls.subs['initech.example'][1], 'nginx', '1.31.1', {'introduced': '1.31.0', 'fixed': '1.31.9'},
 							   template_result='vulnerable')
 		user = User.objects.create_user('vg-alice', password='x')
 		ProjectMembership.objects.create(user=user, project=cls.project, role='user')
@@ -196,7 +196,7 @@ class GroupedListTests(TestCase):
 		by = {(g['product'], g['version']): g for g in groups}
 		nginx = by[('nginx', '1.31.1')]
 		self.assertEqual((nginx['cves'], nginx['findings'], nginx['hosts']), (3, 12, 2))
-		self.assertEqual(nginx['host_names'], ['economicprinciples.org', 'www.economicprinciples.org'])
+		self.assertEqual(nginx['host_names'], ['initech.example', 'www.initech.example'])
 		self.assertEqual(nginx['fix_text'], 'upgrade to 1.31.9 or 1.30.7')
 		self.assertEqual(nginx['triage']['needs_validation'], 12)
 		jq = by[('jQuery', '1.12.1')]
@@ -217,7 +217,7 @@ class GroupedListTests(TestCase):
 		self.assertEqual(len(set(ids)), 4)
 
 	def test_the_default_list_is_unchanged(self):
-		for params in ({}, {'host': 'economicprinciples.org'}, {'page_size': '5', 'page': '2'}):
+		for params in ({}, {'host': 'initech.example'}, {'page_size': '5', 'page': '2'}):
 			plain = list_matches(self.ctx, 'vg-p', dict(params))
 			named = list_matches(self.ctx, 'vg-p', {**params, 'group_by': 'none'})
 			self.assertEqual(json.dumps(plain, sort_keys=True, default=str), json.dumps(named, sort_keys=True, default=str))

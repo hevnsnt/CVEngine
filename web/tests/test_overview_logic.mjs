@@ -61,10 +61,10 @@ test('the second link is the Zero Wire briefing only when it is on radar.cloudfl
 });
 
 test('the impact panel names the hosts, splits them by project in the all-projects view and drops what is zero', () => {
-  const g = {matched: 3, confirmed: 0, product_only: 4, product: 'PHP', by_project: {matched: [{project: 'Marino Management', n: 3}], product_only: [{project: 'Marino Management', n: 2}, {project: 'Trifident', n: 2}, {project: 'Empty', n: 0}]}};
+  const g = {matched: 3, confirmed: 0, product_only: 4, product: 'PHP', by_project: {matched: [{project: 'Globex Corporation', n: 3}], product_only: [{project: 'Globex Corporation', n: 2}, {project: 'Stark', n: 2}, {project: 'Empty', n: 0}]}};
   const p = impactPanel(g);
-  assert.deepEqual([p.matched.big, p.matched.text, p.matched.href], ['3 hosts', 'match by version, all in Marino Management', '']);
-  assert.deepEqual([p.unknown.big, p.unknown.text], ['+4 hosts', 'run PHP, version unknown (2 Marino Management, 2 Trifident)']);
+  assert.deepEqual([p.matched.big, p.matched.text, p.matched.href], ['3 hosts', 'match by version, all in Globex Corporation', '']);
+  assert.deepEqual([p.unknown.big, p.unknown.text], ['+4 hosts', 'run PHP, version unknown (2 Globex Corporation, 2 Stark)']);
   const one = impactPanel({matched: 1, confirmed: 1, product_only: 0, product: 'PHP', by_project: null});
   assert.deepEqual([one.matched.big, one.matched.text, one.matched.parts, one.unknown], ['1 host', 'matches by version, 1 confirmed by a check', ['matches by version', ', 1 confirmed by a check'], null]);
   const unknown = impactPanel({matched: 0, product_only: 1, product: '', by_project: null}).unknown;
@@ -75,20 +75,20 @@ test('the impact panel names the hosts, splits them by project in the all-projec
 const LINK = (names) => `/cve/acme/hosts/?names=${names}&label=PHP%3A%20two%20flaws`;
 const linked = {
   matched: 2, confirmed: 0, product_only: 2, product: 'PHP', hosts_query: 'tech:"PHP"',
-  links: {matched: {href: '/cve/oceanx/hosts/?names=a.example%2Cb.example&label=x', n: 2, exact: true}, product_only: {href: '/cve/_all/hosts/?names=dalio%2Fc.example%2Cmarino%2Fd.example', n: 2, exact: true}},
+  links: {matched: {href: '/cve/hooli/hosts/?names=a.example%2Cb.example&label=x', n: 2, exact: true}, product_only: {href: '/cve/_all/hosts/?names=acme%2Fc.example%2Cglobex%2Fd.example', n: 2, exact: true}},
   by_project: {
-    matched: [{project: 'OceanX', n: 2, slug: 'oceanx', href: '/cve/oceanx/hosts/?names=a.example%2Cb.example&label=x'}],
-    product_only: [{project: 'DalioPhilantropies', n: 1, slug: 'dalio', href: LINK('c.example')}, {project: 'MarinoMgmt', n: 1, slug: 'marino', href: 'javascript:alert(1)'}],
+    matched: [{project: 'Hooli', n: 2, slug: 'hooli', href: '/cve/hooli/hosts/?names=a.example%2Cb.example&label=x'}],
+    product_only: [{project: 'AcmeFoundation', n: 1, slug: 'acme', href: LINK('c.example')}, {project: 'GlobexCorp', n: 1, slug: 'globex', href: 'javascript:alert(1)'}],
   },
 };
 
 test('each count and each project share of it links to exactly those hosts', () => {
   const p = impactPanel(linked);
-  assert.equal(p.matched.href, '/cve/oceanx/hosts/?names=a.example%2Cb.example&label=x');
-  assert.equal(p.unknown.href, '/cve/_all/hosts/?names=dalio%2Fc.example%2Cmarino%2Fd.example');
-  assert.deepEqual(p.matched.parts, ['match by version', ', ', {text: 'all in OceanX', href: '/cve/oceanx/hosts/?names=a.example%2Cb.example&label=x'}]);
-  assert.deepEqual(p.unknown.parts, ['run PHP, version unknown', ' (', {text: '1 DalioPhilantropies', href: LINK('c.example')}, ', ', {text: '1 MarinoMgmt', href: ''}, ')']);
-  assert.equal(p.unknown.text, 'run PHP, version unknown (1 DalioPhilantropies, 1 MarinoMgmt)');
+  assert.equal(p.matched.href, '/cve/hooli/hosts/?names=a.example%2Cb.example&label=x');
+  assert.equal(p.unknown.href, '/cve/_all/hosts/?names=acme%2Fc.example%2Cglobex%2Fd.example');
+  assert.deepEqual(p.matched.parts, ['match by version', ', ', {text: 'all in Hooli', href: '/cve/hooli/hosts/?names=a.example%2Cb.example&label=x'}]);
+  assert.deepEqual(p.unknown.parts, ['run PHP, version unknown', ' (', {text: '1 AcmeFoundation', href: LINK('c.example')}, ', ', {text: '1 GlobexCorp', href: ''}, ')']);
+  assert.equal(p.unknown.text, 'run PHP, version unknown (1 AcmeFoundation, 1 GlobexCorp)');
 });
 
 test('"See the N hosts" opens the same hosts as the big number: matched first, else the version-unknown ones, else the old search', () => {

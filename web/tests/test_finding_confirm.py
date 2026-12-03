@@ -69,11 +69,11 @@ class Site:
 class OpenVasGuideTests(TestCase):
     def setUp(self):
         self.site = Site()
-        self.sub = self.site.host('gecmedia.example.com', RED_HAT_BANNER)
+        self.sub = self.site.host('media.example.com', RED_HAT_BANNER)
 
     def php(self, **extra):
         fields = {'source': 'openvas', 'template_id': f'openvas:{PHP_OID}', 'type': 'openvas', 'name': f'OpenVAS: {PHP_NVT}',
-                  'http_url': 'gecmedia.example.com:443/tcp', 'severity': 3,
+                  'http_url': 'media.example.com:443/tcp', 'severity': 3,
                   'extracted_results': ['Installed version: 7.4.33\nFixed version:     8.1.31\nInstallation\npath / port:       443/tcp'],
                   'description': 'OpenVAS detection quality 30% (remote_banner_unreliable): a version or banner inference; the product may '
                                  'not be affected (for example a backported fix). Not confirmed.'}
@@ -83,8 +83,8 @@ class OpenVasGuideTests(TestCase):
     def test_a_low_qod_php_version_check_fills_in_the_host_says_it_was_inferred_and_gives_the_on_host_checks(self):
         guide = finding_confirm.scanner_guide(self.php())
         self.assertEqual(guide['class'], 'openvas')
-        self.assertEqual(guide['headline'], 'Confirm PHP 7.4.33 on gecmedia.example.com:443')
-        self.assertIn({'label': 'Host and port (as OpenVAS reported it)', 'text': 'gecmedia.example.com:443/tcp'}, guide['where'])
+        self.assertEqual(guide['headline'], 'Confirm PHP 7.4.33 on media.example.com:443')
+        self.assertIn({'label': 'Host and port (as OpenVAS reported it)', 'text': 'media.example.com:443/tcp'}, guide['where'])
         look = ' '.join(texts(guide, 'look_for'))
         self.assertIn(PHP_OID, look)
         self.assertIn('installed 7.4.33 / fixed in 8.1.31, 8.2.26, 8.3.14', look)
@@ -93,7 +93,7 @@ class OpenVasGuideTests(TestCase):
         # the remote step is a hint only, and reads the headers of the real host
         remote = guide['steps'][0]
         self.assertTrue(remote['title'].startswith('Hint only'))
-        self.assertEqual(remote['command'], "curl -gsS -I --max-time 15 https://gecmedia.example.com/ | grep -i -E '^(server|x-powered-by):'")
+        self.assertEqual(remote['command'], "curl -gsS -I --max-time 15 https://media.example.com/ | grep -i -E '^(server|x-powered-by):'")
         local = commands({'local': guide['local']})
         self.assertIn('php -v', local)
         self.assertIn('php -m', local)
@@ -117,13 +117,13 @@ class OpenVasGuideTests(TestCase):
         self.assertIn('upstream no longer fixes the 7.4 line', notes)
         self.assertIn('Red Hat', notes)
         self.assertIn('8.1.31 or later', guide['fix'])
-        self.assertEqual(guide['fill'], {'TARGET': 'gecmedia.example.com', 'PORT': '443'})
+        self.assertEqual(guide['fill'], {'TARGET': 'media.example.com', 'PORT': '443'})
         for command in commands(guide):
             shlex.split(command)
             self.assertNotRegex(command, PLACEHOLDERS)
 
     def test_the_stored_observation_adds_the_insight_and_its_qod_and_a_hard_qod_is_not_called_a_guess(self):
-        ProbeObservation.objects.create(project=self.site.project, domain=self.site.domain, host='gecmedia.example.com', probe='openvas',
+        ProbeObservation.objects.create(project=self.site.project, domain=self.site.domain, host='media.example.com', probe='openvas',
                                         kind='openvas', product=PHP_OID, port=443, source='openvas',
                                         evidence={'qod': 97, 'qod_type': 'package', 'insight': 'CVE-2024-8932: ldap_escape() integer overflow.',
                                                   'name': PHP_NVT})
@@ -137,7 +137,7 @@ class OpenVasGuideTests(TestCase):
         org = Org.objects.create(name='o2', slug='o2')
         other = Project.objects.create(name='p2', slug='other', insert_date=timezone.now(), org=org)
         domain = Domain.objects.create(name='example.com', project=other, insert_date=timezone.now())
-        ProbeObservation.objects.create(project=other, domain=domain, host='gecmedia.example.com', probe='openvas', kind='openvas', product=PHP_OID,
+        ProbeObservation.objects.create(project=other, domain=domain, host='media.example.com', probe='openvas', kind='openvas', product=PHP_OID,
                                         port=443, source='openvas', evidence={'qod': 99, 'qod_type': 'remote_vul', 'insight': 'OTHER ORG'})
         guide = finding_confirm.scanner_guide(self.php())
         self.assertNotIn('OTHER ORG', json.dumps(guide))
@@ -149,15 +149,15 @@ class OpenVasGuideTests(TestCase):
         self.assertNotIn('rm -rf', dump)
         self.assertNotIn('$(id)', dump)
         self.assertNotIn('evil', dump)
-        self.assertIn('gecmedia.example.com', dump)  # the finding's own host instead
+        self.assertIn('media.example.com', dump)  # the finding's own host instead
 
     def test_an_openvas_result_of_an_unknown_product_still_says_where_and_what(self):
         vuln = self.site.vuln(self.sub, ('CVE-2023-0001',), source='openvas', template_id='openvas:1.3.6.1.4.1.25623.1.0.999999', type='openvas',
-                              name='OpenVAS: Some Appliance Remote Code Execution', http_url='gecmedia.example.com:8443/tcp',
+                              name='OpenVAS: Some Appliance Remote Code Execution', http_url='media.example.com:8443/tcp',
                               extracted_results=['Vulnerable endpoint answered'])
         guide = finding_confirm.scanner_guide(vuln)
-        self.assertEqual(guide['headline'], 'Confirm the OpenVAS result on gecmedia.example.com:8443/tcp')
-        self.assertIn('nmap -Pn -sV -p 8443 gecmedia.example.com', commands(guide))
+        self.assertEqual(guide['headline'], 'Confirm the OpenVAS result on media.example.com:8443/tcp')
+        self.assertIn('nmap -Pn -sV -p 8443 media.example.com', commands(guide))
         self.assertIn('Vulnerable endpoint answered', ' '.join(texts(guide, 'look_for')))
         self.assertIn('OpenVAS did not say how sure it is', ' '.join(texts(guide, 'look_for')))
 

@@ -38,14 +38,14 @@ const {checkStateText} = await import('../static/cve/confirm-guide-logic.js');
 
 // the guide agentapi.services.finding_detail returns for an OpenVAS PHP version check at QoD 30 on a Red Hat host (tests/test_finding_confirm.py)
 const OPENVAS = {
-  class: 'openvas', class_label: 'OpenVAS (Greenbone) result: version check', headline: 'Confirm PHP 7.4.33 on gecmedia.example.com:443',
-  where: [{label: 'Host and port (as OpenVAS reported it)', text: 'gecmedia.example.com:443/tcp'},
+  class: 'openvas', class_label: 'OpenVAS (Greenbone) result: version check', headline: 'Confirm PHP 7.4.33 on media.example.com:443',
+  where: [{label: 'Host and port (as OpenVAS reported it)', text: 'media.example.com:443/tcp'},
     {label: 'Web server banner cvENGINE recorded for this host (seen on the host)', quote: 'Apache/2.4.37 (Red Hat Enterprise Linux) OpenSSL/1.1.1k'}],
   look_for: [{label: 'OpenVAS test (NVT) OID', text: '1.3.6.1.4.1.25623.1.0.153495'},
     {label: 'What OpenVAS reported (seen on the host)', quote: 'Installed version: 7.4.33\nFixed version:     8.1.31'},
     {label: 'How sure OpenVAS is', text: 'QoD 30%, remote_banner_unreliable: OpenVAS inferred this version; it was not read from the service. It is a guess, not proof.'}],
   steps: [{title: 'Hint only: read the X-Powered-By header', run_in: 'shell', detail: 'HEAD request.',
-    command: "curl -gsS -I --max-time 15 https://gecmedia.example.com/ | grep -i -E '^(server|x-powered-by):'"}],
+    command: "curl -gsS -I --max-time 15 https://media.example.com/ | grep -i -E '^(server|x-powered-by):'"}],
   verdict: {fixed: '8.1.31, 8.2.26, 8.3.14', affected: 'On the host, PHP reports a version below the fixed release of its line: affected.',
     not_affected: 'The distribution package carries a backported fix: not affected.', cant_tell: 'The on-host commands cannot be run.',
     notes: ['OpenVAS inferred this version; it was not read from the service. Confirm it on the host before acting on it.']},
@@ -63,9 +63,9 @@ const OPENVAS = {
 test('an OpenVAS guide draws where, what, the steps, the on-host commands, the trackers and the fix', () => {
   const box = confirmBox(OPENVAS);
   const text = box.textContent;
-  for (const part of ['Confirm PHP 7.4.33 on gecmedia.example.com:443', 'Where to look', 'gecmedia.example.com:443/tcp', 'What to look for',
+  for (const part of ['Confirm PHP 7.4.33 on media.example.com:443', 'Where to look', 'media.example.com:443/tcp', 'What to look for',
     'OpenVAS inferred this version; it was not read from the service', 'Check it (read-only)', 'Hint only: read the X-Powered-By header',
-    "curl -gsS -I --max-time 15 https://gecmedia.example.com/", 'How to read the result (fixed in 8.1.31, 8.2.26, 8.3.14)', 'php -v',
+    "curl -gsS -I --max-time 15 https://media.example.com/", 'How to read the result (fixed in 8.1.31, 8.2.26, 8.3.14)', 'php -v',
     'rpm -q --changelog php-common', 'RHEL / Fedora', 'Trackers and references', 'Fix it', 'cvENGINE does not run these commands.']) {
     assert.ok(text.includes(part), part);
   }
