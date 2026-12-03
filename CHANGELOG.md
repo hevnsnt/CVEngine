@@ -10,6 +10,8 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **The work planner no longer spins on checks that are not due.** A planned batch whose check found nothing due at run time (a version read that failed today waits a day, while the census still counted it) used to end at once, ask for the next tick, and be planned again: on a busy install that was tens of thousands of empty batches an hour on the classic lane, each with its own database and broker connections, which ran the lane out of open files. Such a batch now leaves its units alone for 30 minutes and asks for no tick.
+
 - **Error messages say what happened, not an internal code.** When a request fails, every page now shows the server's own sentence (its `message`) instead of its machine code (`error`), so a refusal reads as a plain explanation rather than a word like `updates_managed`. An answer with no readable sentence shows a plain one for its status (for example "This action is not available to you on this server."), and an error toast never shows a bare code. One helper, `static/cve/api-error.js`, does this for the shared `api()` and `toast()` and for every page script that read the response itself.
 
 - **WordPress scans no longer wait forever on a license-safe hosted install.** With `CVENGINE_HOSTED_LICENSE_SAFE` on, the WordPress stage still asked for a WPScan Sentinel before reading the switch, so every scan of a WordPress host logged that its hosts "waited for a scanner (wpscan)" and queued them again every few minutes. The stage now reads the switch first, says WPScan is off and queues nothing, and a kind the switch turns off is never counted as waiting for a scanner.

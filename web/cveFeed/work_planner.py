@@ -59,6 +59,7 @@ FAIL_STREAK = 3
 FAIL_COOLDOWN = timedelta(minutes=10)
 UNIT_FAILED_FOR = 30 * 60  # seconds a unit of a failed batch is left alone
 UNIT_REFUSED_FOR = 6 * 3600  # seconds a unit a guard refused is left alone
+UNIT_IDLE_FOR = 30 * 60  # seconds a unit of a batch that sent nothing (the check's own rules found it not due) is left alone
 QUEUED_LOST_AFTER = timedelta(minutes=30)
 RUNNING_LOST_AFTER = timedelta(hours=2)
 KEEP_FINISHED = timedelta(days=7)
@@ -611,7 +612,7 @@ def execute_batch(batch_id, dispatch=None):
         return {'status': 'ignored'}
     batch = PlannerBatch.objects.select_related('project__org', 'domain').get(pk=batch_id)
     units = [u['u'] for u in batch.units or []]
-    outcome, detail = 'done', ''
+    outcome, detail, result = 'done', '', None
     try:
         if not enabled():
             outcome, detail = 'skipped', 'the work planner was switched off'
@@ -646,11 +647,31 @@ def execute_batch(batch_id, dispatch=None):
     except Exception as exc:  # noqa: BLE001 - one batch never stops the planner; the units are left alone for a while
         logger.exception('work planner batch %s failed', batch_id)
         outcome, detail = 'failed', f'{type(exc).__name__}: {str(exc)[:240]}'
+    sent = _sent(batch.kind, result) if outcome == 'done' else None
+    if sent == 0:
+        detail = f'{detail}; nothing was sent: the check itself found these units not due (a recent failure or result), so they are left alone for a while'
     PlannerBatch.objects.filter(pk=batch_id).update(status=outcome, detail=detail[:300], finished_at=timezone.now())
     if outcome in ('failed', 'skipped'):
         for unit in units:
             _memo_skip(batch.kind, batch.project_id, unit, UNIT_REFUSED_FOR if outcome == 'skipped' else UNIT_FAILED_FOR)
-    return {'status': outcome, 'detail': detail}
+    elif sent == 0:
+        for unit in units:
+            _memo_skip(batch.kind, batch.project_id, unit, UNIT_IDLE_FOR)
+    return {'status': outcome, 'detail': detail, 'sent': sent}
+
+
+def _sent(kind, result):
+    """How much of a finished batch went to a Sentinel, from the stage entry's own summary, or None when the summary does not say. Zero means the
+    entry's own rules (its ledger, including a failure it waits a day on, and its plan) found nothing due that the census, up to five minutes old,
+    still counted as due: without a pause such a batch ends in a fraction of a second, its end asks for the next tick, and that tick plans the same
+    units again, thousands of times an hour."""
+    if not isinstance(result, dict):
+        return None
+    keys = {'ssh_probe': ('inspected', 'incomplete', 'waiting'), 'secrets_scan': ('tasks', 'waiting'),
+            'java_runtime': ('asked', 'waiting'), 'version_read': ('asked', 'waiting')}.get(kind)
+    if not keys or not any(k in result for k in keys):
+        return None
+    return sum(int(result.get(k) or 0) for k in keys)
 
 
 def _priority():
