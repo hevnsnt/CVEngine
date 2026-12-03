@@ -1213,6 +1213,8 @@ pre.mono{margin:0 0 var(--s-2);padding:var(--s-2) var(--s-3);background:var(--in
 .ai-usage-signal{display:flex;flex-direction:column;gap:var(--s-2);max-width:240px;flex:0 1 240px;padding:var(--s-4) var(--s-4);border:1px solid var(--line-2);border-radius:var(--r-l);background:var(--surface)}
 .ai-usage-signal strong{font-size:var(--fs-3)}.ai-usage-signal span{font-size:var(--fs-1);color:var(--muted);line-height:1.4}
 .ai-usage-signal.ok strong{color:var(--ok-ink)}.ai-usage-signal.bad strong{color:var(--fire-ink)}
+.ai-usage-budget{margin:0;padding:var(--s-4) var(--s-5);border-left:4px solid var(--line-2);overflow-wrap:anywhere;line-height:1.5}
+.ai-usage-budget.bad{border-left-color:var(--fire-ink)}.ai-usage-budget.warn{border-left-color:var(--smoke-ink)}.ai-usage-budget.ok{border-left-color:var(--ok-ink)}
 .ai-usage-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s-3);margin:var(--s-4) 0 var(--s-5)}
 .ai-usage-metric{min-width:0;padding:var(--s-5);display:flex;flex-direction:column;gap:var(--s-2)}
 .ai-usage-metric strong{display:block;overflow-wrap:anywhere;font-size:clamp(1.3rem,2vw,1.85rem);letter-spacing:0;line-height:1.1;font-variant-numeric:tabular-nums}

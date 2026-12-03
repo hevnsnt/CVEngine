@@ -182,7 +182,7 @@ Which stages go through the queue in this release:
 | Nuclei targeting: the tags and severities for each host profile of a scan (the scan does not wait for it, see below) | `nuclei_targeting` | `nuclei_targeting` |
 
 Every pipeline call goes through the queue: the server makes no model call of the pipeline, holds no AI key in a worker for one, and fences no
-host data itself (the container's `guard.fence` does, with a fresh nonce per part). What is left in the server are the two requests of
+host data itself (the container's `guard.fence` does, with a nonce per part that the data cannot know: a keyed hash of the part under a key made in the container, so one host's context reads the same in each of its findings' prompts and the provider's prompt cache can serve it). What is left in the server are the two requests of
 Settings > AI model: the connection test and the model list (see [Later](#later)).
 
 **Validation planning waits; it never waits for ever.** A validation request (Validate now, and the automatic Fire, Smoke and Ice validations)

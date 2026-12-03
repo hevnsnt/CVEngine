@@ -79,8 +79,10 @@ class RouteTests(Base):
         job = self.take()[0]
         self.assertEqual((job['kind'], job['stage'], job['attempt']), ('triage', 'finding_triage', 1))
         self.assertIn('vulnerability analyst', job['system'])
-        self.assertEqual(job['parts'][0], {'text': 'Finding kind: cve_match'})
-        self.assertEqual(job['parts'][1]['fence'], 'FINDING')
+        names = [p.get('fence') or p.get('text') for p in job['parts']]
+        kind_at = names.index('Finding kind: cve_match')
+        self.assertEqual(names[kind_at + 1], 'FINDING')
+        self.assertEqual(names[:kind_at], ['HOST_CONTEXT'][:kind_at])  # the host's context, when there is one, goes first (prompt cache order)
         self.assertEqual((job['options']['max_tokens'], job['options']['temperature'], job['options']['retry_truncated']), (400, 0, True))
         self.assertEqual(job['schema']['properties']['classification']['enum'][0], 'confirmed')
         text = json.dumps(job)

@@ -452,27 +452,52 @@ def resolve_model(target):
 
 # ------------------------------------------------------------------------------------------------------------------ request shape
 
-def reply_limit(target, options, factor=None):
-    """The reply limit to send, or None to send none. The operator's limit is the ANSWER room when they set one; else the stage's own (a
-    self-hosted server) or at least the profile's default (Anthropic); OpenAI and OpenRouter get none. The thinking reserve of the model
-    (``profiles.thinking_reserve``, by the Reasoning setting) is added on top, so reasoning cannot take the room of the answer. ``factor``
-    lengthens the answer room; ``_reply_limit`` in ``options`` is the exact limit of a retry (see ``retry_limit``)."""
-    if options.get('_reply_limit'):
-        return int(options['_reply_limit'])
+def stage_effort(target, options):
+    """``options`` for this request once the stage's own reasoning level is applied. The server sends ``stage_reasoning`` (``ai_profiles.STAGE_REASONING``)
+    only when the operator chose no Reasoning level; it is used only on a model whose effort is a request field (OpenAI's o-series and GPT-5
+    family), and such a request then also gets a reply limit where the provider is otherwise sent none: the stage's answer room plus the level's
+    thinking reserve (``_stage_cap``, read by ``_room``). Any other provider or model, or a level the operator set, leaves the request as it was."""
+    level = options.get('stage_reasoning')
+    if target.reasoning is not None or level not in profiles.REASONING_LEVELS or level == 'off':
+        return options
+    if profiles.reasoning_mechanism(target.name, target.model) != 'effort':
+        return options
+    target.reasoning = level
+    return {**options, '_stage_cap': True}
+
+
+def _room(target, options):
+    """``(answer room, thinking reserve)`` of a request: the operator's limit when they set one, else the stage's own (a self-hosted server) or at
+    least the profile's default (Anthropic), with the model's thinking reserve by the Reasoning setting; OpenAI and OpenRouter get none, except a
+    request that runs at its stage's own level (``stage_effort``), which gets its stage's room and that level's reserve."""
     answer = target.max_tokens
     if answer is None:
         answer = profiles.answer_room(target.profile, _number('max_tokens', options.get('max_tokens')))
+    reserve = profiles.thinking_reserve(target.name, target.model, target.reasoning)
+    if not answer and options.get('_stage_cap'):
+        answer = _number('max_tokens', options.get('max_tokens')) or 0
+        reserve = profiles.THINKING_RESERVE.get(target.reasoning, 0)
+    return answer, reserve
+
+
+def reply_limit(target, options, factor=None):
+    """The reply limit to send, or None to send none. The operator's limit is the ANSWER room when they set one; else the stage's own (a
+    self-hosted server) or at least the profile's default (Anthropic); OpenAI and OpenRouter get none unless the request runs at its stage's own
+    reasoning level (``stage_effort``). The thinking reserve of the model (``profiles.thinking_reserve``, by the Reasoning setting) is added on
+    top, so reasoning cannot take the room of the answer. ``factor`` lengthens the answer room; ``_reply_limit`` in ``options`` is the exact limit
+    of a retry (see ``retry_limit``)."""
+    if options.get('_reply_limit'):
+        return int(options['_reply_limit'])
+    answer, reserve = _room(target, options)
     if not answer:
         return None
-    return profiles.reply_total(answer, profiles.thinking_reserve(target.name, target.model, target.reasoning), factor)
+    return profiles.reply_total(answer, reserve, factor)
 
 
 def retry_limit(target, options, sent):
     """The limit of the one retry of a reply cut off at ``sent`` (see ``profiles.retry_total``), or 0 when there is none to ask for."""
-    answer = target.max_tokens
-    if answer is None:
-        answer = profiles.answer_room(target.profile, _number('max_tokens', options.get('max_tokens')))
-    return profiles.retry_total(answer, profiles.thinking_reserve(target.name, target.model, target.reasoning), sent)
+    answer, reserve = _room(target, options)
+    return profiles.retry_total(answer, reserve, sent)
 
 
 def reasoning_fields(target, cap):
@@ -780,6 +805,7 @@ def complete(block, system, user, schema=None, options=None, image=None):
         except ModelError as error:
             calls.append({'status': 'failed', 'category': error.category, 'model': target.model, 'started_at': int(time.time()), 'duration_ms': 0})
             raise
+        options = stage_effort(target, options)
         try:
             return _answer(target, system, user, schema, options, image, calls), calls, target.model
         except ModelError as error:
