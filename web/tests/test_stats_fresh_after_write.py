@@ -138,6 +138,9 @@ class HostAndTargetWriteTests(FreshWorld):
         from cveFeed import admin_api
         other = Project.objects.create(name='H', slug='h-proj', insert_date=timezone.now(), org=self.project.org)
         request = RequestFactory().post('/x', data=json.dumps({'confirm': 'H'}), content_type='application/json')
+        enqueue = mock.patch('cveFeed.tenant_delete.enqueue')  # the background job is not run here: the project leaves the counts when it is marked
+        enqueue.start()
+        self.addCleanup(enqueue.stop)
         stats, _ = self.written(lambda: admin_api.projects_delete(request, self.user, other.id))
         self.assertEqual(stats['hosts'], 4)
         self.assertFalse(Project.objects.filter(pk=other.pk).exists())
@@ -147,7 +150,16 @@ class HostAndTargetWriteTests(FreshWorld):
         with self.captureOnCommitCallbacks(execute=True):
             admin_api.projects_delete(request, self.user, self.project.id)
         self.assertNotEqual(rev, snapshot_cache.revision())
-        self.assertEqual(self.stats()['hosts'], 0)
+        # the project is being deleted in the background: every request's scope leaves it out at once, an App Admin's included
+        from tenancy import roles, scope
+        token = scope.set_scope(roles.allowed_project_ids(self.user), self.user)
+        try:
+            self.assertEqual(self.stats()['hosts'], 0)
+        finally:
+            scope.reset_scope(token)
+        from django.core.cache import cache
+        from tenancy import deleting
+        self.addCleanup(cache.delete, deleting.KEY)  # the list of projects being deleted lives in the shared cache
 
 
 class ScanTests(FreshWorld):

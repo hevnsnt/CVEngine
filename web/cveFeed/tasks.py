@@ -2731,7 +2731,11 @@ def reap_stuck_jobs():
 
 
 def _reap_stuck_jobs():
-    from cveFeed import activity, reaper
+    from cveFeed import activity, reaper, tenant_delete
+    try:
+        tenant_delete.resume()  # a project or organization deletion whose run was lost (a restart, a timeout) is queued again
+    except Exception:  # noqa: BLE001 - the reaper's own work below must run whatever this does
+        logger.warning("could not resume the pending deletions", exc_info=True)
     counts = reaper.reap()
     if counts:
         activity.log('validate', 'Expired stuck jobs a restarted worker left behind: '
@@ -2970,6 +2974,17 @@ def weekly_maintenance():
                     if any(result.get('pruned', {}).values()) else ''),
                  archived=result['archived'], deleted=result['deleted'])
     return result
+
+
+@app.task(name="delete_tenant", bind=False, queue="cve_feed_queue", soft_time_limit=900, time_limit=1200)
+def delete_tenant(kind, pk):
+    """Delete a project or an organization an administrator deleted, in small batches (cveFeed.tenant_delete). Each run lasts a few minutes and
+    queues the next one until the last row is gone; a run that is lost is queued again by reap_stuck_jobs."""
+    from cveFeed import tenant_delete
+    outcome = tenant_delete.run(kind, int(pk))
+    if outcome == "more":
+        tenant_delete.enqueue(kind, pk, countdown=5)
+    return {"kind": kind, "id": pk, "outcome": outcome}
 
 
 @app.task(name="prune_scan_history", bind=False, queue="cve_feed_queue")
