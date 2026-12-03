@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **Deleting a large project or organization no longer times out or holds up the Sentinels.** Delete answers at once with "Deleting NAME...": the project leaves every page, count and Sentinel scope straight away, and a background job removes its rows bottom-up, each table by its own key in small batches with a short pause between them, then takes the row out of the list. A stopped job (a restart, a timeout) is picked up again within 15 minutes, a project an earlier version deleted part way is finished by deleting it again, and the audit log records when the deletion started and when it finished.
+
 ## v1.5.2 (2026-12-02)
 
 ### Highlights

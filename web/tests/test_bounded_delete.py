@@ -1,4 +1,5 @@
-"""Bounded deletes (cveFeed.bounded_delete): a project, organization, target, scan or host is removed in batches of their own transactions,
+"""Bounded deletes (cveFeed.bounded_delete): a target, scan or host is removed in batches of their own transactions (a project or an organization is
+deleted by the background job, tests/test_tenant_delete.py),
 and that removes exactly the rows (and screenshot files) one Django delete removed, keeps every other row as it was, never puts more than
 a batch in one statement, and leaves a state that the same delete run again finishes when it fails part way."""
 import json
@@ -165,29 +166,6 @@ class EquivalenceTests(Fixture):
 		self.fill(self.a2, 'kept.test')
 		self.fill(self.b1, 'other.test')
 
-	def test_a_project_delete_removes_the_same_rows_and_files_as_one_cascade(self):
-		rows, removed, _ = self.expected(lambda: Project.objects.get(pk=self.a1.pk).delete())
-		with mock.patch.object(bounded_delete, 'BATCH', 2):
-			out = admin_api.projects_delete(self.request('A1'), self.admin, self.a1.pk)
-		self.assertEqual(out, {'deleted': True})
-		self.assertSameDatabase(rows, removed)
-		self.assertEqual(len(removed), 6)
-		self.assertTrue(AuditLog.objects.filter(action='project.delete', target='A1').exists())
-
-	def test_an_organization_delete_removes_the_same_rows_as_one_cascade(self):
-		root = type(self.admin).objects.create_superuser('root', password='x')
-
-		def old():
-			for project in Project.objects.filter(org=self.org_a):
-				project.delete()
-			Org.objects.get(pk=self.org_a.pk).delete()
-		rows, removed, _ = self.expected(old)
-		out = admin_api.orgs_delete(self.request('A', delete_projects=True), root, self.org_a.pk)
-		self.assertEqual(out, {'deleted': True, 'projects_deleted': 2})
-		self.assertSameDatabase(rows, removed)
-		self.assertTrue(AuditLog.objects.filter(action='org.delete', target='A').exists())
-		self.assertTrue(Project.objects.filter(pk=self.b1.pk).exists())
-
 	def test_deleting_targets_removes_the_same_rows_and_result_directories(self):
 		ids = list(Domain.objects.filter(project=self.a1).values_list('id', flat=True))
 		dirs = sorted(list(Domain.objects.filter(pk__in=ids).values_list('name', flat=True))
@@ -263,21 +241,6 @@ class FailureTests(Fixture):
 				raise OperationalError('canceling statement due to statement timeout')
 			return real(qs)
 		return mock.patch.object(QuerySet, 'delete', autospec=True, side_effect=delete)
-
-	def test_a_project_delete_that_fails_part_way_keeps_its_work_and_a_second_run_finishes(self):
-		rows, removed, _ = self.expected(lambda: Project.objects.get(pk=self.a1.pk).delete())
-		total = lambda: sum(len(v) for v in snapshot().values())  # noqa: E731
-		before = total()
-		with mock.patch.object(bounded_delete, 'BATCH', 2), self.failing_delete(after=4):
-			with self.assertRaises(OperationalError):
-				admin_api.projects_delete(self.request('A1'), self.admin, self.a1.pk)
-		connection.check_constraints()  # consistent: nothing points at a deleted row
-		self.assertTrue(Project.objects.filter(pk=self.a1.pk).exists())  # the project and its audit row come last, together
-		self.assertFalse(AuditLog.objects.filter(action='project.delete').exists())
-		self.assertLess(total(), before)  # the batches before the failure stay done
-		admin_api.projects_delete(self.request('A1'), self.admin, self.a1.pk)
-		self.assertSameDatabase(rows, removed)
-		self.assertEqual(AuditLog.objects.filter(action='project.delete').count(), 1)
 
 	def test_a_host_delete_that_fails_part_way_is_finished_by_running_it_again(self):
 		name = 'www.one.test'
