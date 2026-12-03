@@ -50,8 +50,9 @@ def list_my_reports(ctx, params=None):
 
 def get_threats(ctx, params):
     """This period's most important vulnerabilities for a project (``project``) or an organization (``org``), as the email reports show them (cveFeed.report_threats):
-    Zero Wire briefings first, then CISA KEV additions and new critical CVEs, each with how many of the caller's hosts it reaches. ``days`` (1 to 31, default 7) is the
-    period ending now; ``cadence`` weekly or monthly sets it instead. Read access to the scope is all it takes; it reads stored results only."""
+    only the Zero Wire briefings, CISA KEV additions and new critical CVEs that affect a host of the scope, in the order of real risk, each with its hosts and what
+    to do. With none, ``empty`` is the one sentence every surface shows. ``days`` (1 to 31, default 7) is the period ending now; ``cadence`` weekly or monthly sets
+    it instead. Read access to the scope is all it takes; it reads stored results only, and only the scope's own hosts are counted or named."""
     from datetime import timedelta
 
     from django.utils import timezone
@@ -70,9 +71,11 @@ def get_threats(ctx, params):
         raise ApiError(400, 'days must be a whole number from 1 to 31')
     end = timezone.now()
     start = end - timedelta(days=days)
-    items, note = report_threats.top(scope, start, end)
+    stats = {}
+    items, note = report_threats.top(scope, start, end, stats=stats)
     return {'scope': {'kind': scope.kind, 'slug': scope.slug, 'name': scope.label}, 'days': days,
-            'period': {'start': start.isoformat(), 'end': end.isoformat(), 'label': report_schedule.period_label(start, end, 'UTC')}, 'items': items, 'note': note}
+            'period': {'start': start.isoformat(), 'end': end.isoformat(), 'label': report_schedule.period_label(start, end, 'UTC')}, 'items': items, 'note': note,
+            'empty': '' if items else report_threats.empty_sentence('month' if days >= 28 else 'week'), 'checked': stats.get('checked', 0)}
 
 
 def get_zero_wire(ctx, params=None):

@@ -182,7 +182,7 @@ def state(now=None, row=None):
     out = {'monthly_usd': str(monthly) if monthly is not None else None, 'monthly_source': lim['monthly'][1],
            'daily_usd': str(daily) if daily is not None else None, 'daily_source': lim['daily'][1],
            'month_spent_usd': None, 'day_spent_usd': None, 'reached': '', 'warn': '', 'resumes': None, 'message': '',
-           'fallback_models': [], 'no_rates': False}
+           'fallback_models': [], 'no_rates': False, 'line': ''}
     if monthly is None and daily is None:
         return out
     spent = spend(now)
@@ -192,21 +192,40 @@ def state(now=None, row=None):
     if monthly is not None and spent['month'] >= monthly:
         resume = _next_month(month_start)
         out.update(reached='month', resumes=resume.date().isoformat(),
-                   message=f'AI budget reached: {_usd(spent["month"])} of {_usd(monthly)} this month, resumes {resume:%Y-%m-%d} (UTC).')
+                   message=f'AI is paused until {resume:%Y-%m-%d} (UTC): {_usd(spent["month"])} of the {_usd(monthly)} monthly AI limit is spent.')
     elif daily is not None and spent['day'] >= daily:
         resume = day_start + timedelta(days=1)
         out.update(reached='day', resumes=resume.date().isoformat(),
-                   message=f'AI budget reached: {_usd(spent["day"])} of {_usd(daily)} today, resumes {resume:%Y-%m-%d} 00:00 UTC.')
+                   message=(f'AI is paused for the rest of today: {_usd(spent["day"])} of today\'s {_usd(daily)} AI limit is spent. '
+                            f'It starts again at 00:00 UTC on {resume:%Y-%m-%d}.'))
     elif monthly is not None and monthly > 0 and spent['month'] >= monthly * WARN_SHARE:
         out.update(warn='month', message=f'AI spend is at {int(spent["month"] * 100 / monthly)} percent of the monthly budget: '
                                          f'{_usd(spent["month"])} of {_usd(monthly)} this month.')
     elif daily is not None and daily > 0 and spent['day'] >= daily * WARN_SHARE:
         out.update(warn='day', message=f'AI spend is at {int(spent["day"] * 100 / daily)} percent of the daily budget: '
                                        f'{_usd(spent["day"])} of {_usd(daily)} today.')
+    out['line'] = spend_line(out)
     if out['message'] and spent['fallback_models']:
         out['message'] += (' Some models have no price on the AI usage page and are counted at the highest rate'
                            if not spent['no_rates'] else ' No price is entered on the AI usage page, so every call is counted at a top-tier rate') + '.'
     return out
+
+
+def spend_line(current):
+    """One plain sentence for the AI usage page: the spend against each limit in force, and when a limit is spent, that AI work is paused and when it
+    starts again. '' when no limit is set. Made from ``state``'s own values, so the page, the strip and the queue never disagree."""
+    monthly, daily = current.get('monthly_usd'), current.get('daily_usd')
+    if monthly is None and daily is None or current.get('month_spent_usd') is None:
+        return ''
+    month = f'{_usd(current["month_spent_usd"])} of the {_usd(monthly)} monthly limit' if monthly is not None else ''
+    if current['reached'] == 'month':
+        return current['message']
+    if current['reached'] == 'day':
+        return current['message'] + (f' This month: {month}.' if month else '')
+    parts = [f'today {_usd(current["day_spent_usd"])} of the {_usd(daily)} daily limit'] if daily is not None else []
+    if month:
+        parts.append(f'this month {month}')
+    return 'AI spend: ' + ', '.join(parts) + '.'
 
 
 def blocked(now=None, row=None):

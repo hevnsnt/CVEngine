@@ -227,17 +227,18 @@ class WordingAndRankingTests(ThreatBase):
         self.assertEqual(line(3, 0, 5, 'nginx', 'Acme'), ('3 of your hosts match by version · 5 more run nginx, version unknown', 'matched'))
         self.assertEqual(line(0, 0, 5, 'nginx', 'Acme'), ('5 of your hosts run nginx, version unknown', 'product'))
         self.assertEqual(line(0, 0, 1, 'nginx', 'Acme'), ('1 of your hosts runs nginx, version unknown', 'product'))
-        self.assertEqual(line(0, 0, 0, 'nginx', 'Acme Web'), ('No host in Acme Web is known to run nginx.', 'none'))
+        self.assertEqual(line(0, 0, 0, 'nginx', 'Acme Web'), ('', 'none'))  # such an item is never listed, so it has no sentence
 
-    def test_a_cve_that_reaches_your_hosts_ranks_above_a_higher_scored_one_that_does_not(self):
+    def test_a_cve_that_reaches_your_hosts_is_listed_and_a_higher_scored_one_that_does_not_is_left_out(self):
         reaches = self.kev('CVE-2099-3201', cvss=7.5)
         CVEMatch.objects.create(cve_entry=reaches, subdomain=self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9)
-        quiet = self.kev('CVE-2099-3202', cvss=10.0, affected=[{'product': 'nothing-here', 'ranges': []}],
-                         intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'nothing-here'}}})
-        entries, note = report_threats.top(self.scope(), START, END)
-        self.assertEqual([e['cve_ids'] for e in entries][:2], [['CVE-2099-3201'], ['CVE-2099-3202']])
+        self.kev('CVE-2099-3202', cvss=10.0, affected=[{'product': 'nothing-here', 'ranges': []}],
+                 intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'nothing-here'}}})
+        stats = {}
+        entries, note = report_threats.top(self.scope(), START, END, stats=stats)
+        self.assertEqual([e['cve_ids'] for e in entries], [['CVE-2099-3201']])
+        self.assertEqual(stats['checked'], 2)
         self.assertEqual(entries[0]['impact'], 'matched')
-        self.assertEqual(entries[1]['impact_line'], 'No host in Acme Web is known to run nothing-here.')
         self.assertIn('Known Exploited Vulnerabilities', note)
         self.assertNotIn('Zero Wire', note)
         self.assertEqual({e['source'] for e in entries}, {'kev'})
@@ -250,7 +251,7 @@ class WordingAndRankingTests(ThreatBase):
 
     def test_the_list_is_capped_by_the_environment(self):
         for i in range(8):
-            self.kev(f'CVE-2099-33{i:02d}')
+            CVEMatch.objects.create(cve_entry=self.kev(f'CVE-2099-33{i:02d}'), subdomain=self.www, matched_product='nginx', matched_version='1.18.0', confidence=.9)
         self.assertEqual(len(report_threats.top(self.scope(), START, END)[0]), 6)
         with mock.patch.dict(os.environ, {'CVENGINE_DIGEST_TOP_VULNS': '3'}):
             self.assertEqual(len(report_threats.top(self.scope(), START, END)[0]), 3)
@@ -281,24 +282,24 @@ class BriefingTests(ThreatBase):
         self.assertEqual(e['impact_line'], '2 of your hosts run nginx')  # plain.acme.test and www.acme.test (nginx 1.18.0): the product, not a version match
         self.assertEqual(e['impact'], 'product')
 
-    def test_a_product_nobody_runs_says_so_and_class_tags_are_ignored(self):
+    def test_a_briefing_for_a_product_nobody_runs_or_with_only_class_tags_is_left_out(self):
         self.briefing(slug='wp', categories=['CMS', 'RCE', 'SQL injection', 'Runtime', 'WordPress'])
-        e = report_threats.top(self.scope(), START, END)[0][0]
-        self.assertEqual(e['impact_line'], 'No host in Acme Web is known to run WordPress.')
         self.briefing(slug='only-classes', categories=['RCE', 'Memory corruption', 'CMS'], days_ago=0.5)
-        classes = next(e for e in report_threats.top(self.scope(), START, END)[0] if e['link'].endswith('only-classes'))
-        self.assertEqual((classes['impact_line'], classes['impact']), ('', 'none'))
+        self.assertEqual(report_threats.top(self.scope(), START, END)[0], [])
+        self.briefing(slug='nginx-too', categories=['nginx'], days_ago=0.2)
+        self.assertEqual([e['link'].rsplit('/', 1)[-1] for e in report_threats.top(self.scope(), START, END)[0]], ['nginx-too'])
 
     def test_the_product_aliases_of_correlation_are_used(self):
         self.assertTrue(report_threats._same_product('Apache HTTP Server', 'apache httpd') or report_threats._same_product('apache httpd', 'Apache HTTP Server'))
         self.assertFalse(report_threats._same_product('nginx', 'tomcat'))
 
-    def test_briefings_come_first_newest_first_and_only_those_in_the_period(self):
-        self.kev('CVE-2099-3302')
+    def test_briefings_of_one_tier_keep_newest_first_and_only_those_in_the_period(self):
+        self.kev('CVE-2099-3302')  # no host matches it: left out
         self.briefing(slug='old', days_ago=1), self.briefing(slug='newer', days_ago=0.5), self.briefing(slug='ancient', days_ago=40)
         entries, _ = report_threats.top(self.scope(), START, END)
-        self.assertEqual([e['source'] for e in entries], ['zero_wire', 'zero_wire', 'kev'])
-        self.assertEqual([e['link'].rsplit('/', 1)[-1] for e in entries[:2]], ['newer', 'old'])
+        self.assertEqual([e['source'] for e in entries], ['zero_wire', 'zero_wire'])
+        self.assertEqual([e['link'].rsplit('/', 1)[-1] for e in entries], ['newer', 'old'])
+        self.assertEqual({e['tier'] for e in entries}, {'product'})
 
     def test_with_the_switch_off_no_briefing_is_used(self):
         self.briefing()
@@ -327,8 +328,8 @@ class EmailTests(SubBase, ThreatBase):
     def test_an_empty_period_still_shows_the_section(self):
         sub = self.make(next_run_at=NOW - timedelta(hours=1))
         report_digests.deliver_period(sub, NOW)
-        self.assertIn('No newly exploited or critical vulnerabilities were announced this week.', mail.outbox[0].alternatives[0][0])
-        self.assertIn('No newly exploited', mail.outbox[0].body)
+        self.assertIn('Nothing new this week affects your hosts.', mail.outbox[0].alternatives[0][0])
+        self.assertIn('Nothing new this week affects your hosts.', mail.outbox[0].body)
 
     def test_a_failure_in_the_section_never_stops_the_email(self):
         sub = self.make(next_run_at=NOW - timedelta(hours=1))
@@ -343,7 +344,7 @@ class EmailTests(SubBase, ThreatBase):
         self.assertEqual([t['source'] for t in digest['threats']], ['cve'])
         self.assertTrue(digest['threats_note'])
         self.assertEqual(digest['threats_empty'], '')
-        self.assertIn('1 important vulnerability', report_digest._preheader(digest))
+        self.assertIn('1 new vulnerability affects your hosts', report_digest._preheader(digest))
 
 
 class RouteTests(ThreatBase):
@@ -386,3 +387,99 @@ class RouteTests(ThreatBase):
         self.assertEqual(call(self.root, 'PUT', '/api/v1/reporting/zero-wire', {'enabled': 'yes'})[0], 400)
         from dashboard.models import AuditLog
         self.assertEqual(AuditLog.objects.filter(action='reporting.zero_wire').count(), 1)
+
+
+class OnlyWhatAffectsTests(ThreatBase):
+    """The list holds only what affects a host of the scope being viewed, on every surface (the JSON digest, the email, the Overview), in the order of real
+    risk, each item leading with its hosts and what to do; a week where nothing does says one sentence."""
+
+    def hit(self, cve, sub=None, **kw):
+        return CVEMatch.objects.create(cve_entry=cve, subdomain=sub or self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True,
+                                       confidence=.9, source='port', **kw)
+
+    def drupal(self):
+        # the KEV addition of the report that prompted this: no host here runs Drupal
+        return self.kev('CVE-2099-6001', cvss=9.8, title='Drupal core access bypass in error handling', summary='Drupal core has an access bypass flaw. ' * 8,
+                        affected=[{'product': 'Drupal core', 'ranges': [{'fixed': '10.4.9'}]}],
+                        intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'Drupal core'}}})
+
+    def test_an_unaffected_kev_cve_is_omitted_and_an_affected_one_is_shown_first_with_its_hosts(self):
+        self.drupal()
+        nginx = self.kev('CVE-2099-6002', cvss=8.1)
+        self.hit(nginx)
+        entries, _ = report_threats.top(self.scope(), START, END)
+        self.assertEqual([e['cve_ids'] for e in entries], [['CVE-2099-6002']])
+        e = entries[0]
+        self.assertEqual((e['tier'], e['host_total'], [h['host'] for h in e['hosts']]), ('kev', 1, ['www.acme.test']))
+        self.assertEqual(e['action'], 'Update nginx to 1.20.0 on this host.')
+        self.assertLessEqual(len(e['summary']), report_threats.SUMMARY_LINE + 1)
+        self.assertNotIn('known to run', str(entries))
+
+    def test_the_order_is_confirmed_then_kev_then_critical(self):
+        critical = self.kev('CVE-2099-6010', kev=None, cvss=10.0, published_at=NOW - timedelta(days=1), exploit_db=True, intel={})
+        kev = self.kev('CVE-2099-6011', cvss=9.0)
+        proven = self.kev('CVE-2099-6012', cvss=7.2)
+        self.hit(critical), self.hit(kev), self.hit(proven, template_result='vulnerable')
+        entries, _ = report_threats.top(self.scope(), START, END)
+        self.assertEqual([(e['cve_ids'][0], e['tier']) for e in entries],
+                         [('CVE-2099-6012', 'confirmed'), ('CVE-2099-6011', 'kev'), ('CVE-2099-6010', 'critical')])
+        self.assertEqual(entries[0]['confirmed'], 1)
+
+    def test_a_host_that_only_runs_the_product_with_no_version_read_is_not_affected(self):
+        self.kev('CVE-2099-6020')  # nginx: plain.acme.test runs it with no version read, and no match was made
+        self.unversioned_nginx_host()
+        self.assertEqual(report_threats.top(self.scope(), START, END)[0], [])
+
+    def test_an_empty_week_is_one_sentence_on_every_surface(self):
+        from cveFeed import overview
+        self.drupal()
+        status, body = call(self.org_admin, 'GET', '/api/v1/reporting/threats?project=acme-web')
+        self.assertEqual((status, body['items'], body['empty']), (200, [], 'Nothing new this week affects your hosts.'))
+        digest = report_digest.build(self.scope(), START, END, 'weekly', NOW)
+        self.assertEqual((digest['threats'], digest['threats_empty']), ([], body['empty']))
+        self.assertTrue(report_digest._preheader(digest).startswith('Acme Web: Nothing new this week affects your hosts.'))
+        monthly = report_digest.build(self.scope(), START, END, 'monthly', NOW)
+        self.assertEqual(monthly['threats_empty'], 'Nothing new this month affects your hosts.')
+        threats = overview._threats([self.web.pk], 'Acme Web', {self.web.pk: 'Acme Web'}, NOW)
+        self.assertEqual((threats['groups'], threats['folded'], threats['empty']), ([], [], body['empty']))
+        _, text, html = report_digest.render(digest)
+        for part in (text, html):
+            self.assertNotIn('Drupal', part)
+            self.assertNotIn('known to run', part)
+
+    def test_another_projects_hosts_never_make_an_item_appear(self):
+        tomcat = self.kev('CVE-2099-6030', affected=[{'product': 'tomcat', 'ranges': [{'fixed': '9.1'}]}],
+                          intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'tomcat'}}})
+        self.hit(tomcat, sub=self.api_host)  # Acme API, the same organization
+        self.assertEqual(report_threats.top(self.scope(), START, END)[0], [])  # Acme Web
+        self.assertEqual(call(self.org_admin, 'GET', '/api/v1/reporting/threats?project=acme-web')[1]['items'], [])
+        org = report_threats.top(self.scope(org='acme-org'), START, END)[0]
+        self.assertEqual([(e['cve_ids'], [h['host'] for h in e['hosts']]) for e in org], [(['CVE-2099-6030'], ['api.acme.test'])])
+
+    def test_another_organizations_hosts_never_make_an_item_appear(self):
+        tomcat = self.kev('CVE-2099-6031', affected=[{'product': 'tomcat', 'ranges': [{'fixed': '9.1'}]}],
+                          intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'tomcat'}}})
+        self.hit(tomcat, sub=self.twin)  # Other Co: a host named www.acme.test too
+        self.assertEqual(report_threats.top(self.scope(org='acme-org'), START, END)[0], [])
+        self.assertEqual(call(self.org_admin, 'GET', '/api/v1/reporting/threats?org=acme-org')[1]['items'], [])
+        self.assertEqual(len(report_threats.top(self.scope(user=self.root, project='other-co'), START, END)[0]), 1)
+
+    def test_the_email_and_the_json_digest_list_the_same_items_in_the_same_order(self):
+        from cveFeed import overview
+        self.drupal()
+        kev = self.kev('CVE-2099-6040', cvss=9.0, affected=[{'product': 'OpenSSH', 'ranges': [{'fixed': '9.8'}]}],
+                       intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'OpenSSH'}}})
+        proven = self.kev('CVE-2099-6041', cvss=7.2)
+        self.hit(kev), self.hit(proven, template_result='vulnerable')
+        body = call(self.org_admin, 'GET', '/api/v1/reporting/threats?project=acme-web')[1]
+        digest = report_digest.build(self.scope(), START, END, 'weekly', NOW)
+        threats = overview._threats([self.web.pk], 'Acme Web', {self.web.pk: 'Acme Web'}, NOW)
+        page = [(i['cve_ids'], i['host_total'], i['action']) for i in body['items']]
+        self.assertEqual(page, [(['CVE-2099-6041'], 1, 'Update nginx to 1.20.0 on this host.'), (['CVE-2099-6040'], 1, 'Update OpenSSH to 9.8 on this host.')])
+        self.assertEqual([(t['cve_ids'], t['hosts_total'], t['action']) for t in digest['threats']], page)
+        self.assertEqual([(g['cve_ids'], g['affected'], g['action']) for g in threats['groups']], page)
+        self.assertEqual(body['empty'], '')
+        _, text, html = report_digest.render(digest)
+        for part in (text, html):
+            self.assertNotIn('Drupal', part)
+            self.assertLess(part.index('www.acme.test'), part.index('Update nginx to 1.20.0'))

@@ -73,10 +73,14 @@ const posts = [];
 const patches = [];
 const zeroWire = [];
 const THREATS = [
-  {source: 'zero_wire', title: 'nginx2root: update <b>now</b>', summary: 'Prioritize patching.', link: 'https://radar.cloudflare.com/zero-wire/nginx2root', badges: ['Cloudflare Zero Wire', 'CISA KEV'],
-    cve_ids: ['CVE-2026-1'], impact_line: '3 of your hosts match by version', impact: 'matched'},
-  {source: 'kev', title: 'CVE-2026-2: x', summary: '', link: 'javascript:alert(1)', badges: [], cve_ids: [], impact_line: 'No host in Acme Web is known to run x.', impact: 'none'},
+  {source: 'zero_wire', tier: 'confirmed', title: 'nginx2root: update <b>now</b>', summary: 'Prioritize patching.', detail: 'Prioritize patching. Update nginx to 1.27.4 or later.',
+    link: 'https://radar.cloudflare.com/zero-wire/nginx2root', badges: ['Cloudflare Zero Wire', 'CISA KEV'], cve_ids: ['CVE-2026-1'], impact_line: '3 of your hosts match by version', impact: 'matched',
+    matched: 3, confirmed: 1, host_total: 3, hosts: [{host: 'www.acme.test', project: 'Acme Web', confirmed: true}, {host: 'api.acme.test', project: 'Acme Web', confirmed: false}],
+    action: 'Update nginx to 1.27.4 on these 3 hosts, the confirmed one first.'},
+  {source: 'kev', tier: 'kev', title: 'CVE-2026-2: x', summary: '', link: 'javascript:alert(1)', badges: [], cve_ids: [], impact_line: '1 of your hosts matches by version', impact: 'matched',
+    matched: 1, confirmed: 0, host_total: 1, hosts: [{host: 'mail.acme.test', project: 'Acme Web', confirmed: false}], action: "Apply the vendor's fix for CVE-2026-2 on this host."},
 ];
+let threatItems = THREATS;
 const SUB = {id: 7, name: 'Weekly report: Acme Web', scope: {kind: 'project', slug: 'acme-web', name: 'Acme Web'}, recipients: ['a@b.co', 'c@d.co', 'e@f.co'], opted_out: [], cadence: 'weekly',
   weekday: 0, day_of_month: 1, send_time: '08:00', timezone: 'Europe/London', attach: 'pdf', enabled: true, schedule: 'Weekly, Mondays 08:00 (Europe/London)',
   next_run_at: '2026-11-23T08:00:00Z', last_sent_at: '2026-11-17T08:00:00Z', last_status: 'partial', last_error: '1 of 3 failed: the mail server refused the recipient address', can_manage: true};
@@ -87,7 +91,7 @@ globalThis.fetch = async (url, opts = {}) => {
   const method = opts.method || 'GET';
   if (url === '/api/v1/reporting/scopes') return json({scopes: SCOPES, me_email: 'a@b.co', mail_ready: false, limits: {}}, 200);
   if (url === '/api/v1/reporting/reports') return json(RECENT, 200);
-  if (String(url).startsWith('/api/v1/reporting/threats')) return json({items: THREATS, note: 'Briefings from Cloudflare Radar Zero Wire (radar.cloudflare.com/zero-wire); summaries quoted from the feed; host counts from cvENGINE\'s own scans.'}, 200);
+  if (String(url).startsWith('/api/v1/reporting/threats')) return json({items: threatItems, empty: threatItems.length ? '' : 'Nothing new this week affects your hosts.', note: 'Briefings from Cloudflare Radar Zero Wire (radar.cloudflare.com/zero-wire); summaries quoted from the feed; host counts from cvENGINE\'s own scans.'}, 200);
   if (url === '/api/v1/reporting/zero-wire' && method === 'PUT') { zeroWire.push(JSON.parse(opts.body)); return json({enabled: JSON.parse(opts.body).enabled}, 200); }
   if (url === '/api/v1/reporting/zero-wire') return json({enabled: true, synced_at: '2026-11-21T06:00:00Z', error: '', briefings: 3}, 200);
   if (String(url).startsWith('/api/v1/report-subscriptions?')) return json({results: [SUB], limits: {attach_max_mb: 10}, mail_ready: false, can_create: true}, 200);
@@ -194,12 +198,30 @@ test('the Email tab starts with this week\'s vulnerabilities as text, a link onl
   await settle();
   assert.match(root.textContent, /This week's most important vulnerabilities for Acme Web/);
   assert.match(root.textContent, /nginx2root: update <b>now<\/b>/);  // set as text: the markup is shown, never run
-  assert.match(root.textContent, /3 of your hosts match by version/);
+  // each item leads with its hosts and what to do, before the advisory's own text
+  const text = root.textContent;
+  assert.match(text, /On 3 of your hosts \(1 confirmed by a check\): www\.acme\.test, api\.acme\.test, \+1 more/);
+  assert.match(text, /Update nginx to 1\.27\.4 on these 3 hosts, the confirmed one first\./);
+  assert.ok(text.indexOf('On 3 of your hosts') < text.indexOf('Prioritize patching.'));
+  assert.ok(text.indexOf("Apply the vendor's fix") < text.indexOf('Briefings from'));
+  assert.doesNotMatch(text, /is known to run/);
   assert.match(root.textContent, /Cloudflare Radar Zero Wire/);
   const links = find(root, (n) => n.tag === 'a' && n.className === 'report-threat-title');
   assert.equal(links.length, 1);
   assert.equal(links[0].attrs.href, 'https://radar.cloudflare.com/zero-wire/nginx2root');
   assert.equal(links[0].attrs.rel, 'noopener noreferrer');
+});
+
+test('a week where nothing affects a host shows one sentence and no list', async () => {
+  threatItems = [];
+  try {
+    await tab('email').onclick();
+    await settle();
+    assert.match(root.textContent, /Nothing new this week affects your hosts\./);
+    assert.equal(find(root, (n) => n.className === 'report-threat').length, 0);
+  } finally {
+    threatItems = THREATS;
+  }
 });
 
 test('an App Admin sees the Zero Wire switch and a change is sent as a PUT', async () => {

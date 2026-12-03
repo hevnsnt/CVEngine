@@ -32,14 +32,16 @@ export function resumeText(iso) {
   return `${day === "Today" ? "at" : `on ${day} at`} ${time} ${zone}`;
 }
 
-// The server's budget line ends its first sentence with "resumes <date> 00:00 UTC." (or "(UTC)." for a month): that clause becomes one sentence
-// saying what is paused and when it resumes in the reader's own time
+// The server's budget line names the moment AI work starts again in UTC ("It starts again at 00:00 UTC on <date>." for the day, "paused until <date>
+// (UTC)" for the month): that moment is said in the reader's own time instead, in the same sentence
 export function budgetText(s) {
   const message = s.ai_budget_message || "";
   if (s.ai_budget_level !== "reached" || !s.ai_budget_resumes_at) return message;
   const when = resumeText(s.ai_budget_resumes_at);
   if (!when) return message;
-  return message.replace(/, resumes \d{4}-\d\d-\d\d(?: 00:00 UTC| \(UTC\))\./, `. AI work is paused and resumes ${when}.`);
+  return message
+    .replace(/It starts again at 00:00 UTC on \d{4}-\d\d-\d\d\./, `It starts again ${when}.`)
+    .replace(/paused until \d{4}-\d\d-\d\d \(UTC\)/, `paused until ${when.replace(/^(at|on) /, "")}`);
 }
 
 function paint(s) {

@@ -118,6 +118,11 @@ if (mount) {
           data.verified_at ? `Connection tested ${shortDate(data.verified_at)}` : "No successful call recorded"));
       hero.append(identity, signal);
       built.append(hero);
+      if (data.budget && data.budget.line) {
+        // the spend against the AI money limits (Settings, AI model), and when one is spent, that AI work waits and until when: one sentence from the server
+        const level = data.budget.reached ? "bad" : data.budget.warn ? "warn" : "ok";
+        built.append(el("p", `card ai-usage-budget ${level}`, data.budget.line, { "data-keep-key": "budget", role: data.budget.reached ? "alert" : "status" }));
+      }
       const cards = el("div", "ai-usage-grid", null, { "data-keep-key": "metrics" });
       const successRate = data.attempts ? `${Math.round(data.successes / data.attempts * 100)}%` : "-";
       const inputTokens = data.models.reduce((sum, row) => sum + (row.input_sum || 0), 0);

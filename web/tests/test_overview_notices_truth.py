@@ -214,7 +214,7 @@ class BudgetLineTests(SimpleTestCase):
         from pathlib import Path
         static = Path(__file__).resolve().parents[1] / 'static' / 'cve'
         bar = (static / 'scannerbar.js').read_text()
-        self.assertIn('AI work is paused and resumes', bar)
+        self.assertIn('It starts again ${when}.', bar)
         self.assertIn('live: true', bar)
         strip = (static / 'statusstrip.js').read_text()
         self.assertIn('Clears by itself once this is no longer true.', strip)

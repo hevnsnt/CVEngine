@@ -1214,6 +1214,8 @@ pre.mono{margin:0 0 var(--s-2);padding:var(--s-2) var(--s-3);background:var(--in
 .ai-usage-signal{display:flex;flex-direction:column;gap:var(--s-2);max-width:240px;flex:0 1 240px;padding:var(--s-4) var(--s-4);border:1px solid var(--line-2);border-radius:var(--r-l);background:var(--surface)}
 .ai-usage-signal strong{font-size:var(--fs-3)}.ai-usage-signal span{font-size:var(--fs-1);color:var(--muted);line-height:1.4}
 .ai-usage-signal.ok strong{color:var(--ok-ink)}.ai-usage-signal.bad strong{color:var(--fire-ink)}
+.ai-usage-budget{margin:0;padding:var(--s-4) var(--s-5);border-left:4px solid var(--line-2);overflow-wrap:anywhere;line-height:1.5}
+.ai-usage-budget.bad{border-left-color:var(--fire-ink)}.ai-usage-budget.warn{border-left-color:var(--smoke-ink)}.ai-usage-budget.ok{border-left-color:var(--ok-ink)}
 .ai-usage-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--s-3);margin:var(--s-4) 0 var(--s-5)}
 .ai-usage-metric{min-width:0;padding:var(--s-5);display:flex;flex-direction:column;gap:var(--s-2)}
 .ai-usage-metric strong{display:block;overflow-wrap:anywhere;font-size:clamp(1.3rem,2vw,1.85rem);letter-spacing:0;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -3097,6 +3099,8 @@ a.hr-name{text-underline-offset:2px}
 .report-threat-title{font-weight:var(--fw-semi);overflow-wrap:anywhere}
 .report-threat p{margin:var(--s-1) 0 0;overflow-wrap:anywhere}
 .report-impact{font-weight:var(--fw-semi)}
+.report-action{font-weight:var(--fw-semi);color:var(--ink)}
+.report-threat-detail>summary{cursor:pointer;color:var(--muted);font-size:var(--fs-2);min-height:var(--hit);display:flex;align-items:center}
 .report-impact.bad{color:var(--fire-ink)}.report-impact.warn{color:var(--smoke-ink)}
 
 /* ---- Overview front: the status, four tiles, this week's threats, Fix first, What changed and the folded Health (static/cve/overview.js).
@@ -3146,7 +3150,8 @@ a.hr-name{text-underline-offset:2px}
 .ov-threat{display:flex;flex-wrap:wrap;gap:var(--s-6);padding:var(--s-5);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l)}
 .ov-threat-main{flex:3 1 380px;min-width:0;display:flex;flex-direction:column;gap:var(--s-3)}
 .ov-threat h3{font-size:var(--fs-5);letter-spacing:-.01em;line-height:1.3;overflow-wrap:anywhere}
-.ov-threat-text,.ov-fix-line,.ov-cves{margin:0}
+.ov-threat-text,.ov-fix-line,.ov-cves,.ov-threat-hosts{margin:0}
+.ov-threat-hosts{font-weight:var(--fw-semi);color:var(--fire-ink);overflow-wrap:anywhere}
 .ov-threat-text{color:var(--ink-2);overflow-wrap:anywhere}
 .ov-fix-line{font-size:var(--fs-2);color:var(--ink-2)}
 .ov-cves{font:var(--fw-regular) var(--fs-1) var(--mono);color:var(--muted);overflow-wrap:anywhere}
@@ -3166,17 +3171,10 @@ a.ov-impact-big:focus-visible,a.ov-impact-link:focus-visible{text-decoration:und
 @media (hover:hover){a.ov-impact-big:hover,a.ov-impact-link:hover{text-decoration:underline}}
 @media (pointer:coarse){a.ov-impact-big{display:flex;align-items:center;min-height:var(--hit);min-width:var(--hit)}}
 .ov-actions-row{display:flex;flex-wrap:wrap;gap:var(--s-2)}
-.ov-folded-wrap{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);overflow:hidden}
-.ov-folded>summary,.ov-det>summary{list-style:none;cursor:pointer}
-.ov-folded>summary::-webkit-details-marker,.ov-det>summary::-webkit-details-marker{display:none}
-.ov-folded>summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-3);padding:var(--s-3) var(--s-5);min-height:44px}
-.ov-folded-title{font-weight:var(--fw-semi)}
-.ov-folded-note{font-size:var(--fs-2);color:var(--muted)}
-.ov-folded ul{list-style:none;margin:0;padding:0 var(--s-5) var(--s-3)}
-.ov-folded li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s-1) var(--s-4);padding:var(--s-2) 0;border-top:1px solid var(--line);font-size:var(--fs-2)}
-.ov-folded-what{min-width:0;overflow-wrap:anywhere;color:var(--ink-2)}
-.ov-folded-what strong{color:var(--ink)}
-.ov-folded-detail{font-family:var(--mono);font-size:var(--fs-1);color:var(--muted)}
+.ov-det>summary{list-style:none;cursor:pointer}
+.ov-det>summary::-webkit-details-marker{display:none}
+.ov-threat-about>summary{font-size:var(--fs-2);color:var(--muted);min-height:var(--hit);display:flex;align-items:center}
+.ov-threat-about>p{margin:var(--s-2) 0 0}
 .ov-chev{flex:none;width:7px;height:7px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);transition:transform .15s var(--ease);margin:0 4px}
 details[open]>summary .ov-chev{transform:rotate(45deg)}
 @media (prefers-reduced-motion:reduce){.ov-chev{transition:none}}

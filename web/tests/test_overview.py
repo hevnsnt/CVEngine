@@ -630,8 +630,10 @@ class SummaryTests(Fixture):
         self.assertEqual(g['cve_ids'], ['CVE-2099-50', 'CVE-2099-51'])
         self.assertEqual(g['fix'], 'update PHP to 8.2.36 or 8.3.37.')
         self.assertEqual(g['badges'][0]['text'], '2 CVEs · CVSS 9.8')
-        self.assertEqual([f['product'] for f in data['threats']['folded']], ['Apache Roller'])
-        self.assertEqual(data['threats']['folded_note'], 'all added to CISA KEV this week')
+        # Apache Roller was added to KEV this week too, but no host here runs it: it is not listed, and nothing is said about it
+        self.assertEqual((data['threats']['folded'], data['threats']['folded_note']), ([], ''))
+        self.assertNotIn('Roller', json.dumps(data['threats']))
+        self.assertEqual(g['action'], 'Update PHP to 8.2.36 or 8.3.37 on these 2 hosts.')
         self.assertEqual(data['threats']['empty'], '')
         self.assertIn('match 2 of your hosts by version.', data['status']['sub'])
         self.assertIn('Two new known-exploited PHP flaws this week match 2 of your hosts by version.', data['status']['sub'])
@@ -642,7 +644,7 @@ class SummaryTests(Fixture):
         CVEEntry.objects.all().delete()
         data = self.build()
         self.assertEqual((data['threats']['groups'], data['threats']['folded']), ([], []))
-        self.assertEqual(data['threats']['empty'], 'No new KEV or critical CVEs this week.')
+        self.assertEqual(data['threats']['empty'], 'Nothing new this week affects your hosts.')
 
     def test_fix_first_and_the_status_from_the_ranking(self):
         data = self.build()
