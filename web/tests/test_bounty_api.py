@@ -219,7 +219,7 @@ class CatalogueTests(BountyBase):
             sync_bounty_catalogue.run(force=True)
         self.assertEqual(call(self.c, 'GET', B + 'status')[1]['loading'], {'requested': None, 'running': None})
         from cveFeed.models import AgentActivity
-        line = AgentActivity.objects.filter(message__startswith='Bug bounty catalogue').latest('id')
+        line = AgentActivity.objects.filter(message__startswith='Bug bounty catalog').latest('id')
         self.assertEqual(line.status, 'failed')
         self.assertIn('hackerone 3', line.message)
         self.assertIn('bugcrowd: the data host answered 503', line.message)

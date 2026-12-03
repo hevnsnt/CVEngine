@@ -523,7 +523,7 @@ ISSUE_TITLES = {
     'dkim_short_key': 'DKIM key of 1024 bits or less',
     'arc_short_key': 'ARC key of 1024 bits or less',
     'spf_too_many_lookups': 'SPF record needs too many DNS lookups',
-    'dmarc_report_unauthorized': 'DMARC reports go to a domain that has not authorised them',
+    'dmarc_report_unauthorized': 'DMARC reports go to a domain that has not authorized them',
     'portflood_many_ports': 'Host answers on an unusually large number of ports',
     'src_sourcemap_public': 'Source map served with the original sources',
     'bkt_takeover': 'Dangling storage reference: the bucket it points at does not exist',

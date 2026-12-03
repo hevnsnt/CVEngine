@@ -4,7 +4,7 @@ from cveFeed import source_versions
 
 
 class Command(BaseCommand):
-    help = ('Store every CPE Shodan\'s InternetDB handed discovery as a vsrc:shodan-idb reported reading labelled "vendor product" '
+    help = ('Store every CPE Shodan\'s InternetDB handed discovery as a vsrc:shodan-idb reported reading labeled "vendor product" '
             '(cveFeed.source_versions.shodan_reading: unversioned and operating system CPEs too), relabel the readings stored before, turn the '
             'technologies stored as a CPE or under its bare product name ("http server") into the reading they are, and correlate the hosts '
             'that moved. A dry run by default: --apply writes.')

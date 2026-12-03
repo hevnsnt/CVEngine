@@ -388,7 +388,7 @@ def report_partial(ctx, task_id, body):
     if task.kind not in STREAMED:
         raise ApiError(400, f'a {task.kind} task does not post partial results; report it once with POST sentinel/tasks/{task.pk}/result')
     if task.status != 'running' or not task.lease_expires_at or task.lease_expires_at < now:
-        raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired, it was cancelled, or its scan stopped)')
+        raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired, it was canceled, or its scan stopped)')
     if _scan_stopped(task):
         broker.expire(task, 'the scan was stopped')
         raise ApiError(409, 'the scan was stopped: stop the run')
@@ -412,7 +412,7 @@ def report_partial(ctx, task_id, body):
         refusal = address_guard.task_refusal(task, wait_for_unknown=False)
         if refusal and not getattr(refusal, 'unreadable', False):  # the domain itself now resolves into the do-not-scan list: the run ends here
             broker.expire(task, f'cancelled: {refusal}')
-            raise ApiError(409, f'the task was cancelled ({refusal}): stop the run')
+            raise ApiError(409, f'the task was canceled ({refusal}): stop the run')
         batch, _ = address_guard.filter_batch(task, batch)  # a batch about an excluded address is not stored (the address list is checked for every batch)
         batch = dns_crosscheck.screen_batch(task, batch)  # a resolution one Sentinel alone gives that would change a host is held, not stored (agentapi.dns_crosscheck)
     lease = min(now + broker.RUN_LEASE, (task.accepted_at or now) + broker.max_runtime(task))

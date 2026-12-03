@@ -42,7 +42,7 @@ EXAMPLES = [
      'what': 'Uses the same search as the Hosts page: wordpress 7.1 means the product and that version.'},
     {'ask': 'Explain CVE-2024-23897 and tell me which of my hosts it affects.', 'tools': ['get_cve', 'list_cve_matches'], 'writes': False,
      'what': 'Reads the CVE, its guidance and the matches on your hosts, with how sure each match is.'},
-    {'ask': "Summarise this week's threats for my organization.", 'tools': ['get_threat_digest'], 'writes': False,
+    {'ask': "Summarize this week's threats for my organization.", 'tools': ['get_threat_digest'], 'writes': False,
      'what': 'The same briefing the email reports send, with how many of your hosts each one reaches.'},
     {'ask': 'Show me the open findings on www.example.com and what each one means.', 'tools': ['list_findings', 'get_finding'], 'writes': False,
      'what': 'Each finding with its evidence, its heat and the AI triage reason.'},

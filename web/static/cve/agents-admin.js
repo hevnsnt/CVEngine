@@ -118,7 +118,7 @@ export async function agentsAdmin(panel) {
         { label: "Host", render: (t) => t.host },
         { label: "Work", render: (t) => `${t.kind} ${t.finding.cve || ""} (${t.mode})` },
         { label: "Why", cls: "full", render: (t) => t.reason },
-        { label: "", render: (t) => button("Cancel", async () => { await api("POST", `${AG}/projects/${t.project}/agent-tasks/${t.id}/cancel`, {}); toast("Task cancelled"); await load(); }, "btn ghost sm") },
+        { label: "", render: (t) => button("Cancel", async () => { await api("POST", `${AG}/projects/${t.project}/agent-tasks/${t.id}/cancel`, {}); toast("Task canceled"); await load(); }, "btn ghost sm") },
       ], unassignable.results));
     }
     output.append(el("h3", "", "Queued and running"));

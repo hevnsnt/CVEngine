@@ -9,7 +9,7 @@ gate bbot's trufflehog) is being done separately on `develop` for 1.3.2, and its
 
 ### Since the credential triage change (supersedes 5.2, 5.3 and 5.5, and the notes on `value_enc` and validating tasks below)
 
-cvENGINE checks and keeps the credentials it finds, for the defenders who run it on their own organisation. What
+cvENGINE checks and keeps the credentials it finds, for the defenders who run it on their own organization. What
 holds now is in [SECRETS.md](SECRETS.md); in short:
 
 - **Validation is on by default** for every project except a bug bounty one, with no project switch and no attestation, on **any Sentinel**
@@ -200,7 +200,7 @@ Existing safety machinery this plan reuses:
 
 ### 5.1 Detection (always on when the feature is on)
 
-- Kingfisher runs with `--no-validate --no-update-check`. As defence in depth, the run's proxy environment points at a closed local port
+- Kingfisher runs with `--no-validate --no-update-check`. As defense in depth, the run's proxy environment points at a closed local port
   (`HTTPS_PROXY=http://127.0.0.1:9`, `NO_PROXY=` empty), so any unexpected egress fails closed. A Sentinel CI test proves the no-validate run sends no
   packets (it runs in a network namespace with no route and must finish with exit code 0, 200 or 205).
 - The fetcher is the same bounded, anonymous GET the route check uses (no cookies or credentials, no redirects followed, pinned resolution, the SSRF floor,
@@ -213,7 +213,7 @@ Existing safety machinery this plan reuses:
 ### 5.2 Validation (as planned for 1.4: off by default, three locks; superseded, see the top of this document)
 
 1. **Project opt-in** `secrets_validation`. Only an Org Owner or App Admin can turn it on. The switch shows the attestation "the targets of this project and
-   the cloud and SaaS accounts behind them are ours, and we authorise read-only credential checks against them". Who accepted it and the attestation text are
+   the cloud and SaaS accounts behind them are ours, and we authorize read-only credential checks against them". Who accepted it and the attestation text are
    recorded in the audit log.
 2. **Gates.** A project in a bug-bounty engagement **never** validates, whatever its confirmation. Program rules almost always forbid using found
    credentials, and cvENGINE cannot read a program's exceptions reliably. `Gate.refusal(project, host)` must also pass for the host where the secret was found.
@@ -355,7 +355,7 @@ fails on any flag that is missing.
   `TOOLS` row for `ARG KINGFISHER_VERSION=([0-9.]+)` then.
 - **SBOM and notices.** The server image gets no Kingfisher, so `scripts/generate_sbom.py tools()` (which reads `web/Dockerfile`) does not list it. The
   component (`pkg:github/mongodb/kingfisher@v...`, hashes for amd64 and arm64) goes into the Sentinel image's SBOM when phase 2 publishes that image by
-  digest, and `THIRD-PARTY.md` gets an entry with the Apache-2.0 licence when the built-in scanner ships it.
+  digest, and `THIRD-PARTY.md` gets an entry with the Apache-2.0 license when the built-in scanner ships it.
 - **PyPI `kingfisher-bin` is not used.** It is a second supply path. One verified tarball per architecture is enough.
 - **Updates.** Through the normal pin bump and nothing else. `--no-update-check` is always passed, and `kingfisher self-update` is never called; the client
   refuses argv containing `self-update` or `revoke`.
@@ -434,7 +434,7 @@ ResourceRef                        # a resource a body points at
   secret.
 - **Kingfisher's own fingerprint is not stored.** It is an unkeyed XXH3-64 of the secret plus byte offsets (`docs/FINGERPRINT.md`). It is not useful as an
   identity across URLs, and it is a weak hash of the value.
-- **Normalisation.** Strip surrounding quotes and whitespace. An AWS pair is fingerprinted on the secret half, so the same pair seen with different key IDs is
+- **Normalization.** Strip surrounding quotes and whitespace. An AWS pair is fingerprinted on the secret half, so the same pair seen with different key IDs is
   still one secret.
 - **Migration.** One schema migration. There is no data migration of existing rows: S1's backfill command reads the existing `Vulnerability` and `RouteAuth`
   rows lazily.
@@ -507,7 +507,7 @@ When the inventory has the secret, `scoring` reads the worst open `SecretFinding
 - **Scope.** Every reference passes `bucket_scan`'s existing rules plus `Gate`. A resource on a non-storage host (an arbitrary URL in a bundle) is **not**
   fetched. It is recorded as a `ResourceRef(kind='url')` for the person to look at, never followed.
 
-## 10. Rule customisation
+## 10. Rule customization
 
 - **Custom rules** (App Admin, instance-wide; per-project in 1.5). Kingfisher YAML is stored server-side (≤ 64 KB) and checked in Python against a strict
   subset of the schema (`docs/RULES.md` §1: `name`, `id` under `custom.`, `pattern`, `min_entropy`, `confidence`, `keywords`, `examples`; **no
@@ -537,7 +537,7 @@ When the inventory has the secret, `scoring` reads the worst open `SecretFinding
 - **The secret in a side panel.** `static/cve/secret-panel.js` opens one secret from the Secrets list, from a score line on the dashboard or the host
   page, and from `/secrets/?open=<id>`. It says, in plain words: what was found (the provider's kind, its class in words and what anyone who reads it can do
   with it); where (every place, the full URL as a link that opens the page in a new tab, the line, how it was found: Kingfisher scan or route read, and
-  the masked text around the match); why it is rated so (the severity basis, whether the rule is in the catalogue, whether a validation checked it); how
+  the masked text around the match); why it is rated so (the severity basis, whether the rule is in the catalog, whether a validation checked it); how
   many other places serve it; first and last seen, status and assignee; and how to fix it (one paragraph per class: S rotate at the provider and move the
   call server-side, P restrict by referrer and API at the provider, I review, then the provider's own remediation). A person decides with *Mark as
   intended public key*, *Mark false positive*, *Accept risk* or *Assign* (all audited).
@@ -570,7 +570,7 @@ Sizes are rough added lines including tests.
 
 | PR | Content | Size | Risk |
 |---|---|---|---|
-| **S0** Stop leaking secrets (two halves) | **S0a**, being done separately on `develop` for 1.3.2 and not part of this branch's work: (a) `cveFeed/secrets_redact.py`: a value redactor built from `sensitive.PATTERNS` plus about 25 common formats, applied in `describe_vulnerability` to `extracted_results` and `description`, and in `_triage_clean` as defence in depth; token-template and bbot secret findings send `{provider, kind, masked}` only. (c) bbot deep mode: trufflehog excluded (`-em trufflehog`) or run only under the gates, until this plan replaces it (G3). **S0b**, at-rest masking, planned for 1.3.3 or 1.4: (b) mask `extracted_results`, `description` and the response body of token and bbot-secret findings at save time, plus a one-off management command that masks existing rows; (d) `how_found`, report and bounty-draft use masked values. S0b and the save-time masking of 8.3 are the same helper: whichever lands first owns it. | ~400 | Low. Masking a stored value cannot be undone: the command runs only with `--apply`, after a dry run |
+| **S0** Stop leaking secrets (two halves) | **S0a**, being done separately on `develop` for 1.3.2 and not part of this branch's work: (a) `cveFeed/secrets_redact.py`: a value redactor built from `sensitive.PATTERNS` plus about 25 common formats, applied in `describe_vulnerability` to `extracted_results` and `description`, and in `_triage_clean` as defense in depth; token-template and bbot secret findings send `{provider, kind, masked}` only. (c) bbot deep mode: trufflehog excluded (`-em trufflehog`) or run only under the gates, until this plan replaces it (G3). **S0b**, at-rest masking, planned for 1.3.3 or 1.4: (b) mask `extracted_results`, `description` and the response body of token and bbot-secret findings at save time, plus a one-off management command that masks existing rows; (d) `how_found`, report and bounty-draft use masked values. S0b and the save-time masking of 8.3 are the same helper: whichever lands first owns it. | ~400 | Low. Masking a stored value cannot be undone: the command runs only with `--apply`, after a dry run |
 | **S1** Inventory core | Models (§7), migration, tenancy entries, `secrets_catalog`, fingerprint key, severity engine, feeders from D1 (route `_persist`), D3 (nuclei token templates) and D4 (bbot), backfill command, scoring change (8.2) | ~1,300 | Medium: scoring changes host heat; a release note is needed |
 | **S2** Inventory UI, REST, MCP and search | §11, without the validate endpoint | ~900 | Low |
 
@@ -600,7 +600,7 @@ Sizes are rough added lines including tests.
 - **Pure.**
   - Catalog mapping for every rule ID in the pinned bundle: known or "uncatalogued", never a crash.
   - Masking (never more than prefix + 4; a PEM shows its header only).
-  - Normalisation and HMAC, including that the fingerprint survives a field-key rotation.
+  - Normalization and HMAC, including that the fingerprint survives a field-key rotation.
   - The severity table.
   - `secrets_redact` over the Kingfisher rules' own `examples` as test vectors: no vector may survive in a triage payload, a `how_found`, an export or an
     MCP answer.
@@ -652,7 +652,7 @@ Sizes are rough added lines including tests.
   - the fingerprint includes offsets, and the default dedup drops paths;
   - the release tarballs for linux x64 and arm64 with the `gh attestation verify` procedure;
   - the Google API key validator endpoints (`identitytoolkit getProjectConfig`, the Gemini `models` list) in `generated/rules/betterleaks.yml`.
-- **From the coordinator (not re-counted here):** about 1,051 rules, about 516 with live validation, the Apache-2.0 licence, and that MongoDB maintains it.
+- **From the coordinator (not re-counted here):** about 1,051 rules, about 516 with live validation, the Apache-2.0 license, and that MongoDB maintains it.
 - **Assumptions:**
   - the reason for exactly 4 rows;
   - which nuclei pass produced them;

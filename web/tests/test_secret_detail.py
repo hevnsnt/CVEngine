@@ -134,7 +134,7 @@ class DetailApi(Base):
         self.assertIn('call the provider as you', ex['abuse'])
         self.assertIn('Rotate it at the provider', ex['how_to_fix'])
         self.assertIn('move the call', ex['how_to_fix'])
-        self.assertIn('not in the secrets catalogue', ex['catalogue'])
+        self.assertIn('not in the secrets catalog', ex['catalogue'])
         self.assertIn('medium severity', ex['catalogue'])
         self.assertIn('uncatalogued secret', ex['rating'])
         self.assertEqual(ex['validated']['done'], False)
@@ -150,7 +150,7 @@ class DetailApi(Base):
         g = secrets_api.get_secret(self.ctx(self.member), self.project.slug, google.pk)['explain']
         j = secrets_api.get_secret(self.ctx(self.member), self.project.slug, jwt.pk)['explain']
         self.assertIn('Restrict it at the provider', g['how_to_fix'])
-        self.assertIn('is in the secrets catalogue', g['catalogue'])
+        self.assertIn('is in the secrets catalog', g['catalogue'])
         self.assertIn('Review it', j['how_to_fix'])
 
     def test_a_place_without_context_says_why_and_a_validated_secret_says_so(self):

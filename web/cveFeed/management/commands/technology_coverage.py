@@ -21,7 +21,7 @@ class Command(BaseCommand):
             "than one vendor's products, and the names that are not software (read-only).")
 
     def add_arguments(self, parser):
-        parser.add_argument("--seed", help="a CVE seed file (.jsonl.gz) to read instead of the stored catalogue")
+        parser.add_argument("--seed", help="a CVE seed file (.jsonl.gz) to read instead of the stored catalog")
         parser.add_argument("--names", help="a JSON file of technology names to read instead of the current hosts")
         parser.add_argument("--project", help="only this project's hosts (a slug)")
         parser.add_argument("--limit", type=int, default=tech_coverage.DEFAULT_LIMIT, help="rows per list (default 50, at most 500)")
@@ -57,7 +57,7 @@ class Command(BaseCommand):
     def _text(self, r):
         w = self.stdout.write
         cat = r["catalogue"]
-        w(f"catalogue: {cat['cves']} CVEs, {cat['affected_entries']} affected entries, {cat['vendor_products']} vendor:product pairs")
+        w(f"catalog: {cat['cves']} CVEs, {cat['affected_entries']} affected entries, {cat['vendor_products']} vendor:product pairs")
         w(f"names: {r['names']} ({r['host_sightings']} host sightings); connected {r['connected_names']} "
           f"({r['connected_host_sightings']} host sightings); operating systems left to the host's own report: {r['os_sightings']}")
         w(f"\nUnmatched ({r['unmatched_count']}): names that reach no CVE record")
