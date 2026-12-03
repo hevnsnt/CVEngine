@@ -8,6 +8,7 @@ when the database cuts a batch off, and never holds a lock a Sentinel's claim wa
 import json
 import threading
 import time
+from datetime import timedelta
 from unittest import mock
 
 from django.contrib.auth.models import User
@@ -80,6 +81,21 @@ class StartTests(Base):
         # asking again queues the job again (how a deletion left part way is finished) and writes no second start entry
         self.start(self.a1)
         self.assertEqual((self.queued[-1], AuditLog.objects.filter(action='project.delete.start').count()), (('project', self.a1.pk), 1))
+
+    def test_no_sweep_starts_work_for_a_project_being_deleted(self):
+        from cveFeed import conductor
+        from cveFeed.bounty_gate import Gate
+        Domain.objects.filter(project__in=(self.a1, self.b1)).update(discovery_mode=Domain.DISCOVERY_STANDARD)
+        later = timezone.now() + timedelta(days=365)  # every target is due
+
+        def due():
+            return set(Domain.objects.filter(pk__in=conductor.next_targets(10, now=later)).values_list('project_id', flat=True))
+        self.assertTrue({self.a1.pk, self.b1.pk} <= due(), due())
+        self.start(self.a1)
+        self.assertIn(self.a1.pk, conductor.bounty_blocked_projects())  # the set every unattended sweep skips
+        self.assertTrue(Gate().project_blocked(self.a1.pk))
+        self.assertNotIn(self.a1.pk, due())
+        self.assertIn(self.b1.pk, due())
 
     def test_only_an_admin_of_its_organization_may_delete_it_and_the_name_must_match(self):
         with self.assertRaises(admin_api.AdminError) as wrong:

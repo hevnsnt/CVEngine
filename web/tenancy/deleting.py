@@ -3,7 +3,9 @@
 ``roles.allowed_project_ids`` takes these ids out of every user's set, App Admins included (whose set is otherwise "everything"), so a project
 an administrator deleted leaves every page, count and All projects view at once, while its rows are still being removed. The list is written
 when a deletion starts and when it ends, and again at the start of every run of the job, so a cache that was cleared is filled again within
-minutes; until then a cleared cache shows the rows that are left, and nothing is scanned for them either way (``dashboard.models.LiveProjectManager``).
+minutes. Until then a cleared cache shows the rows that are left and lets the sweeps queue work for them again; project reads through
+``dashboard.models.LiveProjectManager`` (Sentinel scopes, pickers) leave them out either way. The sweeps skip every id here through
+``cveFeed.conductor.bounty_blocked_projects``.
 """
 import logging
 
