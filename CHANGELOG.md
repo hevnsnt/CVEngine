@@ -7,6 +7,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Fixed
 
 - **This week's threats covers seven days.** The Overview's threats subtitle joined its dates with a dash and named eight calendar days (Nov 26 to Dec 3), and the digest counted KEV additions from all eight. It now covers seven days ending today and reads "Nov 27 to Dec 3", and a test keeps dashes out of the Overview's date ranges.
+- **American English in every screen, message and doc.** Text people read now uses American spelling. Changed strings include: on the Bug bounty pages "Program catalog", "Load the catalog" and "Loading the catalog now"; in Settings "Accent color" and "Heading color", and the toasts "Approval canceled", "Task canceled" and "waiting task(s) canceled"; on the AI model page "CVEngine recognizes the provider" and "Not a recognized key format"; the Overview map label "colored by its worst threat"; the sign-in error "The sign-in was canceled or refused at your provider"; a Sentinel task's outcome "canceled by an administrator"; and in finding, report and API text: catalog, behavior, license, recognize, organization, labeled, authorized, summarize, enroll, analyze, program, artifacts, neighboring and favor. Stored values keep their spelling (the task status `cancelled`, the task error `cancelled by a person`, the evidence value `behaviour`), as do module, setting and route names. A guard test (tests/test_american_english.py) fails on British spellings in user-visible text.
 
 ## v1.5.2 (2026-12-02)
 

@@ -610,7 +610,7 @@ function openOrgExcludedAddresses(o) {
     body.append(field("Address or network", cidr), field("Note", note));
     async function add(confirm_broad) {
       const r = await api("POST", `${A}/orgs/${o.id}/excluded-addresses`, { cidr: cidr.value, note: note.value, confirm_broad });
-      toast(r.cancelled_tasks ? `Added; ${r.cancelled_tasks} waiting task(s) cancelled` : "Added");
+      toast(r.cancelled_tasks ? `Added; ${r.cancelled_tasks} waiting task(s) canceled` : "Added");
       cidr.value = "";
       note.value = "";
       draw();

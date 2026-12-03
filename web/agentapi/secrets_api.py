@@ -146,8 +146,8 @@ def _explain(row, kind):
             'how_to_fix': words['fix'],
             'provider_fix': '' if kind.remediation == catalog._ROTATE else kind.remediation,  # the generic text says what 'how_to_fix' already says
             'rating': (f'{row.severity_basis[:1].upper() + row.severity_basis[1:].rstrip(".")}.' if row.severity_basis else ''),
-            'catalogue': ((f'The rule ({rules}) is in the secrets catalogue, so it is rated by what it is.' if row.catalogued else
-                           f'The rule ({rules}) is not in the secrets catalogue. Until a person reviews it, it is treated as a server secret of medium '
+            'catalogue': ((f'The rule ({rules}) is in the secrets catalog, so it is rated by what it is.' if row.catalogued else
+                           f'The rule ({rules}) is not in the secrets catalog. Until a person reviews it, it is treated as a server secret of medium '
                            'severity: mark it as an intended public key if it is meant to be public, or a false positive if it is not a secret.')),
             'validated': ({'done': True, 'words': f'Checked with its provider: "{row.validation_outcome.replace("_", " ")}".'} if row.validation_outcome
                           else {'done': False, 'words': 'Not confirmed by its provider yet: it is checked at the next secrets scan of a host that serves it.'})}

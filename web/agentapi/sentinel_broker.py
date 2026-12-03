@@ -2570,7 +2570,7 @@ def accept_task(ctx, task_id):
     won = SentinelTask.objects.filter(pk=task.pk, agent=agent, status='claimed', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:
-        raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was cancelled)')
+        raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was canceled)')
     task.refresh_from_db()
     audit.record(ctx.user, 'sentinel.task.accept', _target(task), org=task.project.org_id, task_id=task.pk, trace_id=task.trace_id, agent_id=agent.pk,
                  agent=agent.name)
@@ -3784,7 +3784,7 @@ def report_result(ctx, task_id, body):
                 return {'task': task_brief(task), 'duplicate': True, 'late': True}
             return {'task': task_brief(task), 'duplicate': True}
         if task.status not in ('claimed', 'running') or not task.lease_expires_at or (task.lease_expires_at < now and not scan_control.in_update_grace(now)):
-            raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was cancelled)')
+            raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was canceled)')
         try:
             result = clean_result(task.kind, body, task)
             if task.kind in sentinel_contract.STREAMED:
@@ -4365,7 +4365,7 @@ def task_outcome(task):
     if task.status == 'expired' and error.startswith(RELEASED.lower()):
         return 'released by the Sentinel'  # first: what follows is the Sentinel's own text, never read for anything else
     if 'cancelled by a person' in error:
-        return 'cancelled by an administrator'
+        return 'canceled by an administrator'
     if task.status == 'expired':
         if 'released' in error:
             return 'released by the Sentinel'

@@ -111,7 +111,7 @@ SENTINEL_TASK = register(Machine(
         TASK_RUNNING: ('running', 'Running', 'The Sentinel accepted it and keeps its lease with heartbeats.'),
         TASK_DONE: ('done', 'Done', 'The Sentinel reported a result and it was filed.'),
         TASK_FAILED: ('failed', 'Failed', 'The Sentinel reported an error, or its result was rejected or dropped; the error says why.'),
-        TASK_EXPIRED: ('expired', 'Expired', 'Nobody finished it: not taken in time, lost, cancelled or taken back (the error says which). '
+        TASK_EXPIRED: ('expired', 'Expired', 'Nobody finished it: not taken in time, lost, canceled or taken back (the error says which). '
                                              'Only a late result for a lost task can still be filed.'),
     },
     moves={

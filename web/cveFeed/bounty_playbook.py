@@ -54,7 +54,7 @@ PLAYBOOK = {
              "profile field allows script execution on profile view\". Bugcrowd's: \"Remote File Inclusion in Resume Upload Form allows remote code "
              "execution\", not \"RFI Injection found\".",
              "Steps to reproduce: numbered, with URLs, affected parameters and the user role needed.",
-             "Expected versus actual behaviour: state both.",
+             "Expected versus actual behavior: state both.",
              "Impact: what an attacker could do, to whom, and how. Bugcrowd asks for a documented attack scenario.",
              "Supporting material: screenshots, a recording, a request and response, a proof of concept script.",
              "Suggested fix is welcome and optional (HackerOne).",

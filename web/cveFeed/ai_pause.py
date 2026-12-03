@@ -30,7 +30,7 @@ def resume_text(message):
 
 def _detail(message, resume):
     when = f' The provider says access returns {resume}.' if resume else ' The message names no resume date.'
-    return ('The AI provider refused the AI reviewer\'s calls: its usage limit for this organisation is reached, so no AI work runs until the limit '
+    return ('The AI provider refused the AI reviewer\'s calls: its usage limit for this organization is reached, so no AI work runs until the limit '
             f'is raised or resets.{when} Refused calls are not billed and do not count as failed attempts; the reviewer retries every few hours.\n'
             f'Provider message: {str(message)[:MESSAGE_MAX]}')
 

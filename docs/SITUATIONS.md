@@ -23,7 +23,7 @@ One **host** of a project together with everything open on it that needs a perso
 How high hygiene is read from the data (`cveFeed/situations.py`):
 
 - *Certificates*: the `tls_expired` and `tls_expiring` checks at high severity or worse. That is how the hygiene sweep rates a certificate that has expired or has under 7 days left; the hygiene rating lowers an expired certificate of a development host and one served by a vendor's own endpoint, and those stay **Minor**, as do certificates with a week or more left.
-- *Spoofable mail*: `dmarc_missing` at high severity (the domain receives mail and has no DMARC record), or `spf_allow_all` (an SPF record that ends in `+all` and so authorises every sender). A DMARC policy of `p=none`, a soft-fail or neutral SPF and a missing SPF with a DMARC policy in place are **Minor**.
+- *Spoofable mail*: `dmarc_missing` at high severity (the domain receives mail and has no DMARC record), or `spf_allow_all` (an SPF record that ends in `+all` and so authorizes every sender). A DMARC policy of `p=none`, a soft-fail or neutral SPF and a missing SPF with a DMARC policy in place are **Minor**.
 - *Dangling DNS*: a dangling-NS or dangling-CNAME finding that the dangling-DNS check rated high or critical, which means its target is one anyone can claim ([the rating](PIPELINE.md)), is **Proven**: the check observed it. A stale record nobody can claim stays **Exposed**.
 - *Secrets*: every exposed secret that counts is at least this high; one whose validation showed it live, rated high or critical, is **Proven**.
 

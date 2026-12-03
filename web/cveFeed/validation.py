@@ -1036,12 +1036,12 @@ def _file_doubt(scan, key, product, where):
     if key in (scan.get('unplaceable') or []):
         return f'{where} carries {product} code whose version cannot be told'
     if scan.get('overflow'):
-        return f'{where} has more library banners or licence blocks than the read keeps'
+        return f'{where} has more library banners or license blocks than the read keeps'
     blocks = [b for b in scan.get('blocks') or [] if not rules_out(key, b)]
     if scan.get('blocks_more'):
-        blocks = blocks or ['more licence blocks than the read keeps']
+        blocks = blocks or ['more license blocks than the read keeps']
     if blocks:
-        return f'{where} has a licence block no rule names, which may be a {product} copy ("{(blocks or ["..."])[0][:80]}")'
+        return f'{where} has a license block no rule names, which may be a {product} copy ("{(blocks or ["..."])[0][:80]}")'
     if scan.get('loaders'):
         return f'{where} loads scripts at run time ({", ".join(scan["loaders"][:3])}), which the read does not see'
     return ''

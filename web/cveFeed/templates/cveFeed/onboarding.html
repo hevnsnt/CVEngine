@@ -11,7 +11,7 @@
   <div id="ai-usage" aria-live="polite"></div>
   <details class="card ai-connection-form"><summary>Change model connection</summary>
   {% else %}
-  <p class="sub">Paste an API key and CVEngine recognises the provider, checks the key works and turns on AI confirmation, storing the key in the database and never showing it again.</p>
+  <p class="sub">Paste an API key and CVEngine recognizes the provider, checks the key works and turns on AI confirmation, storing the key in the database and never showing it again.</p>
   {% endif %}
   <form class="card" id="f" style="margin-top:24px" autocomplete="off">
     {% csrf_token %}
@@ -81,7 +81,7 @@ key.addEventListener('input', function () {
   t = setTimeout(function () {
     if (!key.value.trim()) { prov.dataset.auto = ''; loader.ask(true); return; }
     post('/cve/api/setup/detect', {key: key.value}).then(function (r) { return r.json(); }).then(function (d) {
-      det.textContent = d.provider ? 'Looks like an ' + NAMES[d.provider] + ' key.' : d.ambiguous ? 'More than one vendor issues keys like this one: choose the provider below, the key is sent only there.' : 'Not a recognised key format. Choose a provider below.';
+      det.textContent = d.provider ? 'Looks like an ' + NAMES[d.provider] + ' key.' : d.ambiguous ? 'More than one vendor issues keys like this one: choose the provider below, the key is sent only there.' : 'Not a recognized key format. Choose a provider below.';
       prov.dataset.auto = d.provider || '';
       loader.ask(false);
     });
