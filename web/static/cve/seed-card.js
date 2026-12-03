@@ -1,4 +1,5 @@
 // Settings > AI model > CVE catalog seed: create a seed file, download it, import one. App Admin only (the API enforces it).
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { expiry, jobLine, stats, withheld } from "/staticfiles/cve/seed-card-logic.js";
 
 const POLL_MS = 2000;
@@ -97,8 +98,8 @@ export function seedCard({ el, api, toast, card, csrf, apiBase, initial }) {
       /* empty */
     }
     if (!res.ok) {
-      importLine.textContent = data.error || `The upload failed (${res.status}).`;
-      throw new Error(data.error || `The upload failed (${res.status})`);
+      importLine.textContent = apiErrorText(data, res.status);
+      throw new Error(apiErrorText(data, res.status));
     }
     status = data;
     seedInput.value = manifestInput.value = "";

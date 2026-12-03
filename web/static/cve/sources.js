@@ -1,6 +1,7 @@
 // Code and storage: the Targets page tab for a project's connected sources (docs/SOURCES.md). Code hosts, trackers, registries and buckets
 // the secrets scan reads, each with the identity and scopes its provider reported. A credential is typed once into the Add source dialog and
 // never shown again: the API returns only its mask. DOM is built with textContent only.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { api, badge, csrfToken, dialog, el, field, selectOf, shortDate, table, text, toast, whatIs } from "/staticfiles/cve/ui.js";
 import { addBody, credentialInput, expiryWords, identityLine, scanLine, scopesLine, stateOf } from "/staticfiles/cve/sources-logic.js";
 
@@ -141,7 +142,7 @@ export async function sourcesPage(mount, { slug, base }) {
           headers: { "Content-Type": "application/octet-stream", "X-CSRFToken": csrfToken(), "X-File-Name": file.name.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) },
         });
         const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+        if (!r.ok) throw new Error(apiErrorText(data, r.status));
         toast(`Uploaded ${data.upload.name}`);
         load();
       } catch (err) {

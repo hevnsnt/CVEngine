@@ -1,5 +1,6 @@
 // One-click report (PDF or CSV, of a project or an organization). The server builds it in the background; this asks, polls, then downloads it through the authenticated API
 // route (the file is private to the person who asked and expires after 24 hours). Nothing is built in the browser.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { api, el, toast } from "/staticfiles/cve/ui.js";
 
 const POLL_MS = 2000;
@@ -9,8 +10,8 @@ const WORDS = { queued: "Queued…", running: "Building the report…" };
 export async function save(url, filename) {
   const res = await fetch(url, { credentials: "same-origin" });
   if (!res.ok) {
-    let message = `Download failed (${res.status})`;
-    try { message = (await res.json()).error || message; } catch (_) { /* not JSON */ }
+    let message = `Download failed: ${apiErrorText({}, res.status)}`;
+    try { message = apiErrorText(await res.json(), res.status); } catch (_) { /* not JSON */ }
     throw new Error(message);
   }
   const href = URL.createObjectURL(await res.blob());

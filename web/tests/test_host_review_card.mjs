@@ -247,10 +247,10 @@ test('the project mode is in a closed disclosure at the foot, for administrators
 
 test('a card that cannot read the review says so', async () => {
   calls.length = 0;
-  answers = {[`GET ${BASE}/hosts/9/review`]: {status: 500, body: {error: 'boom'}}};
+  answers = {[`GET ${BASE}/hosts/9/review`]: {status: 500, body: {error: 'The review store is offline.'}}};
   const card = hostReviewCard({base: BASE, hostId: 9});
   await new Promise((r) => setImmediate(r));
-  assert.match(card.textContent, /could not be read\.boom/);
+  assert.match(card.textContent, /could not be read\.The review store is offline\./);
 });
 
 const decides = () => finding({finding: {type: 'match', id: 8}, link: '/cve/p/vulns/#match-8', title: 'CVE-2099-8', verdict: 'false_positive', summary: 'false_positive', outcome: 'held',
