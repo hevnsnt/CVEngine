@@ -6,7 +6,7 @@ The **Bug bounty** page helps you find programs, check what is in scope, work th
 
 - An **App Admin** (a Django superuser) always can.
 - Anyone else only after an App Admin authorizes them: **Administration, People, Manage, Authorize bug bounty**. The role does not matter, and an organization admin cannot authorize anyone. An authorized audit user can read but not change anything.
-- The grant is `PUT /cve/api/admin/users/<id>/bug-bounty` with `{"enabled": true}`, App Admins only (409 for an App Admin, who always has access). Grants and withdrawals are audit logged, as are catalogue refreshes, engagements, policy acknowledgements, imports, submissions, and credential changes. Withdrawing access takes effect on the next request.
+- The grant is `PUT /cve/api/admin/users/<id>/bug-bounty` with `{"enabled": true}`, App Admins only (409 for an App Admin, who always has access). Grants and withdrawals are audit logged, as are catalog refreshes, engagements, policy acknowledgements, imports, submissions, and credential changes. Withdrawing access takes effect on the next request.
 
 It is gated because the feature sends data to outside platforms, and a report and a platform account belong to a person.
 
@@ -18,7 +18,7 @@ Set `CVENGINE_BOUNTY=0` (also `false`, `no` or `off`) in `.env` to turn the whol
 - The Bug bounty column and the Authorize bug bounty button leave **Administration, People**, and `PUT /cve/api/admin/users/<id>/bug-bounty` answers 404.
 - No engagement can be created, so no project joins the Bug Bounty organization.
 - `bugbounty_enabled` reads `false` in the account page's API, the admin user list and the agent API's `me` answer (REST and MCP).
-- The program catalogue is never fetched, as with `CVENGINE_BOUNTY_CATALOGUE=0`.
+- The program catalog is never fetched, as with `CVENGINE_BOUNTY_CATALOGUE=0`.
 
 Turning it off hides and refuses; it deletes nothing. Stored programs, engagements and reports stay, and a project that already has an engagement keeps every scan limit this page describes (program scope, automated testing only after it is confirmed, no secret validation), so turning the feature off never widens what a scan may touch. Set the variable back to `1`, or remove it, to bring the feature back.
 
@@ -39,9 +39,9 @@ Turning it off hides and refuses; it deletes nothing. Stored programs, engagemen
 
 [bounty-targets-data](https://github.com/arkadiyt/bounty-targets-data) (MIT) publishes one JSON file per platform from the platforms' public program pages. cvENGINE reads them from `raw.githubusercontent.com` with an ETag, and nothing about your targets or findings is sent. The Bugcrowd taxonomy is bundled from [bugcrowd/vulnerability-rating-taxonomy](https://github.com/bugcrowd/vulnerability-rating-taxonomy).
 
-- Nothing is fetched until someone with access presses **Load the catalogue** once, which runs on the CVE feed worker. After that the `sync_bounty_catalogue` task runs hourly. The refresh button has a 5 minute cooldown.
+- Nothing is fetched until someone with access presses **Load the catalog** once, which runs on the CVE feed worker. After that the `sync_bounty_catalogue` task runs hourly. The refresh button has a 5 minute cooldown.
 - `CVENGINE_BOUNTY_CATALOGUE=0` turns the fetch off completely.
-- A file that does not parse, is empty, is over 120 MB, or holds under half the stored programs is refused, and the stored catalogue stays.
+- A file that does not parse, is empty, is over 120 MB, or holds under half the stored programs is refused, and the stored catalog stays.
 - The data holds public programs only.
 
 ## How scope is matched

@@ -808,7 +808,7 @@ def sync_bounty_catalogue(platforms=None, force=False):
     if not force and not BountySource.objects.filter(last_changed__isnull=False).exists():
         return {'status': 'not loaded yet'}
     cache.set(CATALOGUE_RUNNING, timezone.now().isoformat(), 1800)
-    entry = activity.log('feed', 'Loading the bug bounty program catalogue (bounty-targets-data)', status='running') if force else None
+    entry = activity.log('feed', 'Loading the bug bounty program catalog (bounty-targets-data)', status='running') if force else None
     try:
         results = bounty_data.sync_all(platforms)
     finally:
@@ -817,7 +817,7 @@ def sync_bounty_catalogue(platforms=None, force=False):
     failed = [r for r in results if r.get('status') == 'error']
     summary = ', '.join(f"{r['platform']} {r.get('programs', 0)}" if r.get('status') == 'updated' else f"{r['platform']} {r['status']}"
                         for r in results)
-    activity.settle(entry, 'failed' if failed else 'done', message=f'Bug bounty catalogue: {summary}'
+    activity.settle(entry, 'failed' if failed else 'done', message=f'Bug bounty catalog: {summary}'
                     + (''.join(f"; {r['platform']}: {r.get('error', '')}" for r in failed)))
     return results
 

@@ -275,7 +275,7 @@ class LibraryOutcomeTests(unittest.TestCase):
 		self.assertIn(STAYS_OPEN, clean['summary'])
 		other = self.outcome(pages, params=params, scanned={boot: whole('4.6.0', key='bootstrap', blocks=['/*! popper v1 (c) someone'])})
 		self.assertEqual(other['status'], 'observed')
-		self.assertIn('licence block', other['summary'])
+		self.assertIn('license block', other['summary'])
 
 
 class Base(TestCase):

@@ -135,7 +135,7 @@ def callback(request):
         throttle.count(key, FAIL_WINDOW)  # no audit row: anyone can open this address, and a row per visit would flood the log
         return _failed(request, 'This sign-in link has expired or was not started here. Start again from the sign-in page.')
     if request.GET.get('error'):
-        return _failed(request, 'The sign-in was cancelled or refused at your provider.')
+        return _failed(request, 'The sign-in was canceled or refused at your provider.')
     code = request.GET.get('code', '')
     if not code:
         return _failed(request, 'Your provider did not return a sign-in code. Start again from the sign-in page.')

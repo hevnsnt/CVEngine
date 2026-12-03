@@ -95,7 +95,7 @@ async function overviewTab(panel) {
     if (attn.length) { const c = card("Needs attention"); attn.forEach((a) => c.append(para(a, "msg busy"))); panel.insertBefore(c, panel.firstChild); }
     panel.append(card("Reports", para("Every report in this project, with or without a program."), tiles));
   }
-  const cat = card("Program catalogue");
+  const cat = card("Program catalog");
   cat.append(para(`Public scope data for ${Object.values(PLATFORMS).join(", ")}, from ${status.source}. It is read from raw.githubusercontent.com; nothing about you or your targets is sent.`));
   const t = table(
     [
@@ -111,7 +111,7 @@ async function overviewTab(panel) {
   status.catalogue.filter((c) => c.error).forEach((c) => cat.append(para(`${c.label}: ${c.error}`, "msg err")));
   const progress = para("", "msg busy");
   progress.hidden = true;
-  cat.append(progress, row(button(loaded ? "Refresh now" : "Load the catalogue", async () => {
+  cat.append(progress, row(button(loaded ? "Refresh now" : "Load the catalog", async () => {
     await api("POST", `${API}/catalogue/refresh`, {});
     toast("Queued. The table fills in when the load finishes.");
     watchLoad(panel, progress, Date.now());
@@ -123,7 +123,7 @@ async function overviewTab(panel) {
     const steps = document.createElement("ol");
     steps.className = "steps";
     [
-      ["Load the catalogue", "Above. It is public scope data; nothing about you is sent."],
+      ["Load the catalog", "Above. It is public scope data; nothing about you is sent."],
       ["Programs", "Find one that pays and lists scope you can test."],
       ["Work it", "Read the policy, record that you did, import the scope as targets."],
       ["Reports", "Draft from a finding, fix what the checks flag, send."],
@@ -297,7 +297,7 @@ async function programsTab(panel) {
     const res = await get("programs", { ...state, page: Math.floor(all.length / 25) + 1 });
     all = all.concat(res.results);
     list.textContent = "";
-    if (!res.count) { list.append(para("No program matches. If the catalogue is empty, load it on the Overview tab.", "msg busy")); return; }
+    if (!res.count) { list.append(para("No program matches. If the catalog is empty, load it on the Overview tab.", "msg busy")); return; }
     list.append(table(programColumns(), all), pager(all.length, res.count, () => load(false)));
   }
   panel.append(programFilters(state, (v) => { Object.assign(state, v); load(true); }), list);
@@ -384,7 +384,7 @@ async function changesTab(panel) {
     if (r.count > r.results.length) list.append(para(`Showing the first ${r.results.length} of ${r.count}. Narrow the filters to see the rest.`));
   }
   [days, kind, plat, pays, mine].forEach((s) => s.addEventListener("change", load));
-  panel.append(para("What changed in programs' scope since the catalogue was first loaded. New scope has had the least testing."), row(days, kind, plat, pays, mine), list);
+  panel.append(para("What changed in programs' scope since the catalog was first loaded. New scope has had the least testing."), row(days, kind, plat, pays, mine), list);
   await load();
 }
 
@@ -656,7 +656,7 @@ function watchLoad(panel, progress, since, first) {
   const show = (loading) => {
     progress.hidden = false;
     const waited = Math.round((Date.now() - since) / 1000);
-    progress.textContent = loading.running ? "Loading the catalogue now…"
+    progress.textContent = loading.running ? "Loading the catalog now…"
       : waited > 120 ? `Queued ${Math.round(waited / 60)} minutes ago and not started yet. The load runs on the CVE feed worker: it starts when that worker is free, and waits while scanning is paused. Administration, Scheduler detail shows the workers and queues.`
       : "Queued; waiting for a worker to pick it up…";
   };

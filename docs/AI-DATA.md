@@ -63,7 +63,7 @@ The host's own name, domain and CNAME are replaced with `[host]`. Tailscale name
   - It runs on every queued job (`ai_jobs._clean_parts`), on the finding review packet and on the operations snapshot.
   - It also runs on answers, except for template validation.
 - **Host names.** The host's own names are replaced in every finding field, host context string and earlier check summary.
-- **Injection defences.** Scanned-host text is strictly cleaned, cut and fenced, and instructions aimed at an AI are stripped and flagged (`triage.strip_instructions`, `injection_guard`).
+- **Injection defenses.** Scanned-host text is strictly cleaned, cut and fenced, and instructions aimed at an AI are stripped and flagged (`triage.strip_instructions`, `injection_guard`).
 - **No prompts kept.**
   - Prompts and answers are not logged.
   - An `AIJob` keeps its question only until it is answered. An unanswered job is deleted 30 days after it ends.

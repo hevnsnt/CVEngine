@@ -179,14 +179,14 @@ def evaluate(domain, found, known, policy, served, now=None):
                                f'The certificate transparency logs hold a certificate for {", ".join(names[:3])} issued on {row["last"][:10]} by '
                                f'{row["issuer"][:200]}, an authority the CAA records of {domain.name} do not name '
                                f'(issue: {", ".join(policy.get("issue") or []) or "none"}). Either that authority issued against the CAA record, or '
-                               'the record changed afterwards. Confirm who requested it, and have it revoked if nobody in the organisation did.',
+                               'the record changed afterwards. Confirm who requested it, and have it revoked if nobody in the organization did.',
                                domain.name, evidence))
             continue
         if known and org not in known and org not in served and verdict is not True:
             out.append(Finding('ct_unexpected_ca', MEDIUM, f'New certificate authority issuing for {domain.name}: {row["issuer"][:120]}',
                                f'{row["issuer"][:200]} started issuing certificates for {", ".join(names[:3])} ({row["first"][:10]}). No host of '
                                f'{domain.name} serves a certificate from it and the CAA records do not list it. Confirm the request is the '
-                               'organisation\'s own (a new service, a SaaS vendor); if not, it may be a forgotten service, shadow IT, or the start of '
+                               'organization\'s own (a new service, a SaaS vendor); if not, it may be a forgotten service, shadow IT, or the start of '
                                'a phishing or interception setup. A CAA record naming the authorities in use stops others issuing.',
                                domain.name, evidence))
     return out

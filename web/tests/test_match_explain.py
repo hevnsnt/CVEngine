@@ -131,7 +131,7 @@ class MatchExplainTests(Base):
 																  'port': '443/tcp', 'qod': 99, 'qod_type': 'remote_vul', 'generic_check': True, 'result': 'TRACE is enabled'})
 		out = self.explain(match)
 		self.assertEqual((out['confidence'], out['basis']), ('not_confirmed', 'generic_check'))
-		self.assertIn('saw a behaviour (quality of detection 99%), not the product', out['why'])
+		self.assertIn('saw a behavior (quality of detection 99%), not the product', out['why'])
 		self.assertIn('OpenVAS reported CVE-2004-2320 on port 443/tcp', out['found'])
 		self.assertFalse(commands_of(out))
 		self.assertIn('runs the product', out['steps'][0]['text'])

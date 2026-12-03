@@ -336,7 +336,7 @@ def cancel_pending(org_id, actor=None, reason=None):
         sentinel_broker.expire(task, reason=reason or f'cancelled: {refusal}', actor=actor)
         cancelled += 1
     if cancelled:
-        logger.info('cancelled %s pending task(s) for org %s: their addresses are now on the do-not-scan list', cancelled, org_id)
+        logger.info('canceled %s pending task(s) for org %s: their addresses are now on the do-not-scan list', cancelled, org_id)
     return cancelled
 
 

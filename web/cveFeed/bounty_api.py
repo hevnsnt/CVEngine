@@ -207,9 +207,9 @@ def status(request, user):
 def catalogue_refresh(request, user):
     import os
     if os.environ.get("CVENGINE_BOUNTY_CATALOGUE", "1") == "0":
-        raise ApiError(409, "the bug bounty catalogue is turned off on this instance (CVENGINE_BOUNTY_CATALOGUE=0)")
+        raise ApiError(409, "the bug bounty catalog is turned off on this instance (CVENGINE_BOUNTY_CATALOGUE=0)")
     if not cache.add("bounty-catalogue-refresh", 1, REFRESH_COOLDOWN):
-        raise ApiError(429, "the catalogue was refreshed a moment ago; the source updates about every 30 minutes")
+        raise ApiError(429, "the catalog was refreshed a moment ago; the source updates about every 30 minutes")
     from cveFeed.tasks import sync_bounty_catalogue
     sync_bounty_catalogue.delay(force=True)
     cache.set(CATALOGUE_REQUESTED, timezone.now().isoformat(), 6 * 3600)  # the page shows "queued" until the task picks it up

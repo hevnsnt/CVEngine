@@ -62,7 +62,7 @@ def out_of_range(ids, sub):
         ceiling = parse_version(last)
         if known and ceiling is not None and all(p is not None and p > ceiling for p in parsed):
             return (f'{gated} affects {product} up to {last}; the host runs {product} {", ".join(sorted(known))}, so the template\'s hit is '
-                    'the patched behaviour')
+                    'the patched behavior')
     return ''
 
 

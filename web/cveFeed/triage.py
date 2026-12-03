@@ -661,7 +661,7 @@ def openvas_brief(m, evidence, names=()):
     elif evidence.get('generic_check'):
         # cveFeed.openvas_scan.generic_check: the NVT saw a behaviour (TRACE enabled...) that several vendors' advisories share; its QoD is about
         # the behaviour, so whether this CVE's product runs on the host is the question, not settled by the check
-        out['tested'] = ('a behaviour several vendors\' advisories share, not this CVE\'s product: the check identified no product or version, '
+        out['tested'] = ('a behavior several vendors\' advisories share, not this CVE\'s product: the check identified no product or version, '
                          'so its quality of detection does not say this CVE applies')
     fix_note = _scanner_fix_note(evidence.get('installed_version'), evidence.get('fixed_version'))
     if fix_note:
