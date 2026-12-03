@@ -93,7 +93,7 @@ def _text(item):
 
 
 def _on(item, host):
-    """" on economicprinciples.org" when the finding was found under another name of the host (a name on the same addresses that the Hosts page
+    """" on initech.example" when the finding was found under another name of the host (a name on the same addresses that the Hosts page
     folds into it), so the reader finds the same name in the top findings and on the Findings page; '' when it is the host's own name."""
     from cveFeed import host_resolver
     name = host_resolver.base_name(item.get('on') or '')
