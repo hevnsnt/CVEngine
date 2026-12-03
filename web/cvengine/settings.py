@@ -287,6 +287,12 @@ from celery.schedules import schedule as _every  # noqa: E402
 CELERY_BEAT_SCHEDULE = {'cvengine-live-refresh': _livecache.beat_entry(),
                         'cvengine-stage-runs': {'task': 'stage_runs_tick', 'schedule': _every(run_every=60),
                                                 'options': {'queue': 'cve_feed_queue', 'expire_seconds': 120}}}
+# Celery's own result cleanup. django_celery_beat writes this row at every start with no queue, so its daily message went to the default
+# 'celery' queue that no worker lane consumes and stayed there, one more each day. Naming it here (written after the default, same name)
+# gives the row a queue a lane takes. With the Redis result backend the task finds nothing to delete; it only has to be consumed.
+from celery.schedules import crontab as _crontab  # noqa: E402
+CELERY_BEAT_SCHEDULE['celery.backend_cleanup'] = {'task': 'celery.backend_cleanup', 'schedule': _crontab(minute='0', hour='4'),
+                                                  'options': {'queue': 'cve_feed_queue', 'expire_seconds': 12 * 3600}}
 
 '''
 ROLES and PERMISSIONS
