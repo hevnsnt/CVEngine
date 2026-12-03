@@ -130,10 +130,11 @@ class ThreatSectionTests(Base):
         self.kev('CVE-2099-6011')
         digest = self.digest()
         self.assertEqual(digest['threats'], [])
-        self.assertEqual(digest['threats_empty'], "None of this week's newly exploited or critical vulnerabilities were found on your hosts. We checked 2.")
+        self.assertEqual(digest['threats_empty'], 'Nothing new this week affects your hosts.')  # one true sentence; nothing about what was checked and missed
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn("None of this week&#x27;s newly exploited or critical vulnerabilities were found on your hosts. We checked 2.", html)
-        self.assertIn("None of this week's newly exploited or critical vulnerabilities were found on your hosts.", text)
+        self.assertIn('Nothing new this week affects your hosts.', html)
+        self.assertIn('Nothing new this week affects your hosts.', text)
+        self.assertNotIn('CVE-2099-6011', html + text)
         self.assertNotIn('Ghostware', html)
         self.assertNotIn('Version unknown', html)
 
@@ -154,7 +155,8 @@ class ThreatSectionTests(Base):
         self.assertIn('PHP: three critical flaws', html)
         for cve in cves:
             self.assertIn(cve.cve_id, text)
-        self.assertIn('Fixed in 9.9.9', text)
+        self.assertIn('Update PHP to 9.9.9 on these 2 hosts.', text)  # what to do, after the hosts and before the advisory's line
+        self.assertLess(text.index('On 2 of your hosts'), text.index('Update PHP to 9.9.9'))
 
     def test_at_most_five_items_then_plus_n_more(self):
         for i in range(7):
@@ -166,7 +168,7 @@ class ThreatSectionTests(Base):
         self.assertIn('plus 2 more in cvENGINE', html)
         self.assertIn('plus 2 more in cvENGINE: https://cve.example.org/cve/?project=acme-web', text)
         self.assertEqual(html.count('class="threat box"'), 5)
-        self.assertIn('2 important vulnerabilities'.replace('2', '7'), report_digest._preheader(digest))
+        self.assertIn('Acme Web: 7 new vulnerabilities affect your hosts.', report_digest._preheader(digest))
 
     def test_each_item_names_up_to_five_hosts_with_their_project_then_plus_n_more_hosts(self):
         cve = self.product_cve('CVE-2099-6301', 'nginx')
@@ -204,11 +206,11 @@ class ThreatSectionTests(Base):
         labels = report_threats.host_labels(self.scope().ids, set(keys.values()))
         self.assertEqual(list(labels), [keys[self.www.pk]])  # the other organization's key is not labelled, whatever it says
 
-    def test_the_overview_cards_keep_their_own_fold(self):
+    def test_the_overview_lists_nothing_that_reaches_no_host(self):
         self.product_cve('CVE-2099-6601', 'Ghostware')
         threats = overview._threats(list(self.scope().ids), 'Acme Web', {self.web.pk: 'Acme Web'}, NOW)
         self.assertEqual(threats['groups'], [])
-        self.assertEqual(len(threats['folded']), 1)  # the Overview still folds "N more checked"; only the email drops them
+        self.assertEqual((threats['folded'], threats['empty']), ([], 'Nothing new this week affects your hosts.'))  # no surface lists what reaches no host
         entry = {'source': 'cve', 'title': 't', 'summary': '', 'badges': [], 'cve_ids': ['CVE-1'], 'fixed_in': [], 'product': 'x', 'matched': 1, 'confirmed': 0, 'product_only': 0,
                  'cvss': 9.8, '_hosts': {'matched': {'1:n:a'}, 'confirmed': set(), 'product_only': set()}}
         groups, folded = overview.threat_groups([entry], {1: 'P'}, False)

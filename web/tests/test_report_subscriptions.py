@@ -420,7 +420,7 @@ class MessageTests(SubBase):
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
         self.assertIn("most important vulnerabilities", html)
         self.assertIn('A &lt;b&gt;briefing&lt;/b&gt;', html)
-        self.assertIn('Found on 3 of your hosts', text)
+        self.assertIn('On 3 of your hosts', text)
         self.assertIn('www.acme.test - Acme Web', text)
 
 

@@ -12,11 +12,13 @@ image, font or tracking pixel, and stays far under the 100 KB at which Gmail cli
 tiles (hosts that need attention, hosts with open findings, new issues worth a look, fixed), then one quiet line with the big totals and the Fire / Smoke / Ice line
 explained. The raw totals are never a headline.
 
-The ``threats`` list ("This week's most important vulnerabilities") is filled by ``cveFeed.report_threats`` and holds only what was found on the scope's own hosts
-(``matched`` or ``confirmed`` above zero), grouped by product the way the Overview's threat cards are (``overview.threat_groups``), at most THREATS_SHOWN of them;
-``threats_more`` counts the groups left out. With none, the section shows ``threats_empty`` (one calm line) so readers know it was checked. ``threats_note`` is its
-attribution footnote. An item is ``{source, title, summary, link, badges: [str], cves: [{id, link}], fixed_in: [str], hosts: [{host, project}] (at most HOSTS_SHOWN),
-hosts_more, hosts_total, unknown: hosts that run the product with no version read, proven: hosts a check proved}``.
+The ``threats`` list ("This week's most important vulnerabilities") is filled by ``cveFeed.report_threats`` and holds only what affects the scope's own hosts
+(``report_threats.affects``: an open match, or a host running the product a Zero Wire briefing with no CVE names), grouped by product the way the Overview's threat
+cards are (``overview.threat_groups``), in the order of real risk, at most THREATS_SHOWN of them; ``threats_more`` counts the groups left out. Nothing about the
+announcements that affect no host is said. With none, the section is ``threats_empty`` (``report_threats.empty_sentence``: "Nothing new this week affects your
+hosts."), and the preheader leads with it. ``threats_note`` is its attribution footnote. An item leads with its hosts and what to do:
+``{source, title, hosts: [{host, project}] (at most HOSTS_SHOWN), hosts_more, hosts_total, action, proven: hosts a check proved, unknown: hosts that run the product
+with no version read, badges: [str], summary (one line), link, cves: [{id, link}], fixed_in: [str], tier}``.
 """
 import logging
 from datetime import datetime, timezone as dt_timezone
@@ -255,41 +257,37 @@ def _hygiene(scope, sources):
     return {'open': sources['hygiene'].count(), 'certs_expiring': certs}
 
 
-def _two_sentences(text, limit=260):
-    """The first two sentences of ``text``, at most ``limit`` characters (cut at a word)."""
-    parts = report_threats.SENTENCE.split(clean(text, 1200))
-    short = ' '.join(parts[:2]).strip()
-    if len(short) > limit:
-        short = short[:limit].rsplit(' ', 1)[0].rstrip(',;:') + '…'
-    return short
 
 
 def _threat_item(group, base, monthly):
     """One email item from an ``overview.threat_groups`` group (see the module text)."""
     shown = group['hosts'][:HOSTS_SHOWN]
-    hosts_href = ((group.get('links') or {}).get('matched') or {}).get('href') or ''
+    total = group.get('affected') or group['matched']
+    links = group.get('links') or {}
+    hosts_href = ((links.get('matched') if group['matched'] else links.get('product_only')) or {}).get('href') or ''
     badges = [b['text'] for b in group['badges']]
     if group['confirmed']:
         badges.insert(1, f"Proven on {group['confirmed']:,} host{'' if group['confirmed'] == 1 else 's'}")
     ids = group['cve_ids']
     link = group['link'] or (f'{base}/cve/cves/?id={quote(ids[0], safe="")}' if len(ids) == 1 else '')
-    summary = _two_sentences(group['summary'])
+    summary = report_threats.one_line(group['summary'])  # one line: the hosts and the action come first, the vendor's text is not the point
     return {'source': 'zero_wire' if group['link'] else 'cve', 'title': clean(group['title'], 200), 'summary': summary.replace(' this week', ' this month') if monthly else summary,
             'link': link, 'badges': badges, 'cves': [{'id': c, 'link': f'{base}/cve/cves/?id={quote(c, safe="")}'} for c in ids[:12]], 'cve_ids': ids[:12],
             'fixed_in': [clean(v, 60) for v in group['fixed_in'][:4]], 'hosts': [{'host': h['host'], 'project': h['project']} for h in shown],
-            'hosts_more': max(0, group['matched'] - len(shown)), 'hosts_total': group['matched'], 'hosts_link': f'{base}{hosts_href}' if hosts_href else '', 'unknown': group['product_only'] if group['matched'] else 0,
-            'proven': group['confirmed'], 'product': group['product']}
+            'hosts_more': max(0, total - len(shown)), 'hosts_total': total, 'hosts_link': f'{base}{hosts_href}' if hosts_href else '', 'unknown': group['product_only'] if group['matched'] else 0,
+            'proven': group['confirmed'], 'product': group['product'], 'action': group.get('action') or '', 'tier': group.get('tier') or ''}
 
 
 def _threats(scope, start, end, base, monthly):
-    """``(items, more, checked, note, ok)``: the vulnerabilities of the period found on the scope's own hosts, grouped, at most THREATS_SHOWN; ``more`` the groups
+    """``(items, more, checked, note, ok)``: the vulnerabilities of the period that affect the scope's own hosts, grouped, at most THREATS_SHOWN; ``more`` the groups
     left out; ``checked`` how many announced items were looked at in all; ``ok`` False when the section could not be built."""
+    stats = {}
     try:
-        entries, note = report_threats.top(scope, start, end, limit=overview.THREAT_LIMIT, keep_hosts=True, with_hosts=True)
+        entries, note = report_threats.top(scope, start, end, limit=overview.THREAT_LIMIT, keep_hosts=True, with_hosts=True, stats=stats)
     except Exception:  # noqa: BLE001 - the section is a bonus: a failure in it never stops the email
         logging.getLogger(__name__).warning('could not build the most important vulnerabilities', exc_info=True)
         return [], 0, 0, '', False, []
-    found = [e for e in entries if e['matched'] or e['confirmed']]  # only what is on a host of the scope: a product that merely runs somewhere is not news here
+    found = entries  # report_threats.top returns only what affects a host of the scope
     names = {p.pk: p.name for p in scope.projects}
     slugs = {p.pk: p.slug for p in scope.projects}
 
@@ -300,7 +298,7 @@ def _threats(scope, start, end, base, monthly):
             logging.getLogger(__name__).warning('could not link the vulnerabilities of the email to their hosts', exc_info=True)
     groups, _ = overview.threat_groups(found, names, len(scope.ids) > 1, links=links)
     items = [_threat_item(g, base, monthly) for g in groups[:THREATS_SHOWN]]
-    return items, max(0, len(groups) - THREATS_SHOWN), len(entries), note if items else '', True, groups
+    return items, max(0, len(groups) - THREATS_SHOWN), stats.get('checked', len(entries)), note if items else '', True, groups
 
 
 def _status(scope, now, groups):
@@ -388,8 +386,7 @@ def build(scope, start, end, cadence, now, tz='UTC'):
         # the hosts behind each count of the status sentence, from the same ranking and rule (cveFeed.needs_now)
         'needs_now': needs_now.build(scope.ids, base, ranking, org_slug=scope.org.slug if scope.kind == 'org' else None),
         'headline': headline, 'threats': threats, 'threats_more': more, 'threats_checked': checked, 'threats_note': note, 'threats_ok': ok,
-        'threats_empty': '' if (threats or not ok) else (f"None of this {period_word}'s newly exploited or critical vulnerabilities were found on your hosts." + (f' We checked {checked}.' if checked else '')
-                                                           if checked else f'No newly exploited or critical vulnerabilities were announced this {period_word}.'),
+        'threats_empty': '' if (threats or not ok) else report_threats.empty_sentence(period_word),
         'top_findings': _top_findings(scope, sources, base, now),
         'data_notices': feed_notice.notices_for(sources),  # the Greenbone Community Feed's ODbL notice when OpenVAS results are among the findings
         'new_hosts': _new_hosts(scope, start, end, base), 'hygiene': hygiene, 'links': _links(scope, base),
@@ -474,13 +471,12 @@ def issues_line(digest):
 
 def _preheader(digest):
     status = digest['status']['headline'].rstrip('.')
-    text = f"{digest['scope_name']}: {status}."
     if digest['threats']:
         n = len(digest['threats']) + digest['threats_more']
-        text += f" {n} important vulnerabilit{'y' if n == 1 else 'ies'} found on your hosts."
-    elif digest['threats_empty']:
-        text += ' None of the new vulnerabilities are on your hosts.' if digest['threats_checked'] else ''
-    return text
+        return f"{digest['scope_name']}: {n} new vulnerabilit{'y' if n == 1 else 'ies'} affect{'s' if n == 1 else ''} your hosts. {status}."
+    if digest['threats_empty']:  # the first words the inbox shows: nothing new reaches a host here
+        return f"{digest['scope_name']}: {digest['threats_empty']} {status}."
+    return f"{digest['scope_name']}: {status}."
 
 
 def subject(digest):

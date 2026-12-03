@@ -4,7 +4,7 @@
 import { api, ask, badge, couldNotRead, dialog, el, emptyState, field, selectOf, toast, waiting } from "/staticfiles/cve/ui.js";
 import { fmtDateTime } from "/staticfiles/cve/prefs.js";
 import { attachRowMenu } from "/staticfiles/cve/rowmenu.js";
-import { attachText, defaultName, impactTone, safeLink, fieldOfError, lastResultText, lastTestText, MAX_RECIPIENTS, nextSendText, parseRecipients, recipientsText, scheduleSummary, statusPill } from "/staticfiles/cve/reports-logic.js";
+import { attachText, defaultName, impactTone, threatHostsLine, safeLink, fieldOfError, lastResultText, lastTestText, MAX_RECIPIENTS, nextSendText, parseRecipients, recipientsText, scheduleSummary, statusPill } from "/staticfiles/cve/reports-logic.js";
 
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const BASE = "/api/v1/report-subscriptions";
@@ -270,6 +270,26 @@ function card(sub, env) {
 
 // --- this week's most important vulnerabilities ---------------------------------------------------------------------------------
 
+/** One item: its title, then the hosts it affects and what to do, then the badges and one line of the advisory, the rest folded away. */
+function threatRow(t) {
+  const row = el("div", "report-threat");
+  const href = safeLink(t.link);
+  row.append(href ? el("a", "report-threat-title", t.title, { href, target: "_blank", rel: "noopener noreferrer" }) : el("b", "report-threat-title", t.title));
+  row.append(el("p", `report-impact ${impactTone(t.impact)}`.trim(), threatHostsLine(t)));
+  if (t.action) row.append(el("p", "report-action", t.action));
+  const chips = el("div", "chips");
+  (t.badges || []).forEach((b) => chips.append(el("span", "chip", b)));
+  row.append(chips);
+  if (t.summary) row.append(el("p", "note", t.summary));
+  if (t.detail && t.detail !== t.summary) {
+    const fold = el("details", "report-threat-detail", null, { "data-keep-key": `about-${(t.cve_ids || [])[0] || t.title}` });
+    fold.append(el("summary", "", "About this advisory"), el("p", "", t.detail));
+    if (t.cve_ids && t.cve_ids.length > 1) fold.append(el("p", "note", t.cve_ids.join(", ")));
+    row.append(fold);
+  }
+  return row;
+}
+
 /** The card at the top of the tab: what the email's "most important vulnerabilities" section would say for the selected scope now, and the App Admin's switch. */
 function threatsCard(env) {
   const box = el("div", "card report-threats");
@@ -281,19 +301,9 @@ function threatsCard(env) {
   api("GET", `/api/v1/reporting/threats?${query(env.scope)}&days=7`)
     .then((data) => {
       list.textContent = "";
-      if (!data.items.length) list.append(el("p", "note", "No newly exploited or critical vulnerabilities were announced this week."));
-      data.items.forEach((t) => {
-        const row = el("div", "report-threat");
-        const href = safeLink(t.link);
-        row.append(href ? el("a", "report-threat-title", t.title, { href, target: "_blank", rel: "noopener noreferrer" }) : el("b", "report-threat-title", t.title));
-        const chips = el("div", "chips");
-        t.badges.forEach((b) => chips.append(el("span", "chip", b)));
-        row.append(chips);
-        if (t.cve_ids && t.cve_ids.length) row.append(el("p", "note", t.cve_ids.join(", ")));
-        if (t.summary) row.append(el("p", "", t.summary));
-        if (t.impact_line) row.append(el("p", `report-impact ${impactTone(t.impact)}`.trim(), t.impact_line));
-        list.append(row);
-      });
+      // only what affects a host of this scope is sent (cveFeed.report_threats): with none, the one sentence the email says too
+      if (!data.items.length) list.append(el("p", "", data.empty || "Nothing new this week affects your hosts."));
+      data.items.forEach((t) => list.append(threatRow(t)));
       note.textContent = data.note || "";
     })
     .catch((err) => {
