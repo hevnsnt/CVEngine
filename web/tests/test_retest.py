@@ -222,6 +222,47 @@ class QueueTests(RetestFixture, TestCase):
 		recurrence.refresh_from_db()
 		self.assertEqual(recurrence.status, 'queued')
 
+	def test_a_cold_retest_that_waited_past_the_age_limit_goes_before_hotter_newer_ones(self):
+		old_scan, new_scan = self.scan({'a.ct.test': HOST}), self.scan({'b.ct.test': HOST})
+		cold = self.deferred(self.project, self.domain, old_scan, 'cold.ct.test')
+		DeferredRetest.objects.filter(pk=cold.pk).update(created_at=timezone.now() - timedelta(hours=5))
+		self.deferred(self.project, self.domain, new_scan, 'hot.ct.test')
+		HostState.objects.update_or_create(project=self.project, host='hot.ct.test', defaults={'domain': self.domain, 'score': 90})
+		self.assertEqual(retest.dispatch_deferred_retests()['hosts'], ['cold.ct.test'])  # it used to wait behind every hotter row, for ever
+		self.assertEqual(retest.dispatch_deferred_retests()['hosts'], ['hot.ct.test'])
+
+	def test_a_sweep_sends_several_batches_and_stops_at_the_in_flight_cap(self):
+		for i in range(6):
+			self.deferred(self.project, self.domain, self.scan({f'h{i}.ct.test': HOST}), f'h{i}.ct.test')  # one scan each: one batch each
+		with mock.patch.dict(os.environ, {'CVENGINE_RETEST_SWEEP_BATCHES': '4'}):
+			self.assertEqual(retest.sweep()['batches'], 4)
+		self.assertEqual(DeferredRetest.objects.filter(status='queued').count(), 4)
+		with mock.patch.dict(os.environ, {'CVENGINE_RETEST_MAX_HOSTS': '1', 'CVENGINE_RETEST_SWEEP_BATCHES': '4'}):  # cap: 4 hosts out, all taken
+			self.assertEqual(retest.sweep()['batches'], 0)
+		self.assertEqual(DeferredRetest.objects.filter(status='pending').count(), 2)
+
+	def test_the_retest_sweep_task_runs_the_sweep(self):
+		from cveFeed.tasks import retest_sweep
+		with mock.patch('cveFeed.retest.sweep', return_value={'batches': 0, 'queued': 0, 'closed': 0}) as sweep:
+			retest_sweep()
+		sweep.assert_called_once_with()
+
+	def test_a_scanner_wait_row_pending_past_a_day_is_closed_and_said(self):
+		from cveFeed import scanner_wait
+		from cveFeed.models import AgentActivity
+		scan = self.scan({'a.ct.test': HOST})
+		stale = self.deferred(self.project, self.domain, scan, 'stale.ct.test', sig=scanner_wait.SIGNATURE)
+		fresh = self.deferred(self.project, self.domain, scan, 'fresh.ct.test', sig=scanner_wait.SIGNATURE)
+		changed = self.deferred(self.project, self.domain, scan, 'changed.ct.test')
+		DeferredRetest.objects.filter(pk__in=[stale.pk, changed.pk]).update(created_at=timezone.now() - timedelta(hours=25))
+		with mock.patch('cveFeed.scanner_wait.held_back', return_value=True):  # a scanner is still missing: nothing of these is sent
+			out = retest.sweep()
+		self.assertEqual(out['closed'], 1)
+		self.assertEqual(DeferredRetest.objects.get(pk=stale.pk).status, 'failed')
+		self.assertEqual(DeferredRetest.objects.get(pk=fresh.pk).status, 'pending')  # younger than a day: still waits for its scanner
+		self.assertNotEqual(DeferredRetest.objects.get(pk=changed.pk).status, 'failed')  # a re-test of changed evidence is never closed by age
+		self.assertTrue(AgentActivity.objects.filter(message__contains='waited for a scanner and could not run within 24 hours').exists())
+
 	def test_broker_failure_leaves_pending_row_for_retry(self):
 		scan = self.scan({'a.ct.test': HOST})
 		self.change(scan, 'a.ct.test', 'host_new')

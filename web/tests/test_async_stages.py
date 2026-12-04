@@ -280,6 +280,33 @@ class MetricsTests(AsyncBase):
         self.assertGreaterEqual(m['freed_seconds_1h'], 0)
         self.assertEqual(stage_runs.metrics(project_ids=[]), {**stage_runs.metrics(project_ids=[]), 'waiting': 0})
 
+    def test_a_long_wait_a_live_sentinel_works_on_is_not_stalled(self):
+        # an OpenVAS scan runs for hours by design: its stage waits all that time with its task held, which is work in progress, not a stuck stage
+        from agentapi import system_status
+        with FakeScanner(kinds=['testssl'], async_stages=True) as fake:
+            name = adapter('test.stalled', lambda ctx: dispatch.dispatch_or_none(self.project, 'testssl', {'addresses': ['192.0.2.10']},
+                                                                                 ips=['192.0.2.10'], scan=self.scan))
+            out = stage_runs.run(name, {}, first=lambda: dispatch.dispatch_or_none(self.project, 'testssl', {'addresses': ['192.0.2.10']},
+                                                                                     ips=['192.0.2.10'], scan=self.scan), project=self.project)
+            run = StageRun.objects.get(pk=out['stage_run'])
+            StageRun.objects.filter(pk=run.pk).update(waiting_since=timezone.now() - timedelta(hours=5))
+            m = stage_runs.metrics()
+            self.assertGreaterEqual(m['oldest_stalled_seconds'], 5 * 3600)  # nobody holds its task: stalled
+            problems = []
+            system_status._sentinels(problems)
+            self.assertTrue(any('with no Sentinel working on it' in p for p in problems), problems)
+            SentinelTask.objects.filter(pk__in=run.task_ids).update(status='running', lease_expires_at=timezone.now() + timedelta(minutes=5))
+            m = stage_runs.metrics()
+            self.assertGreaterEqual(m['oldest_wait_seconds'], 5 * 3600)
+            self.assertIsNone(m['oldest_stalled_seconds'])
+            problems = []
+            system_status._sentinels(problems)
+            self.assertFalse(any('waited on Sentinels' in p for p in problems), problems)
+            SentinelTask.objects.filter(pk__in=run.task_ids).update(lease_expires_at=timezone.now() - timedelta(minutes=1))  # the lease ran out
+            self.assertGreaterEqual(stage_runs.metrics()['oldest_stalled_seconds'], 5 * 3600)
+            SentinelTask.objects.filter(pk__in=run.task_ids).update(status='queued', lease_expires_at=None)
+            fake.drain()
+
     def test_the_system_status_and_the_live_view_carry_them(self):
         from agentapi import system_status
         from agentapi.services import Ctx
