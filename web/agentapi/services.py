@@ -4589,7 +4589,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
                 .annotate(heat_rank=severity_heat_rank_expr(), sev=F('severity'), when=F('first_seen'),
                           comment_count=_comment_count_annotation('hygiene'))
         if status == 'actionable':
-            qs = qs.filter(status='open', severity__gte=1).exclude(remediation_status__in=CLOSED)
+            # a planning item (counts.PLANNING_CHECKS: a key exchange that is not post-quantum) is listed under status=all and on Crypto readiness
+            qs = qs.filter(status='open', severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.planning_q())
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
         elif status == 'review':
             qs = qs.none()  # a hygiene finding is never held for review

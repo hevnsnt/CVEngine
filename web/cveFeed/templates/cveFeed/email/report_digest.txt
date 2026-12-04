@@ -16,6 +16,7 @@ AT A GLANCE
 {% for t in tiles %}- {{ t.label }}: {{ t.value }}{% if t.delta %} ({{ t.delta }}){% elif t.note %} ({{ t.note }}){% endif %}
 {% endfor %}{% if totals_line %}{{ totals_line }}
 {% endif %}{% if issues_line %}{{ issues_line }}
+{% endif %}{% if d.crypto_line %}{{ d.crypto_line }} {{ d.links.crypto }}
 {% endif %}{% for h in heat_line %}{{ h.text }}{% if h.gloss %} {{ h.gloss }}{% endif %}{% if not forloop.last %}. {% endif %}{% endfor %} ({{ heat_label }})
 {% if not d.headline.compared %}{{ d.headline.compared_note }}
 {% endif %}{% if d.threats or d.threats_empty %}

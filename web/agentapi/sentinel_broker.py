@@ -3203,7 +3203,8 @@ _TESTSSL_SEVERITIES = ('INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'WARN', 'FAT
 
 def _clean_testssl_result(body):
     """A Sentinel's testssl.sh run, reshaped into exactly the four fields ``cveFeed.tls_audit.evaluate`` reads
-    (``id``, ``severity``, ``finding``, ``cve``): everything else the report's own JSON carries is dropped, never stored or interpreted."""
+    (``id``, ``severity``, ``finding``, ``cve``) plus the run's ``key_exchange`` handshake (contract 15): everything else the report's own JSON
+    carries is dropped, never stored or interpreted."""
     items = body.get('items')
     if not isinstance(items, list) or len(items) > MAX_TESTSSL_ITEMS:
         raise ApiError(400, f'items must be a list of at most {MAX_TESTSSL_ITEMS} entries')
@@ -3220,6 +3221,12 @@ def _clean_testssl_result(body):
         cleaned['returncode'] = body['returncode']
     if isinstance(body.get('handshake'), bool):
         cleaned['handshake'] = body['handshake']
+    # contract 15: the key exchange group the server selected for a browser-like client (cveFeed.crypto_readiness reads it); bounded and typed here,
+    # ``hybrid`` decided from the group's name. A Sentinel before it sends none, and the endpoint stays "not measured".
+    from cveFeed.crypto_readiness import clean_key_exchange
+    key_exchange = clean_key_exchange(body.get('key_exchange'))
+    if key_exchange is not None:
+        cleaned['key_exchange'] = key_exchange
     return cleaned
 
 
