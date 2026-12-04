@@ -243,6 +243,9 @@ def _inspect(project, keys, found, scan_for, send, summary):
                 else:
                     summary['incomplete'] += 1
                     ledger.record(FAILED_SERVICE, [asset(*key)], project.pk, scan)
+    if summary['inspected'] or summary['incomplete']:  # the SSH key exchange readings feed the crypto readiness finding (one per server)
+        from cveFeed import crypto_readiness
+        crypto_readiness.refresh_quietly(project.pk)
 
 
 def run_for_hosts(project, host_names, keys=None, dispatch=None, priority=1):

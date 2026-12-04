@@ -417,7 +417,7 @@ def rescore_hosts(project_id, names, now=None, scan_id=None):
     ``scan_id`` when it is given (the scan that was just recorded), else that of the newest finished scan; rows of failed, aborted
     or queued scans are never used. Bounded: 500 names per round of queries. Returns how many hosts were scored."""
     from cveFeed.counts import finding_is_live
-    from cveFeed.counts import CLOSED
+    from cveFeed.counts import CLOSED, planning_q  # a planning item (a key exchange that is not post-quantum) never raises a host's score
     from django.db.models import Prefetch
 
     from cveFeed.models import AssetChange, CVEMatch, HostState, HygieneFinding, RouteAuth
@@ -435,7 +435,7 @@ def rescore_hosts(project_id, names, now=None, scan_id=None):
         routes, recent, zombies, hygiene = {}, {}, {}, {}
         # a certificate or TLS finding names its endpoint, name:443: it is the host's (cveFeed.host_resolver.base_name)
         for h in (HygieneFinding.objects.filter(domain__project_id=project_id, status='open', severity__gte=1).annotate(_host=_endpoint_host())
-                  .filter(_host__in=chunk).exclude(remediation_status__in=CLOSED).values('id', '_host', 'severity', 'title')):
+                  .filter(_host__in=chunk).exclude(remediation_status__in=CLOSED).exclude(planning_q()).values('id', '_host', 'severity', 'title')):
             hygiene.setdefault(h['_host'].lower(), []).append(h)
         for r in RouteAuth.objects.filter(project_id=project_id, host__in=chunk).values('host', 'path', 'auth_state', 'sensitive_score', 'sensitive',
                                                                                          'zombie_since'):

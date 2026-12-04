@@ -33,6 +33,7 @@ from agentapi import tech_coverage_api
 from agentapi import authcheck
 from agentapi import reports
 from agentapi import reviewer_api
+from agentapi import crypto_api
 from agentapi import secret_export
 from agentapi import secrets_api
 from agentapi import sources_api
@@ -491,6 +492,14 @@ ROUTES = [
     ('GET', r'projects/(?P<slug>[-\w]+)/situations', 'What needs you, one host at a time, ranked: each row is a host with a plain narrative, counts (proven, likely, hygiene, exposure, minor), the lead tier, the first action, '
      'the reason for its rank and its top findings with links (q= part of a host name, tier=all|exposure|hygiene|likely|proven keeps the situations whose worst tier is at least that, page, page_size; state is attention, clear or unscanned)',
      lambda r, c, slug, **k: svc.list_situations(c, slug, r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/crypto-readiness', 'Crypto readiness: every TLS terminator and SSH server (one row per terminator, its names listed) with its state '
+     '(broken, classical, supported, ready, not_measured), why, the certificate keys and signatures and the link to its finding; the counts per state for '
+     'services and host names, the dates and the certificate and host key roll-up (state=, service=tls|ssh, q=, page, page_size; _all: every project you can see)',
+     lambda r, c, slug, **k: crypto_api.readiness(c, slug, r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/crypto-readiness/export', 'Download the crypto readiness rows as a file: ?format=json (default, schema '
+     'cvengine.crypto-readiness/1), csv or cbom (CycloneDX 1.6 cryptographic bill of materials of the algorithms observed per service); state=, service= and q= '
+     'filter as for the view. Any role that can read the project',
+     lambda r, c, slug, **k: crypto_api.export_response(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/situations/(?P<host>[^/]+)', 'One situation in full: the narrative and up to 200 findings of the host, each with its link (404 when nothing open there needs a person)',
      lambda r, c, slug, host, **k: svc.get_situation(c, slug, host)),
     ('GET', r'projects/(?P<slug>[-\w]+)/vulnerabilities', 'Scanner findings (severity, open filters)',

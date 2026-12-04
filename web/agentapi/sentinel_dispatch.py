@@ -1113,16 +1113,29 @@ def try_nmap(project, scan, targets, org_id=None, timeout=None):
 
 # --- testssl: one host:port at a time, the Sentinel's raw report items read by cveFeed.tls_audit.evaluate() ---------------
 
+class TestsslItems(list):
+    """The report items of one testssl run (a list, as before), carrying the run's ``key_exchange`` handshake (contract 15) or None when the
+    Sentinel sent none (an older Sentinel: the endpoint's key exchange is then not measured, never classical)."""
+    key_exchange = None
+
+
 def try_testssl(project, host, ip, port, starttls=None, scan=None, timeout=None):
-    """A Sentinel's TLS audit report items for ``host:port`` (the four fields ``cveFeed.tls_audit.evaluate`` reads), or ``None`` on timeout or
-    failure after a Sentinel took the task. The kind never runs on this server (``NEVER_LOCAL``): with no Sentinel eligible this raises
-    ``ScannerUnavailable`` and the target stays due. Never chunked: one host:port per call."""
+    """A Sentinel's TLS audit report items for ``host:port`` (the four fields ``cveFeed.tls_audit.evaluate`` reads, as a ``TestsslItems`` list that
+    also carries the run's ``key_exchange``), or ``None`` on timeout or failure after a Sentinel took the task. The kind never runs on this server
+    (``NEVER_LOCAL``): with no Sentinel eligible this raises ``ScannerUnavailable`` and the target stays due. Never chunked: one host:port per call."""
     if not any_scanner_for(project, 'testssl'):
         _no_scanner('testssl', project)  # raises: the kind has no local path
         return None
     target = {'host': host, 'ip': ip, 'port': port, 'starttls': starttls or ''}
     result = dispatch_or_none(project, 'testssl', target, host=host, ips=[ip], scan=scan, timeout=timeout)
-    return (result or {}).get('items') if result is not None else None
+    if result is None:
+        return None
+    items = result.get('items')
+    if items is None:
+        return None
+    out = TestsslItems(items)
+    out.key_exchange = result.get('key_exchange')
+    return out
 
 
 # --- nmap -sU: raw XML through the Sentinel, parsed by the exact function a local run's own XML already goes through --

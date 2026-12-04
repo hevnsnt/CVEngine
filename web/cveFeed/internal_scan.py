@@ -176,7 +176,8 @@ def _testssl(scan, project, domain, ip, org_id, dispatch):
                 ledger.record(tls_audit.FAILED_SERVICE, [where], project.id, scan)
             failed += 1
             continue
-        tls_audit.record_observations(project.id, domain.id, ip, number, evaluated, ip)
+        tls_audit.record_observations(project.id, domain.id, ip, number, evaluated, ip, items=(result or {}).get('items') or [],
+                                      key_exchange=(result or {}).get('key_exchange'))
         tls_audit.store(domain, ip, number, evaluated, where)
         if sub is not None:
             tls_audit.run_for_host(sub)
@@ -187,6 +188,9 @@ def _testssl(scan, project, domain, ip, org_id, dispatch):
     out = {'tested': tested, 'failed': failed, 'issues': issues}
     if failed and not tested:
         out['error'] = 'no TLS test completed'
+    if tested:
+        from cveFeed import crypto_readiness
+        crypto_readiness.refresh_quietly(project.id)  # an internal endpoint is in the view; it never gets the internet-facing finding
     return out
 
 

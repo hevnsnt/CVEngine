@@ -30,7 +30,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 
 from agentapi import services as svc
-from cveFeed import feed_notice, mailer, needs_now, overview, report_data, report_schedule, report_threats, situations
+from cveFeed import crypto_readiness, feed_notice, mailer, needs_now, overview, report_data, report_schedule, report_threats, situations
 from cveFeed.report_data import HEAT_NAMES, clean
 
 TOP_FINDINGS = 5  # grouped rows of the top findings
@@ -57,7 +57,8 @@ def _links(scope, base):
         findings = f'{base}/cve/_all/vulns/?org={org}'
         reporting = f'{base}{reverse("cve_reports")}?org={org}'
     overview_page = f'{base}{reverse("cve_dashboard")}' + (f'?project={slug}' if scope.kind == 'project' else '')
-    return {'open_app': findings, 'findings': findings, 'reporting': reporting, 'manage': f'{reporting}#email', 'overview': overview_page}
+    crypto = f'{base}/cve/{slug}/crypto/' if scope.kind == 'project' else f'{base}/cve/_all/crypto/?org={org}'
+    return {'open_app': findings, 'findings': findings, 'reporting': reporting, 'manage': f'{reporting}#email', 'overview': overview_page, 'crypto': crypto}
 
 
 def _finding_link(base, scope, kind, obj_id, project):
@@ -390,6 +391,8 @@ def build(scope, start, end, cadence, now, tz='UTC'):
         'top_findings': _top_findings(scope, sources, base, now),
         'data_notices': feed_notice.notices_for(sources),  # the Greenbone Community Feed's ODbL notice when OpenVAS results are among the findings
         'new_hosts': _new_hosts(scope, start, end, base), 'hygiene': hygiene, 'links': _links(scope, base),
+        # one quiet line, only when a service uses cryptography that is broken today (cveFeed.crypto_readiness); the classical-only key exchange never
+        'crypto_line': clean(crypto_readiness.digest_line(scope.ids), 300),
         'instance': mailer._instance(mailer.row()), 'as_of': f'{local_end:%b} {local_end.day}, {local_end:%H:%M} ({tz})',
     }
 

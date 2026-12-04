@@ -37,6 +37,7 @@ import { STORED, canDiscover, defaultChoice, discoverBody, discoverHint, discove
 import { suppliersPage } from "/staticfiles/cve/suppliers.js";
 import { situationsPage } from "/staticfiles/cve/situations.js";
 import { secretsPage } from "/staticfiles/cve/secrets.js";
+import { cryptoPage } from "/staticfiles/cve/crypto.js";
 import { sourcesPage, targetsTabs } from "/staticfiles/cve/sources.js";
 import { targetsTab } from "/staticfiles/cve/sources-logic.js";
 import { scoreList } from "/staticfiles/cve/score-detail.js";
@@ -5336,5 +5337,8 @@ pages.secrets = (mount) => secretsPage(mount, { slug, all: ALL, canWrite: !ALL, 
 
 // Situations: what needs a person, one host at a time, ranked (static/cve/situations.js)
 pages.situations = (mount) => situationsPage(mount, { slug, all: ALL, listHead, createList, selectableRow, addTargets: addTargetsAction });
+
+// Crypto readiness: broken, classical-only and post-quantum ready TLS and SSH services, with the CSV, JSON and CycloneDX CBOM exports (static/cve/crypto.js)
+pages.crypto = (mount) => cryptoPage(mount, { slug, all: ALL });
 
 pages[kind](root.querySelector("#view"));

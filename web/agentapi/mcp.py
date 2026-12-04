@@ -18,6 +18,7 @@ from agentapi import host_export_one
 from agentapi import host_manage as hosts
 from agentapi import report_subscriptions as subscriptions
 from agentapi import saved_search as saved
+from agentapi import crypto_api
 from agentapi import secret_export
 from agentapi import secrets_api
 from agentapi import sources_api
@@ -361,6 +362,20 @@ TOOLS = [
     ('list_situations', 'What needs you, one host at a time, ranked: the same list and order as the Situations page. Each row is one host with everything open on it that needs a person (proven findings first, then likely real ones that are known exploited, high-priority hygiene such as an expired certificate, a spoofable mail domain, a takeover-able dangling DNS record or an exposed secret, the other likely ones, exposures, then the rest of hygiene and low-heat items; closed, false positive, accepted and ruled out are not part of it): rank, rank_reason (why it is where it is), headline, narrative (two to four plain sentences built from the data, not by a model), counts {proven, likely, hygiene, exposure, minor}, lead (the tier that decides its rank), first_action, host_link and findings (the top ones, each with a link and its proof when a check reproduced it). state is attention, clear (scanned and nothing needs you) or unscanned (nothing scanned yet: not the same thing). q: part of a host name. tier: all (default), exposure, hygiene, likely or proven keeps the situations whose worst tier is at least that. Rank rule: proven, then likely and known exploited, then high-priority hygiene, then the other likely, exposure and minor; then known exploited, internet-facing before internal, worst severity, how many, oldest, then name; a heat a person set is respected.',
      _schema(_page_props({'project': SLUG_OR_ALL, 'q': {'type': 'string'}, 'tier': {'type': 'string', 'enum': ['all', 'exposure', 'hygiene', 'likely', 'proven']}}), ['project']),
      lambda c, a: svc.list_situations(c, a.get('project'), a), False),
+    ('get_crypto_readiness', 'Crypto readiness of one project (or _all): every TLS terminator and SSH server, grouped so one terminator serving 40 names is one row, '
+     'with its state (broken: cryptography broken today such as TLS 1.0 or 1.1, weak ciphers, an RSA key under 2048 bits, a SHA-1 or MD5 signature, SHA-1 SSH key '
+     'exchange; classical: the key exchange is not post-quantum, traffic recorded today could be decrypted later; supported: a hybrid group is supported and '
+     'which one a browser gets is not measured yet; ready: the server selected an ML-KEM hybrid group such as X25519MLKEM768, or offers mlkem768x25519 or '
+     'sntrup761x25519 over SSH; not_measured: a Sentinel or testssl.sh too old to tell, never read as classical), why, the names, the address, the certificate '
+     'keys and signatures, and the link to its finding. Also the counts per state (services and host names), the dates (TLS 1.3 by 2030-01-02, post-quantum '
+     'key establishment by 2030-12-31 and signatures by 2031-12-31 for US federal high value assets, NIST deprecation after 2030 and disallowance after 2035) '
+     'and the certificate and host key roll-up. state, service (tls or ssh) and q (part of a name or address) filter. format csv, json or cbom returns the '
+     'export as text instead ({filename, content_type, services, content}); cbom is a CycloneDX 1.6 cryptographic bill of materials of the algorithms '
+     'observed per service. Read only.',
+     _schema(_page_props({'project': SLUG_OR_ALL, 'state': {'type': 'string', 'enum': ['broken', 'classical', 'supported', 'ready', 'not_measured']},
+                          'service': {'type': 'string', 'enum': ['tls', 'ssh']}, 'q': {'type': 'string'},
+                          'format': {'type': 'string', 'enum': ['csv', 'json', 'cbom']}}), ['project']),
+     lambda c, a: crypto_api.tool(c, a), False),
     ('get_situation', 'One situation in full (what list_situations returns for a host, with up to 200 findings): the narrative, the rank and its reason, the first action and every finding with its kind (match, vulnerability, hygiene or secret), id and link. Fails with 404 when nothing open on the host needs a person.',
      _schema({'project': SLUG, 'host': {'type': 'string', 'description': 'Host name as list_situations gives it (or another name of the same host)'}}, ['project', 'host']),
      lambda c, a: svc.get_situation(c, a.get('project'), a['host']), False),
@@ -991,7 +1006,8 @@ def _without_waiting(message):
 # so twenty in one request were twenty of them back to back on one web thread (database review, MCP batch guard).
 HEAVY_TOOLS = frozenset(('search_hosts', 'list_hosts', 'list_situations', 'technology_coverage',
                          'list_findings', 'list_cve_matches', 'list_vulnerabilities', 'list_hygiene_findings', 'list_scan_vulnerabilities',
-                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'export_secrets', 'get_saved_search_matches'))
+                         'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'export_secrets', 'get_saved_search_matches',
+                         'get_crypto_readiness'))
 
 
 def _heavy_call(message):

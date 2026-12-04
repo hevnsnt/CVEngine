@@ -225,8 +225,11 @@ def _no_handshake(result, where):
 
 # ----------------------------------------------------------------------------- storing it
 
-def record_observations(project_id, domain_id, host, port, result, ip):
-    """The durable record of one tested port: one observation per vulnerability test (found or absent) and one summary."""
+def record_observations(project_id, domain_id, host, port, result, ip, items=None, key_exchange=None):
+    """The durable record of one tested port: one observation per vulnerability test (found or absent) and one summary. With the report's
+    ``items`` the summary also keeps the port's crypto reading (``crypto``: the key exchange group the server selected for a browser-like client from
+    the Sentinel's ``key_exchange`` handshake, the hybrid groups and curves testssl.sh found, the certificate's key and signature), which
+    ``cveFeed.crypto_readiness`` reads."""
     from cveFeed import probes
     now = timezone.now()
     host = host.lower()
@@ -240,7 +243,11 @@ def record_observations(project_id, domain_id, host, port, result, ip):
         upsert(OBS_VULN, test_id, 'found', {'cves': found['cves'][:20], 'finding': found['finding'], 'ip': ip})
     for test_id in result.cleared:
         upsert(OBS_VULN, test_id, 'absent', {'ip': ip})
-    upsert(OBS_AUDIT, '', 'found', {'protocols': result.protocols, 'issues': len(result.findings), 'ip': ip})
+    summary = {'protocols': result.protocols, 'issues': len(result.findings), 'ip': ip}
+    if items is not None:
+        from cveFeed import crypto_readiness
+        summary['crypto'] = crypto_readiness.reading(items, key_exchange)
+    upsert(OBS_AUDIT, '', 'found', summary)
     probes.upsert_many(rows)  # one read and batched writes; a test found again unchanged only has its observed_at moved
 
 
@@ -557,7 +564,7 @@ def sweep(project_id, resolve=None):
                 summary['failed'] += 1
                 activity.settle(running, 'done', message=activity.diagnostic(f'TLS audit of {where}', str(exc)))
                 continue
-            record_observations(project_id, domain_id, host, port, result, ip)
+            record_observations(project_id, domain_id, host, port, result, ip, items=items, key_exchange=getattr(items, 'key_exchange', None))
             store(sub.target_domain, host, port, result, where)
             run_for_host(sub)
             store_banners(sub, port, items)
@@ -568,6 +575,9 @@ def sweep(project_id, resolve=None):
             activity.settle(running, 'done', message=(
                 f'TLS audit of {where}: {len(result.findings)} issue{"s" if len(result.findings) != 1 else ""}'
                 + (f', {len(result.vulnerable)} proven vulnerabilit{"ies" if len(result.vulnerable) != 1 else "y"}' if result.vulnerable else '')))
+    if summary['tested']:  # one classical-key-exchange finding per TLS terminator, from every reading of the project (cveFeed.crypto_readiness)
+        from cveFeed import crypto_readiness
+        crypto_readiness.refresh_quietly(project_id)
     return summary
 
 

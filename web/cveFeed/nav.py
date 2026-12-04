@@ -9,7 +9,7 @@ from django.urls import reverse
 # the page a template names (``active`` in the view context) -> the rail entry it sits under
 GROUP_OF = {
     'dashboard': 'overview', 'situations': 'overview',
-    'vulns': 'findings', 'matches': 'findings', 'hygiene': 'findings', 'changes': 'findings', 'cves': 'findings',
+    'vulns': 'findings', 'matches': 'findings', 'hygiene': 'findings', 'changes': 'findings', 'crypto': 'findings', 'cves': 'findings',
     'hosts': 'assets', 'targets': 'assets', 'graph': 'assets', 'secrets': 'assets', 'suppliers': 'assets',
     'scans': 'scans', 'activity': 'scans',
     'reports': 'reporting',
@@ -48,7 +48,8 @@ def _tabs(group, slug, sentinels_enabled):
     elif group == 'findings':
         if slug:
             out += [('vulns', 'Findings', _section(slug, 'vulns')), ('matches', 'CVE matches', _section(slug, 'matches')),
-                    ('hygiene', 'Hygiene', _section(slug, 'hygiene')), ('changes', 'Changes', _section(slug, 'changes'))]
+                    ('hygiene', 'Hygiene', _section(slug, 'hygiene')), ('changes', 'Changes', _section(slug, 'changes')),
+                    ('crypto', 'Crypto readiness', _section(slug, 'crypto'))]
         out.append(('cves', 'CVE catalog', reverse('cve_explorer')))
     elif group == 'assets':
         if slug:
