@@ -73,7 +73,7 @@ generate_worker_command() {
     fi
 
     if [ "$CELERY_AUTORELOAD" == "1" ]; then
-        echo "watchmedo auto-restart --recursive --pattern=\"*.py\" --directory=\"$directory\" -- $base_command &"
+        echo "watchmedo auto-restart --recursive --pattern=\"**/*.py\" --directory=\"$directory\" -- $base_command &"
     else
         echo "$base_command &"
     fi

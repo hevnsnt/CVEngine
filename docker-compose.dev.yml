@@ -125,7 +125,7 @@ services:
       timeout: 40s
       retries: 3
       start_period: 10m
-    # command: watchmedo auto-restart --recursive --pattern="*.py" --directory="/usr/src/app/cvengine/" -- celery -A cvengine.tasks worker --autoscale=10,0 -l INFO
+    # command: watchmedo auto-restart --recursive --pattern="**/*.py" --directory="/usr/src/app/cvengine/" -- celery -A cvengine.tasks worker --autoscale=10,0 -l INFO
     volumes:
       - ./web:/usr/src/app
       - scan_results:/usr/src/scan_results
