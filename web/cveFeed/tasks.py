@@ -786,7 +786,9 @@ def _record_backfill(row, result):
         return
     from cveFeed import feed_health
     ok = result['status'] == 'ok'
-    feed_health.record('cve_now_backfill', ok, '' if ok else (result.get('window') or result['status']))
+    # the walk's progress, for the new server's loading notice (feed_health.first_load): the entries it still found missing and how many it read
+    progress = f"left {max(0, int(result.get('wanted') or 0) - int(result.get('created') or 0))} read {int(result.get('created') or 0)}" if ok else None
+    feed_health.record('cve_now_backfill', ok, '' if ok else (result.get('window') or result['status']), detail=progress)
 
 
 @app.task(name='sync_bounty_catalogue', bind=False, queue='cve_feed_queue')
@@ -2280,8 +2282,8 @@ _register_retest()
 
 @app.task(name="retest_sweep", bind=False, queue="cve_feed_queue")
 def retest_sweep():
-    from cveFeed.retest import dispatch_deferred_retests
-    return dispatch_deferred_retests()
+    from cveFeed import retest
+    return retest.sweep()
 
 
 @app.task(name='weekly_deep_nuclei', bind=False, queue='cve_feed_queue')
@@ -2482,10 +2484,13 @@ def work_planner_batch(batch_id):
     """One batch of due checks the planner chose, run through the same entry the scan stage uses (``cveFeed.work_planner.execute_batch``): one Sentinel task
     at a time, waited for here. When it ends the planner is asked for the next batch."""
     from cveFeed import work_planner
+    result = None
     try:
-        return work_planner.execute_batch(batch_id)
+        result = work_planner.execute_batch(batch_id)
+        return result
     finally:
-        work_planner.kick()
+        if not (isinstance(result, dict) and result.get('sent') == 0):  # a batch that sent nothing freed no slot: no tick for it
+            work_planner.kick()
 
 
 @app.task(name="ensure_builtin_scanner", bind=False, queue="cve_feed_queue")
@@ -2731,7 +2736,11 @@ def reap_stuck_jobs():
 
 
 def _reap_stuck_jobs():
-    from cveFeed import activity, reaper
+    from cveFeed import activity, reaper, tenant_delete
+    try:
+        tenant_delete.resume()  # a project or organization deletion whose run was lost (a restart, a timeout) is queued again
+    except Exception:  # noqa: BLE001 - the reaper's own work below must run whatever this does
+        logger.warning("could not resume the pending deletions", exc_info=True)
     counts = reaper.reap()
     if counts:
         activity.log('validate', 'Expired stuck jobs a restarted worker left behind: '
@@ -2972,6 +2981,17 @@ def weekly_maintenance():
     return result
 
 
+@app.task(name="delete_tenant", bind=False, queue="cve_feed_queue", soft_time_limit=900, time_limit=1200)
+def delete_tenant(kind, pk):
+    """Delete a project or an organization an administrator deleted, in small batches (cveFeed.tenant_delete). Each run lasts a few minutes and
+    queues the next one until the last row is gone; a run that is lost is queued again by reap_stuck_jobs."""
+    from cveFeed import tenant_delete
+    outcome = tenant_delete.run(kind, int(pk))
+    if outcome == "more":
+        tenant_delete.enqueue(kind, pk, countdown=5)
+    return {"kind": kind, "id": pk, "outcome": outcome}
+
+
 @app.task(name="prune_scan_history", bind=False, queue="cve_feed_queue")
 def prune_scan_history():
     """Daily: delete the finished scans older than CVENGINE_SCAN_HISTORY_RETENTION_DAYS (180 by default, 0 keeps everything) that no longer
@@ -2997,13 +3017,31 @@ def prune_scan_history():
     return result
 
 
+OS_PATH_RETRIES = 6  # tries after a daily check that found no scanner to take the survey (a Sentinel restart), before the next day's run
+OS_PATH_RETRY_SECONDS = 30 * 60
+
+
 @app.task(name='check_os_path', bind=False, queue='cve_feed_queue', time_limit=300, soft_time_limit=240)
-def check_os_path():
+def check_os_path(attempt=0):
     """Daily: measure whether the network path the built-in scanner scans from loses a scanner's malformed OS-detection probes (cveFeed.path_probe, a
     ``path_probe`` task on the built-in scanner), and keep the verdict where operating system detection reads it (cveFeed.os_detection). Two
-    packets to each of at most eight hosts the scans already reach; waits for the scanner when it cannot take the work."""
+    packets to each of at most eight hosts the scans already reach; waits for the scanner when it cannot take the work. A run that found no scanner
+    to take it (the Sentinels were restarting) is tried again every half hour, up to ``OS_PATH_RETRIES`` times, instead of leaving the status on
+    \"no scanner could take this work\" until the next day."""
+    from datetime import timedelta
+    from django.utils import timezone
     from cveFeed import os_detection, path_probe
-    return os_detection.record_path(path_probe.check())
+    result = path_probe.check()
+    retry = str(result.get('why') or '').startswith('no scanner could take this work') and int(attempt or 0) < OS_PATH_RETRIES
+    if retry:
+        result['retry_at'] = (timezone.now() + timedelta(seconds=OS_PATH_RETRY_SECONDS)).isoformat()
+    stored = os_detection.record_path(result)
+    if retry:
+        try:
+            check_os_path.apply_async(kwargs={'attempt': int(attempt or 0) + 1}, countdown=OS_PATH_RETRY_SECONDS)
+        except Exception:  # noqa: BLE001 - the next daily run measures it anyway
+            logger.warning('could not queue another operating system path check', exc_info=True)
+    return stored
 
 
 @app.task(name='generate_report', bind=True, queue='report_queue', time_limit=3600, soft_time_limit=3300)

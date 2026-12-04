@@ -78,10 +78,10 @@ class GroupedFindingsTests(TestCase):
 	@classmethod
 	def setUpTestData(cls):
 		cls.org = Org.objects.create(name='Grace', slug='grace')
-		cls.other_org = Org.objects.create(name='Zebra', slug='zebra-org')
+		cls.other_org = Org.objects.create(name='Umbrella', slug='umbrella-org')
 		cls.pa = Project.objects.create(name='Acmesite', slug='fg-a', insert_date=NOW, org=cls.org)
 		cls.pb = Project.objects.create(name='Sibling project', slug='fg-b', insert_date=NOW, org=cls.org)
-		cls.pz = Project.objects.create(name='Zebra', slug='fg-z', insert_date=NOW, org=cls.other_org)
+		cls.pz = Project.objects.create(name='Umbrella', slug='fg-z', insert_date=NOW, org=cls.other_org)
 		cls.da = Domain.objects.create(name='acme-site.com', project=cls.pa, insert_date=NOW)
 		cls.dao = Domain.objects.create(name='othersite.org', project=cls.pa, insert_date=NOW)
 		cls.db = Domain.objects.create(name='sister.acme-site.com', project=cls.pb, insert_date=NOW)  # one name per organization

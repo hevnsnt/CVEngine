@@ -1,5 +1,6 @@
 // Admin settings: AI, API keys, Tailscale, OpenVAS, notifications, email, scan policy, proxy. Superuser only (the API enforces it).
 // DOM is built with textContent / value only; secrets are write-only (blank keeps the stored value).
+import { apiErrorText, readableMessage } from "/staticfiles/cve/api-error.js";
 import { ask, details } from "/staticfiles/cve/ui.js";
 import { noteBuild } from "/staticfiles/cve/sitewatch.js";
 import { askScannerPlan } from "/staticfiles/cve/scanner-plan.js";
@@ -41,11 +42,13 @@ async function api(method, path, body) {
   } catch (_) {
     /* empty */
   }
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(apiErrorText(data, res.status)), { status: res.status, data });
   return data;
 }
 
 function toast(message, isError = false) {
+  // an error never shows a bare code ("updates_managed") or nothing at all: the plain sentence stands in
+  if (isError) message = readableMessage(message instanceof Error ? message.message : message);
   const t = el("div", `toast${isError ? " err" : ""}`, message, {
     role: "status",
   });
@@ -1519,7 +1522,7 @@ const sections = {
       } catch (_) {
         /* empty */
       }
-      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (!res.ok) throw Object.assign(new Error(apiErrorText(data, res.status)), { status: res.status, data });
       return data;
     };
     const s = await v1("GET");

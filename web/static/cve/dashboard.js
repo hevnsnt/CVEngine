@@ -1,5 +1,6 @@
 // Live dashboard: discovery graph + event ticker, the AI activity feed, KPIs and the CVE feed.
 // Every panel reads one endpoint each, so the numbers can never disagree with the lists beside them.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { detailDrawer, mountGraph } from "/staticfiles/cve/graph.js";
 import { cveHref, hostAnchor, ipAnchor, linkify } from "/staticfiles/cve/links.js";
 import { sinceLastVisit } from "/staticfiles/cve/seen.js";
@@ -51,7 +52,7 @@ const post = (url, body) =>
     body: JSON.stringify(body),
   }).then((r) =>
     r.json().then((d) => {
-      if (!r.ok) throw new Error(d.error || r.status);
+      if (!r.ok) throw new Error(apiErrorText(d, r.status));
       return d;
     }),
   );

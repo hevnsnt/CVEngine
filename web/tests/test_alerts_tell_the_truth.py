@@ -392,7 +392,7 @@ class EachSentinelAndKindIsJudgedOnItsOwnTests(Base):
         self.tasks(1, 'failed', 'boom', kind='openvas', agent='sentinel-3')
         found = self.errors()
         self.assertEqual(found['state'], 'problem')
-        self.assertIn('openvas', found['detail'])
+        self.assertIn('openvas', found['detail'].lower())  # the kind's label (OpenVAS), as on the Sentinels page
 
     def test_a_task_a_person_cancelled_and_a_task_with_no_known_sentinel_are_no_alert_alone(self):
         self.tasks(3, 'expired', 'cancelled by a person', kind='nmap')
@@ -534,7 +534,8 @@ class WaitingAlertSaysWhenTheSentinelsAreSaturatedTests(Base):
         self.assertNotIn('no action is needed', found['detail'])
         self.assertNotIn('keeping up', found['detail'])
         self.assertIn('at capacity', found['detail'])
-        self.assertIn('Nothing is broken', found['detail'])
+        self.assertIn('delayed, not lost', found['detail'])
+        self.assertNotIn('Nothing is broken', found['detail'])  # said beside a red failing notice, it read as a contradiction
 
     def test_a_small_flat_wait_still_says_keeping_up(self):
         self.live(2, slots=4)

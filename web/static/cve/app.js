@@ -1,5 +1,6 @@
 // CVEngine project pages: targets, scans, hosts, vulnerabilities, CVE matches (the last two as list plus detail, like hosts).
 // Plain ES module over the REST API (/api/v1). DOM is built with textContent only.
+import { apiErrorText, readableMessage } from "/staticfiles/cve/api-error.js";
 import { areaChart, displayZone, heatmap } from "/staticfiles/cve/charts.js";
 import { renderKeepingState } from "/staticfiles/cve/keep-state.js";
 import { readParam, savedViews, writeParams } from "/staticfiles/cve/views.js";
@@ -207,7 +208,7 @@ async function api(method, path, body) {
     /* empty body */
   }
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(apiErrorText(data, res.status));
     err.status = res.status;
     err.data = data;
     throw err;
@@ -216,6 +217,8 @@ async function api(method, path, body) {
 }
 
 function toast(message, isError = false) {
+  // an error never shows a bare code ("updates_managed") or nothing at all: the plain sentence stands in
+  if (isError) message = readableMessage(message instanceof Error ? message.message : message);
   const t = el("div", `toast${isError ? " err" : ""}`, message, {
     role: "status",
   });

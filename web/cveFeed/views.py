@@ -1116,7 +1116,10 @@ def ai_budget_notice():
         return {}
     if not current['message']:
         return {}
-    return {'ai_budget_message': current['message'], 'ai_budget_level': 'reached' if current['reached'] else 'warn'}
+    out = {'ai_budget_message': current['message'], 'ai_budget_level': 'reached' if current['reached'] else 'warn'}
+    if current['reached'] and current.get('resumes'):  # a budget resets at 00:00 UTC on that date (cveFeed.ai_budget.period_starts)
+        out['ai_budget_resumes_at'] = f"{current['resumes']}T00:00:00+00:00"
+    return out
 
 
 @require_GET

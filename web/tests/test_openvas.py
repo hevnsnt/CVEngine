@@ -381,7 +381,7 @@ class ImportTests(Fixture, TestCase):
                                         affected=[{'vendor': v, 'product': f'{v} web server'}]) for i, v in enumerate(vendors)]
 
     def test_a_behaviour_check_does_not_confirm_other_vendors_cves(self):
-        # zebra, match 4687: "HTTP Debugging Methods (TRACE/TRACK) Enabled" (QoD 99) on Apache/Red Hat was kept as a confirmed Solaris
+        # umbrella, match 4687: "HTTP Debugging Methods (TRACE/TRACK) Enabled" (QoD 99) on Apache/Red Hat was kept as a confirmed Solaris
         # Management Console CVE, over an AI "not applicable", and rated fire. The NVT saw TRACE enabled; it never tested a Solaris product.
         cves = self._trace_cves(('sun', 'microsoft', 'hp'))
         trace = dict(APACHE, oid='1.3.6.1.4.1.25623.1.0.11213', name='HTTP Debugging Methods (TRACE/TRACK) Enabled', severity=5.8, qod=99,

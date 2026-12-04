@@ -260,7 +260,7 @@ class AlertStripTests(QuestionsBase):
             out.append(a)
             for j in range(2):  # one decision before the alert opened (never its answer) and newer ones after it
                 TuningDecision.objects.create(created_at=now - timedelta(hours=i + 2) + timedelta(minutes=j * 90), setting='s', mode='auto', source='ai', action='raise',
-                                              signals={'alerts': [code]})
+                                              applied=True, signals={'alerts': [code]})  # a change made and kept: only that has something to show
         AdminAlert.objects.create(code='not_a_check', title='other', last_seen=now)
         return out
 

@@ -3,6 +3,8 @@
 A scan whose lookups a scope check in front of the Sentinel refused ended as "DNS could not answer any lookup (waiting for a scanner (the
 Sentinel did not return a result in time))", which sent the reader to look for a slow or missing scanner instead of the refusal.
 """
+from unittest import mock
+
 from django.test import SimpleTestCase
 
 from agentapi import sentinel_broker, sentinel_dispatch
@@ -28,6 +30,36 @@ class ReleasedTaskReasonTests(SimpleTestCase):
         self.assertEqual(exc.why, 'the Sentinel handed it back: cvENGINE fleet: refused (out_of_scope)')
         self.assertNotIn('in time', str(exc))
         self.assertFalse(exc.waiting)
+
+    def test_a_scope_refusal_does_not_queue_the_hosts_again_for_a_scanner(self):
+        # the Sentinel will refuse the target again, so a re-test that waits for a scanner would only be refused again, every few minutes
+        for reason in ('cvENGINE fleet: refused (out_of_scope)', 'cvENGINE fleet: Not in what we may scan right now: 192.0.2.7 is not in your list'):
+            with mock.patch('cveFeed.scanner_wait.noted') as noted:
+                self.why(dispatch('expired', sentinel_broker.release_reason(reason)))
+            noted.assert_not_called()
+        with mock.patch('cveFeed.scanner_wait.noted') as noted:  # any other hand-back still waits for a scanner as before
+            self.why(dispatch('expired', sentinel_broker.release_reason('busy')))
+        noted.assert_called_once_with('dns_resolve')
+
+    def test_scope_refused(self):
+        self.assertTrue(sentinel_dispatch.scope_refused('cvENGINE fleet: refused (out_of_scope)'))
+        self.assertTrue(sentinel_dispatch.scope_refused('the Sentinel handed it back: Not in what we may scan right now: 192.0.2.7'))
+        self.assertFalse(sentinel_dispatch.scope_refused('busy'))
+        self.assertFalse(sentinel_dispatch.scope_refused(None))
+
+    def test_a_udp_address_the_sentinel_refuses_as_out_of_scope_is_a_failure_of_the_address(self):
+        from cveFeed.udp_scan import UdpScanError
+        refused = ScannerUnavailable('nmap_udp', 'the Sentinel handed it back: cvENGINE fleet: refused (out_of_scope)')
+        with mock.patch.object(sentinel_dispatch, 'any_scanner_for', return_value=True), \
+                mock.patch.object(sentinel_dispatch, 'dispatch_or_none', side_effect=refused):
+            with self.assertRaises(UdpScanError) as caught:
+                sentinel_dispatch.try_nmap_udp(object(), '192.0.2.7')
+        self.assertIn('outside the scope the Sentinel may scan', str(caught.exception))
+        waiting = ScannerUnavailable('nmap_udp', 'no Sentinel is live for this project', waiting=True)
+        with mock.patch.object(sentinel_dispatch, 'any_scanner_for', return_value=True), \
+                mock.patch.object(sentinel_dispatch, 'dispatch_or_none', side_effect=waiting):
+            with self.assertRaises(ScannerUnavailable):  # a missing scanner is still a wait, not an address failure
+                sentinel_dispatch.try_nmap_udp(object(), '192.0.2.7')
 
     def test_a_release_without_a_reason_says_so(self):
         exc = self.why(dispatch('expired', sentinel_broker.release_reason('')))

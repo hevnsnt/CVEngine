@@ -2,6 +2,7 @@
 // on, a Copy button, and Check again. The lines hold this install's upstream secret, so they are fetched only when a person presses a button, from
 // an App Admin only endpoint that answers no-store, and never kept here. Used by the status strip (alertbar.js) and Settings, Updates (settings.js).
 // Every word is set with textContent.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 const el = (tag, cls, text, attrs) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -28,7 +29,7 @@ async function copy(text) {
 async function lines() {
   const r = await fetch(SNIPPET_URL, { credentials: "same-origin", cache: "no-store" });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || `the server answered ${r.status}`);
+  if (!r.ok) throw new Error(apiErrorText(body, r.status));
   return String(body.snippet || "");
 }
 
@@ -65,7 +66,7 @@ export function snippetBlock({ onChecked } = {}) {
     const csrf = document.querySelector("[name=csrfmiddlewaretoken]");
     const r = await fetch(RECHECK_URL, { method: "POST", credentials: "same-origin", headers: csrf ? { "X-CSRFToken": csrf.value } : {} });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.error || `the server answered ${r.status}`);
+    if (!r.ok) throw new Error(apiErrorText(body, r.status));
     say(body.notice ? "Not yet: the visitor's address still does not arrive. It is checked again within the hour and at every update." : "The check passed. This notice is gone.");
     if (onChecked) onChecked(body);
   });

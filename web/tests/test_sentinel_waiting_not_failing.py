@@ -37,7 +37,7 @@ class WaitingIsNotFailingTests(Fixture):
         note = self.check('sentinel_waiting')
         self.assertEqual((note['state'], note['severity']), ('warning', 'info'))
         self.assertIn('13 tasks waited for a Sentinel slot', note['detail'])
-        self.assertIn('13 web screenshots', note['detail'])
+        self.assertIn('web screenshots (13)', note['detail'])
         self.assertNotIn('fail', note['detail'].lower())
 
     def test_failed_tasks_and_tasks_a_sentinel_stopped_reporting_are_still_failures(self):
@@ -45,8 +45,8 @@ class WaitingIsNotFailingTests(Fixture):
         self.add(5, 'expired', 'the dispatch wait timed out; the targets stay due until a scanner can take the work', kind='naabu')
         failing = self.check('sentinel_errors')
         self.assertEqual(failing['state'], 'problem')
-        self.assertIn('5 nmap task(s) failed or stopped reporting', failing['detail'])
-        self.assertIn('5 naabu task(s) failed or stopped reporting', failing['detail'])
+        self.assertIn('nmap: 5 failed, none completed', failing['detail'])
+        self.assertIn('naabu: 5 failed, none completed', failing['detail'])
         self.assertNotIn('expired', failing['detail'])
 
     def test_waits_do_not_hide_real_failures_in_the_same_hour(self):

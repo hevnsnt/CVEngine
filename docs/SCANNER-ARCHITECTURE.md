@@ -444,7 +444,7 @@ does not know the field would drop it, this one stores it clipped (`agentapi.sen
 `watchdog` (`watchdog_view`): its recent actions in plain words, whether it still ticks, and `problem`.
 
 A Sentinel that waits for memory is applying back-pressure on purpose (a memory budget stops two long nuclei runs and a third from exhausting a small host). The
-Sentinels page therefore draws that wait as one amber line ("Waiting for memory, 8 min: nuclei (light), ... held by nuclei (deep) on zebra (13 min)") and turns it
+Sentinels page therefore draws that wait as one amber line ("Waiting for memory, 8 min: nuclei (light), ... held by nuclei (deep) on umbrella (13 min)") and turns it
 red only after `WAIT_RED_SECONDS` (20 minutes, `web/static/cve/sentinel-settings.js`): longer than the watchdog should ever allow, which means the Sentinel is
 old, has its watchdog off, or really lacks memory. The result contract is not touched.
 

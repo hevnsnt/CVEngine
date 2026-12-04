@@ -62,12 +62,16 @@ def bounty_blocked_projects():
     the program's policy allows it (policy acknowledged and automated testing allowed), the engagement is still being worked and the
     program's scope is the one that was acknowledged. Any other engagement, paused or finished ones included, keeps its whole project
     out until a person acknowledges the changed scope again: scanning a program's assets without that confirmation can break its rules.
-    ``cveFeed.bounty_gate.Gate`` is how a sweep asks, and also asks per host whether the program's scope names it."""
+    ``cveFeed.bounty_gate.Gate`` is how a sweep asks, and also asks per host whether the program's scope names it.
+
+    A project being deleted in the background (``cveFeed.tenant_delete``) is in the set too, so no sweep starts work for it while its rows
+    are removed; the ids come from the cache ``tenancy.deleting`` keeps, so this adds no query."""
     from django.db.models import F, Q
 
     from cveFeed.models import BountyEngagement
+    from tenancy import deleting
     confirmed = Q(automated_ok=True, policy_ack_at__isnull=False, status__in=('watching', 'active'), ack_content_hash=F('program__content_hash'))
-    return set(BountyEngagement.objects.exclude(confirmed).values_list('project_id', flat=True))
+    return set(BountyEngagement.objects.exclude(confirmed).values_list('project_id', flat=True)) | set(deleting.ids())
 
 
 # The conductor starts one thing: a discovery scan per target, whose first stage (discovery) runs on a Sentinel. It has no per-kind work to hold back while a

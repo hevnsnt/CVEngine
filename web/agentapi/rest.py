@@ -586,7 +586,7 @@ ROUTES = [
      lambda r, c, subscription_id, **k: subscriptions.list_deliveries(c, int(subscription_id))),
     ('GET', r'reporting/digest-preview', 'The email for unsaved settings: ?project= or ?org=, ?cadence=weekly|monthly, ?timezone=, ?format=html|text|json',
      lambda r, c, **k: subscriptions.digest_preview(c, r.GET)),
-    ('GET', r'reporting/threats', "This period's most important vulnerabilities for ?project=slug or ?org=slug, as the email reports show them: Zero Wire briefings first, then CISA KEV additions and new critical CVEs, each with {source: zero_wire|kev|critical, title, summary, link, badges, cve_ids, impact_line, matched, confirmed, product_only} (host counts are distinct machines). ?days=1..31 (default 7) or ?cadence=weekly|monthly sets the period ending now",
+    ('GET', r'reporting/threats', "This period's most important vulnerabilities for ?project=slug or ?org=slug, as the email reports show them: only the Zero Wire briefings, CISA KEV additions and new critical CVEs that affect a host of that scope, ordered by real risk, each with {source: zero_wire|kev|critical, tier, title, hosts, host_total, action, summary, detail, link, badges, cve_ids, fixed_in, impact_line, matched, confirmed, product_only} (host counts are distinct machines); empty is the sentence to show when none does. ?days=1..31 (default 7) or ?cadence=weekly|monthly sets the period ending now",
      lambda r, c, **k: reports.get_threats(c, r.GET)),
     ('GET', r'reporting/zero-wire', 'Whether the Zero Wire briefings are on; for an App Admin also when they were last read and why a read failed',
      lambda r, c, **k: reports.get_zero_wire(c, r.GET)),

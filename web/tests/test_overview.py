@@ -251,7 +251,7 @@ class FixOfTests(SimpleTestCase):
     def test_short_actions_are_verbs_never_the_title(self):
         cases = {('match', 'CVE-2099-1', 'cve', 'nginx'): 'Update nginx',
                  ('match', 'CVE-2099-2', 'cve', 'A product with a very long name indeed'): 'Update the software',
-                 ('hygiene', 'support.principlesyou.com:443 offers 3DES or IDEA ciphers', 'hygiene', ''): 'Disable 3DES and IDEA',
+                 ('hygiene', 'support.initech-you.example:443 offers 3DES or IDEA ciphers', 'hygiene', ''): 'Disable 3DES and IDEA',
                  ('hygiene', 'Client-initiated TLS renegotiation (CVE-2011-1473) confirmed on vpn2.x.com:443', 'hygiene', ''): 'Disable renegotiation',
                  ('hygiene', 'TLS 1.0 is enabled', 'hygiene', ''): 'Turn off TLS 1.0 and 1.1',
                  ('hygiene', 'Google Cloud Storage bucket b lists its objects to anyone', 'bucket', ''): 'Make the bucket private',
@@ -291,13 +291,13 @@ class FixOfTests(SimpleTestCase):
         self.assertEqual(situations.shorten('Bucket b lists its objects (name guess, ownership unconfirmed) here', 40), 'Bucket b lists its objects\u2026')
 
     def test_the_bucket_title_loses_the_ownership_hedge(self):
-        r = {'pk': 9, 'title': 'Google Cloud Storage bucket principles-static lists its objects to anyone (name guess, ownership unconfirmed)', 'tier': situations.PROVEN,
+        r = {'pk': 9, 'title': 'Google Cloud Storage bucket initech-static lists its objects to anyone (name guess, ownership unconfirmed)', 'tier': situations.PROVEN,
              'sev': 2, 'first': None, 'check_name': 'bkt_listing'}
         item = situations._hygiene_item(r)
-        self.assertEqual(item['title'], 'Google Cloud Storage bucket principles-static lists its objects to anyone')
-        fix = situations.fix_of('p', item, 'principles-static.storage.googleapis.com')
+        self.assertEqual(item['title'], 'Google Cloud Storage bucket initech-static lists its objects to anyone')
+        fix = situations.fix_of('p', item, 'initech-static.storage.googleapis.com')
         self.assertEqual((fix['label'], fix['text'], fix['link']),
-                         ('Make the bucket private', 'Google Cloud Storage bucket principles-static lists its objects to anyone.', '/cve/p/vulns/#hygiene-9'))
+                         ('Make the bucket private', 'Google Cloud Storage bucket initech-static lists its objects to anyone.', '/cve/p/vulns/#hygiene-9'))
 
 
 def entry(cve, product='PHP', matched=(), unknown=(), cvss=9.2, source='kev', kev_added='2026-11-20', title=None, summary='A first sentence. A second one.', **kw):
@@ -307,7 +307,7 @@ def entry(cve, product='PHP', matched=(), unknown=(), cvss=9.2, source='kev', ke
 
 
 class ThreatGroupTests(SimpleTestCase):
-    names = {1: 'Marino', 2: 'Trifident'}
+    names = {1: 'Globex', 2: 'Stark'}
 
     def test_cves_of_one_product_are_one_card_and_hosts_are_counted_once(self):
         entries = [entry('CVE-2026-1', matched={'1:i:1', '1:i:2', '1:i:3'}, unknown={'1:n:a', '2:n:b'}), entry('CVE-2026-2', matched={'1:i:1', '1:i:2'}, unknown={'2:n:b', '2:n:c'}, cvss=8.0),
@@ -321,8 +321,8 @@ class ThreatGroupTests(SimpleTestCase):
         self.assertIn({'text': 'Remote, no login', 'kind': 'remote'}, g['badges'])
         self.assertEqual(sum(1 for b in g['badges'] if 'EPSS' in b['text']), 1)  # a badge two items share shows once
         self.assertEqual(g['fix'], 'update PHP to 8.2.36 or 8.3.37.')
-        self.assertEqual(g['by_project']['matched'], [{'project': 'Marino', 'n': 3}])
-        self.assertEqual(g['by_project']['product_only'], [{'project': 'Trifident', 'n': 2}, {'project': 'Marino', 'n': 1}])
+        self.assertEqual(g['by_project']['matched'], [{'project': 'Globex', 'n': 3}])
+        self.assertEqual(g['by_project']['product_only'], [{'project': 'Stark', 'n': 2}, {'project': 'Globex', 'n': 1}])
         self.assertEqual(g['summary'], 'A first sentence. Only one sentence.')  # the first sentence of each item, once
         self.assertEqual(g['title'], 'PHP: four flaws, worst CVSS 9.2, 4 known exploited')
         self.assertEqual(g['hosts_query'], 'tech:"PHP"')
@@ -350,10 +350,10 @@ class ThreatGroupTests(SimpleTestCase):
 
     def test_a_briefing_of_several_cves_is_titled_by_itself_and_never_counted_as_one_flaw(self):
         ids = ['CVE-2026-126714', 'CVE-2026-129289', 'CVE-2026-115560', 'CVE-2026-129481', 'CVE-2026-109619', 'CVE-2026-129496', 'CVE-2026-129474', 'CVE-2026-129182']
-        briefing = entry(ids[0], source='zero_wire', matched={'1:i:ocean'}, unknown={'1:n:dalio'}, kev_added=None,
+        briefing = entry(ids[0], source='zero_wire', matched={'1:i:hooli'}, unknown={'1:n:acme'}, kev_added=None,
                          badges=['Cloudflare Zero Wire', 'CISA KEV', 'CVSS 9.2', 'Public exploit'], cve_ids=ids)
         briefing['title'] = 'phpAfterShell and six other PHP critical flaws'
-        product_only = entry('CVE-0000-0', source='zero_wire', unknown={'1:n:dalio', '1:n:other'}, kev_added=None, badges=['Cloudflare Zero Wire'], cve_ids=[])
+        product_only = entry('CVE-0000-0', source='zero_wire', unknown={'1:n:acme', '1:n:other'}, kev_added=None, badges=['Cloudflare Zero Wire'], cve_ids=[])
         product_only['title'] = 'WordPress 7.1.5: Template Part flaw'
         # the Overview groups every entry that reaches a host; the email only what is found on one by version (report_digest._threats): one function titles both
         (dash,) = overview.threat_groups([briefing, product_only], self.names, False)[0]
@@ -397,9 +397,9 @@ def link_params(href):
 
 class ThreatLinkTests(SimpleTestCase):
     """Each count of a card links to the Hosts page listing exactly the hosts it counts, by name; never a host of a project outside the summary."""
-    names: ClassVar[dict] = {1: 'Marino', 2: 'Trifident'}
-    slugs: ClassVar[dict] = {1: 'marino', 2: 'trifident'}
-    hosts: ClassVar[dict] = {'1:i:1': 'one.m.test', '1:i:2': 'two.m.test', '1:n:a.m.test': 'a.m.test', '2:n:b.t.test': 'b.t.test', '2:i:9': 'c.t.test'}
+    names: ClassVar[dict] = {1: 'Globex', 2: 'Stark'}
+    slugs: ClassVar[dict] = {1: 'globex', 2: 'stark'}
+    hosts: ClassVar[dict] = {'1:i:1': 'one.g.test', '1:i:2': 'two.g.test', '1:n:a.g.test': 'a.g.test', '2:n:b.s.test': 'b.s.test', '2:i:9': 'c.s.test'}
 
     def groups(self, entries, many=True, slugs=None, hosts=None):
         hosts = self.hosts if hosts is None else hosts
@@ -410,72 +410,72 @@ class ThreatLinkTests(SimpleTestCase):
         return overview.threat_groups(entries, self.names, many, links=lambda live: overview.host_links(live, [1, 2], slugs, labels_of=labels_of))[0]
 
     def test_one_projects_counts_link_to_its_own_hosts_by_name(self):
-        (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '1:i:2'}, unknown={'1:n:a.m.test'}), entry('CVE-2026-2', matched={'1:i:2'})], many=False)
+        (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '1:i:2'}, unknown={'1:n:a.g.test'}), entry('CVE-2026-2', matched={'1:i:2'})], many=False)
         path, q = link_params(g['links']['matched']['href'])
-        self.assertEqual((path, q), ('/cve/marino/hosts/', {'names': 'one.m.test,two.m.test', 'label': 'PHP: two critical flaws, version match'}))
+        self.assertEqual((path, q), ('/cve/globex/hosts/', {'names': 'one.g.test,two.g.test', 'label': 'PHP: two critical flaws, version match'}))
         self.assertEqual((g['links']['matched']['n'], g['links']['matched']['exact']), (g['matched'], True))
-        self.assertEqual(link_params(g['links']['product_only']['href'])[1], {'names': 'a.m.test', 'label': 'PHP: two critical flaws, version unknown'})
+        self.assertEqual(link_params(g['links']['product_only']['href'])[1], {'names': 'a.g.test', 'label': 'PHP: two critical flaws, version unknown'})
         self.assertIsNone(g['by_project'])
 
     def test_hosts_of_several_projects_are_listed_by_project_and_name_and_each_project_links_to_its_share(self):
-        (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '2:i:9'}, unknown={'1:n:a.m.test', '2:n:b.t.test'})])
+        (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '2:i:9'}, unknown={'1:n:a.g.test', '2:n:b.s.test'})])
         path, q = link_params(g['links']['matched']['href'])
-        self.assertEqual((path, q['names']), ('/cve/_all/hosts/', 'marino/one.m.test,trifident/c.t.test'))
+        self.assertEqual((path, q['names']), ('/cve/_all/hosts/', 'globex/one.g.test,stark/c.s.test'))
         rows = {r['project']: r for r in g['by_project']['product_only']}
-        self.assertEqual((rows['Marino']['slug'], rows['Trifident']['slug']), ('marino', 'trifident'))
-        self.assertEqual(link_params(rows['Marino']['href']), ('/cve/marino/hosts/', {'names': 'a.m.test', 'label': 'PHP: a flaw, version unknown, Marino'}))
-        self.assertEqual(link_params(rows['Trifident']['href'])[1]['names'], 'b.t.test')
-        self.assertEqual(set(rows['Marino']), {'project', 'n', 'slug', 'href'})  # the project id stays inside
+        self.assertEqual((rows['Globex']['slug'], rows['Stark']['slug']), ('globex', 'stark'))
+        self.assertEqual(link_params(rows['Globex']['href']), ('/cve/globex/hosts/', {'names': 'a.g.test', 'label': 'PHP: a flaw, version unknown, Globex'}))
+        self.assertEqual(link_params(rows['Stark']['href'])[1]['names'], 'b.s.test')
+        self.assertEqual(set(rows['Globex']), {'project', 'n', 'slug', 'href'})  # the project id stays inside
 
     def test_hosts_all_in_one_project_open_that_projects_page_even_in_the_all_projects_view(self):
         (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '1:i:2'})])
-        self.assertEqual(link_params(g['links']['matched']['href'])[0], '/cve/marino/hosts/')
+        self.assertEqual(link_params(g['links']['matched']['href'])[0], '/cve/globex/hosts/')
         self.assertIsNone(g['links']['product_only'])
 
     def test_a_host_of_a_project_outside_the_summary_is_never_named(self):
         hosts = {**self.hosts, '3:n:evil.other.test': 'evil.other.test'}
         (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '3:n:evil.other.test'})], hosts=hosts)
         self.assertIsNone(g['links']['matched'])  # no link at all rather than a list with a host of another tenant in it
-        marino = next(r for r in g['by_project']['matched'] if r['project'] == 'Marino')
-        self.assertEqual(link_params(marino['href'])[1]['names'], 'one.m.test')
+        globex = next(r for r in g['by_project']['matched'] if r['project'] == 'Globex')
+        self.assertEqual(link_params(globex['href'])[1]['names'], 'one.g.test')
         self.assertNotIn('evil', json.dumps(g))
 
     def test_too_many_hosts_fall_back_to_the_search_and_the_chip_says_so(self):
         with mock.patch.object(overview, 'LINK_NAMES', 2):
-            (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '1:i:2', '2:i:9'}, unknown={'1:n:a.m.test'}), entry('CVE-2026-2', matched={'1:i:1'})])
+            (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '1:i:2', '2:i:9'}, unknown={'1:n:a.g.test'}), entry('CVE-2026-2', matched={'1:i:1'})])
         link = g['links']['matched']
         path, q = link_params(link['href'])
         self.assertEqual((path, q['q'], link['exact'], link['n']), ('/cve/_all/hosts/', 'cve:CVE-2026-1,CVE-2026-2', False, 3))
         self.assertNotIn('names', q)
         self.assertIn('too many to list one by one', q['label'])
         self.assertTrue(g['links']['product_only']['exact'])
-        self.assertEqual({r['project']: link_params(r['href'])[1].get('names') for r in g['by_project']['matched']}, {'Marino': 'one.m.test,two.m.test', 'Trifident': 'c.t.test'})
+        self.assertEqual({r['project']: link_params(r['href'])[1].get('names') for r in g['by_project']['matched']}, {'Globex': 'one.g.test,two.g.test', 'Stark': 'c.s.test'})
         with mock.patch.object(overview, 'LINK_NAMES', 0):
-            (g,) = self.groups([entry('CVE-2026-1', unknown={'1:n:a.m.test'})], many=False)
+            (g,) = self.groups([entry('CVE-2026-1', unknown={'1:n:a.g.test'})], many=False)
         self.assertEqual(link_params(g['links']['product_only']['href'])[1]['q'], 'tech:"PHP"')
 
     def test_a_link_too_long_for_one_request_line_or_a_name_a_list_cannot_carry_falls_back(self):
-        hosts = {**self.hosts, '1:i:1': 'x' * 2000 + '.m.test', '1:i:2': 'y' * 2000 + '.m.test'}
+        hosts = {**self.hosts, '1:i:1': 'x' * 2000 + '.g.test', '1:i:2': 'y' * 2000 + '.g.test'}
         (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1', '1:i:2'})], many=False, hosts=hosts)
         self.assertFalse(g['links']['matched']['exact'])
         self.assertLessEqual(len(g['links']['matched']['href']), overview.LINK_CHARS)
-        (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1'})], many=False, hosts={**self.hosts, '1:i:1': 'a,b.m.test'})
+        (g,) = self.groups([entry('CVE-2026-1', matched={'1:i:1'})], many=False, hosts={**self.hosts, '1:i:1': 'a,b.g.test'})
         self.assertFalse(g['links']['matched']['exact'])
 
     def test_every_link_is_a_plain_path_whatever_the_names_say(self):
-        names = {1: 'Mar<i>no & "Co" ünïcode', 2: 'T'}
+        names = {1: 'Glo<i>bex & "Co" ünïcode', 2: 'T'}
         with mock.patch.object(self, 'names', names):
-            (g,) = self.groups([entry('CVE-2026-1', product='P"H<P>', matched={'1:i:1', '2:i:9'}, unknown={'1:n:a.m.test'})])
+            (g,) = self.groups([entry('CVE-2026-1', product='P"H<P>', matched={'1:i:1', '2:i:9'}, unknown={'1:n:a.g.test'})])
         hrefs = [g['links'][b]['href'] for b in ('matched', 'product_only')] + [r['href'] for rows in g['by_project'].values() for r in rows]
         self.assertTrue(hrefs and all(SAFE_HREF.match(h) for h in hrefs), hrefs)
-        self.assertEqual(link_params(g['by_project']['product_only'][0]['href'])[1]['label'], 'PH<P>: a flaw, version unknown, Mar<i>no & "Co" ünïcode')
+        self.assertEqual(link_params(g['by_project']['product_only'][0]['href'])[1]['label'], 'PH<P>: a flaw, version unknown, Glo<i>bex & "Co" ünïcode')
 
     def test_without_links_asked_for_nothing_changes(self):
         """The email report groups the digest the same way and asks for no links: no ``links``, and nothing internal left behind."""
         (g,) = overview.threat_groups([entry('CVE-2026-1', matched={'1:i:1', '2:i:9'})], self.names, True)[0]
         self.assertIsNone(g['links'])
         self.assertNotIn('_keys', g)
-        self.assertEqual(g['by_project']['matched'], [{'project': 'Marino', 'n': 1}, {'project': 'Trifident', 'n': 1}])
+        self.assertEqual(g['by_project']['matched'], [{'project': 'Globex', 'n': 1}, {'project': 'Stark', 'n': 1}])
 
 
 class TileTests(TestCase):
@@ -630,8 +630,10 @@ class SummaryTests(Fixture):
         self.assertEqual(g['cve_ids'], ['CVE-2099-50', 'CVE-2099-51'])
         self.assertEqual(g['fix'], 'update PHP to 8.2.36 or 8.3.37.')
         self.assertEqual(g['badges'][0]['text'], '2 CVEs · CVSS 9.8')
-        self.assertEqual([f['product'] for f in data['threats']['folded']], ['Apache Roller'])
-        self.assertEqual(data['threats']['folded_note'], 'all added to CISA KEV this week')
+        # Apache Roller was added to KEV this week too, but no host here runs it: it is not listed, and nothing is said about it
+        self.assertEqual((data['threats']['folded'], data['threats']['folded_note']), ([], ''))
+        self.assertNotIn('Roller', json.dumps(data['threats']))
+        self.assertEqual(g['action'], 'Update PHP to 8.2.36 or 8.3.37 on these 2 hosts.')
         self.assertEqual(data['threats']['empty'], '')
         self.assertIn('match 2 of your hosts by version.', data['status']['sub'])
         self.assertIn('Two new known-exploited PHP flaws this week match 2 of your hosts by version.', data['status']['sub'])
@@ -642,7 +644,7 @@ class SummaryTests(Fixture):
         CVEEntry.objects.all().delete()
         data = self.build()
         self.assertEqual((data['threats']['groups'], data['threats']['folded']), ([], []))
-        self.assertEqual(data['threats']['empty'], 'No new KEV or critical CVEs this week.')
+        self.assertEqual(data['threats']['empty'], 'Nothing new this week affects your hosts.')
 
     def test_fix_first_and_the_status_from_the_ranking(self):
         data = self.build()

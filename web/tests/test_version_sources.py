@@ -752,3 +752,21 @@ class SearchTests(VersionFixture, TestCase):
         for field, value in (('runtime', 'cobol'), ('vsource', 'nope'), ('component', 'x@1.a')):
             with self.subTest(field=field, value=value):
                 self.assertIsNone(version_sources.search_rows(field, value))
+
+
+class ControlPathStableTests(SimpleTestCase):
+    def test_the_control_token_of_a_read_is_the_same_on_every_pass(self):
+        """An asynchronous stage runs again after each wait: a random control path would be a new task every pass."""
+        one = version_sources.control_token('sonar.example.test|vsrc|sonarqube|https://sonar.example.test')
+        self.assertEqual(one, version_sources.control_token('sonar.example.test|vsrc|sonarqube|https://sonar.example.test'))
+        self.assertNotEqual(one, version_sources.control_token('other.example.test|vsrc|sonarqube|https://other.example.test'))
+        self.assertRegex(one, r'^[0-9a-f]{12}$')
+
+    def test_the_entries_of_two_passes_have_the_same_task_key(self):
+        from agentapi import stage_runs
+        source = catalogue.BY_ID['sonarqube']
+        sub = SimpleNamespace(name='sonar.example.test')
+        found = {'sonar.example.test': {'subs': [sub], 'reads': [(source, 'https://sonar.example.test')]}}
+        with mock.patch('cveFeed.probes.allowed_names', return_value={'sonar.example.test'}):
+            keys = [stage_runs.task_key('version_read', {'reads': [e for _s, e in version_sources._entries(found, ['sonar.example.test'])[0]]}) for _ in range(2)]
+        self.assertEqual(keys[0], keys[1])

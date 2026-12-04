@@ -20,6 +20,9 @@ logger = logging.getLogger(__name__)
 RETEST_TASK = 'retest'  # marker in ScanHistory.tasks next to HOST_PIPELINE_TASK
 RETEST_SERVICE = 'retest'  # equal evidence coalesces for CVENGINE_TTL_RETEST hours
 DEFAULT_MAX_HOSTS = 25
+DEFAULT_AGE_FIRST_HOURS = 2  # a re-test pending this long goes before any hotter, newer one, so a cold host is never left behind for good
+DEFAULT_SWEEP_BATCHES = 4  # batches one sweep may send (CVENGINE_RETEST_SWEEP_BATCHES), while fewer than ``in_flight_cap()`` hosts are out
+DEFAULT_SCANNER_WAIT_MAX_HOURS = 24  # a host queued again after a scanner wait that has not run in this long is closed (its target's own schedule scans it)
 TRIGGER_KINDS = ('host_new', 'host_returned', 'port_opened', 'service_changed', 'tech_added', 'tech_version_changed', 'auth_changed',
                  'zombie_host')
 
@@ -30,6 +33,33 @@ def max_hosts():
         return max(1, int(os.environ.get('CVENGINE_RETEST_MAX_HOSTS', DEFAULT_MAX_HOSTS)))
     except ValueError:
         return DEFAULT_MAX_HOSTS
+
+
+def _env_int(name, default, low=1):
+    try:
+        return max(low, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+def age_first():
+    """CVENGINE_RETEST_AGE_FIRST_HOURS: how long a re-test may wait before it is sent ahead of hotter, newer ones (default 2 hours)."""
+    return timedelta(hours=_env_int('CVENGINE_RETEST_AGE_FIRST_HOURS', DEFAULT_AGE_FIRST_HOURS))
+
+
+def sweep_batches():
+    """CVENGINE_RETEST_SWEEP_BATCHES: batches one five-minute sweep may send (default 4)."""
+    return _env_int('CVENGINE_RETEST_SWEEP_BATCHES', DEFAULT_SWEEP_BATCHES)
+
+
+def in_flight_cap():
+    """Hosts that may be out at once (dispatching, queued or running) before a sweep stops sending: four batches' worth."""
+    return 4 * max_hosts()
+
+
+def scanner_wait_max_age():
+    """CVENGINE_SCANNER_REQUEUE_MAX_HOURS: how long a host queued again after a scanner wait may stay pending before it is closed (default 24 hours)."""
+    return timedelta(hours=_env_int('CVENGINE_SCANNER_REQUEUE_MAX_HOURS', DEFAULT_SCANNER_WAIT_MAX_HOURS))
 
 
 def _worth_it(row):
@@ -69,9 +99,50 @@ def _next_project(due):
     return min(projects, key=lambda p: (p in served, served.get(p) or timezone.now(), p))
 
 
+def close_stale_scanner_waits(now=None):
+    """Close the hosts queued again after a scanner wait (``cveFeed.scanner_wait``) that are still pending after ``scanner_wait_max_age()``. Such a
+    row only asks for an early scan once a scanner is back; a day later its target's own schedule (the work conductor) has scanned the host or will,
+    so keeping the row only holds a place in the queue that can starve newer work. Closed rows are ``failed`` (no re-test ran) and one activity line
+    per project says how many and why. Returns how many were closed."""
+    from cveFeed import activity, scanner_wait
+    from cveFeed.models import DeferredRetest
+    now = now or timezone.now()
+    stale = DeferredRetest.objects.filter(status='pending', signature=scanner_wait.SIGNATURE, created_at__lt=now - scanner_wait_max_age())
+    by_project = {}
+    for project_id, pk in stale.values_list('project_id', 'pk')[:5000]:
+        by_project.setdefault(project_id, []).append(pk)
+    closed = 0
+    for project_id, pks in by_project.items():
+        n = DeferredRetest.objects.filter(pk__in=pks, status='pending').update(status='failed', updated_at=now)
+        closed += n
+        if n:
+            hours = int(scanner_wait_max_age().total_seconds() // 3600)
+            activity.log('changes', f'Closed {n} early re-test(s) of hosts that waited for a scanner and could not run within {hours} hours; '
+                         'the targets\' own schedule scans those hosts', project=project_id)
+    return closed
+
+
+def sweep(now=None):
+    """The five-minute sweep: close stale scanner-wait rows, then send up to ``sweep_batches()`` batches while fewer than ``in_flight_cap()`` hosts are
+    out. One batch per sweep (about twelve an hour) could not keep up with a busy project, so its oldest, coldest hosts waited for days."""
+    from cveFeed.models import DeferredRetest
+    closed = close_stale_scanner_waits(now)
+    sent, hosts = 0, 0
+    for _ in range(sweep_batches()):
+        out = DeferredRetest.objects.filter(status__in=['dispatching', 'queued', 'running']).count()
+        if out >= in_flight_cap():
+            break
+        result = dispatch_deferred_retests()
+        if not result.get('queued'):
+            break
+        sent += 1
+        hosts += result['queued']
+    return {'batches': sent, 'queued': hosts, 'closed': closed}
+
+
 def dispatch_deferred_retests(limit=None):
-    """Send one bounded batch: the least recently served project's due re-tests of one scan, hottest hosts first. Broker
-    rejection leaves rows pending."""
+    """Send one bounded batch: the least recently served project's due re-tests of one scan. A re-test pending longer than ``age_first()`` goes first,
+    oldest first; otherwise the hottest hosts go first. Broker rejection leaves rows pending."""
     from django.db.models import OuterRef, Subquery, Value
     from django.db.models.functions import Coalesce
 
@@ -96,8 +167,12 @@ def dispatch_deferred_retests(limit=None):
         # within the project, the hottest changed hosts go first (HostState.score), oldest first at equal heat
         heat = Coalesce(Subquery(HostState.objects.filter(project_id=OuterRef('project_id'), host=OuterRef('host'))
                                  .values('score')[:1]), Value(0))
-        chosen = list(due.select_for_update(skip_locked=True).filter(project_id=project).annotate(heat=heat)
-                      .order_by('-heat', 'created_at', 'id')[:1])
+        # a row that waited past age_first() goes first, oldest first: heat alone let every newer, hotter row overtake a cold one for ever
+        chosen = list(due.select_for_update(skip_locked=True).filter(project_id=project, created_at__lt=now - age_first())
+                      .order_by('created_at', 'id')[:1])
+        if not chosen:
+            chosen = list(due.select_for_update(skip_locked=True).filter(project_id=project).annotate(heat=heat)
+                          .order_by('-heat', 'created_at', 'id')[:1])
         if not chosen:
             return {'queued': 0}
         first = chosen[0]

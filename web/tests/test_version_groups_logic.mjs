@@ -49,26 +49,26 @@ const VG = await import('../static/cve/version-groups-logic.js');
 const FG = await import('../static/cve/finding-groups-logic.js');
 const {versionGroupsCard} = await import('../static/cve/version-groups.js');
 
-const NAMES = ['economicprinciples.org', 'www.economicprinciples.org'];
+const NAMES = ['initech.example', 'www.initech.example'];
 const member = (id, cve, host, extra = {}) => ({kind: 'match', id, cve, host, heat: 'ice', severity: 'high', status: 'open', remediation_status: 'open',
   classification: 'needs_validation', validation_status: 'none', fixed: '1.31.9', ...extra});
 const nginxMembers = [];
 for (let i = 0; i < 18; i += 1) NAMES.forEach((host, n) => [0, 1].forEach((copy) => nginxMembers.push(member(1000 + i * 4 + n * 2 + copy, `CVE-2026-${100 + i}`, host))));
 const groupRow = (members, extra = {}) => ({
-  type: 'cve', kind: 'match', id: members[0].id, title: members[0].cve, host: members[0].host, project: 'principles', heat: 'ice', severity: 'high',
+  type: 'cve', kind: 'match', id: members[0].id, title: members[0].cve, host: members[0].host, project: 'initech', heat: 'ice', severity: 'high',
   group: {by: 'product', id: 'vabc', product: 'nginx', version: '1.31.1', host_names: NAMES, hosts: 2, cves: 18, findings: members.length, heat: 'ice',
     severity: 'high', triage: {needs_validation: 71, likely: 0, confirmed: 1, other: 0}, fix_text: 'upgrade to 1.31.9',
-    fixed_in: {version: '1.31.9', also: [], stated: 18, unstated: [], held_by: []}, registrable_domain: 'economicprinciples.org',
+    fixed_in: {version: '1.31.9', also: [], stated: 18, unstated: [], held_by: []}, registrable_domain: 'initech.example',
     note: 'These rest on the version read (nginx 1.31.1), not on a check of each flaw: none of them is confirmed on the host.',
     member_ids: members.map((m) => m.id), members, members_truncated: false, status_counts: {open: members.length}, heat_counts: {ice: members.length},
     member_status: Object.fromEntries(members.map((m) => [String(m.id), m.remediation_status])), ruled_out_ids: [], ...extra},
 });
-const single = {type: 'cve', kind: 'match', id: 7, title: 'CVE-2026-42530', host: 'economicprinciples.org', note: 'nginx 1.31.1', heat: 'fire', severity: 'high'};
-const elsewhere = {type: 'cve', kind: 'match', id: 8, title: 'CVE-2026-1', host: 'stage.economicprinciples.org', note: 'nginx 1.18.0', heat: 'ice', severity: 'low'};
+const single = {type: 'cve', kind: 'match', id: 7, title: 'CVE-2026-42530', host: 'initech.example', note: 'nginx 1.31.1', heat: 'fire', severity: 'high'};
+const elsewhere = {type: 'cve', kind: 'match', id: 8, title: 'CVE-2026-1', host: 'stage.initech.example', note: 'nginx 1.18.0', heat: 'ice', severity: 'low'};
 
 test('the collapsed row names the product, the version, the CVEs, the fix and the names', () => {
   const row = groupRow(nginxMembers);
-  assert.equal(VG.groupTitle(row.group), 'nginx 1.31.1: 18 CVEs (72 findings), upgrade to 1.31.9, on economicprinciples.org and www.economicprinciples.org');
+  assert.equal(VG.groupTitle(row.group), 'nginx 1.31.1: 18 CVEs (72 findings), upgrade to 1.31.9, on initech.example and www.initech.example');
   assert.equal(VG.groupTitle({...row.group, findings: 18, fix_text: '', host_names: ['a', 'b', 'c'], hosts: 4}),
     'nginx 1.31.1: 18 CVEs, no fixed version stated, on a, b and c and 1 more');
   assert.equal(VG.triageText(row.group), '71 need validation · 1 confirmed');
@@ -95,24 +95,24 @@ test('members sort hottest first, then by CVE, and each opens its own finding', 
 async function draw(rows) {
   calls.length = 0;
   answer = {results: rows};
-  const card = versionGroupsCard({base: '/api/v1/projects/principles', project: 'principles', host: NAMES[0], names: NAMES});
+  const card = versionGroupsCard({base: '/api/v1/projects/initech', project: 'initech', host: NAMES[0], names: NAMES});
   await new Promise((r) => setImmediate(r));
   return card;
 }
 
 test('the host card asks for the grouped CVE matches and draws one collapsed row per group', async () => {
   const card = await draw([groupRow(nginxMembers), single, elsewhere]);
-  assert.deepEqual(calls, ['GET /api/v1/projects/principles/findings?type=cve&group=product&host=economicprinciples.org&page_size=200']);
+  assert.deepEqual(calls, ['GET /api/v1/projects/initech/findings?type=cve&group=product&host=initech.example&page_size=200']);
   const rows = find(card, (n) => n.tag === 'details');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].open, false, 'collapsed until opened');
-  assert.match(find(rows[0], (n) => n.tag === 'summary')[0].textContent, /nginx 1\.31\.1: 18 CVEs \(72 findings\), upgrade to 1\.31\.9, on economicprinciples\.org and www\.economicprinciples\.org/);
+  assert.match(find(rows[0], (n) => n.tag === 'summary')[0].textContent, /nginx 1\.31\.1: 18 CVEs \(72 findings\), upgrade to 1\.31\.9, on initech\.example and www\.initech\.example/);
   assert.equal(find(rows[0], (n) => n.tag === 'li').length, 0, 'the members are drawn on the first open');
   assert.match(card.textContent, /73 CVE matches in 2 rows/);
   // the single match stays its own row with its own link; the sibling host's match is not this host's
   const links = find(card, (n) => n.tag === 'a');
-  assert.deepEqual(links.map((a) => a.attrs.href), ['/cve/principles/matches/#7']);
-  assert.doesNotMatch(card.textContent, /stage\.economicprinciples\.org/);
+  assert.deepEqual(links.map((a) => a.attrs.href), ['/cve/initech/matches/#7']);
+  assert.doesNotMatch(card.textContent, /stage\.initech\.example/);
 });
 
 test('opening a group draws every CVE beneath it, each a link to its own finding, with the plain note', async () => {
@@ -125,7 +125,7 @@ test('opening a group draws every CVE beneath it, each a link to its own finding
   assert.equal(items.length, 72);
   const hrefs = find(row, (n) => n.tag === 'a').map((a) => a.attrs.href);
   assert.equal(new Set(hrefs).size, 72);
-  assert.ok(hrefs.every((h) => /^\/cve\/principles\/matches\/#\d+$/.test(h)));
+  assert.ok(hrefs.every((h) => /^\/cve\/initech\/matches\/#\d+$/.test(h)));
   assert.match(row.textContent, /These rest on the version read \(nginx 1\.31\.1\), not on a check of each flaw: none of them is confirmed on the host\./);
   assert.match(row.textContent, /Triage: 71 need validation · 1 confirmed/);
 });
@@ -133,10 +133,10 @@ test('opening a group draws every CVE beneath it, each a link to its own finding
 test('a host with nothing grouped says so, and a failure says it could not load', async () => {
   const card = await draw([]);
   assert.match(card.textContent, /No open CVE matches on this host\./);
-  globalThis.fetch = async () => ({ok: false, status: 500, json: async () => ({error: 'boom'})});
+  globalThis.fetch = async () => ({ok: false, status: 500, json: async () => ({error: 'The match index is rebuilding.'})});
   const failed = versionGroupsCard({base: '/b', project: 'p', host: 'h', names: ['h']});
   await new Promise((r) => setImmediate(r));
-  assert.match(failed.textContent, /could not be loaded: boom/);
+  assert.match(failed.textContent, /could not be loaded: The match index is rebuilding\./);
 });
 
 test('the Findings page groups by product by default and keeps the other modes', () => {
@@ -145,7 +145,7 @@ test('the Findings page groups by product by default and keeps the other modes',
   assert.deepEqual(FG.listParams({type: 'all'}, FG.GROUPED), {type: 'all', group: 'cve'});
   assert.deepEqual(FG.listParams({type: 'all'}, FG.EVERY_HOST), {type: 'all'});
   const row = groupRow(nginxMembers.slice(0, 4));
-  assert.equal(FG.hostsText(row.group), '18 CVEs in 4 findings on economicprinciples.org and www.economicprinciples.org');
+  assert.equal(FG.hostsText(row.group), '18 CVEs in 4 findings on initech.example and www.initech.example');
   assert.match(FG.menuLabel(row, 'accepted_risk', 'accepted risk'), /\(4 findings\)$/);
   assert.match(FG.confirmText([row], 'accepted_risk'), /^Mark 4 findings in 1 group as accepted risk\. Each finding keeps its own history\.$/);
   // a group by product sends each member through the per-finding route, as a group of hosts does
