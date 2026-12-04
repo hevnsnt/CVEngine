@@ -1431,7 +1431,7 @@ def ops_checks(now=None, templates_release=None, _out=None):
         # falling behind: no Sentinel is live to do the work, or the waits are growing and the queue already holds more than every slot is busy with
         behind = not fleet['live_sentinels'] or (growing and queued_now >= max(slots, 1))
         where = (f"The install has {slots} slot{'s' if slots != 1 else ''} across {fleet_lib.sentinels_text(fleet['live_sentinels'])}; "
-                 f'{completed} completed in the same six hours and {queued_now} are queued now.')
+                 f'{completed:,} completed in the same six hours and {queued_now:,} are queued now.')
         share_waited = waited / (waited + completed)
         saturated = bool(slots) and (share_waited >= WAIT_SATURATED_SHARE or queued_now >= 3 * slots)  # whatever the trend: a good part of the work finds no free slot
         # tasks that expired unclaimed while the slots are free are not a shortage of capacity: the Sentinels are not claiming (a limiter that refused every claim
@@ -1454,8 +1454,11 @@ def ops_checks(now=None, templates_release=None, _out=None):
             advice = (f'Work is falling behind: {trend}, and the queue holds {queued_now} against {slots} slots. Add a Sentinel, or give the ones you have '
                       'more slots.')
         elif saturated:
-            advice = (f'The Sentinels are at capacity: {waited} of {waited + completed} tasks ({share_waited * 100:.0f}%) found no free slot in six hours; '
-                      f'{trend}. This work is delayed, not lost. To get it done sooner, raise the slot count of a Sentinel or bring another online.')
+            # say what made it saturated: a share of the work that found no slot, or a queue far deeper than the slots (a share under 1% reads as 0%)
+            why_full = (f'{waited:,} of {waited + completed:,} tasks ({share_waited * 100:.0f}%) found no free slot in six hours'
+                        if share_waited >= WAIT_SATURATED_SHARE else f'the queue holds {queued_now:,} tasks, more than three times the {slots} slots')
+            advice = (f'The Sentinels are at capacity: {why_full}; {trend}. This work is delayed, not lost. To get it done sooner, raise the slot count '
+                      'of a Sentinel or bring another online.')
         elif growing:
             advice = f'{trend[0].upper()}{trend[1:]}, but only {queued_now} are queued against {slots} slots, so work is not falling behind.'
         else:

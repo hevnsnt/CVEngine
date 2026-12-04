@@ -107,6 +107,14 @@ class WaitingNoticeTests(Base):
         self.assertEqual(found['facts']['waited_earlier'] + found['facts']['waited_recent'], total)
         self.assertGreaterEqual(found['facts']['waited_earlier'], 0)
 
+    def test_a_deep_queue_with_few_waits_says_so_instead_of_zero_percent(self):
+        self.tasks(6, 'expired', 'dns_resolve', WAIT, when=ago(hours=5), agent=False)  # earlier, so the waits are not growing
+        self.tasks(600, 'done', 'nmap')
+        SentinelTask.objects.bulk_create([SentinelTask(project=self.proj, kind='nmap', target={}, status='queued') for _ in range(40)])
+        detail = self.check('sentinel_waiting')['detail']
+        self.assertNotIn('(0%)', detail)
+        self.assertIn('the queue holds 40 tasks, more than three times the 8 slots', detail)
+
 
 class ScanErrorTextTests(Base):
     def test_a_long_message_is_cut_at_a_word_not_mid_word(self):
