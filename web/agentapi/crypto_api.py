@@ -84,7 +84,7 @@ def _export(ctx, slug, params):
     from django.utils import timezone
 
     from cveFeed import crypto_readiness as cr
-    fmt = str(params.get('format') or 'csv').strip().lower()
+    fmt = str(params.get('format') or 'json').strip().lower()
     if fmt not in FORMATS:
         raise ApiError(400, 'format must be csv, json or cbom')
     project, _ = get_project(ctx, slug)

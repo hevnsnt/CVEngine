@@ -3253,6 +3253,6 @@ a.ov-fix-action.primary:hover{background:var(--ink-2)}
 @media (min-width:640px){#section[data-kind="hygiene"] .table td[data-label="Host"]{white-space:nowrap;overflow-wrap:normal}}
 /* Crypto readiness (static/cve/crypto.js): the state tiles and the export buttons wrap on a narrow screen */
 .crypto-tiles{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
-.crypto-tile{display:inline-flex;align-items:center;gap:6px}
-.crypto-exports{display:inline-flex;flex-wrap:wrap;gap:6px}
+.crypto-tile{display:inline-flex;align-items:center;gap:8px}
+.crypto-exports{display:inline-flex;flex-wrap:wrap;gap:8px}
 .crypto-dates,.crypto-signatures{margin-top:16px}

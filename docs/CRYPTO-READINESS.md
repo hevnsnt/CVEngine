@@ -82,7 +82,7 @@ family), never a per-host alert.
 * **Page**: Findings, then *Crypto readiness* (`/cve/<project>/crypto/`, also for all projects): the counts per state (services and host
   names), the rows (worst first, internet-facing first), the dates, the certificate and host key roll-up, and the exports.
 * **REST**: `GET /api/v1/projects/<slug>/crypto-readiness` (`state`, `service`, `q`, `page`, `page_size`) and
-  `GET /api/v1/projects/<slug>/crypto-readiness/export?format=csv|json|cbom`.
+  `GET /api/v1/projects/<slug>/crypto-readiness/export?format=json|csv|cbom` (JSON by default).
 * **MCP**: `get_crypto_readiness` (with `format` it returns the export as text).
 * **CBOM**: `format=cbom` is a CycloneDX 1.6 cryptographic bill of materials (validated against the official schema in the tests): one
   `cryptographic-asset` component per algorithm and protocol observed (key exchange groups, SSH key exchange methods, certificate keys and

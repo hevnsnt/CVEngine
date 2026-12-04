@@ -19,7 +19,7 @@ export const STATE_HELP = {
   classical: "The key exchange is not post-quantum: traffic recorded today could be decrypted later. A planning item, one low finding per TLS terminator or SSH server.",
   supported: "The server supports a hybrid group, and which group a browser gets has not been measured yet.",
   ready: "The server chose an ML-KEM hybrid group (TLS) or offers a post-quantum key exchange (SSH).",
-  not_measured: "No reading yet: the Sentinel or its testssl.sh is too old to tell, or the handshake did not complete. Never counted as classical.",
+  not_measured: "No reading yet: the Sentinel is too old to tell, or the handshake did not complete. Never counted as classical.",
 };
 
 export const SERVICES = [["", "TLS and SSH"], ["tls", "TLS"], ["ssh", "SSH"]];

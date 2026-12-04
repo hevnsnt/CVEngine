@@ -1,23 +1,23 @@
 """Crypto readiness: which services use cryptography that is broken today, which use only classical (quantum-vulnerable) key exchange, and which
 already negotiate a post-quantum hybrid key exchange. The design, the rules, their urgency and the sources are in docs/CRYPTO-READINESS.md.
 
-Nothing here scans. It reads what the TLS audit (``cveFeed.tls_audit``, task kind ``testssl``) and the SSH inspection (``cveFeed.ssh_scan``) already
+Nothing here scans. It reads what the TLS audit (``cveFeed.tls_audit``, the Sentinel's TLS probe) and the SSH inspection (``cveFeed.ssh_scan``) already
 stored, and the hygiene findings those checks filed:
 
 * a TLS endpoint's reading is kept on its ``tls-audit`` observation (``crypto`` in its evidence, written by ``reading``): the key exchange group the
   server selected for a client that offered ``X25519MLKEM768`` first, as current browsers do (the Sentinel's ``key_exchange`` handshake), the hybrid
-  groups testssl.sh found supported (``FS_KEMs``), the classical curves, and the certificate's key and signature;
+  groups the TLS probe found supported (``FS_KEMs``), the classical curves, and the certificate's key and signature;
 * an SSH endpoint's reading is its ``ssh-probe`` observations: the key exchange and host key algorithm lists the server offered.
 
 **Key exchange state** of one endpoint (``tls_kex_state``, ``ssh_kex_state``):
 
 * ``ready``: the server selected an ML-KEM hybrid group (TLS), or offers a post-quantum hybrid key exchange (SSH: ``mlkem768x25519-sha256``,
   ``sntrup761x25519-sha512``; an SSH client picks the first of its own list the server offers, and OpenSSH clients list those first);
-* ``supported``: testssl.sh found a hybrid group supported, and no Sentinel has measured yet which group a browser gets (a server can support
+* ``supported``: the TLS probe found a hybrid group supported, and no Sentinel has measured yet which group a browser gets (a server can support
   ``X25519MLKEM768`` and still prefer ``X25519``);
 * ``classical``: the server selected a classical group although the client offered the hybrid one first (the Sentinel's own handshake), or the
   SSH server offers no post-quantum key exchange;
-* ``not_measured``: nothing above was recorded (a Sentinel too old to make the handshake, even when its testssl.sh reports ``No KEMs offered``; a
+* ``not_measured``: nothing above was recorded (a Sentinel too old to make the handshake, even when its TLS probe reports ``No KEMs offered``; a
   handshake that did not complete; an endpoint audited before this was recorded). Never read as classical.
 
 **Broken today** (``broken`` reasons): an open hygiene finding of a check in ``BROKEN_CHECKS`` on the endpoint (TLS 1.0 or 1.1, SSLv2 or SSLv3, NULL,
@@ -128,8 +128,8 @@ def clean_key_exchange(value):
 
 
 def reading(items, key_exchange=None):
-    """The crypto reading of one TLS endpoint from a testssl.sh report (``items``: id, severity, finding) and the Sentinel's ``key_exchange``
-    handshake: ``{kems, curves, cert_keys, cert_signatures, key_exchange}``. ``kems`` is None when the report has no ``FS_KEMs`` item (a testssl.sh
+    """The crypto reading of one TLS endpoint from the TLS probe's stored report (``items``: id, severity, finding) and the Sentinel's ``key_exchange``
+    handshake: ``{kems, curves, cert_keys, cert_signatures, key_exchange}``. ``kems`` is None when the report has no ``FS_KEMs`` item (a TLS probe
     that does not test them), [] for ``No KEMs offered``."""
     kems = curves = None
     keys, sigs = [], []
@@ -165,11 +165,11 @@ def tls_kex_state(crypto):
     if kx and not kx.get('error') and kx.get('protocol') and not kx.get('group'):
         return 'classical', 'RSA key transport', 'the server used RSA key transport (no key exchange group)'
     if supported:
-        return 'supported', '', f'testssl.sh found {", ".join(supported)} supported; which group a browser gets is not measured yet'
+        return 'supported', '', f'the TLS probe found {", ".join(supported)} supported; which group a browser gets is not measured yet'
     if kx.get('error'):
         return 'not_measured', '', 'the key exchange handshake did not complete: ' + kx['error']
-    if kems == []:  # testssl.sh's answer alone is not the measurement: only the Sentinel's own handshake says classical
-        return 'not_measured', '', ('testssl.sh found no hybrid group, and the Sentinel that tested it does not measure which group a browser gets '
+    if kems == []:  # the TLS probe's group list alone is not the measurement: only the Sentinel's own handshake says classical
+        return 'not_measured', '', ('the TLS probe found no hybrid group, and the Sentinel that tested it does not measure which group a browser gets '
                                     '(a Sentinel update measures it)')
     return 'not_measured', '', 'not measured by the Sentinel that tested it (a Sentinel update measures it)'
 

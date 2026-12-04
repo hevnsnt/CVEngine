@@ -326,7 +326,8 @@ class ApiTests(Base):
         self.assertEqual(r['Content-Type'], 'application/vnd.cyclonedx+json')
         doc = json.loads(r.content)
         self.assertEqual([f'{list(e.path)}: {e.message}' for e in cbom_validator().iter_errors(doc)], [])
-        r = crypto_api.export_response(ctx, self.project.slug, {'format': 'json'})
+        r = crypto_api.export_response(ctx, self.project.slug, {})  # JSON by default
+        self.assertEqual(r['Content-Type'], 'application/json')
         self.assertEqual(json.loads(r.content)['schema'], 'cvengine.crypto-readiness/1')
         with self.assertRaises(ApiError):
             crypto_api.export_response(ctx, self.project.slug, {'format': 'xml'})
