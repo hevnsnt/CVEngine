@@ -2282,8 +2282,8 @@ _register_retest()
 
 @app.task(name="retest_sweep", bind=False, queue="cve_feed_queue")
 def retest_sweep():
-    from cveFeed.retest import dispatch_deferred_retests
-    return dispatch_deferred_retests()
+    from cveFeed import retest
+    return retest.sweep()
 
 
 @app.task(name='weekly_deep_nuclei', bind=False, queue='cve_feed_queue')
