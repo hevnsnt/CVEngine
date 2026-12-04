@@ -415,6 +415,21 @@ class MeasuredPathTests(TestCase):
 		self.assertEqual(out['state'], 'direct')
 		self.assertEqual(os_detection.path_state()['state'], 'direct')
 
+	def test_a_check_that_found_no_scanner_is_tried_again_in_half_an_hour_a_few_times(self):
+		from cveFeed import path_probe, tasks
+		none = {'state': 'unknown', 'why': 'no scanner could take this work (path_probe)', 'hosts': 8}
+		with mock.patch.object(path_probe, 'check', return_value=dict(none)), mock.patch.object(tasks.check_os_path, 'apply_async') as again:
+			out = tasks.check_os_path()
+		again.assert_called_once_with(kwargs={'attempt': 1}, countdown=tasks.OS_PATH_RETRY_SECONDS)
+		self.assertIn('retry_at', out)
+		with mock.patch.object(path_probe, 'check', return_value=dict(none)), mock.patch.object(tasks.check_os_path, 'apply_async') as again:
+			tasks.check_os_path(attempt=tasks.OS_PATH_RETRIES)  # the last try: the next daily run measures it
+		again.assert_not_called()
+		few = {'state': 'unknown', 'why': 'too few fingerprinted hosts to measure with', 'hosts': 1}
+		with mock.patch.object(path_probe, 'check', return_value=few), mock.patch.object(tasks.check_os_path, 'apply_async') as again:
+			tasks.check_os_path()  # nothing a retry would change
+		again.assert_not_called()
+
 	def test_the_system_status_reports_it(self):
 		from agentapi import system_status
 		self.assertTrue(system_status._os_detection()['trusted'])

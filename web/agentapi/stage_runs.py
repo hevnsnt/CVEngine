@@ -848,9 +848,19 @@ def _percentile(values, q):
     return pct(values, q)
 
 
+def _held_task_ids(task_ids, now):
+    """Of ``task_ids``, the Sentinel tasks a Sentinel holds right now: claimed or running, with a lease its heartbeats keep in the future."""
+    from agentapi.models import SentinelTask
+    ids = sorted({int(t) for t in task_ids if isinstance(t, int) or str(t).isdigit()})
+    if not ids:
+        return set()
+    return set(SentinelTask.objects.filter(pk__in=ids, status__in=('claimed', 'running'), lease_expires_at__gt=now).values_list('pk', flat=True))
+
+
 def metrics(now=None, project_ids=None):
     """What Q4 adds to the utilisation numbers (``GET sentinels/live``, the system status ``sentinels.stage_runs``): ``waiting`` (the runs that wait
     for Sentinels now) and ``waiting_by_kind`` (by the stage a pipeline waits in, else by the adapter of a sweep), ``oldest_wait_seconds``,
+    ``oldest_stalled_seconds`` (the oldest wait of a run none of whose tasks a live Sentinel holds: a long OpenVAS scan in progress is not stalled),
     ``ready`` (callbacks queued, not started), ``callback_latency_p50_seconds`` and ``_p95_seconds`` (from the last task ending to the callback
     starting, over the last hour), ``slots_freed`` (the Celery worker slots the waiting runs would hold if they blocked, which is one each) and
     ``freed_seconds_1h`` (the worker time given back in the last hour), plus ``resumed_1h``. ``project_ids`` limits it to those projects (a
@@ -860,15 +870,18 @@ def metrics(now=None, project_ids=None):
     rows = StageRun._base_manager.all()
     if project_ids is not None:
         rows = rows.filter(project_id__in=list(project_ids))
-    waiting = list(rows.filter(state='waiting').values_list('kind', 'stage', 'waiting_since')[:5000])
+    waiting = list(rows.filter(state='waiting').values_list('kind', 'stage', 'waiting_since', 'task_ids')[:5000])
+    held = _held_task_ids([t for _k, _s, _w, ids in waiting for t in (ids or [])], now)
     by_kind = {}
-    oldest = None
-    for kind, stage_name, since in waiting:
+    oldest = stalled = None
+    for kind, stage_name, since, task_ids in waiting:
         label = stage_name if kind.startswith('pipeline') and stage_name else kind
         by_kind[label] = by_kind.get(label, 0) + 1
         if since is not None:
             age = (now - since).total_seconds()
             oldest = age if oldest is None else max(oldest, age)
+            if not any(t in held for t in (task_ids or [])):  # no live Sentinel holds any of its tasks: the wait is not work in progress
+                stalled = age if stalled is None else max(stalled, age)
     hour = now - timedelta(hours=1)
     latencies, freed, resumed = [], 0.0, 0
     for history in rows.filter(updated_at__gte=hour).values_list('history', flat=True)[:5000]:
@@ -889,6 +902,7 @@ def metrics(now=None, project_ids=None):
                     latencies.append(max(0.0, (back - woke).total_seconds()))
     return {'enabled': enabled(), 'waiting': len(waiting), 'waiting_by_kind': dict(sorted(by_kind.items())),
             'oldest_wait_seconds': int(oldest) if oldest is not None else None,
+            'oldest_stalled_seconds': int(stalled) if stalled is not None else None,
             'ready': rows.filter(state='ready').count(),
             'callback_latency_p50_seconds': _percentile(latencies, 0.5), 'callback_latency_p95_seconds': _percentile(latencies, 0.95),
             'slots_freed': len(waiting), 'freed_seconds_1h': int(freed), 'resumed_1h': resumed}

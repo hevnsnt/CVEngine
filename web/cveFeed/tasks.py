@@ -3017,13 +3017,31 @@ def prune_scan_history():
     return result
 
 
+OS_PATH_RETRIES = 6  # tries after a daily check that found no scanner to take the survey (a Sentinel restart), before the next day's run
+OS_PATH_RETRY_SECONDS = 30 * 60
+
+
 @app.task(name='check_os_path', bind=False, queue='cve_feed_queue', time_limit=300, soft_time_limit=240)
-def check_os_path():
+def check_os_path(attempt=0):
     """Daily: measure whether the network path the built-in scanner scans from loses a scanner's malformed OS-detection probes (cveFeed.path_probe, a
     ``path_probe`` task on the built-in scanner), and keep the verdict where operating system detection reads it (cveFeed.os_detection). Two
-    packets to each of at most eight hosts the scans already reach; waits for the scanner when it cannot take the work."""
+    packets to each of at most eight hosts the scans already reach; waits for the scanner when it cannot take the work. A run that found no scanner
+    to take it (the Sentinels were restarting) is tried again every half hour, up to ``OS_PATH_RETRIES`` times, instead of leaving the status on
+    \"no scanner could take this work\" until the next day."""
+    from datetime import timedelta
+    from django.utils import timezone
     from cveFeed import os_detection, path_probe
-    return os_detection.record_path(path_probe.check())
+    result = path_probe.check()
+    retry = str(result.get('why') or '').startswith('no scanner could take this work') and int(attempt or 0) < OS_PATH_RETRIES
+    if retry:
+        result['retry_at'] = (timezone.now() + timedelta(seconds=OS_PATH_RETRY_SECONDS)).isoformat()
+    stored = os_detection.record_path(result)
+    if retry:
+        try:
+            check_os_path.apply_async(kwargs={'attempt': int(attempt or 0) + 1}, countdown=OS_PATH_RETRY_SECONDS)
+        except Exception:  # noqa: BLE001 - the next daily run measures it anyway
+            logger.warning('could not queue another operating system path check', exc_info=True)
+    return stored
 
 
 @app.task(name='generate_report', bind=True, queue='report_queue', time_limit=3600, soft_time_limit=3300)

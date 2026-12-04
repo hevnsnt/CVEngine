@@ -124,14 +124,23 @@ def outcome_text(kind):
     return STAY_DUE
 
 
-def _no_local(kind, why, waiting=False):
+def scope_refused(reason):
+    """Whether a Sentinel's hand-back reason says the target is outside the scope it may scan (``sentinel_broker.SCOPE_REFUSAL``)."""
+    if not reason:
+        return False
+    import re
+    from agentapi.sentinel_broker import SCOPE_REFUSAL
+    return bool(re.search(SCOPE_REFUSAL, str(reason), re.I))
+
+
+def _no_local(kind, why, waiting=False, note=True):
     """Where a stage found no Sentinel that took (or finished) ``kind``: ``ScannerUnavailable``, always. The kind never runs on this server, so the targets
     stay due and nothing is recorded as done. The scan running in this context is told it waited for ``kind`` (``scanner_wait.noted``): its hosts are
     queued again for when a scanner is back. A kind the hosted license-safe switch turns off (``cveFeed.license_safe``) is not noted: no scanner will
-    ever take it, so queueing the hosts again would only repeat the wait."""
+    ever take it, so queueing the hosts again would only repeat the wait; nor is a target a Sentinel refused as out of its scope (``note`` False)."""
     from cveFeed import license_safe, scanner_wait
     from cvengine.resources import ScannerUnavailable
-    if not (license_safe.enabled() and kind in license_safe.licensed_kinds()):  # a kind the install turns off never comes back: nothing waits for it
+    if note and not (license_safe.enabled() and kind in license_safe.licensed_kinds()):  # a kind the install turns off never comes back: nothing waits for it
         scanner_wait.noted(kind)
     raise ScannerUnavailable(kind, why, waiting=waiting)
 
@@ -515,8 +524,10 @@ class _Dispatch:
             why = f'the Sentinel handed it back: {released}' if released else 'the Sentinel handed it back without a reason'
         else:
             why = f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time'
-        _no_local(self.kind, why,
-                  waiting=self.never_claimed and not self.vanished and task.status != 'failed')  # it never got a slot: back-pressure, not a failure
+        # a Sentinel that refused the target as outside the scope it may scan will refuse it again: the hosts are not queued again as waiting for a
+        # scanner (that re-test would only be refused again, and again), they stay due for their own schedule
+        _no_local(self.kind, why, waiting=self.never_claimed and not self.vanished and task.status != 'failed',  # it never got a slot: back-pressure
+                  note=not scope_refused(released))
 
     def cancel(self, reason):
         """Hand the task back unfinished (the stage was stopped, or its consumer went away): expired, so it is neither claimed nor left queued."""
@@ -1131,11 +1142,13 @@ def try_nmap_udp(project, ip_address, scan=None, timeout=None):
     try:
         result = dispatch_or_none(project, 'nmap_udp', {'address': ip_address}, ips=[ip_address], scan=scan, timeout=timeout)
     except ScannerUnavailable as exc:
-        if REFUSED_TARGET in str(getattr(exc, 'why', '') or exc):
+        why = str(getattr(exc, 'why', '') or exc)
+        if REFUSED_TARGET in why or scope_refused(why):
             # the Sentinel's own scope refused the address (documentation, reserved or another range a Sentinel never scans): no scanner will
             # ever take it, so it is a failure of the address (parked for the day by the caller), not a missing scanner to wait for at every firing
             from cveFeed.udp_scan import UdpScanError
-            raise UdpScanError(f'the Sentinel refuses to scan {ip_address}: it is in a range a Sentinel never scans') from exc
+            raise UdpScanError(f'the Sentinel refuses to scan {ip_address}: it is in a range a Sentinel never scans'
+                               if REFUSED_TARGET in why else f'the Sentinel refuses to scan {ip_address}: it is outside the scope the Sentinel may scan') from exc
         raise
     if result is None:
         raise ScannerUnavailable('nmap_udp', 'no scanner finished the work')

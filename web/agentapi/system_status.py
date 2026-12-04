@@ -819,10 +819,11 @@ def _sentinels(problems):
         load = sentinel_broker.load_overview(now)
     from agentapi import stage_runs
     waiting_stages = stage_runs.metrics(now)
-    stuck = (waiting_stages['oldest_wait_seconds'] or 0) > STAGE_RUN_OLD_SECONDS
+    # a stage whose task a live Sentinel is still running (an OpenVAS scan takes hours by design) is work in progress, not stuck
+    stuck = (waiting_stages.get('oldest_stalled_seconds') or 0) > STAGE_RUN_OLD_SECONDS
     if stuck:
-        problems.append(f"sentinels: a stage has waited on Sentinels for {waiting_stages['oldest_wait_seconds'] // 60} minutes "
-                        f"({waiting_stages['waiting']} stage(s) waiting)")
+        problems.append(f"sentinels: a stage has waited on Sentinels for {waiting_stages['oldest_stalled_seconds'] // 60} minutes with no Sentinel "
+                        f"working on it ({waiting_stages['waiting']} stage(s) waiting)")
     return {'registered': by_status, 'live': live, 'queue': queue, 'finished_24h': finished_24h,
            'stage_runs': waiting_stages,  # Q4: the stages waiting on Sentinels without a worker, by kind, the oldest wait, callback latency, worker slots freed
            'by_kind': by_kind,  # per kind: the live Sentinels offering it, the free slots under the per-kind caps, and why none does
