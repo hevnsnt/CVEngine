@@ -119,7 +119,7 @@ class SentinelWaitingSaysWhereItStandsTests(Base):
         found = self.check('sentinel_waiting')
         facts = found['facts']
         self.assertEqual((facts['slots'], facts['completed'], facts['waited'], facts['falling_behind']), (8, 2951, 722, False))
-        for text in ('8 slots', '2951 completed', '722'):
+        for text in ('8 slots', '2,951 completed', '722'):
             self.assertIn(text, found['detail'])
         self.assertNotIn('add one', found['detail'])
         self.assertNotIn('more slots', found['detail'])
