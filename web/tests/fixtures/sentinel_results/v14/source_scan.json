@@ -1,0 +1,89 @@
+{
+  "outcome": "done",
+  "summary": "Kingfisher read 51 items (97013 bytes) of this git_url source: 38 findings",
+  "mode": "scan",
+  "findings": [
+    {
+      "rule_id": "betterleaks.aws-access-token",
+      "rule_name": "aws-access-token",
+      "url": "https://github.com/micksmix/SecretsTest/blob/b6c6c2bfcce65d7f85fa4011b0381f609a6569d5/config.py#L7",
+      "secret": "FIXTURE-VALUE-011-xxxxxxxxxxxx",
+      "line": 7,
+      "confidence": "high",
+      "entropy": "3.92",
+      "validation": {
+        "outcome": "verified_inactive"
+      },
+      "locator": {
+        "type": "git",
+        "repository": "https://github.com/micksmix/SecretsTest",
+        "commit": "b6c6c2bfcce65d7f85fa4011b0381f609a6569d5",
+        "path": "config.py",
+        "line": 7,
+        "url": "https://github.com/micksmix/SecretsTest/blob/b6c6c2bfcce65d7f85fa4011b0381f609a6569d5/config.py#L7"
+      }
+    },
+    {
+      "rule_id": "betterleaks.aws-secret-access-key",
+      "rule_name": "",
+      "url": "https://github.com/micksmix/SecretsTest/blob/b6c6c2bfcce65d7f85fa4011b0381f609a6569d5/config.py#L7",
+      "secret": "FIXTURE-VALUE-004-xxxxxxxxxxxx",
+      "line": 7,
+      "confidence": "high",
+      "entropy": "3.92",
+      "validation": {
+        "outcome": "not_attempted"
+      },
+      "locator": {
+        "type": "git",
+        "repository": "https://github.com/micksmix/SecretsTest",
+        "commit": "b6c6c2bfcce65d7f85fa4011b0381f609a6569d5",
+        "path": "config.py",
+        "line": 7,
+        "url": "https://github.com/micksmix/SecretsTest/blob/b6c6c2bfcce65d7f85fa4011b0381f609a6569d5/config.py#L7"
+      }
+    },
+    {
+      "rule_id": "betterleaks.aws-secret-access-key",
+      "rule_name": "",
+      "url": "https://github.com/micksmix/SecretsTest/blob/e4549f57787f7f22b13a7da99ba4e4dbc5f1b1bd/canary-token#L3",
+      "secret": "FIXTURE-VALUE-005-xxxxxxxxxxxx",
+      "line": 3,
+      "confidence": "high",
+      "entropy": "3.88",
+      "validation": {
+        "outcome": "not_attempted"
+      },
+      "locator": {
+        "type": "git",
+        "repository": "https://github.com/micksmix/SecretsTest",
+        "commit": "e4549f57787f7f22b13a7da99ba4e4dbc5f1b1bd",
+        "path": "canary-token",
+        "line": 3,
+        "url": "https://github.com/micksmix/SecretsTest/blob/e4549f57787f7f22b13a7da99ba4e4dbc5f1b1bd/canary-token#L3"
+      }
+    }
+  ],
+  "repositories": [
+    {
+      "url": "https://github.com/micksmix/SecretsTest",
+      "status": "completed",
+      "head": "f91751ecf7d52cfedbc17d94beef873155a23893"
+    },
+    {
+      "url": "https://github.com/micksmix/SecretsTest.wiki",
+      "status": "not_run",
+      "error": "Git operation failed: No credentials were returned at all as if the credential helper isn't functioning unknowingly"
+    }
+  ],
+  "stats": {
+    "kind": "git_url",
+    "blobs": 51,
+    "bytes": 97013,
+    "findings": 38,
+    "truncated": false,
+    "validated": true,
+    "kingfisher_version": "2.20.0",
+    "history": "full"
+  }
+}
