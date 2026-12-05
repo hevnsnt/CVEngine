@@ -32,6 +32,7 @@ PAGE_SIZE = 500
 MAX_PAGES = 100
 MAX_RECORDS = 50_000  # per call: the most one sync reads, so a huge inventory cannot exhaust memory or the daily API budget
 MAX_BODY_BYTES = 32 * 1024 * 1024  # one reply, however it is framed
+MAX_JSON_DEPTH = 32  # a runZero record nests a few levels; Python 3.14 parses replies nested far deeper than older Pythons did, so the depth is checked here
 MAX_RETRIES = 3
 MAX_WAIT = 60.0  # seconds one rate-limit or server-error wait may take
 RETRY_STATUS = (429, 502, 503, 504)
@@ -51,6 +52,20 @@ MAX_SERVICE_ATTRS = 12
 VULN_FIELDS = ('vulnerability_cve', 'vulnerability_name', 'vulnerability_severity', 'vulnerability_cvss3_base_score',
                'vulnerability_service_address', 'vulnerability_service_port', 'vulnerability_service_transport', 'addresses',
                'vulnerability_asset_id')
+
+
+def _nesting_exceeds(value, limit):
+    """True if lists and objects nest deeper than ``limit``. Iterative, so the check cannot recurse on the reply it guards against."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if not isinstance(item, (list, dict)):
+            continue
+        if depth > limit:
+            return True
+        children = item.values() if isinstance(item, dict) else item
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (list, dict)))
+    return False
 
 
 class RunZeroError(Exception):
@@ -298,9 +313,12 @@ class Client:
     def _get_json(self, path, params):
         body = self._request(path, params)
         try:
-            return json.loads(body)
+            data = json.loads(body)
         except (ValueError, RecursionError):
             raise RunZeroError('bad_response', 'runZero sent a reply that is not valid JSON')
+        if _nesting_exceeds(data, MAX_JSON_DEPTH):
+            raise RunZeroError('bad_response', f'runZero sent a reply nested more than {MAX_JSON_DEPTH} levels deep')
+        return data
 
     def _pages(self, path, key, search, fields, limit, page_size=PAGE_SIZE):
         """Yield raw records across pages, at most ``limit``. A reply that is a bare array is one page; a missing, empty or
