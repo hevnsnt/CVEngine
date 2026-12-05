@@ -816,7 +816,7 @@ def _sentinels(problems):
                         "the scope it may scan; that work was not done")
     if limited >= 5:
         problems.append(f"sentinels: {limited:,} task{'s' if limited != 1 else ''} in 24 hours were refused because the limit on how many hosts may be "
-                        "scanned is reached; the hosts past it are not scanned until the limit is raised")
+                        "scanned is reached; hosts already counted keep being scanned, new hosts wait until the limit is raised")
     recent_errors = list(tasks.filter(status__in=('failed', 'expired'), finished_at__gte=day_ago).exclude(_sb.waiting_q()).order_by('-finished_at')
                          .values('id', 'kind', 'error', 'finished_at', 'agent__name')[:SENTINEL_RECENT_ERRORS])
     from agentapi import sentinel_broker
