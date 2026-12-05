@@ -199,8 +199,8 @@ class CostViewTests(TestCase):
                                started_at=now - timedelta(days=40))  # outside the window
         AIUsage.objects.create(provider='openai', model='gpt', stage='cve_detection', status='succeeded', input_tokens=9, output_tokens=9, started_at=now)
 
-    def rows(self):
-        return {r['stage']: r for r in ai_usage.cost_by_stage_day(days=7)}
+    def rows(self, provider='anthropic'):
+        return {r['stage']: r for r in ai_usage.cost_by_stage_day(days=7) if r['provider'] == provider}
 
     def test_one_row_per_day_stage_and_model_with_the_cache_share(self):
         rows = self.rows()
@@ -209,7 +209,21 @@ class CostViewTests(TestCase):
                          (2, 1, 2000, 2548, 2000, 2000))
         self.assertEqual(row['cache_read_share'], round(2000 / 6000, 4))
         self.assertEqual(rows['finding_triage']['unpriced_calls'], 1)
-        self.assertEqual(len(rows), 2)  # no openai row, no row older than the window
+        self.assertEqual(len(rows), 2)  # no row older than the window
+        self.assertEqual(self.rows('openai')['cve_detection']['calls'], 1)  # every provider is shown (OpenAI and gateway installs were empty before)
+
+    def test_an_openai_row_is_priced_without_counting_its_cached_tokens_twice_and_flex_at_half(self):
+        now = timezone.now()
+        AIUsage.objects.create(provider='openai', model='gpt-6-luna', stage='finding_triage', status='succeeded', input_tokens=3000, output_tokens=400,
+                               cache_read_tokens=1000, reasoning_tokens=0, finding_kind='cve_match', started_at=now)
+        AIUsage.objects.create(provider='openai', model='gpt-6-luna', stage='finding_triage', status='succeeded', input_tokens=3000, output_tokens=400,
+                               cache_read_tokens=1000, reasoning_tokens=0, service_tier='flex', started_at=now)
+        AIPriceRate.objects.create(provider='openai', model='gpt-6-luna', input_per_million_usd=Decimal('0.10'), output_per_million_usd=Decimal('0.50'),
+                                   cache_read_per_million_usd=Decimal('0.01'), source_url='https://example.test', as_of='2026-12-05')
+        row = self.rows('openai')['finding_triage']
+        one = (Decimal(2000) * Decimal('0.10') + Decimal(1000) * Decimal('0.01') + Decimal(400) * Decimal('0.50')) / Decimal(1_000_000)
+        self.assertEqual(Decimal(row['list_usd']), (one + one / 2).quantize(Decimal('0.000001')))
+        self.assertEqual((row['calls'], row['flex_calls'], row['reasoning_tokens']), (2, 1, 0))
 
     def test_no_price_ships_with_the_product(self):
         """Prices are the operator's to enter (owner ruling): with none entered there is no dollar figure, only tokens."""

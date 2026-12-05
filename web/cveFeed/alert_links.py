@@ -162,3 +162,53 @@ def prune(now=None):
     from cveFeed.models import AlertLink
     now = now or timezone.now()
     return AlertLink.objects.filter(created_at__lt=now - timedelta(days=KEEP_DAYS)).delete()[0]
+
+
+CLOSED_SHOWN = 20  # closed findings an alert's page names
+_NOTE_PREFIXES = ('Resolved automatically: ', 'Closed automatically: ')
+_PLAIN = {'a later check no longer finds this.': 'a later check no longer found it',
+          'a later scan of this host no longer reports this finding.': 'a later scan of the host no longer found it'}
+
+
+def _span(seconds):
+    """'4 hours', '1 day', '25 minutes': how long after the alert a finding closed, in the largest whole unit."""
+    seconds = max(0, int(seconds))
+    for size, word in ((86400, 'day'), (3600, 'hour'), (60, 'minute')):
+        if seconds >= size:
+            n = seconds // size
+            return f'{n} {word}{"" if n == 1 else "s"}'
+    return 'less than a minute'
+
+
+def _plain(note):
+    text = str(note or '').strip()
+    for prefix in _NOTE_PREFIXES:
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    text = _PLAIN.get(text, text.rstrip('.'))
+    return text[:1].lower() + text[1:] if text else 'it was closed'
+
+
+def closed_since(value, sources):
+    """What closed since the alerts named in ``value`` (the ``?alert=`` parameter) were sent: ``[{kind, id, host, title, text}]``, at most
+    CLOSED_SHOWN, where ``text`` reads \"Closed 4 hours later: a later check no longer found it.\" The findings are read through ``sources`` (the
+    reader's own scoped Findings querysets, already cut to the alerts), so nothing of a project the reader cannot see is named. An old email's
+    reader learns from the page it opens that the finding has closed, and why."""
+    from cveFeed.closure import closure_of
+    from cveFeed.models import AlertLink
+    ids = parse(value)
+    sent = AlertLink.objects.filter(pk__in=ids).order_by('created_at').values_list('created_at', flat=True).first()
+    kinds = {'cve': 'match', 'scanner': 'vulnerability', 'hygiene': 'hygiene'}
+    out = []
+    for key, qs in sources.items():
+        for obj in qs.order_by('pk')[:500]:
+            note, _user, when, _automatic = closure_of(kinds[key], obj)
+            if note is None:
+                continue
+            later = f' {_span((when - sent).total_seconds())} later' if when and sent and when >= sent else ''
+            host = getattr(obj, 'host', '') or getattr(getattr(obj, 'subdomain', None), 'name', '') or ''
+            title = getattr(obj, 'title', '') or getattr(obj, 'name', '') or str(getattr(getattr(obj, 'cve_entry', None), 'cve_id', '') or '')
+            out.append({'kind': kinds[key], 'id': obj.pk, 'host': host, 'title': str(title)[:200], 'text': f'Closed{later}: {_plain(note)}.'})
+            if len(out) >= CLOSED_SHOWN:
+                return out
+    return out

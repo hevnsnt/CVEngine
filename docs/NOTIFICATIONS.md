@@ -5,30 +5,36 @@ for the whole server, and the emergency emails described here, which go to each 
 
 ## Emergency emails
 
-An emergency email goes out when a CVE turns fire on a host of a project ([FIRE-SMOKE-ICE.md](FIRE-SMOKE-ICE.md)): the CVE is on the CISA KEV list or
-has a known exploit, and the flaw is proven on the host. It also goes out when a check proves a high-risk exposure that is not a CVE. The events are
-the same ones the chat channels page (`web/cveFeed/notify.py`, `web/cveFeed/exposure_alerts.py`):
+An emergency email is the loudest thing cvENGINE does, so it goes out only for an actual emergency: a finding that is confirmed by hard evidence,
+is not a hygiene finding, and is a real, immediate risk to the company. The rule is in one place (`web/cveFeed/emergency_rule.py`) and is written
+out in plain words in [REPORTING.md](REPORTING.md#what-counts-as-an-emergency). Everything else goes to the front page and the weekly report.
 
-| Event | When |
-| --- | --- |
-| New fire match | A scan or a feed sync made a new match that is fire on the host. |
-| Confirmed | Evidence (a distribution listing, a version read from the component) turned a match that was smoke into fire. |
-| Turned fire | A CVE already proven on a host joined the KEV list or gained a known exploit. |
-| Template hit | A template test confirmed the host vulnerable, for a CVE that is fire under the heat policy. |
-| Open database | A check logged in to a database without credentials (`db_exposure`). |
-| Takeover | A dangling DNS record points at a target anyone can claim (the dangling DNS check rated it high or critical), or a storage bucket name a host refers to is not registered (`bkt_takeover`). |
-| Public bucket | A bucket lists its objects to anyone and some names look like backups, dumps or keys (`bkt_listing` at critical), or a Firebase database anyone can read carries the project's name (`bkt_firebase_read`). |
-| Admin service | Telnet or the r-services answer on a public address, or remote administration answers on a tailnet address (`cleartext_telnet`, `cleartext_rservices`, `ts_remote_admin_exposed`, each at high). Cleartext FTP is a file service and stays in the lists only. |
+The events below are where candidates come from (`web/cveFeed/notify.py`, `web/cveFeed/exposure_alerts.py`, `web/cveFeed/secrets_scan.py`); each
+finding of an event is checked again against the rule right before the email goes out:
 
-A match a person re-rated to fire by hand is not emailed: the person who raised it already knows.
+| Event | Where it comes from | Emailed when |
+| --- | --- | --- |
+| New fire match, Confirmed, Turned fire, Template hit | A CVE match the heat pages claimed | A check reproduced the CVE on the host (a validation hit, or a template that showed the flaw) and the CVE is on the CISA KEV list or has a public exploit. A version match alone never is. |
+| Open database | A check logged in to a database without credentials (`db_exposure`) | Always, while it stays open. |
+| Takeover | A dangling DNS record | cvENGINE's own DNS check rated the target claimable (its note is on the finding). The discovery tool's own rating of a record nobody checked is shown as an exposure, never emailed. |
+| Live credential | A credential its check found active with broad access | Always, while it stays live. |
 
-Each match is announced once per heat rule, the same claim the chat pages use, so a rescan, a heat policy switch or an update never emails a backlog,
-and a match that was already announced is never emailed again.
+Hygiene findings never send an emergency email, whatever their heat: cleartext services and open admin ports (Telnet, FTP, the r-services),
+storage buckets, certificates, headers, mail records and the many-port note stay on the front page and in the weekly report. A finding the AI
+reviewer disputes (a high-confidence false positive), one a person dismissed or closed, and a match a person re-rated to fire by hand are never
+emailed.
 
-An exposure is announced once per finding (`ExposureAnnounced`). Only an actionable finding is announced: open, not closed, not dismissed by triage,
-not on an archived host. When a server first runs this, every exposure already open is marked as announced without a message, so the alerts are
-about what is new. The exposures are read every minute, at the start of each emergency email run, and one minute's new exposures go out as one chat
-message and one emergency email event per project and kind.
+**One verification pass.** A finding that may still be confirmed (a fire CVE match whose validation has not run yet) keeps its email waiting for at
+most one hour. Confirmed in that time, it is sent; still unconfirmed, it is dropped with the reason "not confirmed within one verification pass"
+and stays on the front page. A finding that closed or was dismissed before the email went out is left out, and an email left with nothing to name
+is not sent.
+
+**Once per finding, once an hour.** Each finding is in at most one emergency email, ever. A project gets at most one emergency email an hour:
+whatever becomes due in that hour goes out together as one combined email.
+
+An exposure is claimed once per finding (`ExposureAnnounced`), and only once the rule calls it an emergency. When a server first runs this, every
+exposure already open is marked as announced without a message, so the alerts are about what is new. The exposures are read every minute, at the
+start of each emergency email run.
 
 A credential that its check just found active with broad access (Fire, [SECRETS.md](SECRETS.md)) on one of a project's hosts is an emergency
 event too (kind `secret`): the email names the kind of credential, its masked value and the hosts, says to rotate it, and links to the finding
@@ -42,6 +48,12 @@ host, the exposure itself), the first five affected hosts and a count of the res
 project's Findings list filtered to the event's own matches and findings (`?alert=`), a summary to those of all its events. Each "and N more" links
 there too. Every match and finding of an event is stored, however many there are. Every message has a plain-text part, the List-Unsubscribe headers
 and a footer that says why it was sent.
+
+The subject and the preview line say what happened and what to do ("Emergency: an open database on 1 host in Acme: close the database to the
+internet now"), and the body repeats the action as **What to do**. An email about one finding opens the list on that finding (`#match-12`). The
+link works for a reader who is signed out: the sign-in page keeps the address, query included, and opens it after sign-in, two-step sign-in too.
+A reader who opens an old email sees, at the top of the list, each finding it named that has closed since, when and why ("Closed 4 hours later: a
+later check no longer found it."), read by the Findings list's `alert_closed` (`cveFeed.alert_links.closed_since`).
 
 ### Links to exactly what an alert names
 
@@ -95,7 +107,10 @@ kept 30 days.
 
 `cveFeed.notify` hands each page's claimed matches to `cveFeed.emergency_email.record`, which writes one `EmergencyAlert` row per project (with its
 `AlertLink`) and never sends. `cveFeed.exposure_alerts.sweep` claims new exposures and hands them to `emergency_email.record_exposures` the same
-way. The beat task `send_emergency_emails` (schedule `cvengine-emergency-emails`, every minute, on the report queue) runs the exposure sweep, then applies the hold, the summary
-rule and the hourly limit, claims the rows it sends, and sends one message per address through the server's outgoing mail (`cveFeed.mailer`).
+way. The beat task `send_emergency_emails` (schedule `cvengine-emergency-emails`, every minute, on the report queue) runs the exposure sweep, then
+checks each waiting event's findings against `emergency_rule.items` (`emergency_email.gate`: send, wait one verification pass, or skip with the reason
+stored on the event), narrows an event to the findings that still qualify, applies the hold and the hourly limit, records every named finding as
+emailed (`ExposureAnnounced` rows with the sources `mail:match`, `mail:vuln` and `mail:secret`), and sends one message per address through the
+server's outgoing mail (`cveFeed.mailer`).
 
 Browser notifications for these events are not part of this: the existing desktop notifications under My account cover scans only.

@@ -96,7 +96,7 @@ class Seeded(Fixture):
 		cls.db_open = cls.host('db.sa.test')
 		cls.finding(cls.db_open, 4, 'Unauthenticated MySQL exposure', source='db_exposure', template_id='db-exposure-mysql')
 		cls.dangling = cls.host('dangling.sa.test')
-		cls.finding(cls.dangling, 3, 'Dangling CNAME Record', source='bbot')
+		cls.finding(cls.dangling, 3, 'Dangling CNAME Record', source='bbot', description='baddns text\n\ncvENGINE check: the delegation is lame at a provider anyone can sign up to')  # rated claimable by cvENGINE's own check
 		cls.secret_host = cls.host('secret.sa.test')
 		secret = SecretFinding.objects.create(project=cls.pa, fingerprint='f' * 64, kind='aws_key', klass='S', masked='AKIA...WXYZ', severity=2, provider='aws')
 		SecretOccurrence.objects.create(finding=secret, project=cls.pa, host='secret.sa.test', url='https://secret.sa.test/app.js', source='kingfisher', rule_id='aws')
@@ -192,7 +192,7 @@ class HygieneTierTests(Seeded):
 
 	def test_a_dangling_record_is_proven_only_when_someone_can_take_it_over(self):
 		claimable, stale = self.host('claim.sa.test'), self.host('stale.sa.test')
-		self.finding(claimable, 3, 'Dangling CNAME Record', source='bbot')
+		self.finding(claimable, 3, 'Dangling CNAME Record', source='bbot', description='baddns text\n\ncvENGINE check: the delegation is lame at a provider anyone can sign up to')
 		self.finding(stale, 2, 'Dangling CNAME Record', source='bbot')  # medium: baddns's own rating, nobody is known to be able to claim it
 		cache.clear()
 		rows = {r['host']: r for r in self.api('projects/sa/situations')[1]['results']}

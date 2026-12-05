@@ -1466,6 +1466,10 @@ class AIUsage(models.Model):
     cache_read_tokens = models.PositiveIntegerField(null=True, blank=True)
     cache_write_tokens = models.PositiveIntegerField(null=True, blank=True)
     duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    # the part of output_tokens the model spent reasoning (OpenAI's completion_tokens_details.reasoning_tokens; billed as output), None when not reported
+    reasoning_tokens = models.PositiveIntegerField(null=True, blank=True)
+    finding_kind = models.CharField(max_length=16, blank=True, default='', db_default='')  # a triage call's finding kind (cve_match, nuclei, ...)
+    service_tier = models.CharField(max_length=16, blank=True, default='', db_default='')  # the tier the provider billed (flex is half price), '' when not reported
     started_at = models.DateTimeField(default=timezone.now)
 
     class Meta:

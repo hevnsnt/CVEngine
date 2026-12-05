@@ -804,13 +804,19 @@ def _sentinels(problems):
     # handed back as outside the scope the Sentinel may scan: a refusal, said on its own line and never counted as a Sentinel failure
     refused = tasks.filter(_sb.scope_refusal_q(), finished_at__gte=day_ago).exclude(_sb.waiting_q()).count()
     finished_24h['refused_out_of_scope'] = refused
-    bad = finished_24h['failed'] + finished_24h['expired'] - waiting - refused - cut
-    finished_total -= waiting + refused + cut
+    # handed back because the host limit was reached: the hosts past it are not scanned until it is raised, said on its own line, not a failure
+    limited = tasks.filter(_sb.limit_refusal_q(), finished_at__gte=day_ago).count()
+    finished_24h['refused_host_limit'] = limited
+    bad = finished_24h['failed'] + finished_24h['expired'] - waiting - refused - cut - limited
+    finished_total -= waiting + refused + cut + limited
     if finished_total >= 5 and bad / finished_total >= SENTINEL_ERROR_RATE_PROBLEM:
         problems.append(f"sentinels: {bad:,} of the last {finished_total:,} Sentinel tasks in 24 hours failed or stopped reporting")
     if refused >= 5:
         problems.append(f"sentinels: {refused:,} task{'s' if refused != 1 else ''} in 24 hours were refused by a Sentinel because the target is outside "
                         "the scope it may scan; that work was not done")
+    if limited >= 5:
+        problems.append(f"sentinels: {limited:,} task{'s' if limited != 1 else ''} in 24 hours were refused because the limit on how many hosts may be "
+                        "scanned is reached; hosts already counted keep being scanned, new hosts wait until the limit is raised")
     recent_errors = list(tasks.filter(status__in=('failed', 'expired'), finished_at__gte=day_ago).exclude(_sb.waiting_q()).order_by('-finished_at')
                          .values('id', 'kind', 'error', 'finished_at', 'agent__name')[:SENTINEL_RECENT_ERRORS])
     from agentapi import sentinel_broker

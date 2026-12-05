@@ -1,35 +1,31 @@
-"""Emergency alerts for proven high-risk exposures that are not CVEs (docs/NOTIFICATIONS.md).
+"""Emergency alerts for confirmed exposures that are not CVEs (docs/NOTIFICATIONS.md, docs/REPORTING.md).
 
-The fire pages of ``cveFeed.notify`` cover CVE matches. This module covers the findings where a check proved the exposure directly, so a person
-should hear about them at once rather than find them in a list:
+The fire pages of ``cveFeed.notify`` cover CVE matches. This module covers the scanner findings where a check proved the exposure directly and
+``cveFeed.emergency_rule`` calls it an emergency:
 
-- ``db_exposure``: a database the check logged in to without credentials (``source='db_exposure'``, always critical);
-- ``takeover``: a dangling DNS record whose target anyone can claim (the dangling-DNS check rated it high or critical, ``situations._takeover_q``),
-  or a storage bucket name a host points at that nobody has registered (``bkt_takeover`` at high);
-- ``bucket``: a storage bucket that lists its objects to anyone and holds names that look like backups, database dumps or keys (``bkt_listing`` at
-  critical), or a Firebase database anyone can read that carries the project's name (``bkt_firebase_read`` at high);
-- ``admin``: a remote administration service open on a public address (Telnet or the r-services at high, ``cleartext_*``) or on a tailnet
-  (``ts_remote_admin_exposed`` at high). Cleartext FTP is a file service, not administration, and stays in the lists only.
+- ``db_exposure``: a database the check logged in to without credentials (``source='db_exposure'``);
+- ``takeover``: a dangling DNS record cvENGINE's own check rated claimable (``situations._takeover_q``: the check's note is on the finding).
 
-Only findings the Findings page calls actionable are alerted (open, not closed, not dismissed by triage, not on an archived host). Each finding is
-alerted once: ``sweep`` claims it in ``ExposureAnnounced`` (a unique key, so two workers never both send it) before anything goes out. When this
-starts on a server for the first time, everything already open is marked without a message (``baseline``): the alerts are about what is new.
+Hygiene findings (cleartext services, open admin ports, storage buckets, certificates: anything of kind hygiene) are never alerted here, whatever
+their heat: they stay on the front page and in the weekly report. A finding is claimed only once ``emergency_rule.items`` calls it ready, so a
+dangling record the check has not rated yet waits until it is rated, and one rated harmless is never alerted.
+
+Each finding is alerted once: ``sweep`` claims it in ``ExposureAnnounced`` (a unique key, so two workers never both send it) before anything goes
+out. When this starts on a server for the first time, everything already open is marked without a message (``baseline``): the alerts are about
+what is new.
 
 What one sweep claimed goes out as one chat message (``send_vuln_notif``, like the CVE fire pages) and, per project and kind, one emergency email
-event (``emergency_email.record_exposures``), which the emergency email beat sends with the same hold, hourly limit, summary and unsubscribe as
-the CVE events. Both link to exactly the findings they name (``cveFeed.alert_links``). The sweep runs at the start of every emergency email run
-(the ``send_emergency_emails`` beat task, every minute).
+event (``emergency_email.record_exposures``), which the emergency email beat checks again and sends with the same hold, hourly limit, summary and
+unsubscribe as the CVE events. Both link to exactly the findings they name (``cveFeed.alert_links``). The sweep runs at the start of every
+emergency email run (the ``send_emergency_emails`` beat task, every minute).
 """
 import logging
 
-from django.db.models import Q
-
 logger = logging.getLogger(__name__)
 
-HIGH, CRITICAL = 3, 4
+HIGH = 3
 BASELINE_LANE = 'exposure_alerts'  # BackgroundCursor: present once the backlog was marked
 MAX_PER_SWEEP = 500  # findings of one kind one sweep claims; the rest wait for the next minute
-ADMIN_CHECKS = ('cleartext_telnet', 'cleartext_rservices', 'ts_remote_admin_exposed')
 KIND_ORDER = ('db_exposure', 'takeover', 'bucket', 'admin')
 PHRASE = {'db_exposure': 'open database', 'takeover': 'takeover', 'bucket': 'public bucket', 'admin': 'exposed admin service'}
 
@@ -37,17 +33,19 @@ PHRASE = {'db_exposure': 'open database', 'takeover': 'takeover', 'bucket': 'pub
 def _candidates():
     """``(kind, source, queryset)`` for every kind, the querysets holding the findings that would alert now."""
     from cveFeed import counts, situations
-    from cveFeed.models import HygieneFinding
     from startScan.models import Vulnerability
     vulns = counts.actionable_findings(Vulnerability.objects.filter(subdomain__isnull=False)).filter(~counts.archived_host_q('subdomain__'))
-    hygiene = counts.actionable_hygiene(HygieneFinding.objects.all(), severity=HIGH)
-    return [
+    return [  # hygiene findings are never an emergency (cveFeed.emergency_rule)
         ('db_exposure', 'vulnerability', vulns.filter(source=situations.SOURCE_DB, severity__gte=HIGH)),
         ('takeover', 'vulnerability', vulns.filter(situations._takeover_q())),
-        ('takeover', 'hygiene', hygiene.filter(check_name='bkt_takeover')),
-        ('bucket', 'hygiene', hygiene.filter(Q(check_name='bkt_listing', severity__gte=CRITICAL) | Q(check_name='bkt_firebase_read'))),
-        ('admin', 'hygiene', hygiene.filter(check_name__in=ADMIN_CHECKS)),
     ]
+
+
+def _ready(projects):
+    """The ``(source, id)`` keys among these scanner findings (``{id: project id}``) that ``emergency_rule.items`` calls an emergency now."""
+    from cveFeed import emergency_rule
+    ready, _waiting = emergency_rule.items(sorted({p for p in projects.values() if p}), vulnerabilities=list(projects))
+    return ready
 
 
 def _unannounced(qs, source):
@@ -124,6 +122,9 @@ def sweep(now=None):
             if not rows:
                 continue
             projects = dict(rows)
+            projects = {pk: project for pk, project in projects.items() if (source, pk) in _ready(projects)}  # the emergency rule, read now
+            if not projects:
+                continue
             got = _claim(kind, source, list(projects), projects, now)
             claimed[kind] += _items(source, sorted(got))
         claimed = {kind: items for kind, items in claimed.items() if items}

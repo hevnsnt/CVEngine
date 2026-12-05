@@ -1,13 +1,14 @@
 {% autoescape off %}EMERGENCY{% if summary %} SUMMARY{% endif %}: {{ headline }} ({{ project }})
 
 {% for reason in reasons %}{{ reason }}
-{% endfor %}{% if flags %}{{ flags|join:", " }}
+{% endfor %}{% if action %}What to do: {{ action }}.
+{% endif %}{% if flags %}{{ flags|join:", " }}
 {% endif %}
 {% if cves %}{% if secret %}Credential{{ cves|length|pluralize }}{% else %}CVE{{ cves|length|pluralize }}{% endif %}: {{ cves|join:", " }}{% if more_cves %} and {{ more_cves }} more{% endif %}
 {% endif %}{% if findings %}Finding{{ findings|length|pluralize }}: {{ findings|join:"; " }}{% if more_findings %} and {{ more_findings }} more{% endif %}
 {% endif %}Affected hosts: {{ hosts|join:", " }}{% if more_hosts %} and {{ more_hosts }} more{% endif %}
 
-Every finding this email counts, in cvENGINE: {{ link }}
+Open it in cvENGINE (sign in first if asked; the page opens on the finding, shows its proof, and says so if it has closed since): {{ link }}
 
-{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE or a live credential turns fire on one of its hosts, or a check proves a high-risk exposure. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
+{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only for a confirmed, immediate risk: a live credential, a CVE reproduced on a host that is known exploited, a confirmed takeover or a database open without a login. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
 {% endautoescape %}

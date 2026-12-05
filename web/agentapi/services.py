@@ -4819,8 +4819,12 @@ def list_findings(ctx, slug, params):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
-            'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results}
+    out = {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
+           'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results}
+    if params.get('alert'):  # an old email's link: what closed since it was sent, and why (cveFeed.alert_links.closed_since)
+        from cveFeed import alert_links
+        out['alert_closed'] = alert_links.closed_since(params['alert'], sources)
+    return out
 
 
 def _next_page(total, page, size):

@@ -25,6 +25,7 @@ STAGE = 'the stage stopped before the task finished'
 NODE_RESTART = f'{R}: this Sentinel is not running the task (a lease left by a restart)'
 BUSY = f'{R}: example fleet: refused (per_target)'
 LIMIT = f'{R}: example fleet: refused (openvas_hosts)'
+HOST_LIMIT = f'{R}: example fleet: refused (max_addresses)'
 
 
 class ReasonWordsTests(SimpleTestCase):
@@ -40,7 +41,7 @@ class ReasonWordsTests(SimpleTestCase):
     def test_failure_text_numbers_add_up_and_say_what_is_not_counted(self):
         bad = [{'name': 'node', 'kind': k, 'n': n, 'done': d, 'reason': 'boom'} for k, n, d in
                [('openvas', 15, 0), ('nmap', 9, 100), ('naabu', 8, 50), ('nuclei_light', 7, 900), ('hygiene_check', 6, 200), ('identity_check', 5, 600)]]
-        text = reviewer.failure_text(bad, 60, 3000, 1, restart_cut=45, scope_refused=306, waited=20)
+        text = reviewer.failure_text(bad, 60, 3000, 1, restart_cut=45, scope_refused=306, waited=20, limit_refused=12)
         shown = sum(int(n) for n in re.findall(r'(?<!together): (\d+) failed, ', text))
         other = int(re.search(r'All other kinds together: ([\d,]+) failed, ([\d,]+) completed', text).group(1).replace(',', ''))
         self.assertEqual(shown + other, 60, text)
@@ -48,6 +49,7 @@ class ReasonWordsTests(SimpleTestCase):
         self.assertEqual(other_done, 3000 - (0 + 100 + 50 + 900 + 200), text)
         self.assertIn('Failed means', text)
         self.assertIn('306 refused as outside the scan scope', text)
+        self.assertIn('12 refused because the host limit is reached', text)
         self.assertIn('45 cut off by a restart', text)
         self.assertIn('20 that waited for a free slot', text)
         self.assertNotIn('node,', text)  # one Sentinel: not named on every line
@@ -84,6 +86,46 @@ class ClassificationTests(Base):
         self.assertIn('OpenVAS takes only addresses', found['detail'])
         self.assertNotIn('openvas_hosts', found['detail'])
         self.assertIn('20 cut off by a restart', found['detail'])
+
+    def test_a_host_limit_refusal_is_its_own_notice_and_not_a_failure(self):
+        """A server past the host limit its Sentinel enforces had hundreds of tasks handed back for it, all counted as Sentinel failures in a
+        critical notice no Sentinel could clear."""
+        self.tasks(40, 'expired', 'identity_check', HOST_LIMIT, agent=False)
+        self.tasks(12, 'expired', 'web_screenshot', HOST_LIMIT, agent=False)
+        self.tasks(100, 'done', 'identity_check')
+        errors = self.check('sentinel_errors')
+        self.assertEqual(errors['state'], 'ok', errors['detail'])
+        found = self.check('sentinel_limit_refusals')
+        self.assertEqual(found['state'], 'warning')
+        self.assertEqual(found['facts'], {'refused': 52, 'by_kind': {'identity_check': 40, 'web_screenshot': 12},
+                                          'link': {'href': '/cve/sentinels/', 'label': 'To scan them, ask the person who runs your Sentinels to raise the limit'}})
+        self.assertIn('Hosts already counted keep being scanned and nothing is deleted.', found['detail'])
+        self.assertIn('ask the person who runs your Sentinels to raise the limit, or remove hosts you no longer use.', found['detail'])
+        self.assertIn('In the last six hours 52 scan tasks waited for the limit', found['detail'])
+        self.assertNotIn('max_addresses', found['detail'])
+        self.assertFalse(re.search('[\u2013\u2014]| \x2d\x2d |\\.\\.', found['detail']))
+        self.assertEqual(self.check('sentinel_scope_refusals')['facts']['refused'], 0)
+
+    def test_an_install_names_who_raises_the_host_limit(self):
+        """The notice says what to do and who to ask; an install that sells plans points it at its own page (CVENGINE_HOST_LIMIT_HELP)."""
+        self.tasks(6, 'expired', 'nmap', HOST_LIMIT, agent=False)
+        own = {'text': 'To scan them, ask us to raise your limit.', 'url': 'https://plans.example.com/account/#limit'}
+        with self.settings(CVENGINE_HOST_LIMIT_HELP=own):
+            found = self.check('sentinel_limit_refusals')
+        self.assertEqual(found['facts']['link'], {'href': own['url'], 'label': own['text']})
+        self.assertIn('To scan them, ask us to raise your limit, or remove hosts you no longer use.', found['detail'])
+        for unsafe in ({'text': 'x', 'url': 'javascript:alert(1)'}, {'text': 'x', 'url': '//evil.example.com/'}, {'text': '', 'url': '/ok/'}, 'text'):
+            with self.settings(CVENGINE_HOST_LIMIT_HELP=unsafe):
+                self.assertEqual(reviewer.host_limit_help()[1], '/cve/sentinels/')
+
+    def test_a_few_host_limit_refusals_beside_failures_are_said_apart(self):
+        self.tasks(3, 'expired', 'identity_check', HOST_LIMIT, agent=False)
+        self.tasks(30, 'failed', 'nmap', 'boom')
+        self.tasks(10, 'done', 'nmap')
+        self.assertEqual(self.check('sentinel_limit_refusals')['state'], 'ok')
+        errors = self.check('sentinel_errors')
+        self.assertEqual(errors['facts']['failed'], 30)
+        self.assertIn('3 refused because the host limit is reached', errors['detail'])
 
     def test_the_scope_notice_names_domains_and_links_to_one_place(self):
         SentinelTask.objects.bulk_create([SentinelTask(project=self.proj, kind='nmap', target={}, host=f'h{i}.example.org', status='expired',

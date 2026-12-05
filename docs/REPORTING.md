@@ -49,7 +49,26 @@ The same host name in two projects of an organization is two hosts in the report
 
 An email report sends a weekly or monthly summary of one project or one whole organization to up to ten addresses. Everything in it is read from stored results; sending it never contacts a host.
 
-With a project selected, the Email reports tab also holds that project's **Emergency emails** card: the switch (on by default) and up to ten extra addresses for the email sent when a CVE turns fire on one of its hosts ([NOTIFICATIONS.md](NOTIFICATIONS.md#emergency-emails)).
+With a project selected, the Email reports tab also holds that project's **Emergency emails** card: the switch (on by default) and up to ten extra addresses for the email sent when an emergency (below) is confirmed on one of its hosts ([NOTIFICATIONS.md](NOTIFICATIONS.md#emergency-emails)).
+
+### What counts as an emergency
+
+An emergency email is sent only for a finding that is all three: **confirmed** by hard evidence, **not hygiene**, and a **real, immediate risk** to the company. There are four kinds (`web/cveFeed/emergency_rule.py`, `KINDS`):
+
+| Kind | What it is |
+| --- | --- |
+| Live credential | A credential that validation showed is live and has broad access. A key that validated as locked down, restricted or revoked never is. |
+| Exploited CVE | A CVE a check reproduced on the host (a validation hit, or a template that showed the flaw) that is on the CISA KEV list or has a public exploit. |
+| Takeover | A subdomain takeover cvENGINE's own DNS check confirmed: the name points at a resource anyone can claim. |
+| Open database | A database the check logged in to without any credentials. |
+
+Never an emergency: a high severity label on its own, a CVE that only matches a version, a port that is open, any hygiene finding (cleartext services such as Telnet, FTP and rsh, certificates, headers, mail records, buckets, the many-port note), a finding the AI reviewer rated a false positive or not affected, and a finding a person dismissed or closed. These stay on the front page and in the weekly report.
+
+The Overview and the email use the same rule on the same rows: a Fix first row, a Situations row and each of its findings carry `emergency` (the kind, or empty), and the email checks each finding again right before it goes out. So an email never names a finding the front page does not mark, a finding that may still be confirmed waits one verification pass (at most an hour), and one that closed first is not sent. Each finding is in at most one emergency email, ever, and a project gets at most one emergency email an hour.
+
+### A host that answers on every port
+
+Some addresses answer on every port: a CDN edge, a firewall or a tarpit. There a port number says nothing about what runs behind it, so cvENGINE keeps one quiet informational note for the host ("answers on every port, so open ports here are not trusted") and reports a service on it only when the service answered with its own greeting on its own port (FTP's `220`, Telnet's option bytes, the r-services' status byte). The same holds for an address that answers as the same service on five or more ports. A web error page or the scanner's unrecognized-service fingerprint is not a greeting. A finding raised before this rule closes at the next check with that reason in plain words, and every cleartext finding says what verified it ("Verified: the service answered with its own FTP greeting on 21/tcp").
 
 **Prerequisite: outgoing mail.** An App Admin sets up the SMTP server under Settings, Email. Until then email reports can be created and are kept, but nothing is sent: each period is recorded as *Skipped: outgoing mail is not set up*, and sending starts by itself once mail is set up (a skipped period is not made up). Deliverability depends on that server: set SPF and DKIM for its sender address.
 

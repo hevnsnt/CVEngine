@@ -34,8 +34,10 @@ def evaluate(name, counts):
     seen = max(flooded.values())
     evidence = {'source': 'port sweep', 'addresses': addresses[:10], 'open_ports_kept': seen, 'port_list_truncated': True,
                 'severity_basis': 'rated info: a list of this length says something about the host, not about a service on it', 'remediation': FIX}
-    return Finding(CHECK, INFO, f'{name}: answers on an unusually large number of ports ({seen}+ kept; the list is cut)',
-                   f'{NOTE}. The ports shown are the first {seen}; the rest are not stored, and none of them is a finding of its own. Fix: {FIX}', name, evidence)
+    return Finding(CHECK, INFO, f'{name}: answers on every port, so open ports here are not trusted ({seen}+ open)',
+                   f'This address answers on every port, so open ports here are not trusted: a port number says nothing about what runs there, and '
+                   f'no service on it is reported unless it answered with its own greeting on its own port. {NOTE}. The ports '
+                   f'shown are the first {seen}; the rest are not stored. Fix: {FIX}', name, evidence)
 
 
 def findings_for(domain, hosts=None):
