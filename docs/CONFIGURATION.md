@@ -320,8 +320,8 @@ The built-in scanner is a Sentinel that runs next to the server as the `scanner`
 
 ### Out-of-band checks
 
-About 640 nuclei templates of the pinned release (nuclei-templates v10.5.3: 541 of them approved under the default template policy, 424 CVE checks and
-144 tagged `kev` among those) find blind remote code execution, SSRF, XXE and Log4Shell class flaws by making the target call back to an interactsh
+About 650 nuclei templates of the pinned release (nuclei-templates v10.5.4: 549 of them approved under the default template policy, 432 CVE checks and
+145 tagged `kev` among those) find blind remote code execution, SSRF, XXE and Log4Shell class flaws by making the target call back to an interactsh
 server. The finding is raised only when that call arrives, and it keeps the call as its proof (**Out-of-band proof** under How it was found, the
 callback's own request and response, and the `oast-confirmed` tag). Because the callback shows the flaw, such a finding does not wait for a validation
 before it shows fire.
