@@ -19,6 +19,7 @@ import { openvasPanel } from "/staticfiles/cve/openvas-panel.js";
 import { watchdogPanel } from "/staticfiles/cve/watchdog-panel.js";
 
 import { legacyAdminTarget } from "/staticfiles/cve/admin-legacy-logic.js";
+import { orgCell } from "/staticfiles/cve/admin-projects.js";
 
 // The Agents tab moved: Sentinels have their own page, and the rest of its work is on the API keys page.
 const moved = legacyAdminTarget(location.hash);
@@ -856,7 +857,9 @@ async function projectsTab(panel) {
             return line;
           },
         },
-        { label: "Organization", render: (p) => p.org_name },
+        // with two or more organizations: a choice and Save, which moves the whole project (admin-projects.js); the page then loads again,
+        // so the top bar's organization and project choices show where it went
+        { label: "Organization", render: (p) => orgCell(p, orgs.results, () => location.reload()) },
         {
           label: "",
           render: (p) => {

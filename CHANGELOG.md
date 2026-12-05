@@ -8,6 +8,9 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 - **A host limit refusal is no longer a Sentinel failure.** A task that a Sentinel, or the gateway in front of it, hands back because the limit on how many hosts may be scanned is reached (`refused (max_addresses)`) is left out of the failure counts on the alerts and the status page and said in its own notice, `sentinel_limit_refusals`, which says the hosts past the limit wait for the limit to be raised. Before, a server at its limit showed hundreds of failed tasks and a critical alert that no Sentinel could clear.
 - **A secrets scan of more than five hosts carries a host count as its host line.** The names joined and cut at the column's length ended mid name, and a Sentinel that reads the line refused the whole batch for a host such as "a".
+### Added
+
+- **Move a project to another organization.** On Administration, Projects, with two or more organizations the Organization column is a choice with a Save button. Save says in one sentence who loses and who gains access, asks for one confirm, and moves the whole project in one transaction: its targets, the address rows and ports of its hosts, and the exclusions of the old organization that cover it go to the new organization, while everything keyed by the project follows it unchanged. A name the new organization already uses is refused with an offer to rename, the move is in both organizations' audit logs (`project.move`), and the top bar shows the new place. See [Moving a project to another organization](docs/TENANCY.md#moving-a-project-to-another-organization).
 
 ## v1.5.3 (2026-12-05)
 
