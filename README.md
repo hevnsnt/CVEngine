@@ -71,7 +71,9 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 
 - **Crypto readiness.** A new Findings tab says, for every TLS terminator and SSH server, whether its cryptography is broken today, classical only or ready for post-quantum key exchange, measured from the group the server really picks for a browser, and exports a CycloneDX cryptographic bill of materials.
 - **Reports that list only what affects you.** This week's most important vulnerabilities, on the Overview and in the weekly email, names only the KEV additions and critical CVEs your own hosts are exposed to, hosts first.
-- **Notices that tell the truth.** The Overview's notices count only real failures, add up, say plainly what is paused and when it resumes, and error messages read as sentences instead of codes.
+- **Notices that tell the truth.** The Overview's notices count only real failures, add up, say plainly what is paused and when it resumes, a server at its host limit says what waits and who can raise it instead of reporting failures, and error messages read as sentences instead of codes.
+- **Emergency emails only for an actual emergency.** A confirmed, non-hygiene, immediate risk; the email names the action and opens on the finding.
+- **Move a project to another organization** from Administration, Projects, in one step with one confirm.
 - **Leaner AI.** A finding is no longer asked about again and again, each stage asks an OpenAI reasoning model for the effort it needs, prompts reuse the provider's cache, and the AI usage page shows spend against your limits.
 - **A signed feed mirror.** One signed copy of the threat intelligence files and the CVE catalog seed for every install you run, or for an install with no internet access.
 - **Deleting a large project or organization** answers at once and finishes in the background without holding up the Sentinels.
