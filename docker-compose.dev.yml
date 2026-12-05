@@ -48,7 +48,7 @@ services:
     logging: *default-logging
 
   redis:
-    image: "redis:alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483"
+    image: "redis:alpine@sha256:cce4ac3b0869ce89ce9e94fab437f323cf825e1fb66c42d4388f3068b94a46e1"
     hostname: redis
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
@@ -125,7 +125,7 @@ services:
       timeout: 40s
       retries: 3
       start_period: 10m
-    # command: watchmedo auto-restart --recursive --pattern="*.py" --directory="/usr/src/app/cvengine/" -- celery -A cvengine.tasks worker --autoscale=10,0 -l INFO
+    # command: watchmedo auto-restart --recursive --pattern="**/*.py" --directory="/usr/src/app/cvengine/" -- celery -A cvengine.tasks worker --autoscale=10,0 -l INFO
     volumes:
       - ./web:/usr/src/app
       - scan_results:/usr/src/scan_results

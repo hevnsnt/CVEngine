@@ -892,7 +892,7 @@ def report_put(request):
     for key in ('primary_color', 'secondary_color'):
         if key in data:
             if not re.fullmatch(r'#[0-9a-fA-F]{6}', str(data[key])):
-                raise SettingsError(400, 'colours look like #FFB74D')
+                raise SettingsError(400, 'colors look like #FFB74D')
             setattr(row, key, data[key])
     for name, field in REPORT_FLAGS.items():
         if name in data:
@@ -1459,7 +1459,10 @@ def client_address_recheck(request):
 
 def alert_dismiss(request, alert_id):
     from cveFeed import reviewer
-    if not reviewer.dismiss_alert(int(alert_id), request.user):
+    done = reviewer.dismiss_alert(int(alert_id), request.user)
+    if done == 'live':
+        raise SettingsError(409, 'This notice cannot be dismissed: it states a live fact and ' + reviewer.LIVE_FACT_NOTE[0].lower() + reviewer.LIVE_FACT_NOTE[1:])
+    if not done:
         raise SettingsError(404, 'no such open alert')
     return {'ok': True}
 

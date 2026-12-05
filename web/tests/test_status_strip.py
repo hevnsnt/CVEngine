@@ -77,8 +77,9 @@ class WaitingForASlotNoteTests(SimpleTestCase):
         self.assertNotIn('--fire', info[0])
         self.assertNotIn('--smoke', info[0])
 
-    def test_only_a_critical_alert_ranks_above_a_calm_note(self):
-        self.assertIn('rank: a.severity === "critical" ? 0 : 2', ALERTS)
+    def test_red_alerts_lead_and_a_calm_note_comes_last(self):
+        self.assertIn('const RANK = { critical: 0, warning: 1, info: 2 };', ALERTS)
+        self.assertIn('rank: RANK[a.severity] ?? 1', ALERTS)
 
     def test_the_server_raises_it_as_info_with_the_count_by_kind(self):
         src = (STATIC.parent.parent / 'cveFeed' / 'reviewer.py').read_text()
@@ -86,4 +87,4 @@ class WaitingForASlotNoteTests(SimpleTestCase):
         block = src[i:i + 900]
         self.assertIn('Sentinel tasks are waiting for a free slot', block)
         self.assertIn("severity='info'", block)
-        self.assertIn("r['n']) + ' ' + sentinel_policy.label(r['kind'])", block)  # the count by kind, in plain words
+        self.assertIn("_kinds_list(held, waited, sentinel_policy.label)", block)  # the count by kind, in plain words, adding up to the total

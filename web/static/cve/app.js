@@ -1,5 +1,6 @@
 // CVEngine project pages: targets, scans, hosts, vulnerabilities, CVE matches (the last two as list plus detail, like hosts).
 // Plain ES module over the REST API (/api/v1). DOM is built with textContent only.
+import { apiErrorText, readableMessage } from "/staticfiles/cve/api-error.js";
 import { areaChart, displayZone, heatmap } from "/staticfiles/cve/charts.js";
 import { renderKeepingState } from "/staticfiles/cve/keep-state.js";
 import { readParam, savedViews, writeParams } from "/staticfiles/cve/views.js";
@@ -36,6 +37,7 @@ import { STORED, canDiscover, defaultChoice, discoverBody, discoverHint, discove
 import { suppliersPage } from "/staticfiles/cve/suppliers.js";
 import { situationsPage } from "/staticfiles/cve/situations.js";
 import { secretsPage } from "/staticfiles/cve/secrets.js";
+import { cryptoPage } from "/staticfiles/cve/crypto.js";
 import { sourcesPage, targetsTabs } from "/staticfiles/cve/sources.js";
 import { targetsTab } from "/staticfiles/cve/sources-logic.js";
 import { scoreList } from "/staticfiles/cve/score-detail.js";
@@ -207,7 +209,7 @@ async function api(method, path, body) {
     /* empty body */
   }
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(apiErrorText(data, res.status));
     err.status = res.status;
     err.data = data;
     throw err;
@@ -216,6 +218,8 @@ async function api(method, path, body) {
 }
 
 function toast(message, isError = false) {
+  // an error never shows a bare code ("updates_managed") or nothing at all: the plain sentence stands in
+  if (isError) message = readableMessage(message instanceof Error ? message.message : message);
   const t = el("div", `toast${isError ? " err" : ""}`, message, {
     role: "status",
   });
@@ -2560,8 +2564,8 @@ function findingPage(mount, cfg) {
           }
           if (e.target.closest("a, summary, details")) return; // a link inside the row goes where it points; a group's host list opens in place
           history.replaceState(null, "", location.pathname + location.search + `#${hashOf(item)}`);
+          revealPane(pane); // before show(): show() empties the pane while the detail loads, and the page height it then has decides nothing
           show(keyOf(item), projectOf(item));
-          revealPane(pane);
         };
         if (bulk) bulk.decorate(row, item, keyOf(item));
         target.append(row);
@@ -4346,8 +4350,8 @@ const pages = {
             if (link && !link.classList.contains("self-link")) return;
             if (link) e.preventDefault();
             history.replaceState(null, "", `#${h.id}`);
+            revealPane(pane); // before showHost(), for the same reason as on Findings
             showHost(h);
-            revealPane(pane);
           };
           target.append(row);
         });
@@ -5333,5 +5337,8 @@ pages.secrets = (mount) => secretsPage(mount, { slug, all: ALL, canWrite: !ALL, 
 
 // Situations: what needs a person, one host at a time, ranked (static/cve/situations.js)
 pages.situations = (mount) => situationsPage(mount, { slug, all: ALL, listHead, createList, selectableRow, addTargets: addTargetsAction });
+
+// Crypto readiness: broken, classical-only and post-quantum ready TLS and SSH services, with the CSV, JSON and CycloneDX CBOM exports (static/cve/crypto.js)
+pages.crypto = (mount) => cryptoPage(mount, { slug, all: ALL });
 
 pages[kind](root.querySelector("#view"));

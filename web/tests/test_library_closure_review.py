@@ -600,7 +600,7 @@ class OnlyRecognisedLibrariesCloseTests(ReviewScenarioBase):
                                {f'https://{host}/wp-includes/js/dist/vendor/moment.min.js': MOMENT_2291_MIN})
         self.assertTrue(js_libraries.HostLibraries.for_subdomain(Subdomain.objects.get(name=host)).page_read)  # the page is whole
         self.assertEqual((m.ai_verdict, m.confidence), ('', js_libraries.CONFIDENCE['filename']))
-        self.assertIn('states no version the read recognises', m.evidence['version_note'])
+        self.assertIn('states no version the read recognizes', m.evidence['version_note'])
 
     def test_f1b_nor_does_the_sweep(self):
         from cveFeed.tasks import reconcile_library_provenance
@@ -625,14 +625,14 @@ class OnlyRecognisedLibrariesCloseTests(ReviewScenarioBase):
         _sub, m = self._moment(host, '<script src="/js/moment.js?ver=2.29.1"></script><script src="/js/app.js"></script>',
                                {f'https://{host}/js/moment.js': MOMENT_2294, f'https://{host}/js/app.js': APP_WITH_MOMENT_2291})
         self.assertEqual((m.ai_verdict, m.confidence), ('', js_libraries.CONFIDENCE['filename']))
-        self.assertIn("Moment.js's code is not recognised wherever it appears", m.evidence['version_note'])
+        self.assertIn("Moment.js's code is not recognized wherever it appears", m.evidence['version_note'])
 
     def test_f6b_contradicted_by_file_beside_an_unrecognised_bundled_copy(self):
         host = 'f6b.x.test'
         _sub, m = self._moment(host, '<script src="/js/moment.js"></script><script src="/wp-content/themes/acme/js/app.js?ver=2.29.1"></script>',
                                {f'https://{host}/js/moment.js': MOMENT_2294, f'https://{host}/wp-content/themes/acme/js/app.js': APP_WITH_MOMENT_2291})
         self.assertEqual((m.ai_verdict, m.confidence), ('', js_libraries.CONFIDENCE['filename']))
-        self.assertIn("Moment.js's code is not recognised wherever it appears", m.evidence['version_note'])
+        self.assertIn("Moment.js's code is not recognized wherever it appears", m.evidence['version_note'])
 
     def test_f6c_an_unrecognised_copy_pasted_inline(self):
         host = 'f6c.x.test'
@@ -679,7 +679,7 @@ class OnlyRecognisedLibrariesCloseTests(ReviewScenarioBase):
                                                page_versions={'2.29.1'})
         skip, evidence, cap = libraries.judge('Moment.js', '2.29.1')
         self.assertEqual((skip, cap), (False, js_libraries.CONFIDENCE['filename']))
-        self.assertIn('not recognised wherever it appears', evidence['version_note'])
+        self.assertIn('not recognized wherever it appears', evidence['version_note'])
         jq = js_libraries.HostLibraries({'jquery': {'version': '3.7.1', 'version_source': 'body', 'copies': [{**copy, 'version': '3.7.1',
                                                                                                              'query_version': '1.12.4'}]}},
                                         page_read=True, page_versions={'1.12.4'})

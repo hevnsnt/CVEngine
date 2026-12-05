@@ -116,7 +116,7 @@ function renderDetail(box, project, host, d) {
     const note = el("div", "why");
     note.append(el("h3", "sec", "What this report found"));
     note.append(
-      el("p", "note", `${d.findings.total} open CVE match${d.findings.total === 1 ? "" : "es"} come from this report${d.findings.local_only ? `, ${d.findings.local_only} only usable from the host itself` : ""}. They are labelled as reported by the host.`),
+      el("p", "note", `${d.findings.total} open CVE match${d.findings.total === 1 ? "" : "es"} come from this report${d.findings.local_only ? `, ${d.findings.local_only} only usable from the host itself` : ""}. They are labeled as reported by the host.`),
     );
     note.append(el("a", "", "Open them", { href: `/cve/${encodeURIComponent(project)}/matches/?host=${encodeURIComponent(host)}` }));
     box.append(note);

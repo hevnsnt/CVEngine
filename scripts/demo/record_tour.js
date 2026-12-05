@@ -1,11 +1,11 @@
-// Records the 1.5.1 tour: a scripted walk through a demo instance (the rebranded scripts/demo/seed_demo.py plus seed_tour_projects.py and seed_tour_secrets.py) as a WebM, which
+// Records the 1.5.3 tour: a scripted walk through a demo instance (the rebranded scripts/demo/seed_demo.py plus seed_tour_projects.py, seed_tour_secrets.py and seed_tour_crypto.py) as a WebM, which
 // make_gif.sh turns into the README GIF. Run it through make_gif.sh (one command, from a fresh seed); on its own:
 //   BASE=http://127.0.0.1:8001 OUT=/tmp/tour STAGE='python3 manage.py shell < /tmp/tour-seed/stage_live.py' STAGE_CWD=web NODE_PATH=$(npm root -g) node scripts/demo/record_tour.js
 // Scenes: Overview (the Hosts with open findings tile, the Live discovery card), the All-projects graph (every project a constellation, a card), the demo
 // company's own constellations (one per domain, the dive host by host), Shodan-style search typed on camera, CVEs landing on the constellations while a scan
 // runs (the second seed step stage_live.py writes them through the product's own code while this records), the Findings list in risk order with the proof
-// of the reproduced CVE, the Secrets page (a key checked live, its access summary and Copy, the SARIF and JSON export), the Internal network page
-// (internal hosts by name and address), the Sentinels outside and inside the network, and back to the Overview.
+// of the reproduced CVE, the Secrets page (a key checked live, its access summary and Copy, the SARIF and JSON export), the Crypto readiness page
+// (every TLS and SSH service and whether its key exchange is post-quantum, the CBOM export), the Sentinels outside and inside the network, and back to the Overview.
 const { chromium } = require('playwright');
 const { exec } = require('child_process');
 const fs = require('fs');
@@ -275,19 +275,17 @@ const stage = (phase, outDir) => {
   if (await closeKey.isVisible()) await click(closeKey, 300);
   await capSide('50%', '86%');
 
-  // 7. The internal network: hosts only a Sentinel inside the network scans, written by the name they go by and their address
+  // 7. Crypto readiness: every TLS terminator and SSH server, broken today, classical only or post-quantum ready, from the group the server really picks
   await cap('');
-  await click(nav('Internal network'), 900);
-  await cap('<b>Internal network</b>: hosts only a Sentinel inside the network scans');
-  await sleep(2200);
-  await mark('7-internal');
-  const findings = p.locator('#in-find-h');
-  const fy = (await findings.count()) ? await findings.evaluate((h) => h.getBoundingClientRect().top + window.scrollY - 84) : 330;  // just under the top bar
-  await smoothScroll(fy);
-  await cap('Internal hosts by the name they go by: <code>build01 (10.30.0.15)</code>');
-  await sleep(2600);
-  await mark('7-internal-findings');
-  await smoothScroll(0);
+  await go(`${BASE}/cve/${PROJECT}/crypto/`); await settle(800);
+  await cap('<b>Crypto readiness</b>: every TLS and SSH service, broken today, classical only or <b>post-quantum ready</b>');
+  await sleep(2400);
+  await mark('7-crypto');
+  const cbom = p.locator('main button').filter({ hasText: /^\s*Export CycloneDX/ }).first();
+  if (await cbom.count()) await moveTo(cbom);
+  await cap('Measured from the key exchange each server picks, and exported as a CycloneDX <b>CBOM</b>');
+  await sleep(2400);
+  await mark('7-crypto-export');
 
   // 8. The Sentinels, then back to the Overview
   await cap('');

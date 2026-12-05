@@ -52,7 +52,7 @@ PAGES = {
     '/cve/{slug}/activity/': (200, 13), '/cve/{slug}/vulns/': (200, 13), '/cve/{slug}/matches/': (200, 13),
     '/cve/{slug}/hygiene/': (200, 13), '/cve/{slug}/secrets/': (200, 13), '/cve/{slug}/suppliers/': (200, 13),
     '/cve/{slug}/situations/': (200, 13), '/cve/{slug}/keys/': (302, 9), '/cve/{slug}/sentinels/': (200, 13),
-    '/cve/{slug}/internal/': (200, 13),
+    '/cve/{slug}/internal/': (200, 13), '/cve/{slug}/crypto/': (200, 13),
 }
 
 # the plain /cve/api views (cveFeed.urls), as the dashboard asks them
@@ -120,6 +120,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/auth-credentials': (200, 9), 'projects/(?P<slug>[-\\w]+)/internal-ranges': (200, 9),
     'projects/(?P<slug>[-\\w]+)/tailscale': (200, 9), 'projects/(?P<slug>[-\\w]+)/tailscale/devices': (200, 10),
     'projects/(?P<slug>[-\\w]+)/findings': (200, 21), 'projects/(?P<slug>[-\\w]+)/situations': (200, 10),
+    'projects/(?P<slug>[-\\w]+)/crypto-readiness': (200, 12), 'projects/(?P<slug>[-\\w]+)/crypto-readiness/export': (200, 12),
     'projects/(?P<slug>[-\\w]+)/situations/(?P<host>[^/]+)': (200, 17), 'projects/(?P<slug>[-\\w]+)/vulnerabilities': (200, 14),
     'projects/(?P<slug>[-\\w]+)/matches': (200, 17), 'projects/(?P<slug>[-\\w]+)/triage': (200, 10),
     'projects/(?P<slug>[-\\w]+)/findings/(?P<kind>match|vulnerability|route|hygiene)/(?P<finding_id>\\d+)': (200, 21),
@@ -155,7 +156,9 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/host-assessments ?host_id={host_id}': (200, 10), 'reporting/threats ?project={slug}': (200, 12),
     # 82: measured again with the token stamp held out of the count (see ``count``); the weekly email's lists grew since 75 was measured, which left
     # it one statement under its ceiling, so the once-a-minute stamp tipped it over in CI
-    'reporting/digest-preview ?project={slug}': (200, 82), 'reporting/digest-preview ?project={slug}&format=json': (200, 82),
+    # 86: the email's crypto readiness line (cveFeed.crypto_readiness.digest_line) reads the TLS and SSH readings and the broken findings, three
+    # statements more and a fourth for the declared internal networks when that cache is cold
+    'reporting/digest-preview ?project={slug}': (200, 86), 'reporting/digest-preview ?project={slug}&format=json': (200, 86),
 }
 VARIANTS = ('projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50', 'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50',
             'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50', 'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200',
@@ -188,7 +191,7 @@ MCP = {
     'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24), 'export_secrets': (200, 19),
     'export_host': (200, 112), 'list_saved_searches': (200, 12), 'list_hosts': (200, 60), 'list_exclusions': (200, 12),
     'list_excluded_addresses': (200, 12), 'list_auth_credentials': (200, 11), 'tailscale_status': (200, 11), 'list_tailscale_devices': (200, 12),
-    'list_findings': (200, 23), 'list_situations': (200, 12), 'get_situation': (200, 19), 'export_report': (200, 14),
+    'list_findings': (200, 23), 'list_situations': (200, 12), 'get_crypto_readiness': (200, 13), 'get_situation': (200, 19), 'export_report': (200, 14),
     'get_threat_digest': (200, 14), 'list_report_scopes': (200, 15), 'list_report_subscriptions': (200, 19), 'list_vulnerabilities': (200, 16),
     'list_routes': (200, 12), 'list_certificates': (200, 12), 'list_hygiene_findings': (200, 12), 'list_secrets': (200, 13),
     'get_secret': (200, 18), 'list_changes': (200, 12), 'list_activity': (200, 12), 'stats_history': (200, 11),

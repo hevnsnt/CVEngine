@@ -21,13 +21,36 @@ test('each choice reaches the query, and a value nobody offered falls back to th
   assert.equal(L.exportQuery({format: 'xlsx', scope: 'everything', archived: 'yes'}), 'format=csv&scope=external&archived=1');
 });
 
-test('the dialog offers the two formats and the two scopes, internet-facing first', () => {
-  assert.deepEqual(L.FORMATS.map(([v]) => v), ['csv', 'txt']);
+test('the dialog offers the three formats and the two scopes, internet-facing first', () => {
+  assert.deepEqual(L.FORMATS.map(([v]) => v), ['csv', 'txt', 'cvengine']);
   assert.deepEqual(L.SCOPES.map(([v]) => v), ['external', 'all']);
   assert.match(L.SCOPES[0][1], /Internet-facing only/);
   assert.match(L.SCOPES[1][1], /Include internal/);
   assert.match(L.FORMATS[0][1], /Spreadsheet/);
   assert.match(L.FORMATS[1][1], /Plain list for tools/);
+  assert.match(L.FORMATS[2][1], /cvENGINE format/);
+});
+
+test('the cvENGINE format reaches the query, says what it is under the choice, and saves as text by default', () => {
+  assert.equal(L.exportQuery({format: 'cvengine', scope: 'all', archived: false}), 'format=cvengine&scope=all&archived=0');
+  assert.match(L.formatNote('cvengine'), /Add targets on another cvENGINE/);
+  assert.match(L.formatNote('cvengine'), /split into numbered files in a ZIP, each importable on its own/);
+  assert.equal(L.formatNote('csv'), '');
+  assert.equal(L.fallbackName('cvengine'), 'cvengine-hosts.txt');
+  assert.equal(L.fallbackName('csv'), 'cvengine-hosts.csv');
+});
+
+test('a cvENGINE export over the import limits says so, with the number of files and why; one file says nothing', () => {
+  const split = L.splitMessage({parts: 3, split: 'more than 10,000 entries'});
+  assert.match(split, /over the import limits \(more than 10,000 entries\)/);
+  assert.match(split, /3 numbered files in a ZIP/);
+  assert.equal(L.splitMessage({parts: 1, split: ''}), '');
+  assert.equal(L.splitMessage({parts: NaN, split: ''}), '');
+  assert.equal(L.doneMessage({hosts: 5, entries: 9, format: 'cvengine', parts: 1}), 'Exported 5 hosts as a cvENGINE import file');
+  assert.equal(L.doneMessage({hosts: 5, entries: 9, format: 'cvengine', parts: 2}), 'Exported 5 hosts as 2 cvENGINE import files in a ZIP');
+  for (const text of [split, L.CVENGINE_NOTE, L.doneMessage({hosts: 1, format: 'cvengine', parts: 2})]) {
+    assert.doesNotMatch(text, /[\u2013\u2014]|-{2}/);
+  }
 });
 
 test('the organization picker lists each organization the person can see once, by name, with its projects', () => {
@@ -68,9 +91,11 @@ test('the toast says how many hosts the file holds', () => {
 
 test('the counts are read from the headers the server sends, and a missing header is not a count', () => {
   const headers = new Map([['X-Export-Hosts', '42'], ['X-Export-Entries', '80']]);
-  assert.deepEqual(L.countsFrom(headers), {hosts: 42, entries: 80});
+  assert.deepEqual(L.countsFrom(headers), {hosts: 42, entries: 80, parts: NaN, split: ''});
   const none = L.countsFrom(new Map());
-  assert.ok(Number.isNaN(none.hosts) && Number.isNaN(none.entries));
+  assert.ok(Number.isNaN(none.hosts) && Number.isNaN(none.entries) && Number.isNaN(none.parts));
+  const split = new Map([['X-Export-Hosts', '9'], ['X-Export-Entries', '20'], ['X-Export-Parts', '2'], ['X-Export-Split', 'more than 50 projects']]);
+  assert.deepEqual(L.countsFrom(split), {hosts: 9, entries: 20, parts: 2, split: 'more than 50 projects'});
 });
 
 test('what the dialog promises the file holds says nothing of findings, notes or owners being in it', () => {

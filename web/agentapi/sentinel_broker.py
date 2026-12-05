@@ -2570,7 +2570,7 @@ def accept_task(ctx, task_id):
     won = SentinelTask.objects.filter(pk=task.pk, agent=agent, status='claimed', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:
-        raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was cancelled)')
+        raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was canceled)')
     task.refresh_from_db()
     audit.record(ctx.user, 'sentinel.task.accept', _target(task), org=task.project.org_id, task_id=task.pk, trace_id=task.trace_id, agent_id=agent.pk,
                  agent=agent.name)
@@ -3203,7 +3203,8 @@ _TESTSSL_SEVERITIES = ('INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL', 'WARN', 'FAT
 
 def _clean_testssl_result(body):
     """A Sentinel's testssl.sh run, reshaped into exactly the four fields ``cveFeed.tls_audit.evaluate`` reads
-    (``id``, ``severity``, ``finding``, ``cve``): everything else the report's own JSON carries is dropped, never stored or interpreted."""
+    (``id``, ``severity``, ``finding``, ``cve``) plus the run's ``key_exchange`` handshake (contract 15): everything else the report's own JSON
+    carries is dropped, never stored or interpreted."""
     items = body.get('items')
     if not isinstance(items, list) or len(items) > MAX_TESTSSL_ITEMS:
         raise ApiError(400, f'items must be a list of at most {MAX_TESTSSL_ITEMS} entries')
@@ -3220,6 +3221,12 @@ def _clean_testssl_result(body):
         cleaned['returncode'] = body['returncode']
     if isinstance(body.get('handshake'), bool):
         cleaned['handshake'] = body['handshake']
+    # contract 15: the key exchange group the server selected for a browser-like client (cveFeed.crypto_readiness reads it); bounded and typed here,
+    # ``hybrid`` decided from the group's name. A Sentinel before it sends none, and the endpoint stays "not measured".
+    from cveFeed.crypto_readiness import clean_key_exchange
+    key_exchange = clean_key_exchange(body.get('key_exchange'))
+    if key_exchange is not None:
+        cleaned['key_exchange'] = key_exchange
     return cleaned
 
 
@@ -3784,7 +3791,7 @@ def report_result(ctx, task_id, body):
                 return {'task': task_brief(task), 'duplicate': True, 'late': True}
             return {'task': task_brief(task), 'duplicate': True}
         if task.status not in ('claimed', 'running') or not task.lease_expires_at or (task.lease_expires_at < now and not scan_control.in_update_grace(now)):
-            raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was cancelled)')
+            raise ApiError(409, 'the task is no longer assigned to this Sentinel (its lease expired or it was canceled)')
         try:
             result = clean_result(task.kind, body, task)
             if task.kind in sentinel_contract.STREAMED:
@@ -3964,6 +3971,72 @@ def _adopt_late(ctx, agent, task, body, now):
 
 
 RELEASED = 'released by the Sentinel'  # how every release's error begins: the Sentinel's own words only ever follow it
+
+# what a release reason says when the target is outside the scope the Sentinel may scan: the code a gateway gives, or its plain sentence
+SCOPE_REFUSAL = r'out[ _-]of[ _-]scope|outside (?:the |its |this Sentinel.s )?scope|not in what we may scan'
+
+
+def scope_refusal_q():
+    """A ``Q`` for the tasks a Sentinel handed back (``RELEASED``) because their target is outside the scope it may scan: a refusal the Sentinel had to
+    make, counted apart from the failures on every surface that counts failures (``reviewer.ops_checks``, ``system_status``)."""
+    return Q(status='expired', error__startswith=RELEASED, error__iregex=SCOPE_REFUSAL)
+
+
+# A Sentinel that hands a task back because its target is busy with another task right now (a per target or per network limit): back-pressure like
+# a task that waited for a free slot, never a failure. The targets stay due and the next sweep asks again.
+BUSY_REFUSAL = r'refused \((?:per_target|per_net|discovery_busy)\)'
+
+
+def busy_refusal_q():
+    """A ``Q`` for the tasks a Sentinel handed back only because the target was busy (``BUSY_REFUSAL``)."""
+    return Q(status='expired', error__startswith=RELEASED, error__iregex=BUSY_REFUSAL)
+
+
+# Work cut off by a restart, on either side: the server's stage ended while the task ran (its worker was restarted or recreated), the Sentinel
+# restarted and gave back the leases it held, or its capabilities changed under the task. Not a fault of the task or of its target: counted apart
+# from the failures and said in one sentence beside them.
+RESTART_ERRORS = ('the stage stopped before the task finished', 'the agent no longer covers this work', 'the Sentinel no longer covers this work')
+RESTART_RELEASE = r'shutting down|lease left by a restart|not running the task'
+
+
+def restart_cut_q():
+    """A ``Q`` for the tasks a restart cut off (``RESTART_ERRORS`` and the Sentinel's own restart release reasons)."""
+    q = Q(error__startswith=RELEASED, error__iregex=RESTART_RELEASE)
+    for prefix in RESTART_ERRORS:
+        q |= Q(error__startswith=prefix)
+    return Q(status='expired') & q
+
+
+# The reasons a Sentinel or the gateway in front of it gives for refusing a task, in plain words. The code itself is never shown to a person.
+REFUSAL_WORDS = {
+    'max_addresses': 'the plan\'s limit on how many hosts may be scanned was reached',
+    'openvas_hosts': 'the OpenVAS task named host names, and OpenVAS takes only addresses',
+    'bad_target': 'the target is not a valid host name or address',
+    'not_read_only': 'the template set was not limited to read-only checks',
+    'kind_disabled': 'this Sentinel does not run this kind of task',
+    'no_target': 'the task named no target',
+    'paused': 'scanning of the target is paused',
+    'denylist': 'the target is on the list of addresses that are never scanned',
+    'opt_out': 'the owner of the target opted out of scanning',
+    'expired': 'the permission to scan the target has expired',
+}
+
+
+def failure_reason(error):
+    """One short plain sentence for why a task failed, from its stored ``error``: a refusal code becomes words (``REFUSAL_WORDS``), a timeout says
+    it stopped reporting, anything else is the Sentinel's own text cut to one line. Never the raw code."""
+    text = ' '.join(str(error or '').split())
+    found = re.search(r'refused \((\w+)\)', text)
+    if found:
+        return 'the Sentinel refused it: ' + REFUSAL_WORDS.get(found.group(1), 'it gave no reason a person can act on')
+    low = text.lower()
+    if low.startswith(tuple(e.lower() for e in LATE_SERVABLE_ERRORS)) or low.startswith('no live sentinel is left'):
+        return 'the Sentinel stopped reporting before the task finished'
+    if low.startswith(RELEASED.lower()):
+        text = text[len(RELEASED):].lstrip(' :')
+        return 'the Sentinel gave it back: ' + (text[:160] or 'it gave no reason')
+    return text[:160] or 'no error was recorded'
+
 
 
 def release_reason(reason):
@@ -4365,7 +4438,7 @@ def task_outcome(task):
     if task.status == 'expired' and error.startswith(RELEASED.lower()):
         return 'released by the Sentinel'  # first: what follows is the Sentinel's own text, never read for anything else
     if 'cancelled by a person' in error:
-        return 'cancelled by an administrator'
+        return 'canceled by an administrator'
     if task.status == 'expired':
         if 'released' in error:
             return 'released by the Sentinel'

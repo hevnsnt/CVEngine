@@ -124,13 +124,24 @@ def outcome_text(kind):
     return STAY_DUE
 
 
-def _no_local(kind, why, waiting=False):
+def scope_refused(reason):
+    """Whether a Sentinel's hand-back reason says the target is outside the scope it may scan (``sentinel_broker.SCOPE_REFUSAL``)."""
+    if not reason:
+        return False
+    import re
+    from agentapi.sentinel_broker import SCOPE_REFUSAL
+    return bool(re.search(SCOPE_REFUSAL, str(reason), re.I))
+
+
+def _no_local(kind, why, waiting=False, note=True):
     """Where a stage found no Sentinel that took (or finished) ``kind``: ``ScannerUnavailable``, always. The kind never runs on this server, so the targets
     stay due and nothing is recorded as done. The scan running in this context is told it waited for ``kind`` (``scanner_wait.noted``): its hosts are
-    queued again for when a scanner is back."""
-    from cveFeed import scanner_wait
+    queued again for when a scanner is back. A kind the hosted license-safe switch turns off (``cveFeed.license_safe``) is not noted: no scanner will
+    ever take it, so queueing the hosts again would only repeat the wait; nor is a target a Sentinel refused as out of its scope (``note`` False)."""
+    from cveFeed import license_safe, scanner_wait
     from cvengine.resources import ScannerUnavailable
-    scanner_wait.noted(kind)
+    if note and not (license_safe.enabled() and kind in license_safe.licensed_kinds()):  # a kind the install turns off never comes back: nothing waits for it
+        scanner_wait.noted(kind)
     raise ScannerUnavailable(kind, why, waiting=waiting)
 
 
@@ -316,6 +327,17 @@ def person_priority(scan, priority):
     return max(priority, PERSON_PRIORITY) if HOST_PIPELINE_TASK in (getattr(scan, 'tasks', None) or []) else priority
 
 
+def released_reason(task):
+    """The reason a Sentinel gave when it handed ``task`` back (``sentinel_broker.release_reason``: the error after ``released by the Sentinel: ``),
+    '' when it gave none, or None when the task was not ended by a release. A stage that reports a released task names this reason rather than a
+    timeout, so a refusal (for example a scope check in front of the Sentinel) reads as what it was."""
+    from agentapi import sentinel_broker
+    error = (getattr(task, 'error', '') or '').strip()
+    if getattr(task, 'status', '') != 'expired' or not error.startswith(sentinel_broker.RELEASED):
+        return None
+    return error[len(sentinel_broker.RELEASED):].lstrip(': ').strip()[:160]
+
+
 class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
@@ -495,9 +517,17 @@ class _Dispatch:
         task = self.task
         if task.status == 'done' or self.internal:
             return
-        _no_local(self.kind, f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time' if task.status != 'failed'
-                  else f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}',
-                  waiting=self.never_claimed and not self.vanished and task.status != 'failed')  # it never got a slot: back-pressure, not a failure
+        released = released_reason(task)
+        if task.status == 'failed':
+            why = f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}'
+        elif released is not None:  # the Sentinel handed it back and said why: that is what the scan says, not a timeout
+            why = f'the Sentinel handed it back: {released}' if released else 'the Sentinel handed it back without a reason'
+        else:
+            why = f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time'
+        # a Sentinel that refused the target as outside the scope it may scan will refuse it again: the hosts are not queued again as waiting for a
+        # scanner (that re-test would only be refused again, and again), they stay due for their own schedule
+        _no_local(self.kind, why, waiting=self.never_claimed and not self.vanished and task.status != 'failed',  # it never got a slot: back-pressure
+                  note=not scope_refused(released))
 
     def cancel(self, reason):
         """Hand the task back unfinished (the stage was stopped, or its consumer went away): expired, so it is neither claimed nor left queued."""
@@ -506,7 +536,7 @@ class _Dispatch:
         if self.task.status in TERMINAL:
             return
         sentinel_broker.expire(self.task, reason)
-        activity.settle(self.entry, 'expired', message=f'{_cap(work_words(self.kind))} for {self.label} was cancelled: {reason}', trace_id=self.task.trace_id)
+        activity.settle(self.entry, 'expired', message=f'{_cap(work_words(self.kind))} for {self.label} was canceled: {reason}', trace_id=self.task.trace_id)
 
     @property
     def result(self):
@@ -1083,16 +1113,29 @@ def try_nmap(project, scan, targets, org_id=None, timeout=None):
 
 # --- testssl: one host:port at a time, the Sentinel's raw report items read by cveFeed.tls_audit.evaluate() ---------------
 
+class TestsslItems(list):
+    """The report items of one testssl run (a list, as before), carrying the run's ``key_exchange`` handshake (contract 15) or None when the
+    Sentinel sent none (an older Sentinel: the endpoint's key exchange is then not measured, never classical)."""
+    key_exchange = None
+
+
 def try_testssl(project, host, ip, port, starttls=None, scan=None, timeout=None):
-    """A Sentinel's TLS audit report items for ``host:port`` (the four fields ``cveFeed.tls_audit.evaluate`` reads), or ``None`` on timeout or
-    failure after a Sentinel took the task. The kind never runs on this server (``NEVER_LOCAL``): with no Sentinel eligible this raises
-    ``ScannerUnavailable`` and the target stays due. Never chunked: one host:port per call."""
+    """A Sentinel's TLS audit report items for ``host:port`` (the four fields ``cveFeed.tls_audit.evaluate`` reads, as a ``TestsslItems`` list that
+    also carries the run's ``key_exchange``), or ``None`` on timeout or failure after a Sentinel took the task. The kind never runs on this server
+    (``NEVER_LOCAL``): with no Sentinel eligible this raises ``ScannerUnavailable`` and the target stays due. Never chunked: one host:port per call."""
     if not any_scanner_for(project, 'testssl'):
         _no_scanner('testssl', project)  # raises: the kind has no local path
         return None
     target = {'host': host, 'ip': ip, 'port': port, 'starttls': starttls or ''}
     result = dispatch_or_none(project, 'testssl', target, host=host, ips=[ip], scan=scan, timeout=timeout)
-    return (result or {}).get('items') if result is not None else None
+    if result is None:
+        return None
+    items = result.get('items')
+    if items is None:
+        return None
+    out = TestsslItems(items)
+    out.key_exchange = result.get('key_exchange')
+    return out
 
 
 # --- nmap -sU: raw XML through the Sentinel, parsed by the exact function a local run's own XML already goes through --
@@ -1112,11 +1155,13 @@ def try_nmap_udp(project, ip_address, scan=None, timeout=None):
     try:
         result = dispatch_or_none(project, 'nmap_udp', {'address': ip_address}, ips=[ip_address], scan=scan, timeout=timeout)
     except ScannerUnavailable as exc:
-        if REFUSED_TARGET in str(getattr(exc, 'why', '') or exc):
+        why = str(getattr(exc, 'why', '') or exc)
+        if REFUSED_TARGET in why or scope_refused(why):
             # the Sentinel's own scope refused the address (documentation, reserved or another range a Sentinel never scans): no scanner will
             # ever take it, so it is a failure of the address (parked for the day by the caller), not a missing scanner to wait for at every firing
             from cveFeed.udp_scan import UdpScanError
-            raise UdpScanError(f'the Sentinel refuses to scan {ip_address}: it is in a range a Sentinel never scans') from exc
+            raise UdpScanError(f'the Sentinel refuses to scan {ip_address}: it is in a range a Sentinel never scans'
+                               if REFUSED_TARGET in why else f'the Sentinel refuses to scan {ip_address}: it is outside the scope the Sentinel may scan') from exc
         raise
     if result is None:
         raise ScannerUnavailable('nmap_udp', 'no scanner finished the work')

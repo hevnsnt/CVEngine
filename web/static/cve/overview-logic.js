@@ -71,7 +71,7 @@ export function readLink(group) {
 
 const rowsOf = (rows) => (rows || []).filter((r) => r && r.n > 0);
 const link = (r, text) => ({ text, href: hostsLinkHref(r.href) });
-// "(2 Marino, 1 Trifident)" as parts, each project's part a link to that project's hosts
+// "(2 Globex, 1 Stark)" as parts, each project's part a link to that project's hosts
 const projectParts = (rows) => rows.flatMap((r, i) => [...(i ? [", "] : []), link(r, `${r.n} ${r.project}`)]);
 const textOf = (parts) => parts.map((p) => (typeof p === "string" ? p : p.text)).join("");
 
@@ -99,7 +99,6 @@ export function impactPanel(group) {
   return out;
 }
 
-export const foldedTitle = (n) => `${n} more checked: none of your hosts run ${n === 1 ? "it" : "them"}`;
 export const allHostsText = (total) => `All ${Number(total).toLocaleString("en-US")} ${Number(total) === 1 ? "host that needs" : "hosts that need"} you →`;
 export const seeHostsText = (n) => `See the ${plural(n, "host", "hosts")}`;
 

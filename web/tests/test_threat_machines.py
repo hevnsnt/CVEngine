@@ -1,10 +1,10 @@
 """The threat card counts machines exactly as the Hosts page folds them (``counts.machines``).
 
-The reported case: a PHP card said "2 hosts match by version" and linked ``?names=cloud.oceanx.org,repo.oceanx.org``; the Hosts page showed one host,
-repo.oceanx.org, "also answers to cloud.oceanx.org". The matches were on two current copies of cloud.oceanx.org: the scanned row (on the address
-repo.oceanx.org shares) and a scanless row with no address (a certificate-transparency name stays current beside the scanned copy).
+The reported case: a PHP card said "2 hosts match by version" and linked ``?names=cloud.hooli.example,repo.hooli.example``; the Hosts page showed one host,
+repo.hooli.example, "also answers to cloud.hooli.example". The matches were on two current copies of cloud.hooli.example: the scanned row (on the address
+repo.hooli.example shares) and a scanless row with no address (a certificate-transparency name stays current beside the scanned copy).
 ``counts.with_host_key`` keys each row by its own addresses, so the copies were two keys, one labelled with the shortest name on the address
-(repo.oceanx.org) and one with its own name. Every count (card, email digest, ``reporting/threats``, ``get_threat_digest``) now reads one fold."""
+(repo.hooli.example) and one with its own name. Every count (card, email digest, ``reporting/threats``, ``get_threat_digest``) now reads one fold."""
 from urllib.parse import parse_qs, urlsplit
 
 from django.core.cache import cache

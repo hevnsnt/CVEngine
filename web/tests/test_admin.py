@@ -319,7 +319,11 @@ class AdminMatrixTests(TestCase):
 		pid = data['id']
 		Domain.objects.create(name='fresh.test', project=Project.objects.get(pk=pid), insert_date=timezone.now())
 		self.assertEqual(api(c, 'DELETE', f'projects/{pid}', {'confirm': 'wrong'})[0], 400)
-		self.assertEqual(api(c, 'DELETE', f'projects/{pid}', {'confirm': 'Fresh Project'})[0], 200)
+		with mock.patch('cveFeed.tenant_delete.enqueue'):
+			self.assertEqual(api(c, 'DELETE', f'projects/{pid}', {'confirm': 'Fresh Project'})[0], 202)  # marked now, deleted by a background job
+		self.assertEqual(api(c, 'DELETE', f'projects/{self.pb.id}', {'confirm': 'B1'})[0], 404)  # another organization's project
+		from cveFeed import tenant_delete
+		tenant_delete.run_project(pid)
 		self.assertFalse(Domain.objects.filter(name='fresh.test').exists())  # deleting a project takes its data with it
 		names = [p['name'] for p in api(c, 'GET', 'projects')[1]['results']]
 		self.assertEqual(names, ['A1'])
@@ -333,8 +337,12 @@ class AdminMatrixTests(TestCase):
 		self.assertEqual(api(c, 'POST', 'projects', {'org_id': gid, 'name': 'G1'})[0], 201)
 		self.assertEqual(api(c, 'DELETE', f'orgs/{gid}', {'confirm': 'Gamma Corp'})[0], 409)  # has a project
 		self.assertEqual(api(c, 'DELETE', f'orgs/{gid}', {'confirm': 'nope', 'delete_projects': True})[0], 400)
-		status, data = api(c, 'DELETE', f'orgs/{gid}', {'confirm': 'Gamma Corp', 'delete_projects': True})
-		self.assertEqual((status, data['projects_deleted']), (200, 1))
+		with mock.patch('cveFeed.tenant_delete.enqueue'):
+			status, data = api(c, 'DELETE', f'orgs/{gid}', {'confirm': 'Gamma Corp', 'delete_projects': True})
+		self.assertEqual((status, data['projects']), (202, 1))
+		from cveFeed import tenant_delete
+		self.assertEqual(tenant_delete.run_org(gid), 'done')
+		self.assertFalse(Org.objects.filter(pk=gid).exists())
 		self.assertEqual(api(c, 'POST', f'users/{self.member_b.id}/reset-password')[0], 200)
 		self.assertEqual(api(c, 'DELETE', f'users/{self.member_b.id}')[0], 200)
 		self.assertEqual(api(c, 'DELETE', f'users/{self.root.id}')[0], 409)  # not yourself

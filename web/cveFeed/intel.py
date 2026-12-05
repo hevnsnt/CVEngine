@@ -132,8 +132,29 @@ def _body(resp):
     return b"".join(chunks)
 
 
+MIRROR_ETAG = "mirror:"  # the etag stored for a file read from the feed mirror: its sha256, never sent to the original source
+
+
 def fetch_file(name, etag="", modified="", get=None):
-    """``(bytes or None, etag, last_modified)``; None when the server says the file has not changed."""
+    """``(bytes or None, etag, last_modified)``; None when the server says the file has not changed.
+
+    With a feed mirror configured (``cveFeed.feed_mirror``) the file is read from the mirror when its signed manifest carries it and
+    everything checks out; otherwise from the original source, as without a mirror (or not at all with ``CVENGINE_FEED_MIRROR_ONLY``)."""
+    from cveFeed import feed_mirror
+    if feed_mirror.enabled():
+        try:
+            raw, digest = feed_mirror.fetch(name, etag[len(MIRROR_ETAG):] if etag.startswith(MIRROR_ETAG) else "", get=get)
+        except feed_mirror.MirrorError as exc:
+            feed_mirror.note_failure(name, exc)
+            if feed_mirror.only():
+                raise SourceError(f"{SOURCES[name]['label']}: {exc}") from None
+            if not isinstance(exc, feed_mirror.NotCarried):
+                logger.warning("threat intel %s: feed mirror not used (%s); reading the original source", name, exc)
+        else:
+            feed_mirror.note_success()
+            return raw, MIRROR_ETAG + digest, ""
+    if etag.startswith(MIRROR_ETAG):  # the copy we hold came from the mirror: the original source has never seen this etag
+        etag, modified = "", ""
     headers = {"If-None-Match": etag} if etag else {}
     if modified:
         headers["If-Modified-Since"] = modified

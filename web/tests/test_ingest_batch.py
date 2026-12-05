@@ -131,6 +131,24 @@ class HostContextsBatchTests(ContextFixture, TestCase):
         again = triage.with_cves(CVEMatch.objects.filter(subdomain__in=self.subs).select_related('subdomain__target_domain'))
         self.assertEqual([d['signature'] for _, d in triage.track(again)], [d['signature'] for _, d in pairs])  # same descriptions, same signatures
 
+    def test_probe_rows_written_at_one_time_read_alike_one_host_or_batched(self):
+        """One probe run writes its rows with one time. The one-host read (what an answer applied through ``triage._job_group`` sees) and the
+        sweep's batched read must order those rows alike: the order feeds the probe digest in a match's signature, and when the two disagreed
+        the answer never landed and the sweep asked the same question again every few minutes."""
+        sub, at = self.subs[0], timezone.now() + timedelta(minutes=5)
+        for i, product in enumerate(('apache', 'openssl', 'php', 'tomcat', 'exim', 'postfix')):
+            ProbeObservation.objects.create(project=self.project, domain=self.domain, host=sub.name, probe=f'run{i}', kind='version', product=product,
+                                            version=f'2.{i}', outcome='found', source='body:test', confidence=0.7, observed_at=at)
+        fresh = Subdomain.objects.select_related('target_domain')
+        one = host_context.host_context(fresh.get(pk=sub.pk))
+        batch = host_context.host_contexts([fresh.get(pk=sub.pk)])[sub.pk]
+        self.assertEqual(one['probe_results'], batch['probe_results'])
+        self.assertEqual(host_context.signal_digest(one), host_context.signal_digest(batch))
+        match = CVEMatch.objects.get(subdomain=sub)
+        alone = triage.describe(triage.with_cves(CVEMatch.objects.filter(pk=match.pk).select_related('subdomain__target_domain'))[0])
+        tracked = triage.track(triage.with_cves(CVEMatch.objects.filter(pk=match.pk).select_related('subdomain__target_domain')))[0][1]
+        self.assertEqual(alone['signature'], tracked['signature'])
+
     def test_a_match_read_without_the_batch_is_described_the_same(self):
         match = triage.with_cves(CVEMatch.objects.filter(subdomain=self.subs[0]).select_related('subdomain__target_domain'))[0]
         alone = triage.describe(match)

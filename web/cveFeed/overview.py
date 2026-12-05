@@ -78,6 +78,18 @@ def day_text(day):
     return f'{day:%b} {day.day}'
 
 
+def period_text(first, last):
+    """A span of days in words, such as Nov 27 to Dec 3. Never a dash: a screen reader reads one aloud as a symbol, and the house style leaves it out."""
+    return f'{day_text(first)} to {day_text(last)}'
+
+
+def threats_window(now):
+    """``(start, last_day)`` of this week's threats: ``WINDOW_DAYS`` calendar days ending today, so the subtitle names seven days (Nov 27 to Dec 3),
+    not eight. ``start`` is midnight at the start of the first day; the period handed to ``report_threats.top`` ends after ``last_day``."""
+    first = (now - timedelta(days=WINDOW_DAYS - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return first, now.date()
+
+
 def since_words(base, ref):
     """"last Saturday" when ``base`` is exactly a week before ``ref``, else the date ("Nov 15"): the sentence never claims a week it did not compare."""
     return f'last {base:%A}' if (ref - base).days == WINDOW_DAYS else day_text(base)
@@ -389,13 +401,16 @@ def _group_title(product, entries):
 def _group(product_key, entries, names, many_projects):
     first = entries[0]
     product = (first.get('product') or '').replace('"', '')
-    matched, confirmed, unknown = set(), set(), set()
+    matched, confirmed, unknown, affected = set(), set(), set(), set()
     for e in entries:
         hosts = e.get('_hosts') or {}
         matched |= hosts.get('matched', set())
         confirmed |= hosts.get('confirmed', set())
         unknown |= hosts.get('product_only', set())
+        affected |= hosts.get('affected', set())
     unknown -= matched
+    if not any('affected' in (e.get('_hosts') or {}) for e in entries):  # entries not built by report_threats.top: every host they name reaches
+        affected = matched | confirmed | unknown
     cve_ids = []
     for e in entries:
         for c in e.get('cve_ids') or []:
@@ -426,6 +441,11 @@ def _group(product_key, entries, names, many_projects):
             if v not in fixed:
                 fixed.append(v)
     fix = f"update {product} to {_or_list(fixed[:6])}." if fixed and product else ''
+    lead = min(entries, key=report_threats.risk_key) if all('tier' in e for e in entries) else first
+    if len(entries) == 1 or not (fixed and product):
+        action = lead.get('action') or ''
+    else:  # several advisories of one product: one update covers them on every host the group reaches
+        action = report_threats.action(product, fixed, cve_ids, len(affected), len(confirmed))
     zero = next((e for e in entries if e['source'] == 'zero_wire' and e.get('link')), None)
     named, seen_hosts = [], set()
     for e in entries:  # the hosts an entry was found on, when the caller asked for them (the email does; the Overview shows counts)
@@ -437,6 +457,7 @@ def _group(product_key, entries, names, many_projects):
     return {
         'key': product_key or (cve_ids[0] if cve_ids else first['title'][:40]), 'product': product, 'title': _group_title(product, entries), 'summary': summary, 'fix': fix,
         'cve_ids': cve_ids[:12], 'badges': badges, 'items': len(entries), 'matched': len(matched), 'confirmed': len(confirmed), 'product_only': len(unknown),
+        'affected': len(affected), 'tier': lead.get('tier') or '', 'action': action,
         'hosts': named, 'fixed_in': fixed[:6], 'by_project': {'matched': _project_breakdown(matched, names), 'product_only': _project_breakdown(unknown, names)} if many_projects else None,
         'hosts_query': hosts_query, 'links': None, 'link': zero['link'] if zero else None, 'link_label': 'Read the Zero Wire briefing' if zero else '',
         'all_kev': all(e.get('kev_added') or 'CISA KEV' in ' '.join(e.get('badges') or []) for e in entries),
@@ -451,9 +472,11 @@ def _or_list(items):
 
 
 def threat_groups(entries, names, many_projects, links=None):
-    """``(groups, folded)`` from digest entries (with ``_hosts``): entries of one product are one group, a group that reaches a host first (most hosts first), then the
-    rest in the digest's order; a group that reaches no host is folded into ``folded`` as one line per entry. ``links``: a function given the groups that reach a
-    host while they still hold their host keys (``host_links``, which gives each its links to the Hosts page); without it ``links`` stays None."""
+    """``(groups, folded)`` from digest entries (with ``_hosts``): entries of one product are one group, ordered by the real risk of their leading entry
+    (``report_threats.risk_key``: confirmed on a host, then CISA KEV with a match, then critical with a match, then a briefing matched by product), more hosts
+    first within a tier. ``report_threats.top`` returns only entries that affect a host of the scope, so ``folded`` (lines for groups that reach no host) is
+    empty for its entries and no surface shows it. ``links``: a function given the groups while they still hold their host keys (``host_links``, which gives
+    each its links to the Hosts page); without it ``links`` stays None."""
     order, by = [], {}
     for e in entries:
         key = _product_key(e) or f"entry:{e.get('title')}"
@@ -462,9 +485,11 @@ def threat_groups(entries, names, many_projects, links=None):
             order.append(key)
         by[key].append(e)
     groups = [_group(None if k.startswith('entry:') else k, by[k], names, many_projects) for k in order]
-    live = [g for g in groups if g['matched'] or g['product_only']]
-    live.sort(key=lambda g: (not g['matched'], -g['matched'], -g['product_only']))  # a stable sort: the digest's order breaks ties
-    folded = [line for g in groups if not (g['matched'] or g['product_only']) for line in g['lines']]
+    reaches = [g['affected'] or g['matched'] for g in groups]
+    live = [g for g, on in zip(groups, reaches) if on]
+    rank = {t: i for i, t in enumerate(report_threats.TIERS)}
+    live.sort(key=lambda g: (rank.get(g['tier'], len(rank)), -(g['affected'] or g['matched'])))  # a stable sort: the digest's order breaks ties
+    folded = [line for g, on in zip(groups, reaches) if not on for line in g['lines']]
     if links and live:
         links(live)
     for g in groups:  # the host keys and project ids are internal: never serialised
@@ -553,24 +578,24 @@ def host_links(groups, ids, slugs, labels_of=None):
 
 def _threats(ids, label, names, now, slugs=None):
     """The digest of the week, grouped (cached ``THREATS_SECONDS``, see the module text)."""
-    start, end = now - timedelta(days=WINDOW_DAYS), now
+    start, last_day = threats_window(now)
+    end = now
+    period = period_text(start.date(), last_day)
     scope = SimpleNamespace(ids=list(ids), label=label)
     try:
-        entries, note = report_threats.top(scope, start, end + timedelta(days=1), limit=THREAT_LIMIT, keep_hosts=True)  # the period ends at a day: today's KEV additions count
+        entries, note = report_threats.top(scope, start, end + timedelta(days=1), limit=THREAT_LIMIT, keep_hosts=True, with_hosts=True)  # the period ends at a day: today's KEV additions count
     except Exception:  # noqa: BLE001 - the section is a bonus: a failure in it never stops the page (as in the email)
         logger.warning('could not build the threats of the week', exc_info=True)
-        return {'groups': [], 'folded': [], 'folded_note': '', 'period': f'{day_text(start.date())} – {day_text(end.date())}', 'note': '', 'empty': '', 'failed': True}
+        return {'groups': [], 'folded': [], 'folded_note': '', 'period': period, 'note': '', 'empty': '', 'failed': True}
 
     def links(live):
         try:
             host_links(live, ids, slugs or {})
         except Exception:  # the cards still show their counts: a count without its link is drawn as plain text
             logger.warning('could not link the threats of the week to their hosts', exc_info=True)
-    groups, folded = threat_groups(entries, names, len(ids) > 1, links=links)
-    all_kev = bool(folded) and all('KEV' in f['detail'] for f in folded)
-    return {'groups': groups, 'folded': folded, 'folded_note': 'all added to CISA KEV this week' if all_kev else '',
-            'period': f'{day_text(start.date())} – {day_text(end.date())}', 'note': note,
-            'empty': '' if (groups or folded) else 'No new KEV or critical CVEs this week.'}
+    groups, _ = threat_groups(entries, names, len(ids) > 1, links=links)
+    # only what affects a host here is listed (report_threats.top); nothing about what does not
+    return {'groups': groups, 'folded': [], 'folded_note': '', 'period': period, 'note': note, 'empty': '' if groups else report_threats.empty_sentence('week')}
 
 
 def _cached_threats(ids, label, names, now, slugs=None):

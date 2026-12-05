@@ -1,6 +1,7 @@
 // "Add targets" dialog available on every page: paste or upload a list, choose how deep to look and how far each target reaches, go.
 // Entries may be domains, IP addresses, CIDR blocks or ranges, separated by lines, commas or spaces. How a paste is read and counted, and the
 // scope choice, live in addtargets-logic.js (tested with node); "=example.com" adds exactly that host.
+import { apiErrorText } from '/staticfiles/cve/api-error.js';
 import { DEFAULT_SCOPE, SCOPE_CHOICES, SCOPE_HINT, countEntries, countExclusions, countLabel, isOrgFormat, scopeBody } from "/staticfiles/cve/addtargets-logic.js";
 
 const slug = document.body.dataset.slug;
@@ -131,7 +132,7 @@ function build() {
       });
       const data = await res.json();
       clearInterval(ticker);
-      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (!res.ok) throw new Error(apiErrorText(data, res.status));
       const existed = orgMode ? data.projects.reduce((n, p) => n + p.already_exists.length, 0) : data.already_exists.length;
       const bad = orgMode ? data.invalid.concat(...data.projects.map((p) => p.invalid)) : data.invalid;
       const destName = (PROJECTS.find((p) => p.slug === projSel.value) || {}).name;

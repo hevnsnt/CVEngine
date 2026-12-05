@@ -1,5 +1,6 @@
 // Admin settings: AI, API keys, Tailscale, OpenVAS, notifications, email, scan policy, proxy. Superuser only (the API enforces it).
 // DOM is built with textContent / value only; secrets are write-only (blank keeps the stored value).
+import { apiErrorText, readableMessage } from "/staticfiles/cve/api-error.js";
 import { ask, details } from "/staticfiles/cve/ui.js";
 import { noteBuild } from "/staticfiles/cve/sitewatch.js";
 import { askScannerPlan } from "/staticfiles/cve/scanner-plan.js";
@@ -41,11 +42,13 @@ async function api(method, path, body) {
   } catch (_) {
     /* empty */
   }
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(apiErrorText(data, res.status)), { status: res.status, data });
   return data;
 }
 
 function toast(message, isError = false) {
+  // an error never shows a bare code ("updates_managed") or nothing at all: the plain sentence stands in
+  if (isError) message = readableMessage(message instanceof Error ? message.message : message);
   const t = el("div", `toast${isError ? " err" : ""}`, message, {
     role: "status",
   });
@@ -810,7 +813,7 @@ const sections = {
       if (s.status === "approved") {
         kids.push(
           el("p", "note", s.approved_by === "automatic" ? `Approved automatically at ${when(s.approved_at)} because updates are set to Automatic.` : `Approved by ${s.approved_by} at ${when(s.approved_at)}.`, { style: "margin-top:10px" }),
-          button("Cancel approval", async () => { draw(await api("POST", "updates/cancel")); toast("Approval cancelled"); }, "btn ghost"),
+          button("Cancel approval", async () => { draw(await api("POST", "updates/cancel")); toast("Approval canceled"); }, "btn ghost"),
         );
       } else if (["available", "dismissed"].includes(s.status)) {
         // Not enough disk for this update (measured by the host): say so in plain words and keep the button off, with the reason on it
@@ -1124,7 +1127,7 @@ const sections = {
       wrap.append(
         card(
           "Tailscale",
-          el("p", "note", "Connect a tailnet to a project and its devices become targets automatically, are scanned like any other host and are checked for Tailscale-specific problems (outdated clients with known security fixes, key expiry, stale devices, broad subnet routes, an allow-all policy, broad SSH rules). Connecting is what authorises scanning the addresses of the devices it imports (100.64.0.0/10 and fd7a:115c:a1e0::/48), and nothing else in those ranges."),
+          el("p", "note", "Connect a tailnet to a project and its devices become targets automatically, are scanned like any other host and are checked for Tailscale-specific problems (outdated clients with known security fixes, key expiry, stale devices, broad subnet routes, an allow-all policy, broad SSH rules). Connecting is what authorizes scanning the addresses of the devices it imports (100.64.0.0/10 and fd7a:115c:a1e0::/48), and nothing else in those ranges."),
           el("p", "note", "Scanning needs this server's own Tailscale node (the compose `tailscale` profile, see docs/TAILSCALE.md) or a Docker host that is already on the tailnet. Without a route, devices are still listed and checked from API data, but never scanned."),
         ),
         el("div", "", null, { style: "height:16px" }),
@@ -1519,7 +1522,7 @@ const sections = {
       } catch (_) {
         /* empty */
       }
-      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      if (!res.ok) throw Object.assign(new Error(apiErrorText(data, res.status)), { status: res.status, data });
       return data;
     };
     const s = await v1("GET");
@@ -1566,8 +1569,8 @@ const sections = {
         field("Address", inputs.company_address),
         field("Contact email", inputs.company_email),
         field("Website", inputs.company_website),
-        field("Accent colour", inputs.primary_color),
-        field("Heading colour", inputs.secondary_color),
+        field("Accent color", inputs.primary_color),
+        field("Heading color", inputs.secondary_color),
         exec.wrap,
         field(
           "Executive summary text",

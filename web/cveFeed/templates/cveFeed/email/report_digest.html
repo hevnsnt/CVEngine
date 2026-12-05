@@ -45,6 +45,7 @@
       </table>
       {% if totals_line %}<p class="soft" style="margin:0 0 4px 0;font-size:13px;color:#68686f">{{ totals_line }}</p>{% endif %}
       {% if issues_line %}<p class="soft" style="margin:0 0 4px 0;font-size:13px;color:#68686f">{{ issues_line }}</p>{% endif %}
+      {% if d.crypto_line %}<p class="soft" style="margin:0 0 4px 0;font-size:13px;color:#68686f">{{ d.crypto_line }} <a href="{{ d.links.crypto }}" style="color:#68686f">Crypto readiness</a></p>{% endif %}
       <p class="ink" style="margin:0 0 4px 0;font-size:14px;color:#2e2e32">{% for h in heat_line %}<strong style="color:{% if h.heat == 'fire' %}{{ colours.fire }}{% elif h.heat == 'smoke' %}{{ colours.smoke }}{% else %}{{ colours.ice }}{% endif %}">{{ h.text }}</strong>{% if h.gloss %} <span class="soft" style="color:#68686f">{{ h.gloss }}</span>{% endif %}{% if not forloop.last %}. {% endif %}{% endfor %} <span class="soft" style="color:#68686f">&middot; {{ heat_label }}</span></p>
       {% if not d.headline.compared %}<p class="soft" style="margin:0 0 4px 0;font-size:13px;color:#68686f">{{ d.headline.compared_note }}</p>{% endif %}
 
@@ -53,14 +54,14 @@
       {% for t in d.threats %}
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="threat box" style="width:100%;background:#f7f7f8;border:1px solid #e4e4e7;border-radius:10px;margin:0 0 10px 0"><tr><td style="padding:14px 16px">
         <div class="ink" style="font:700 15px/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">{% if t.link %}<a class="plain" href="{{ t.link }}" style="color:#0a0a0b">{{ t.title }}</a>{% else %}{{ t.title }}{% endif %}</div>
-        {% if t.badges %}<div style="margin:6px 0 0 0">{% for b in t.badges %}<span class="chip" style="display:inline-block;margin:0 4px 4px 0;padding:3px 8px;border-radius:6px;background:#e4e4e7;color:#2e2e32;font:700 11px/1.2 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">{{ b }}</span>{% endfor %}</div>{% endif %}
-        {% if t.cves and t.cves|length > 1 %}<p class="soft" style="margin:6px 0 0 0;font-size:13px;color:#68686f">{% for c in t.cves %}<a class="plain" href="{{ c.link }}" style="color:#68686f">{{ c.id }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</p>{% endif %}
-        {% if t.summary %}<p class="ink" style="margin:6px 0 0 0;font-size:14px;color:#2e2e32">{{ t.summary }}</p>{% endif %}
-        {% if t.fixed_in %}<p class="soft" style="margin:6px 0 0 0;font-size:13px;color:#68686f">Fixed in {{ t.fixed_in|join:", " }}</p>{% endif %}
-        <p class="bad" style="margin:8px 0 2px 0;font:700 13px/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#9b1f18">Found on {{ t.hosts_total }} of your hosts</p>
+        <p class="bad" style="margin:8px 0 2px 0;font:700 13px/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#9b1f18">On {{ t.hosts_total }} of your host{{ t.hosts_total|pluralize }}{% if t.proven %} ({{ t.proven }} confirmed by a check){% endif %}</p>
         {% for h in t.hosts %}<div class="ink" style="font-size:14px;line-height:1.5;color:#2e2e32">{{ h.host }} &middot; <span class="soft" style="color:#68686f">{{ h.project }}</span></div>{% endfor %}
         {% if t.hosts_more %}<div class="soft" style="font-size:13px;color:#68686f">{% if t.hosts_link %}<a class="plain" href="{{ t.hosts_link }}" style="color:#68686f">+{{ t.hosts_more }} more host{{ t.hosts_more|pluralize }}</a>{% else %}+{{ t.hosts_more }} more host{{ t.hosts_more|pluralize }}{% endif %}</div>{% endif %}
+        {% if t.action %}<p class="ink" style="margin:8px 0 0 0;font:600 14px/1.45 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">{{ t.action }}</p>{% endif %}
         {% if t.unknown %}<p class="soft" style="margin:6px 0 0 0;font-size:13px;color:#68686f">Version unknown on {{ t.unknown }} more host{{ t.unknown|pluralize }}.</p>{% endif %}
+        {% if t.badges %}<div style="margin:8px 0 0 0">{% for b in t.badges %}<span class="chip" style="display:inline-block;margin:0 4px 4px 0;padding:3px 8px;border-radius:6px;background:#e4e4e7;color:#2e2e32;font:700 11px/1.2 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">{{ b }}</span>{% endfor %}</div>{% endif %}
+        {% if t.summary %}<p class="soft" style="margin:4px 0 0 0;font-size:13px;color:#68686f">{{ t.summary }}</p>{% endif %}
+        {% if t.cves and t.cves|length > 1 %}<p class="soft" style="margin:4px 0 0 0;font-size:13px;color:#68686f">{% for c in t.cves %}<a class="plain" href="{{ c.link }}" style="color:#68686f">{{ c.id }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</p>{% endif %}
       </td></tr></table>
       {% empty %}<p class="ink" style="margin:0;font-size:14px;color:#2e2e32">{{ d.threats_empty }}</p>
       {% endfor %}

@@ -922,7 +922,8 @@ def installed_templates_version():
 
 # Every code ops_checks can return, in the order it computes them. The snapshot sends it to the reviewer container, which builds the model's answer
 # format from it; tests/test_ai_prompts.py holds it equal to the codes written in ops_checks and to the container's fallback copy.
-OPS_CODES = ('sentinels_idle', 'workers_down', 'nuclei_templates', 'sentinel_errors', 'sentinel_waiting', 'sentinels_offline', 'scan_errors', 'system',
+OPS_CODES = ('sentinels_idle', 'workers_down', 'nuclei_templates', 'sentinel_errors', 'sentinel_scope_refusals', 'sentinel_waiting', 'sentinels_offline', 'scan_errors',
+             'catalog_loading', 'system',
              'generated_templates', 'ai_errors', 'memory', 'queue_starvation', 'sentinel_claims_refused', 'ai_budget', 'triage_backlog', 'ct_watch_stalled')
 
 
@@ -1065,6 +1066,214 @@ def _restarting(code, title, facts=None):
                   facts or {})
 
 
+# --- the words of the Sentinel task notices ----------------------------------------------------------------------------------------------
+
+def scope_refusal_q():
+    """The tasks a Sentinel refused as outside its scope (``sentinel_broker.scope_refusal_q``)."""
+    from agentapi.sentinel_broker import scope_refusal_q as q
+    return q()
+
+
+def _plural_tasks(n):
+    return f"{n:,} task{'s' if n != 1 else ''}"
+
+
+def _kinds_list(rows, total, label, shown=5):
+    """``rows`` ``[{kind, n}]`` (largest first) as words whose numbers add up to ``total``: the first ``shown`` kinds by name, then what the others
+    hold together, so a reader who adds the listed numbers gets the total the sentence states."""
+    rows = [r for r in rows if r.get('n')]
+    parts = [f"{label(r['kind'])} ({r['n']:,})" for r in rows[:shown]]
+    rest = total - sum(r['n'] for r in rows[:shown])
+    others = len(rows) - len(rows[:shown])
+    if rest > 0:
+        parts.append(f"{others} other kind{'s' if others != 1 else ''} ({rest:,})" if others else f'other kinds ({rest:,})')
+    if len(parts) > 1:
+        return ', '.join(parts[:-1]) + ' and ' + parts[-1]
+    return parts[0] if parts else 'none'
+
+
+def _wait_trend(earlier, recent):
+    """The two halves of the six hour window in plain words."""
+    if recent > earlier * 1.25:
+        return f'the waits grew from {earlier:,} in the first three hours to {recent:,} in the last three'
+    if earlier > recent * 1.25:
+        return f'the waits fell from {earlier:,} in the first three hours to {recent:,} in the last three'
+    return f'{earlier:,} waited in the first three hours and {recent:,} in the last three'
+
+
+def _whole(text, limit):
+    """``text`` on one line, cut at a word boundary under ``limit`` characters with an ellipsis when it is longer, so a message never ends mid-word."""
+    text = ' '.join(str(text or '').split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1].rsplit(' ', 1)[0].rstrip(' ,;:.')
+    return cut + '\u2026'
+
+
+def system_problems_shown(problems):
+    """The status page's problem lines the ``system`` notice shows: those no other notice already says. The Sentinel lines are said by the Sentinel
+    notices (over the same six hours as their other numbers), and an AI queue held by the AI money budget is said by the budget notice in the strip."""
+    out = []
+    for line in problems:
+        low = line.lower()
+        if low.startswith('sentinels:'):
+            continue
+        if low.startswith('ai:') and 'budget reached' in low:
+            continue
+        out.append(line)
+    return out
+
+
+def _problem_sentence(line):
+    """A status problem line as a sentence: its area prefix (``work:``, ``schedules:``) dropped, a capital first letter and one closing period."""
+    text = re.sub(r'^[a-z_ ]{2,20}:\s+', '', str(line or '').strip())
+    text = text[:1].upper() + text[1:]
+    return text.rstrip('. ') + '.' if text else ''
+
+
+def system_title(shown):
+    """The ``system`` notice's title: its first problem in a few words, and how many more there are. Never the generic heading the strip already shows."""
+    first = _problem_sentence(shown[0]).rstrip('.')
+    first = re.split(r'[;(]', first)[0].strip()
+    if len(first) > 90:
+        first = first[:89].rsplit(' ', 1)[0] + '\u2026'
+    more = len(shown) - 1
+    return first + (f', and {more} more problem{"s" if more != 1 else ""}' if more > 0 else '')
+
+
+SCOPE_NAMES_SHOWN = 5  # the domains the scope notice names; the rest are counted
+
+
+def scope_help():
+    """``(text, url)``: where a person adds a domain to what may be scanned. An install can name its own place (``settings.CVENGINE_SCOPE_HELP``, a
+    dict with ``text`` and ``url``, a relative path or an https address); by default it is the Sentinels page, where a Sentinel's scope is set."""
+    from django.conf import settings
+    own = getattr(settings, 'CVENGINE_SCOPE_HELP', None)
+    if isinstance(own, dict) and own.get('text') and isinstance(own.get('url'), str) and re.match(r'^(?:/(?!/)|https://)', own['url']):
+        return str(own['text'])[:120], own['url'][:300]
+    return 'Add them on the Sentinels page', '/cve/sentinels/'
+
+
+_ADD_NAMED = re.compile(r'\badd ([0-9A-Za-z][-0-9A-Za-z.:]*[0-9A-Za-z])\b')  # a release reason that names what to add: "... add example.com in ..."
+
+
+def scope_refused_hosts(rows, limit=500):
+    """``(domains, addresses, known)`` from the refused tasks in ``rows``: the registered domains the Sentinel's reasons name as missing (most refused
+    first), the addresses they name or that a refusal gave with no name, and ``known``: the addresses among them that a host name already in the
+    inventory points to, ``{address: name}``. A name is taken only from what the reason names: a task on an in-scope name whose addresses were
+    refused does not make that name missing."""
+    from collections import Counter
+
+    from targetApp.target_types import apex_domain
+    domains, addresses = Counter(), set()
+    for error, ips in rows.order_by('-finished_at').values_list('error', 'ips')[:limit]:
+        named = _ADD_NAMED.findall(str(error or ''))
+        for value in named:
+            if re.fullmatch(r'[0-9.]+|[0-9a-fA-F:]+', value):
+                addresses.add(value)
+            else:
+                domains[apex_domain(value) or value.lower()] += 1
+        if not named:
+            addresses.update(str(i) for i in (ips or []))
+    known = {}
+    if addresses:
+        try:
+            from startScan.models import Subdomain
+            for name, address in (Subdomain.objects.filter(ip_addresses__address__in=list(addresses)[:2000])
+                                  .values_list('name', 'ip_addresses__address').distinct()[:5000]):
+                known.setdefault(address, name)
+        except Exception:  # noqa: BLE001 - a reading for the text only
+            known = {}
+    return [d for d, _n in domains.most_common()], sorted(addresses), known
+
+
+def scope_refusal_text(total, by_kind, domains, addresses, help_text, known=None):
+    """The detail of ``sentinel_scope_refusals``: the domains to add, named, and where; the refused addresses that names already scanned point to,
+    said apart (adding them is not the fix); what was refused by kind; and that none of it is a failure."""
+    from agentapi import sentinel_policy
+    known = known or {}
+    parts = []
+    if domains:
+        named = domains[:SCOPE_NAMES_SHOWN]
+        what = ', '.join(named[:-1]) + ' and ' + named[-1] if len(named) > 1 else named[0]
+        rest = len(domains) - len(named)
+        if rest > 0:
+            what += f' and {rest} other domain{"s" if rest != 1 else ""}'
+        parts.append(f'Not in what may be scanned: {what}. {help_text}; each scan then starts by itself.')
+    from targetApp.target_types import apex_domain
+    missing = set(domains)
+    under_missing = [a for a in addresses if a in known and (apex_domain(known[a]) or known[a]) in missing]  # said by the domain sentence above
+    own = [a for a in addresses if a in known and a not in under_missing]
+    other = len(addresses) - len(own) - len(under_missing)
+    if own:
+        hosts = sorted({known[a] for a in own})
+        example = ', '.join(hosts[:2]) + (f' and {len(hosts) - 2} more' if len(hosts) > 2 else '')
+        parts.append(f'{len(own):,} refused address{"es" if len(own) != 1 else ""} belong to host names in the inventory whose domain the Sentinel did '
+                     f'not report missing ({example}): it judged the address apart from its name, so adding the address is not the fix.')
+    if other:
+        parts.append(f'{other:,} other address{"es were" if other != 1 else " was"} refused with no name in scope.')
+    if not parts:
+        parts.append(f'{help_text} to add what is missing; each scan then starts by itself.')
+    return (f'In the last six hours {_plural_tasks(total)} were not run because the target is outside what may be scanned. ' + ' '.join(parts)
+            + f' These are not failures. By kind: {_kinds_list(by_kind, total, sentinel_policy.label)}.')
+
+
+FAILURE_KINDS_SHOWN = 5  # the kinds the failure notice names; the rest are summed as other kinds, so its numbers add up
+
+
+def _main_reason(errors):
+    """The most common plain reason (``sentinel_broker.failure_reason``) among a group's stored errors, or ''."""
+    from collections import Counter
+
+    from agentapi.sentinel_broker import failure_reason
+    counts = Counter(failure_reason(e) for e in errors)
+    return counts.most_common(1)[0][0] if counts else ''
+
+
+def _waited_count(since):
+    """The tasks that expired only waiting for a free slot or a busy target since ``since`` (the same rows ``sentinel_waiting`` counts)."""
+    from agentapi import sentinel_broker
+    from agentapi.models import SentinelTask
+    return SentinelTask.objects.filter(sentinel_broker.waiting_q() | sentinel_broker.busy_refusal_q(), finished_at__gte=since).count()
+
+
+def failure_text(bad, failed_total, completed, live, restart_cut=0, scope_refused=0, waited=0, other_done=None):
+    """The detail of ``sentinel_errors``: what failed means, the six hour totals, then the kinds that fail most with the plain reason of each, and the
+    rest summed, so the listed numbers and the totals agree. The Sentinel is named only when more than one is involved. Ends with what is not counted
+    and why, in one sentence."""
+    from agentapi import sentinel_policy
+    from cveFeed import fleet as fleet_lib
+    shown = bad[:FAILURE_KINDS_SHOWN]
+    several = len({g['name'] for g in shown}) > 1 or (live or 0) > 1  # with several Sentinels the reader needs to know which one
+    pct = failed_total / (failed_total + completed) * 100 if failed_total + completed else 100.0
+    text = (f'In the last six hours {failed_total:,} of {failed_total + completed:,} finished Sentinel tasks failed ({pct:.1f}%), '
+            f'with {fleet_lib.sentinels_text(live)}. Failed means the Sentinel reported an error, stopped reporting before the task finished, '
+            'or refused the task for one of its own limits.')
+    lines = []
+    for g in shown:
+        who = f"{g['name']}, " if several else ''
+        done = f"{g['done']:,} completed" if g['done'] else 'none completed'
+        reason = f"; {str(g['reason']).rstrip('. ')}" if g.get('reason') else ''
+        lines.append(f"{who}{sentinel_policy.label(g['kind'])}: {g['n']:,} failed, {done}{reason}.")
+    text += ' ' + ' '.join(lines)
+    listed_failed = sum(g['n'] for g in shown)
+    listed_done = sum(g['done'] for g in shown)
+    other_failed = failed_total - listed_failed
+    other_done = completed - listed_done if other_done is None else other_done
+    if other_failed > 0 or other_done > 0:
+        text += f' All other kinds together: {other_failed:,} failed, {other_done:,} completed.'
+    apart = []
+    if scope_refused:
+        apart.append(f'{scope_refused:,} refused as outside the scan scope (said in their own notice)')
+    if restart_cut:
+        apart.append(f'{restart_cut:,} cut off by a restart of the server or a Sentinel')
+    if waited:
+        apart.append(f'{waited:,} that waited for a free slot and will be asked again')
+    if apart:
+        text += ' Not counted as failures: ' + (', '.join(apart[:-1]) + ' and ' + apart[-1] if len(apart) > 1 else apart[0]) + '.'
+    return text
+
+
 def ops_checks(now=None, templates_release=None, _out=None):
     """The operations checks (docs/AI-REVIEWER.md), from ``system_status`` and the database. ``templates_release`` is the newest
     nuclei-templates release the reviewer container read from GitHub, ``{tag, published_at}``, when it has one."""
@@ -1143,9 +1352,19 @@ def ops_checks(now=None, templates_release=None, _out=None):
     not_waiting = ~sentinel_broker.waiting_q() & ~Q(error='cancelled by a person')  # a task that expired waiting for a free slot is back-pressure, counted below, and one a person cancelled is no failure
     who = _who()
     ended = SentinelTask.objects.annotate(who=who).filter(not_waiting, status__in=('failed', 'expired'), finished_at__gte=six)
+    # a task the Sentinel handed back because its target lies outside the scope it may scan was refused, not failed: the Sentinel did what it must.
+    # It is counted and named on its own (``sentinel_scope_refusals``), never inside the failure rate
+    scope_q = scope_refusal_q()
+    refused_rows = ended.filter(scope_q)
+    ended = ended.exclude(scope_q)
+    # handed back only because the target was busy with another task: back-pressure, counted with the slot waits below
+    ended = ended.exclude(sentinel_broker.busy_refusal_q())
+    # cut off by a restart on either side (the server's stage ended, or the Sentinel restarted or changed what it covers): said apart, not a failure
+    cut_q = sentinel_broker.restart_cut_q()
     restart_q = _restart_q(six)
-    restart_cut = ended.filter(restart_q).count() if restart_q is not None else 0
-    counted = ended.exclude(restart_q) if restart_q is not None else ended
+    restart_q = cut_q if restart_q is None else (restart_q | cut_q)
+    restart_cut = ended.filter(restart_q).count()
+    counted = ended.exclude(restart_q)
     done_rows = SentinelTask.objects.filter(status='done', finished_at__gte=six)
     completed = done_rows.count()
     done_by = {(r['agent_id'], r['kind']): r['n'] for r in done_rows.values('agent_id', 'kind').annotate(n=Count('id'))}
@@ -1170,28 +1389,40 @@ def ops_checks(now=None, templates_release=None, _out=None):
         checks.append(_restarting('sentinel_errors', 'Sentinel tasks are failing'))
     elif bad:
         samples = {}
-        for g in bad[:5]:
-            err = (counted.filter(who=g['who'], kind=g['kind']).exclude(error='').order_by('-finished_at').values_list('error', flat=True).first())
-            samples[f"{g['name']}/{g['kind']}"] = str(err or '')[:200]
+        for g in bad[:FAILURE_KINDS_SHOWN]:
+            errors = list(counted.filter(who=g['who'], kind=g['kind']).order_by('-finished_at').values_list('error', flat=True)[:200])
+            samples[f"{g['name']}/{g['kind']}"] = str(errors[0] if errors else '')[:200]
+            g['reason'] = _main_reason(errors)
+        other_done = completed - sum(g['done'] for g in bad[:FAILURE_KINDS_SHOWN])
         checks.append(_check('sentinel_errors', 'problem', 'Sentinel tasks are failing',
-                             '; '.join(f"{g['name']}: {g['n']} {g['kind']} task(s) failed or stopped reporting"
-                                       + (f", {g['done']} completed" if g['done'] else ', none completed') for g in bad)
-                             + f". In the last six hours {failed_total} of {failed_total + completed} finished tasks failed or stopped reporting ({share * 100:.1f}%), "
-                               f"{completed} completed, with {fleet_lib.sentinels_text(fleet['live_sentinels'])}"
-                             + (f'; {restart_cut} that stopped reporting around an update restart are not counted' if restart_cut else '') + '.',
+                             failure_text(bad, failed_total, completed, fleet['live_sentinels'], restart_cut,
+                                          scope_refused=refused_rows.count(), waited=_waited_count(six), other_done=other_done),
                              {'groups': [{'sentinel': g['name'], 'kind': g['kind'], 'failed': g['n'], 'completed': g['done']} for g in bad], 'last_errors': samples,
                               'failed': failed_total, 'completed': completed, 'live_sentinels': fleet['live_sentinels'], 'restart_cut': restart_cut,
-                              'builtin_scanner': fleet['builtin_scanner']}))
+                              'listed_failed': sum(g['n'] for g in bad), 'listed_completed': sum(g['done'] for g in bad),
+                              'scope_refused': refused_rows.count(), 'builtin_scanner': fleet['builtin_scanner']}))
     else:
-        checks.append(_check('sentinel_errors', 'ok', 'Sentinel tasks succeed', '', {}))
+        checks.append(_check('sentinel_errors', 'ok', 'Sentinel tasks succeed', '', {'scope_refused': refused_rows.count()}))
+    from agentapi import sentinel_policy
+    refused = list(refused_rows.values('kind').annotate(n=Count('id')).order_by('-n', 'kind'))
+    refused_total = sum(r['n'] for r in refused)
+    if refused_total >= SENTINEL_FAILED_PROBLEM:
+        domains, addresses, known = scope_refused_hosts(refused_rows)
+        help_text, help_url = scope_help()
+        checks.append(_check('sentinel_scope_refusals', 'warning', 'Some targets are outside what may be scanned',
+                             scope_refusal_text(refused_total, refused, domains, addresses, help_text, known),
+                             {'refused': refused_total, 'by_kind': {r['kind']: r['n'] for r in refused}, 'domains': domains[:50],
+                              'addresses': len(addresses), 'addresses_of_known_names': sum(1 for a in addresses if a in known),
+                              'link': {'href': help_url, 'label': help_text} if domains else None}, severity='warning'))
+    else:
+        checks.append(_check('sentinel_scope_refusals', 'ok', 'No task was refused as outside the scan scope', '', {'refused': refused_total}))
     # tasks that expired only because every Sentinel slot was busy: the targets stay due and are asked again, so a note, never a failure
-    held_rows = SentinelTask.objects.filter(sentinel_broker.waiting_q(), finished_at__gte=six)
-    held = list(held_rows.values('kind').annotate(n=Count('id')).order_by('-n')[:10])
-    waited = sum(r['n'] for r in held)
+    held_rows = SentinelTask.objects.filter(sentinel_broker.waiting_q() | sentinel_broker.busy_refusal_q(), finished_at__gte=six)
+    held = list(held_rows.values('kind').annotate(n=Count('id')).order_by('-n', 'kind'))
+    waited = sum(r['n'] for r in held)  # every kind: the trend split below counts every row too, so the two halves add up to this
     if waited >= SENTINEL_FAILED_PROBLEM and restarting:
         checks.append(_restarting('sentinel_waiting', 'Sentinel tasks are waiting for a free slot'))
     elif waited >= SENTINEL_FAILED_PROBLEM:
-        from agentapi import sentinel_policy
         recent = held_rows.filter(finished_at__gte=now - timedelta(hours=3)).count()
         earlier = waited - recent
         queued_now = SentinelTask.objects.filter(status='queued').count()
@@ -1200,7 +1431,7 @@ def ops_checks(now=None, templates_release=None, _out=None):
         # falling behind: no Sentinel is live to do the work, or the waits are growing and the queue already holds more than every slot is busy with
         behind = not fleet['live_sentinels'] or (growing and queued_now >= max(slots, 1))
         where = (f"The install has {slots} slot{'s' if slots != 1 else ''} across {fleet_lib.sentinels_text(fleet['live_sentinels'])}; "
-                 f'{completed} completed in the same six hours and {queued_now} are queued now.')
+                 f'{completed:,} completed in the same six hours and {queued_now:,} are queued now.')
         share_waited = waited / (waited + completed)
         saturated = bool(slots) and (share_waited >= WAIT_SATURATED_SHARE or queued_now >= 3 * slots)  # whatever the trend: a good part of the work finds no free slot
         # tasks that expired unclaimed while the slots are free are not a shortage of capacity: the Sentinels are not claiming (a limiter that refused every claim
@@ -1213,31 +1444,33 @@ def ops_checks(now=None, templates_release=None, _out=None):
             if isinstance(refusals, dict) and refusals.get('state') == 'known' else 0
         not_claiming, why = (maintainer_checks.not_claiming(slots, slots_in_use, claimed_2h, refused_2h) if fleet['live_sentinels'] and (refused_2h or waited / (waited + completed) >= WAIT_SATURATED_SHARE)
                              else (False, ''))  # a few tasks that expired unclaimed beside plenty that completed are noise, not an outage
+        trend = _wait_trend(earlier, recent)
         if not fleet['live_sentinels']:
             advice = 'No Sentinel is live, so none of this work is being done: bring a Sentinel online on the Sentinels page.'
         elif not_claiming:
             advice = (f'The Sentinels are not claiming work: {slots_in_use} of {slots} slots are in use while tasks expire unclaimed, so this is not a shortage of capacity '
                       f'and adding Sentinels or slots will not help. {why}').strip()
         elif behind:
-            advice = (f'Work is falling behind: waits grew from {earlier} in the earlier three hours to {recent} in the latest three, and the queue holds '
-                      f'{queued_now} against {slots} slots. Add a Sentinel, or give the ones you have more slots.')
+            advice = (f'Work is falling behind: {trend}, and the queue holds {queued_now} against {slots} slots. Add a Sentinel, or give the ones you have '
+                      'more slots.')
         elif saturated:
-            advice = (f'The Sentinels are at capacity: {waited} of {waited + completed} tasks, {share_waited * 100:.0f}%, found no free slot in six hours, '
-                      f'{earlier} then {recent}, so it is not getting worse. Nothing is broken; raise the slot count of a Sentinel or bring another online '
-                      'if you want this work done sooner.')
+            # say what made it saturated: a share of the work that found no slot, or a queue far deeper than the slots (a share under 1% reads as 0%)
+            why_full = (f'{waited:,} of {waited + completed:,} tasks ({share_waited * 100:.0f}%) found no free slot in six hours'
+                        if share_waited >= WAIT_SATURATED_SHARE else f'the queue holds {queued_now:,} tasks, more than three times the {slots} slots')
+            advice = (f'The Sentinels are at capacity: {why_full}; {trend}. This work is delayed, not lost. To get it done sooner, raise the slot count '
+                      'of a Sentinel or bring another online.')
         elif growing:
-            advice = f'Waits grew ({earlier} then {recent}) but only {queued_now} are queued against {slots} slots, so work is not falling behind.'
+            advice = f'{trend[0].upper()}{trend[1:]}, but only {queued_now} are queued against {slots} slots, so work is not falling behind.'
         else:
-            advice = f'The backlog is not growing ({earlier} waits in the earlier three hours, {recent} in the latest three): the Sentinels are keeping up and no action is needed.'
+            advice = f'The waits are not growing ({trend}): the Sentinels are keeping up and no action is needed.'
         facts = {'waited': waited, 'by_kind': {r['kind']: r['n'] for r in held}, 'slots': slots, 'completed': completed, 'queued_now': queued_now,
                  'waited_earlier': earlier, 'waited_recent': recent, 'growing': growing, 'falling_behind': behind, 'saturated': saturated,
                  'live_sentinels': fleet['live_sentinels'], 'not_claiming': not_claiming, 'slots_in_use': slots_in_use, 'claimed_2h': claimed_2h, 'refused_2h': refused_2h}
         # with no Sentinel live nothing is being done at all: that is a problem (a warning, not a note); with Sentinels live it is back-pressure, a note
         checks.append(_check('sentinel_waiting', 'warning' if fleet['live_sentinels'] else 'problem',
                              'Sentinels are not claiming work' if not_claiming else 'Sentinel tasks are waiting for a free slot',
-                             f"{waited:,} task{'s' if waited != 1 else ''} waited for a Sentinel slot in the last six hours: "
-                             f"{', '.join(str(r['n']) + ' ' + sentinel_policy.label(r['kind']) for r in held[:5])}. Their targets stay due and are asked again. "
-                             f'{where} {advice}', facts,
+                             f"{_plural_tasks(waited)} waited for a Sentinel slot in the last six hours: {_kinds_list(held, waited, sentinel_policy.label)}. "
+                             f'Their targets stay due and are asked again. {where} {advice}', facts,
                              severity='info' if fleet['live_sentinels'] and not not_claiming else 'warning'))
     else:
         # fewer waits than the threshold in six hours is a verdict too: without this 'ok' an alert raised by a burst (the first scan of a new server,
@@ -1276,16 +1509,25 @@ def ops_checks(now=None, templates_release=None, _out=None):
         samples = {f['kind']: AgentActivity.objects.filter(status='failed', created_at__gte=six, kind=f['kind'])
                    .order_by('-created_at').values_list('message', flat=True).first() for f in heavy[:5]}
         checks.append(_check('scan_errors', 'problem', 'Scans and tasks are failing',
-                             '; '.join(f"{f['n']} failed {f['kind']} line(s)" for f in heavy) + ' in the last six hours. '
-                             + ' '.join(f"Latest {k}: {str(v or 'no message')[:160]}" for k, v in list(samples.items())[:3]),
+                             'Failed entries in the activity log in the last six hours: ' + ', '.join(f"{f['n']:,} {f['kind']}" for f in heavy) + '. '
+                             + ' '.join(f'The latest {k} failure: "{_whole(v or "no message was recorded", 400)}"' for k, v in list(samples.items())[:3]),
                              {'kinds': {f['kind']: f['n'] for f in heavy}, 'last_messages': {k: str(v or '')[:200] for k, v in samples.items()}}))
     else:
         checks.append(_check('scan_errors', 'ok', 'Scans and tasks succeed', '', {}))
 
+    # a new server's first fill of the CVE catalog (feed_health.first_load): a status with its time left, gray, never inside the red problems below
+    loading = ((system.get('feeds') or {}).get('cve_feed_watermark') or {}).get('first_load') if isinstance(system.get('feeds'), dict) else None
+    if isinstance(loading, dict) and loading.get('text'):
+        checks.append(_check('catalog_loading', 'warning', 'Your server is new: the CVE catalog is loading', loading['text'],
+                             {k: loading.get(k) for k in ('covered_through', 'left', 'per_run', 'hours_left')}, severity='info'))
+    else:
+        checks.append(_check('catalog_loading', 'ok', 'The CVE catalog is loaded', '', {}))
+
     # what system_status itself reports
     problems = [str(p)[:300] for p in (status.get('problems') or [])][:20]
-    checks.append(_check('system', 'problem' if problems else 'ok', 'cvENGINE reports problems' if problems else 'cvENGINE reports no problems',
-                         '\n'.join(problems), {'problems': problems}))
+    shown = system_problems_shown(problems)
+    checks.append(_check('system', 'problem' if shown else 'ok', system_title(shown) if shown else 'cvENGINE reports no problems',
+                         '\n'.join(_problem_sentence(p) for p in shown), {'problems': problems, 'shown': shown}))
 
     # the certificate transparency watch: no source answered for hours while lookups were attempted. Nothing attempted (no target to watch,
     # the sweep idle or scanning paused, a restart) is ok: there is nothing to judge
@@ -1761,7 +2003,8 @@ def answering_decision(alert):
     if alert.code not in OPS_CODES:
         return None
     from cveFeed.models import TuningDecision
-    return TuningDecision.objects.filter(created_at__gte=alert.first_seen, signals__alerts__contains=[alert.code]).order_by('-created_at', '-pk').values_list('pk', flat=True).first()
+    return (TuningDecision.objects.filter(created_at__gte=alert.first_seen, signals__alerts__contains=[alert.code], applied=True).exclude(resolution='reverted')
+            .order_by('-created_at', '-pk').values_list('pk', flat=True).first())
 
 
 def answering_decisions(alerts):
@@ -1774,11 +2017,31 @@ def answering_decisions(alerts):
     out = {a.pk: None for a in alerts}
     if len(alerts) <= 1:
         return {a.pk: answering_decision(a) for a in alerts}
-    branches = [TuningDecision.objects.filter(created_at__gte=a.first_seen, signals__alerts__contains=[a.code]).order_by('-created_at', '-pk')
+    branches = [TuningDecision.objects.filter(created_at__gte=a.first_seen, signals__alerts__contains=[a.code], applied=True).exclude(resolution='reverted')
+                .order_by('-created_at', '-pk')
                 .annotate(alert=Value(a.pk, output_field=IntegerField()), decision=F('pk')).values_list('alert', 'decision')[:1] for a in alerts]
     for alert_pk, decision_pk in branches[0].union(*branches[1:], all=True):
         out[alert_pk] = decision_pk
     return out
+
+
+def _decision_link(decision_id, linked):
+    """``decision_id`` when it is not linked from another notice yet, else None (and remembers it in ``linked``)."""
+    if decision_id is None or decision_id in linked:
+        return None
+    linked.add(decision_id)
+    return decision_id
+
+
+def _alert_link(facts):
+    """The one place a notice sends a person (``facts['link']``: ``href`` a path on this server or an https address, ``label`` its words), or None."""
+    link = (facts or {}).get('link') if isinstance(facts, dict) else None
+    if not isinstance(link, dict):
+        return None
+    href, label = str(link.get('href') or ''), str(link.get('label') or '')
+    if not label or not re.match(r'^(?:/(?!/)|https://)', href):
+        return None
+    return {'href': href[:300], 'label': label[:120]}
 
 
 def open_alerts(user=None, now=None):
@@ -1791,6 +2054,8 @@ def open_alerts(user=None, now=None):
     from cveFeed import fleet
     facts = fleet.fleet_facts() if any(a.ai_detail for a in rows) else {}
     decisions = answering_decisions(rows)
+    rows.sort(key=lambda a: SEVERITY_ORDER.get(a.severity, 1))  # red facts first, then warnings, then notes; stable, so the newest leads within each
+    linked = set()  # one auto-tune decision answers every alert open when it was made: it is linked from the first (most severe) of them only
     out = []
     for a in rows:
         ai_detail = usable_note(a.ai_detail, min_words=DIAGNOSIS_MIN_WORDS)  # a row stored before filler was refused is not shown either
@@ -1802,15 +2067,27 @@ def open_alerts(user=None, now=None):
             detail = f'Not re-checked for {maintainer_checks.span(age.total_seconds())}, so this may no longer be true. {detail}'
         out.append({'id': a.pk, 'code': a.code, 'severity': a.severity, 'title': a.title, 'detail': detail, 'ai_detail': ai_detail, 'stale': stale,
                     'age_minutes': int(age.total_seconds() // 60), 'ai_model': a.ai_model if ai_detail else '', 'first_seen': a.first_seen.isoformat(), 'last_seen': a.last_seen.isoformat(),
-                    'decision_id': decisions.get(a.pk), 'snippet': a.code == 'client_address'})  # the host nginx lines come with it (cveFeed.client_address)
+                    'decision_id': _decision_link(decisions.get(a.pk), linked), 'snippet': a.code == 'client_address',  # the host nginx lines come with it (cveFeed.client_address)
+                    'dismissible': a.code not in LIVE_FACT_CODES, 'live_note': LIVE_FACT_NOTE if a.code in LIVE_FACT_CODES else '',
+                    'link': _alert_link(a.facts)})
     return out
 
 
+# Notices that state a live fact about money or about whether anything is scanned at all: they cannot be dismissed, and they clear by themselves
+# the moment the fact stops being true. The strip says so where the other notices have their Dismiss button.
+LIVE_FACT_CODES = ('ai_budget', 'workers_down', 'sentinels_offline')
+LIVE_FACT_NOTE = 'Clears by itself once this is no longer true.'
+SEVERITY_ORDER = {'critical': 0, 'warning': 1, 'info': 2}
+
+
 def dismiss_alert(alert_id, user, now=None):
+    """Dismiss an open alert. False when there is none; ``'live'`` for a live fact (``LIVE_FACT_CODES``), which is never dismissed."""
     from cveFeed.models import AdminAlert
     alert = AdminAlert.objects.filter(pk=alert_id, resolved_at__isnull=True).first()
     if alert is None:
         return False
+    if alert.code in LIVE_FACT_CODES:
+        return 'live'
     alert.dismissed_at, alert.dismissed_by, alert.dismissed_digest = now or timezone.now(), user, dismissal_mark(alert.severity, alert.digest)
     alert.save(update_fields=['dismissed_at', 'dismissed_by', 'dismissed_digest'])
     return True

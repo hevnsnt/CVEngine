@@ -545,6 +545,44 @@ class RunBatchTests(Fleet):
         self.assertEqual(self.tick()['queued'], {})
         self.assertTrue(cache.get(work_planner.SKIP_KEY.format(kind='ssh_probe', project=self.project.pk, unit=f'{address}:22')))
 
+    def test_a_batch_that_sends_nothing_leaves_its_units_alone_and_asks_for_no_tick(self):
+        """The census (up to five minutes old) can count a unit as due that the check's own rules do not (a version read that failed today waits a
+        day). The batch then sends nothing and ends at once. It used to end ``done`` with its units still due and ask for the next tick, which planned
+        the same units again: tens of thousands of empty batches an hour, each one a task with its own database and broker connections."""
+        _s, address = self.host(self.project, 'a')
+        self.sentinel()
+        self.tick()
+        (batch,) = self.batches('ssh_probe')
+        nothing = {'endpoints': 1, 'inspected': 0, 'incomplete': 0, 'findings': 0, 'waiting': 0}
+        from cveFeed.tasks import work_planner_batch
+        with mock.patch.object(ssh_scan, 'run_for_hosts', return_value=nothing), mock.patch.object(work_planner, 'kick') as kick:
+            out = work_planner_batch(batch.pk)
+        self.assertEqual((out['status'], out['sent']), ('done', 0))
+        kick.assert_not_called()
+        self.assertIn('nothing was sent', PlannerBatch.objects.get(pk=batch.pk).detail)
+        self.assertTrue(cache.get(work_planner.SKIP_KEY.format(kind='ssh_probe', project=self.project.pk, unit=f'{address}:22')))
+        self.assertEqual(self.tick()['queued'], {})
+
+    def test_a_batch_that_sent_work_still_asks_for_the_next_tick(self):
+        self.host(self.project, 'a')
+        self.sentinel()
+        self.tick()
+        (batch,) = self.batches('ssh_probe')
+        answered_one = {'endpoints': 1, 'inspected': 1, 'incomplete': 0, 'findings': 0, 'waiting': 0}
+        from cveFeed.tasks import work_planner_batch
+        with mock.patch.object(ssh_scan, 'run_for_hosts', return_value=answered_one), mock.patch.object(work_planner, 'kick') as kick:
+            out = work_planner_batch(batch.pk)
+        self.assertEqual((out['status'], out['sent']), ('done', 1))
+        kick.assert_called_once()
+
+    def test_what_a_batch_sent_is_read_from_each_entrys_own_summary(self):
+        self.assertEqual(work_planner._sent('version_read', {'hosts': 1, 'asked': 0, 'readings': 0, 'exposed': 0, 'waiting': 0}), 0)
+        self.assertEqual(work_planner._sent('java_runtime', {'hosts': 2, 'asked': 2, 'readings': 0, 'exposed': 0, 'waiting': 0}), 2)
+        self.assertEqual(work_planner._sent('secrets_scan', {'hosts': 0, 'tasks': 0, 'findings': 0, 'secrets': 0, 'waiting': 0}), 0)
+        self.assertEqual(work_planner._sent('ssh_probe', {'endpoints': 4, 'inspected': 3, 'incomplete': 1, 'findings': 0, 'waiting': 0}), 4)
+        self.assertIsNone(work_planner._sent('ssh_probe', {'skipped': 'disabled'}))
+        self.assertIsNone(work_planner._sent('ssh_probe', None))
+
     def test_secrets_batches_read_the_routed_web_hosts_through_the_stage_entry(self):
         for i in range(3):
             self.host(self.project, f'w{i}', ssh=False, web=True)

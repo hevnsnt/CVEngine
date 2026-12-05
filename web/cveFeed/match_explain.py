@@ -419,9 +419,9 @@ WINDOWS_COMMANDS = (
      'Microsoft\'s Security Update Guide entry for the CVE names the KB that fixes it on this release: if that KB, or a later cumulative update, is '
      'listed, the fix is installed.'),
 )
-ESU_COMMAND = ('On a release past its end of support, see whether an Extended Security Updates licence is active (it lists every licence; look '
+ESU_COMMAND = ('On a release past its end of support, see whether an Extended Security Updates license is active (it lists every license; look '
                'for "ESU").', r'cscript //nologo %windir%\system32\slmgr.vbs /dlv',
-               'An ESU licence that is licensed means updates after the end of support can be installed; none means they cannot.')
+               'An ESU license that is licensed means updates after the end of support can be installed; none means they cannot.')
 
 
 def windows_steps(fixed='', end_of_support=False):
@@ -437,9 +437,9 @@ def windows_steps(fixed='', end_of_support=False):
     if end_of_support:
         what, command, note = ESU_COMMAND
         steps.append(_step(f'{what} {note}', command, needs=WINDOWS_NEEDS,
-                           outcomes={'affected': 'No ESU licence: no update after the end of support was installed, so the host is affected by '
+                           outcomes={'affected': 'No ESU license: no update after the end of support was installed, so the host is affected by '
                                                  'this CVE. Upgrade to a supported release.',
-                                     'fixed': 'An ESU licence is active: check the revision with the steps above.'}))
+                                     'fixed': 'An ESU license is active: check the revision with the steps above.'}))
     return steps
 
 
@@ -581,7 +581,7 @@ def _assessment(match, family, key, package):
                                                     f'{cve_id} only as a reference. It does not show that {cve_id} applies to this host. '
                                                     'Not confirmed.')
         if ev.get('generic_check'):
-            return ('generic_check', NOT_CONFIRMED, f'The OpenVAS check saw a behaviour{quality}, not the product: it identified no product or '
+            return ('generic_check', NOT_CONFIRMED, f'The OpenVAS check saw a behavior{quality}, not the product: it identified no product or '
                                                     f'version, and the advisories it lists belong to several vendors. It does not show that {cve_id} '
                                                     'applies to this host. Not confirmed.')
         if match.template_result == 'vulnerable':
@@ -627,7 +627,7 @@ def _found(match, family, key, label, version):
             return (f'OpenVAS reported {cve_id}{where}. The check that found it reports a protocol, cipher or end-of-life setting; {cve_id} is '
                     'one of the advisories it lists as a reference.')
         if ev.get('generic_check'):
-            return (f'OpenVAS reported {cve_id}{where}. The check that found it looks for a behaviour several vendors share; {cve_id} is one of '
+            return (f'OpenVAS reported {cve_id}{where}. The check that found it looks for a behavior several vendors share; {cve_id} is one of '
                     'the advisories it lists.')
         seen = f', and read {named}{on}' if (key or ev.get('product')) and version else (f', on {named}{on}' if key else '')
         head = f'OpenVAS reported {cve_id}{where}{seen}.'
@@ -818,7 +818,7 @@ def _other_steps(match, basis, label, cve_id):
         return [_step(f'Apply the fix for {label} (the vendor\'s fixed release, or the distribution\'s fixed package), then mark the match fixed: '
                       'cvENGINE runs the check that found it again to verify (Retest).')]
     if basis == 'generic_check':
-        return [_step(f'Check whether this host runs the product {cve_id or "the advisory"} is about. The OpenVAS check only saw a behaviour '
+        return [_step(f'Check whether this host runs the product {cve_id or "the advisory"} is about. The OpenVAS check only saw a behavior '
                       'several vendors share. If the host does not run it, close the match as a false positive and say what it runs.')]
     if basis == 'library_file':
         return [_step(f'Find where the page\'s own code calls the {label} functions the advisory names, or load a fixed {label} release: see '
@@ -860,8 +860,8 @@ def _close_notes(match, basis, family, package, binary, cve_id, label, version, 
         false = (f'Not affected{where}: {label} {version} is {fam}\'s {package} package, and its changelog names {cve_id} (`{check}`): the fix '
                  f'was backported without changing the version. {build}').replace('  ', ' ')
     elif basis == 'generic_check':
-        fixed = f'Fixed{where}: (say what was changed, for example the behaviour the OpenVAS check saw was turned off).'
-        false = (f'Not affected{where}: the OpenVAS check only saw a behaviour several vendors\' advisories share, and this host does not run the '
+        fixed = f'Fixed{where}: (say what was changed, for example the behavior the OpenVAS check saw was turned off).'
+        false = (f'Not affected{where}: the OpenVAS check only saw a behavior several vendors\' advisories share, and this host does not run the '
                  f'product {cve_id or "the advisory"} is about. It runs: ')
     else:
         fixed = f'Fixed{where}: (say what was changed, for example {label} updated to the fixed release, and how you checked it).'

@@ -749,9 +749,11 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
     from startScan.models import ScanHistory, Subdomain
     scan = ScanHistory.objects.select_related('domain').get(pk=scan_id)
     project, domain = scan.domain.project_id, scan.domain
+    from cveFeed import license_safe
     real_runner = runner is None
     unavailable = None
-    if real_runner:
+    hosted_off = real_runner and license_safe.enabled()  # no WPScan task on a hosted install, so no Sentinel is ever asked for one (and none waited for)
+    if real_runner and not hosted_off:
         from agentapi import sentinel_dispatch
         try:
             runner = sentinel_dispatch.wrap_wpscan_runner(domain.project, scan=scan, internal=internal)
@@ -782,8 +784,7 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
     if probe_waiting is not None:  # the sites with a sign of WordPress are still scanned below; the ones only the probe could name wait for it
         summary['probe_waiting'] = probe_waiting.kind
     wp_correlation.carry_forward(scan)
-    from cveFeed import license_safe
-    if real_runner and license_safe.enabled():  # a hosted install sends no WPScan task: detection above ran, the sites are not marked waiting
+    if hosted_off:  # a hosted install sends no WPScan task: detection above ran, the sites are not marked waiting and the scan is not queued again
         return {**summary, 'skipped': WPSCAN_OFF, 'license_safe': True}
     if not wanted:
         if probe_waiting is not None:  # nothing could be asked: not 'no WordPress here', and every site stays due

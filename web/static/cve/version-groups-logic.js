@@ -20,7 +20,7 @@ export function joinNames(names) {
   return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
-// The collapsed row: "nginx 1.31.1: 18 CVEs (36 findings), upgrade to 1.31.9, on economicprinciples.org and www.economicprinciples.org".
+// The collapsed row: "nginx 1.31.1: 18 CVEs (36 findings), upgrade to 1.31.9, on initech.example and www.initech.example".
 // The fix is the server's words (only what the advisories state); without one the row says so rather than guess.
 export function groupTitle(g) {
   const findings = g.findings !== g.cves ? ` (${plural(g.findings, "finding", "findings")})` : "";

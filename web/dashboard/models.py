@@ -15,9 +15,22 @@ class Org(models.Model):
 	slug = models.SlugField(unique=True)
 	require_mfa = models.BooleanField(default=False)
 	created_at = models.DateTimeField(auto_now_add=True)
+	# Set when an administrator deletes the organization: a background job (cveFeed.tenant_delete) then removes its projects and
+	# everything under them in small batches, and the row itself last. Administration lists it as being deleted until then.
+	deleting_at = models.DateTimeField(null=True, blank=True)
 
 	def __str__(self):
 		return self.name
+
+
+class LiveProjectManager(models.Manager):
+	"""``Project.objects``: the projects that are not being deleted. A project an administrator deleted disappears at once from every list,
+	picker, page and Sentinel scope that reads projects through it, so nothing new is scanned or shown for it, while the background job
+	(cveFeed.tenant_delete) removes its rows. ``Project.all_objects`` (and Django's base manager, which related lookups and deletes use)
+	still reads every row."""
+
+	def get_queryset(self):
+		return super().get_queryset().filter(deleting_at__isnull=True)
 
 
 class Project(models.Model):
@@ -26,6 +39,11 @@ class Project(models.Model):
 	slug = models.SlugField(unique=True)
 	insert_date = models.DateTimeField()
 	org = models.ForeignKey(Org, on_delete=models.SET_NULL, null=True, blank=True, related_name='projects')
+	# Set when an administrator deletes the project (or its organization): see LiveProjectManager and cveFeed.tenant_delete
+	deleting_at = models.DateTimeField(null=True, blank=True)
+
+	objects = LiveProjectManager()
+	all_objects = models.Manager()
 
 	def __str__(self):
 		return self.slug

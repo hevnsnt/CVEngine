@@ -371,7 +371,7 @@ def builtin_state():
         return {'enabled': False, 'enrolled': False, 'live': False, 'text': 'The built-in scanner is switched off on this install (the installer was told '
                                                                               '"external Sentinels only").'}
     if not out.get('enrolled'):
-        return {'enabled': True, 'enrolled': False, 'live': False, 'text': 'The built-in scanner is starting: it is being pulled and is about to enrol.'}
+        return {'enabled': True, 'enrolled': False, 'live': False, 'text': 'The built-in scanner is starting: it is being pulled and is about to enroll.'}
     if not out.get('live'):
         return {'enabled': True, 'enrolled': True, 'live': False, 'text': 'The built-in scanner is enrolled but has not reported in for a few minutes.'}
     return {'enabled': True, 'enrolled': True, 'live': True, 'text': 'The built-in scanner is ready.'}
@@ -392,7 +392,7 @@ def kick_builtin_scanner():
         from cveFeed.tasks import ensure_builtin_scanner
         ensure_builtin_scanner.delay()
     except Exception:  # the broker is not up yet: the beat does it within five minutes, and the next poll asks again
-        logger.warning('setup wizard: could not ask the worker to enrol the built-in scanner', exc_info=True)
+        logger.warning('setup wizard: could not ask the worker to enroll the built-in scanner', exc_info=True)
         return False
     return True
 

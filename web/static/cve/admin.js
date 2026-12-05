@@ -610,7 +610,7 @@ function openOrgExcludedAddresses(o) {
     body.append(field("Address or network", cidr), field("Note", note));
     async function add(confirm_broad) {
       const r = await api("POST", `${A}/orgs/${o.id}/excluded-addresses`, { cidr: cidr.value, note: note.value, confirm_broad });
-      toast(r.cancelled_tasks ? `Added; ${r.cancelled_tasks} waiting task(s) cancelled` : "Added");
+      toast(r.cancelled_tasks ? `Added; ${r.cancelled_tasks} waiting task(s) canceled` : "Added");
       cidr.value = "";
       note.value = "";
       draw();
@@ -701,6 +701,13 @@ async function orgsTab(panel) {
   if (!orgs.length) panel.append(el("p", "empty", "No organizations."));
   orgs.forEach((o) => {
     const card = el("section", "card org-card");
+    if (o.deleting) {
+      // the background job is removing it: no actions, and the card goes when it is done (watchDeletions)
+      card.append(el("h2", "", `Deleting ${o.name}...`));
+      card.dataset.deleting = String(o.id);
+      panel.append(card);
+      return;
+    }
     card.append(el("h2", "", o.name));
     card.append(
       el(
@@ -754,11 +761,11 @@ async function orgsTab(panel) {
               ) !== o.name
             )
               return;
-            const r = await api("DELETE", `${A}/orgs/${o.id}`, {
+            await api("DELETE", `${A}/orgs/${o.id}`, {
               confirm: o.name,
               delete_projects: true,
             });
-            toast(`Deleted (${r.projects_deleted} projects)`);
+            toast(`Deleting ${o.name}...`);
             orgsTab(reset(panel));
           },
           "btn ghost sm",
@@ -768,6 +775,29 @@ async function orgsTab(panel) {
     card.append(row);
     panel.append(card);
   });
+  watchDeletions(panel, "orgs");
+}
+
+// A project or organization being deleted is listed as "Deleting NAME..." while the background job removes its rows (cveFeed.tenant_delete).
+// Every few seconds the list is read again and the row of each one that is gone is taken out of the page; nothing else on it is redrawn.
+function watchDeletions(panel, path) {
+  const check = async () => {
+    const marks = [...panel.querySelectorAll("[data-deleting]")];
+    if (!marks.length || !panel.isConnected) return;
+    let data;
+    try {
+      data = await api("GET", `${A}/${path}`);
+    } catch (_) {
+      setTimeout(check, 15000);
+      return;
+    }
+    const still = new Set(data.results.filter((r) => r.deleting).map((r) => String(r.id)));
+    marks.forEach((m) => {
+      if (!still.has(m.dataset.deleting)) (m.closest("tr, section") || m).remove();
+    });
+    setTimeout(check, 5000);
+  };
+  setTimeout(check, 5000);
 }
 
 // ---------------------------------------------------------------------------- projects
@@ -817,12 +847,21 @@ async function projectsTab(panel) {
   panel.append(
     table(
       [
-        { label: "Project", render: (p) => p.name },
+        {
+          label: "Project",
+          render: (p) => {
+            if (!p.deleting) return p.name;
+            const line = el("span", "note", `Deleting ${p.name}...`);
+            line.dataset.deleting = String(p.id);
+            return line;
+          },
+        },
         { label: "Organization", render: (p) => p.org_name },
         {
           label: "",
           render: (p) => {
             const box = el("div", "row-actions");
+            if (p.deleting) return box; // being deleted: nothing to open or delete
             box.append(
               Object.assign(el("a", "btn ghost sm", "Open"), {
                 href: `/cve/${p.slug}/targets/`,
@@ -841,7 +880,7 @@ async function projectsTab(panel) {
                   await api("DELETE", `${A}/projects/${p.id}`, {
                     confirm: p.name,
                   });
-                  toast("Project deleted");
+                  toast(`Deleting ${p.name}...`);
                   projectsTab(reset(panel));
                 },
                 "btn ghost sm",
@@ -854,6 +893,7 @@ async function projectsTab(panel) {
       projects.results,
     ),
   );
+  watchDeletions(panel, "projects");
 }
 
 // ---------------------------------------------------------------------------- timings (App Admin)

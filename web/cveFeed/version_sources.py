@@ -35,7 +35,7 @@ going (check ``version-sources``): once a week per host, again after a day when 
 import logging
 import os
 import re
-import secrets
+import hashlib
 from datetime import timedelta
 
 from django.utils import timezone
@@ -316,6 +316,13 @@ def due(project_id, found, force=False, limit=MAX_PER_SCAN):
     return [n for n in names if ledger._norm(n) not in done and ledger._norm(n) not in retry_later][:limit]
 
 
+def control_token(ident):
+    """The 12 hex digits of a read's control path: the same for the same read on every pass. An asynchronous stage runs again after each wait and
+    finds its task by the hash of what it asked, so a random path would be a new task every pass and the stage would never finish."""
+    from django.conf import settings
+    return hashlib.sha256(f'{settings.SECRET_KEY}:version-control:{ident}'.encode()).hexdigest()[:12]
+
+
 def read_id(host, source, base):
     return f'{host}|vsrc|{source.id}|{base}'[:200]
 
@@ -333,7 +340,7 @@ def _entries(found, names):
             if ident in owner:
                 continue
             out.append((sub, {'id': ident, 'host': name, 'base': base, 'allowed': allowed,
-                              'requests': catalogue.request_specs(source, secrets.token_hex(6))}))
+                              'requests': catalogue.request_specs(source, control_token(ident))}))
             owner[ident] = (name, source, base)
     return out, owner
 

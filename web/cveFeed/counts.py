@@ -543,10 +543,20 @@ def actionable_findings(qs):
     return qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(held_q('vulnerability'))
 
 
+# Long-horizon planning items (cveFeed.crypto_readiness: a key exchange that is not post-quantum). Stored as low hygiene findings so a team can
+# assign, accept or comment on them, shown on their own page (Crypto readiness) and in status=all lists, and never counted as actionable: never in
+# Fix first, Situations, Needs you now, a host's score, the report's issue list or the email's counts.
+PLANNING_CHECKS = ('pqc_kex_classical',)
+
+
+def planning_q(prefix=''):
+    return Q(**{f'{prefix}check_name__in': PLANNING_CHECKS})
+
+
 def actionable_hygiene(qs, severity=1):
     """Open hygiene findings of ``severity`` or worse (low by default) that are not closed (fixed, accepted risk, false positive): the Findings page's
-    Actionable filter for hygiene findings and the dashboard's Hygiene tile."""
-    return qs.filter(status='open', severity__gte=severity).exclude(remediation_status__in=CLOSED).exclude(dismissed_q())
+    Actionable filter for hygiene findings and the dashboard's Hygiene tile. A planning item (``PLANNING_CHECKS``) is never actionable."""
+    return qs.filter(status='open', severity__gte=severity).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(planning_q())
 
 
 HYGIENE_TOP_CHECKS = 3

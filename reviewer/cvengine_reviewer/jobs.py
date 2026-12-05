@@ -8,6 +8,7 @@ answer and sends it back. The server decides what happens next; nothing here cha
   validates it with the same validators it used when it called the model itself."""
 import json
 import logging
+import secrets
 import time
 
 from cvengine_reviewer import guard, llm, profiles, prompts
@@ -197,8 +198,14 @@ class JobError(ValueError):
     """A job the server sent that this container will not run (malformed)."""
 
 
+# The key of the pipeline jobs' fence nonces (``guard.fence``): made at start and never sent anywhere, so no data can know its marker, while the
+# same block (one host's context, asked about for each of its findings) is the same text in each prompt and a provider's prompt cache serves it.
+_FENCE_KEY = secrets.token_bytes(32)
+
+
 def job_message(job):
-    """The user message of a pipeline job: its parts in order, text as the server wrote it and data fenced with a fresh nonce each."""
+    """The user message of a pipeline job: its parts in order, text as the server wrote it and data fenced, each block's nonce keyed to the block
+    (``_FENCE_KEY``)."""
     parts = job.get('parts')
     if not isinstance(parts, list) or not parts or len(parts) > 20:
         raise JobError('a job has from 1 to 20 parts')
@@ -207,7 +214,7 @@ def job_message(job):
         if not isinstance(part, dict):
             raise JobError('a part is an object')
         if 'fence' in part:
-            out.append(guard.fence(str(part['fence']), part.get('data'))[0])
+            out.append(guard.fence(str(part['fence']), part.get('data'), key=_FENCE_KEY)[0])
         elif isinstance(part.get('text'), str):
             out.append(part['text'])
         else:

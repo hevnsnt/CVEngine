@@ -54,7 +54,7 @@ class OneNamePerPageTests(TestCase):
 
 	def test_the_tabs_the_palette_and_the_menu_use_the_rail_words(self):
 		findings = [t for _, _, t in tabs(self.get(self.analyst, '/cve/alpha/vulns/'))]
-		self.assertEqual(findings, ['Findings', 'CVE matches', 'Changes', 'CVE catalog'])
+		self.assertEqual(findings, ['Findings', 'CVE matches', 'Changes', 'Crypto readiness', 'CVE catalog'])
 		hosts = [t for _, _, t in tabs(self.get(self.analyst, '/cve/alpha/hosts/'))]
 		self.assertEqual(hosts, ['Hosts', 'Targets', 'Graph', 'Secrets'])
 		self.assertEqual([t for _, _, t in tabs(self.get(self.root, '/cve/sentinels/'))][:2], ['Scanners', 'Sentinels'])

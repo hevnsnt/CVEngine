@@ -1,6 +1,7 @@
 // The CVE catalog page (/cve/cves/): search the whole catalog by id or technology, fifty rows a page, and open one CVE in a drawer with
 // its summary, CVSS, affected ranges, references and the hosts of yours it matches. The address keeps the search (?q=, severity, kev,
 // page) and the open CVE (?id=), so a link shows the same thing. DOM is built with textContent only.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { emptyState, el } from "/staticfiles/cve/ui.js";
 import { fmtDay } from "/staticfiles/cve/prefs.js";
 import { cveHref, hostHref } from "/staticfiles/cve/links.js";
@@ -30,7 +31,7 @@ async function getJson(url, signal) {
   } catch (_) {
     /* not JSON */
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(apiErrorText(data, res.status)), { status: res.status });
   return data;
 }
 

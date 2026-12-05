@@ -6,7 +6,7 @@ amqp==5.4.2
 billiard==4.3.2
 vine==5.1.0
 discord-webhook==1.4.1
-Django==6.0.10
+Django==6.0.11
 django-ace==1.44.0
 django-celery-beat==2.9.0
 django-login-required-middleware==0.9.0
@@ -14,28 +14,28 @@ django-role-permissions==3.2.0
 django-mathfilters==1.0.0
 django-timezone-field==7.2.2
 djangorestframework==3.18.3
-gunicorn==27.0.0
+gunicorn==27.0.1
 gevent==26.9.0
-Markdown==3.11.3
+Markdown==3.11.4
 Pillow>=13.0.0,<14
-PyYAML==6.0.3
+PyYAML==6.0.4
 PySocks==1.7.1
 psycopg2==2.9.13
-redis==8.1.0
+redis==8.2.0
 requests==2.34.2
 tldextract==5.4.0
 validators==0.36.0
-watchdog==6.0.0
+watchdog==7.1.1
 whatportis==0.8  # 0.8.2 pins requests==2.25.1, which cannot be installed beside requests 2.34
 weasyprint==70.0
-pypdf==7.0.1  # stamps the page numbers on a long report rendered in parts (cveFeed/report_render.py) and reads report text back in the tests; pure Python, BSD-3-Clause
-xmltodict==1.0.4
+pypdf==7.2.0  # stamps the page numbers on a long report rendered in parts (cveFeed/report_render.py) and reads report text back in the tests; pure Python, BSD-3-Clause
+xmltodict==1.0.6
 django-environ==0.14.0
 dnspython==2.9.2
-cryptography==50.0.2
-packaging==26.3
+cryptography==51.0.1
+packaging==26.4
 # The scanner library (hevnsnt/cvENGINE-sentinel, cvengine_scanner/): the scan policy, the tool output parsers and the pure web fingerprint
 # readers this server shares with every Sentinel. Pinned to a full commit sha of the Sentinel main branch (the release tag v1.4.0 predates most kinds; a sha pin is not a version change). The
 # result contract (cvengine_scanner/contract/sentinel_contract.json) is read from this install: a contract change is a Sentinel pull request first,
 # then a pull request here that bumps this sha (docs/SENTINELS.md, "The result contract"). Bumping it is a pull request of its own.
-cvengine-scanner @ git+https://github.com/hevnsnt/cvENGINE-sentinel@d755c7acb41968cde70f3e9da40be3ddd0da1291
+cvengine-scanner @ git+https://github.com/hevnsnt/cvENGINE-sentinel@39af8c4ee19369dfeb7401935224adbd9855b5ef

@@ -125,6 +125,25 @@ def _restart_sentences(rows, watchdog_restarts):
     return out
 
 
+TOGETHER_SECONDS = 180  # lanes whose last starts lie this close together started with their container, not one by one
+
+
+def started_together(quiet_restarts, watchdog_restarts):
+    """True when every lane that keeps restarting did so about the same number of times (at most one apart), its last start within ``TOGETHER_SECONDS`` of the others, and
+    the watchdog carried out no worker restart in the window: the container was started again, which no lane does on its own."""
+    if len(quiet_restarts) < 2:
+        return False
+    wd = watchdog_restarts if isinstance(watchdog_restarts, dict) else {}
+    if wd.get('count') != 0:
+        return False  # the watchdog restarted them, or its events could not be read: no claim about who started the container
+    counts = [row['restarts_24h'] for row, _ in quiet_restarts]
+    lasts = [last for _, last in quiet_restarts]
+    # a lane whose first start of the window fell just outside it, or was not recorded, counts one fewer: still the same container starts
+    if max(counts) - min(counts) > 1 or any(not isinstance(v, (int, float)) for v in lasts):
+        return False
+    return max(lasts) - min(lasts) <= TOGETHER_SECONDS
+
+
 def memory(signals, watchdog_restarts=None):
     """Worker lanes and containers against their memory limits, kernel oom kills, lane restarts. ``signals`` is ``system.signals['signals']``.
     ``watchdog_restarts`` (optional) is what the watchdog's own events say it did: ``{'count': restarts of the workers it had carried out in 24 hours, 'rules':
@@ -193,6 +212,19 @@ def memory(signals, watchdog_restarts=None):
             facts['watchdog_restarts_24h'] = watchdog_restarts.get('count')
     if not issues and not quiet_restarts:
         return {'state': 'ok', 'title': 'Memory is within its limits', 'detail': '', 'facts': facts}
+    if not issues and started_together(quiet_restarts, watchdog_restarts):
+        # every lane started again within moments of the others, every time, and the watchdog restarted none of them: the worker container itself was
+        # started again (an update, a deploy, a restart of the container). That is no crash and no memory fault; said as a note, never as red
+        rows = [row for row, _ in quiet_restarts]
+        lasts = [last for _, last in quiet_restarts if last]
+        facts['started_together'] = True
+        return {'state': 'warning', 'severity': 'info', 'title': 'The worker container was started again several times',
+                'detail': (f"All {len(rows)} worker lanes started again together {max(r['restarts_24h'] for r in rows)} times in 24 hours"
+                           + (f' (last at {_utc(max(lasts))})' if lasts else '') + '. Lanes start together when the worker container itself is started '
+                           'again: by an update, a deploy or a restart of the container. The watchdog restarted none of them, and their memory is low, so this '
+                           'is not a crash and not a memory limit. Work that was running at those moments was cut off and is asked again. If no update or deploy '
+                           'ran at those times, the worker container\'s log (docker compose logs celery) shows why it stopped.'),
+                'facts': facts}
     if not issues:  # nothing points at memory: the lanes keep restarting for another reason, and the alert says so
         sentences = _restart_sentences(quiet_restarts, watchdog_restarts)
         detail = '; '.join(sentences)
@@ -342,13 +374,24 @@ def ai_budget(signals):
             return unknown('none of the AI call counters could be read')
         return {'state': 'ok', 'title': 'AI budgets have room', 'detail': '', 'facts': facts}
     parts = [f"{r.get('label') or r.get('key')}: {r.get('used')} of {r.get('cap')}" + (' (the busiest project)' if r.get('scope') == 'busiest project' else '')
-             + (f" {r['window']}" if r.get('window') else '') for r in full]
-    return {'state': 'warning', 'title': 'An AI budget is used up',
-            'detail': ('The AI work below has used its whole cap, so it stops until the window resets and nothing else says so: ' + '; '.join(parts)
-                       + '. Findings it would have judged wait (the triage backlog check shows how long). Next step: raise the cap where it is set '
-                       '(Settings, configMaxxing for the triage, validation, template and other per-day call caps; Settings, AI reviewer for the finding and host '
-                       'reviews; Settings, AI model for the CVE guidance and validation planning), or accept the wait.'),
+             + (f" {r['window']}" if r.get('window') else '') + f", set in {CAP_PLACE.get(r.get('key'), 'Settings')}" for r in full]
+    return {'state': 'warning', 'title': 'A daily AI limit is reached',
+            'detail': ('This AI work has reached its limit and pauses until the limit resets: ' + '; '.join(parts)
+                       + '. The work is not lost: it waits in the queue and continues after the reset. To get it done sooner, raise the limit where it is set.'),
             'facts': facts}
+
+
+# where a person raises each AI call cap, in the words the Settings page shows: the per-day call caps sit on the AI spend card of the section whose
+# intro reads "configMaxxing is for advanced performance settings" (static/cve/config-maxxing-logic.js), so the plain words come first and the section's
+# own name follows, which is the label a person finds on the page
+_SPEND_CARD = 'Settings, advanced performance settings (configMaxxing), AI spend card'
+CAP_PLACE = {
+    'triage_max_per_day': _SPEND_CARD, 'triage_max_per_project_day': _SPEND_CARD,
+    'validate_max_per_day': _SPEND_CARD, 'template_gen_max_per_day': _SPEND_CARD,
+    'autotune_ai_max_per_day': _SPEND_CARD, 'nuclei_ai_max_per_day': _SPEND_CARD,
+    'review_daily_max': 'Settings, AI reviewer', 'host_review_daily_max': 'Settings, AI reviewer',
+    'cve_guidance_daily': 'Settings, AI model', 'plan_daily_total': 'Settings, AI model', 'plan_daily_per_project': 'Settings, AI model',
+}
 
 
 # --- the triage backlog -----------------------------------------------------------------------------------------------------------------

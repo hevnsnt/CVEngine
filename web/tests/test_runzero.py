@@ -259,6 +259,23 @@ class ClientTests(SimpleTestCase):
         with self.assertRaises(runzero.RunZeroError):
             c.fetch_assets()
 
+    def test_a_reply_nested_past_the_depth_limit_is_refused_on_every_python(self):
+        depth = runzero.MAX_JSON_DEPTH + 1  # shallow enough for any Python's parser, so only the depth check can refuse it
+        c, _, _ = client(FakeResponse(200, b'[' * depth + b']' * depth))
+        with self.assertRaises(runzero.RunZeroError) as ctx:
+            c.fetch_assets()
+        self.assertEqual(ctx.exception.kind, 'bad_response')
+
+    def test_a_reply_at_the_depth_limit_is_read(self):
+        record = {'addresses': ['192.0.2.1'], 'names': ['a']}
+        nested = record
+        for _ in range(runzero.MAX_JSON_DEPTH - 4):  # the reply object, its list, these wrappers, the record and its lists: exactly the limit
+            nested = {'x': nested}
+        self.assertFalse(runzero._nesting_exceeds({'assets': [nested]}, runzero.MAX_JSON_DEPTH))
+        self.assertTrue(runzero._nesting_exceeds({'assets': [{'x': nested}]}, runzero.MAX_JSON_DEPTH))
+        self.assertFalse(runzero._nesting_exceeds('text', 1))
+        self.assertFalse(runzero._nesting_exceeds(7, 1))
+
     def test_an_oversized_reply_is_refused(self):
         body = json.dumps({'assets': [{'addresses': ['192.0.2.1'], 'names': ['x' * 200] * 5}] * 50}).encode()
         with mock.patch.object(runzero, 'MAX_BODY_BYTES', 1024):

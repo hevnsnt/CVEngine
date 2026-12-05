@@ -2,6 +2,7 @@
 // Step 1 asks only what the set-up needs (organization, project, ONE seed domain) and starts the work in the background; steps 2 to 4 are answered
 // while it runs. Nothing on steps 1 to 4 says what that work is (no scanning, discovery, counts or Sentinels): the strip only says the workspace is being set up. Step 5 ("Getting everything ready") appears only while no host has been found yet and lasts at most a minute; with a host already found the dashboard opens straight away. Everything is saved on the server step by step, so the
 // page resumes where you left it from any browser, and what you typed is kept in this tab until it is saved.
+import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { readyToFetch } from '/staticfiles/cve/ai-models-logic.js';
 import { autoLoad, connectionStatus, modelPicker, newSource } from '/staticfiles/cve/ai-models.js';
 
@@ -30,7 +31,7 @@ async function api(method, path, body) {
   });
   let data = {};
   try { data = await res.json(); } catch (_) { /* empty */ }
-  if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status})`);
+  if (!res.ok) throw new Error(apiErrorText(data, res.status));
   return data;
 }
 const welcome = (m, p, b) => api(m, `/cve/api/welcome/${p}`, b);

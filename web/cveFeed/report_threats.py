@@ -1,4 +1,19 @@
-"""This period's most important vulnerabilities, for an email report and for ``GET reporting/threats``: what was announced and how many of your hosts it reaches.
+"""This period's most important vulnerabilities, for an email report and for ``GET reporting/threats``: what was announced that reaches a host of the scope.
+
+**Only what affects the scope is listed.** An item is kept when at least one current host of the scope's own projects is affected by it (``affects``); every
+other announcement is left out, with no line about it, and a period where nothing is affected yields no items (each surface then says ``empty_sentence``).
+Affected means:
+
+- a CVE (a KEV addition or a new critical CVE): an open CVE match on the host (``matched``, which holds the ``confirmed`` ones). Correlation makes a match from
+  a version inside the advisory's range, or, for a KEV CVE whose advisory has no version bound, from the product with a version read (a "version unknown"
+  candidate); a check that reproduced it makes it confirmed. A host that runs the product with no version read (``product_only``) is a lead, never a match
+  (``correlation``: naming a product says nothing about which of its advisories apply), so a CVE reached only that way is not listed;
+- a Zero Wire briefing that names CVEs we hold: the same rule, through those CVEs;
+- a Zero Wire briefing that names no CVE we hold: a host that runs a product its tags name (the only evidence such a briefing gives).
+
+The items are ordered by real risk (``risk_key``): confirmed on a host by a check first, then CISA KEV with a match, then the other critical CVEs with a
+match, then the briefings matched by product; more hosts first within each. Each item leads with its hosts (``hosts``, ``host_total``) and one plain sentence
+of what to do (``action``); ``summary`` is one line, ``detail`` the longer text a page may fold away.
 
 Two sources, both already stored (nothing is fetched or scanned here, and no AI model is asked anything):
 
@@ -35,8 +50,10 @@ from cveFeed.source_versions import SHODAN_PROVIDER
 
 TOP_DEFAULT, TOP_CEILING = 6, 12
 HOSTS_KEPT = 25  # host names kept per entry (an email shows five); the entry's ``host_total`` is the real count
-CANDIDATES = 200  # CVEs read for a period
-IMPACT_CANDIDATES = 100  # of those, how many get an impact count (the highest by KEV and CVSS)
+CANDIDATES = 200  # CVEs read for a period; every one is checked against the scope's hosts, so none that affects a host is missed for its rank
+BRIEFINGS_READ = 50  # Zero Wire briefings of the period read (the feed publishes a few a week)
+SUMMARY_LINE = 160  # characters of the one-line summary
+TIERS = ('confirmed', 'kev', 'critical', 'product')  # the order of real risk (``risk_key``)
 FALSE_POSITIVES = report_data.FALSE_POSITIVES
 # tags of a briefing that name a kind of flaw, a layer or a family rather than a product: never matched against what runs on a host
 STOP_TAGS = frozenset({
@@ -97,6 +114,19 @@ def writeup(cve):
         return clean(cve.summary, 320)
     text = clean(f'{cve.title or ""}. {cve.original_description or ""}'.strip('. '), 2000)
     return clean(' '.join(SENTENCE.split(text)[:2]), 320)
+
+
+def one_line(text, limit=SUMMARY_LINE):
+    """The first sentence of ``text``, at most ``limit`` characters (cut at a word, with an ellipsis): the line a list shows before its reader opens the detail."""
+    first = SENTENCE.split(clean(text or '', 1200))[0].strip()
+    if len(first) > limit:
+        first = first[:limit].rsplit(' ', 1)[0].rstrip(',;:(') + '\u2026'
+    return first
+
+
+def empty_sentence(period_word='week'):
+    """What every surface says when nothing new in the period affects a host of the scope: one short true sentence, never a list of what does not."""
+    return f'Nothing new this {period_word} affects your hosts.'
 
 
 def _product(cve):
@@ -194,13 +224,13 @@ def host_labels(ids, keys, raw=False, machines=None):
 
 
 def _entry_hosts(ids, entries, machines=None):
-    """Give each entry ``hosts`` (at most HOSTS_KEPT of the hosts it was found on, proven ones first, as ``{host, project, confirmed}``) and ``host_total`` (how many)."""
+    """Give each entry ``hosts`` (at most HOSTS_KEPT of the hosts it affects, proven ones first, as ``{host, project, confirmed}``); ``host_total`` (how many) is set
+    by ``top``."""
     picked = {}
     for e in entries:
         hosts = e['_hosts']
-        found = hosts['matched'] | hosts['confirmed']
+        found = hosts['affected']
         picked[id(e)] = (sorted(hosts['confirmed']) + sorted(found - hosts['confirmed']))[:HOSTS_KEPT]
-        e['host_total'] = len(found)
     labels = host_labels(ids, {k for keys in picked.values() for k in keys}, machines=machines)
     for e in entries:
         confirmed = e['_hosts']['confirmed']
@@ -225,8 +255,9 @@ def _plural(n, one, many):
     return f'{n} {one if n == 1 else many}'
 
 
-def impact_line(matched, confirmed, product_only, product, scope_name):
-    """The sentence under a threat, from the two counts: ``(sentence, 'matched' | 'product' | 'none')``."""
+def impact_line(matched, confirmed, product_only, product, scope_name=None):
+    """The sentence under a threat, from the two counts: ``(sentence, 'matched' | 'product' | 'none')``. An item that reaches no host is never listed (``top``),
+    so 'none' has no sentence."""
     product = product or 'the affected product'
     if matched:
         text = '1 of your hosts matches by version' if matched == 1 else f'{matched} of your hosts match by version'
@@ -237,7 +268,43 @@ def impact_line(matched, confirmed, product_only, product, scope_name):
         return text, 'matched'
     if product_only:
         return f"{product_only} of your hosts {'runs' if product_only == 1 else 'run'} {product}, version unknown", 'product'
-    return f'No host in {scope_name} is known to run {product}.', 'none'
+    return '', 'none'
+
+
+def _or_list(items):
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
+
+
+def action(product, fixed_in, cve_ids, hosts, confirmed=0, briefing=False):
+    """One plain sentence of what to do about an item on its ``hosts`` (how many): update to a fixed version when one is known, else apply the vendor's fix;
+    a briefing matched by product only asks for the product to be checked against it."""
+    where = 'this host' if hosts == 1 else f'these {hosts:,} hosts'
+    if briefing:
+        return f"Check the {product or 'product'} version on {where} against the briefing, and update it."
+    if fixed_in and product:
+        text = f'Update {product} to {_or_list(list(fixed_in)[:4])} on {where}'
+    elif len(cve_ids) == 1:
+        text = f"Apply the vendor's fix for {cve_ids[0]} on {where}"
+    else:
+        text = f"Apply the vendor's fixes{f' for {product}' if product else ''} on {where}"
+    if 0 < confirmed < hosts:
+        text += ', the confirmed one first' if confirmed == 1 else ', the confirmed ones first'
+    return text + '.'
+
+
+def tier(entry):
+    """Where an item stands in the order of real risk (``TIERS``): proven on a host by a check, a CISA KEV CVE with a match, another critical CVE with a match,
+    or a briefing matched by a product a host runs."""
+    if entry['confirmed']:
+        return 'confirmed'
+    if entry['matched']:
+        return 'kev' if entry.get('_kev') else 'critical'
+    return 'product'
+
+
+def risk_key(entry):
+    """The sort key of an item: its tier, then more affected hosts first, then the higher CVSS (a stable sort keeps the feed's order for ties)."""
+    return (TIERS.index(entry['tier']), -entry['host_total'], -(entry.get('cvss') or 0))
 
 
 # --- the section -----------------------------------------------------------------------------------------------------------------
@@ -270,11 +337,14 @@ def _cve_entry(cve, row, scope, base, source):
     from agentapi import services as svc
     product = _product(cve)
     line, tone = impact_line(len(row['matched']), len(row['confirmed']), len(row['product_only']), product, scope.label)
-    return {'source': source, 'title': clean(f"{cve.cve_id}: {cve.title or _kev(cve).get('name') or ''}".strip(': '), 200), 'summary': writeup(cve),
+    fixed = [clean(v, 60) for v in svc._fixed_versions(cve, product)[:4]] if row['matched'] else []  # only an item that is listed needs its fix read
+    detail = writeup(cve)
+    return {'source': source, 'title': clean(f"{cve.cve_id}: {cve.title or _kev(cve).get('name') or ''}".strip(': '), 200), 'summary': one_line(detail), 'detail': detail,
             'link': f'{base}/cve/cves/?id={cve.cve_id}', 'badges': _cve_badges(cve), 'cve_ids': [cve.cve_id], 'impact_line': line, 'impact': tone,
-            'fixed_in': [clean(v, 60) for v in svc._fixed_versions(cve, product)[:4]], 'matched': len(row['matched']), 'confirmed': len(row['confirmed']),
+            'fixed_in': fixed, 'matched': len(row['matched']), 'confirmed': len(row['confirmed']),
             'product_only': len(row['product_only']), 'product': product, 'cvss': cve.cvss, 'kev_added': _kev_added(cve) or None,
-            'remote_no_login': remote_no_login(cve.cvss_vector), '_hosts': {k: set(row[k]) for k in ('matched', 'confirmed', 'product_only')}}
+            'remote_no_login': remote_no_login(cve.cvss_vector), '_kev': bool(cve.kev),
+            '_hosts': {**{k: set(row[k]) for k in ('matched', 'confirmed', 'product_only')}, 'affected': set(row['matched']) | set(row['confirmed'])}}
 
 
 def _briefing_entry(b, held, rows, sightings, scope, base):
@@ -291,13 +361,13 @@ def _briefing_entry(b, held, rows, sightings, scope, base):
         product = names[0] if names else ''
         hosts = {h for h, s in sightings if any(_same_product(s['name'], n) for n in names)} if names else set()
         product_only, matched, confirmed = hosts, set(), set()
+        affected = set(hosts)  # the only evidence a briefing with no CVE gives: a host runs a product it names
         if hosts:
             line, tone = f"{len(hosts)} of your hosts {'runs' if len(hosts) == 1 else 'run'} {product}", 'product'
-        elif names:
-            line, tone = f'No host in {scope.label} is known to run {product}.', 'none'
         else:
             line, tone = '', 'none'
     else:
+        affected = matched | confirmed  # through its CVEs: the same rule as a CVE of the list
         line, tone = impact_line(len(matched), len(confirmed), len(product_only), product, scope.label)
     badges = ['Cloudflare Zero Wire']
     if any(c.kev for c in cves):
@@ -307,50 +377,64 @@ def _briefing_entry(b, held, rows, sightings, scope, base):
         badges.append(f'CVSS {top:g}')
     if any(c.exploit_db for c in cves):
         badges.append('Public exploit')
-    return {'source': 'zero_wire', 'title': clean(b.title, 200), 'summary': clean(b.summary, 400), 'link': b.link, 'badges': badges, 'cve_ids': list(b.cve_ids)[:8],
-            'impact_line': line, 'impact': tone, 'fixed_in': [], 'matched': len(matched), 'confirmed': len(confirmed), 'product_only': len(product_only),
-            'product': product, 'published': b.published_at.isoformat(), 'categories': list(b.categories)[:8],
-            'remote_no_login': bool(cves) and all(remote_no_login(c.cvss_vector) for c in cves),
-            '_hosts': {'matched': set(matched), 'confirmed': set(confirmed), 'product_only': set(product_only)}}
+    detail = clean(b.summary, 400)
+    return {'source': 'zero_wire', 'title': clean(b.title, 200), 'summary': one_line(detail), 'detail': detail, 'link': b.link, 'badges': badges,
+            'cve_ids': list(b.cve_ids)[:8], 'impact_line': line, 'impact': tone, 'fixed_in': [], 'matched': len(matched), 'confirmed': len(confirmed),
+            'product_only': len(product_only), 'product': product, 'published': b.published_at.isoformat(), 'categories': list(b.categories)[:8],
+            'cvss': top, 'remote_no_login': bool(cves) and all(remote_no_login(c.cvss_vector) for c in cves), '_kev': any(c.kev for c in cves), '_briefing_by_tag': not cves,
+            '_hosts': {'matched': set(matched), 'confirmed': set(confirmed), 'product_only': set(product_only), 'affected': affected}}
 
 
 NOTE_ZERO_WIRE = "Briefings from Cloudflare Radar Zero Wire (radar.cloudflare.com/zero-wire); summaries quoted from the feed; host counts from cvENGINE's own scans."
 NOTE_CVES = ("Picked from the CVEs CISA added to its Known Exploited Vulnerabilities catalog this period and new critical CVEs with a public exploit or a high exploitation "
-             "probability. Host counts come from what scans identified; a product with no version read cannot be ruled in or out.")
+             "probability, and listed only when a host here has an open match for one. Host counts come from what scans identified.")
 
 
-def top(scope, start, end, limit=None, keep_hosts=False, with_hosts=False):
-    """``(entries, note)`` for ``scope`` (an ``agentapi.report_scope.ReportScope``: anything with ``ids`` and ``label``) and the period ``[start, end)``: Zero Wire briefings
-    first, then KEV and critical CVEs no briefing covers, at most ``limit`` (``top_limit()`` by default). ``note`` is the attribution and method footnote ('' when there
-    are no entries). ``keep_hosts`` keeps each entry's ``_hosts`` (the host keys, ``{'matched', 'confirmed', 'product_only'}`` as sets) so a caller can count the hosts of
-    several entries together; they are internal, never serialised, and left out otherwise. ``with_hosts`` adds ``hosts`` and ``host_total`` to each entry (see ``_entry_hosts``):
-    the names of the hosts it was found on, from the scope's projects only."""
+def affects(entry):
+    """Whether an item reaches a host of the scope (see the module text): the one rule every surface lists by."""
+    return bool(entry['_hosts']['affected'])
+
+
+def top(scope, start, end, limit=None, keep_hosts=False, with_hosts=True, stats=None):
+    """``(entries, note)`` for ``scope`` (an ``agentapi.report_scope.ReportScope``: anything with ``ids`` and ``label``) and the period ``[start, end)``: the Zero Wire
+    briefings and the KEV and critical CVEs no briefing covers that affect a host of the scope (``affects``), in the order of real risk (``risk_key``), at most
+    ``limit`` (``top_limit()`` by default). Nothing that affects no host is returned. ``note`` is the attribution and method footnote ('' when there are no
+    entries). Each entry has ``tier``, ``host_total``, ``action`` and (``with_hosts``, on by default) ``hosts``: the names of the hosts it affects, from the
+    scope's projects only (see ``_entry_hosts``). ``keep_hosts`` keeps each entry's ``_hosts`` (the host keys, ``{'matched', 'confirmed', 'product_only',
+    'affected'}`` as sets) so a caller can count the hosts of several entries together; they are internal, never serialised, and left out otherwise.
+    ``stats``, a dict when given, gets ``checked``: how many announced items were checked against the scope's hosts."""
     from cveFeed.models import CVEEntry, ReportingSettings, ZeroWireBriefing
     limit = limit or top_limit()
     base = mailer.base_url()
     from cveFeed import license_safe
     briefings = []
     if ReportingSettings.current().zero_wire_enabled and not license_safe.enabled():  # a hosted install names no CC BY-NC briefing
-        briefings = list(ZeroWireBriefing.objects.filter(published_at__gte=start, published_at__lt=end).order_by('-published_at', '-id')[:limit])
+        briefings = list(ZeroWireBriefing.objects.filter(published_at__gte=start, published_at__lt=end).order_by('-published_at', '-id')[:BRIEFINGS_READ])
     covered = {c for b in briefings for c in b.cve_ids}
     held = {c.cve_id: c for c in CVEEntry.objects.filter(cve_id__in=covered)} if covered else {}
-    news = [c for c in candidates(start, end) if c.cve_id not in covered][:IMPACT_CANDIDATES] if len(briefings) < limit else []
+    news = [c for c in candidates(start, end) if c.cve_id not in covered]
     machines = counts.machines(scope.ids) if (briefings or news) else None  # one fold of the scope's hosts for every count and name below
     sightings = _sightings(scope.ids, machines) if (briefings or news) else []
     rows = impact(scope.ids, [*held.values(), *news], sightings=sightings, machines=machines)
     entries = [_briefing_entry(b, held, rows, sightings, scope, base) for b in briefings]
-    if len(entries) < limit:
-        kev_in_period = {c.cve_id: _kev_added(c)[:10] >= start.date().isoformat() for c in news}
-
-        def rank(c):
-            row = rows[c.id]
-            return (bool(row['matched']), bool(row['product_only']), kev_in_period[c.cve_id], bool(_kev(c).get('ransomware')), c.cvss or 0, _kev_added(c))
-        for c in sorted(news, key=rank, reverse=True)[:limit - len(entries)]:
-            entries.append(_cve_entry(c, rows[c.id], scope, base, 'kev' if c.kev and kev_in_period[c.cve_id] else 'critical'))
+    first_day = start.date().isoformat()
+    for c in news:
+        if rows[c.id]['matched'] or rows[c.id]['confirmed']:  # the rest affects no host here: never built, never listed
+            entries.append(_cve_entry(c, rows[c.id], scope, base, 'kev' if c.kev and _kev_added(c)[:10] >= first_day else 'critical'))
+    if stats is not None:
+        stats['checked'] = len(briefings) + len(news)
+    entries = [e for e in entries if affects(e)]
+    for e in entries:
+        e['host_total'] = len(e['_hosts']['affected'])
+        e['tier'] = tier(e)
+        e['action'] = action(e['product'], e['fixed_in'], e['cve_ids'], e['host_total'], e['confirmed'], briefing=e.pop('_briefing_by_tag', False))
+    entries.sort(key=risk_key)
+    entries = entries[:limit]
     if with_hosts and entries:
         _entry_hosts(scope.ids, entries, machines)
-    if not keep_hosts:
-        for e in entries:
+    for e in entries:
+        e.pop('_kev', None)
+        if not keep_hosts:
             e.pop('_hosts', None)
     note = ' '.join(n for n, on in ((NOTE_ZERO_WIRE, any(e['source'] == 'zero_wire' for e in entries)), (NOTE_CVES, any(e['source'] != 'zero_wire' for e in entries))) if on)
     return entries, note

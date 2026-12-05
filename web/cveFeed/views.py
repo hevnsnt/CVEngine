@@ -477,6 +477,7 @@ SECTIONS = {
     'keys': 'API keys',
     'sentinels': 'Sentinels',
     'internal': 'Internal network',
+    'crypto': 'Crypto readiness',
 }
 
 # The one plain sentence under each page title: what the page is for, in words a person who has never opened it can use.
@@ -493,6 +494,7 @@ SECTION_PURPOSE = {
     'suppliers': 'Outside companies your hosts depend on and what each one shows to the internet; these are never your own hosts.',
     'situations': 'What needs you, one host at a time: what is proven, likely or exposed on each, with the first thing to do, most urgent first.',
     'internal': 'The hosts inside your internal networks, which only a Sentinel inside the network scans: what was found on them and what runs now.',
+    'crypto': 'Which services use cryptography that is broken today, which use only classical key exchange, and which are already post-quantum ready.',
 }
 # The same sentences for the all-projects view, which has no single project to point at.
 ALL_PROJECTS_PURPOSE = {
@@ -508,6 +510,7 @@ ALL_PROJECTS_PURPOSE = {
     'suppliers': 'Outside companies your hosts depend on and what each one shows to the internet; these are never your own hosts.',
     'situations': 'What needs you across your projects, one host at a time, with the first thing to do, most urgent first.',
     'internal': 'The hosts inside the internal networks of your projects, which only a Sentinel inside each network scans: what was found and what runs now.',
+    'crypto': 'Which services across your projects use cryptography that is broken today, which use only classical key exchange, and which are post-quantum ready.',
 }
 SCAN_PURPOSE = 'What this one scan did and what it found.'
 
@@ -862,7 +865,7 @@ def account_page(request):
 
 # The version this page's claims were last checked against. Bump it, after rereading cveFeed/how.html, whenever web/.version moves
 # (tests/test_how_it_works.py fails until it matches, so a release cannot ship a stale page).
-HOW_REVIEWED_VERSION = '1.5.2'
+HOW_REVIEWED_VERSION = '1.5.3'
 
 
 def how_page(request):
@@ -1116,7 +1119,10 @@ def ai_budget_notice():
         return {}
     if not current['message']:
         return {}
-    return {'ai_budget_message': current['message'], 'ai_budget_level': 'reached' if current['reached'] else 'warn'}
+    out = {'ai_budget_message': current['message'], 'ai_budget_level': 'reached' if current['reached'] else 'warn'}
+    if current['reached'] and current.get('resumes'):  # a budget resets at 00:00 UTC on that date (cveFeed.ai_budget.period_starts)
+        out['ai_budget_resumes_at'] = f"{current['resumes']}T00:00:00+00:00"
+    return out
 
 
 @require_GET

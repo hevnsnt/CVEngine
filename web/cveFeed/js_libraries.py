@@ -1161,9 +1161,9 @@ STATES_NOTE = ('the script named {named} states {name} {said} in its own file; t
                'page runs, and a page can load another copy at run time that no static read sees')
 CONTRADICTS_NOTE = ('the page\'s own scripts state {name} {said}; the {version} the technology scan reported may not be the one the page '
                     'runs, and a page can load another copy at run time that no static read sees')
-SILENT_NOTE = ('read from the script\'s {where}; its file was read but states no version the read recognises (a build without its banner), '
+SILENT_NOTE = ('read from the script\'s {where}; its file was read but states no version the read recognizes (a build without its banner), '
                'which proves nothing either way')
-UNRECOGNISED_NOTE = ('the page\'s files state {said}, but {name}\'s code is not recognised wherever it appears (a copy without its banner, '
+UNRECOGNISED_NOTE = ('the page\'s files state {said}, but {name}\'s code is not recognized wherever it appears (a copy without its banner, '
                      'in a bundle or inline, looks like any other code), so the page cannot rule this version out')
 # the libraries whose own code names their version, so the whole-body search (``whole_body``) finds every copy of them, banner or not, in
 # any file or inline script, and code of them whose version cannot be told is flagged (``unplaceable``): only for these does the match's

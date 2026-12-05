@@ -117,7 +117,7 @@ def user_dict(actor, u, managed=None):
 
 
 def org_dict(o):
-    return {'id': o.id, 'name': o.name, 'slug': o.slug, 'require_mfa': o.require_mfa,
+    return {'id': o.id, 'name': o.name, 'slug': o.slug, 'require_mfa': o.require_mfa, 'deleting': o.deleting_at is not None,
             'projects': [{'id': p.id, 'name': p.name, 'slug': p.slug} for p in o.projects.order_by('name')],
             'members': OrgMembership.objects.filter(org=o).count(), 'admins': OrgMembership.objects.filter(org=o, role='admin').count()}
 
@@ -471,14 +471,6 @@ def org_excluded_addresses_remove(request, actor, org_id, entry_id):
     return {'removed': cidr}
 
 
-def _drain_project(project):
-    """Everything under ``project`` but its memberships, a bounded batch per transaction (``cveFeed.bounded_delete``): the project's own
-    delete, the cache bump and the audit row then commit together in one short transaction, and a delete that failed part way is finished by
-    deleting again."""
-    from cveFeed import bounded_delete
-    bounded_delete.drain_below(Project, [project.pk], keep=(ProjectMembership,))
-
-
 def orgs_delete(request, actor, org_id):
     if not actor.is_superuser:
         raise AdminError(403, 'only an App Admin can delete organizations')
@@ -488,32 +480,30 @@ def orgs_delete(request, actor, org_id):
     data = _body(request)
     if data.get('confirm') != org.name:
         raise AdminError(400, 'type the organization name to confirm')
-    projects = list(org.projects.all())
+    projects = Project.all_objects.filter(org=org).count()
     if projects and not data.get('delete_projects'):
-        raise AdminError(409, f'it still has {len(projects)} project(s); delete them too to continue')
-    name = org.name
-    from cveFeed import bounded_delete
-    for project in projects:
-        _drain_project(project)
-    bounded_delete.drain_below(Org, [org.pk], keep=(OrgMembership,))
-    with transaction.atomic():
-        for project in projects:
-            project.delete()
-        org.delete()
-        audit(actor, 'org.delete', name, projects=len(projects))
-    return {'deleted': True, 'projects_deleted': len(projects)}
+        raise AdminError(409, f'it still has {projects} project(s); delete them too to continue')
+    # Marked at once (it and its projects leave every list and no Sentinel works for them), then deleted by a background job in small batches
+    # (cveFeed.tenant_delete): a large organization never holds the request, or a lock a Sentinel waits on, for long. Asking again resumes it.
+    from cveFeed import tenant_delete
+    tenant_delete.start_org(actor, org)
+    return {'deleting': True, 'id': org.pk, 'name': org.name, 'projects': projects}, 202
 
 
 # --- projects ------------------------------------------------------------------------------------
 
 def projects_list(request, actor):
-    qs = Project.objects.filter(org_id__in=roles.managed_org_ids(actor)).select_related('org').order_by('org__name', 'name')
-    return {'results': [{'id': p.id, 'name': p.name, 'slug': p.slug, 'org_id': p.org_id, 'org_name': p.org.name} for p in qs]}
+    # every project, those being deleted included (``deleting``): administration shows them as "Deleting NAME..." until the job removes them
+    qs = Project.all_objects.filter(org_id__in=roles.managed_org_ids(actor)).select_related('org').order_by('org__name', 'name')
+    return {'results': [{'id': p.id, 'name': p.name, 'slug': p.slug, 'org_id': p.org_id, 'org_name': p.org.name, 'deleting': p.deleting_at is not None}
+                        for p in qs]}
 
 
 def projects_create(request, actor):
     data = _body(request)
     org = _need_org(actor, data.get('org_id'))
+    if org.deleting_at is not None:
+        raise AdminError(409, 'this organization is being deleted')
     name = str(data.get('name', '')).strip()[:100]
     if len(name) < 2:
         raise AdminError(400, 'give the project a name')
@@ -525,19 +515,17 @@ def projects_create(request, actor):
 
 
 def projects_delete(request, actor, project_id):
-    project = Project.objects.filter(pk=project_id).select_related('org').first() if str(project_id).isdigit() else None
+    # all_objects: a project already being deleted can be asked for again, which queues its job again (a deletion an older release left part way too)
+    project = Project.all_objects.filter(pk=project_id).select_related('org').first() if str(project_id).isdigit() else None
     if not project or not project.org_id or not roles.can_manage_org(actor, project.org_id):
         raise AdminError(404, 'project not found')
     if _body(request).get('confirm') != project.name:
         raise AdminError(400, 'type the project name to confirm')
-    name, org = project.name, project.org
-    _drain_project(project)  # its targets, scans and findings, in bounded batches
-    with transaction.atomic():
-        project.delete()  # cascades to whatever the drain left (its memberships, rows written meanwhile)
-        from cveFeed import snapshot_cache
-        snapshot_cache.bump_on_commit()  # an All projects view counted them
-        audit(actor, 'project.delete', name, org=org)
-    return {'deleted': True}
+    # Marked at once (it leaves every list and page, and no Sentinel works for it), then deleted by a background job in small batches
+    # (cveFeed.tenant_delete): a project of any size never holds the request, or a lock a Sentinel waits on, for long
+    from cveFeed import tenant_delete
+    tenant_delete.start_project(actor, project)
+    return {'deleting': True, 'id': project.pk, 'name': project.name}, 202
 
 
 # --- timings (App Admin) --------------------------------------------------------------------------

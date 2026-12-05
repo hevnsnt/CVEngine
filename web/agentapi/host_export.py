@@ -1,6 +1,7 @@
 """Export of every discovered host: a scope list for an external penetration test (REST and MCP).
 
-``GET projects/{slug}/hosts/export`` and ``GET orgs/{org}/hosts/export`` answer a file (CSV or a plain list a scanner reads as its target file) of the hosts
+``GET projects/{slug}/hosts/export`` and ``GET orgs/{org}/hosts/export`` answer a file (CSV, a plain list a scanner reads as its target file, or the
+Add targets paste format of another cvENGINE, written by ``agentapi.host_export_cvengine``) of the hosts
 the Hosts page lists, with what a tester needs to scope the work (names, addresses, open ports and services, web URLs, where each host was
 found) and nothing about the customer's security posture: no findings, CVE matches, heat, score, notes, owners or labels.
 
@@ -22,7 +23,7 @@ from tenancy import audit
 
 CHUNK = 500
 LOOKUP_CHUNK = 2000  # ids in one IN list
-FORMATS = ('csv', 'txt')
+FORMATS = ('csv', 'txt', 'cvengine')  # cvengine: the Add targets paste format of another cvENGINE (agentapi/host_export_cvengine.py)
 SCOPES = ('external', 'all')
 MCP_MAX_BYTES = 3 * 1024 * 1024  # an MCP answer is capped at 4 MiB in all (agentapi.mcp.MAX_RESPONSE_BYTES): a bigger file is downloaded from REST
 COLUMNS = ('Host', 'IP addresses', 'Open TCP ports', 'Open UDP ports', 'Services', 'Web URLs', 'Project', 'Organization', 'Target', 'First seen', 'Last seen')
@@ -83,10 +84,10 @@ def _iso(value):
 
 
 def _projects(ctx, slug, org_slug):
-    """``(label for the file name, [projects])``: the one project (any role may read it), or the projects of the organization that the caller may see."""
+    """``(label for the file name, [projects], scope)``: the one project (any role may read it), or the projects of the organization that the caller may see."""
     from agentapi import report_scope
     scope = report_scope.resolve(ctx, project=slug, org=org_slug)  # both or neither is a 400; _all is a 400; a missing or foreign organization is a 404
-    return scope.slug, scope.projects
+    return scope.slug, scope.projects, scope
 
 
 def _plan(project, external, include_archived):
@@ -203,13 +204,51 @@ def _rows(project, plan, external):
                    project.name, org_name, sub.target_domain.name if sub.target_domain_id else '', _iso(first), _iso(last)]
 
 
+def _cvengine_bundle(export, report_scope):
+    """The cvENGINE import file (or numbered files) of ``export``: ``host_export_cvengine.build`` with the organization and the words of the scope."""
+    from agentapi import host_export_cvengine
+    org = None
+    if report_scope is not None:
+        org = report_scope.org if report_scope.kind == 'org' else (report_scope.project.org if report_scope.project.org_id else None)
+    elif export.projects and export.projects[0].org_id:
+        org = export.projects[0].org
+    if report_scope is not None and report_scope.kind == 'project':
+        label = f'project {report_scope.project.name}'
+    elif org is not None:
+        label = f'organization {org.name}' + ('' if report_scope is None or report_scope.whole else ' (the projects you can access)')
+    else:
+        label = export.label
+    return host_export_cvengine.build(export, label, org.name if org else None, org.pk if org else None, datetime.now(timezone.utc))
+
+
+def _cvengine_tool(export, args):
+    """``export_hosts`` with format cvengine: the file's text, or each numbered part's text when the export is over the import limits."""
+    bundle = export.bundle
+    size = sum(len(text.encode('utf-8')) for _, text in bundle.files)
+    if size > MCP_MAX_BYTES:
+        raise ApiError(413, f'the file is too large for an MCP answer ({size:,} bytes): download it with GET {"orgs" if args.get("org") else "projects"}/'
+                       f'{args.get("org") or args.get("project")}/hosts/export?format=cvengine')
+    out = {'filename': bundle.filename, 'format': export.format, 'scope': export.scope, 'archived': export.include_archived, 'hosts': export.hosts,
+           'entries': export.entries, 'projects': [p.slug for p in export.projects], 'parts': len(bundle.files), 'split_reason': bundle.reason}
+    if len(bundle.files) == 1:
+        out['content'] = bundle.files[0][1]
+    else:
+        out['files'] = [{'filename': name, 'content': text} for name, text in bundle.files]
+    return out
+
+
 class Export:
     """What an export is, before any of it is written: its file name, type, how many hosts and lines it holds, and the chunks of its text."""
 
-    def __init__(self, label, projects, plans, fmt, scope, include_archived):
+    def __init__(self, label, projects, plans, fmt, scope, include_archived, report_scope=None):
         self.projects, self.plans, self.format, self.scope, self.include_archived = projects, plans, fmt, scope, include_archived
         self.label = label
         self.hosts = sum(len(p) for p in plans)
+        self.bundle = None
+        if fmt == 'cvengine':  # built whole before the first byte: whether it must be split, and so the file name and type, depends on all of it
+            self.bundle = _cvengine_bundle(self, report_scope)
+            self.entries, self.filename, self.content_type = self.bundle.entries, self.bundle.filename, self.bundle.content_type
+            return
         self.entries = self.hosts if fmt == 'csv' else len(self._txt_lines())
         self.filename = f'cvengine-hosts-{label}-{datetime.now(timezone.utc).strftime("%Y-%m-%d")}.{fmt}'
         self.content_type = 'text/csv; charset=utf-8' if fmt == 'csv' else 'text/plain; charset=utf-8'
@@ -227,6 +266,9 @@ class Export:
         return self._lines
 
     def chunks(self):
+        if self.bundle is not None:
+            yield self.bundle.payload()
+            return
         if self.format == 'txt':
             lines = self._txt_lines()
             for start in range(0, len(lines), 1000):
@@ -246,9 +288,9 @@ def prepare(ctx, params, slug=None, org=None):
     """Check access and the parameters, work out which hosts belong in the file and write the audit line: everything that can refuse, before a byte is sent."""
     fmt, scope = _choice(params, 'format', FORMATS, 'csv'), _choice(params, 'scope', SCOPES, 'external')
     include_archived = _flag(params, 'archived')
-    label, projects = _projects(ctx, slug, org)
+    label, projects, report_scope = _projects(ctx, slug, org)
     plans = [_plan(p, scope == 'external', include_archived) for p in projects]
-    export = Export(label, projects, plans, fmt, scope, include_archived)
+    export = Export(label, projects, plans, fmt, scope, include_archived, report_scope)
     org_id = projects[0].org_id if slug and projects else None
     if org:
         from dashboard.models import Org
@@ -268,12 +310,17 @@ def response(ctx, params, slug=None, org=None):
     out['Cache-Control'] = 'no-store'
     out['X-Export-Hosts'] = str(export.hosts)  # the count the page shows: known before the first byte, so a header can carry it
     out['X-Export-Entries'] = str(export.entries)
+    if export.bundle is not None:  # the cvENGINE format: how many files, and why it was split (the dialog says so)
+        out['X-Export-Parts'] = str(len(export.bundle.files))
+        out['X-Export-Split'] = export.bundle.reason
     return out
 
 
 def tool(ctx, args):
     """The MCP tool ``export_hosts``: the same file as text, with its name and counts (a file too big for an MCP answer is a 413 that points at REST)."""
     export = prepare(ctx, args, slug=args.get('project'), org=args.get('org'))
+    if export.bundle is not None:
+        return _cvengine_tool(export, args)
     # the text is gathered chunk by chunk and given up as soon as it is past the cap: a file too big for an answer is refused after the chunks
     # that pass the cap, not after every chunk of the project was read (the size only grows, so the answer is the same)
     parts, size, chunks = [], 0, export.chunks()

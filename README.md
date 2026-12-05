@@ -9,16 +9,16 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.2" src="https://img.shields.io/badge/release-1.5.2-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.3" src="https://img.shields.io/badge/release-1.5.3-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
 
 <p align="center">
-  <img src="docs/images/cvengine-tour-1.5.1.gif" alt="A 54-second tour of cvENGINE on fictional demo companies: the Overview with its Hosts with open findings tile and Live discovery card, the All-projects graph where every project is a constellation (click one for its hottest hosts), one constellation per domain inside a project and a dive in host by host, Shodan-style search typed on the Hosts page, CVE matches landing on the constellations while a scan runs (smoke turning to fire), the Findings list in risk order with the request and response that proved a reproduced CVE, the Secrets page where an exposed key checked live is fire with what it can reach and a Copy button and the list exports as SARIF or JSON, the Internal network page with internal hosts written as name and address, and the Sentinels page with one Sentinel on the internet and two inside the network" width="880">
+  <img src="docs/images/cvengine-tour-1.5.3.gif" alt="A 53-second tour of cvENGINE on fictional demo companies: the Overview with its Hosts with open findings tile and Live discovery card, the All-projects graph where every project is a constellation (click one for its hottest hosts), one constellation per domain inside a project and a dive in host by host, Shodan-style search typed on the Hosts page, CVE matches landing on the constellations while a scan runs (smoke turning to fire), the Findings list in risk order with the request and response that proved a reproduced CVE, the Secrets page where an exposed key checked live is fire with what it can reach and a Copy button and the list exports as SARIF or JSON, the Crypto readiness page with every TLS and SSH service broken today, classical only or post-quantum ready and its CycloneDX CBOM export, and the Sentinels page with one Sentinel on the internet and two inside the network" width="880">
 </p>
 
-<p align="center"><sub>cvENGINE 1.5.1 on demo data.</sub></p>
+<p align="center"><sub>cvENGINE 1.5.3 on demo data.</sub></p>
 
 ---
 
@@ -67,6 +67,15 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
 
+### New in 1.5.3
+
+- **Crypto readiness.** A new Findings tab says, for every TLS terminator and SSH server, whether its cryptography is broken today, classical only or ready for post-quantum key exchange, measured from the group the server really picks for a browser, and exports a CycloneDX cryptographic bill of materials.
+- **Reports that list only what affects you.** This week's most important vulnerabilities, on the Overview and in the weekly email, names only the KEV additions and critical CVEs your own hosts are exposed to, hosts first.
+- **Notices that tell the truth.** The Overview's notices count only real failures, add up, say plainly what is paused and when it resumes, and error messages read as sentences instead of codes.
+- **Leaner AI.** A finding is no longer asked about again and again, each stage asks an OpenAI reasoning model for the effort it needs, prompts reuse the provider's cache, and the AI usage page shows spend against your limits.
+- **A signed feed mirror.** One signed copy of the threat intelligence files and the CVE catalog seed for every install you run, or for an install with no internet access.
+- **Deleting a large project or organization** answers at once and finishes in the background without holding up the Sentinels.
+
 ### New in 1.5.2
 
 - **tl;drCVE write-ups.** A matched CVE that [tl;drCVE](https://tldrcve.com) covers shows its plain-English verdict, scare level and who is affected, and AI triage reads it as a hint.
@@ -89,7 +98,7 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 - **AI spend you can cap.** A monthly or daily dollar budget, and a cheaper bulk model for the high-volume stages.
 - **Safer updates.** The update checks the proxy configuration before it changes anything and puts the previous version back when it fails.
 
-Upgrading from 1.5.1? Press Update; [nothing has to be done by hand](docs/1.5-OPERATOR-NOTES.md#updating-from-151-to-152). Upgrading from 1.5.0? Press Update, then read [what 1.5.1 turns on](docs/1.5-OPERATOR-NOTES.md#updating-from-150-to-151). Upgrading from 1.4.2? Read the [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) and [upgrading to 1.5.0](docs/UPGRADE.md#upgrading-to-150) first: back up, check free disk, clear hand edits in the checkout, and update your Sentinels afterwards. Every change is in the [changelog](CHANGELOG.md).
+Upgrading from 1.5.2 or 1.5.1? Press Update; [nothing has to be done by hand](docs/1.5-OPERATOR-NOTES.md#updating-from-152-to-153). Upgrading from 1.5.0? Press Update, then read [what 1.5.1 turns on](docs/1.5-OPERATOR-NOTES.md#updating-from-150-to-151). Upgrading from 1.4.2? Read the [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) and [upgrading to 1.5.0](docs/UPGRADE.md#upgrading-to-150) first: back up, check free disk, clear hand edits in the checkout, and update your Sentinels afterwards. Every change is in the [changelog](CHANGELOG.md).
 
 ## From domain to verdict
 
@@ -104,7 +113,7 @@ flowchart LR
 1. **Discover.** Point cvENGINE at a domain and it finds the subdomains, addresses and certificates that belong to you, keeps watching certificate transparency, and repeats a deep sweep every week.
 2. **Inventory.** Every host, open port, service, product version, technology, certificate and front page goes into one inventory you can [search like Shodan](docs/SEARCH.md): `port:3389 -host:vpn`, `tech:"apache tomcat" sev:high`. New hosts, opened ports and version changes land on a timeline.
 3. **Assess.** Each host is tested with industry-standard scanners and cvENGINE's own read-only checks, and a CVE is matched to a host only when the product is the same and its version falls inside the affected range.
-4. **Prioritise.** Every CVE is rated [fire, smoke or ice](docs/FIRE-SMOKE-ICE.md) from real exploitation data, each host gets a 0 to 100 score, and AI triage, when you switch it on, sorts findings into confirmed, likely or needs validation. The AI never closes a finding a check proved.
+4. **Prioritize.** Every CVE is rated [fire, smoke or ice](docs/FIRE-SMOKE-ICE.md) from real exploitation data, each host gets a 0 to 100 score, and AI triage, when you switch it on, sorts findings into confirmed, likely or needs validation. The AI never closes a finding a check proved.
 
 Scanning runs where you choose: in the built-in scanner on your server, on [Sentinels](docs/SENTINELS.md) you place elsewhere, or both. The [pipeline](docs/PIPELINE.md) describes every stage.
 
@@ -172,7 +181,7 @@ Only scan systems you own or are authorized to test.
 | Doc | What it covers |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md) | Install, HTTPS, Cloudflare, backups, small hosts |
-| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1 and 1.5.2 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
+| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2 and 1.5.3 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
 | [Sentinels](docs/SENTINELS.md) and [Built-in scanner](docs/BUILTIN-SCANNER.md) | Where every scan runs, scaling out and scanning private networks |
 | [Pipeline](docs/PIPELINE.md) and [Architecture](docs/ARCHITECTURE.md) | How it works, stage by stage |
 | [Search](docs/SEARCH.md), [Situations](docs/SITUATIONS.md) and [Fire, smoke, and ice](docs/FIRE-SMOKE-ICE.md) | Finding what matters, and how CVEs are rated |

@@ -135,7 +135,7 @@ def evaluate_device(device, host, now=None, ports=()):
     stale = _stale_days(device, now)
     if stale is not None and stale >= STALE_DAYS and device.get('online') is not True:
         out.append(_finding(
-            'stale_device', LOW, f'{name}: not seen for {stale} days but still authorised',
+            'stale_device', LOW, f'{name}: not seen for {stale} days but still authorized',
             (f'The control plane last saw this device {stale} days ago and it is still part of the tailnet with a valid node key.',
              f'low: an unused device is attack surface nobody watches; the threshold is {STALE_DAYS} days'),
             f'remove {name} in the admin console if it is retired; deleting the device is what contains it, reimaging does not '
@@ -289,7 +289,7 @@ def evaluate_policy(policy, host, tailnet=''):
         out.append(_finding(
             'tag_owners_broad', MEDIUM, 'Any member can apply tags that carry policy privileges',
             (f'tagOwners lets autogroup:member own {len(tags)} tag{"s" if len(tags) != 1 else ""} ({", ".join(tags[:5])}), so any member can '
-             'enrol a device with that tag and inherit every rule written for it.',
+             'enroll a device with that tag and inherit every rule written for it.',
              'medium: a tag is an identity in the policy; letting every member mint one defeats rules that trust it'),
             'name the people or groups who run those machines as the tag owners instead of autogroup:member.',
             {'tailnet': tailnet, 'tags': tags}, REF_ACL))

@@ -186,6 +186,16 @@ export function impactTone(impact) {
   return impact === "matched" ? "bad" : impact === "product" ? "warn" : "";
 }
 
+/** The first line of a threat item, before any advisory text: how many of the scope's hosts it affects and their names ("On 2 of your hosts (1 confirmed by
+ *  a check): web.example.com, api.example.com, +3 more"). The server lists only items that affect a host, so there is always a count. */
+export function threatHostsLine(t) {
+  const names = ((t && t.hosts) || []).map((h) => h.host).filter(Boolean);
+  const total = Math.max(Number(t && t.host_total) || 0, names.length);
+  const more = total - names.length;
+  const lead = `On ${total} of your host${total === 1 ? "" : "s"}${t && t.confirmed ? ` (${t.confirmed} confirmed by a check)` : ""}`;
+  return names.length ? `${lead}: ${names.join(", ")}${more ? `, +${more} more` : ""}` : lead;
+}
+
 /** The name a new email report starts with: "Weekly report: <scope>", "Monthly report: <scope>". */
 export function defaultName(cadence, scopeName) {
   return `${cadence === "monthly" ? "Monthly" : "Weekly"} report: ${scopeName}`;
