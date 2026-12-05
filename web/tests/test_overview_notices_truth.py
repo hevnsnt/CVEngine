@@ -97,10 +97,26 @@ class ClassificationTests(Base):
         self.assertEqual(errors['state'], 'ok', errors['detail'])
         found = self.check('sentinel_limit_refusals')
         self.assertEqual(found['state'], 'warning')
-        self.assertEqual(found['facts'], {'refused': 52, 'by_kind': {'identity_check': 40, 'web_screenshot': 12}})
-        self.assertIn('52 tasks were handed back because the limit on how many hosts may be scanned is reached', found['detail'])
+        self.assertEqual(found['facts'], {'refused': 52, 'by_kind': {'identity_check': 40, 'web_screenshot': 12},
+                                          'link': {'href': '/cve/sentinels/', 'label': 'To scan them, ask the person who runs your Sentinels to raise the limit'}})
+        self.assertIn('Hosts already counted keep being scanned and nothing is deleted.', found['detail'])
+        self.assertIn('ask the person who runs your Sentinels to raise the limit, or remove hosts you no longer use.', found['detail'])
+        self.assertIn('In the last six hours 52 scan tasks waited for the limit', found['detail'])
         self.assertNotIn('max_addresses', found['detail'])
+        self.assertFalse(re.search('[\u2013\u2014]| \x2d\x2d |\\.\\.', found['detail']))
         self.assertEqual(self.check('sentinel_scope_refusals')['facts']['refused'], 0)
+
+    def test_an_install_names_who_raises_the_host_limit(self):
+        """The notice says what to do and who to ask; an install that sells plans points it at its own page (CVENGINE_HOST_LIMIT_HELP)."""
+        self.tasks(6, 'expired', 'nmap', HOST_LIMIT, agent=False)
+        own = {'text': 'To scan them, ask us to raise your limit.', 'url': 'https://plans.example.com/account/#limit'}
+        with self.settings(CVENGINE_HOST_LIMIT_HELP=own):
+            found = self.check('sentinel_limit_refusals')
+        self.assertEqual(found['facts']['link'], {'href': own['url'], 'label': own['text']})
+        self.assertIn('To scan them, ask us to raise your limit, or remove hosts you no longer use.', found['detail'])
+        for unsafe in ({'text': 'x', 'url': 'javascript:alert(1)'}, {'text': 'x', 'url': '//evil.example.com/'}, {'text': '', 'url': '/ok/'}, 'text'):
+            with self.settings(CVENGINE_HOST_LIMIT_HELP=unsafe):
+                self.assertEqual(reviewer.host_limit_help()[1], '/cve/sentinels/')
 
     def test_a_few_host_limit_refusals_beside_failures_are_said_apart(self):
         self.tasks(3, 'expired', 'identity_check', HOST_LIMIT, agent=False)

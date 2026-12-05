@@ -1237,16 +1237,30 @@ def _waited_count(since):
     return SentinelTask.objects.filter(sentinel_broker.waiting_q() | sentinel_broker.busy_refusal_q(), finished_at__gte=since).count()
 
 
-def limit_refusal_text(total, by_kind):
-    """The detail of ``sentinel_limit_refusals``: how many tasks were handed back for the host limit, of which kinds, and what it means."""
+def host_limit_help():
+    """``(text, url)``: what to do when the host limit is reached and who to ask. An install can name its own (``settings.CVENGINE_HOST_LIMIT_HELP``,
+    a dict with ``text`` and ``url``, a relative path or an https address); by default it is the Sentinels page, since the limit is set where the
+    Sentinels that enforce it are run."""
+    from django.conf import settings
+    own = getattr(settings, 'CVENGINE_HOST_LIMIT_HELP', None)
+    if isinstance(own, dict) and own.get('text') and isinstance(own.get('url'), str) and re.match(r'^(?:/(?!/)|https://)', own['url']):
+        return str(own['text'])[:160], own['url'][:300]
+    return 'To scan them, ask the person who runs your Sentinels to raise the limit', '/cve/sentinels/'
+
+
+def limit_refusal_text(total, by_kind, help_text=None):
+    """The detail of ``sentinel_limit_refusals``: what happens to the hosts (the counted ones keep being scanned, nothing is deleted, new ones
+    wait), what to do and who to ask (``host_limit_help``), then how many tasks waited in six hours and of which kinds."""
     from agentapi import sentinel_policy
+    if help_text is None:
+        help_text = host_limit_help()[0]
     kinds = ', '.join(f"{r['n']:,} {sentinel_policy.label(r['kind'])}" for r in by_kind[:5])
     more = sum(r['n'] for r in by_kind[5:])
     if more:
         kinds += f', {more:,} of other kinds'
-    return (f'In the last six hours {total:,} task{"s" if total != 1 else ""} were handed back because the limit on how many hosts may be scanned is '
-            f'reached ({kinds}). The hosts already counted are scanned as usual; a host past the limit is not scanned until the limit is raised '
-            'where it is set (the plan) or hosts no longer in use leave the count. This is not a Sentinel failure and is not counted as one.')
+    return ('This server has reached its host limit, so new hosts are waiting to be scanned. Hosts already counted keep being scanned and '
+            f'nothing is deleted. {help_text.rstrip(".")}, or remove hosts you no longer use. In the last six hours {total:,} '
+            f'scan task{"s" if total != 1 else ""} waited for the limit ({kinds}). This is not a Sentinel failure.')
 
 
 def failure_text(bad, failed_total, completed, live, restart_cut=0, scope_refused=0, waited=0, other_done=None, limit_refused=0):
@@ -1439,8 +1453,10 @@ def ops_checks(now=None, templates_release=None, _out=None):
     limited = list(limit_rows.values('kind').annotate(n=Count('id')).order_by('-n', 'kind'))
     limited_total = sum(r['n'] for r in limited)
     if limited_total >= SENTINEL_FAILED_PROBLEM:
-        checks.append(_check('sentinel_limit_refusals', 'warning', 'The host limit is reached', limit_refusal_text(limited_total, limited),
-                             {'refused': limited_total, 'by_kind': {r['kind']: r['n'] for r in limited}}, severity='warning'))
+        limit_text, limit_url = host_limit_help()
+        checks.append(_check('sentinel_limit_refusals', 'warning', 'New hosts are waiting for the host limit', limit_refusal_text(limited_total, limited, limit_text),
+                             {'refused': limited_total, 'by_kind': {r['kind']: r['n'] for r in limited}, 'link': {'href': limit_url, 'label': limit_text}},
+                             severity='warning'))
     else:
         checks.append(_check('sentinel_limit_refusals', 'ok', 'No task was refused for the host limit', '', {'refused': limited_total}))
     # tasks that expired only because every Sentinel slot was busy: the targets stay due and are asked again, so a note, never a failure
