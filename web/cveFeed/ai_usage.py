@@ -75,32 +75,56 @@ def cache_read_share(totals):
 COST_ROWS_MAX = 1000  # rows of ``cost_by_stage_day`` the usage API sends at most (30 days of 13 stages and 2 models is about 320)
 
 
-def cost_by_stage_day(days=7, provider='anthropic', rates=None, limit=None):
-    """The cost view: one row per (day, stage, model) of the ledger, newest day first: calls, failed calls, input, output, cache-read and
-    cache-write tokens, ``cache_read_share`` and ``list_usd`` at the price entered on the usage page (None when there is none). Only calls
-    with token counts are priced; ``unpriced_calls`` counts the rest. Read-only; one grouped query. ``rates``: every ``AIPriceRate`` by
+def _fresh_input(provider, totals):
+    """``totals`` with ``input`` holding only the input that was not read from the cache: OpenAI's prompt_tokens counts the cached tokens too,
+    Anthropic's input_tokens does not."""
+    if provider == 'anthropic':
+        return totals
+    return {**totals, 'input': max(0, (totals['input'] or 0) - (totals['cache_read'] or 0))}
+
+
+FLEX_FACTOR = Decimal('0.5')  # a call the provider billed at its Flex tier costs half the listed rates (OpenAI and Azure OpenAI)
+
+
+def cost_by_stage_day(days=7, provider=None, rates=None, limit=None):
+    """The cost view: one row per (day, stage, provider, model) of the ledger, newest day first: calls, failed calls, input, output, reasoning,
+    cache-read and cache-write tokens, ``cache_read_share`` and ``list_usd`` at the price entered on the usage page (None when there is none),
+    with a call the provider billed at its Flex tier priced at half. Every provider is shown (``provider`` limits it to one). Only calls with
+    token counts are priced; ``unpriced_calls`` counts the rest. Read-only; one grouped query. ``rates``: every ``AIPriceRate`` by
     ``(provider, model)`` when the caller already read them. ``limit``: at most this many rows, the newest days first."""
     from cveFeed.models import AIPriceRate, AIUsage
 
     cutoff = timezone.now() - timedelta(days=days)
-    db_rates = rates if rates is not None else {(r.provider, r.model): r for r in AIPriceRate.objects.filter(provider=provider)}
-    grouped = (AIUsage.objects.filter(provider=provider, started_at__gte=cutoff)
-               .annotate(day=TruncDate('started_at')).values('day', 'stage', 'model', 'actual_model')
+    if rates is None:
+        stored = AIPriceRate.objects.all() if provider is None else AIPriceRate.objects.filter(provider=provider)
+        rates = {(r.provider, r.model): r for r in stored}
+    ledger = AIUsage.objects.filter(started_at__gte=cutoff)
+    if provider is not None:
+        ledger = ledger.filter(provider=provider)
+    flex = Q(service_tier='flex')
+    grouped = (ledger.annotate(day=TruncDate('started_at')).values('day', 'stage', 'provider', 'model', 'actual_model')
                .annotate(calls=Count('id'), failed=Count('id', filter=Q(status='failed')),
                          missing=Count('id', filter=Q(input_tokens__isnull=True) | Q(output_tokens__isnull=True)),
-                         input=Sum('input_tokens'), output=Sum('output_tokens'),
-                         cache_read=Sum('cache_read_tokens'), cache_write=Sum('cache_write_tokens'))
-               .order_by('-day', 'stage', 'model', 'actual_model'))
+                         input=Sum('input_tokens'), output=Sum('output_tokens'), reasoning=Sum('reasoning_tokens'),
+                         cache_read=Sum('cache_read_tokens'), cache_write=Sum('cache_write_tokens'),
+                         flex_calls=Count('id', filter=flex), flex_input=Sum('input_tokens', filter=flex), flex_output=Sum('output_tokens', filter=flex),
+                         flex_cache_read=Sum('cache_read_tokens', filter=flex), flex_cache_write=Sum('cache_write_tokens', filter=flex))
+               .order_by('-day', 'stage', 'provider', 'model', 'actual_model'))
     if limit is not None:
         grouped = grouped[:limit]
     rows = []
     for g in grouped:
         model = g['actual_model'] or g['model']
-        price = _price_for(provider, model, db_rates)
-        rows.append({'day': _iso(g['day']), 'stage': g['stage'], 'model': model, 'calls': g['calls'], 'failed': g['failed'],
-                     'input_tokens': g['input'] or 0, 'output_tokens': g['output'] or 0, 'cache_read_tokens': g['cache_read'] or 0,
-                     'cache_write_tokens': g['cache_write'] or 0, 'cache_read_share': cache_read_share(g),
-                     'list_usd': price_row(g, price), 'unpriced_calls': g['missing']})
+        price = _price_for(g['provider'], model, rates) or (_price_for(g['provider'], g['model'], rates) if g['actual_model'] else None)
+        listed = price_row(_fresh_input(g['provider'], g), price)
+        if listed is not None and g['flex_calls']:
+            flex_part = price_row(_fresh_input(g['provider'], {'input': g['flex_input'], 'output': g['flex_output'], 'cache_read': g['flex_cache_read'],
+                                                               'cache_write': g['flex_cache_write']}), price) or '0'
+            listed = str((Decimal(listed) - Decimal(flex_part) * (1 - FLEX_FACTOR)).quantize(Decimal('0.000001')))
+        rows.append({'day': _iso(g['day']), 'stage': g['stage'], 'provider': g['provider'], 'model': model, 'calls': g['calls'], 'failed': g['failed'],
+                     'input_tokens': g['input'] or 0, 'output_tokens': g['output'] or 0, 'reasoning_tokens': g['reasoning'] or 0,
+                     'cache_read_tokens': g['cache_read'] or 0, 'cache_write_tokens': g['cache_write'] or 0, 'flex_calls': g['flex_calls'],
+                     'cache_read_share': cache_read_share(g), 'list_usd': listed, 'unpriced_calls': g['missing']})
     return rows
 
 
@@ -203,7 +227,7 @@ def snapshot(days=7, with_cost=True):
     extra['budget'] = ({key: current[key] for key in ('monthly_usd', 'daily_usd', 'month_spent_usd', 'day_spent_usd', 'reached', 'warn', 'resumes', 'line')}
                        if current and current['line'] else None)
     if with_cost:
-        rows = cost_by_stage_day(days, rates={key: rate for key, rate in rates.items() if key[0] == 'anthropic'}, limit=COST_ROWS_MAX + 1)
+        rows = cost_by_stage_day(days, rates=rates, limit=COST_ROWS_MAX + 1)  # every provider: earlier versions left out OpenAI and gateway installs
         extra.update(cost_by_stage_day=rows[:COST_ROWS_MAX], cost_by_stage_day_has_more=len(rows) > COST_ROWS_MAX)
     return {'connected': bool(cfg and cfg.enabled), 'provider': cfg.provider if cfg else None,
             'configured_model': cfg.model or None if cfg else None,

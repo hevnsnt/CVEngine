@@ -239,7 +239,11 @@ class ReasoningRequestTests(unittest.TestCase):
 		self.assertEqual(self.extra('openai', 'high', 'gpt-5', call='vision'), {'reasoning_effort': 'high'})
 		for model in ('gpt-4o', 'o1-mini', 'gpt-5-chat-latest', 'deepseek-reasoner'):
 			self.assertEqual(self.extra('openai', 'high', model), {}, model)
-		self.assertEqual(self.extra('openai', 'off', 'gpt-5.4-nano'), {})  # cannot be switched off from here: nothing is sent, and it is logged
+		self.assertEqual(self.extra('openai', 'off', 'gpt-5.4-nano'), {'reasoning_effort': 'none'})  # gpt-5.1 and later: none
+		self.assertEqual(self.extra('openai', 'off', 'gpt-6-luna'), {'reasoning_effort': 'none'})
+		self.assertEqual(self.extra('openai', 'off', 'gpt-5-mini'), {'reasoning_effort': 'minimal'})  # the first gpt-5 models: minimal
+		self.assertEqual(self.extra('openai', 'off', 'o3'), {})  # the o-series cannot be switched off: nothing is sent, and it is logged
+		self.assertEqual(self.extra('openai', 'low', 'gpt-6-luna'), {'reasoning_effort': 'low'})
 
 	def test_openai_behind_a_proxy_still_follows_the_model_name(self):
 		self.assertEqual(self.extra('openai', 'low', 'o3', base='https://proxy.example.test/v1'), {'reasoning_effort': 'low'})

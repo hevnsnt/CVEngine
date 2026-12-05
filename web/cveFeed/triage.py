@@ -316,6 +316,32 @@ def version_unknown_outcome(java_unknown=False, runtime_unknown=False, bundled_i
             'validation_notes': [], 'invalid_output': False}
 
 
+# An informational scanner template that only records what the scanner saw (a version, a header, a certificate detail, a service), with no CVE: the
+# matcher firing is the whole of the evidence and the rating is information, so a model has nothing to decide. Its stored answer is reached by
+# rule, the same for every host (``deterministic-policy``), and no provider call is made. CVENGINE_TRIAGE_INFO_RULE=off asks the model again.
+INFO_TEMPLATE_REASON = ('An informational scanner template: it records what the scan saw on this host (a version, a header, a certificate '
+                        'detail or a service) and it matched here. It reports a fact, not a flaw, so it is kept at information without an AI review.')
+
+
+def info_rule_on():
+    import os
+    return os.environ.get('CVENGINE_TRIAGE_INFO_RULE', '').strip().lower() not in ('off', '0', 'false', 'no')
+
+
+def info_template(d):
+    """Whether description ``d`` is an informational scanner template with no CVE (``INFO_TEMPLATE_REASON``)."""
+    if d.get('kind') != 'nuclei' or not info_rule_on():
+        return False
+    facts, payload = d.get('facts') or {}, d.get('payload') or {}
+    return (facts.get('severity') or 0) == 0 and facts.get('source') != 'nuclei-cve' and not payload.get('cve_ids')
+
+
+def info_template_outcome():
+    """The stored answer of an informational template (``info_template``): likely, at its own severity. Not a model answer."""
+    return {'classification': 'likely', 'reason': INFO_TEMPLATE_REASON, 'model_classification': '', 'model_reason': '', 'overridden': False,
+            'impact': '', 'severity_adjust': 0, 'severity_reason': '', 'remediation': '', 'validation_notes': [], 'invalid_output': False}
+
+
 def adjusted_severity(base, adjust, has_hard_evidence):
     """The severity (0 info .. 4 critical) after the model's bounded step. One step at most; never above critical; a finding with hard
     evidence is never moved below medium (or below where it already was, when that is lower)."""
@@ -2026,6 +2052,39 @@ def _released(row, classification, held):
     return was_held and classification not in ('needs_validation', *CLOSING)
 
 
+def share_siblings_on():
+    import os
+    return os.environ.get('CVENGINE_TRIAGE_SHARE_SIBLINGS', '').strip().lower() not in ('off', '0', 'false', 'no')
+
+
+def sibling_verdict(kind, group, matches):
+    """A model answer this group of scanner findings may take instead of asking again: one reached in the last ``TWIN_WINDOW`` for a finding of
+    the same project and kind on ANOTHER host with the same asset evidence (``evidence_key``: the template or module, its matcher, rating and what
+    it extracted; never the host or the path and text its prompt showed), that does not close or lower (``CLOSING``: a closing answer is still
+    reached on each host's own evidence) and that every row of the group may take (``answer_reusable``). One indexed read
+    (``triage_proj_kind_evkey_idx``). None when there is none, when a row asked for a fresh review, and for a CVE match: its question is the
+    host's own context by design (``bind_host_text``, ``attach_host_context``), so a host whose context changed is asked again, never handed
+    another host's answer. The same host is never its own sibling either: a new signature there means what the model would be shown changed."""
+    from cveFeed.models import Triage, TriageVerdict
+    if not share_siblings_on() or kind == 'cve_match':
+        return None
+    row, d = group[0]
+    key = d.get('evidence_key') or row.evidence_key
+    if not key or any(r.review_nonce for r, _ in group):
+        return None
+    found = (Triage.objects.filter(project_id=row.project_id, kind=kind, evidence_key=key, status='triaged', verdict__isnull=False,
+                                   verdict__invalid_output=False, verdict__created_at__gte=timezone.now() - TWIN_WINDOW)
+             .exclude(host__in={r.host for r, _ in group}).exclude(verdict__classification__in=CLOSING).exclude(verdict__model__startswith='deterministic')
+             .order_by('-verdict__created_at').values_list('verdict_id', flat=True).first())
+    verdict = TriageVerdict.objects.filter(pk=found).first() if found else None
+    if verdict is None:
+        return None
+    for r, rd in group:
+        if not answer_reusable(verdict, r, rd, matches.get(r.match_id) if r.match_id else None):
+            return None
+    return verdict
+
+
 def _apply(verdict, group, released=None, asked=None):
     """Give every row of one signature group the verdict. A row a validation hit already confirmed keeps confirmed. A row of another project
     than the one the answer was reached in gets its classification with ``SHARED_REASON``, never the model's words. A closing verdict
@@ -2591,6 +2650,13 @@ def run_triage(pairs, provider=False, scan_id=None):
                                                                                     bool(group[0][1]['facts'].get('windows_patch_unknown'))),
                                                   'deterministic-policy',
                                                   (group[0][0].project_id, group[0][0].host))
+        if verdict is None and info_template(group[0][1]):
+            # an informational template: decided by rule, once for every host (no provider call, no budget)
+            verdict = known[key] = _store_verdict(key[0], key[1], info_template_outcome(), 'deterministic-policy',
+                                                  (group[0][0].project_id, group[0][0].host))
+        if verdict is None:
+            # the same asset evidence was already answered on another host of the project: its answer is copied, not asked again
+            verdict = sibling_verdict(key[0], group, matches)
         if verdict is not None:
             stats['cached'] += len(group)
             applied += _apply(verdict, group, released)
