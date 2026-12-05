@@ -3,14 +3,14 @@
 Every row of the project follows it and nothing of it stays keyed to the old organization; another project of the old organization is untouched;
 access changes exactly as tenancy says (organization members lose or gain it, project members keep it); a name the new organization already uses
 is refused with a plain sentence; a failure part way rolls everything back; the move is in the audit log of both organizations; and a large
-project moves in a bounded number of statements.
+project moves in a bounded number of statements that read a number of rows linear in its size, even when the planner's statistics are stale.
 """
 import json
 import time
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, connection, transaction
 from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext
 
@@ -252,7 +252,7 @@ class SideEffectTests(Base):
         self.assertEqual(ExcludedAddress.objects.filter(org=self.org_a).count(), 2)
 
 
-class LargeProjectTests(Base):
+class LargeBase(Base):
     def grow(self, hosts):
         scan = self.a1_scans[0]
         subs = Subdomain.objects.bulk_create([Subdomain(target_domain=self.target, scan_history=scan, name=f'h{i}.one.test') for i in range(hosts)])
@@ -269,18 +269,25 @@ class LargeProjectTests(Base):
         return twins
 
     def statements(self):
+        """``(statements, seconds, rows read, response, SQL)`` of one move."""
+        read = rows_read()
         with CaptureQueriesContext(connection) as ctx:
             started = time.monotonic()
             status, out = self.move()
+        took = time.monotonic() - started
         self.assertEqual(status, 200, out)
-        return len(ctx.captured_queries), time.monotonic() - started, out
+        return len(ctx.captured_queries), took, rows_read() - read, out, [q['sql'] for q in ctx.captured_queries]
+
+
+class LargeProjectTests(LargeBase):
 
     def test_thousands_of_findings_move_in_a_bounded_number_of_statements(self):
         self.grow(1200)  # 3,600 findings and 1,200 addresses: 600 shared (copied), 300 already in B (merged), 300 only its own (moved)
         self.assertGreater(Vulnerability._base_manager.filter(target_domain__project=self.a1).count(), 3000)
-        count, took, out = self.statements()
+        count, took, read, out, _sql = self.statements()
         self.assertEqual((out['moved'], out['copied'], out['merged']), (300, 600, 300))
         self.assertLess(count, 120, 'statements grow with batches of 500 addresses, never with hosts or findings')
+        self.assertLess(read, ROWS_PER_HOST * 1200, 'rows read grow with the hosts, not with their square')
         self.assertLess(took, 60)
         self.assertEqual(set(IpAddress._base_manager.filter(ip_addresses__in=self.hosts(self.a1)).values_list('org_id', flat=True)), {self.org_b.pk})
         self.assertEqual(Port._base_manager.filter(ip_address__org=self.org_b, ip_address__address__startswith='10.').count(), 1200)
@@ -289,5 +296,68 @@ class LargeProjectTests(Base):
         self.grow(40)
         Vulnerability.objects.bulk_create([Vulnerability(name='G', severity=1, target_domain=self.target, scan_history=self.a1_scans[0],
                                                          http_url=f'https://one.test/{n}') for n in range(2000)])
-        small, _, _ = self.statements()
+        small, _, _, _, _ = self.statements()
         self.assertLess(small, 60)
+
+
+# Rows a move may read per host of the project: about 15 when the planner's statistics are current or stale (each table read once by its keys,
+# plus one read per batch of 500 addresses); a plan whose cost grows with the square of the links reads millions for 1,200 hosts.
+ROWS_PER_HOST = 100
+HOST_TABLES = ('startScan_ipaddress', 'startScan_subdomain', 'startScan_subdomain_ip_addresses', 'startScan_port', 'startScan_ipaddress_ports',
+               'startScan_ipaddress_ip_subscan_ids', 'startScan_subscan', 'startScan_scanhistory', 'targetApp_domain')
+
+
+def rows_read():
+    """Rows this transaction has read so far, over every table (sequential and index reads): the same on any machine, unlike a time."""
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0) FROM pg_stat_xact_user_tables')
+        return int(cursor.fetchone()[0])
+
+
+class StaleStatisticsTests(LargeBase):
+    """The CI stall and the risk on a real server: a project loaded in bulk before autovacuum analyzes the new rows. The planner then
+    takes the host tables for nearly empty, and a join or correlated subquery over them becomes nested loops whose cost grows with the square
+    of the project's links (30 minutes on a CI runner for 1,200 hosts; far past the statement timeout for a project with tens of thousands of
+    host rows). The statistics are set to that state on purpose here, so the test does not depend on which tests ran before it."""
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()  # the rows are rolled back; the statistics this class wrote are not, so they are taken again from what is left
+        with connection.cursor() as cursor:
+            for table in HOST_TABLES:
+                cursor.execute(f'VACUUM ANALYZE "{table}"')
+
+    def stale(self, hosts):
+        """Statistics taken while the tables held only dead rows of an earlier load, then the real load on top of them."""
+        class Undo(Exception):
+            pass
+        try:
+            with transaction.atomic():
+                self.grow(hosts)
+                raise Undo
+        except Undo:
+            pass
+        with connection.cursor() as cursor:
+            for table in HOST_TABLES:
+                cursor.execute(f'ANALYZE "{table}"')
+        self.grow(hosts)
+
+    def test_a_large_move_reads_rows_linear_in_its_size_when_the_statistics_are_stale(self):
+        self.stale(1200)
+        count, took, read, out, sql = self.statements()
+        self.assertEqual((out['moved'], out['copied'], out['merged']), (300, 600, 300))
+        self.assertLess(count, 120)
+        self.assertLess(read, ROWS_PER_HOST * 1200, 'rows read grow with the hosts, not with their square')
+        self.assertLess(took, 60)
+        self.assertEqual(set(IpAddress._base_manager.filter(ip_addresses__in=self.hosts(self.a1)).values_list('org_id', flat=True)), {self.org_b.pk})
+
+    def test_no_statement_of_a_move_joins_the_host_tables(self):
+        """Each statement over a host table reads that one table by a list of keys, so its plan cannot turn into nested loops."""
+        self.grow(40)
+        _count, _took, _read, _out, sql = self.statements()
+        host = [q for q in sql if any(f'"{t}"' in q for t in HOST_TABLES)]
+        self.assertTrue(host)
+        for q in host:
+            self.assertNotIn(' JOIN ', q)
+            self.assertNotIn('EXISTS', q)
+            self.assertLessEqual(q.count('SELECT'), 1, q)
