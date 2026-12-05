@@ -118,7 +118,7 @@ jobs:
       - name: Install application dependencies
         run: |
           sed '/^psycopg2==/d' web/requirements.txt > "$RUNNER_TEMP/cvengine-ci-requirements.txt"
-          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.11 tblib==3.2.2 jsonschema==4.26.0  # jsonschema checks the Sentinel result contract (cvengine_scanner/contract/sentinel_contract.json, from the installed scanner library) in the tests; tblib lets a failure in a parallel test worker show its real traceback
+          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.13 tblib==3.2.2 jsonschema==4.26.0  # jsonschema checks the Sentinel result contract (cvengine_scanner/contract/sentinel_contract.json, from the installed scanner library) in the tests; tblib lets a failure in a parallel test worker show its real traceback
       - name: No model change without its migration
         if: matrix.shard == 1
         working-directory: web
@@ -247,7 +247,7 @@ jobs:
       - name: Install application dependencies and the browser
         run: |
           sed '/^psycopg2==/d' web/requirements.txt > "$RUNNER_TEMP/cvengine-ci-requirements.txt"
-          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.11 tblib==3.2.2 jsonschema==4.26.0 playwright==1.64.1
+          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.13 tblib==3.2.2 jsonschema==4.26.0 playwright==1.65.3
           python -m playwright install --with-deps chromium
       - name: Migrate
         working-directory: web
