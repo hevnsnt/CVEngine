@@ -12,6 +12,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Changed
 
+- **The documentation covers this release.** docs/UPGRADE.md has its own section for updating from 1.5.2, with what the one migration means after a rollback and how to roll back; the 1.5 operator notes and the README say what is new, and the audit actions of a background deletion (`project.delete.start`, `org.delete.start`) are listed in docs/TENANCY.md.
 - **CI actions at their newest releases, still pinned by commit.** actions/checkout 7.0.1, actions/setup-python 7.1.0, actions/upload-artifact 7.0.2, docker/build-push-action 7.4.0, docker/metadata-action 6.2.0, docker/setup-buildx-action 4.4.1, docker/login-action 4.8.0 and github/codeql-action 4.39.5. They run on Node.js 24; checkout 7 also refuses to check out fork code in `pull_request_target` and `workflow_run` jobs, which no workflow here uses.
 - **The Tailscale sidecar runs Tailscale 1.106.4 (was 1.104.7).** Its WireGuard handshakes with peers on 1.106 or later add ML-KEM-768, which protects the tunnel against traffic recorded now and decrypted later, and Linux throughput with several peers improves. The security bulletins fixed since 1.104.7 (TS-2026-019) concern the Kubernetes operator, which the sidecar does not run. `TAILSCALE_IMAGE` in `.env` still overrides the tag.
 

@@ -8,6 +8,45 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.2 to 1.5.3
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- pulls the built-in scanner image of Sentinel v1.5.1 (pinned by digest, as before) and recreates the scanner;
+- rebuilds the application on the current Ubuntu 26.04 base image and the AI reviewer on `python:3.14-slim-trixie`, and recreates the Tailscale sidecar on Tailscale 1.106.4 where the `tailscale` profile is on;
+- runs one migration, `dashboard` 0043, after a database dump: a nullable column, nothing rewritten ([what it does](#what-the-153-migration-does)).
+
+**What changes for you after the update.**
+
+- **Crypto readiness**, a new tab under Findings, says for every TLS terminator and SSH server whether its cryptography is broken today, classical only, or ready for post-quantum key exchange, and exports the list as CSV, JSON or a CycloneDX cryptographic bill of materials ([CRYPTO-READINESS.md](CRYPTO-READINESS.md)). A Sentinel of result contract 15 (v1.5.1, the built-in scanner after the update) measures which key exchange a server picks; an internet-facing service that picks a classical one gets one low planning finding (`pqc_kex_classical`) per TLS terminator or SSH server, which never counts as actionable. An older Sentinel's endpoints read not measured.
+- **This week's most important vulnerabilities** (the Overview, the weekly and monthly email, the Email reports tab and `GET reporting/threats`) lists only what affects the hosts of the project or organization you are viewing ([REPORTING.md](REPORTING.md#the-most-important-vulnerabilities)).
+- **Deleting a project or organization** answers at once and finishes in the background in small batches; the audit log records `project.delete.start` (or `org.delete.start`) when it is asked for and `project.delete` (or `org.delete`) when the rows are gone ([TENANCY.md](TENANCY.md)).
+- **AI requests to an OpenAI GPT-5 or o-series model** name a reasoning effort per stage, with a reply limit, when no reasoning level is set; `CVENGINE_AI_STAGE_REASONING=off` restores the old requests ([CONFIGURATION.md](CONFIGURATION.md)). The AI usage page shows the spend against the daily and monthly limits in force.
+- **A signed feed mirror** can serve the threat intelligence files and the CVE catalog seed (`CVENGINE_FEED_MIRROR`, [PIPELINE.md](PIPELINE.md#a-signed-feed-mirror)); nothing changes until it is set.
+- **Export all hosts** can write the cvENGINE format, which another cvENGINE reads in Add targets ([AGENT-API.md](AGENT-API.md#the-cvengine-format)).
+- **Error messages** show the server's own sentence instead of an internal code.
+
+**Sentinels.** Update your external Sentinels to v1.5.1 from the Sentinels page after the server, so their TLS audits measure the key exchange the crypto readiness tab reads. An older one keeps working.
+
+A 1.5.1 install updates straight to 1.5.3 and gets [Upgrading from 1.5.1 to 1.5.2](#upgrading-from-151-to-152) in the same run; a 1.5.0 install also gets [Upgrading from 1.5.0 to 1.5.1](#upgrading-from-150-to-151).
+
+### What the 1.5.3 migration does
+
+| Migration | What it does | On 1.5.2 after a rollback |
+| --- | --- | --- |
+| `dashboard` 0043 | Adds the nullable `deleting_at` column to projects and organizations: the time a background deletion started. No row is rewritten. | Harmless: 1.5.2 ignores the column. A project or organization still being deleted shows again with the rows not yet removed, and deleting it again on 1.5.3 finishes it. A deletion message still queued is an "unregistered task" error in the worker log, once. |
+
+### Rolling back to 1.5.2
+
+Set **Settings, Updates** to Manual first, then build v1.5.2 again from its tag:
+
+```bash
+git checkout v1.5.2
+env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
+```
+
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). The migration stays applied, as the table above says, and 1.5.2 shows no crypto readiness tab. The only complete way back is the dump the update took before it migrated.
+
 ## Upgrading from 1.5.1 to 1.5.2
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it; it runs no migration, and the built-in scanner keeps Sentinel v1.5.0 (the same pin and image digest as 1.5.1), so it is not pulled again.
