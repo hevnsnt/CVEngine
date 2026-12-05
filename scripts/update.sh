@@ -29,6 +29,8 @@
 #   CVENGINE_COMPOSE_ENV_FILE      Compose --env-file, for example .env.production
 #   CVENGINE_COMPOSE_PROJECT       Compose project name (-p)
 #   CVENGINE_UPDATE_DRAIN_SECONDS  Longest wait for active tasks, 1 to 10800 (default 10800)
+#   CVENGINE_UPDATE_RESTARTABLE_TASKS  Active tasks the drain does not wait for; the worker stop ends them and they resume from their
+#                                  watermark (default recover_cve_feed_window,backfill_cve_now_feed)
 #   CVENGINE_UPDATE_READY_SECONDS  Longest wait for readiness, 1 to 900 (default 600)
 #   CVENGINE_UPDATE_POLL_SECONDS   Pause between checks while waiting, in seconds (default 5; the tests use a shorter one)
 #   CVENGINE_UPDATE_STOP_SCANS=1   Same as --stop-scans
@@ -714,6 +716,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 drain_seconds=${CVENGINE_UPDATE_DRAIN_SECONDS:-$(setting CVENGINE_UPDATE_DRAIN_SECONDS)}
 drain_seconds=${drain_seconds:-10800}
+# Tasks the drain does not wait for (comma separated task names): long maintenance walks that resume from their own watermark. The first CVE
+# catalog fill of a new install runs for hours, and waiting for it kept scans stopped that long.
+export CVENGINE_UPDATE_RESTARTABLE_TASKS=${CVENGINE_UPDATE_RESTARTABLE_TASKS:-recover_cve_feed_window,backfill_cve_now_feed}
 [[ $drain_seconds =~ ^[0-9]+$ ]] && (( drain_seconds >= 1 && drain_seconds <= 10800 )) ||
     die 'CVENGINE_UPDATE_DRAIN_SECONDS must be from 1 to 10800.'
 # checked now, before anything is paused or migrated; it is only used once the new containers start
@@ -799,10 +804,15 @@ try:
     consuming = [(name, q.get("name")) for name in expected for q in queues[name] if isinstance(q, dict) and q.get("name")]
     if consuming:
         print("CONSUMING|" + " ".join(clean(name) + "|" + clean(queue) for name, queue in consuming)); sys.exit(0)
-    counts = [sum(len(part[name]) for name in expected) for part in (active, reserved, scheduled)]
-    names = sorted({str(task.get("name", "unknown")) for part in (active, reserved, scheduled)
-                    for name in expected for task in part[name] if isinstance(task, dict)})
-    names = ["".join(c for c in name if c.isalnum() or c in "_.-")[:80] for name in names[:6]]
+    # A restartable task (CVENGINE_UPDATE_RESTARTABLE_TASKS) keeps a watermark and continues from it on its next run, so the drain does not wait
+    # for it: the worker stop below ends it, and Beat queues it again after the update. Only an active one is skipped; reserved and scheduled count.
+    import os
+    restartable = set(filter(None, os.environ.get("CVENGINE_UPDATE_RESTARTABLE_TASKS", "").split(",")))
+    waits = lambda task: not (isinstance(task, dict) and task.get("name") in restartable)
+    counts = [sum(len([t for t in part[name] if part is not active or waits(t)]) for name in expected) for part in (active, reserved, scheduled)]
+    names = sorted({str(task.get("name", "unknown")) + ("(restartable)" if part is active and not waits(task) else "")
+                    for part in (active, reserved, scheduled) for name in expected for task in part[name] if isinstance(task, dict)})
+    names = ["".join(c for c in name if c.isalnum() or c in "_.-()")[:92] for name in names[:6]]
     print("|".join(["COUNTS", *(str(count) for count in counts), ",".join(names)]))
 except (ValueError, TypeError, KeyError):
     sys.exit(1)
