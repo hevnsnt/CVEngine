@@ -25,6 +25,10 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 - **A signed feed mirror** can serve the threat intelligence files and the CVE catalog seed (`CVENGINE_FEED_MIRROR`, [PIPELINE.md](PIPELINE.md#a-signed-feed-mirror)); nothing changes until it is set.
 - **Export all hosts** can write the cvENGINE format, which another cvENGINE reads in Add targets ([AGENT-API.md](AGENT-API.md#the-cvengine-format)).
 - **Error messages** show the server's own sentence instead of an internal code.
+- **Emergency emails** go out only for a finding that is confirmed by hard evidence, is not hygiene, and is a real, immediate risk; everything else goes to the Overview and the weekly report. The email names the action in its subject, and its link opens the finding after sign-in ([NOTIFICATIONS.md](NOTIFICATIONS.md#emergency-emails)).
+- **A host that answers on every port** (a CDN edge, for example) gets one note that its open ports are not trusted, and a Telnet, FTP or r-services finding there needs the service's own greeting. Findings raised there before close at the next check with that reason.
+- **A host limit refusal** is its own warning (`sentinel_limit_refusals`) instead of a Sentinel failure. It says that the hosts already counted keep being scanned and nothing is deleted, that new hosts wait, and who can raise the limit (by default the Sentinels page; the `CVENGINE_HOST_LIMIT_HELP` Django setting names another, [AI-REVIEWER.md](AI-REVIEWER.md#operations-check-in-detail)).
+- **A project can move to another organization** from Administration, Projects, in one transaction and recorded in both audit logs ([TENANCY.md](TENANCY.md#moving-a-project-to-another-organization)). This adds no migration.
 
 **Sentinels.** Update your external Sentinels to v1.5.1 from the Sentinels page after the server, so their TLS audits measure the key exchange the crypto readiness tab reads. An older one keeps working.
 
