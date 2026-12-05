@@ -528,6 +528,27 @@ class ManualUpdateTests(UpdateScriptCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(' start celery-beat' in c for c in self.calls()))
 
+    def test_restartable_feed_walk_does_not_hold_the_drain(self):
+        # the first CVE catalog fill of a new install runs for hours; the drain leaves it to the worker stop instead of waiting
+        (self.stub / 'active').write_text('{' + ','.join(
+            f'"{name}@local":[' + ('{"id":"walk","name":"recover_cve_feed_window"}' if name == 'cve_feed_worker' else '') + ']'
+            for name in ('discovery_worker', 'cve_feed_worker', 'validation_priority_worker', 'classic_worker')) + '}')
+        (self.stub / 'persistent_active').touch()
+        result = self.run_update(CVENGINE_UPDATE_DRAIN_SECONDS='5')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('recover_cve_feed_window(restartable)', result.stdout)
+        self.assertTrue(any(' stop -t 60 celery' in c for c in self.calls()))
+
+    def test_a_task_outside_the_restartable_list_still_holds_the_drain(self):
+        (self.stub / 'active').write_text('{' + ','.join(
+            f'"{name}@local":[' + ('{"id":"walk","name":"recover_cve_feed_window"}' if name == 'cve_feed_worker' else '') + ']'
+            for name in ('discovery_worker', 'cve_feed_worker', 'validation_priority_worker', 'classic_worker')) + '}')
+        (self.stub / 'persistent_active').touch()
+        result = self.run_update(CVENGINE_UPDATE_DRAIN_SECONDS='5', CVENGINE_UPDATE_RESTARTABLE_TASKS='other_task')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('bounded drain', result.stderr)
+        self.assertFalse(any(' stop -t 60 celery' in c for c in self.calls()))
+
     def test_scheduled_worker_tasks_are_drained_before_stop(self):
         (self.stub / 'active').write_text('{' + ','.join(
             f'"{name}@local":[{{"id":"eta"}}]' for name in

@@ -17,13 +17,29 @@ TRANSPORTS = ('anthropic', 'openai_chat', 'ollama')
 # ----------------------------------------------------------------------------- reasoning: which mechanism a model has
 
 _OPENAI_NO_EFFORT = re.compile(r'o1-mini|o1-preview|chat')  # o1-mini, o1-preview and the *-chat-latest aliases refuse reasoning_effort
-_OPENAI_REASONING = re.compile(r'^(?:o\d+|gpt-5)(?:[.-]|$)')
+_OPENAI_REASONING = re.compile(r'^(?:o\d+|gpt-5|gpt-6)(?:[.-]|$)')
+# The effort that switches an OpenAI model's reasoning off: `none` from gpt-5.1 on and for the gpt-6 family, `minimal` for the first gpt-5
+# models (gpt-5, gpt-5-mini, gpt-5-nano), which do not take `none`. Checked with real requests on 2026-12-05 (gpt-5-mini took `minimal`,
+# gpt-5.4-nano and gpt-6-luna took `none`). The o-series cannot be switched off: None.
+_OPENAI_NONE = re.compile(r'^(?:gpt-5\.[1-9]\d*|gpt-6)(?:[.-]|$)')
+_OPENAI_MINIMAL = re.compile(r'^gpt-5(?:-|$)')
+
 
 
 def _openai_reasoning(model):
-    """OpenAI's o-series and gpt-5 family take ``reasoning_effort`` (chat completions)."""
+    """OpenAI's o-series, gpt-5 and gpt-6 families take ``reasoning_effort`` (chat completions)."""
     name = (model or '').lower().removeprefix('openai/')
     return 'effort' if _OPENAI_REASONING.match(name) and not _OPENAI_NO_EFFORT.search(name) else 'none'
+
+
+def openai_off_effort(model):
+    """The ``reasoning_effort`` that switches this OpenAI model's reasoning off (``none`` or ``minimal``), or None when it has none."""
+    name = (model or '').lower().removeprefix('openai/')
+    if _OPENAI_NONE.match(name):
+        return 'none'
+    if _OPENAI_MINIMAL.match(name):
+        return 'minimal'
+    return None
 
 
 _CLAUDE = re.compile(r'claude-(?:(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)|(\d+)(?:-(\d{1,2}))?-(opus|sonnet|haiku)(?!\w))')
@@ -168,9 +184,8 @@ PROFILES = {p.id: p for p in (
 _BUDGET = {'low': 1024, 'medium': 4096, 'high': 8192, 'max': 16384}
 BUDGET_MINIMUM = 1024
 ANSWER_ROOM = 1024
-# OpenAI: `max` is sent as `high`, `off` is not sent at all.
-# UNVERIFIED: newer OpenAI models also take `minimal` (gpt-5), `none` (gpt-5.1 and later) and `xhigh`, and which model takes which was not
-# checked, so a model that rejects one would fail the request; `off` and `max` stay on the values every effort model is documented to take.
+# OpenAI: `max` is sent as `high`; `off` is sent as the model's own off value (``openai_off_effort``: `none` or `minimal`), or not at all
+# for a model that cannot be switched off (the o-series). `xhigh` is not used.
 _OPENAI_EFFORT = {'low': 'low', 'medium': 'medium', 'high': 'high', 'max': 'high'}
 _OLLAMA_LEVEL = {'low': 'low', 'medium': 'medium', 'high': 'high', 'max': 'high'}
 
@@ -196,9 +211,9 @@ def reasoning_plan(provider_id, model, level, max_tokens=None):
     if not profile.reasoning_field:
         return {}, f'{profile.label} is switched on the server (its own setting for the model), not by a request field'
     if profile.reasoning_field == 'reasoning_effort':  # OpenAI
-        effort = _OPENAI_EFFORT.get(level)
+        effort = openai_off_effort(model) if level == 'off' else _OPENAI_EFFORT.get(level)
         if effort is None:
-            return {}, f'{profile.label} models cannot be switched off from here'
+            return {}, f'{profile.label} {model or "(default model)"} cannot have its reasoning switched off'
         return {'reasoning_effort': effort}, ''
     if profile.reasoning_field == 'think':  # Ollama
         name = (model or '').lower()
