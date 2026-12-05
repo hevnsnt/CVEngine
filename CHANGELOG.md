@@ -13,6 +13,8 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Changed
 
 - **Python packages brought to their newest releases.** Django 6.0.11 (fixes two high, one moderate and four low severity security issues of 6.0.10), cryptography 51.0.1, gunicorn 27.0.1, redis 8.2.0, watchdog 7.1.1, pypdf 7.2.0, xmltodict 1.0.6, Markdown 3.11.4, PyYAML 6.0.4 and packaging 26.4 in the server image; the AI reviewer's Anthropic SDK 2.17.0 with the packages it pulls in; and the CI test pins psycopg2-binary 2.9.13 and Playwright 1.65.3. watchdog 7 matches patterns against the whole path, so the development auto-restart watches `**/*.py`. Django stays on the 6.0 series: django-celery-beat 2.9.0, its newest release, does not install beside Django 6.1.
+- **CI actions at their newest releases, still pinned by commit.** actions/checkout 7.0.1, actions/setup-python 7.1.0, actions/upload-artifact 7.0.2, docker/build-push-action 7.4.0, docker/metadata-action 6.2.0, docker/setup-buildx-action 4.4.1, docker/login-action 4.8.0 and github/codeql-action 4.39.5. They run on Node.js 24; checkout 7 also refuses to check out fork code in `pull_request_target` and `workflow_run` jobs, which no workflow here uses.
+- **The Tailscale sidecar runs Tailscale 1.106.4 (was 1.104.7).** Its WireGuard handshakes with peers on 1.106 or later add ML-KEM-768, which protects the tunnel against traffic recorded now and decrypted later, and Linux throughput with several peers improves. The security bulletins fixed since 1.104.7 (TS-2026-019) concern the Kubernetes operator, which the sidecar does not run. `TAILSCALE_IMAGE` in `.env` still overrides the tag.
 
 ### Fixed
 
