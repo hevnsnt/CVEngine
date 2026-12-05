@@ -9,8 +9,8 @@
 # fault" inside the collector. This stage installs the pinned CPython (a python-build-standalone build, fetched and checksum verified by uv, for amd64 and
 # arm64 alike) into /opt/python, which the image stage copies; uv itself stays out of the image. tests/test_image_python.py refuses a known bad version here.
 ARG PYTHON_VERSION=3.14.10
-FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
-FROM ubuntu:26.04@sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49 AS python
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS python
 ARG PYTHON_VERSION
 COPY --from=uv /uv /usr/local/bin/uv
 RUN set -eu; \
@@ -19,7 +19,7 @@ RUN set -eu; \
     rm -f /opt/python/lib/python*/EXTERNALLY-MANAGED; \
     /opt/python/bin/python3 -c "import sys; v = sys.version_info[:3]; print('Python', sys.version); sys.exit(1 if v[:2] == (3, 14) and v[2] <= 4 else 0)"
 
-FROM ubuntu:26.04@sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 RUN ARCH=$(dpkg --print-architecture) \
     && if [ "${ARCH}" != "arm64" ] && [ "${ARCH}" != "amd64" ]; then \
