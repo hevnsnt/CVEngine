@@ -105,6 +105,16 @@ class NeverLocalTests(SimpleTestCase):
                     sentinel_dispatch._no_local('secrets_scan', 'nothing took it')
 
 
+class HostLineTests(SimpleTestCase):
+    def test_a_batch_of_more_than_five_hosts_carries_a_count_not_cut_names(self):
+        """The names joined and cut at 500 characters ended mid name ("a"), and a Sentinel refused the whole batch for that host."""
+        names = [f'service-{n:02d}.example.com' for n in range(26)]
+        self.assertEqual(secrets_scan._hosts_label(names), '26 hosts')
+        self.assertEqual(secrets_scan._hosts_label(names[:2]), 'service-00.example.com,service-01.example.com')
+        source = Path(secrets_scan.__file__).read_text()
+        self.assertNotIn("','.join(hosts", source)
+
+
 class StageBase(NoScannerBase):
     def setUp(self):
         super().setUp()
