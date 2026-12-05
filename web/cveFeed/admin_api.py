@@ -1,9 +1,10 @@
 """Administration API behind /cve/admin/ (session + CSRF, never part of the agent API).
 
 Who may do what:
-  App Admin (superuser)  anything: any account, create/rename/delete organizations and projects, timings.
+  App Admin (superuser)  anything: any account, create/rename/delete organizations and projects, move a project to another organization, timings.
   Org Admin              accounts that belong to their organizations (create, reset password, reset MFA, enable or
-                         disable), memberships in their org or its projects, MFA status, create/delete their projects.
+                         disable), memberships in their org or its projects, MFA status, create/delete their projects, and
+                         move a project between two organizations they both administer.
   everyone else          403.
 Every handler checks the specific org it touches, so an Org Admin of A can never reach B.
 """
@@ -27,9 +28,9 @@ from cveFeed import bounty_switch, mailer, openvas_admin, probe_cache
 
 
 class AdminError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, **extra):
         super().__init__(message)
-        self.status, self.message = status, message
+        self.status, self.message, self.extra = status, message, extra
 
 
 def _body(request):
@@ -528,6 +529,24 @@ def projects_delete(request, actor, project_id):
     return {'deleting': True, 'id': project.pk, 'name': project.name}, 202
 
 
+def projects_move(request, actor, project_id):
+    """Move a project, with everything under it, to another organization (cveFeed.project_move). Body {org_id, name, confirm}: without
+    ``confirm`` it only answers what would change (who loses and gains access, as one sentence); with ``confirm: true`` it moves. The caller must
+    administer both organizations. ``name`` renames it on the way, for a name the new organization already uses."""
+    from cveFeed import project_move
+    project = Project.all_objects.filter(pk=project_id).select_related('org').first() if str(project_id).isdigit() else None
+    if not project or not project.org_id or not roles.can_manage_org(actor, project.org_id):
+        raise AdminError(404, 'project not found')
+    data = _body(request)
+    dest = _need_org(actor, data.get('org_id'))
+    try:
+        if data.get('confirm') is True:
+            return project_move.move(actor, project, dest, data.get('name'))
+        return project_move.plan(project, dest, data.get('name'))
+    except project_move.MoveError as exc:
+        raise AdminError(exc.status, exc.message, **exc.extra) from None
+
+
 # --- timings (App Admin) --------------------------------------------------------------------------
 
 TIMING_LIMITS = {'cve_sync_minutes': (5, 1440), 'hygiene_hour_utc': (0, 23), 'ct_watch_minutes': (5, 1440),
@@ -1018,6 +1037,7 @@ ROUTES = [
     ('DELETE', r'orgs/(?P<org_id>\d+)/excluded-addresses/(?P<entry_id>\d+)', org_excluded_addresses_remove),
     ('GET', r'projects', projects_list), ('POST', r'projects', projects_create),
     ('DELETE', r'projects/(?P<project_id>\d+)', projects_delete),
+    ('POST', r'projects/(?P<project_id>\d+)/move', projects_move),
     ('GET', r'timings', timings_get), ('PUT', r'timings', timings_put),
     ('GET', r'audit', audit_list),
     ('GET', r'api-calls', api_calls_list),
@@ -1045,7 +1065,7 @@ def dispatch(request, path):
         try:
             result = fn(request, actor, **match.groupdict())
         except AdminError as exc:
-            return JsonResponse({'error': exc.message}, status=exc.status)
+            return JsonResponse({'error': exc.message, **getattr(exc, 'extra', {})}, status=exc.status)
         data, status = result if isinstance(result, tuple) else (result, 200)
         return JsonResponse(data, status=status)
     return JsonResponse({'error': 'method not allowed' if methods else 'not found'}, status=405 if methods else 404)
