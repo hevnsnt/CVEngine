@@ -11,6 +11,7 @@ are the demo company's own made-up names and the addresses are documentation add
 """
 import json
 import os
+import re
 from importlib import resources
 
 from django.conf import settings
@@ -35,8 +36,8 @@ def handshake(server):
 
 
 # the company's named web hosts (the internal ones go by their address), in name order
-subs = [s for s in Subdomain.objects.filter(target_domain__project=project).select_related('target_domain').order_by('name')
-        if not s.name[:1].isdigit() and s.name.endswith('example.com')]
+NAMED = re.compile(r'[a-z][a-z0-9.-]*example\.com')
+subs = [s for s in Subdomain.objects.filter(target_domain__project=project).select_related('target_domain').order_by('name') if NAMED.fullmatch(s.name)]
 assert len(subs) >= 10, 'run the rebranded seed_demo.py first'
 # (recorded server, how many hosts): classical only is the common case today, two are ready, one still offers the old TLS versions
 PLAN = [('pref', 3), ('classic', 2), ('tls12', 1), ('cloudflare', 1), ('hybrid', 1)]
