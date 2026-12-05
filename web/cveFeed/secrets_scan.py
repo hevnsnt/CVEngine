@@ -44,6 +44,13 @@ AWS_SECRET_RULE = 'betterleaks.aws-secret-access-key'
 
 # ----------------------------------------------------------------------------- what to read
 
+def _hosts_label(hosts):
+    """The task's host line: the names themselves for up to five, else "<n> hosts" (``probe_dispatch._hosts_label``). The names joined and cut
+    at the column's length ended mid name, and a Sentinel that reads the line found a host such as "a" and refused the whole task."""
+    from agentapi.probe_dispatch import _hosts_label as label
+    return label(hosts)
+
+
 def _scannable(route):
     from cveFeed import sensitive
     status = route['http_status'] or 0
@@ -119,7 +126,7 @@ def run_for_scan(scan_id, force=False, dispatch=None):
             return summary
 
         def dispatch(project_, target, hosts, scan_):
-            return sentinel_dispatch.dispatch_or_none(project_, KIND, target, host=','.join(hosts)[:500], scan=scan_)
+            return sentinel_dispatch.dispatch_or_none(project_, KIND, target, host=_hosts_label(hosts), scan=scan_)
     _send(project, scan.domain, scan, rows, dispatch, force, summary)
     activity.log('run_check', f'Secrets scan of {summary["hosts"]} web hosts of {scan.domain.name}: {summary["secrets"]} secrets in '
                  f'{summary["findings"]} findings' + (f'; {summary["waiting"]} hosts wait for a scanner' if summary['waiting'] else ''),
@@ -174,7 +181,7 @@ def run_for_hosts(project, domain, hosts, dispatch=None, priority=1):
             sentinel_dispatch._no_scanner(KIND, project)  # never local: this raises ScannerUnavailable
 
         def dispatch(project_, target, hosts_, scan_):
-            return sentinel_dispatch.dispatch_or_none(project_, KIND, target, host=','.join(hosts_)[:500], scan=scan_, priority=priority)
+            return sentinel_dispatch.dispatch_or_none(project_, KIND, target, host=_hosts_label(hosts_), scan=scan_, priority=priority)
     _send(project, domain, None, rows, dispatch, False, summary)
     return summary
 
@@ -199,7 +206,7 @@ def validate_hosts(project_id, hosts, user_id=None, dispatch=None):
     rows = plan(project.pk, hosts=allowed, force=True)
     if dispatch is None:
         def dispatch(project_, target, hosts_, scan_):
-            return sentinel_dispatch.dispatch_or_none(project_, KIND, target, host=','.join(hosts_)[:500], scan=scan_, created_by=user)
+            return sentinel_dispatch.dispatch_or_none(project_, KIND, target, host=_hosts_label(hosts_), scan=scan_, created_by=user)
     banned = exclusions.excluded_names(project.pk)
     by_domain = {}
     for host, entry in rows.items():

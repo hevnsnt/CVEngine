@@ -922,7 +922,7 @@ def installed_templates_version():
 
 # Every code ops_checks can return, in the order it computes them. The snapshot sends it to the reviewer container, which builds the model's answer
 # format from it; tests/test_ai_prompts.py holds it equal to the codes written in ops_checks and to the container's fallback copy.
-OPS_CODES = ('sentinels_idle', 'workers_down', 'nuclei_templates', 'sentinel_errors', 'sentinel_scope_refusals', 'sentinel_waiting', 'sentinels_offline', 'scan_errors',
+OPS_CODES = ('sentinels_idle', 'workers_down', 'nuclei_templates', 'sentinel_errors', 'sentinel_scope_refusals', 'sentinel_limit_refusals', 'sentinel_waiting', 'sentinels_offline', 'scan_errors',
              'catalog_loading', 'system',
              'generated_templates', 'ai_errors', 'memory', 'queue_starvation', 'sentinel_claims_refused', 'ai_budget', 'triage_backlog', 'ct_watch_stalled')
 
@@ -1237,7 +1237,19 @@ def _waited_count(since):
     return SentinelTask.objects.filter(sentinel_broker.waiting_q() | sentinel_broker.busy_refusal_q(), finished_at__gte=since).count()
 
 
-def failure_text(bad, failed_total, completed, live, restart_cut=0, scope_refused=0, waited=0, other_done=None):
+def limit_refusal_text(total, by_kind):
+    """The detail of ``sentinel_limit_refusals``: how many tasks were handed back for the host limit, of which kinds, and what it means."""
+    from agentapi import sentinel_policy
+    kinds = ', '.join(f"{r['n']:,} {sentinel_policy.label(r['kind'])}" for r in by_kind[:5])
+    more = sum(r['n'] for r in by_kind[5:])
+    if more:
+        kinds += f', {more:,} of other kinds'
+    return (f'In the last six hours {total:,} task{"s" if total != 1 else ""} were handed back because the limit on how many hosts may be scanned is '
+            f'reached ({kinds}). The hosts already counted are scanned as usual; a host past the limit is not scanned until the limit is raised '
+            'where it is set (the plan) or hosts no longer in use leave the count. This is not a Sentinel failure and is not counted as one.')
+
+
+def failure_text(bad, failed_total, completed, live, restart_cut=0, scope_refused=0, waited=0, other_done=None, limit_refused=0):
     """The detail of ``sentinel_errors``: what failed means, the six hour totals, then the kinds that fail most with the plain reason of each, and the
     rest summed, so the listed numbers and the totals agree. The Sentinel is named only when more than one is involved. Ends with what is not counted
     and why, in one sentence."""
@@ -1265,6 +1277,8 @@ def failure_text(bad, failed_total, completed, live, restart_cut=0, scope_refuse
     apart = []
     if scope_refused:
         apart.append(f'{scope_refused:,} refused as outside the scan scope (said in their own notice)')
+    if limit_refused:
+        apart.append(f'{limit_refused:,} refused because the host limit is reached (said in their own notice)')
     if restart_cut:
         apart.append(f'{restart_cut:,} cut off by a restart of the server or a Sentinel')
     if waited:
@@ -1357,6 +1371,11 @@ def ops_checks(now=None, templates_release=None, _out=None):
     scope_q = scope_refusal_q()
     refused_rows = ended.filter(scope_q)
     ended = ended.exclude(scope_q)
+    # handed back because the host limit was reached: the hosts past it wait for the limit, not for a Sentinel. Counted and named on its own
+    # (``sentinel_limit_refusals``), never inside the failure rate
+    limit_q = sentinel_broker.limit_refusal_q()
+    limit_rows = ended.filter(limit_q)
+    ended = ended.exclude(limit_q)
     # handed back only because the target was busy with another task: back-pressure, counted with the slot waits below
     ended = ended.exclude(sentinel_broker.busy_refusal_q())
     # cut off by a restart on either side (the server's stage ended, or the Sentinel restarted or changed what it covers): said apart, not a failure
@@ -1396,7 +1415,8 @@ def ops_checks(now=None, templates_release=None, _out=None):
         other_done = completed - sum(g['done'] for g in bad[:FAILURE_KINDS_SHOWN])
         checks.append(_check('sentinel_errors', 'problem', 'Sentinel tasks are failing',
                              failure_text(bad, failed_total, completed, fleet['live_sentinels'], restart_cut,
-                                          scope_refused=refused_rows.count(), waited=_waited_count(six), other_done=other_done),
+                                          scope_refused=refused_rows.count(), waited=_waited_count(six), other_done=other_done,
+                                          limit_refused=limit_rows.count()),
                              {'groups': [{'sentinel': g['name'], 'kind': g['kind'], 'failed': g['n'], 'completed': g['done']} for g in bad], 'last_errors': samples,
                               'failed': failed_total, 'completed': completed, 'live_sentinels': fleet['live_sentinels'], 'restart_cut': restart_cut,
                               'listed_failed': sum(g['n'] for g in bad), 'listed_completed': sum(g['done'] for g in bad),
@@ -1416,6 +1436,13 @@ def ops_checks(now=None, templates_release=None, _out=None):
                               'link': {'href': help_url, 'label': help_text} if domains else None}, severity='warning'))
     else:
         checks.append(_check('sentinel_scope_refusals', 'ok', 'No task was refused as outside the scan scope', '', {'refused': refused_total}))
+    limited = list(limit_rows.values('kind').annotate(n=Count('id')).order_by('-n', 'kind'))
+    limited_total = sum(r['n'] for r in limited)
+    if limited_total >= SENTINEL_FAILED_PROBLEM:
+        checks.append(_check('sentinel_limit_refusals', 'warning', 'The host limit is reached', limit_refusal_text(limited_total, limited),
+                             {'refused': limited_total, 'by_kind': {r['kind']: r['n'] for r in limited}}, severity='warning'))
+    else:
+        checks.append(_check('sentinel_limit_refusals', 'ok', 'No task was refused for the host limit', '', {'refused': limited_total}))
     # tasks that expired only because every Sentinel slot was busy: the targets stay due and are asked again, so a note, never a failure
     held_rows = SentinelTask.objects.filter(sentinel_broker.waiting_q() | sentinel_broker.busy_refusal_q(), finished_at__gte=six)
     held = list(held_rows.values('kind').annotate(n=Count('id')).order_by('-n', 'kind'))
