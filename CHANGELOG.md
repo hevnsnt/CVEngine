@@ -13,6 +13,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **An update no longer keeps scans stopped for hours on a new server.** `scripts/update.sh` waited for every active task before migrating, and the first CVE catalog fill of a new install (`recover_cve_feed_window`) can run for hours. Restartable maintenance walks (`CVENGINE_UPDATE_RESTARTABLE_TASKS`) no longer hold the drain: the worker stop ends them and they continue from their watermark after the update.
 - **No more "rlogin, rsh or rexec is open" on a CDN edge.** A host that answers on every port is one quiet note ("answers on every port, so open ports here are not trusted"), and a Telnet, FTP or r-services finding there needs the service's own greeting on its own port. A web error page or the scanner's unrecognized-service fingerprint no longer counts as a greeting anywhere, and an address that answers as FTP on many random ports raises nothing. Findings raised before close at the next check with that reason, and every cleartext finding says what verified it.
 ### Fixed
 
