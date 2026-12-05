@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Added
+
+- **Move a project to another organization.** On Administration, Projects, with two or more organizations the Organization column is a choice with a Save button. Save says in one sentence who loses and who gains access, asks for one confirm, and moves the whole project in one transaction: its targets, the address rows and ports of its hosts, and the exclusions of the old organization that cover it go to the new organization, while everything keyed by the project follows it unchanged. A name the new organization already uses is refused with an offer to rename, the move is in both organizations' audit logs (`project.move`), and the top bar shows the new place. See [Moving a project to another organization](docs/TENANCY.md#moving-a-project-to-another-organization).
+
 ## v1.5.3 (2026-12-05)
 
 ### Highlights
