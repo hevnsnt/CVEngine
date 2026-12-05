@@ -682,7 +682,9 @@ def _fix_row(members, position):
     row = {'rank': position, 'situation_rank': first['rank'], 'title': first['host'], 'also': '', 'others': [], 'hosts': [first['host']], 'n': 1, 'lead': lead,
            'chip': CONFIRMED_SETTING if lead != first['lead'] else CHIPS[lead], 'chip_kind': 'confirmed' if lead != first['lead'] else lead, 'project': first['project'], 'project_name': first['project_name'], 'reason': text, 'reason_full': full,
            'more': max(0, int(counts.get(first['lead']) or 0) - 1), 'action': label, 'link': fix.get('link') or first['host_link'],
-           'internal': first['internal']}
+           'internal': first['internal'],
+           # what the emergency email's rule (cveFeed.emergency_rule) calls the lead host's emergency, '' for none: the same rule the email sends by
+           'emergency': next((m.get('emergency') for m in members if m.get('emergency')), '')}
     if n == 1:
         return row
     names = [m['host'] for m in members]

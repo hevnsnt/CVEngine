@@ -30,6 +30,8 @@ class Outbox:
 
 
 class Base(TestCase):
+    real_gate = False
+
     def setUp(self):
         self.org = Org.objects.create(name='Em org', slug='em-org')
         self.project = Project.objects.create(name='Web', slug='em-web', insert_date=NOW, org=self.org)
@@ -46,6 +48,14 @@ class Base(TestCase):
         patcher = mock.patch.object(mailer, 'send_many', self.outbox)
         patcher.start()
         self.addCleanup(patcher.stop)
+        if self.real_gate:
+            return
+        # the sending mechanics (hold, limits, opt-outs): every event here names one finding the gate lets through; the gate itself is
+        # tested on real findings in tests.test_emergency_gate
+        for name, fake in (('gate', lambda event, now: ('send', {('match', event.pk): 'exploited_cve'})), ('narrow', lambda event, ready: event)):
+            patcher = mock.patch.object(emergency_email, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def event(self, project=None, kind='new', age=timedelta(minutes=5), cves=('CVE-2099-0001',), hosts=('www.example.com',)):
         row = EmergencyAlert.objects.create(project=project or self.project, kind=kind, cve_ids=list(cves), hosts=list(hosts), kev=True,
@@ -82,7 +92,7 @@ class SendTests(Base):
         self.assertEqual(emergency_email.send_due()['sent'], 1)
         self.assertEqual(self.to(), ['alice@example.com', 'bob@example.com'])  # a project member and an org member; not the App Admin
         message = self.outbox.messages[0]
-        self.assertEqual(message.subject, 'Emergency: CVE-2099-0001 on 1 host in Web')
+        self.assertEqual(message.subject, 'Emergency: CVE-2099-0001 on 1 host in Web: patch or isolate the host now')
         self.assertIn('/unsubscribe/em.', message.extra_headers['List-Unsubscribe'])
         self.assertEqual(message.extra_headers['List-Unsubscribe-Post'], 'List-Unsubscribe=One-Click')
         html = message.alternatives[0][0]
@@ -106,31 +116,28 @@ class SendTests(Base):
         out = emergency_email.send_due()
         self.assertEqual(out['digested'], emergency_email.DIGEST_AFTER + 2)
         self.assertEqual(len(self.outbox.messages), 2)  # one summary, to each of the two people
-        self.assertEqual(self.outbox.messages[0].subject, f'Emergency: {emergency_email.DIGEST_AFTER + 2} fire events in Web')
+        self.assertEqual(self.outbox.messages[0].subject, f'Emergency: {emergency_email.DIGEST_AFTER + 2} fire events in Web: patch or isolate the host now')
         self.assertEqual(set(EmergencyAlert.objects.values_list('status', flat=True)), {'digested'})
 
     def test_the_hourly_limit_holds_the_rest_until_the_hour_allows(self):
         ProjectMembership.objects.filter(user=self.alice).delete()
         OrgMembership.objects.filter(user=self.bob).delete()
         ProjectMembership.objects.create(user=self.alice, project=self.project, role='user')  # one recipient: one message per email
-        for _ in range(emergency_email.MAX_PER_HOUR):
-            self.event()
-            emergency_email.send_due()
-        self.assertEqual(len(self.outbox.messages), emergency_email.MAX_PER_HOUR)
+        self.assertEqual(emergency_email.MAX_PER_HOUR, 1)  # one combined email per project per hour
+        self.event()
+        emergency_email.send_due()
+        self.assertEqual(len(self.outbox.messages), 1)
         self.event()
         self.event()
         self.assertEqual(emergency_email.send_due()['waiting'], 2)
         out = emergency_email.send_due(timezone.now() + timedelta(hours=1, minutes=1))
-        self.assertEqual(out['sent'], 2)  # a new hour: the two that waited go
-        self.assertEqual(len(self.outbox.messages), emergency_email.MAX_PER_HOUR + 2)
+        self.assertEqual(out['digested'], 2)  # a new hour: the two that waited go as one combined email
+        self.assertEqual(len(self.outbox.messages), 2)
 
     def test_more_waiting_events_than_the_hour_allows_go_as_one_summary(self):
         ProjectMembership.objects.filter(user=self.alice).delete()
         OrgMembership.objects.filter(user=self.bob).delete()
         ProjectMembership.objects.create(user=self.alice, project=self.project, role='user')
-        for _ in range(emergency_email.MAX_PER_HOUR - 1):
-            self.event()
-            emergency_email.send_due()
         self.event()
         self.event()  # two waiting, one email left this hour
         self.assertEqual(emergency_email.send_due()['digested'], 2)

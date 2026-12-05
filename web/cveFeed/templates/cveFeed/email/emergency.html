@@ -1,6 +1,6 @@
 {% include 'cveFeed/email/_head.html' %}
 <body class="page" style="margin:0;padding:0;background:#f4f4f5">
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f4f4f5">{{ headline }} in {{ project }}. Open every finding it counts in cvENGINE.</div>
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f4f4f5">{{ preheader }}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="page" style="background:#f4f4f5">
 <tr><td align="center" class="wrap" style="padding:32px 16px">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px">
@@ -11,6 +11,7 @@
       <p style="margin:0 0 6px 0;font:700 11px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:1.6px;text-transform:uppercase;color:#d14400">Emergency{% if summary %} summary{% endif %} · {{ project }}</p>
       <h1 class="ink" style="margin:0 0 14px 0;font:800 24px/1.25 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:-.4px;color:#0a0a0b">{{ headline }}</h1>
       {% for reason in reasons %}<p class="ink" style="margin:0 0 10px 0;color:#2e2e32">{{ reason }}</p>{% endfor %}
+      {% if action %}<p class="ink" style="margin:0 0 14px 0;color:#0a0a0b"><strong>What to do:</strong> {{ action }}.</p>{% endif %}
       {% if flags %}<p style="margin:0 0 18px 0">{% for flag in flags %}<span style="display:inline-block;margin:0 6px 6px 0;padding:3px 10px;border-radius:999px;background:#fff1e8;color:#a33600;font:700 12px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">{{ flag }}</span>{% endfor %}</p>{% endif %}
 
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="box" style="background:#f7f7f8;border:1px solid #e4e4e7;border-radius:10px;margin:0 0 24px 0">
@@ -30,13 +31,14 @@
         </td></tr>
       </table>
 
+      <p class="soft" style="margin:0 0 18px 0;font-size:13px;color:#68686f">The page opens on the finding after you sign in, shows its proof, and says so if it has closed since this email.</p>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td class="rule" style="border-top:1px solid #e4e4e7;padding-top:18px">
         <p class="soft" style="margin:0 0 10px 0;font-size:13px;color:#68686f">The button not working? Copy this address into your browser:</p>
         <p style="margin:0;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all"><a class="plain" href="{{ link }}" style="color:#0a0a0b">{{ link }}</a></p>
       </td></tr></table>
     </td></tr>
     <tr><td style="padding:18px 8px 0 8px;text-align:center">
-      <p class="soft" style="margin:0 0 4px 0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only when a CVE or a live credential turns fire on one of its hosts, or a check proves a high-risk exposure. Turn them off under <a class="plain" href="{{ account }}" style="color:#68686f">My account</a>, or <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">unsubscribe</a>.{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">Unsubscribe</a>.{% endif %}</p>
+      <p class="soft" style="margin:0 0 4px 0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only for a confirmed, immediate risk: a live credential, a CVE reproduced on a host that is known exploited, a confirmed takeover or a database open without a login. Turn them off under <a class="plain" href="{{ account }}" style="color:#68686f">My account</a>, or <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">unsubscribe</a>.{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. <a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">Unsubscribe</a>.{% endif %}</p>
       <p class="soft" style="margin:0;font:400 12px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#8e8e98">Sent by cvENGINE · {{ instance }}</p>
     </td></tr>
   </table>
