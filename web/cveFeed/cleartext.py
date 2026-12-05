@@ -8,10 +8,17 @@ the API work as for every other hygiene finding, and a finding resolves when a l
 
 What counts. A service is named by nmap (``Port.service_name``): ``telnet``; ``ftp``; ``exec``, ``login`` and ``shell`` on 512 to 514
 (rexec, rlogin, rsh); the same names with a TLS tunnel (``telnets``, ``ftps``, ``ssl/...``) are encrypted and never reported. The service
-must have answered as itself: a protocol greeting (a stored banner) or nmap's fingerprint of it (``method`` ``probed``). A port nmap named
-from its port table alone is not reported: a front end that accepts a connection on every port and closes it says nothing on 21 or 513, and
-nmap still calls those ports ftp and login. An address that accepts everything (``ACCEPT_ALL_PORTS`` or more open ports that sent nothing
-and that nmap could not name, the control ports) needs a banner: a fingerprint without one is not enough there. FTP is not reported when the scan read its certificate
+must have answered as itself, which is what ``verified`` in the evidence records: a stored banner that is that protocol's own greeting
+(``GREETINGS``: FTP's ``220``, Telnet's option bytes or a login prompt, the r-services' leading status byte), or nmap's fingerprint of its
+reply (a product, ``method`` ``probed``). A port nmap named from its port table alone is not reported: a front end that accepts a connection
+on every port and closes it says nothing on 21 or 513, and nmap still calls those ports ftp and login. A banner that is not the protocol's
+greeting (an HTTP error page a CDN edge sends on every port, nmap's unrecognized-service fingerprint ``SF-Port...``) proves nothing either.
+
+An address that answers for everything is not trusted (``responders``): one with ``port_flood.THRESHOLD`` or more open TCP ports (the
+many-port note), one with ``ACCEPT_ALL_PORTS`` or more open ports that sent nothing and that nmap could not name, and one where the same
+service answers on ``REPEAT_PORTS`` or more ports (a firewall or tarpit that answers as FTP on random ports). There a finding needs the
+protocol's own greeting on the service's own port (``HOME_PORTS``): a fingerprint is not enough, because such devices imitate one. An open
+finding the check no longer raises for one of these reasons closes with that reason in plain words (``findings_for``'s ``notes``). FTP is not reported when the scan read its certificate
 (nmap's ``ssl-cert`` script negotiates AUTH TLS on an FTP port): that proves the server offers TLS, not that it insists on it, so the
 finding for FTP without that evidence says "unencrypted unless TLS is enforced", never that it is plain. Only a port that answered counts
 (``open``): closed, filtered and ``open|filtered`` are not findings, and UDP 514 is syslog, not rsh. A login page counts only when the
@@ -32,6 +39,7 @@ answers the default ``public`` community, ``udp_snmp_public``), and whether an F
 """
 import logging
 import os
+import re
 
 from cveFeed.hygiene import HIGH, LOW, MEDIUM, Finding
 
@@ -50,6 +58,15 @@ SEEN_NUMBERS = (21, 23) + R_PORTS  # the ports a candidate is looked for on, bes
 # open TCP ports with no greeting and no product on one address from which it is taken to accept every connection (a top-1000 nmap scan of
 # a normal host shows a handful of open ports; of a front end that accepts everything, nearly all of them)
 ACCEPT_ALL_PORTS = 25
+REPEAT_PORTS = 5  # ports of one address on which the same cleartext service answers, from which the address is taken to imitate it
+HOME_PORTS = {'cleartext_telnet': (23,), 'cleartext_ftp': (21,), 'cleartext_rservices': R_PORTS}  # the only ports trusted on a responder
+_ESC = r'(?:\\x|\\X|\\)'  # nmap writes a raw byte in a banner as \xNN (or \0)
+GREETINGS = {  # a banner that is the service's own greeting, as a scan stores it (raw bytes or nmap's escaped form)
+    'cleartext_ftp': re.compile(r'^\s*220[ -]'),
+    'cleartext_telnet': re.compile(r'(\xff[\xfb-\xfe])|(' + _ESC + r'[fF][fF]' + _ESC + r'[fF][b-eB-E])|(login|username|user name|password)\s*:\s*$', re.I),
+    'cleartext_rservices': re.compile(r'^(\x00|\x01|\\x0[01]|\\0(?![0-9]))'),
+}
+NOT_A_GREETING = re.compile(r'^\s*SF-Port\d|HTTP/\d', re.I)  # nmap's unrecognized-service fingerprint, or a web server's answer
 
 # check -> (what it is, internal grade, public grade, why it matters, the fix)
 CHECKS = {
@@ -115,26 +132,57 @@ def _tailnet(address):
     return is_tailnet_address(address)
 
 
-def greeting(port):
-    """How the service on ``port`` answered as itself: ``'banner'`` (a stored greeting), ``'fingerprint'`` (nmap matched its answer), or ''
-    (named from the port number alone)."""
-    if (port.banner or '').strip():
+def is_greeting(check, banner):
+    """Whether ``banner`` is the protocol's own greeting for ``check`` (``GREETINGS``), not some other answer the port gave."""
+    text = str(banner or '')
+    if not text.strip() or NOT_A_GREETING.search(text):
+        return False
+    pattern = GREETINGS.get(check)
+    return bool(pattern and pattern.search(text))
+
+
+def greeting(port, check=None):
+    """How the service on ``port`` answered as itself: ``'banner'`` (a stored banner that is the protocol's greeting), ``'fingerprint'`` (nmap
+    matched its answer), or '' (named from the port number alone, or a banner of something else)."""
+    check = check or classify(port)
+    if is_greeting(check, port.banner):
         return 'banner'
     if (port.extra or {}).get('method') == 'probed' or (port.product or '').strip():
         return 'fingerprint'
     return ''
 
 
-def evaluate(name, entries, accepts_all=()):
+VERIFIED_WORDS = {'banner': 'the service answered with its own {what} greeting', 'fingerprint': "the scan's service probe matched a {what} reply"}
+
+
+def _untrusted_reason(check, why):
+    what = CHECKS[check][0]
+    if why.startswith('flood'):
+        return (f'Closed automatically: this address answers on every port ({why.split(":", 1)[1]} open), so an open port here is not trusted, '
+                f'and no {what} greeting was read on its own port.')
+    if why.startswith('repeat'):
+        return (f'Closed automatically: this address answers as {what} on {why.split(":", 1)[1]} ports, which a real server does not do, so these '
+                f'ports are not trusted, and no {what} greeting was read on its own port.')
+    return (f'Closed automatically: the port answered, but not with a {what} greeting; the service was only guessed from the port number.')
+
+
+def evaluate(name, entries, accepts_all=(), notes=None):
     """The cleartext findings of one host from ``entries``, ``[(address, Port)]`` of its open TCP ports: a list of ``hygiene.Finding``.
-    ``accepts_all`` holds the addresses that accept a connection on every port (see ``ACCEPT_ALL_PORTS``)."""
+    ``accepts_all`` holds the addresses that answer for everything (``responders``), as a set or as ``{address: why}``. ``notes``, when given, gets
+    ``{(name, check): reason}`` for each check a port pointed at but that was not raised, the plain words an open finding closes with."""
     found = {}
+    why_of = accepts_all if isinstance(accepts_all, dict) else {a: 'accept-all' for a in accepts_all}
+    skipped = {}
     for address, port in entries:
         check = classify(port)
         if not check or _tailnet(address) or (check == FTP and offers_tls(port)):
             continue
-        answered = greeting(port)
-        if not answered or (address in accepts_all and answered != 'banner'):
+        answered = greeting(port, check)
+        if address in why_of and (answered != 'banner' or port.number not in HOME_PORTS[check]):
+            skipped.setdefault(check, why_of[address] if why_of[address] != 'accept-all' else 'flood:many')
+            continue  # an address that answers for everything: only the protocol's greeting on its own port counts
+        if not answered:
+            skipped.setdefault(check, 'guess')
             continue  # no greeting: a port that accepts and closes is not a cleartext service
         row = found.setdefault(check, {})
         row.setdefault(port.number, {'port': port, 'addresses': set()})['addresses'].add(address)
@@ -146,19 +194,26 @@ def evaluate(name, entries, accepts_all=()):
         severity = public if exposure == 'public' else internal
         numbers = sorted(ports)
         first = ports[numbers[0]]['port']
-        identified = greeting(first)
+        identified = greeting(first, check)
         where = ', '.join(f'{n}/tcp' for n in numbers[:MAX_PORTS])
+        verified = VERIFIED_WORDS[identified].format(what=what) + f' on {first.number}/tcp'
+
         basis = (f'rated {SEVERITY_WORDS[severity]}: {what} answers on {"a public internet address" if exposure == "public" else "an internal address"}'
                  f'; whether a login works was not tested')
-        detail = f'{why} Fix: {fix}'
+        detail = f'Verified: {verified}. {why} Fix: {fix}'
         evidence = {'source': 'nmap', 'protocol': 'tcp', 'exposure': exposure, 'port': first.number, 'ports': numbers[:MAX_PORTS],
                     'addresses': addresses[:MAX_PORTS], 'service': first.service_name or '', 'product': first.product or '',
-                    'version': first.version or '', 'identified': identified, 'severity_basis': basis, 'remediation': fix}
+                    'version': first.version or '', 'identified': identified, 'verified': True, 'verified_by': verified,
+                    'severity_basis': basis, 'remediation': fix}
         if (first.banner or '').strip():
             evidence['banner'] = ' '.join(first.banner.split())[:200]
         if check == FTP:
             evidence['tls_seen'] = False
         out.append(Finding(check, severity, f'{name}: {what} is open ({where})', detail, name, evidence))
+    if notes is not None:
+        for check, why in skipped.items():
+            if check not in found:
+                notes[(name, check)] = _untrusted_reason(check, why)
     return out
 
 
@@ -203,7 +258,7 @@ def _allowed(name, wanted, banned):
     return (wanted is None or key in wanted) and key not in banned
 
 
-def service_findings(domain, hosts=None):
+def service_findings(domain, hosts=None, notes=None):
     """Telnet, FTP and r-service findings of the target's hosts in the current inventory (``host_resolver.current_target_names``), from the open TCP
     ports stored for their addresses."""
     from django.db.models import Q
@@ -219,10 +274,40 @@ def service_findings(domain, hosts=None):
              if _allowed(n, wanted, banned) and host_resolver.normalize(n) in current}
     out = []
     rows = _newest_rows(domain, names, candidates)
-    accepts_all = _accepting_everything({ip.pk for sub in rows for ip in sub.ip_addresses.all()})
+    responders = _responders({ip.pk for sub in rows for ip in sub.ip_addresses.all()}, rows)
     for sub in rows:
         entries = [(ip.address, port) for ip in sub.ip_addresses.all() for port in ip.ports.all()]
-        out += evaluate(sub.name, entries, accepts_all)
+        out += evaluate(sub.name, entries, responders, notes)
+    return out
+
+
+def _responders(ip_ids, rows=()):
+    """``{address: why}`` of the addresses among ``ip_ids`` that answer for everything (see the module text): ``flood:<n>`` for one with the
+    many-port note's count of open TCP ports or more, ``flood:many`` for one that accepts every connection silently (``_accepting_everything``),
+    ``repeat:<n>`` for one where the same cleartext service answers on ``REPEAT_PORTS`` or more of the ports in ``rows`` (their prefetched ports)."""
+    from django.db.models import Count, Q
+
+    from cveFeed.port_flood import THRESHOLD
+    from startScan.models import OPEN_PORT_STATES, TCP_PROTOCOLS, IpAddress
+    out = {}
+    if ip_ids:
+        crowded = (IpAddress.objects.filter(pk__in=sorted(ip_ids))
+                   .annotate(n=Count('ports', filter=Q(ports__state__in=OPEN_PORT_STATES, ports__protocol__in=TCP_PROTOCOLS))).filter(n__gte=THRESHOLD))
+        out = {address: f'flood:{n}' for address, n in crowded.values_list('address', 'n')}
+        for address in _accepting_everything(ip_ids) - set(out):
+            out[address] = 'flood:many'
+    for sub in rows:
+        for ip in sub.ip_addresses.all():
+            if ip.address in out:
+                continue
+            per = {}
+            for port in ip.ports.all():
+                check = classify(port)
+                if check:
+                    per[check] = per.get(check, 0) + 1
+            worst = max(per.values(), default=0)
+            if worst >= REPEAT_PORTS:
+                out[ip.address] = f'repeat:{worst}'
     return out
 
 
@@ -280,9 +365,10 @@ def http_login_findings(domain, hosts=None):
     return out
 
 
-def findings_for(domain, hosts=None):
+def findings_for(domain, hosts=None, notes=None):
     """Every cleartext finding of ``domain``'s hosts (limited to ``hosts`` when given): none when the check is off or the target has no
-    project (exclusions and the bounty gate belong to a project)."""
+    project (exclusions and the bounty gate belong to a project). ``notes`` gets the plain reason for each host and check a port pointed at but
+    that was not raised (``evaluate``): ``hygiene.store_findings`` closes an open finding of that host and check with it."""
     if not enabled() or not domain.project_id:
         return []
-    return service_findings(domain, hosts) + http_login_findings(domain, hosts)
+    return service_findings(domain, hosts, notes) + http_login_findings(domain, hosts)

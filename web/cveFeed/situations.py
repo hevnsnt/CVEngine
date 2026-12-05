@@ -67,7 +67,7 @@ from collections import defaultdict
 from django.db.models import BooleanField, Case, F, IntegerField, Max, Q, Value, When, Window
 from django.db.models.functions import Coalesce, Lower, RowNumber
 
-from cveFeed import counts
+from cveFeed import counts, emergency_rule
 from cveFeed.closure import CLOSED, _CONTROL
 from cveFeed.threat import CRITICAL_CVSS, FIRE, HEAT_RANK, HIGH_CVSS, ICE, SMOKE, VALIDATION_HIT
 
@@ -390,8 +390,11 @@ def hygiene_tiers(ids, pks=None):
 
 
 def _takeover_q():
-    """A dangling DNS record the check rated high or critical: its target is one anyone can claim (cveFeed.dangling_dns), not merely a stale record."""
-    return _dangling_q() & Q(severity__gte=HIGH_SEVERITY)
+    """A dangling DNS record cvENGINE's own check rated high or critical: its target is one anyone can claim (cveFeed.dangling_dns), not merely a stale
+    record. The rating is proof only when the check ran (its note is in the description, ``dangling_dns.NOTE_MARKER``): the discovery tool's own
+    rating of a record nobody checked is a lead, an exposure, never a proven takeover."""
+    from cveFeed.dangling_dns import NOTE_MARKER
+    return _dangling_q() & Q(severity__gte=HIGH_SEVERITY) & Q(description__contains=NOTE_MARKER)
 
 
 def _vuln_rows(ids):
@@ -451,8 +454,8 @@ def _archived_named(project):
 
 MANUAL_HEAT = (FIRE, SMOKE, ICE)  # a heat a person set: the ``set_by_you`` of an item and the ``manual`` count of a host
 FIELDS = {  # what one row of each source carries: enough to count its host (``_aggregate``) and to draw it as an item (``ITEM_OF``)
-    'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'matched_product', 'matched_version', 'triage__heat_override',
-              'triage__id'),
+    'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'cve_entry__exploit_db', 'matched_product', 'matched_version',
+              'triage__heat_override', 'triage__id'),
     'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'kev', 'triage__heat_override', 'triage__id'),
     'hygiene': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'title', 'check_name'),
     'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first', 'tier'),
@@ -673,7 +676,7 @@ def _build_groups(ids):
         g['all'] = shown | (by_rep[gid] if rep else set())
         g['also'] = sorted(g['all'] - {g['name'].lower()})
         out.append(g)
-    items = _items_from_rows(rows, LIST_ITEMS, {(g['pid'], lname) for g in out for lname in g['names']})
+    items = _items_from_rows(rows, LIST_ITEMS, {(g['pid'], lname) for g in out for lname in g['names']}, set(disputed))
     levels = criticality_levels(ids)
     for g in out:
         g['items'] = _items_of(g, items)[:LIST_ITEMS]
@@ -809,7 +812,7 @@ def _secret_item(r):
 ITEM_OF = {'match': _match_item, 'vulnerability': _vulnerability_item, 'hygiene': _hygiene_item, 'secret': _secret_item}
 
 
-def _items_from_rows(rows, cap, keys=None):
+def _items_from_rows(rows, cap, keys=None, disputed=()):
     """``{(pid, lname): [item]}`` from the rows of each source (``{kind: [values row]}``): at most ``cap`` of each host's items per source, cut in the
     order the windowed read cuts them (``_row_order``; a secret by severity, then id), each host's list in item order (``_item_key``), no proof yet.
     ``keys``: only these hosts."""
@@ -824,7 +827,8 @@ def _items_from_rows(rows, cap, keys=None):
         out = []
         for kind, rows_ in by_kind.items():
             rows_.sort(key=_secret_order if kind == 'secret' else _row_order(kind))
-            out += [{**ITEM_OF[kind](r), 'urgency': row_urgency(kind, r), 'on': r['lname']} for r in rows_[:cap]]  # ``on``: the name the finding is stored under (``name:443``, an alias)
+            out += [{**ITEM_OF[kind](r), 'urgency': row_urgency(kind, r), 'on': r['lname'],  # ``on``: the name the finding is stored under (``name:443``, an alias)
+                     'emergency': emergency_rule.kind_of(kind, r, disputed)} for r in rows_[:cap]]  # the emergency email's own rule
         out.sort(key=_item_key)
         items[key] = out
     return items
@@ -846,10 +850,11 @@ def _read_items(groups, cap):
     detail of one host, and a list served from a ranking that carries no items)."""
     wanted = _wanted(groups)
     ids = list(wanted)
-    sources = _sources(ids, disputed_ids())
+    disputed = disputed_ids()
+    sources = _sources(ids, disputed)
     rows = {kind: list(_values(kind, _windowed(kind, sources[kind], wanted, cap))) for kind in ('match', 'vulnerability', 'hygiene')}
     rows['secret'] = list(_values('secret', sources['secret'].filter(_host_filter(wanted))))
-    items = _items_from_rows(rows, cap)
+    items = _items_from_rows(rows, cap, disputed=set(disputed))
     _add_proof(items.values())
     return items
 
@@ -1122,7 +1127,10 @@ def _row(g, items, rank, slug, project_name, cap):
         'findings_total': sum(g['n'].values()), 'findings_truncated': sum(g['n'].values()) > len(shown),
         'findings': [{'kind': i['kind'], 'id': i['id'], 'title': i['title'], 'tier': TIER_NAMES[i['tier']], 'severity': SEVERITY_NAMES.get(i['severity_n'], str(i['severity_n'])),
                       'heat': HEAT_NAMES.get(i['heat_n'], ''), 'known_exploited': bool(i.get('kev')), 'set_by_you': bool(i.get('manual')),
-                      'first_seen': i['first'].isoformat() if i['first'] else None, 'proof': i.get('proof'), 'link': _link(slug, i)} for i in shown],
+                      'first_seen': i['first'].isoformat() if i['first'] else None, 'proof': i.get('proof'), 'link': _link(slug, i),
+                      'emergency': i.get('emergency') or ''} for i in shown],
+        # the first of the host's findings that the emergency email's rule (cveFeed.emergency_rule) qualifies, '' for none: what an email may name
+        'emergency': next((i['emergency'] for i in items if i.get('emergency')), ''),
     }
 
 

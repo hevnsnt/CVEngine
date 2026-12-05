@@ -183,7 +183,9 @@ class ExposureTests(Base):
         self.assertFalse(ExposureAnnounced.objects.get(item_id=self.backlog.pk).sent)
 
     def test_each_kind_of_proven_exposure_pages_and_the_lesser_ones_do_not(self):
-        takeover = self.vuln(name='Dangling CNAME to an unclaimed bucket', source='bbot', severity=3, host='old.al.test')
+        takeover = self.vuln(name='Dangling CNAME to an unclaimed bucket', source='bbot', severity=3, host='old.al.test',
+                             description='baddns text\n\ncvENGINE check: the target is at a provider anyone can claim')  # rated by cvENGINE's own check
+        unchecked = self.vuln(name='Dangling NS Records (NS records without SOA)', source='bbot', severity=3, host='lame.al.test')  # nobody checked it
         stale = self.vuln(name='Dangling CNAME to a deleted app', source='bbot', severity=2, host='stale.al.test')  # not claimable
         sensitive = self.hygiene('bkt_listing', 4, title='Public listing with database dumps')
         plain = self.hygiene('bkt_listing', 3, host='assets.al.test', title='Public listing')  # public, nothing sensitive
@@ -192,14 +194,14 @@ class ExposureTests(Base):
         ftp = self.hygiene('cleartext_ftp', 3, host='ftp.al.test', title='FTP is open')  # a file service, not administration
         closed = self.vuln(host='fixed-db.al.test', remediation_status='fixed')
         got = exposure_alerts.sweep()
-        self.assertEqual(got, {'takeover': 2, 'bucket': 1, 'admin': 1})
+        self.assertEqual(got, {'takeover': 1})  # hygiene findings (buckets, cleartext services) are never an emergency (cveFeed.emergency_rule)
         announced = set(ExposureAnnounced.objects.filter(sent=True).values_list('source', 'item_id'))
-        self.assertEqual(announced, {('vulnerability', takeover.pk), ('hygiene', sensitive.pk), ('hygiene', unclaimed.pk), ('hygiene', telnet.pk)})
-        for left_out in (('vulnerability', stale.pk), ('hygiene', plain.pk), ('hygiene', ftp.pk), ('vulnerability', closed.pk)):
+        self.assertEqual(announced, {('vulnerability', takeover.pk)})
+        for left_out in (('vulnerability', stale.pk), ('vulnerability', unchecked.pk), ('hygiene', sensitive.pk), ('hygiene', unclaimed.pk),
+                         ('hygiene', telnet.pk), ('hygiene', plain.pk), ('hygiene', ftp.pk), ('vulnerability', closed.pk)):
             self.assertNotIn(left_out, announced)
-        self.assertEqual(sorted(EmergencyAlert.objects.values_list('kind', flat=True)), ['admin', 'bucket', 'takeover'])
+        self.assertEqual(sorted(EmergencyAlert.objects.values_list('kind', flat=True)), ['takeover'])
         self.assertEqual(len(self.sent), 1)  # one chat message for the sweep
-        self.assertIn('All 4 in cvENGINE: ', self.sent[0])
 
     def test_the_email_names_the_exposure_and_links_to_it(self):
         self.vuln()
@@ -207,9 +209,12 @@ class ExposureTests(Base):
         EmergencyAlert.objects.update(created_at=timezone.now() - timedelta(minutes=5))
         self.assertEqual(emergency_email.send_due()['sent'], 1)
         message = self.outbox.messages[0]
-        self.assertEqual(message.subject, 'Emergency: an open database on 1 host in Web')
+        self.assertEqual(message.subject, 'Emergency: an open database on 1 host in Web: close the database to the internet now')
         self.assertIn('Open MongoDB without authentication on db.al.test', message.body)
         self.assertIn('/cve/al-web/vulns/?alert=', message.body)
+        db = Vulnerability.objects.get(source='db_exposure', subdomain__name='db.al.test')
+        self.assertIn(f'&status=all&group=none#vulnerability-{db.pk}', message.body)  # one finding: the page opens on it
+        self.assertIn('What to do: Close the database to the internet now.', message.body)
         self.assertIn('/unsubscribe/em.', message.extra_headers['List-Unsubscribe'])
         self.assertNotIn('CVEs:', message.body)
 
@@ -289,17 +294,27 @@ class SecretFireTests(Base):
     """The credential Fire emails (kind ``secret``, ``emergency_email.record_secrets``) keep their own words and link beside the exposure alerts:
     the email names the credential's kind and mask, opens that secret, and a summary that mixes them with an exposure still renders both."""
 
-    def secret_event(self, pk=41, masked='ghp_****abcd'):
+    def secret_event(self, pk=None, masked='ghp_****abcd'):
         from types import SimpleNamespace
-        row = SimpleNamespace(kind='github-token', masked=masked, pk=pk)
+
+        from cveFeed.models import SecretFinding, SecretOccurrence
+        live = SecretFinding.objects.create(project=self.project, fingerprint='b' * 64, kind='github-token', klass='S', masked=masked, severity=4,
+                                            provider='github', status='live')  # validated live with broad access
+        SecretOccurrence.objects.create(finding=live, project=self.project, host='www.al.test', url='https://www.al.test/app.js', source='kingfisher',
+                                        rule_id='github')
+        row = SimpleNamespace(kind='github-token', masked=masked, pk=pk or live.pk)
         self.assertEqual(emergency_email.record_secrets(self.project.pk, [(row, ['www.al.test'])]), 1)
         return EmergencyAlert.objects.filter(kind='secret').latest('pk')
+
+    @staticmethod
+    def secret_pk(event):
+        return int(event.cve_ids[0].rsplit('#', 1)[1])
 
     def test_a_credential_email_names_the_mask_and_opens_that_secret(self):
         event = self.secret_event()
         self.assertIsNone(event.link_id)  # a credential is not a finding row: no alert link, its own address instead
         words = emergency_email.content(self.project, [event])
-        self.assertTrue(words['link'].endswith('/cve/al-web/secrets/?open=41'), words['link'])
+        self.assertTrue(words['link'].endswith(f'/cve/al-web/secrets/?open={self.secret_pk(event)}'), words['link'])
         self.assertEqual(words['cves'], ['github-token ghp_****abcd'])
         self.assertEqual(words['findings'], [])
         EmergencyAlert.objects.update(created_at=timezone.now() - timedelta(minutes=5))
@@ -307,7 +322,7 @@ class SecretFireTests(Base):
         message = self.outbox.messages[0]
         self.assertIn('broad access', message.subject)
         self.assertIn('Credential: github-token ghp_****abcd', message.body)
-        self.assertIn('/cve/al-web/secrets/?open=41', message.body)
+        self.assertIn(f'/cve/al-web/secrets/?open={self.secret_pk(event)}', message.body)
         self.assertNotIn('CVE:', message.body)
         html = message.alternatives[0][0] if getattr(message, 'alternatives', None) else ''
         if html:

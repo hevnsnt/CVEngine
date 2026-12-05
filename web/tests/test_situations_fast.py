@@ -28,6 +28,11 @@ def old_group_rows(qs, kev=None, manual=None, distinct=None):
 				  for r in qs.values('pid', 'lname', 'tier').annotate(**aggregates))
 
 
+def _bare(items):
+	"""Items without the emergency mark (cveFeed.emergency_rule), which the reference read below predates."""
+	return [{k: v for k, v in i.items() if k != 'emergency'} for i in items]
+
+
 def old_read_items(groups, cap):
 	"""The windowed item read the list used before the one pass (``situations._read_items`` on develop, with the per-finding review subqueries), kept
 	here as the reference."""
@@ -100,7 +105,7 @@ class Rich(Seeded):
 		cls.match(cls.alias, cves[0])
 		for i in range(14):
 			cls.finding(cls.many, (1, 2, 3, 4)[i % 4], f'Finding {i:02d}', source='nuclei')
-		cls.finding(cls.many, 4, 'Dangling NS record', source='bbot')  # high: someone can take it over (proven)
+		cls.finding(cls.many, 4, 'Dangling NS record', source='bbot', description='baddns text\n\ncvENGINE check: the delegation is lame at a provider anyone can sign up to')  # high, rated by the check: someone can take it over (proven)
 		cls.finding(cls.many, 2, 'Dangling CNAME record', source='bbot')  # exposure
 		cls.finding(cls.many, 4, 'Open Redis', source='db_exposure')
 		for check, sev in (('tls_expired', 3), ('dmarc_missing', 2), ('spf_allow_all', 2), ('cleartext_telnet', 3), ('hsts_missing', 1)):
@@ -165,7 +170,7 @@ class EquivalenceTests(Rich):
 		self.assertTrue(groups)
 		old = old_read_items(groups, situations.LIST_ITEMS)
 		for g in groups:
-			self.assertEqual(g['items'], situations._items_of(g, old)[:situations.LIST_ITEMS], g['name'])
+			self.assertEqual(_bare(g['items']), situations._items_of(g, old)[:situations.LIST_ITEMS], g['name'])
 		many = next(g for g in groups if g['name'] == 'many.sa.test')
 		self.assertEqual(len(many['items']), situations.LIST_ITEMS)
 		self.assertGreater(sum(many['n'].values()), 2 * situations.LIST_ITEMS)  # more than one source was cut
@@ -187,7 +192,7 @@ class EquivalenceTests(Rich):
 	def test_the_detail_reads_the_items_as_before(self):
 		groups, _hosts = situations._rank(self.ids())
 		for cap in (situations.LIST_ITEMS, situations.DETAIL_ITEMS):
-			self.assertEqual(situations._read_items(groups, cap), old_read_items(groups, cap), cap)
+			self.assertEqual({k: _bare(v) for k, v in situations._read_items(groups, cap).items()}, dict(old_read_items(groups, cap)), cap)
 		row = situations.one(self.ids(), 'many.sa.test')
 		self.assertEqual(row['findings_total'], len(row['findings']))
 

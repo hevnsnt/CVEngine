@@ -319,7 +319,7 @@ def _write_findings(made, dirty, seen, now):
         HygieneFinding.objects.filter(pk__in=same[i:i + STORE_CHUNK]).update(last_seen=now)
 
 
-def store_findings(domain, found, hosts=None, owns=lambda check: True, live_cnames=False, across_targets=False, unanswered=None):
+def store_findings(domain, found, hosts=None, owns=lambda check: True, live_cnames=False, across_targets=False, unanswered=None, notes=None):
     """Upsert ``found`` (Finding objects) as the HygieneFinding rows of ``domain``, and resolve the open rows whose check this run
     owns (``owns(check_name)``) that it did not find again (limited to ``hosts`` when given). Returns the rows resolved. The
     Tailscale checks (cveFeed.tailscale_checks) and the UDP exposure checks (cveFeed.udp_scan) store through here too, and the TLS and email sweep leaves their rows alone.
@@ -334,7 +334,10 @@ def store_findings(domain, found, hosts=None, owns=lambda check: True, live_cnam
     anchor) and keep filing them there.
 
     ``unanswered(host, check)``: whether this run could not check that host for that check (a scanner did not report it): an open row it names is
-    left as it is, never resolved for want of an answer."""
+    left as it is, never resolved for want of an answer.
+
+    ``notes``: ``{(host, check): reason}``, the plain reason a check gives for not raising a finding it raised before (``cleartext.findings_for``:
+    the address answers on every port, the port did not greet as the service). A row this run resolves that has one keeps it as its closure note."""
     from django.utils import timezone
 
     from cveFeed import archive_closure, hygiene_rating
@@ -413,6 +416,12 @@ def store_findings(domain, found, hosts=None, owns=lambda check: True, live_cnam
              and (x.host, x.check_name) not in keep and not (unanswered and unanswered(x.host, x.check_name))]  # a certificate finding's host is 'name:port', a host-only run is given the names
     for x in stale:
         x.status, x.resolved_at = 'resolved', now
+    from cveFeed.closure import prepend_note
+    for x in stale:  # a closure with a reason of its own says it; the rest read the general sentence (closure.HYGIENE_RESOLVED)
+        reason = (notes or {}).get((x.host, x.check_name))
+        if reason:
+            x.remediation_note = prepend_note(reason, x.remediation_note or '')
+            HygieneFinding.objects.filter(pk=x.pk).update(remediation_note=x.remediation_note)
     for i in range(0, len(stale), STORE_CHUNK):  # one UPDATE for the rows this run resolved, not one save per row
         HygieneFinding.objects.filter(pk__in=[x.pk for x in stale[i:i + STORE_CHUNK]]).update(status='resolved', resolved_at=now)
     if domain.project_id:  # hygiene issues count toward the host score: a new or resolved one moves it now, not at the daily pass
@@ -572,10 +581,10 @@ def run_hygiene(domain_id, now=None, hosts=None):
             f'MailFail checks (Black Hills Information Security) on {shown}: {issues} issue{"s" if issues != 1 else ""}'),
             credit=CREDIT, mail_domains=len(mail_hosts), issues=issues)
 
-    cleartext_found, cleartext_ok = [], True  # Telnet, FTP, rlogin and a plain-HTTP login, from the ports and routes already stored: no probe
+    cleartext_found, cleartext_ok, closing_notes = [], True, {}  # Telnet, FTP, rlogin and a plain-HTTP login, from the ports and routes already stored: no probe
     try:
         from cveFeed import cleartext
-        cleartext_found = cleartext.findings_for(domain, hosts=hosts)
+        cleartext_found = cleartext.findings_for(domain, hosts=hosts, notes=closing_notes)
     except Exception:  # noqa: BLE001 - the rest of the review stands on its own, and an open finding is not resolved for want of an answer
         cleartext_ok = False
         logger.exception('cleartext service check failed for %s', domain.name)
@@ -596,7 +605,8 @@ def run_hygiene(domain_id, now=None, hosts=None):
                 return host in review['unknown_tls']
             return any(host == name or host.endswith('.' + name) for name in review['unknown_mail'])
     stale = store_findings(domain, found, hosts=hosts, owns=lambda check: not check.startswith(('ts_', 'tlsa_', 'bkt_', 'udp_', 'src_'))  # the tailnet, the TLS audit, cloud storage, UDP and secrets-scan checks keep their own
-                           and (cleartext_ok or not check.startswith('cleartext_')) and (flood_ok or not check.startswith('portflood_')), live_cnames=True, across_targets=True, unanswered=unanswered)
+                           and (cleartext_ok or not check.startswith('cleartext_')) and (flood_ok or not check.startswith('portflood_')), live_cnames=True, across_targets=True, unanswered=unanswered,
+                           notes=closing_notes)
     if project:  # the open findings of a host that left the current inventory close (cveFeed.archive_closure.close_gone; they reopen when it is back)
         from cveFeed import archive_closure
         if archive_closure.close_gone_due(project):  # once per project per hour, or after a scan of it finished: not once per target

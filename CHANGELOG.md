@@ -4,6 +4,15 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Changed
+
+- **Emergency emails only for an actual emergency.** An emergency email now goes out only for a finding that is confirmed by hard evidence, is not hygiene, and is a real, immediate risk: a live credential with broad access, a CVE reproduced on the host that is on the CISA KEV list or has a public exploit, a subdomain takeover cvENGINE's own DNS check confirmed, or a database the check logged in to without credentials. Hygiene findings (cleartext services, open admin ports, buckets, certificates, the many-port note) and version-only CVE matches stay on the front page and in the weekly report. Each finding is checked again right before the email goes out: one that may still be confirmed waits one verification pass, one that closed first is not sent. Each finding is emailed once, ever, and a project gets at most one combined emergency email an hour. The Overview, Situations and the API mark the same findings (`emergency`), so an email never names something the front page does not. See [What counts as an emergency](docs/REPORTING.md#what-counts-as-an-emergency).
+- **The emergency email says what to do and opens on the finding.** The subject and preview line name what happened and the action ("close the database to the internet now"), an email about one finding opens the list on it after sign-in, and a reader of an old email sees which of its findings closed since, when and why ("Closed 4 hours later: a later check no longer found it.").
+- **A dangling DNS record is a proven takeover only once cvENGINE's own check rated it claimable.** The discovery tool's own rating of a record nobody checked is shown as an exposure.
+
+### Fixed
+
+- **No more "rlogin, rsh or rexec is open" on a CDN edge.** A host that answers on every port is one quiet note ("answers on every port, so open ports here are not trusted"), and a Telnet, FTP or r-services finding there needs the service's own greeting on its own port. A web error page or the scanner's unrecognized-service fingerprint no longer counts as a greeting anywhere, and an address that answers as FTP on many random ports raises nothing. Findings raised before close at the next check with that reason, and every cleartext finding says what verified it.
 ### Fixed
 
 - **A host limit refusal is no longer a Sentinel failure.** A task that a Sentinel, or the gateway in front of it, hands back because the limit on how many hosts may be scanned is reached (`refused (max_addresses)`) is left out of the failure counts on the alerts and the status page and said in its own notice, `sentinel_limit_refusals`, which says the hosts past the limit wait for the limit to be raised. Before, a server at its limit showed hundreds of failed tasks and a critical alert that no Sentinel could clear.

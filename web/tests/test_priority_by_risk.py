@@ -73,9 +73,9 @@ class Base(TestCase):
 		return Triage.objects.create(project=self.project, domain=self.domain, host=sub.name, kind='cve_match' if 'match' in kind else 'nuclei',
 									 status=status, classification=classification, validation_status=validation, **kind)
 
-	def finding(self, sub, severity=4, source='nuclei', template_id='x-rce', response=RESPONSE, tags=(), cves=(), name=None):
+	def finding(self, sub, severity=4, source='nuclei', template_id='x-rce', response=RESPONSE, tags=(), cves=(), name=None, description=''):
 		v = Vulnerability.objects.create(subdomain=sub, target_domain=self.domain, scan_history=self.scan, name=name or template_id, severity=severity,
-										 source=source, template_id=template_id, response=response, open_status=True,
+										 source=source, template_id=template_id, response=response, open_status=True, description=description,
 										 discovered_date=self.now - timedelta(days=1), http_url=f'https://{sub.name}/')
 		for tag in tags:
 			v.tags.add(VulnerabilityTags.objects.get_or_create(name=tag)[0])
@@ -210,7 +210,8 @@ class SituationsTests(Base):
 		db = self.host('db.prio.test')
 		self.finding(db, source='db_exposure', template_id='db-exposure-redis', name='Unauthenticated Redis exposure')
 		takeover = self.host('takeover.prio.test')
-		self.finding(takeover, severity=3, source='bbot', template_id='dangling', name='Dangling CNAME Record', response=None)
+		self.finding(takeover, severity=3, source='bbot', template_id='dangling', name='Dangling CNAME Record', response=None,
+					 description='baddns text\n\ncvENGINE check: the target is at a provider anyone can claim')  # rated claimable by the check
 		self.host('bucket.prio.test')
 		HygieneFinding.objects.create(domain=self.domain, host='bucket.prio.test', check_name='bkt_listing', severity=3, title='S3 bucket lists its objects to anyone')
 		self.host('secret.prio.test')

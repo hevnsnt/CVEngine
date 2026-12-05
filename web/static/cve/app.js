@@ -4532,6 +4532,8 @@ const pages = {
       // the list holds OpenVAS results: the Greenbone Community Feed's ODbL notice, once, under the counts
       const notice = (data.results || []).map((r) => r.data_notice).find(Boolean);
       if (notice) header.append(el("br"), el("span", "data-notice", notice));
+      // an alert's link opened after a finding it named closed: say when and why, so an old email does not read as still open
+      for (const c of (alertFilter && data.alert_closed) || []) header.append(el("br"), el("span", "alert-closed", `${c.host ? `${c.host}: ` : ""}${c.text}`));
     }
     // a group row: how many hosts (or CVEs, grouped by product), their own statuses, and the members themselves (each opens its own finding here)
     const groupHosts = (f) => {

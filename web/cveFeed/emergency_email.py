@@ -26,6 +26,12 @@ is off (Settings, Email) or the project has switched emergency emails off; such 
 
 Each message names one project's CVEs and hosts only, goes to one address, and carries its own unsubscribe link (``/unsubscribe/em.<token>/``,
 the page of the email reports) and the List-Unsubscribe headers.
+
+The gate (``cveFeed.emergency_rule``, docs/REPORTING.md). Right before an email goes out, every finding of its events is read again through the
+rule the Overview marks emergencies by: only a confirmed finding that is not hygiene and is a real, immediate risk is named. A finding that may still
+be confirmed keeps its event waiting for one verification pass (``emergency_rule.VERIFY_WAIT``); a finding that closed, was dismissed or stayed
+unconfirmed is left out, and an event left with nothing is skipped with its reason, so nothing is sent. Each finding is emailed once, ever
+(``_ledger``), and a project gets at most one email an hour, which combines everything due.
 """
 import hashlib
 import logging
@@ -45,8 +51,8 @@ logger = logging.getLogger(__name__)
 
 HOLD = timedelta(minutes=2)  # a project's events wait until it has been quiet this long, so a burst becomes one email
 MAX_WAIT = timedelta(minutes=10)  # ...but never longer than this after the first of them
-DIGEST_AFTER = 3  # more waiting events than this in one project go as one summary
-MAX_PER_HOUR = 4  # emails per project per hour; the rest wait and go as one summary
+DIGEST_AFTER = 1  # more waiting events than this in one project go as one combined email
+MAX_PER_HOUR = 1  # emails per project per hour: whatever is due goes as one combined email, the rest waits for the next hour
 MAX_RECIPIENTS = 50  # addresses one email goes to
 MAX_EXTRA = 10  # extra addresses a project may add beside its people
 MAX_ATTEMPTS = 3  # sends of an event that reached nobody for a passing reason (the mail server was down)
@@ -370,10 +376,41 @@ def content(project, events):
         found = _SECRET_ID.search(cves[0]) if secret and cve_total == 1 else None
         link = (secret_triage.link(project.slug, int(found.group(1)), base) if found else f'{base}/cve/{quote(project.slug)}/secrets/' if secret else
                 f'{base}/cve/{quote(project.slug)}/matches/' + (f'?cve={quote(cves[0])}' if cve_total == 1 else ''))
+    first = _single_finding(events)
+    if first and link and '#' not in link and '/vulns/' in link:  # one finding: the page opens on it
+        link = f'{link}#{first[0]}-{first[1]}'
+    action = _action(events)
+    subject = f'{subject}: {action[:1].lower()}{action[1:]}' if action else subject
+    preheader = f'{headline} in {name}. {action}. The page shows the proof, and says so if the finding closes later.' if action else \
+        f'{headline} in {name}. The page shows the proof, and says so if the finding closes later.'
     return {'subject': _label(subject, 200), 'headline': headline, 'project': name, 'reasons': [r for r in reasons if r], 'flags': flags,
+            'action': action, 'preheader': preheader,
             'cves': shown_cves, 'more_cves': more_cves, 'hosts': shown_hosts, 'more_hosts': more_hosts, 'link': link,
             'findings': shown_labels, 'more_findings': more_labels,
             'summary': len(events) > 1, 'events': len(events), 'secret': secret, 'account': f'{base}{reverse("cve_account")}', 'instance': mailer._instance(mailer.row())}
+
+
+ACTIONS = {'secret': 'Rotate the credential now', 'db_exposure': 'Close the database to the internet now',
+           'takeover': 'Remove the DNS record or claim its target now', 'new': 'Patch or isolate the host now', 'confirmed': 'Patch or isolate the host now',
+           'turned_hot': 'Patch or isolate the host now', 'template': 'Patch or isolate the host now'}
+
+
+def _action(events):
+    """What to do, one imperative phrase: the action of the events' kind, or a general one for a mix of kinds."""
+    kinds = {e.kind for e in events}
+    if len(kinds) == 1:
+        return ACTIONS.get(next(iter(kinds)), '')
+    return 'Open each finding and act on it now'
+
+
+def _single_finding(events):
+    """``(kind, id)`` (the Findings page's key: match, vulnerability) when the events name exactly one finding, else None."""
+    if len(events) != 1 or events[0].kind == 'secret' or not events[0].link_id:
+        return None
+    from cveFeed import alert_links
+    got = alert_links.items([events[0].link_id])
+    keys = [('match', i) for i in got['cve']] + [('vulnerability', i) for i in got['scanner']] + [('hygiene', i) for i in got['hygiene']]
+    return keys[0] if len(keys) == 1 else None
 
 
 def _messages(cfg, project, events, people_):
@@ -388,6 +425,126 @@ def _messages(cfg, project, events, people_):
         message.extra_headers['X-Priority'] = '1'
         out.append(message)
     return out
+
+
+# The gate: what an event may still name when its email goes out (cveFeed.emergency_rule).
+
+LEDGER = {'match': 'mail:match', 'vulnerability': 'mail:vuln', 'secret': 'mail:secret'}  # ExposureAnnounced.source of a finding already emailed
+HYGIENE_KINDS = ('admin', 'bucket')  # events an older release recorded for hygiene findings: never sent
+WHY_SKIPPED = {
+    'closed': 'nothing sent: every finding it named closed or was dismissed before the email went out',
+    'hygiene': 'nothing sent: hygiene findings are not emergencies; they stay on the front page and in the weekly report',
+    'unconfirmed': 'nothing sent: not confirmed within one verification pass; it stays on the front page and in the weekly report',
+    'emailed': 'nothing sent: every finding it named was already in an emergency email',
+    'unknown': 'nothing sent: the event does not say which findings it is about, so they cannot be checked again',
+}
+
+
+def _event_items(event):
+    """``{source: {ids}}`` of the findings one event names (its link; a credential event's ``#id`` lines), or None when it names none it can be checked by."""
+    from cveFeed import alert_links
+    out = {'match': set(), 'vulnerability': set(), 'hygiene': set(), 'secret': set()}
+    if event.kind == 'secret':
+        for line in event.cve_ids or ():
+            found = _SECRET_ID.search(str(line))
+            if found:
+                out['secret'].add(int(found.group(1)))
+    elif event.link_id:
+        got = alert_links.items([event.link_id])
+        out['match'], out['vulnerability'], out['hygiene'] = set(got['cve']), set(got['scanner']), set(got['hygiene'])
+    return out if any(out.values()) else None
+
+
+def _emailed(keys):
+    """The ``(source, id)`` among ``keys`` that an earlier emergency email named."""
+    from cveFeed.models import ExposureAnnounced
+    out = set()
+    for source, ledger in LEDGER.items():
+        ids = [pk for s_, pk in keys if s_ == source]
+        if ids:
+            out |= {(source, pk) for pk in ExposureAnnounced.objects.filter(source=ledger, item_id__in=ids).values_list('item_id', flat=True)}
+    return out
+
+
+def gate(event, now):
+    """``('send', {(source, id): kind})``, ``('wait', None)`` or ``('skip', reason)`` for one pending event, read now (see the module text)."""
+    from cveFeed import emergency_rule
+    named = _event_items(event)
+    if event.kind in HYGIENE_KINDS or (named is not None and named['hygiene'] and not (named['match'] or named['vulnerability'] or named['secret'])):
+        return 'skip', WHY_SKIPPED['hygiene']
+    if named is None:
+        return 'skip', WHY_SKIPPED['unknown']
+    ready, waiting = emergency_rule.items([event.project_id], matches=named['match'], vulnerabilities=named['vulnerability'], secrets=named['secret'])
+    emailed = _emailed(set(ready) | waiting)
+    ready = {key: kind for key, kind in ready.items() if key not in emailed}
+    waiting -= emailed
+    if waiting and event.created_at > now - emergency_rule.VERIFY_WAIT:
+        return 'wait', None
+    if ready:
+        return 'send', ready
+    if emailed and not waiting:
+        return 'skip', WHY_SKIPPED['emailed']
+    return 'skip', WHY_SKIPPED['unconfirmed' if waiting or _still_open(named, event.project_id) else 'closed']
+
+
+def _still_open(named, project_id):
+    """Whether any finding the event names is still listed by the ranking (open, not dismissed), whatever its tier."""
+    from cveFeed import situations
+    sources = situations._sources([project_id], [], tiers=False)
+    return any(sources[kind].filter(**({'finding_id__in': sorted(ids)} if kind == 'secret' else {'pk__in': sorted(ids)})).exists()
+               for kind, ids in named.items() if ids)
+
+
+def narrow(event, ready):
+    """Make ``event`` name exactly the findings of ``ready`` (``gate``'s answer) when it named more: its CVEs, hosts, lines and link are rebuilt
+    from those findings, so the email names only what the front page marks. Saves the event when it changed."""
+    from cveFeed import alert_links
+    named = _event_items(event) or {}
+    keep = {source: {pk for s_, pk in ready if s_ == source} for source in ('match', 'vulnerability', 'secret')}
+    if all(keep[source] == set(named.get(source) or ()) for source in keep) and not named.get('hygiene'):
+        return event
+    if event.kind == 'secret':
+        event.cve_ids = [line for line in event.cve_ids or () if (_SECRET_ID.search(str(line)) and int(_SECRET_ID.search(str(line)).group(1)) in keep['secret'])]
+        event.match_count = len(event.cve_ids)
+    elif keep['match']:
+        from cveFeed.models import CVEEntry, CVEMatch
+        rows = list(CVEMatch.objects.filter(pk__in=sorted(keep['match'])).values_list('cve_entry__cve_id', 'subdomain__name'))
+        info = {c: (cvss or 0, bool(kev), bool(exploit)) for c, cvss, kev, exploit in
+                CVEEntry.objects.filter(cve_id__in={c for c, _h in rows}).values_list('cve_id', 'cvss', 'kev', 'exploit_db')}
+        rows.sort(key=lambda pair: (-float(info.get(pair[0], (0, False, False))[0] or 0), str(pair[0]), str(pair[1])))
+        event.cve_ids = list(dict.fromkeys(str(c).upper() for c, _h in rows))[:KEEP]
+        event.hosts = list(dict.fromkeys(str(h) for _c, h in rows if h))[:KEEP]
+        event.kev = any(info.get(c, (0, False, False))[1] for c, _h in rows)
+        event.exploit = any(info.get(c, (0, False, False))[2] for c, _h in rows)
+        event.match_count = len(rows)
+    else:
+        from cveFeed import exposure_alerts
+        items = exposure_alerts._items('vulnerability', sorted(keep['vulnerability']))
+        event.labels = [f"{_label(i['label'], 120)} on {_clean(i['host'], 200)}" for i in items][:KEEP]
+        event.hosts = list(dict.fromkeys(str(i['host']) for i in items if i.get('host')))[:KEEP]
+        event.match_count = len(items)
+    if event.kind != 'secret':
+        event.host_count = len(event.hosts)
+        event.link = alert_links.create(event.kind, event.project_id, matches=keep['match'], vulnerabilities=keep['vulnerability'])
+    else:
+        event.host_count = len(event.hosts)
+    event.save(update_fields=['cve_ids', 'hosts', 'labels', 'kev', 'exploit', 'match_count', 'host_count', 'link'])
+    return event
+
+
+def _ledger(rows, readies, now):
+    """Claim the findings these events name as emailed (a unique key: two workers never both email one). Returns ``{event id: ready}`` cut to the
+    findings THIS call claimed: a finding is in at most one emergency email, ever."""
+    from cveFeed.models import ExposureAnnounced
+    wanted = [(row, key, kind) for row in rows for key, kind in readies.get(row.pk, {}).items()]
+    ExposureAnnounced.objects.bulk_create([ExposureAnnounced(source=LEDGER[key[0]], item_id=key[1], kind=kind[:12], project_id=row.project_id,
+                                                             announced_at=now, sent=True) for row, key, kind in wanted], ignore_conflicts=True)
+    mine = set()
+    for source, ledger in LEDGER.items():
+        ids = [key[1] for _r, key, _k in wanted if key[0] == source]
+        if ids:
+            mine |= {(source, pk) for pk in ExposureAnnounced.objects.filter(source=ledger, item_id__in=ids, announced_at=now).values_list('item_id', flat=True)}
+    return {row.pk: {key: kind for key, kind in readies.get(row.pk, {}).items() if key in mine} for row in rows}
 
 
 # The beat.
@@ -482,6 +639,10 @@ def send_due(now=None):
             _finish(ids, 'skipped', now, 'emergency emails are off for this project')
             out['skipped'] += len(ids)
             continue
+        rows, readies = _gated(rows, now, out)
+        if not rows:
+            continue
+        ids = [r.pk for r in rows]
         if not _due(rows, now):
             out['waiting'] += len(ids)
             continue
@@ -495,11 +656,40 @@ def send_due(now=None):
         rows = _claim(rows, now)
         if not rows:
             continue
-        if len(rows) > DIGEST_AFTER or len(rows) > budget:
-            result = _send_group(cfg, project, rows, 'digested', now)
-            out[result] = out.get(result, 0) + len(rows)
-        else:
-            for row in rows:
-                result = _send_group(cfg, project, [row], 'sent', now)
-                out[result] = out.get(result, 0) + 1
+        mine = _ledger(rows, readies, now)
+        for row in [r for r in rows if not mine.get(r.pk)]:  # another run emailed its findings meanwhile
+            _finish([row.pk], 'skipped', now, WHY_SKIPPED['emailed'])
+            out['skipped'] += 1
+        rows = [narrow(r, mine[r.pk]) for r in rows if mine.get(r.pk)]
+        if not rows:
+            continue
+        result = _send_group(cfg, project, rows, 'digested' if len(rows) > DIGEST_AFTER else 'sent', now)  # one combined email
+        out[result] = out.get(result, 0) + len(rows)
+        if result == 'retry':  # nothing was delivered: the findings may be emailed by the next try
+            _unledger(mine)
     return out
+
+
+def _gated(rows, now, out):
+    """``(rows to send, {event id: ready})``: each pending event through ``gate``. A skipped event is finished with its reason now; a waiting one
+    stays pending; one that names more than is ready is narrowed when it goes."""
+    keep, readies = [], {}
+    for row in rows:
+        verdict, value = gate(row, now)
+        if verdict == 'skip':
+            _finish([row.pk], 'skipped', now, value)
+            out['skipped'] += 1
+        elif verdict == 'wait':
+            out['waiting'] += 1
+        else:
+            keep.append(row)
+            readies[row.pk] = value
+    return keep, readies
+
+
+def _unledger(mine):
+    from cveFeed.models import ExposureAnnounced
+    for source, ledger in LEDGER.items():
+        ids = [pk for ready in mine.values() for (s_, pk) in ready if s_ == source]
+        if ids:
+            ExposureAnnounced.objects.filter(source=ledger, item_id__in=ids).delete()

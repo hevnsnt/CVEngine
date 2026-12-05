@@ -41,7 +41,7 @@ class AgreementScene(RiskScene):
         shop = self.host('shop.acme.test', address='203.0.113.120')
         self.claimable = Vulnerability.objects.create(subdomain=shop, target_domain=domain, scan_history=shop.scan_history, source='bbot', template_id='baddns',
                                                       name='Dangling CNAME record to an unclaimed app', severity=3, open_status=True,
-                                                      http_url='https://shop.acme.test/', discovered_date=END, description='Anyone can claim the target.')
+                                                      http_url='https://shop.acme.test/', discovered_date=END, description='Anyone can claim the target.\n\ncvENGINE check: the target is at a provider anyone can claim')
         app = self.host('app.acme.test', address='203.0.113.121')
         self.nuclei = Vulnerability.objects.create(subdomain=app, target_domain=domain, scan_history=app.scan_history, source='nuclei', template_id='CVE-2099-5100',
                                                    name='Example App path traversal', severity=2, open_status=True, http_url='https://app.acme.test/../../etc/passwd',
