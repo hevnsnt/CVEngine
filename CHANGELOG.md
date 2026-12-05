@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **Moving a large project no longer stalls when the database statistics are stale.** Right after a bulk import, before autovacuum had analyzed the new rows, the move's join of the host and address tables could be planned as nested loops whose cost grew with the square of the project's links (16 seconds for 4,800 hosts, far past the statement timeout for projects with tens of thousands of host rows). The move and its preview now read each table by a list of keys and join in Python, so the rows they read grow linearly with the project whatever the statistics say. The large move tests now also assert the rows read, once with deliberately stale statistics, a bar that does not depend on the speed of the machine.
+
 ## v1.5.3 (2026-12-05)
 
 ### Highlights

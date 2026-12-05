@@ -22,6 +22,13 @@ Scans of the project that are queued or running are stopped, because they write 
 
 ``plan`` answers what a move would do (who loses and gains access, as one sentence), ``move`` does it. Both refuse a name the new organization
 already uses for a project or a target, with a plain sentence.
+
+Every statement reads one table by its primary key or an indexed key, from a list of ids the move already holds (the project's targets,
+then their hosts, then those hosts' links), and joins happen here in Python. A join or correlated subquery across the host and link tables
+leaves the plan to the table statistics: right after a large import, before autovacuum analyzes the new rows, the planner takes the tables
+for nearly empty and picks nested loops whose cost grows with the square of the project's links (16 seconds for 4,800 hosts in a test, far
+past the statement timeout for a project with tens of thousands of host rows). An id list read by an index costs the same whatever the
+statistics say.
 """
 import ipaddress
 import logging
@@ -33,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 BATCH = 500  # address rows copied or merged per round
 UPDATE_CHUNK = 1000  # primary keys per UPDATE
+ID_CHUNK = 10000  # ids per lookup of one table by a list of keys
 
 
 class MoveError(Exception):
@@ -73,10 +81,15 @@ def _check(project, dest, name):
         raise MoveError(400, f'{project.name} is already in {dest.name}.')
     if Project._base_manager.filter(org=dest, deleting_at__isnull=True, name__iexact=name).exclude(pk=project.pk).exists():
         raise MoveError(409, f'{dest.name} already has a project named {name}. Give this project another name to move it there.', name_taken=True)
-    mine = Domain._base_manager.filter(project=project).values('name')
-    clash = Domain._base_manager.filter(org=dest, name__in=mine).exclude(project=project).select_related('project').order_by('name').first()
+    mine = sorted(set(Domain._base_manager.filter(project_id=project.pk).values_list('name', flat=True)))
+    clash = None
+    for chunk in _chunks(mine, ID_CHUNK):  # the names as a list: no join for the planner to misjudge
+        found = Domain._base_manager.filter(org=dest, name__in=chunk).exclude(project_id=project.pk).order_by('name').first()
+        if found is not None and (clash is None or found.name < clash.name):
+            clash = found
     if clash is not None:
-        where = f' in its project {clash.project.name}' if clash.project_id else ''
+        owner = Project._base_manager.filter(pk=clash.project_id).values_list('name', flat=True).first() if clash.project_id else None
+        where = f' in its project {owner}' if owner else ''
         raise MoveError(409, f'{dest.name} already tracks the target {clash.name}{where}. Remove it from one of the two projects, then move again.',
                         target_taken=clash.name)
 
@@ -95,22 +108,52 @@ def access_change(project, dest):
     return lose, gain, keep
 
 
-def _project_subdomains(project):
+class _Scope:
+    """The ids of what the project holds, read table by table (see the module docstring): its targets, its scans and its hosts."""
+
+    def __init__(self, project):
+        from startScan.models import Subdomain
+        from targetApp.models import Domain
+        self.domain_ids = sorted(Domain._base_manager.filter(project_id=project.pk).values_list('pk', flat=True))
+        self.subdomain_ids = set(_ids_by(Subdomain, 'target_domain_id', self.domain_ids))
+        self._scan_ids = None
+
+    @property
+    def scan_ids(self):
+        """Read on first use: only a move whose addresses have subscan links needs them."""
+        from startScan.models import ScanHistory
+        if self._scan_ids is None:
+            self._scan_ids = set(_ids_by(ScanHistory, 'domain_id', self.domain_ids))
+        return self._scan_ids
+
+
+def _ids_by(model, field, keys, *also):
+    """The primary keys (or ``(pk, *also)`` rows) of ``model`` rows whose ``field`` is one of ``keys``, one indexed lookup per chunk."""
+    out = []
+    for chunk in _chunks(sorted(set(keys)), ID_CHUNK):
+        qs = model._base_manager.filter(**{f'{field}__in': chunk}).order_by()
+        out += qs.values_list('pk', *also) if also else qs.values_list('pk', flat=True)
+    return out
+
+
+def _host_links(scope):
+    """``[(link id, subdomain id, ip id)]``: the link rows of the project's hosts."""
     from startScan.models import Subdomain
-    return Subdomain._base_manager.filter(target_domain__project_id=project.pk).values('pk')
+    return _ids_by(Subdomain.ip_addresses.through, 'subdomain_id', scope.subdomain_ids, 'subdomain_id', 'ipaddress_id')
 
 
-def _project_ips(project):
+def _project_ips(project, scope=None):
     """``[(id, address, shared)]``: the old organization's address rows the project's hosts point at, and whether a host of another project
     points at the same row."""
-    from django.db.models import Exists, OuterRef
     from startScan.models import IpAddress, Subdomain
-    link = Subdomain.ip_addresses.through
-    subs = _project_subdomains(project)
-    others = link.objects.filter(ipaddress_id=OuterRef('pk')).exclude(subdomain__target_domain__project_id=project.pk)
-    qs = (IpAddress._base_manager.filter(org_id=project.org_id, pk__in=link.objects.filter(subdomain_id__in=subs).values('ipaddress_id'))
-          .annotate(shared=Exists(others)).order_by('pk'))
-    return list(qs.values_list('pk', 'address', 'shared'))
+    scope = scope or _Scope(project)
+    ip_ids = {ip for _l, _s, ip in _host_links(scope)}
+    shared = {ip for _l, sub, ip in _ids_by(Subdomain.ip_addresses.through, 'ipaddress_id', ip_ids, 'subdomain_id', 'ipaddress_id')
+              if sub not in scope.subdomain_ids}
+    rows = []
+    for chunk in _chunks(sorted(ip_ids), ID_CHUNK):
+        rows += IpAddress._base_manager.filter(org_id=project.org_id, pk__in=chunk).order_by().values_list('pk', 'address')
+    return [(pk, address, pk in shared) for pk, address in sorted(rows)]
 
 
 def _covered_names(targets):
@@ -154,9 +197,11 @@ def _exclusions_to_copy(project, ips):
     return hosts, nets
 
 
-def _live_scans(project):
+def _live_scans(project, scope=None):
     from startScan.models import ScanHistory
-    return list(ScanHistory._base_manager.filter(domain__project=project, scan_status__in=(-1, 1)).values_list('pk', flat=True))
+    scope = scope or _Scope(project)
+    return sorted(pk for chunk in _chunks(sorted(scope.domain_ids), ID_CHUNK)
+                  for pk in ScanHistory._base_manager.filter(domain_id__in=chunk, scan_status__in=(-1, 1)).values_list('pk', flat=True))
 
 
 def plan(project, dest, name=None):
@@ -168,10 +213,11 @@ def plan(project, dest, name=None):
     sentence = (f'{_people(lose)} in {old} {_verb(lose, "loses", "lose")} access, '
                 f'{_people(gain)} in {dest.name} {_verb(gain, "gains", "gain")} it.')
     extra = []
-    scans = len(_live_scans(project))
+    scope = _Scope(project)
+    scans = len(_live_scans(project, scope))
     if scans:
         extra.append(f'{scans} {_verb(scans, "scan", "scans")} of it that {_verb(scans, "is", "are")} queued or running {_verb(scans, "is", "are")} stopped.')
-    hosts, nets = _exclusions_to_copy(project, _project_ips(project))
+    hosts, nets = _exclusions_to_copy(project, _project_ips(project, scope))
     if hosts or nets:
         n = len(hosts) + len(nets)
         extra.append(f'{n} never scan {_verb(n, "entry", "entries")} of {old} that {_verb(n, "covers", "cover")} its hosts {_verb(n, "is", "are")} copied to {dest.name}.')
@@ -226,31 +272,30 @@ def _copy_ports(pairs):
     return len(made)
 
 
-def _repoint_links(project, mapping):
-    """Point the project's host links and subscan links from each old address row at its new one (one statement per table per batch)."""
+def _set_ip(table, pairs):
+    """``UPDATE table SET ipaddress_id`` for each ``(link id, new ip id)``: joined on the primary key, so the plan is linear whatever the
+    statistics say."""
+    with connection.cursor() as cursor:
+        for chunk in _chunks(pairs, UPDATE_CHUNK):
+            values = ', '.join(['(%s, %s)'] * len(chunk))
+            cursor.execute(f'UPDATE "{table}" AS l SET ipaddress_id = m.new FROM (VALUES {values}) AS m(id, new) WHERE l.id = m.id',
+                           [v for pair in chunk for v in pair])
+
+
+def _repoint_links(scope, mapping):
+    """Point the project's host links and subscan links from each old address row at its new one."""
     from startScan.models import IpAddress, Subdomain, SubScan
-    from targetApp.models import Domain
     if not mapping:
         return
-    sub_link = Subdomain.ip_addresses.through._meta.db_table
-    scan_link = IpAddress.ip_subscan_ids.through._meta.db_table
-    subdomain, domain, subscan = Subdomain._meta.db_table, Domain._meta.db_table, SubScan._meta.db_table
-    from startScan.models import ScanHistory
-    history = ScanHistory._meta.db_table
-    values = ', '.join(['(%s, %s)'] * len(mapping))
-    params = [v for pair in mapping.items() for v in pair]
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f'UPDATE "{sub_link}" AS l SET ipaddress_id = m.new FROM (VALUES {values}) AS m(old, new) '
-            f'WHERE l.ipaddress_id = m.old AND l.subdomain_id IN '
-            f'(SELECT s.id FROM "{subdomain}" s JOIN "{domain}" d ON d.id = s.target_domain_id WHERE d.project_id = %s)',
-            params + [project.pk])
-        cursor.execute(
-            f'UPDATE "{scan_link}" AS l SET ipaddress_id = m.new FROM (VALUES {values}) AS m(old, new) '
-            f'WHERE l.ipaddress_id = m.old AND l.subscan_id IN '
-            f'(SELECT ss.id FROM "{subscan}" ss JOIN "{history}" h ON h.id = ss.scan_history_id JOIN "{domain}" d ON d.id = h.domain_id '
-            f'WHERE d.project_id = %s)',
-            params + [project.pk])
+    sub_link = Subdomain.ip_addresses.through
+    hosts = [(pk, mapping[ip]) for pk, sub, ip in _ids_by(sub_link, 'ipaddress_id', mapping, 'subdomain_id', 'ipaddress_id')
+             if sub in scope.subdomain_ids]
+    _set_ip(sub_link._meta.db_table, hosts)
+    scan_link = IpAddress.ip_subscan_ids.through
+    rows = _ids_by(scan_link, 'ipaddress_id', mapping, 'subscan_id', 'ipaddress_id')
+    if rows:
+        mine = {pk for pk, scan in _ids_by(SubScan, 'pk', {sub for _l, sub, _ip in rows}, 'scan_history_id') if scan in scope.scan_ids}
+        _set_ip(scan_link._meta.db_table, [(pk, mapping[ip]) for pk, sub, ip in rows if sub in mine])
 
 
 def _drop_ips(ids):
@@ -267,9 +312,10 @@ def _drop_ips(ids):
         delete_rows(Port, [pk for pk in chunk if pk not in still])
 
 
-def _move_ips(project, dest, ips):
+def _move_ips(project, dest, ips, scope=None):
     """Re-home the address rows (see the module docstring). Returns counts."""
     from startScan.models import IpAddress
+    scope = scope or _Scope(project)
     twins = {}
     for chunk in _chunks(sorted({a for _pk, a, _s in ips if a}), UPDATE_CHUNK):
         for pk, address in IpAddress._base_manager.filter(org=dest, address__in=chunk).order_by('-pk').values_list('pk', 'address'):
@@ -298,7 +344,7 @@ def _move_ips(project, dest, ips):
                 twins.setdefault(row.address, row.pk)
         copied += len(clones)
         _copy_ports(list(mapping.items()))
-        _repoint_links(project, mapping)
+        _repoint_links(scope, mapping)
         _drop_ips([pk for pk, _a, shared in batch if not shared])  # only the moved project used it: its data now lives on the new row
     return {'moved': len(whole), 'copied': copied, 'merged': merged}
 
@@ -342,12 +388,13 @@ def move(actor, project, dest, name=None):
             _check(project, dest, name)
             source = project.org
             old_name, lose_gain = project.name, access_change(project, dest)
-            scans = _live_scans(project)
+            scope = _Scope(project)
+            scans = _live_scans(project, scope)
             if scans:  # they write address rows under the organization they started in: stopped once the move commits
                 transaction.on_commit(lambda: _stop_scans(scans, actor))
-            ips = _project_ips(project)
+            ips = _project_ips(project, scope)
             copied = _copy_exclusions(project, dest, ips, actor)
-            counts = _move_ips(project, dest, ips)
+            counts = _move_ips(project, dest, ips, scope)
             targets = Domain._base_manager.filter(project=project).update(org=dest)
             project.org, project.name = dest, name
             project.save(update_fields=['org', 'name'])  # the save signals drop every cached project set and exclusion memo
