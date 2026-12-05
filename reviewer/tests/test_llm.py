@@ -158,6 +158,60 @@ class StageEffortTests(unittest.TestCase):
         self.assertEqual([c['status'] for c in calls], ['failed', 'succeeded'])
 
 
+class ReasoningOffAndFlexTests(unittest.TestCase):
+    """A stage at ``off`` switches an OpenAI model's reasoning off (``none`` from gpt-5.1 on and for gpt-6, ``minimal`` for the first gpt-5
+    models) with a limit of the answer room alone; a model that cannot be switched off keeps its old request. Background stages ask for the
+    Flex tier, and a Flex refusal is asked once more at the normal tier. The reasoning tokens and the tier billed are recorded per call."""
+    OFF = {**TRIAGE, 'stage_reasoning': 'off'}
+
+    def setUp(self):
+        llm._STRUCTURED.clear()
+        llm._RESOLVED.clear()
+        llm._NO_FLEX.clear()
+
+    def test_off_sends_none_or_minimal_and_only_the_answer_room(self):
+        for model, effort in (('gpt-6-luna', 'none'), ('gpt-5.4-nano', 'none'), ('gpt-5.1', 'none'), ('gpt-5-mini', 'minimal'), ('gpt-5-nano-2025-08-07', 'minimal')):
+            body = ask('openai', options=self.OFF, model=model)[1][0]['body']
+            self.assertEqual((body['reasoning_effort'], body['max_completion_tokens']), (effort, 400), model)
+
+    def test_a_model_that_cannot_be_switched_off_keeps_its_old_request(self):
+        plain = ask('openai', options=TRIAGE, model='o3')[1][0]['body']
+        off = ask('openai', options=self.OFF, model='o3')[1][0]['body']
+        self.assertEqual(json.dumps(plain, sort_keys=True), json.dumps(off, sort_keys=True))
+
+    def test_gpt6_is_an_effort_model(self):
+        body = ask('openai', options={**TRIAGE, 'stage_reasoning': 'low'}, model='gpt-6-luna')[1][0]['body']
+        self.assertEqual(body['reasoning_effort'], 'low')
+
+    def test_flex_is_asked_for_and_a_refusal_is_asked_again_at_the_normal_tier(self):
+        flex = {**self.OFF, 'service_tier': 'flex'}
+        (_, calls, _), sent = ask('openai', answer('openai', service_tier='flex'), options=flex, model='gpt-6-luna')
+        self.assertEqual(sent[0]['body']['service_tier'], 'flex')
+        self.assertEqual(calls[0]['service_tier'], 'flex')
+        (_, calls, _), sent = ask('openai', refused(429, 'flex capacity'), answer('openai'), options=flex, model='gpt-6-luna')
+        self.assertEqual([r['body'].get('service_tier') for r in sent], ['flex', None])
+        self.assertEqual([c['status'] for c in calls], ['succeeded'])
+        self.assertTrue(calls[0]['flex_refused'])
+        # a 400 (no Flex for this model or deployment) keeps it at the normal tier for a while
+        ask('openai', refused(400, 'service_tier_not_supported'), answer('openai'), options=flex, model='gpt-5-mini')
+        sent = ask('openai', options=flex, model='gpt-5-mini')[1]
+        self.assertNotIn('service_tier', sent[0]['body'])
+
+    def test_flex_is_never_sent_to_another_provider_or_without_the_option(self):
+        for name in ('openrouter', 'vllm', 'anthropic'):
+            body = ask(name, options={**TRIAGE, 'service_tier': 'flex'}, model='gpt-6-luna')[1][0]['body']
+            self.assertNotIn('service_tier', body, name)
+        self.assertNotIn('service_tier', ask('openai', options=TRIAGE, model='gpt-6-luna')[1][0]['body'])
+
+    def test_reasoning_tokens_are_recorded(self):
+        reply = answer('openai')
+        reply['usage']['completion_tokens_details'] = {'reasoning_tokens': 5}
+        (_, calls, _), _ = ask('openai', reply, options=TRIAGE, model='gpt-5-mini')
+        self.assertEqual(calls[0]['reasoning_tokens'], 5)
+        (_, calls, _), _ = ask('openai', options=TRIAGE, model='gpt-5-mini')
+        self.assertIsNone(calls[0]['reasoning_tokens'])
+
+
 class OwnJobsPinTests(unittest.TestCase):
     """The reviewer's own jobs (``llm.call``): the same packet gives the same answer on a self-hosted model (AR-5)."""
 
@@ -177,6 +231,22 @@ class OwnJobsPinTests(unittest.TestCase):
             body = self.sent(name)
             self.assertEqual((body['temperature'], body['seed']), (0, 20260101), name)
         self.assertEqual(self.sent('ollama')['options'], {'num_predict': 300, 'temperature': 0, 'seed': 20260101})
+
+    def test_an_openai_effort_model_is_sent_the_jobs_effort(self):
+        seen = []
+
+        def post(url, headers, body, timeout):
+            seen.append(body)
+            return {'choices': [{'message': {'content': '{}'}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 3, 'completion_tokens': 2,
+                                                                                                    'completion_tokens_details': {'reasoning_tokens': 1}}}
+        with mock.patch.object(llm, '_post', post):
+            _, usage, _ = llm.call({'provider': 'openai', 'model': 'gpt-6-luna', 'api_key': 'k'}, 's', 'u', SCHEMA, 300, 'low')
+            llm.call({'provider': 'openai', 'model': 'gpt-4.1', 'api_key': 'k'}, 's', 'u', SCHEMA, 300, 'low')
+            llm.call({'provider': 'vllm', 'model': 'qwen3', 'base_url': BASES['vllm']}, 's', 'u', SCHEMA, 300, 'low')
+        self.assertEqual(seen[0]['reasoning_effort'], 'low')
+        self.assertEqual(usage['reasoning_tokens'], 1)
+        self.assertNotIn('reasoning_effort', seen[1])
+        self.assertNotIn('reasoning_effort', seen[2])
 
     def test_a_hosted_provider_is_sent_neither(self):
         for name in ('openai', 'openrouter'):

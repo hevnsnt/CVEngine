@@ -21,6 +21,7 @@ A job never answered within ``TTL`` expires and its stage is told, so the work i
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 from datetime import timedelta
@@ -239,9 +240,11 @@ def _for_container(job, row=None):
         # CVENGINE_AI_REASONING. ``default`` there means send nothing, so it sends no stage level either. The container applies it only to a model
         # whose effort is a request field, and an older container ignores it.
         from cvengine.ai_profiles import stage_reasoning
-        level = stage_reasoning(job.stage)
+        level = stage_reasoning(job.stage, options.get('model') or getattr(row, 'model', ''))
         if level and getattr(row, 'reasoning', '') != 'default' and runtime_block(row).get('reasoning') is None:
             options['stage_reasoning'] = level
+    if job.stage in FLEX_STAGES and flex_on() and 'service_tier' not in options:
+        options['service_tier'] = 'flex'  # used only on an OpenAI provider; an older container ignores it
     out = {'id': job.pk, 'kind': job.kind, 'stage': job.stage, 'attempt': job.attempt, 'lease': job.lease,
            'system': job.packet.get('system') or '', 'parts': job.packet.get('parts') or [], 'schema': job.packet.get('schema'),
            'options': options}
@@ -332,6 +335,23 @@ def _count(value, high=10_000_000):
     return value if 0 <= value <= high else None
 
 
+def _finding_kind(job):
+    """The finding kind a triage job asked about (``triage._ask`` puts it in the context), '' for any other job."""
+    kind = (job.context or {}).get('finding_kind') if isinstance(job.context, dict) else ''
+    return kind if isinstance(kind, str) and re.fullmatch(r'[a-z_]{1,16}', kind) else ''
+
+
+# Stages whose answer nobody waits on (a queue works them in the background): sent at the provider's Flex tier, half price, when the provider is
+# OpenAI or an OpenAI-compatible gateway in front of Azure OpenAI. The container asks again at the normal tier when Flex refuses (HTTP 429 or a
+# model without Flex). CVENGINE_AI_FLEX=off sends every stage at the normal tier.
+FLEX_STAGES = frozenset(('finding_triage', 'finding_triage_repair', 'validation_plan', 'cve_detection', 'local_check_suggestion',
+                         'template_generation', 'template_validation'))
+
+
+def flex_on():
+    return os.environ.get('CVENGINE_AI_FLEX', '').strip().lower() not in ('off', '0', 'false', 'no')
+
+
 def _record_calls(job, provider, calls, now):
     """One AIUsage row per call the container made for the job (at most eight): counts and outcome only, never text."""
     from cveFeed.models import AIUsage
@@ -352,6 +372,8 @@ def _record_calls(job, provider, calls, now):
                             stop_reason=stop[:24] if re.fullmatch(r'[a-z_]{1,24}', stop) else '',
                             input_tokens=_count(call.get('input_tokens')), output_tokens=_count(call.get('output_tokens')),
                             cache_read_tokens=_count(call.get('cache_read_tokens')), cache_write_tokens=_count(call.get('cache_write_tokens')),
+                            reasoning_tokens=_count(call.get('reasoning_tokens')), finding_kind=_finding_kind(job),
+                            service_tier=tier if re.fullmatch(r'[a-z_]{1,16}', tier := str(call.get('service_tier') or '')) else '',
                             duration_ms=duration))
     AIUsage.objects.bulk_create(rows)
     return rows
