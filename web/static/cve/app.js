@@ -2564,8 +2564,8 @@ function findingPage(mount, cfg) {
           }
           if (e.target.closest("a, summary, details")) return; // a link inside the row goes where it points; a group's host list opens in place
           history.replaceState(null, "", location.pathname + location.search + `#${hashOf(item)}`);
+          revealPane(pane); // before show(): show() empties the pane while the detail loads, and the page height it then has decides nothing
           show(keyOf(item), projectOf(item));
-          revealPane(pane);
         };
         if (bulk) bulk.decorate(row, item, keyOf(item));
         target.append(row);
@@ -4350,8 +4350,8 @@ const pages = {
             if (link && !link.classList.contains("self-link")) return;
             if (link) e.preventDefault();
             history.replaceState(null, "", `#${h.id}`);
+            revealPane(pane); // before showHost(), for the same reason as on Findings
             showHost(h);
-            revealPane(pane);
           };
           target.append(row);
         });
