@@ -3982,6 +3982,17 @@ def scope_refusal_q():
     return Q(status='expired', error__startswith=RELEASED, error__iregex=SCOPE_REFUSAL)
 
 
+# A Sentinel, or the gateway in front of it, that hands a task back because the limit on how many hosts may be scanned is reached and the task names a
+# host past it: the Sentinel did what it must, and the hosts already counted are scanned as usual. Counted apart from the failures and said in its own
+# notice (``reviewer.ops_checks``, ``sentinel_limit_refusals``), because it is fixed by raising the limit, not by anything on the Sentinel.
+LIMIT_REFUSAL = r'refused \((?:max_addresses)\)'
+
+
+def limit_refusal_q():
+    """A ``Q`` for the tasks handed back because the host limit was reached (``LIMIT_REFUSAL``)."""
+    return Q(status='expired', error__startswith=RELEASED, error__iregex=LIMIT_REFUSAL)
+
+
 # A Sentinel that hands a task back because its target is busy with another task right now (a per target or per network limit): back-pressure like
 # a task that waited for a free slot, never a failure. The targets stay due and the next sweep asks again.
 BUSY_REFUSAL = r'refused \((?:per_target|per_net|discovery_busy)\)'

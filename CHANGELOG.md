@@ -2,6 +2,13 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **A host limit refusal is no longer a Sentinel failure.** A task that a Sentinel, or the gateway in front of it, hands back because the limit on how many hosts may be scanned is reached (`refused (max_addresses)`) is left out of the failure counts on the alerts and the status page and said in its own notice, `sentinel_limit_refusals`, which says the hosts past the limit wait for the limit to be raised. Before, a server at its limit showed hundreds of failed tasks and a critical alert that no Sentinel could clear.
+- **A secrets scan of more than five hosts carries a host count as its host line.** The names joined and cut at the column's length ended mid name, and a Sentinel that reads the line refused the whole batch for a host such as "a".
+
 ## v1.5.3 (2026-12-05)
 
 ### Highlights
