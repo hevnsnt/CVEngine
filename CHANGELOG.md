@@ -13,6 +13,8 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Changed
 
 - **Base images at their newest releases.** Both stages of the server image use the `ubuntu:26.04` digest Docker Hub published on 2026-12-03, and its pinned CPython 3.14.10 is installed with uv 0.13.13, whose managed builds carry OpenSSL 3.5.10. The AI reviewer image moves from `python:3.13-slim-bookworm` to `python:3.14-slim-trixie` (Debian 13), the certificate helper image from Alpine 3.24 to 3.25, and the CI test jobs run Python 3.14, the interpreter the image runs (they ran 3.12). Every base stays pinned by digest. The server stays on Python 3.14 rather than 3.15 because Django 6.0 and Celery 5.7 support Python up to 3.14, and PostgreSQL stays on 18 because moving an install to 19 needs a dump and restore of its database, which the update does not do yet.
+- **CI actions at their newest releases, still pinned by commit.** actions/checkout 7.0.1, actions/setup-python 7.1.0, actions/upload-artifact 7.0.2, docker/build-push-action 7.4.0, docker/metadata-action 6.2.0, docker/setup-buildx-action 4.4.1, docker/login-action 4.8.0 and github/codeql-action 4.39.5. They run on Node.js 24; checkout 7 also refuses to check out fork code in `pull_request_target` and `workflow_run` jobs, which no workflow here uses.
+- **The Tailscale sidecar runs Tailscale 1.106.4 (was 1.104.7).** Its WireGuard handshakes with peers on 1.106 or later add ML-KEM-768, which protects the tunnel against traffic recorded now and decrypted later, and Linux throughput with several peers improves. The security bulletins fixed since 1.104.7 (TS-2026-019) concern the Kubernetes operator, which the sidecar does not run. `TAILSCALE_IMAGE` in `.env` still overrides the tag.
 
 ### Fixed
 
