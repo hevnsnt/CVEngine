@@ -264,9 +264,11 @@ Size of each system prompt, in characters (about 3.5 characters a token), before
   included; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
   up the finding reviewer's day.
 - **Every review shows in the AI activity feed.** A closure and a dispute write their own lines; any other verdict writes one `confirm` line that names the finding, the verdict in a few words and that it was kept open. A host review writes one line per host, not one per finding.
-- **Once per state.** A review is keyed by the finding's evidence key and its host's state fingerprint (`HostState.fingerprint`: IPs, ports
-  with service and version, technologies, HTTP status and title). The same key is never reviewed twice. A new port, a new version or new
-  evidence makes a new key, and the finding is read again.
+- **Once per state.** A review is keyed by the finding's evidence key and its host's state (`changes.review_fingerprint`: IPs, ports
+  with service and version, technologies, HTTP status and title, but not the screenshot, which a scan takes again and whose hash moves without
+  the host changing; a new picture has its own step). The same key is never reviewed twice, and two rows of one finding (a rescan's copy) with
+  the same key are handed out once. A new port, a new version, a new HTTP status or title, or new evidence makes a new key, and the finding is
+  read again.
 - **What the model sees.** The finding kind and its heat, with the reason for that heat. The facts the triage built, with host names removed.
   The host context. The earlier triage classification, with its reason marked as model-written. The hard-evidence facts and the read-only
   validation results, which cvENGINE computed itself. Any injection flags. Whether the server could close the finding at all. The newest notes

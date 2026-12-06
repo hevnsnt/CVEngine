@@ -841,6 +841,7 @@ def apply_reply(review, parsed, job, offered):
     as for one finding; the host's own planted text holds every closure of the host), linked to this review. Then the step (``store_step``)."""
     from django.db import transaction
     from cveFeed import injection_guard, reviewer
+    from cveFeed.changes import review_fingerprint
     from cveFeed.models import HostReview, HostState
     now = timezone.now()
     if not HostReview.objects.filter(pk=review.pk, status='queued').update(status='answered'):
@@ -866,7 +867,7 @@ def apply_reply(review, parsed, job, offered):
     with transaction.atomic():  # all or nothing: a crash half way leaves no closure behind a review that says it failed
         for f in findings:
             triage = rows[f['ref']]
-            key = reviewer.review_key(triage, state.fingerprint)
+            key = reviewer.review_key(triage, review_fingerprint(state.state, state.fingerprint))  # the finding reviewer's key: no screenshot in it
             code = 'duplicate' if f['reason_code'] == SAME_AS else f['reason_code']
             body = {'verdict': f['verdict'], 'confidence': f['confidence'], 'reason_code': code, 'review_key': key, 'note': f['note'], 'model': model[:100],
                     'input_tokens': 0, 'output_tokens': 0}
