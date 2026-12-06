@@ -386,6 +386,102 @@ def sentence(services, total):
     return f'{total} service{"s" if total != 1 else ""}: ' + ', '.join(parts) + '.'
 
 
+# ----------------------------------------------------------------------------- the Overview's row
+
+KEX_CONTRACT = 15  # the Sentinel result contract whose testssl result carries the ``key_exchange`` handshake
+OVERVIEW_COUNTS = ('ready', 'supported', 'classical', 'broken', 'not_measured')  # the count line, best first
+OVERVIEW_GROUPS = ('broken', 'classical', 'supported', 'ready', 'not_measured')  # the host lists: broken today, then the migration work
+OVERVIEW_LABEL = {'ready': 'Post-quantum ready', 'supported': 'Hybrid supported', 'classical': 'Classical only', 'broken': 'Broken today',
+                  'not_measured': 'Not measured'}
+OVERVIEW_HELP = {
+    'ready': 'The server selected a hybrid ML-KEM key exchange when a client offered X25519MLKEM768 first, as current browsers do.',
+    'supported': 'The TLS probe found X25519MLKEM768 supported; which group a browser gets is measured by the next audit of a current Sentinel.',
+    'classical': 'The server selected a classical key exchange for a client that offered the hybrid group first. This is the migration work: '
+                 'a planning item that never counts as actionable.',
+    'broken': 'Cryptography that is broken today, such as TLS 1.0 or 1.1, weak ciphers or a SHA-1 signature. Each one is a finding of its own '
+              'check, with its own severity, already counted with your other findings.',
+    'not_measured': 'No key exchange reading yet. It is never read as classical.',
+}
+OVERVIEW_ROWS = 10  # hosts listed per state; the rest are one "and N more" link to the Crypto readiness page filtered to that state
+DOCS_URL = 'https://github.com/hevnsnt/CVEngine/blob/HEAD/docs/CRYPTO-READINESS.md'
+
+
+def older_sentinels(project_ids, now=None):
+    """How many Sentinels that ran a TLS audit for ``project_ids`` in the last ``FRESH_DAYS`` days speak a contract older than ``KEX_CONTRACT``
+    (or never said which), so they cannot measure the key exchange. Read from the Sentinel's own reported contract (``Agent.info``)."""
+    from agentapi.models import Agent, SentinelTask
+    since = (now or timezone.now()) - timedelta(days=FRESH_DAYS)
+    agent_ids = list(SentinelTask.objects.filter(project_id__in=list(project_ids), kind='testssl', finished_at__gte=since, agent__isnull=False)
+                     .order_by().values_list('agent_id', flat=True).distinct()[:500])
+    if not agent_ids:
+        return 0
+    versions = [(info or {}).get('contract_version') for info in Agent.objects.filter(pk__in=agent_ids).values_list('info', flat=True)]
+    return sum(1 for v in versions if not isinstance(v, int) or isinstance(v, bool) or v < KEX_CONTRACT)
+
+
+def _measured_text(g):
+    text = ', '.join(g['broken']) if g['state'] == 'broken' else g['why']
+    return text[:1].upper() + text[1:] if text else ''
+
+
+def overview(project_ids, now=None, rows=None, slugs=None):
+    """The Overview's Post-quantum readiness row: the internet-facing TLS terminators of ``project_ids`` by state. ``counts`` adds up to
+    ``total``; ``groups`` lists the hosts of each state (broken today first, then classical only), each with its port, what was measured and when.
+    It reads what the TLS audit stored and files nothing: the planning finding stays out of every actionable count (``counts.PLANNING_CHECKS``).
+    The return value is plain JSON (it is shared through the Overview's cache)."""
+    from cveFeed.models import HygieneFinding
+    from dashboard.models import Project
+    project_ids = sorted(set(project_ids))
+    rows = endpoints(project_ids, now=now) if rows is None else rows
+    tls = [g for g in rows if g['service'] == 'tls' and g['internet']]
+    found = Counter(g['state'] for g in tls)
+    counts = {s: found.get(s, 0) for s in OVERVIEW_COUNTS}
+    total = len(tls)
+    measured = total - counts['not_measured']
+    if slugs is None:
+        slugs = dict(Project._base_manager.filter(id__in=project_ids).values_list('id', 'slug'))
+    page_slug = slugs.get(project_ids[0], '') if len(project_ids) == 1 else '_all'
+    page = f'/cve/{page_slug}/crypto/' if page_slug else ''
+    planning = {(pid, host.lower()): pk for pk, pid, host in HygieneFinding.objects.filter(domain__project_id__in=project_ids, check_name=CHECK, status='open')
+                .values_list('id', 'domain__project_id', 'host')}
+
+    def item(g):
+        slug = slugs.get(g['project_id'], '')
+        if g['state'] == 'broken' and g['broken_findings']:
+            href = f'/cve/{slug}/vulns/#hygiene-{g["broken_findings"][0]}'
+        else:
+            pk = next((planning[(g['project_id'], f'{n}:{g["port"]}'.lower())] for n in g['names'] if (g['project_id'], f'{n}:{g["port"]}'.lower()) in planning), None)
+            href = f'/cve/{slug}/vulns/#hygiene-{pk}' if pk else ''
+        return {'host': label(g), 'port': g['port'], 'service': 'TLS', 'measured': _measured_text(g),
+                'measured_at': g['observed_at'].isoformat() if g['observed_at'] else None, 'href': href if slug else ''}
+    groups = []
+    for state in OVERVIEW_GROUPS:
+        members = [g for g in tls if g['state'] == state]
+        if not members:
+            continue
+        more = max(0, len(members) - OVERVIEW_ROWS)
+        groups.append({'state': state, 'label': OVERVIEW_LABEL[state], 'help': OVERVIEW_HELP[state], 'n': len(members),
+                       'rows': [item(g) for g in members[:OVERVIEW_ROWS]], 'more': more,
+                       'more_href': f'{page}?state={state}' if more and page else ''})
+    old = older_sentinels(project_ids, now=now) if counts['not_measured'] or not measured else 0
+    update = ' Update your Sentinels to measure them.' if old else ''
+    if not measured:
+        empty = ('Nothing is measured yet, because the Sentinels that ran the TLS audit here are older than the key exchange probe, so update your '
+                 'Sentinels.' if old else 'Not measured yet, because no TLS audit in the last 45 days has measured the key exchange of a host here.')
+    else:
+        empty = ''
+    note = ''
+    if measured and counts['not_measured'] and old:
+        n = counts['not_measured']
+        note = (f'{n} terminator{"s are" if n != 1 else " is"} not measured because {"they were" if n != 1 else "it was"} audited by a Sentinel older '
+                f'than the key exchange probe.{update}')
+    parts = [f'{counts[s]:,} {OVERVIEW_LABEL[s].lower()}' for s in OVERVIEW_COUNTS]
+    sentence = (f'{total:,} internet-facing TLS terminator{"s" if total != 1 else ""}: ' + ', '.join(parts) + '.') if total else ''
+    return {'total': total, 'measured': measured, 'counts': counts, 'order': list(OVERVIEW_COUNTS), 'labels': OVERVIEW_LABEL, 'help': OVERVIEW_HELP,
+            'sentence': sentence, 'groups': groups, 'empty': empty, 'note': note, 'older_sentinels': old, 'why': WHY, 'docs_url': DOCS_URL,
+            'page_href': page}
+
+
 # ----------------------------------------------------------------------------- the finding
 
 def finding_for(g, names=None):

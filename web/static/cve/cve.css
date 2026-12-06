@@ -3243,6 +3243,31 @@ a.ov-fix-action.primary:hover{background:var(--ink-2)}
 .ov-det:has(#n-oldest[hidden]),.ov-det:has(#n-internal[hidden]){display:none}
 .ov-det-feed .feed-card{margin-top:0!important;border:0;border-radius:0}
 .ov-det-body .trends{margin:0;padding:0 var(--s-4) var(--s-4)}
+/* Health: Post-quantum readiness (static/cve/overview.js paintPq) */
+.ov-pq{display:flex;flex-direction:column;gap:var(--s-3);padding:var(--s-4)}
+.ov-pq>.ov-empty{padding:var(--s-4)}
+.ov-pq p{margin:0}
+.ov-pq-sentence{font-size:var(--fs-2);color:var(--ink-2)}
+.ov-pq-counts{display:flex;flex-wrap:wrap;gap:var(--s-2);margin:0;padding:0;list-style:none}
+.ov-pq-count{display:flex;align-items:baseline;gap:var(--s-2);padding:var(--s-2) var(--s-3);border:1px solid var(--line);border-radius:var(--r-s);font-size:var(--fs-2)}
+.ov-pq-count b{font-size:var(--fs-4);font-weight:var(--fw-semi)}
+.ov-pq-count.pq-ready b{color:var(--ok)}
+.ov-pq-count.pq-classical b{color:var(--smoke)}
+.ov-pq-count.pq-broken b{color:var(--fire)}
+.ov-pq-group{display:flex;flex-direction:column;gap:var(--s-2)}
+.ov-pq-head{display:flex;align-items:baseline;gap:var(--s-2);margin:0;font-size:var(--fs-3);font-weight:var(--fw-semi)}
+.ov-pq-n{font-size:var(--fs-2);color:var(--muted);font-weight:var(--fw-regular)}
+.ov-pq-help{font-size:var(--fs-2);color:var(--muted)}
+.ov-pq-list{margin:0;padding:0;list-style:none;border:1px solid var(--line);border-radius:var(--r-s)}
+.ov-pq-row{display:grid;grid-template-columns:minmax(0,2fr) auto minmax(0,3fr) auto;gap:var(--s-1) var(--s-3);align-items:baseline;padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line);font-size:var(--fs-2)}
+.ov-pq-row:last-child{border-bottom:0}
+.ov-pq-host{min-width:0;overflow-wrap:anywhere}
+.ov-pq-where,.ov-pq-when{color:var(--muted);white-space:nowrap}
+.ov-pq-what{min-width:0;color:var(--ink-2);overflow-wrap:anywhere}
+.ov-pq-why{font-size:var(--fs-2);color:var(--ink-2)}
+.ov-pq-links{display:flex;flex-wrap:wrap;gap:var(--s-4)}
+@media (max-width:719px){.ov-pq-row{grid-template-columns:minmax(0,1fr) auto}.ov-pq-what{grid-column:1/-1}}
+@media (max-width:1023px),(pointer:coarse){a.ov-pq-host{display:inline-flex;align-items:center;min-height:44px}}
 @media (max-width:719px){.ov-headline{font-size:var(--fs-6)}.ov-kpi-value{font-size:var(--fs-7)}.ov-threat{padding:var(--s-4);gap:var(--s-4)}}
 @media (max-width:1023px),(pointer:coarse){.ov-link,a.ov-fix-other{display:inline-flex;align-items:center;min-height:44px}a.ov-fix-host{display:inline-block;line-height:44px}a.ov-fix-action{min-height:44px}}
 

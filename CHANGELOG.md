@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- The Overview's Health group has a Post-quantum readiness row: one count per state (post-quantum ready, hybrid supported, classical only, broken today, not measured) that adds up to your internet-facing TLS terminators, the hosts of each state with the port, what was measured and when (broken today first and linked to its finding, classical only next), why it matters with the federal and NIST dates, and a link to the Crypto readiness docs. When nothing is measured yet it says so in one sentence, and asks you to update your Sentinels only when the ones that ran the TLS audit are too old to measure the key exchange. It changes no other figure: the planning finding stays out of Needs you now, Fix first and every count. The same data is in `pq_readiness` of the Overview's JSON.
+
 ### Fixed
 
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
