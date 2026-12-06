@@ -47,12 +47,31 @@ class ModelError(RuntimeError):
     categories, provider_auth, output_truncated and the rest). ``http_status``, ``stop_reason`` and ``hint`` (the start of a refused
     request's body, lower-cased, read only to tell what was refused) are set where known."""
 
-    def __init__(self, message, category, http_status=None, stop_reason=None, hint=''):
+    def __init__(self, message, category, http_status=None, stop_reason=None, hint='', retry_after=None):
         super().__init__(message)
         self.category = category
         self.http_status = http_status
         self.stop_reason = stop_reason
         self.hint = hint
+        self.retry_after = retry_after  # seconds a rate limited provider asked to wait (its Retry-After header), None when it named none
+
+
+RETRY_AFTER_MAX = 300  # a Retry-After longer than five minutes is read as five minutes: the loop asks again then, at a lower pace
+
+
+def retry_after_seconds(headers):
+    """The wait a 429 asked for, in seconds (``Retry-After`` as a number of seconds, or ``retry-after-ms``), bounded to 1 to
+    ``RETRY_AFTER_MAX``; None when the provider named none or the value is unreadable (an HTTP date is not read)."""
+    if headers is None:
+        return None
+    try:
+        millis = headers.get('retry-after-ms')
+        value = float(millis) / 1000 if millis not in (None, '') else float(headers.get('retry-after'))
+    except (TypeError, ValueError):
+        return None
+    if value != value or value < 0:  # NaN or negative
+        return None
+    return int(min(RETRY_AFTER_MAX, max(1, round(value))))
 
 
 USAGE_LIMIT = re.compile(r'usage limit|regain access')  # the provider's refusal body is lower-cased in ``hint``
@@ -115,7 +134,8 @@ def _anthropic(provider, system, user, schema, max_tokens, effort):
     except anthropic.NotFoundError as exc:
         raise ModelError(f'the provider does not know the model {model!r}', 'model') from exc
     except anthropic.RateLimitError as exc:
-        raise ModelError('rate limited by the provider', 'rate_limit') from exc
+        raise ModelError('rate limited by the provider', 'rate_limit',
+                         retry_after=retry_after_seconds(getattr(getattr(exc, 'response', None), 'headers', None))) from exc
     except anthropic.APIStatusError as exc:
         raise ModelError(f'the provider answered HTTP {exc.status_code}', 'http') from exc
     except anthropic.APIConnectionError as exc:
@@ -140,7 +160,8 @@ def _post(url, headers, body, timeout):
             raw = response.read(MAX_REPLY_BYTES + 1)
     except urllib.error.HTTPError as exc:
         category = 'auth' if exc.code in (401, 403) else 'rate_limit' if exc.code == 429 else 'http'
-        raise ModelError(f'the provider answered HTTP {exc.code}', category) from None
+        raise ModelError(f'the provider answered HTTP {exc.code}', category,
+                         retry_after=retry_after_seconds(exc.headers) if exc.code == 429 else None) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ModelError(f'could not reach the provider ({type(exc).__name__})', 'network') from None
     if len(raw) > MAX_REPLY_BYTES:
@@ -334,7 +355,8 @@ def _http(name, url, headers, body, timeout, connect_timeout, limit):
         except (OSError, ValueError):
             hint = ''
         category = 'provider_auth' if status in (401, 403) else 'provider_rate_limit' if status == 429 else 'provider_http'
-        raise ModelError(f'{name} HTTP request failed (status {status})', category, http_status=status, hint=hint) from None
+        raise ModelError(f'{name} HTTP request failed (status {status})', category, http_status=status, hint=hint,
+                         retry_after=retry_after_seconds(exc.headers) if status == 429 else None) from None
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, _ConnectTimeout):
             raise ModelError(f'{name} connection timed out', 'provider_connect_timeout') from None
