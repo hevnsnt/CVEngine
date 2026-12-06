@@ -61,6 +61,18 @@ def fingerprint(state):
     return hashlib.sha1(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
+def review_fingerprint(state, stored=None):
+    """The host state a finding review is keyed on (``reviewer.review_key``): ``fingerprint`` without the screenshot. A scan takes the
+    screenshot again and its hash moves with a font, the viewport, a clock or a rotating token on the page, so with it in the key every open
+    finding of the host was reviewed again (a billed AI call) although nothing a verdict reads had changed. A visual change has its own step
+    (``screenshot_changed``). The addresses, ports, versions, technologies, HTTP status and page title stay in the key: they can change what a
+    finding means. A state with no screenshot has the same value as ``fingerprint``, so ``stored`` (``HostState.fingerprint``, which is
+    ``fingerprint(state)``) is returned for it as it is."""
+    if not isinstance(state, dict) or 'screenshot' not in state:
+        return stored if stored is not None else fingerprint(state or {})
+    return fingerprint({k: v for k, v in state.items() if k != 'screenshot'})
+
+
 def _port_number(key):
     try:
         return int(str(key).split('/')[0])
