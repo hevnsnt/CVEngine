@@ -13,23 +13,28 @@ An emergency email is the loudest thing cvENGINE does, so it goes out only for a
   never one);
 - ``exploited_cve``: a CVE a check reproduced on the host (a validation hit, or a template that showed the flaw) that is on the CISA KEV list or
   has a public exploit;
-- ``takeover``: a subdomain takeover cvENGINE's own DNS check confirmed (the name points at a resource anyone can claim);
 - ``open_database``: a database the check logged in to without any credentials.
+
+A dangling DNS record (``situations.DANGLING_NAMES``: dangling NS, dangling CNAME, whatever its rating or its confidence) is never one. cvENGINE's own
+DNS check shows that a record dangles and that its provider is one where accounts can create names (a lame delegation at a self-service DNS
+provider, a CNAME target at a provider listed as claimable, a target domain nobody registered), but it never shows the takeover itself: nobody
+showed that an outsider can get the delegated name servers or the provider's name, and the provider's unclaimed resource answer is not checked
+against the host. That is a real, high finding, so it stays proven on the front page and in the weekly report and ranks with the other proven
+exposures, but it is not an immediate one. A dangling storage reference (``bkt_takeover``) is hygiene and never was one.
 
 A finding the AI reviewer disputes (a high-confidence false positive) or rated not affected never qualifies, and neither does a finding a person
 dismissed or closed. Every surface asks this module: the email checks each finding again right before it sends (``items``), and the Overview,
 Situations and the REST and MCP rows carry ``emergency`` from ``kind_of`` on the same ranking rows, so an email never names a finding the front
 page does not mark.
 
-A finding that may still be confirmed (a fire CVE match whose validation has not run yet, a dangling DNS record cvENGINE's own check has not rated)
-waits ``VERIFY_WAIT``, one verification pass, and is dropped when it is still unconfirmed then.
+A finding that may still be confirmed (a fire CVE match whose validation has not run yet) waits ``VERIFY_WAIT``, one verification pass, and is
+dropped when it is still unconfirmed then.
 """
 from datetime import timedelta
 
 KINDS = {
     'secret': 'A live credential with broad access: validation showed it works.',
     'exploited_cve': 'A CVE a check reproduced on the host, on the CISA KEV list or with a public exploit.',
-    'takeover': "A subdomain takeover cvENGINE's own DNS check confirmed: anyone can claim what the name points at.",
     'open_database': 'A database the check logged in to without any credentials.',
 }
 VERIFY_WAIT = timedelta(hours=1)  # one verification pass: how long an unconfirmed finding of an event may keep it waiting
@@ -54,7 +59,7 @@ def kind_of(source, row, disputed=()):
     if row.get('source') == situations.SOURCE_DB:
         return 'open_database'
     if name.startswith(situations.DANGLING_NAMES):
-        return 'takeover'  # PROVEN only when cvENGINE's own check rated it claimable (situations._takeover_q) or a validation hit it
+        return None  # a dangling record is a claimable state, not a takeover shown to work: the front page and the weekly report, never an email
     if row.get('kev') and not situations.is_config_hygiene('vulnerability', name):
         return 'exploited_cve'  # a scanner finding whose CVE a template reproduced, on the KEV
     return None
@@ -91,12 +96,10 @@ def items(project_ids, matches=(), vulnerabilities=(), secrets=()):
 
 def _may_confirm(source, row, disputed):
     """Whether an unconfirmed finding may still qualify after one verification pass: a CVE match on the KEV or with an exploit whose check has not
-    reproduced it yet, or a dangling DNS record cvENGINE's own check has not rated yet."""
+    reproduced it yet."""
     from cveFeed import situations
     if row.get('triage__id') is not None and row.get('triage__id') in disputed:
         return False
     if source == 'match':
         return bool(row.get('cve_entry__kev') or row.get('cve_entry__exploit_db')) and row.get('tier') in (situations.LIKELY, situations.PROVEN)
-    if source == 'vulnerability':
-        return (row.get('name') or '').lower().startswith(situations.DANGLING_NAMES) and (row.get('sev') or 0) >= situations.HIGH_SEVERITY
     return False

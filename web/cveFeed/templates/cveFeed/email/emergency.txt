@@ -10,5 +10,5 @@
 
 Open it in cvENGINE (sign in first if asked; the page opens on the finding, shows its proof, and says so if it has closed since): {{ link }}
 
-{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only for a confirmed, immediate risk: a live credential, a CVE reproduced on a host that is known exploited, a confirmed takeover or a database open without a login. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
+{% if member %}You get this because you work on {{ project }} in cvENGINE on {{ instance }}. Emergency emails are sent only for a confirmed, immediate risk: a live credential, a CVE reproduced on a host that is known exploited or a database open without a login. Turn them off under My account ({{ account }}) or unsubscribe: {{ unsubscribe_url }}{% else %}You get this because this address is on the emergency email list of {{ project }} in cvENGINE on {{ instance }}. Unsubscribe: {{ unsubscribe_url }}{% endif %}
 {% endautoescape %}

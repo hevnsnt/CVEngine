@@ -16,8 +16,11 @@ finding of an event is checked again against the rule right before the email goe
 | --- | --- | --- |
 | New fire match, Confirmed, Turned fire, Template hit | A CVE match the heat pages claimed | A check reproduced the CVE on the host (a validation hit, or a template that showed the flaw) and the CVE is on the CISA KEV list or has a public exploit. A version match alone never is. |
 | Open database | A check logged in to a database without credentials (`db_exposure`) | Always, while it stays open. |
-| Takeover | A dangling DNS record | cvENGINE's own DNS check rated the target claimable (its note is on the finding). The discovery tool's own rating of a record nobody checked is shown as an exposure, never emailed. |
 | Live credential | A credential its check found active with broad access | Always, while it stays live. |
+
+A dangling DNS record (a dangling NS delegation, a dangling CNAME or a dangling storage reference) never sends one, whatever its rating: it shows a
+name that could be claimed, not a takeover that happened, so it is listed on the front page and in the weekly report instead, as a proven finding
+when the check rated it claimable ([REPORTING.md](REPORTING.md#what-counts-as-an-emergency)). An event an older release recorded for one is skipped with that reason.
 
 Hygiene findings never send an emergency email, whatever their heat: cleartext services and open admin ports (Telnet, FTP, the r-services),
 storage buckets, certificates, headers, mail records and the many-port note stay on the front page and in the weekly report. A finding the AI

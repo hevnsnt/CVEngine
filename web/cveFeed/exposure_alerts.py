@@ -3,12 +3,12 @@
 The fire pages of ``cveFeed.notify`` cover CVE matches. This module covers the scanner findings where a check proved the exposure directly and
 ``cveFeed.emergency_rule`` calls it an emergency:
 
-- ``db_exposure``: a database the check logged in to without credentials (``source='db_exposure'``);
-- ``takeover``: a dangling DNS record cvENGINE's own check rated claimable (``situations._takeover_q``: the check's note is on the finding).
+- ``db_exposure``: a database the check logged in to without credentials (``source='db_exposure'``).
 
-Hygiene findings (cleartext services, open admin ports, storage buckets, certificates: anything of kind hygiene) are never alerted here, whatever
-their heat: they stay on the front page and in the weekly report. A finding is claimed only once ``emergency_rule.items`` calls it ready, so a
-dangling record the check has not rated yet waits until it is rated, and one rated harmless is never alerted.
+A dangling DNS record is not alerted here, whatever its rating: the check shows a claimable state, not a takeover (``cveFeed.emergency_rule``). It
+stays proven on the front page and in the weekly report. Hygiene findings (cleartext services, open admin ports, storage buckets, certificates:
+anything of kind hygiene) are never alerted here, whatever their heat: they stay on the front page and in the weekly report. A finding is claimed
+only once ``emergency_rule.items`` calls it ready.
 
 Each finding is alerted once: ``sweep`` claims it in ``ExposureAnnounced`` (a unique key, so two workers never both send it) before anything goes
 out. When this starts on a server for the first time, everything already open is marked without a message (``baseline``): the alerts are about
@@ -37,7 +37,6 @@ def _candidates():
     vulns = counts.actionable_findings(Vulnerability.objects.filter(subdomain__isnull=False)).filter(~counts.archived_host_q('subdomain__'))
     return [  # hygiene findings are never an emergency (cveFeed.emergency_rule)
         ('db_exposure', 'vulnerability', vulns.filter(source=situations.SOURCE_DB, severity__gte=HIGH)),
-        ('takeover', 'vulnerability', vulns.filter(situations._takeover_q())),
     ]
 
 
