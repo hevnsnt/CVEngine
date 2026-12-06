@@ -27,7 +27,9 @@ class SpendTests(TriageDbBase):
         m = self.match('a.tr.test')
         row = triage.track(triage.with_cves([m]))[0][0]
         FindingReview.objects.create(triage=row, project=self.project, review_key='k' * 40, verdict='true_open')
-        HostReview.objects.create(project=self.project, domain=self.domain, host='a.tr.test', state_key='a' * 40)
+        answered = AIJob.objects.create(kind='host_review', stage='host_review', status='applied', answered_at=timezone.now())
+        HostReview.objects.create(project=self.project, domain=self.domain, host='a.tr.test', state_key='a' * 40, status='applied', ai_job=answered)  # a review the model answered
+        HostReview.objects.create(project=self.project, domain=self.domain, host='b.tr.test', state_key='b' * 40)  # one still queued is no review yet
         later = timezone.now() + timedelta(minutes=5)
         for n in range(2):
             TriageCall.objects.create(kind='validation_plan', signature=f's{n}', project=self.project, expires_at=later)

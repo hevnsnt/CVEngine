@@ -396,7 +396,9 @@ class CapsAreAtomicTests(Base):
         self.assertEqual((row.status, row.ai_job_id), ('failed', None))
         self.assertEqual(host_review.reviews_today(), 0)
         self.assertEqual(host_review.due_hosts(5), [])  # it waits its day
-        self.queue()  # a real review still counts
+        review = self.queue()  # a real review counts once the model answers it
+        self.assertEqual(host_review.reviews_today(), 0)
+        self.deliver(review, text='not json')
         self.assertEqual(host_review.reviews_today(), 1)
 
     def test_the_daily_cap_is_checked_again_under_the_lock_so_a_caller_that_lost_the_race_is_refused(self):
