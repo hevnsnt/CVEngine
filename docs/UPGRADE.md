@@ -8,6 +8,24 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.3 to 1.5.3.1
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it; it runs no migration, and the built-in scanner keeps Sentinel v1.5.1 (the same pin and image digest as 1.5.3), so it is not pulled again.
+
+**What changes for you after the update.**
+
+- **Emergency emails.** A dangling DNS record (a dangling NS delegation, a dangling CNAME or a dangling storage reference) never sends an emergency email, whatever its rating or confidence. It stays a proven finding, with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview. An emergency email goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login. An emergency event 1.5.3 recorded for a dangling record and has not yet sent is skipped with that reason ([REPORTING.md](REPORTING.md#what-counts-as-an-emergency)).
+
+### What the 1.5.3.1 migrations do
+
+1.5.3.1 adds no migration. The newest migration of every app is the one 1.5.3 shipped: `agentapi` 0027, `cveFeed` 0207, `dashboard` 0043, `recon_note` 0002, `scanEngine` 0009, `startScan` 0038 and `targetApp` 0009.
+
+### Rolling back to 1.5.3
+
+No migration ran, so set **Settings, Updates** to Manual and build v1.5.3 again from its tag, as in [Rolling back](#rolling-back). Back on 1.5.3, a takeover its DNS check confirmed sends an emergency email again.
+
+A 1.5.2 install updates straight to 1.5.3.1 and gets [Upgrading from 1.5.2 to 1.5.3](#upgrading-from-152-to-153) in the same run.
+
 ## Upgrading from 1.5.2 to 1.5.3
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
