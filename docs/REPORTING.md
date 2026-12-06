@@ -53,16 +53,17 @@ With a project selected, the Email reports tab also holds that project's **Emerg
 
 ### What counts as an emergency
 
-An emergency email is sent only for a finding that is all three: **confirmed** by hard evidence, **not hygiene**, and a **real, immediate risk** to the company. There are four kinds (`web/cveFeed/emergency_rule.py`, `KINDS`):
+An emergency email is sent only for a finding that is all three: **confirmed** by hard evidence, **not hygiene**, and a **real, immediate risk** to the company. There are three kinds (`web/cveFeed/emergency_rule.py`, `KINDS`):
 
 | Kind | What it is |
 | --- | --- |
 | Live credential | A credential that validation showed is live and has broad access. A key that validated as locked down, restricted or revoked never is. |
 | Exploited CVE | A CVE a check reproduced on the host (a validation hit, or a template that showed the flaw) that is on the CISA KEV list or has a public exploit. |
-| Takeover | A subdomain takeover cvENGINE's own DNS check confirmed: the name points at a resource anyone can claim. |
 | Open database | A database the check logged in to without any credentials. |
 
 Never an emergency: a high severity label on its own, a CVE that only matches a version, a port that is open, any hygiene finding (cleartext services such as Telnet, FTP and rsh, certificates, headers, mail records, buckets, the many-port note), a finding the AI reviewer rated a false positive or not affected, and a finding a person dismissed or closed. These stay on the front page and in the weekly report.
+
+A dangling DNS record is never an emergency either, whatever its rating or confidence: a dangling NS delegation (a lame delegation at a self service DNS provider, or name servers that do not answer), a dangling CNAME to a provider listed as claimable or to a domain nobody registered, and a dangling storage reference. cvENGINE's own DNS check shows that the name could be claimed, but not that anyone can actually get it or that the provider serves an unclaimed resource under your name, so it is not an immediate risk. A record the check rated claimable stays a proven finding: the weekly email and the PDF list its host and finding under Confirmed by a check, and the Overview ranks it with the other proven exposures, after any proven finding of higher severity and, at the same severity, after a CVE on the KEV list. A record the check could not rate is listed as an exposure, and one it found served or not claimable as a minor finding. Remove the record, or delegate the name back to a zone you host.
 
 The Overview and the email use the same rule on the same rows: a Fix first row, a Situations row and each of its findings carry `emergency` (the kind, or empty), and the email checks each finding again right before it goes out. So an email never names a finding the front page does not mark, a finding that may still be confirmed waits one verification pass (at most an hour), and one that closed first is not sent. Each finding is in at most one emergency email, ever, and a project gets at most one emergency email an hour.
 

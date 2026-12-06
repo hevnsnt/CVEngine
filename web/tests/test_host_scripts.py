@@ -2,6 +2,7 @@
 container, where only ./web is mounted."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -268,6 +269,21 @@ class WorkflowTests(unittest.TestCase):
         # it runs after the tag is resolved (master-only and version checks) and before the tag is created again
         self.assertLess(names.index('🏷️ Resolve the tag'), names.index('♻️ Replace the existing release (re-cut only)'))
         self.assertLess(names.index('♻️ Replace the existing release (re-cut only)'), names.index('🏷️ Create the tag (manual run only)'))
+
+    def test_a_four_part_release_tag_builds_images_without_taking_the_previous_release_tag(self):
+        # A release such as v1.5.3.1 follows v1.5.3: its images are tagged 1.5.3.1 and 1.5, never 1.5.3 (which names the release it follows)
+        text = (ROOT / '.github' / 'workflows' / 'release-images.yml').read_text()
+        shape = re.search(r"\[\[ \$TAG =~ (\S+) \]\]", text).group(1)
+        for tag in ('v1.5.3', 'v1.5.3.1', 'v2.0.0', 'v10.12.3.4'):
+            self.assertRegex(tag, shape)
+        for tag in ('v1.5', '1.5.3', 'v1.5.3.1.2', 'v1.5.3-rc1', 'v1.5.3.x'):
+            self.assertNotRegex(tag, shape)
+        self.assertNotIn('${version%.*}', text)
+        self.assertIn('-t "${IMAGE}:${version}" -t "${IMAGE}:${minor}"', text)
+        line = next(x for x in text.splitlines() if x.strip().startswith('minor=')).split('  #')[0]
+        for version, minor in (('1.5.3', '1.5'), ('1.5.3.1', '1.5')):
+            out = subprocess.run(['bash', '-c', f'version={version}; {line.strip()}; echo "$minor"'], capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), minor)
 
     def test_the_tool_checks_send_a_token_for_the_github_api(self):
         for workflow in ('tool-release-gate.yml', 'tool-releases.yml', 'release.yml'):
