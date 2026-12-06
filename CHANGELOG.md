@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
+
 ## v1.5.3.1 (2026-12-06)
 
 ### Highlights

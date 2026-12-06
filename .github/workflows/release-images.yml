@@ -72,8 +72,8 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - {name: web, context: web, image: ghcr.io/hevnsnt/cvengine-web, platform: linux/amd64, runner: ubuntu-24.04, slug: amd64}
-          - {name: web, context: web, image: ghcr.io/hevnsnt/cvengine-web, platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64}
+          - {name: web, context: web, contexts: reviewer=reviewer, image: ghcr.io/hevnsnt/cvengine-web, platform: linux/amd64, runner: ubuntu-24.04, slug: amd64}
+          - {name: web, context: web, contexts: reviewer=reviewer, image: ghcr.io/hevnsnt/cvengine-web, platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64}
           - {name: reviewer, context: reviewer, image: ghcr.io/hevnsnt/cvengine-reviewer, platform: linux/amd64, runner: ubuntu-24.04, slug: amd64}
           - {name: reviewer, context: reviewer, image: ghcr.io/hevnsnt/cvengine-reviewer, platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64}
     steps:
@@ -96,6 +96,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
+          build-contexts: ${{ matrix.contexts || '' }}  # web: the AI reviewer package for manage.py ai_compare (web/Dockerfile)
           platforms: ${{ matrix.platform }}
           pull: true
           no-cache: true  # a release image is built from the Dockerfile's pins, never from a layer an older build left in a cache
