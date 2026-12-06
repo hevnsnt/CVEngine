@@ -1,8 +1,8 @@
 """The reviewer's loop: ask the server what to do, run the pipeline's AI jobs it queued, review what it hands out, run the operations job
 when it is due, sleep, repeat.
 
-The pipeline's jobs come first and are polled often (every 15 seconds while there is nothing to do): triage, validation planning and the
-rest wait for them. The finding review and the operations job keep their own slower pace.
+The pipeline's jobs are polled often (every 15 seconds while there is nothing to do): triage, validation planning and the rest wait for
+them. The finding review and the operations job keep their own slower pace, and take their turn when it comes even while jobs are queued.
 
 Failures slow it down rather than stop it: no token yet, the server restarting, the provider down or refusing the key. After three
 provider failures in a row it waits fifteen minutes before trying again, so a wrong key never turns into a stream of paid or failing
@@ -118,12 +118,16 @@ def cycle(server, state):
     if state['failures'] >= MAX_FAILURES:
         state['failures'] = 0  # the back-off has passed: try again
     jobs_on = bool(config.get('jobs_enabled') and config.get('jobs'))
-    if jobs_on and run_jobs(server, config, state):
-        return 1  # more may be waiting
+    answered = run_jobs(server, config, state) if jobs_on else 0
+    # The finding review takes its turn whenever it is due, also while pipeline jobs are queued: triage nearly always has a backlog, and a
+    # review that waited for a pass with no jobs never ran. Its own pace (``review_at``: BUSY_SLEEP after a batch that reviewed, IDLE_SLEEP
+    # after one that did not) and the server's daily limit (``reviews_left_today``) bound it, so the jobs keep most of each minute.
     if config.get('enabled') and state['review_at'] <= time.monotonic() and state['pause_until'] <= time.monotonic():
         state['review_at'] = time.monotonic() + run_reviews(server, config, state)
     if state['pause_until'] > time.monotonic():
         return BACKOFF_SLEEP
+    if answered:
+        return 1  # more may be waiting
     wait = max(1, state['review_at'] - time.monotonic()) if config.get('enabled') else IDLE_SLEEP
     return min(wait, JOB_POLL) if jobs_on else min(wait, IDLE_SLEEP)
 

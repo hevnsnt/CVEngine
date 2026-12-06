@@ -102,7 +102,7 @@ reviewer is built on the assumption that every scanned byte is hostile.
    cap is refused the same way), and the body
    is at most 4 KB (413). The operations job makes at most one model call an hour on every failure path (a refused report, an unreachable
    server, any error): the container notes the attempt before it calls the model. A verdict is applied under a row lock on the finding, so
-   it cannot overwrite a person's change made at the same moment. A provider that is down (not the finding's fault) is not recorded; three failures in a row pause the work for 15 minutes.
+   it cannot overwrite a person's change made at the same moment. A provider that is down (not the finding's fault) is not recorded; three failures in a row pause the work for 15 minutes. The finding review takes its turn at its own pace (20 seconds after a batch that reviewed, five minutes after one that did not) also while the pipeline's AI jobs are queued, so a standing triage backlog does not hold it back.
 7. **The container is locked down.** It has:
    - its own small image, with only the reviewer package and two pinned libraries;
    - no cvENGINE source and no database or Redis credentials;

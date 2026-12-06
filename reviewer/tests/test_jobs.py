@@ -189,15 +189,42 @@ class UsageLimitTests(unittest.TestCase):
 class LoopTests(unittest.TestCase):
     CONFIG = {'enabled': False, 'jobs_enabled': True, 'jobs': {'provider': 'vllm'}, 'job_workers': 2}
 
-    def test_jobs_are_served_first_and_polled_often(self):
+    def test_jobs_are_served_and_polled_often(self):
         server = FakeServer({**self.CONFIG, 'enabled': True, 'review': {'provider': 'vllm'}, 'reviews_left_today': 5}, queued=[job(), job(id=8)])
         state = loop.new_state()
         with mock.patch.object(jobs, 'run_job', side_effect=lambda s, p, j: (s.job_result(j['id'], {}), '')):
             self.assertEqual(loop.cycle(server, state), 1)  # more may be waiting
             self.assertEqual(sorted(ref for ref, _ in server.posted), [7, 8])
-            self.assertEqual(server.findings, [])  # the reviews wait for a pass with no jobs
+            self.assertEqual(server.findings, [5])  # the review was due, so it took its turn in the same pass
             self.assertLessEqual(loop.cycle(server, state), loop.JOB_POLL)
-        self.assertEqual(server.findings, [5])
+        self.assertEqual(server.findings, [5])  # and keeps its own pace: not asked again on the next pass
+
+    def test_the_finding_review_runs_under_a_standing_triage_backlog(self):
+        """Triage always had jobs queued, so a review that waited for a pass with no jobs never ran (the reviews starved for a day)."""
+        class Backlog(FakeServer):
+            def next_jobs(self, limit):
+                return [job(id=i) for i in range(limit)]  # the queue never empties
+        server = Backlog({**self.CONFIG, 'enabled': True, 'review': {'provider': 'vllm'}, 'reviews_left_today': 3})
+        server.packets = [{'ref': 'f1'}, {'ref': 'f2'}]
+        state = loop.new_state()
+        clock = [1000.0]
+        with mock.patch.object(loop.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(jobs, 'run_job', return_value=({}, '')), \
+                mock.patch.object(jobs, 'review_one', side_effect=lambda s, p, packet: {'outcome': 'held'}) as review:
+            for _ in range(10):  # ten passes in one second: the review runs once, then waits for its pace
+                self.assertEqual(loop.cycle(server, state), 1)
+            self.assertEqual(review.call_count, 2)
+            self.assertEqual(server.findings, [3])  # never more than the day allows
+            clock[0] += loop.BUSY_SLEEP
+            loop.cycle(server, state)
+        self.assertEqual(server.findings, [3, 3])  # its next turn comes while the backlog still stands
+
+    def test_no_review_while_the_day_is_spent_even_with_jobs_queued(self):
+        server = FakeServer({**self.CONFIG, 'enabled': True, 'review': {'provider': 'vllm'}, 'reviews_left_today': 0}, queued=[job()])
+        with mock.patch.object(jobs, 'run_job', return_value=({}, '')), mock.patch.object(jobs, 'review_one') as review:
+            loop.cycle(server, loop.new_state())
+        review.assert_not_called()
+        self.assertEqual(server.findings, [])
 
     def test_nothing_is_asked_while_the_server_says_no(self):
         server = FakeServer({'enabled': False, 'jobs_enabled': False}, queued=[job()])

@@ -14,6 +14,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- The AI finding review runs again while the pipeline's AI jobs are queued. The reviewer container used to review findings only on a pass that took no job, and triage nearly always has a backlog, so false positives stopped being closed. The review now takes its turn at its own pace beside the jobs, within its daily limit, and the system status gives `last_finding_review_at` ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
 - `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
 
 ## v1.5.3.1 (2026-12-06)
