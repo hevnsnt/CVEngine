@@ -1,8 +1,8 @@
 """GET /cve/api/graph sends less: what no page reads is left out (``views.compact_graph``), the graph page asks without the hover cards
 (``?info=0``), and the JSON has no blanks. Measured on the production install: 535 KB for every project, 22 to 66 KB for one.
 
-A host node's ``info`` is read only by the dashboard's host map, and the map draws only the hosts that score more than its floor
-(static/cve/dashboard.js MAP_SCORE_OVER); the graph page reads no ``info`` at all, and reads ``internal`` and ``network`` only for truth."""
+No page reads a host node's ``info`` now (the Overview's host map that drew it was removed): the Overview's live graph and the graph page both ask with
+``?info=0``, and the graph page reads ``internal`` and ``network`` only for truth."""
 import json
 import re
 from pathlib import Path
@@ -58,12 +58,11 @@ class CompactGraphTests(SimpleTestCase):
 class PageContractTests(SimpleTestCase):
     """The two pages that read the graph read nothing compact_graph leaves out."""
 
-    def test_the_server_floor_is_the_maps_floor(self):
+    def test_the_overview_asks_without_info_and_reads_none(self):
         js = (STATIC / 'dashboard.js').read_text()
-        self.assertEqual(int(re.search(r'const MAP_SCORE_OVER = (\d+);', js).group(1)), views.GRAPH_INFO_SCORE_OVER)
-        # the map keeps only the hosts above the floor before it reads any host's info
-        draw = js[js.index('function drawMap('):]
-        self.assertLess(draw.index('> MAP_SCORE_OVER'), draw.index('.info'))
+        self.assertIn('/cve/api/graph?v=${encodeURIComponent(graphVersion)}&info=0', js)
+        self.assertNotIn('.info', js)
+        self.assertNotIn('MAP_SCORE_OVER', js)
 
     def test_the_graph_page_asks_without_info_and_reads_none(self):
         page = TEMPLATE.read_text()

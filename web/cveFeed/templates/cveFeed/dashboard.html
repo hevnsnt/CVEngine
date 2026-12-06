@@ -103,22 +103,6 @@
 <section class="ov-health" aria-labelledby="health-h">
   <h2 id="health-h">Health</h2>
   <div class="ov-health-list">
-    <details class="ov-det" id="h-hygiene">
-      <summary><span class="ov-chev" aria-hidden="true"></span><span class="ov-det-title">Hygiene</span><span class="ov-det-sub">mail, DNS and TLS settings</span></summary>
-      <div class="ov-det-body">
-        <nav class="strip in-cell" aria-label="Hygiene">
-      <a id="n-hygiene" class="wide" title="Open hygiene issues of low severity or worse: TLS, certificates, SPF, DKIM, DMARC, CAA, cleartext services" {% if slug %}href="{% url 'cve_section' slug 'hygiene' %}"{% endif %}><b id="s-hygiene_open">-</b><span>Hygiene issues</span><ul class="hy-top" id="hy-top" aria-label="Biggest hygiene issues"></ul></a>
-        </nav>
-      </div>
-    </details>
-    <details class="ov-det" id="h-oldest">
-      <summary><span class="ov-chev" aria-hidden="true"></span><span class="ov-det-title">Longest unfixed</span><span class="ov-det-sub">the oldest critical or high issue</span></summary>
-      <div class="ov-det-body">
-        <nav class="strip in-cell" aria-label="Longest unfixed issue">
-      <a id="n-oldest" hidden title="The critical or high issue that has gone unfixed the longest, and for how many days: a CVE match with CVSS 7.0 or more, or a high or critical scanner or hygiene finding. Fixed, accepted-risk, ruled-out and resolved items are not counted." {% if slug %}href="{% url 'cve_section' slug 'vulns' %}"{% endif %}><p class="of"><b id="s-oldest_open_days">-</b><small id="s-oldest_unit">days</small></p><span>Longest unfixed issue</span><small id="s-oldest_note"></small><small id="s-oldest_host" class="mono"></small></a>
-        </nav>
-      </div>
-    </details>
     <details class="ov-det" id="h-internal">
       <summary><span class="ov-chev" aria-hidden="true"></span><span class="ov-det-title">Internal networks</span><span class="ov-det-sub">hosts only Sentinels can reach</span></summary>
       <div class="ov-det-body">
@@ -131,18 +115,6 @@
     </div>
     <ul class="in-nets" id="in-nets" aria-label="Sentinel state per internal network"></ul>
   </section>
-      </div>
-    </details>
-    <details class="ov-det" id="h-map">
-      <summary><span class="ov-chev" aria-hidden="true"></span><span class="ov-det-title">Riskiest hosts</span><span class="ov-det-sub">live hosts scoring over 40, highest first</span></summary>
-      <div class="ov-det-body">
-        <div class="panel ov-solo">
-    <div class="cell" id="c-map">
-      <div class="cell-head"><span class="eyebrow">By host score</span><span class="eyebrow" id="map-count"></span></div>
-      <div class="map" id="map" role="list" aria-label="Riskiest hosts: one tile per live host that scores over 40, highest first, colored by its worst threat"></div>
-      <div class="legend" id="map-legend" aria-hidden="true"></div>
-    </div>
-        </div>
       </div>
     </details>
     <details class="ov-det" id="h-counters">
@@ -166,6 +138,13 @@
           </div>
         </div>
         <section class="trends" id="trends" aria-label="Trends" hidden></section>
+      </div>
+    </details>
+    <details class="ov-det" id="h-pq">
+      <summary><span class="ov-chev" aria-hidden="true"></span><span class="ov-det-title">Post-quantum readiness</span><span class="ov-det-sub">which hosts can already use post-quantum key exchange</span></summary>
+      <div class="ov-det-body">
+        {# static/cve/overview.js fills it from /cve/api/overview (pq_readiness, cveFeed.crypto_readiness.overview) #}
+        <section class="ov-pq" id="pq-body" aria-label="Post-quantum readiness"><p class="ov-empty">Reading the TLS audits.</p></section>
       </div>
     </details>
     <details class="ov-det ov-det-feed" id="h-feed">

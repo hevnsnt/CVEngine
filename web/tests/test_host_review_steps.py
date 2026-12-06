@@ -302,7 +302,10 @@ class SweepTests(Fixture):
         out = host_review.sweep()
         self.assertEqual(out['queued'], 0)
         self.assertEqual(HostReview.objects.count(), 2)
-        HostReview.objects.update(status='failed')  # failed ones count too
+        HostReview.objects.update(status='failed')  # refused by the provider (their jobs never answered): attempts, not reviews
+        self.assertEqual(host_review.sweep()['queued'], 2)  # two other hosts take the places; the failed ones wait their retry time
+        AIJob.objects.filter(pk__in=HostReview.objects.filter(status='queued').values('ai_job')).update(status='applied', answered_at=timezone.now())  # the model answered these two: the day's reviews
+        HostReview.objects.filter(status='queued').update(status='applied')
         self.assertEqual(host_review.sweep()['queued'], 0)
         self.assertIn('daily limit', host_review.sweep()['skipped'])
 

@@ -392,26 +392,6 @@ def live_scan_counts():
             'scans_background_running': counts.background_running(window=window).count()}
 
 
-def _oldest_open_what(kind, row_id):
-    """What the oldest open item is, in plain words for the Live tile: ``{'severity', 'title', 'host'}``, or None when the row is gone."""
-    from startScan.models import Vulnerability
-    names = {4: 'Critical', 3: 'High'}
-    if kind == 'cve':
-        m = CVEMatch.objects.filter(pk=row_id).select_related('cve_entry', 'subdomain').first()
-        if m:
-            cvss = m.cve_entry.cvss or 0
-            return {'severity': 'Critical' if cvss >= 9 else 'High', 'title': m.cve_entry.cve_id, 'host': m.subdomain.name if m.subdomain else ''}
-    elif kind == 'scanner':
-        v = Vulnerability.objects.filter(pk=row_id).select_related('subdomain').first()
-        if v:
-            return {'severity': names.get(v.severity, 'High'), 'title': v.name or '', 'host': v.subdomain.name if v.subdomain else ''}
-    elif kind == 'hygiene':
-        h = HygieneFinding.objects.filter(pk=row_id).first()
-        if h:
-            return {'severity': names.get(h.severity, 'High'), 'title': h.title, 'host': h.host}
-    return None
-
-
 def stats_payload():
     """Every headline number, defined once in ``cveFeed.counts`` (what each one counts is in that module's docstring)."""
     from cveFeed import counts, internal_view
@@ -424,7 +404,6 @@ def stats_payload():
     reps = counts.reps_of(counts.snapshot_rep_ids())
     from django.db.models import Count
     host_counts = reps.aggregate(total=Count('pk', distinct=True), live=Count('pk', filter=counts.LIVE_HOST_Q, distinct=True))  # one pass over the hosts, not two
-    oldest = counts.oldest_open()
     # the exposed CVE matches and the distinct issues they are, from ONE grouped read (cveFeed.counts.match_issues): the count it replaces was a COUNT
     # over the same rows, so the number beside it costs no extra statement unless two names of one project share a product version
     matches, match_issues = counts.match_issues(counts.exposed_matches())
@@ -433,7 +412,6 @@ def stats_payload():
         'certs_expiring': counts.expiring_certificates(TlsCertificate.objects.all()).count(),
         'certs_total': TlsCertificate.objects.count(),
         'hygiene_open': counts.actionable_hygiene(HygieneFinding.objects.all()).count(),
-        'hygiene_top': counts.hygiene_top_checks(),  # the rows under that number: per check, over every finding, not a page of them
         'hosts': host_counts['total'],
         'hosts_live': host_counts['live'],
         **live_scan_counts(),
@@ -448,10 +426,6 @@ def stats_payload():
         'match_issues': match_issues,
         'scanner_findings': counts.actionable_findings(Vulnerability.objects.all()).count(),
         'exposed_hosts': counts.exposed_host_count(reps),
-        'oldest_open_days': oldest['days'],  # the longest a critical or high item has sat open, across CVE matches, scanner and hygiene findings
-        'oldest_open_kind': oldest['kind'],  # 'cve', 'scanner' or 'hygiene'
-        'oldest_open_id': oldest['id'],  # the row of that kind to link to
-        'oldest_open_what': _oldest_open_what(oldest['kind'], oldest['id']) if oldest['id'] else None,  # {severity, title, host}
         'internal': internal_view.summary(reps),  # the declared internal networks and their share of the numbers above (cveFeed.internal_view)
         'autofire_runs': AutoFireRun.objects.count(),
         'templates': GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_VALID).count(),
@@ -865,7 +839,7 @@ def account_page(request):
 
 # The version this page's claims were last checked against. Bump it, after rereading cveFeed/how.html, whenever web/.version moves
 # (tests/test_how_it_works.py fails until it matches, so a release cannot ship a stale page).
-HOW_REVIEWED_VERSION = '1.5.3.1'
+HOW_REVIEWED_VERSION = '1.5.3.2'
 
 
 def how_page(request):
@@ -1183,15 +1157,16 @@ def api_internal(request):
 
 
 GRAPH_CACHE_SECONDS = 30
-# The dashboard's host map (static/cve/dashboard.js MAP_SCORE_OVER) draws only the hosts that score more than this, and the map's tiles are the only
-# reader of a host node's ``info`` (the hover card and the score dialog). The graph page reads none of it. tests/test_graph_payload_size.py holds the two equal.
+# A host node's ``info`` (its hover card and score lines) is sent only for a host that scores more than this. No page reads it now: the Overview's host map
+# that drew it was removed, and both the Overview's live graph and the graph page ask with ``?info=0`` (tests/test_graph_payload_size.py). It stays in the
+# answer of a caller that asks without ``info=0``, so the field is not taken from anyone who reads it.
 GRAPH_INFO_SCORE_OVER = 40
 GRAPH_JSON = {'separators': (',', ':')}  # the graph is the largest live answer: no blank after each comma and colon
 
 
 def compact_graph(payload):
     """The graph as it is cached and sent: what ``graph_payload`` built, less what no page reads. A host's ``info`` (the hover card, up to 16 score
-    lines of 600 characters each) only on a host the dashboard map can draw (score above ``GRAPH_INFO_SCORE_OVER``), and ``internal`` and ``network``
+    lines of 600 characters each) only on a host that scores above ``GRAPH_INFO_SCORE_OVER``, and ``internal`` and ``network``
     only on an internal host (graph.js tests both for truth). The other keys and every node, edge and count are unchanged."""
     nodes = payload.get('nodes')
     if not nodes:
@@ -1360,7 +1335,7 @@ def api_graph(request):
     if request.GET.get('v') == version:
         return HttpResponseNotModified()
     payload = cached_graph(scope, version, domain_id, scan_id)  # one viewer builds a cold graph, the others wait for it
-    if request.GET.get('info') == '0':  # the graph page: it draws no hover card, so it is sent none
+    if request.GET.get('info') == '0':  # the graph page and the Overview's live graph: they draw no hover card, so they are sent none
         payload = without_info(payload)
     return JsonResponse(payload, json_dumps_params=GRAPH_JSON)
 

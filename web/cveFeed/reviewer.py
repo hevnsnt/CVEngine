@@ -5,7 +5,7 @@ server only through ``/api/v1/reviewer/*`` with a token of scope ``reviewer`` (a
 here, on this side:
 
 * **Finding review.** ``next_packets`` hands out sanitised review packets: findings that are open and not yet reviewed in their current
-  state, keyed by ``review_key`` (the finding's evidence key and its host's state fingerprint). ``apply_verdict`` takes one verdict back.
+  state, keyed by ``review_key`` (the finding's evidence key and its host's state without the screenshot, ``changes.review_fingerprint``). ``apply_verdict`` takes one verdict back.
   It closes a finding as a false positive only through ``close_gate``: no hard evidence, nobody worked it, no instructions aimed at an AI
   in its evidence, and the state the verdict was given on is still the current one. Anything else is recorded as the reviewer's
   opinion and changes nothing.
@@ -201,13 +201,17 @@ def open_q():
 
 
 def _fingerprints(pairs):
+    """``{(project id, host): review fingerprint}`` of these hosts: their stored state without the screenshot (``changes.review_fingerprint``),
+    so a recaptured screenshot does not make a new review key for every open finding of the host."""
+    from cveFeed.changes import review_fingerprint
     from cveFeed.models import HostState
     if not pairs:
         return {}
     q = Q()
     for project_id, host in pairs:
         q |= Q(project_id=project_id, host=host)
-    return {(r['project_id'], r['host']): r['fingerprint'] for r in HostState.objects.filter(q).values('project_id', 'host', 'fingerprint')}
+    return {(r['project_id'], r['host']): review_fingerprint(r['state'], r['fingerprint'])
+            for r in HostState.objects.filter(q).values('project_id', 'host', 'fingerprint', 'state')}
 
 
 def review_key(triage, fingerprint):
@@ -216,6 +220,11 @@ def review_key(triage, fingerprint):
     if mark:  # a new operator note queued it again (cveFeed.notes.queue_rereview); a finding with no note keeps the key it always had
         basis += f'|n{mark}'
     return hashlib.sha1(basis.encode()).hexdigest()
+
+
+def _key_lease(project_id, host, key):
+    """The cache key that holds one review key of one host while its packet is out, so twin rows of a finding are never asked about together."""
+    return 'cvengine:reviewer:lease:key:' + hashlib.sha256(f'{project_id}|{host}|{key}'.encode()).hexdigest()
 
 
 def _reviewed(triages, fingerprints):
@@ -301,6 +310,11 @@ def _due_in(project_id, limit, now):
                 continue  # reviewed in this state; a refused or empty review is asked again only after a day (or when the host changes)
             if not cache.add(f'cvengine:reviewer:lease:{triage.pk}', key, LEASE_SECONDS):
                 continue  # handed out within the last 15 minutes
+            if not cache.add(_key_lease(triage.project_id, triage.host, key), triage.pk, LEASE_SECONDS):
+                # a twin row of the same finding (a rescan's copy: same host, kind, evidence key and host state, so the same review key) is
+                # already out, in this batch or one of the last 15 minutes: its one review answers this row too (``_reviewed``)
+                cache.delete(f'cvengine:reviewer:lease:{triage.pk}')
+                continue
             picked.append((triage.pk, key))
             if len(picked) >= limit:
                 break
@@ -542,6 +556,7 @@ def next_packets(limit=PACKET_LIMIT, now=None):
         except Exception:  # noqa: BLE001 - one finding that cannot be described must not stop the batch
             logger.warning('reviewer: could not build the packet of triage %s', triage_id, exc_info=True)
             cache.delete(f'cvengine:reviewer:lease:{triage_id}')
+            cache.delete(_key_lease(triage.project_id, triage.host, key))
     return packets
 
 

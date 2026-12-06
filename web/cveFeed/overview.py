@@ -15,6 +15,9 @@
 - ``fix_first``: the first situations of the ranking (``situations.listing``, at most ``FIX_FIRST_SITUATIONS`` read), each line naming its lead finding (``situations.fix_of``: a short action, one sentence, a link straight to that finding), the ones in one project that share a first action
   folded into one row;
 - ``what_changed``: the week's changes of the inventory (new exposure, personal data on pages, certificates, hosts found and retired);
+- ``pq_readiness``: the Health group's Post-quantum readiness row (``crypto_readiness.overview``): the internet-facing TLS terminators by key exchange
+  state, the hosts of each state and why it matters. It reads stored TLS audits only, is kept ``PQ_SECONDS`` under its own key, and changes no other figure
+  here: the planning finding it describes is outside every actionable count (``counts.PLANNING_CHECKS``);
 - ``sentinels``: one line about the live Sentinels and their scan slots, only for an App Admin (the numbers are instance-wide), kept apart from the shared entry;
 - ``updated_at``.
 
@@ -44,6 +47,7 @@ FIX_FIRST_ROWS = 8
 THREAT_LIMIT = 24  # digest entries read; they are grouped by product below
 SUMMARY_SECONDS = 60
 THREATS_SECONDS = 600  # the digest and its host counts move slowly: they are built less often than the rest
+PQ_SECONDS = 600  # the TLS audit reads each terminator every 14 days: the Post-quantum readiness row is built less often than the rest
 SENTINEL_SECONDS = 30
 STALE_SCAN_DAYS = 7  # no finished scan for this long is said in words
 FOLDED_TITLE = 70
@@ -819,6 +823,22 @@ def sentinels(now=None):
         return None
 
 
+# ------------------------------------------------------------------------------------------------------------------------ post-quantum readiness
+
+def _pq_readiness(ids, slugs):
+    from cveFeed import crypto_readiness
+    try:
+        return crypto_readiness.overview(ids, slugs=slugs)
+    except Exception:  # noqa: BLE001 - one folded row of the page, never worth a failed poll
+        logger.exception('could not build the post-quantum readiness row')
+        return None
+
+
+def _cached_pq(ids, slugs):
+    scope = snapshot_cache.scope_hash('overview-pq', list(ids))
+    return snapshot_cache.snapshot('overview-pq', scope, lambda: _pq_readiness(ids, slugs), PQ_SECONDS)['payload']
+
+
 # ------------------------------------------------------------------------------------------------------------------------ the result
 
 def build(ids, live=None, now=None, label=''):
@@ -837,7 +857,7 @@ def build(ids, live=None, now=None, label=''):
     status = status_block(hosts, counts, situations.last_scan(ids) if hosts else None, now, next((g for g in threats['groups'] if g['matched']), None),
                           next(k for k in tiles if k['key'] == 'exposed'))
     return {'status': status, 'kpis': tiles, 'threats': threats, 'fix_first': _fix_first(ids, groups, hosts, {p['id']: (p['slug'], p['name']) for p in projects}), 'what_changed': what_changed(ids, tiles, now),
-            'updated_at': now.isoformat(), 'projects': len(ids)}
+            'pq_readiness': _cached_pq(ids, slugs), 'updated_at': now.isoformat(), 'projects': len(ids)}
 
 
 def summary(ids, live=None, sentinels_too=False, now=None, label=''):
@@ -847,7 +867,8 @@ def summary(ids, live=None, sentinels_too=False, now=None, label=''):
         return {'status': {'tone': 'smoke', 'pill': 'Not scanned yet', 'state': 'new', 'headline': 'Nothing has been scanned yet.',
                            'sub': 'Add a target to start a first look; hosts appear here as they are found.'}, 'kpis': [], 'threats': {'groups': [], 'folded': [], 'folded_note': '', 'period': '', 'note': '',
                 'empty': 'No new KEV or critical CVEs this week.'}, 'fix_first': {'state': 'unscanned', 'hosts': 0, 'total': 0, 'needs': 0, 'rows': [], 'counts': {}},
-                'what_changed': {'since': None, 'lines': []}, 'updated_at': timezone.now().isoformat(), 'projects': 0, 'sentinels': None}
+                'what_changed': {'since': None, 'lines': []}, 'pq_readiness': None, 'updated_at': timezone.now().isoformat(), 'projects': 0,
+                'sentinels': None}
     scope = snapshot_cache.scope_hash('overview', ids)  # the live figures are not part of the key: an entry is at most SUMMARY_SECONDS old whatever they were
     payload = dict(snapshot_cache.snapshot('overview', scope, lambda: build(ids, live, now, label), SUMMARY_SECONDS)['payload'])
     payload['sentinels'] = sentinels(now) if sentinels_too else None

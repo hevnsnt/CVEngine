@@ -77,12 +77,9 @@ test('bad input is read as no lines', () => {
 
 const read = (name) => readFileSync(new URL(`../static/cve/${name}`, import.meta.url), 'utf8');
 
-test('the dashboard tile explains its score in a dialog and the host page lists every line with its evidence', () => {
+test('the host page lists every score line with its evidence (the Overview host map that also explained it is gone)', () => {
   const dash = read('dashboard.js');
-  assert.match(dash, /import \{ scoreList \} from "\/staticfiles\/cve\/score-detail\.js"/);
-  assert.match(dash, /openScore\(cell\)/);
-  assert.match(dash, /e\.metaKey \|\| e\.ctrlKey/, 'a new-tab click still goes to the host');
-  assert.doesNotMatch(dash, /info\.score_parts \|\| \[\]\)\.slice\(0, 8\)/, 'the tile payload is not cut at eight lines');
+  assert.doesNotMatch(dash, /openScore|scoreList/, 'the Overview no longer draws score tiles');
   const app = read('app.js');
   assert.match(app, /scoreList\(h\.score_detail/);
   assert.match(app, /get\("tab"\)/, 'a score line can open a tab of the host page');
