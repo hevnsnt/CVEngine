@@ -8,18 +8,19 @@ name: 📦 Release images
 #
 # release.yml calls this after it publishes a release. A manual run builds the images of a release that exists already (for example one cut
 # before this workflow): it refuses a tag that has no published GitHub release. Pull requests never push; build-pr.yml builds and tests them.
-# Registry tags are X.Y.Z and X.Y; a registry tag is only a name, what an install pins is the digest.
+# Registry tags are the version (X.Y.Z, or X.Y.Z.N for a four-part release) and X.Y; a registry tag is only a name, what an install pins is
+# the digest. A four-part release never takes the X.Y.Z tag of the release it follows.
 on:
   workflow_call:
     inputs:
       tag:
-        description: 'Release tag, vX.Y.Z'
+        description: 'Release tag, vX.Y.Z or vX.Y.Z.N'
         required: true
         type: string
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag whose images to build (vX.Y.Z, must have a published GitHub release)'
+        description: 'Release tag whose images to build (vX.Y.Z or vX.Y.Z.N, must have a published GitHub release)'
         required: true
         type: string
 
@@ -51,7 +52,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$TAG' is not a release tag (vX.Y.Z)"; exit 1; }
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::'$TAG' is not a release tag (vX.Y.Z or vX.Y.Z.N)"; exit 1; }
           state=$(gh release view "$TAG" --repo "$REPO" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"') \
             || { echo "::error::$TAG has no GitHub release"; exit 1; }
           [ "$state" = "false false" ] || { echo "::error::the release of $TAG is a draft or a prerelease ($state)"; exit 1; }
@@ -154,9 +155,10 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           version=${TAG#v}
+          minor=$(cut -d. -f1-2 <<< "$version")  # X.Y of X.Y.Z and of X.Y.Z.N (never X.Y.Z, the tag of the release a four-part one follows)
           sources=()
           for slug in amd64 arm64; do sources+=("${IMAGE}@$(cat "$RUNNER_TEMP/digests/$NAME-$slug")"); done
-          docker buildx imagetools create -t "${IMAGE}:${version}" -t "${IMAGE}:${version%.*}" "${sources[@]}"
+          docker buildx imagetools create -t "${IMAGE}:${version}" -t "${IMAGE}:${minor}" "${sources[@]}"
           digest=$(docker buildx imagetools inspect "${IMAGE}:${version}" --format '{{json .Manifest}}' | python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the digest of ${IMAGE}:${version}"; exit 1; }
           for arch in amd64 arm64; do
