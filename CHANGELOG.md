@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- The AI finding reviewer no longer reviews a finding again because a rescan took a new screenshot of its host. The review key held the host's state with the screenshot hash, which changes on almost every scan, so every open finding of the host was a new billed review with the same evidence and could get a different verdict. The key now leaves the screenshot out and keeps the addresses, ports, versions, technologies, HTTP status and page title. Two rows of one finding with the same key are handed out once, and the update carries the reviews of each host's current state over to the new key (`cveFeed` 0208), so it does not review them all again ([AI-REVIEWER.md](docs/AI-REVIEWER.md#finding-review-in-detail)).
+
 ## v1.5.3.1 (2026-12-06)
 
 ### Highlights
@@ -10,7 +16,6 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
-- The AI finding reviewer no longer reviews a finding again because a rescan took a new screenshot of its host. The review key held the host's state with the screenshot hash, which changes on almost every scan, so every open finding of the host was a new billed review with the same evidence and could get a different verdict. The key now leaves the screenshot out and keeps the addresses, ports, versions, technologies, HTTP status and page title. Two rows of one finding with the same key are handed out once, and the update carries the reviews of each host's current state over to the new key (`cveFeed` 0208), so it does not review them all again ([AI-REVIEWER.md](docs/AI-REVIEWER.md#finding-review-in-detail)).
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
 ### Project
