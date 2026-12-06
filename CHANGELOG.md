@@ -8,6 +8,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
+### Project
+
+- The release images workflow accepts a four-part release tag (vX.Y.Z.N). Its images are tagged with the full version and with X.Y, never with the X.Y.Z of the release it follows, and its release notes keep that release's notes with its own section at the end.
+
 ## v1.5.3 (2026-12-05)
 
 ### Highlights
