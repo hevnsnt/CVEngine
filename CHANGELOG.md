@@ -2,7 +2,11 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.3.1 (2026-12-06)
+
+### Highlights
+
+- **An emergency email is only for an actual emergency.** A dangling DNS record (a dangling NS delegation, CNAME or storage reference) no longer sends one, whatever its rating: it shows a name that could be claimed, not a takeover that happened, so it stays a proven finding on the Overview and in the weekly email and the PDF. Emergency emails now go out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login.
 
 ### Fixed
 
