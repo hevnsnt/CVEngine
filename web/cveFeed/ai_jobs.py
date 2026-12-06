@@ -537,10 +537,10 @@ def waiting(now=None):
         elif oldest and now - oldest > WAITING_AFTER:
             seen = _parsed(status.get('last_seen'))
             if seen is not None and now - seen <= CALLED_RECENTLY:
-                # the container is asking and is handed nothing: the jobs are held back by their own stage (``job_admit``: a daily limit spent, a
-                # review from an earlier day), not left unserved. Said so, and not counted as the container being down.
+                # the container is asking and the jobs still wait: not counted as the container being down. The reason given is the one that
+                # holds (``held_reason``): the provider rate limiting, a stage's daily limit really spent, or work not due yet.
                 why = (f'{count} AI job(s) queued, the oldest for {minutes} minutes: the reviewer container is taking work (last call: '
-                       f"{status.get('last_seen')}), and these are held back by their stage (a daily AI limit reached, or work not due yet)")
+                       f"{status.get('last_seen')}), and {held_reason(now)}")
             elif seen is None:
                 # never heard from: say so, rather than a number of minutes that is really the age of the oldest job
                 ok, why = False, 'the reviewer container has never asked this server for work since it was set up'
@@ -556,6 +556,32 @@ def waiting(now=None):
         budget = bool(why) and why == ai_budget.blocked()[1]
     return {'queued': count, 'oldest_minutes': minutes, 'serving': ok, 'why': why, 'held_by_budget': budget,
             'waiting_for_reviewer': bool(count and not ok and not budget)}
+
+
+RATE_LIMIT_WINDOW = timedelta(minutes=15)
+
+
+def held_reason(now=None):
+    """Why queued AI jobs wait while the reviewer container is taking work, in words for the reason that holds now: the provider refused calls with
+    a rate limit lately (the container waits as the provider asks and the refused jobs are asked again), a stage's daily limit is really used up (the
+    host review is the stage whose limit holds queued jobs back), or neither, and the jobs are simply not due yet."""
+    from cveFeed.models import AIJob, AIUsage
+    now = now or timezone.now()
+    limited = AIUsage.objects.filter(started_at__gte=now - RATE_LIMIT_WINDOW, status='failed', error_category='provider_rate_limit').count()
+    reasons = []
+    if limited:
+        reasons.append(f"the AI provider refused {limited} call{'s' if limited != 1 else ''} with a rate limit in the last 15 minutes, so the "
+                       f"reviewer container waits as the provider asks and the refused jobs are asked again")
+    from cveFeed import host_review
+    ok, why = host_review.available(now)
+    if not ok and 'limit' in why:
+        held = AIJob.objects.filter(status='queued', kind='host_review').count()
+        if held:
+            reasons.append(f"{held} host review{'s' if held != 1 else ''} wait{'' if held != 1 else 's'} for tomorrow because "
+                           f"{why}")
+    if not reasons:
+        return 'these are held back by their stage until they are due (a retry waiting for its time)'
+    return '; '.join(reasons)
 
 
 def _parsed(value):

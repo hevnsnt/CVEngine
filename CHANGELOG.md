@@ -10,6 +10,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- The daily limit of AI host reviews counts the reviews the model answered. It used to count every attempt queued that day, so a day of rate limited calls filled the limit with a handful of real reviews and held the queued host reviews back until the next day. The status line for queued AI jobs now gives the reason that holds (the provider rate limiting calls, the host review limit used up, or work not due yet) instead of always naming a daily limit ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
 ### Project
