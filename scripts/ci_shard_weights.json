@@ -327,7 +327,6 @@
   "test_nuclei_all_templates_migration": [0.0, 0.0, 0],
   "test_nuclei_port_protocol": [1.9, 0.6, 0],
   "test_nuclei_templates": [0.8, 0.3, 0],
-  "test_oldest_open": [1.1, 1.1, 0],
   "test_onboarding_email": [8.6, 5.3, 0],
   "test_openvas": [61.4, 14.7, 0],
   "test_openvas_fixes": [2.2, 2.2, 0],

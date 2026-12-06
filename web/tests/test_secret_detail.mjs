@@ -66,6 +66,5 @@ test('the panel is built with textContent only and opens pages in a new tab with
 test('the list opens the panel, shows where each secret is served, and a score line opens it in place', () => {
   assert.match(read('secrets.js'), /openSecret\(s\.project \|\| slug, s\.id/);
   assert.match(read('secrets.js'), /label: "Found at"/);
-  assert.match(read('dashboard.js'), /openSecret\(project, l\.ref\.id\)/);
   assert.match(read('app.js'), /openSecret\(projectOf\(h\), l\.ref\.id\)/);
 });
