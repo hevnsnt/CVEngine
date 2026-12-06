@@ -2524,7 +2524,11 @@ def reviewer_ops_checks():
     """Every half hour: the operations checks of docs/AI-REVIEWER.md, raising and resolving the admin alerts (``cveFeed.reviewer``). No AI is
     involved; the reviewer container adds its diagnosis a few times a day. While a client address notice is open its check runs again here, at
     most once an hour, so the notice clears itself soon after the host nginx lines are installed (``cveFeed.client_address.recheck_if_open``)."""
-    from cveFeed import client_address, reviewer
+    from cveFeed import client_address, finding_hosts, reviewer
+    try:
+        finding_hosts.refresh()  # first, so the status the checks read (and every status call after) finds the count ready
+    except Exception:  # noqa: BLE001 - the checks below must still run; the status then shows the last count
+        logger.warning('reviewer ops checks: the finding hosts count failed', exc_info=True)
     result = reviewer.run_ops_checks()
     client_address.recheck_if_open()
     return result

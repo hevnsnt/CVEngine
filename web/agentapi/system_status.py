@@ -789,7 +789,7 @@ def _sentinels(problems):
     Sentinel. A high failure/expiry share of the last day's finished work is a problem worth surfacing here."""
     from agentapi.agent_broker import LIVE_WINDOW
     from agentapi.models import Agent, SentinelTask
-    from django.db.models import Count
+    from django.db.models import Count, Q
     now = timezone.now()
     day_ago = now - timedelta(days=1)
     agents = Agent.objects.filter(kind='scanner')
@@ -798,21 +798,27 @@ def _sentinels(problems):
         by_status[row['status']] = row['n']
     live = agents.filter(last_seen__gte=now - LIVE_WINDOW).count()
     tasks = SentinelTask.objects
-    queue = {status: tasks.filter(status=status).count() for status in ('queued', 'claimed', 'running')}
-    finished_24h = {status: tasks.filter(status=status, finished_at__gte=day_ago).count() for status in ('done', 'failed', 'expired')}
-    finished_total = sum(finished_24h.values())
+    active = tasks.filter(status__in=('queued', 'claimed', 'running')).aggregate(**{s: Count('id', filter=Q(status=s)) for s in ('queued', 'claimed', 'running')})
+    queue = {status: active[status] for status in ('queued', 'claimed', 'running')}
     from agentapi import sentinel_broker as _sb
-    # expired only because no slot was free, or handed back because the target was busy: the targets stay due, not a failure
-    waiting = tasks.filter(_sb.waiting_q() | _sb.busy_refusal_q(), finished_at__gte=day_ago).count()
+    # The last day's finished tasks are read ONCE, every count below a filter of the same pass: a busy fleet finishes tens of thousands of tasks a
+    # day, and eight passes over them (the error text matched in each) took the probe past its five second deadline.
+    day = tasks.filter(finished_at__gte=day_ago).aggregate(
+        done=Count('id', filter=Q(status='done')), failed=Count('id', filter=Q(status='failed')), expired=Count('id', filter=Q(status='expired')),
+        # expired only because no slot was free, or handed back because the target was busy: the targets stay due, not a failure
+        waiting=Count('id', filter=_sb.waiting_q() | _sb.busy_refusal_q()),
+        # cut off by a restart of the server or of a Sentinel: not a fault of the task, counted apart
+        cut=Count('id', filter=_sb.restart_cut_q()),
+        # handed back as outside the scope the Sentinel may scan: a refusal, said on its own line and never counted as a Sentinel failure
+        refused=Count('id', filter=_sb.scope_refusal_q() & ~_sb.waiting_q()),
+        # handed back because the host limit was reached: the hosts past it are not scanned until it is raised, said on its own line, not a failure
+        limited=Count('id', filter=_sb.limit_refusal_q()))
+    finished_24h = {status: day[status] for status in ('done', 'failed', 'expired')}
+    finished_total = sum(finished_24h.values())
+    waiting, cut, refused, limited = day['waiting'], day['cut'], day['refused'], day['limited']
     finished_24h['waiting_for_slot'] = waiting
-    # cut off by a restart of the server or of a Sentinel: not a fault of the task, counted apart
-    cut = tasks.filter(_sb.restart_cut_q(), finished_at__gte=day_ago).count()
     finished_24h['cut_by_restart'] = cut
-    # handed back as outside the scope the Sentinel may scan: a refusal, said on its own line and never counted as a Sentinel failure
-    refused = tasks.filter(_sb.scope_refusal_q(), finished_at__gte=day_ago).exclude(_sb.waiting_q()).count()
     finished_24h['refused_out_of_scope'] = refused
-    # handed back because the host limit was reached: the hosts past it are not scanned until it is raised, said on its own line, not a failure
-    limited = tasks.filter(_sb.limit_refusal_q(), finished_at__gte=day_ago).count()
     finished_24h['refused_host_limit'] = limited
     bad = finished_24h['failed'] + finished_24h['expired'] - waiting - refused - cut - limited
     finished_total -= waiting + refused + cut + limited
