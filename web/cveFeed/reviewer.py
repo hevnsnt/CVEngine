@@ -224,7 +224,7 @@ def review_key(triage, fingerprint):
 
 def _key_lease(project_id, host, key):
     """The cache key that holds one review key of one host while its packet is out, so twin rows of a finding are never asked about together."""
-    return 'cvengine:reviewer:lease:key:' + hashlib.sha1(f'{project_id}|{host}|{key}'.encode()).hexdigest()
+    return 'cvengine:reviewer:lease:key:' + hashlib.sha256(f'{project_id}|{host}|{key}'.encode()).hexdigest()
 
 
 def _reviewed(triages, fingerprints):
