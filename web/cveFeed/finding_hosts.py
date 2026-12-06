@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 CLASSES = ('ok', 'port', 'alias', 'gone', 'gone_grace', 'archived', 'not_a_host')
 UNRESOLVED = ('gone', 'gone_grace', 'archived', 'not_a_host')
 CACHE_KEY, CACHE_SECONDS = 'cvengine:finding-hosts:audit', 1800
+# The last count, kept for a day: the status shows it (marked stale) while the half hourly count is not there, and never counts inline in its stead.
+LAST_KEY, LAST_SECONDS = 'cvengine:finding-hosts:audit-last', 86400
 
 
 def _rows(pids):
@@ -110,23 +112,44 @@ def fix(project_ids=None):
     """Close what the audit calls ``archived`` and ``gone`` (the other classes need no change). Returns ``{'archived': {...}, 'gone': {...}}``."""
     from cveFeed import archive_closure
     archived = archive_closure.backfill(apply=True) if project_ids is None else {'hosts': 0}
-    return {'archived': archived, 'gone': archive_closure.close_gone(project_ids)}
+    out = {'archived': archived, 'gone': archive_closure.close_gone(project_ids)}
+    try:
+        from django.core.cache import cache
+        cache.delete(LAST_KEY)  # the last count named what was just closed: the status counts afresh rather than show it again
+    except Exception:  # noqa: BLE001 - the half hourly count replaces it anyway
+        logger.debug('could not drop the last finding hosts count', exc_info=True)
+    return out
+
+
+def refresh():
+    """Count now and keep the result (``CACHE_SECONDS``, and the last count for ``LAST_SECONDS``). Run by the half hourly operations checks
+    (``reviewer_ops_checks``, a Celery task with no five second deadline), so the system status finds the count ready instead of counting every open
+    finding inside its probe."""
+    from django.core.cache import cache
+    result = audit()
+    found = {'totals': result['totals'], 'unresolved': result['unresolved']}
+    try:
+        cache.set(CACHE_KEY, found, CACHE_SECONDS)
+        cache.set(LAST_KEY, found, LAST_SECONDS)
+    except Exception:  # noqa: BLE001 - counted again next time
+        logger.debug('could not keep the finding hosts audit', exc_info=True)
+    return found
 
 
 def status_check(problems):
-    """The system status line: how many open findings point at hosts not in the inventory (``audit``, kept for ``CACHE_SECONDS``)."""
+    """The system status line: how many open findings point at hosts not in the inventory (``audit``, kept for ``CACHE_SECONDS``). When the half hourly
+    count is not there but an earlier one is, that one is shown with ``stale: true`` and nothing is counted here: counting every open finding inside the
+    status's five second probe timed out on a large install. Only an install that never counted (a first start) counts here."""
     from django.core.cache import cache
     try:
         found = cache.get(CACHE_KEY)
+        last = cache.get(LAST_KEY) if found is None else None
     except Exception:  # noqa: BLE001 - an unreadable cache: counted now
-        found = None
-    if found is None:
-        result = audit()
-        found = {'totals': result['totals'], 'unresolved': result['unresolved']}
-        try:
-            cache.set(CACHE_KEY, found, CACHE_SECONDS)
-        except Exception:  # counted again next time
-            logger.debug('could not keep the finding hosts audit', exc_info=True)
+        found = last = None
+    if found is None and last is not None:
+        found = {**last, 'stale': True}
+    elif found is None:
+        found = refresh()
     closable = found['totals'].get('gone', 0) + found['totals'].get('archived', 0)
     if closable:
         problems.append(f"{closable} open finding{'s' if closable != 1 else ''} point at hosts not in the inventory (gone from the latest full scan or "

@@ -10,6 +10,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- Two system status checks no longer time out on a busy install. The Sentinels check read the last day's finished Sentinel tasks eight times over and now reads them once, and the open findings by host are counted by the half hourly operations checks instead of inside the status call, which shows the last count (marked stale) until a new one is there ([AGENT-API.md](docs/AGENT-API.md)).
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
 ### Project
