@@ -19,8 +19,6 @@ JS = r"""() => {
     if (e.closest('[hidden],[inert]')) continue;
     if (e instanceof SVGElement || e.closest('svg')) continue;      // the graph map is counted separately (see PR)
     if (e.tagName === 'A' && e.getAttribute('tabindex') === '-1') continue;  // a redundant link inside a row that is itself the 44px target
-    // a tile that is still scaling in (the Overview map) is measured when it rests: the next scroll step sees it again
-    if (e.getAnimations && e.getAnimations().some((a) => a.animationName === 'cellin')) continue;
     // not controls: a focus stop that only shows its tooltip (the totals of the Overview trend rows: tabindex=0, no link, no button, no click handler, WCAG 1.4.13), so a tap on it does nothing
     if (e.getAttribute('tabindex') === '0' && !['A','BUTTON','INPUT','SELECT','TEXTAREA','SUMMARY'].includes(e.tagName) && !e.getAttribute('role') && e.classList.contains('mx-total')) continue;
     // effective hit area: probe a 44x44 box around the centre

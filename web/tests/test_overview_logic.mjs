@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import {AI_RECENT_MS, aiBadge, allHostsText, changesHref, hostsHref, hostsLinkHref, impactPanel, kpiHref, pillClass, readLink, rowHref, seeHostsHref, seeHostsText, sparkLabel, sparkPoints, toneClass} from '../static/cve/overview-logic.js';
+import {AI_RECENT_MS, aiBadge, allHostsText, changesHref, hostsHref, hostsLinkHref, impactPanel, kpiHref, pillClass, pqCounts, pqDocsHref, pqMore, pqPageHref, pqWhere, readLink, rowHref, seeHostsHref, seeHostsText, sparkLabel, sparkPoints, toneClass} from '../static/cve/overview-logic.js';
 
 test('a sparkline puts the lowest value at the bottom and the newest at the right', () => {
   const pts = sparkPoints([1, 2, 3]).split(' ').map((p) => p.split(',').map(Number));
@@ -154,4 +154,26 @@ test('the dashboard never ships the AI badge as working: it starts idle and is s
   const js = await readFile(new URL('../static/cve/dashboard.js', import.meta.url), 'utf8');
   assert.doesNotMatch(js, /\$\("ai-live"\)\.className = ok/);
   assert.match(js, /aiBadge\(/);
+});
+
+test('the post-quantum count line has every state, best first, and adds up to the total', () => {
+  const c = pqCounts({counts: {ready: 2, supported: 1, classical: 5, broken: 1, not_measured: 3}, labels: {ready: 'Post-quantum ready'}});
+  assert.deepEqual(c.rows.map((r) => r.state), ['ready', 'supported', 'classical', 'broken', 'not_measured']);
+  assert.equal(c.total, 12);
+  assert.equal(c.rows[0].label, 'Post-quantum ready');
+  assert.equal(c.rows[4].label, 'Not measured');  // never the raw code, even when the server sent no label
+  assert.deepEqual(pqCounts(null).rows.map((r) => r.n), [0, 0, 0, 0, 0]);
+});
+
+test('the post-quantum row links only to a project pane, the Crypto readiness page by state and the one docs page', () => {
+  assert.equal(pqPageHref('/cve/acme/crypto/?state=classical'), '/cve/acme/crypto/?state=classical');
+  assert.equal(pqPageHref('/cve/_all/crypto/'), '/cve/_all/crypto/');
+  assert.equal(pqPageHref('/cve/acme/crypto/?state=x"onload'), '');
+  assert.equal(pqPageHref('https://evil.example/cve/acme/crypto/'), '');
+  assert.equal(pqDocsHref('https://github.com/hevnsnt/CVEngine/blob/HEAD/docs/CRYPTO-READINESS.md'), 'https://github.com/hevnsnt/CVEngine/blob/HEAD/docs/CRYPTO-READINESS.md');
+  assert.equal(pqDocsHref('javascript:alert(1)'), '');
+  assert.equal(rowHref('/cve/acme/vulns/#hygiene-12'), '/cve/acme/vulns/#hygiene-12');
+  assert.equal(pqWhere({port: 443, service: 'TLS'}), 'port 443, TLS');
+  assert.equal(pqMore(1), 'and 1 more host on the Crypto readiness page');
+  assert.equal(pqMore(12), 'and 12 more hosts on the Crypto readiness page');
 });

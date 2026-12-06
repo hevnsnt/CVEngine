@@ -10,11 +10,7 @@ import { fmtDateTime, fmtTime } from "/staticfiles/cve/prefs.js";
 import { activityMatrix, displayZone, sparkline } from "/staticfiles/cve/charts.js";
 import { reportButton } from "/staticfiles/cve/report-export.js";
 import { createGet, createPace, every } from "/staticfiles/cve/poll.js";
-import { dialog } from "/staticfiles/cve/ui.js";
 import { firstNoteHidden } from "/staticfiles/cve/first-note-logic.js";
-import { scoreList } from "/staticfiles/cve/score-detail.js";
-import { scoreLines } from "/staticfiles/cve/score-detail-logic.js";
-import { openSecret } from "/staticfiles/cve/secret-panel.js";
 
 const dash = document.getElementById("dash");
 const csrf = dash.querySelector("[name=csrfmiddlewaretoken]").value;
@@ -116,36 +112,6 @@ function setNum(id, value) {
   n.classList.add("bump");
 }
 
-// The biggest hygiene problems, worst first: the open issues grouped by what was checked, so the strip says what is wrong
-// (expired certificates, no DMARC) and not only how many. Reads the worst three severities; a group counts what those pages hold.
-const HY_AREA = { tls_expired: "Expired certificates", tls_expiring: "Certificates expiring", tls_legacy: "Old TLS versions", tls_weak: "Weak TLS" };
-const HY_PREFIX = { spf: "SPF", dkim: "DKIM", dmarc: "DMARC", caa: "CAA", mx: "Mail exchangers", mta_sts: "MTA-STS", smtp_tlsrpt: "TLS reporting", dane: "DANE", tls: "TLS" };
-const hyName = (check) => {
-  if (HY_AREA[check]) return HY_AREA[check];
-  const word = check.replace(/_/g, " ");
-  const area = Object.keys(HY_PREFIX).sort((a, b) => b.length - a.length).find((k) => check === k || check.startsWith(`${k}_`));
-  const rest = area ? word.slice(area.length).trim() : word;
-  return area ? `${HY_PREFIX[area]}${rest ? ` ${rest}` : ""}` : word.charAt(0).toUpperCase() + word.slice(1);
-};
-// The longest-open critical or high item (stats keys oldest_open_days / _kind / _id, null when nothing qualifies). Hidden until the server sends it.
-const OLDEST_KIND = { cve: ["CVE match", "matches", ""], scanner: ["Scanner finding", "vulns", "?type=scanner"], hygiene: ["Hygiene issue", "hygiene", ""] };
-function paintOldest(s) {
-  const tile = $("n-oldest");
-  if (!tile) return;
-  const days = s.oldest_open_days;
-  tile.hidden = days == null;
-  if (days == null) return;
-  setNum("s-oldest_open_days", days);
-  $("s-oldest_unit").textContent = days === 1 ? "day" : "days";
-  const kind = OLDEST_KIND[s.oldest_open_kind];
-  // name the issue itself ("High: TLS hostname mismatch on vpn.example.com"): an age alone says nothing
-  const w = s.oldest_open_what;
-  $("s-oldest_note").textContent = w && w.title ? w.title : kind ? kind[0] : "";
-  $("s-oldest_host").textContent = (w && w.host) || "";
-  tile.title = w && w.title ? `${w.severity}: ${w.title}${w.host ? ` on ${w.host}` : ""}, unfixed for ${days} day${days === 1 ? "" : "s"}. Fixed, accepted-risk and ruled-out issues are not counted.` : tile.title;
-  if (kind && slug) tile.href = `/cve/${encodeURIComponent(slug)}/${kind[1]}/${kind[2]}`;
-  tile.classList.toggle("old", days >= 30);
-}
 // Scan coverage: the share of hosts a scan has looked at. The host search already counts every temperature, so one request answers it.
 let coverageAt = 0;
 async function paintCoverage() {
@@ -174,34 +140,6 @@ async function paintCoverage() {
       (noAddress ? ` ${noAddress} more have no address to scan (${why}).` : "") + (capped ? ` Approximate: only the first ${all} hosts are counted.` : "");
   } catch (_) {
     coverageAt = 0;
-  }
-}
-let hygieneSig = null;
-async function paintHygiene(open, topChecks) {
-  const box = $("hy-top");
-  const sig = JSON.stringify([open, topChecks]);
-  if (!box || sig === hygieneSig) return;
-  hygieneSig = sig;
-  try {
-    // counted by the server over every actionable finding (stats.hygiene_top), never from a page of the list
-    const top = (topChecks || []).map((g) => ({ check: g.check, worst: g.worst, n: g.n }));
-    box.textContent = "";
-    top.forEach((g) => {
-      const li = el("li", `sev-${g.worst}`);
-      li.append(el("i", "hy-dot"), el("span", "", hyName(g.check)), el("b", "", String(g.n)));
-      box.append(li);
-    });
-    // the rows add up to the number above them: whatever is not in a row above is one more row (other checks, low severity)
-    const shownN = top.reduce((n, g) => n + g.n, 0);
-    const restN = Number(open) - shownN;
-    if (top.length && restN > 0) {
-      const li = el("li", "sev-rest");
-      li.append(el("i", "hy-dot"), el("span", "", "Other checks and low severity"), el("b", "", String(restN)));
-      box.append(li);
-    }
-    if (!top.length) box.append(el("li", "hy-none", open ? "Low severity only" : "All clear"));
-  } catch (_) {
-    hygieneSig = null;
   }
 }
 
@@ -246,13 +184,11 @@ async function pollStats() {
       ice: s.tiers.ice,
       matches: s.matches,
       scanner_findings: s.scanner_findings,
-      hygiene_open: s.hygiene_open,
       certs_expiring: s.certs_expiring,
     };
     Object.entries(flat).forEach(([k, v]) => setNum(`s-${k}`, v));
     statsNow = s;
     paintFirstNote();
-    paintMapCount();
     const groupNote = $("s-match_groups_note");
     if (groupNote) {
       // beside the per-host count, how many distinct issues those matches are, as the Findings list shows them grouped by product and version
@@ -267,7 +203,6 @@ async function pollStats() {
       certNote.textContent = s.certs_total ? `of ${s.certs_total}` : "";
       certNote.title = s.certs_total ? `${s.certs_total} certificates tracked` : "";
     }
-    paintHygiene(s.hygiene_open, s.hygiene_top);
     const stuck = $("n-queue");
     if (stuck) {
       // the activity feed also shows scans that run under a finished scan record (weekly deep Nuclei, host rescans): those are work, so not stuck
@@ -276,7 +211,6 @@ async function pollStats() {
       setNum("s-scans_queued", s.scans_queued);
     }
     paintCoverage();
-    paintOldest(s);
     paintInternal(s.internal);
     const pct = s.hosts ? Math.round((100 * s.exposed_hosts) / s.hosts) : 0;
     $("m-exposed").style.width = `${pct}%`;
@@ -285,191 +219,8 @@ async function pollStats() {
   }
 }
 
-// --- attack surface map: one square per host, colored by its worst threat -------------
-const HEAT_ORDER = ["fire", "smoke", "ice", "clean", "unscanned"];
-const HEAT_LABEL = { fire: "Fire", smoke: "Smoke", ice: "Ice", clean: "Clean", unscanned: "Not scanned" };
-const cells = new Map();
-let mapReady = false;
-const tip = el("div", "map-tip");
-// the hover card for a map tile: the asset's score and state, its worst CVE/finding, and the top score reasons
-function fillTip(cell) {
-  let info = {};
-  try { info = JSON.parse(cell.dataset.info || "{}"); } catch (_) {}
-  tip.textContent = "";
-  const head = el("div", "tip-head");
-  head.append(el("b", "", `Score ${cell.dataset.score || 0}`), el("span", `tip-dot ${cell.dataset.heat}`));
-  head.append(el("span", "tip-heat", HEAT_LABEL[cell.dataset.heat] || ""));
-  tip.append(head);
-  tip.append(el("div", "tip-name", cell.dataset.name));
-  if (info.org || info.project) tip.append(el("div", "tip-project", [info.org, info.project].filter(Boolean).join(" / ")));
-  const facts = [];
-  if (info.ips) facts.push(`${info.ips} IP${info.ips === 1 ? "" : "s"}`);
-  if (info.cves) facts.push(`${info.cves} CVE${info.cves === 1 ? "" : "s"}`);
-  if (info.findings) facts.push(`${info.findings} finding${info.findings === 1 ? "" : "s"}`);
-  if (facts.length) tip.append(el("div", "tip-facts", facts.join("  ·  ")));
-  if (info.top_cve) {
-    const row = el("div", "tip-vuln");
-    row.append(el("span", `tip-tag ${info.top_tier || ""}`, (info.top_tier || "").toUpperCase() || "CVE"));
-    row.append(document.createTextNode(` ${info.top_cve}`));
-    tip.append(row);
-  } else if (info.max_sev) {
-    tip.append(el("div", "tip-vuln", `Worst finding: ${info.max_sev}`));
-  }
-  if ((info.score_parts || []).length) {
-    // every line of the score, so the lines add up to the number in the header; a click on the tile opens each one with its evidence
-    const view = scoreLines(info.score_parts, {});
-    view.lines.forEach((part) => tip.append(el("div", "tip-reason", `${part.label}: +${part.points}`)));
-    tip.append(el("div", "tip-sum", view.capped ? `Lines add up to ${view.sum}, capped at 100` : `Lines add up to ${view.total}`));
-    tip.append(el("div", "tip-hint", "Click for what each line means"));
-  } else {
-    (info.reasons || []).slice(0, 3).forEach((r) => tip.append(el("div", "tip-reason", r)));
-  }
-}
-tip.hidden = true;
-document.body.append(tip);
-
-// "Why does this host score N": every line of the score with what it means and a link to its evidence, then a way into the host
-function openScore(cell) {
-  let info = {};
-  try { info = JSON.parse(cell.dataset.info || "{}"); } catch (_) {}
-  const project = info.project_slug || slug;
-  const name = cell.dataset.name;
-  const dlg = dialog(`Why ${name} scores ${cell.dataset.score || 0}`, (body, close) => {
-    body.classList.add("score-dlg");
-    body.append(el("p", "note", [info.org, info.project].filter(Boolean).join(" / ") || "The score is the sum of these lines, at most 100."));
-    body.append(scoreList(info.score_parts || [], { slug: project, host: name }, {
-      score: Number(cell.dataset.score || 0),
-      // a secret opens in its side panel, over this dialog's page, without leaving the dashboard
-      onOpen: (l) => {
-        if (!l.ref || l.ref.type !== "secret" || !l.ref.id) return false;
-        close();
-        openSecret(project, l.ref.id);
-        return true;
-      },
-    }));
-    const actions = el("div", "actions");
-    const done = el("button", "btn ghost sm", "Close", { type: "button" });
-    done.onclick = close;
-    actions.append(done, el("a", "btn sm", "Open host", { href: hostsHref(name, project) }));
-    body.append(actions);
-  });
-  // focus starts on the title, not on the first link: a screen reader reads what the dialog is before it reads a line
-  const title = dlg.querySelector("h2");
-  title.tabIndex = -1;
-  title.focus();
-}
-
-// The dashboard spans every project the viewer can see, so a host opens in its own project, not the selected one
-function hostsHref(name, project) {
-  const where = project || slug;
-  return where ? `/cve/${encodeURIComponent(where)}/hosts/?host=${encodeURIComponent(name)}` : "#";
-}
-
-const MAP_POOL = 400; // tiles built; the layout below shows as many of the highest-scoring hosts as fill the card in whole rows
-let MAP_GAP = 6;
-const MAP_SCORE_OVER = 40; // only hosts that score more than this are on the map (the rest are still on the Hosts page)
-// Tile tiers, richest first: the minimum size each needs. The layout picks the richest tier that holds every host, then stretches the
-// tiles to fill the card exactly. A tier with room to spare shows more about each host; when even the smallest tier cannot hold them
-// all, the map keeps only whole rows (never a ragged last row) and the tiles grow to fill the freed space.
-// Every tier names the host and its project: a tile showing only a score cannot be told apart from its neighbours, so there is no
-// score-only tier. When even the smallest tier cannot hold every host, the card shows the highest-scoring ones in whole rows (its header
-// says "Top N of M") and the Hosts page lists them all. Every tier is taller and wider than the 44px a finger needs.
-const TOUCH = typeof matchMedia === "function" && matchMedia("(pointer:coarse)").matches;
-const MAP_TIERS = [
-  { name: "rich", size: "xl", w: 116, h: 92 },
-  { name: "card", size: "xl", w: 92, h: 78 }, // room for the name, its domain and its "Org / Project" line
-  { name: "mini", size: "xl", w: 80, h: 60 }, // the score, the host's name and its project, one line each
-];
-function fitTier(W, H, n, t) {
-  let best = null;
-  const maxCols = Math.floor((W + MAP_GAP) / (t.w + MAP_GAP));
-  for (let c = 1; c <= Math.min(maxCols, n); c++) {
-    const r = Math.ceil(n / c);
-    const tw = (W - (c - 1) * MAP_GAP) / c;
-    const th = (H - (r - 1) * MAP_GAP) / r;
-    if (th < t.h) continue;
-    const aspect = tw / th;
-    const shape = aspect >= 0.9 && aspect <= 2 ? 1 : 0.6; // prefer tiles that are not slivers
-    // width counts for more than height: a wider tile shows the whole host name and CVE instead of cutting it off
-    const score = Math.min(tw, 200) ** 1.5 * Math.min(th, 150) * (n / (c * r)) * shape;
-    if (!best || score > best.score) best = { cols: c, rows: r, tw, th, score };
-  }
-  return best;
-}
-function planMap(W, H, n) {
-  for (const t of MAP_TIERS) {
-    const fit = fitTier(W, H, n, t);
-    if (fit) return { tier: t, show: n, ...fit };
-  }
-  const t = MAP_TIERS[MAP_TIERS.length - 1];
-  const cols = Math.max(1, Math.floor((W + MAP_GAP) / (t.w + MAP_GAP)));
-  const rows = Math.max(1, Math.floor((H + MAP_GAP) / (t.h + MAP_GAP)));
-  return { tier: t, show: Math.min(n, cols * rows), cols, rows, tw: (W - (cols - 1) * MAP_GAP) / cols, th: (H - (rows - 1) * MAP_GAP) / rows };
-}
-let mapOrdered = [];
-function layoutMap() {
-  const map = $("map");
-  let W = map.clientWidth;
-  let H = map.clientHeight;
-  if (TOUCH) {
-    // on a touch screen the plan counts what the tiles really get: the card's padding is not theirs and the grid's own gap is the one between them,
-    // so a tile planned at 44px is 44px (planned on the whole box, it came out 42px wide)
-    const cs = getComputedStyle(map);
-    W -= (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
-    H -= (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
-    MAP_GAP = parseFloat(cs.columnGap) || MAP_GAP;
-  }
-  if (!W || !H || !mapOrdered.length) return;
-  const plan = planMap(W, H, mapOrdered.length);
-  map.dataset.size = plan.tier.size;
-  map.dataset.tier = plan.tier.name;
-  map.dataset.narrow = plan.tw < 170 ? "1" : "0"; // narrow tiles drop the long "why" lines, which would only be cut off
-  map.dataset.slim = plan.tw < 132 ? "1" : "0"; // tiles this narrow drop the target line, which would be cut off mid-word
-  map.dataset.lines = String(plan.tier.name === "rich" ? Math.max(1, Math.min(5, Math.floor((plan.th - 70) / 15))) : 0);
-  map.style.setProperty("--cols", plan.cols);
-  map.style.setProperty("--rows", plan.rows);
-  mapOrdered.forEach((h, i) => {
-    const cell = cells.get(h.id);
-    if (cell) cell.hidden = i >= plan.show;
-  });
-  if (plan.tier.name === "rich") fitDetails(map);
-  if (mapDrawn !== plan.show) {
-    mapDrawn = plan.show;
-    paintMapCount();
-  }
-}
-// A tile shows only the detail lines that fit whole: a host with a target or owner line has less room than its neighbours, so the
-// lines past the bottom of each tile are dropped instead of being squeezed and cut through the middle
-function fitDetails(map) {
-  map.querySelectorAll(".hx:not([hidden]) .hx-details").forEach((box) => {
-    const lines = [...box.children];
-    lines.forEach((d) => d.classList.remove("hx-cut"));
-    const bottom = box.getBoundingClientRect().bottom + 0.5;
-    lines.forEach((d) => {
-      if (d.offsetParent && d.getBoundingClientRect().bottom > bottom) d.classList.add("hx-cut");
-    });
-  });
-}
-new ResizeObserver(() => requestAnimationFrame(layoutMap)).observe($("map"));
-// The header of the attack-surface map reads the same numbers as the Hosts with open findings tile, so the two cannot disagree: the map
-// draws live hosts (they resolved, or answered over HTTP), the tile counts every host the Hosts page lists.
+// The latest headline numbers (/cve/api/stats), read by the first-run note.
 let statsNow = null;
-let mapDrawn = null; // squares on the map right now
-let mapBelow = 0; // live hosts under the score threshold
-let mapEligible = 0; // live hosts that score high enough to be on the map
-function paintMapCount() {
-  const n = $("map-count");
-  paintMapEmpty($("map").querySelectorAll(".hx:not([hidden])").length);
-  if (!statsNow || !statsNow.hosts) {
-    n.textContent = "";
-    n.removeAttribute("title");
-    return;
-  }
-  const live = statsNow.hosts_live;
-  const shown = mapDrawn != null && mapDrawn < mapEligible ? `Top ${mapDrawn} of ${mapEligible} scoring over ${MAP_SCORE_OVER}` : `${mapEligible} scoring over ${MAP_SCORE_OVER}`;
-  n.textContent = `${shown} · ${live} live`;
-  n.title = `One square per live host that scores more than ${MAP_SCORE_OVER} (a live host resolved to an address or answered over HTTP), highest score first. ${live} hosts are live and ${statsNow.hosts} are in the inventory; the rest are on the Hosts page.`;
-}
 
 // Arriving from the first-run wizard before any host exists: say that the first look is still under way, how long it usually takes and what to do
 // meanwhile. The note goes away on its own as soon as the first host is in the inventory.
@@ -477,195 +228,6 @@ function paintFirstNote() {
   const note = $("first-note");
   if (!note) return;
   note.hidden = firstNoteHidden(dash.dataset.first, statsNow);
-}
-
-// An empty map says why it is empty: nothing added yet, or hosts known but none live (resolved or answering).
-function paintMapEmpty(shown) {
-  const map = $("map");
-  let box = map.querySelector(".map-empty");
-  if (shown) {
-    if (box) box.remove();
-    return;
-  }
-  const known = statsNow ? statsNow.hosts || 0 : 0;
-  const key = mapBelow ? `low:${mapBelow}` : known ? `known:${known}` : "none";
-  if (box && box.dataset.key === key) return;
-  if (box) box.remove();
-  box = el("div", "map-empty");
-  box.dataset.key = key;
-  if (mapBelow) {
-    box.append(
-      el("b", "", `No host scores over ${MAP_SCORE_OVER}`),
-      el("p", "", `${mapBelow} live host${mapBelow === 1 ? " scores" : "s score"} lower and ${mapBelow === 1 ? "is" : "are"} left off the map. They are all on the Hosts page.`),
-    );
-    if (slug) box.append(el("a", "btn ghost sm", "Open hosts", { href: `/cve/${encodeURIComponent(slug)}/hosts/` }));
-  } else if (known) {
-    box.append(
-      el("b", "", "No live hosts yet"),
-      el("p", "", `${known} host${known === 1 ? " is" : "s are"} in the inventory, but none has resolved to an address or answered over HTTP. Squares appear here as they do.`),
-    );
-    if (slug) box.append(el("a", "btn ghost sm", "Open hosts", { href: `/cve/${encodeURIComponent(slug)}/hosts/` }));
-  } else {
-    box.append(el("b", "", "Nothing to map yet"), el("p", "", "Add a target and discovery draws every host it finds here, colored by its worst threat."));
-    const add = el("button", "btn sm", "Add targets", { type: "button" });
-    add.setAttribute("data-add-targets", "");
-    box.append(add);
-  }
-  map.append(box);
-}
-
-// The extra lines a roomy tile shows: the worst CVE or finding, the counts, then the biggest reasons for the score.
-function hostDetails(info) {
-  const box = el("span", "hx-details");
-  if (info.top_cve) {
-    box.append(el("span", "hx-d hx-cve", info.top_cve));
-  } else if (info.max_sev) {
-    box.append(el("span", "hx-d", `Worst finding: ${info.max_sev}`));
-  } else {
-    box.append(el("span", "hx-d", "No CVEs"));
-  }
-  if (info.cves) box.append(el("span", "hx-d", `${info.cves} CVE${info.cves === 1 ? "" : "s"}`));
-  if (info.findings) box.append(el("span", "hx-d", `${info.findings} finding${info.findings === 1 ? "" : "s"}`));
-  if (info.ips) box.append(el("span", "hx-d", `${info.ips} IP${info.ips === 1 ? "" : "s"}`));
-  if ((info.aliases || []).length) box.append(el("span", "hx-d", `Also ${info.aliases.slice(0, 3).join(", ")}${info.aliases.length > 3 ? ` +${info.aliases.length - 3}` : ""}`));
-  const parts = info.score_parts || [];
-  const reasons = parts.length ? parts.map((p) => `${p.label} +${p.points}`) : (info.reasons || []);
-  reasons.slice(0, 3).forEach((r) => box.append(el("span", "hx-d hx-why", r)));
-  if (parts.length > 3) {
-    // the lines the tile has no room for are one row with their own total, so the visible lines and this row add up to the score
-    const rest = parts.slice(3);
-    box.append(el("span", "hx-d hx-why hx-more", `${rest.length} more line${rest.length === 1 ? "" : "s"} +${rest.reduce((n, p) => n + p.points, 0)}`));
-  }
-  return box;
-}
-
-// Who the host belongs to, "Org / Project": the dashboard spans every project the viewer can see, so a tile says which one it is
-// (the organization is left out when every host on the map shares it, and on tiles too narrow for both)
-function hostOwner(info, withOrg) {
-  const box = el("span", "hx-owner");
-  if (withOrg && info.org) box.append(el("span", "hx-org", info.project ? `${info.org} / ` : info.org));
-  if (info.project) box.append(document.createTextNode(info.project));
-  box.title = [info.org, info.project].filter(Boolean).join(" / ");
-  return box;
-}
-
-function hostTag(info) {
-  const tier = info.top_tier || (info.top_cve ? "cve" : "");
-  return tier ? el("i", `hx-tag ${info.top_tier || ""}`, tier.toUpperCase()) : null;
-}
-
-// What a tile calls its host. An address is shown whole (cutting it at the first dot leaves "52" or "20"); a name is shown as its
-// first part ("staging", "www"), with the domain it belongs to underneath, so two "www" tiles from different targets can be told apart.
-const IP_LIKE = /^(\d{1,3}(\.\d{1,3}){3}|[0-9a-f:]*:[0-9a-f:]+)$/i;
-const tileName = (h) => {
-  const label = String(h.label || "");
-  const target = String(h.target || "").toLowerCase();
-  if (IP_LIKE.test(label) || (target && label.toLowerCase() === target)) return label;
-  return label.split(".")[0];
-};
-function hostName(short, h) {
-  const name = el("span", IP_LIKE.test(short) ? "hx-name ip" : "hx-name", short);
-  const target = String(h.target || "");
-  if (target && target.toLowerCase() !== String(h.label || "").toLowerCase() && !IP_LIKE.test(String(h.label || ""))) name.append(el("small", "hx-target", target));
-  return name;
-}
-
-function drawMap(nodes) {
-  const liveHosts = nodes.filter((n) => n.kind === "subdomain");
-  const hosts = liveHosts.filter((h) => (h.score || 0) > MAP_SCORE_OVER);
-  mapEligible = hosts.length;
-  mapBelow = liveHosts.length - hosts.length;
-  const map = $("map");
-  const counts = {};
-  const seen = new Set();
-  const heatOf = (h) => (HEAT_ORDER.includes(h.heat) ? h.heat : "unscanned");
-  hosts.forEach((h) => (counts[heatOf(h)] = (counts[heatOf(h)] || 0) + 1));
-  const ordered = hosts
-    .slice()
-    .sort((a, b) => (b.score || 0) - (a.score || 0) || HEAT_ORDER.indexOf(a.heat) - HEAT_ORDER.indexOf(b.heat) || a.label.localeCompare(b.label))
-    .slice(0, MAP_POOL);
-  const manyOrgs = new Set(ordered.map((h) => (h.info || {}).org || "")).size > 1;
-  const cellsInOrder = ordered.map((h, i) => {
-    const heat = heatOf(h);
-    seen.add(h.id);
-    let cell = cells.get(h.id);
-    if (!cell) {
-      cell = el("a", "hx enter", null, { role: "listitem" });
-      cell.style.animationDelay = mapReady ? "0s" : `${Math.min(i * 18, 500)}ms`;
-      if (mapReady) cell.classList.add("new");
-      // the entrance animation plays once, when the tile is created; never again on a later refresh
-      setTimeout(() => cell.classList.remove("enter", "new"), mapReady ? 2800 : 1200);
-      const place = (e) => {
-        // a small card tied to the cursor, kept inside the viewport and flipped above/left near the edges
-        const pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
-        let x = e.clientX + pad, y = e.clientY + pad;
-        if (x + w > window.innerWidth - 8) x = e.clientX - w - pad;
-        if (y + h > window.innerHeight - 8) y = e.clientY - h - pad;
-        tip.style.left = `${Math.max(8, x)}px`;
-        tip.style.top = `${Math.max(8, y)}px`;
-      };
-      cell.addEventListener("click", (e) => {
-        // a plain click explains the score; a new-tab click, or the "Open host" link in the dialog, goes to the host
-        if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
-        e.preventDefault();
-        tip.hidden = true;
-        openScore(cell);
-      });
-      cell.addEventListener("mouseenter", (e) => { fillTip(cell); tip.hidden = false; place(e); });
-      cell.addEventListener("mousemove", place);
-      cell.addEventListener("mouseleave", () => (tip.hidden = true));
-      cells.set(h.id, cell);
-    }
-    const score = h.score || 0;
-    const short = tileName(h);
-    const infoJson = JSON.stringify(h.info || {});
-    if (cell.dataset.score !== String(score) || cell.dataset.short !== short + String(h.target || "") + manyOrgs || cell.dataset.info !== infoJson) {
-      cell.textContent = "";
-      cell.append(el("span", "score", String(score)), hostName(short, h), hostOwner(h.info || {}, manyOrgs), hostDetails(h.info || {}));
-      const tag = hostTag(h.info || {});
-      if (tag) cell.append(tag);
-      cell.dataset.short = short + String(h.target || "") + manyOrgs;
-    }
-    cell.dataset.name = h.label;
-    cell.dataset.score = score;
-    cell.dataset.info = infoJson;
-    if (cell.dataset.heat !== heat) {
-      cell.dataset.heat = heat;
-      HEAT_ORDER.forEach((k) => cell.classList.toggle(k, k === heat));
-    }
-    const href = hostsHref(h.label, h.project);
-    if (cell.getAttribute("href") !== href) cell.setAttribute("href", href);
-    cell.setAttribute("aria-label", `${h.label}: ${HEAT_LABEL[heat]}`);
-    return cell;
-  });
-  // put the tiles in order without detaching the ones already in place (re-attaching restarts CSS animations)
-  let ref = map.firstElementChild;
-  cellsInOrder.forEach((cell) => {
-    if (cell === ref) ref = ref.nextElementSibling;
-    else map.insertBefore(cell, ref);
-  });
-  cells.forEach((cell, id) => {
-    if (!seen.has(id)) {
-      cell.remove();
-      cells.delete(id);
-    }
-  });
-  mapReady = true;
-  mapOrdered = ordered;
-  layoutMap();
-  paintMapEmpty(hosts.length);
-  paintMapCount();
-  const sig = HEAT_ORDER.map((k) => counts[k] || 0).join(",");
-  const legend = $("map-legend");
-  if (legend.dataset.sig !== sig) {
-    legend.dataset.sig = sig;
-    legend.textContent = "";
-    HEAT_ORDER.filter((k) => counts[k]).forEach((k) => {
-      const item = el("span");
-      item.append(el("i", k), document.createTextNode(`${HEAT_LABEL[k]} `), el("b", "", counts[k]));
-      legend.append(item);
-    });
-  }
 }
 
 // --- live discovery -----------------------------------------------------------------
@@ -739,12 +301,12 @@ let graphVersion = ""; // the server answers 304 while the graph has not changed
 
 async function pollGraph() {
   try {
-    const g = await get(`/cve/api/graph?v=${encodeURIComponent(graphVersion)}${projParam ? "&" + projParam : ""}`);
+    // info=0: the live graph draws no hover card, so the per-host score lines are not sent (the host map that read them is gone from the Overview)
+    const g = await get(`/cve/api/graph?v=${encodeURIComponent(graphVersion)}&info=0${projParam ? "&" + projParam : ""}`);
     if (g === null) return; // 304: the graph has not changed
     graphVersion = g.version || "";
     graphNodeCount = graph.sync(g).nodes;
     $("d-empty").style.display = graphNodeCount ? "none" : "";
-    drawMap(g.nodes);
   } catch (_) {
     setOnline(false);
   }

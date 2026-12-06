@@ -196,7 +196,9 @@ class OverviewQueryCeilingTests(Seeded):
             cache.clear()
             with CaptureQueriesContext(connection) as ctx:
                 overview.build([self.pa.pk], live={'hosts': 9, 'exposed_hosts': 4}, now=self.now)
-        self.assertLessEqual(len(ctx), 30, '\n'.join(q['sql'][:140] for q in ctx))  # 35 before: the current scans were read again for every statement
+        # 35 before: the current scans were read again for every statement. Plus 6 for the Post-quantum readiness row (its own snapshot: the project ids of its
+        # key, the broken-today findings, the TLS and SSH readings, the planning findings, the Sentinels that audited): it is built once per PQ_SECONDS
+        self.assertLessEqual(len(ctx), 36, '\n'.join(q['sql'][:140] for q in ctx))
 
     def build_once(self):
         overview.build([self.pa.pk], live={'hosts': 9, 'exposed_hosts': 4}, now=self.now)  # the settings rows read once per process
@@ -209,7 +211,7 @@ class OverviewQueryCeilingTests(Seeded):
             cache.clear()
             cold = self.count(c, project='sa')
             warm = self.count(c, project='sa')
-        self.assertLessEqual(cold, 70, cold)  # every snapshot it reads built in this request: the headline counts, the ranking, the threats, the Sentinel line (79 before)
+        self.assertLessEqual(cold, 76, cold)  # every snapshot it reads built in this request: the headline counts, the ranking, the threats, the Sentinel line (79 before), and 6 for the Post-quantum readiness row
         self.assertLessEqual(warm, 13, warm)  # 10 before every request saved its session again (one UPDATE, plus a savepoint and its release in a test case)
 
 

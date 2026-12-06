@@ -30,7 +30,7 @@ An App Admin enters the price for each exact provider and model ID: USD per mill
 
 ## Comparing models offline
 
-`manage.py ai_compare` shows what another model, or another reasoning level, would decide on this install's own findings before any setting changes. It writes nothing to the database and sends findings only to the endpoint you name.
+`manage.py ai_compare` shows what another model, or another reasoning level, would decide on this install's own findings before any setting changes. It writes nothing to the database and sends findings only to the endpoint you name. Run it in the web container, for example `docker compose exec web python3 manage.py ai_compare build --out /tmp/packets.jsonl`: the web image carries the AI reviewer's message code the command uses, so no source checkout is needed.
 
 1. `ai_compare build --out packets.jsonl` builds the exact triage and finding review packets of a sample, with the builders the pipeline uses and the AI reviewer container's own message code, in a read-only transaction. The sample is stratified by finding kind and stored class (`cveFeed/ai_compare.SAMPLE`), at most three per CVE or template and five per host, one per signature, and only findings whose asset evidence is unchanged since they were judged; for the finding review, the reviewer's closures and findings it called real.
 2. `ai_compare send --packets packets.jsonl --out replies.jsonl --url URL --key-file FILE --model M --triage-effort none --review-effort low --price IN,CACHED,OUT --max-usd 9` sends each packet once. The key file must be readable by its owner only. Each reply is priced from its reported tokens, and no call starts when the spend so far plus the call's worst case would pass `--max-usd`.

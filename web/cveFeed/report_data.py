@@ -504,6 +504,8 @@ def _hygiene_title(check, titles, hosts=()):
     if len(stripped) == 1 and next(iter(stripped)):
         return next(iter(stripped))
     words = check.replace('_', ' ').strip()
+    # the TLS audit's checks are named tlsa_*: say TLS, never the code prefix (it read as "Tlsa", and TLSA is a DNS record type, not this)
+    words = re.sub(r'^tlsa\b', 'TLS', words)
     return clean(f'Configuration check {words}' if words else 'Configuration finding', 120)
 
 

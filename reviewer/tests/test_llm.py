@@ -4,6 +4,7 @@ Run in the reviewer image by CI (.github/workflows/build-pr.yml, job reviewer-im
 discover -s reviewer/tests``. Standard library only; no request leaves the machine (``_http`` is replaced, or a local server answers)."""
 import base64
 import http.server
+import io
 import json
 import threading
 import time
@@ -196,6 +197,36 @@ class ReasoningOffAndFlexTests(unittest.TestCase):
         ask('openai', refused(400, 'service_tier_not_supported'), answer('openai'), options=flex, model='gpt-5-mini')
         sent = ask('openai', options=flex, model='gpt-5-mini')[1]
         self.assertNotIn('service_tier', sent[0]['body'])
+
+    def test_a_rate_limit_is_retried_once_at_the_normal_tier_and_no_more(self):
+        """One layer retries a refused call: this one, once, at the normal tier. A second 429 is the caller's to back off from (with the
+        wait the provider asked for), never asked again here, and the cvengine.live gateway does not retry it either."""
+        flex = {**self.OFF, 'service_tier': 'flex'}
+        limit = llm.ModelError('refused', 'provider_rate_limit', http_status=429, retry_after=7)
+        for options, tiers in ((flex, ['flex', None]), (TRIAGE, [None])):  # without Flex asked, no retry at all
+            recorder = Recorder(limit)
+            with mock.patch.object(llm, '_http', recorder), self.assertRaises(llm.ModelError) as caught:
+                llm.complete(block('openai', model='gpt-6-luna'), 'system', 'user', None, options)
+            self.assertEqual([r['body'].get('service_tier') for r in recorder.requests], tiers)
+            self.assertEqual((caught.exception.category, caught.exception.retry_after), ('provider_rate_limit', 7))
+
+    def test_the_wait_a_429_asks_for_is_read_and_bounded(self):
+        self.assertEqual(llm.retry_after_seconds({'retry-after': '12'}), 12)
+        self.assertEqual(llm.retry_after_seconds({'retry-after-ms': '2500', 'retry-after': '9'}), 2)  # the finer one wins
+        self.assertEqual(llm.retry_after_seconds({'retry-after': '0'}), 1)
+        self.assertEqual(llm.retry_after_seconds({'retry-after': '86400'}), llm.RETRY_AFTER_MAX)
+        for headers in (None, {}, {'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT'}, {'retry-after': 'nan'}, {'retry-after': '-3'}):
+            self.assertIsNone(llm.retry_after_seconds(headers), headers)
+
+    def test_the_http_layer_keeps_the_retry_after_of_a_429(self):
+        import email.message
+        import urllib.error
+        headers = email.message.Message()
+        headers['Retry-After'] = '20'
+        error = urllib.error.HTTPError('https://p.example/v1/chat/completions', 429, 'Too Many Requests', headers, io.BytesIO(b'{}'))
+        with mock.patch.object(llm.urllib.request.OpenerDirector, 'open', side_effect=error), self.assertRaises(llm.ModelError) as caught:
+            llm._http('openai', 'https://p.example/v1/chat/completions', {}, {'a': 1}, 5, 5, 1000)
+        self.assertEqual((caught.exception.category, caught.exception.retry_after), ('provider_rate_limit', 20))
 
     def test_flex_is_never_sent_to_another_provider_or_without_the_option(self):
         for name in ('openrouter', 'vllm', 'anthropic'):

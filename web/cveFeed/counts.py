@@ -31,10 +31,7 @@ Definitions (also shown to the user as the tooltip of each dashboard tile):
   report and their labels read this one definition (``cveFeed.report_data.open_counts``).
 * **Scans running**: scans marked running that started within ``running_window()``. An older one is stalled (a casualty of a
   restart) and is never shown as running anywhere.
-* **Hygiene, top checks**: the three checks with the most actionable hygiene findings of medium severity or worse, counted over every finding (``hygiene_top_checks``).
 * **Certs expiring**: certificates that expire within 30 days, including those already expired.
-* **Oldest open**: the age in whole days of the longest-open critical or high item among the exposed CVE matches, actionable scanner
-  findings and open hygiene findings (``oldest_open``).
 """
 from datetime import timedelta
 
@@ -557,76 +554,6 @@ def actionable_hygiene(qs, severity=1):
     """Open hygiene findings of ``severity`` or worse (low by default) that are not closed (fixed, accepted risk, false positive): the Findings page's
     Actionable filter for hygiene findings and the dashboard's Hygiene tile. A planning item (``PLANNING_CHECKS``) is never actionable."""
     return qs.filter(status='open', severity__gte=severity).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(planning_q())
-
-
-HYGIENE_TOP_CHECKS = 3
-_HYGIENE_SEVERITY_NAMES = {4: 'critical', 3: 'high', 2: 'medium'}
-
-
-def hygiene_top_checks(limit=HYGIENE_TOP_CHECKS):
-    """``[{check, worst, n}]``: the ``limit`` checks with the most actionable hygiene findings of medium severity or worse (``actionable_hygiene``, the
-    Findings page's Actionable filter), worst severity first and then the most findings. One grouped query over every row: the dashboard's Hygiene tile
-    used to count these from the first 100 rows of each severity, so a check with 400 findings said 100."""
-    from django.db.models import Count, Max
-
-    from cveFeed.models import HygieneFinding
-    rows = (actionable_hygiene(HygieneFinding.objects.all(), severity=2).order_by().values('check_name')
-            .annotate(n=Count('id'), worst=Max('severity')).order_by('-worst', '-n', 'check_name')[:limit])
-    return [{'check': r['check_name'], 'worst': _HYGIENE_SEVERITY_NAMES.get(r['worst'], 'medium'), 'n': r['n']} for r in rows]
-
-
-def oldest_open(now=None):
-    """How long the worst open thing has sat: ``{'days', 'kind', 'id'}`` for the oldest open, actionable item of critical or high severity
-    across the three sources, or ``{'days': None, 'kind': None, 'id': None}`` when none qualifies. Each source keeps its own definition
-    of actionable so the number agrees with the page it links to:
-
-    * ``cve``: an exposed match (``exposed_matches``: not ruled out by the AI, not fixed or accepted) whose CVE scores 7.0 or more, the
-      Findings page's high and critical bands. A match is stored once per scan, so it has been open since the first scan that held
-      the same CVE on the same host name of the same target.
-    * ``scanner``: an actionable finding (``actionable_findings``) of severity high (3) or critical (4), open since the earliest
-      discovery of the same finding on the same host.
-    * ``hygiene``: an open hygiene finding of severity high or critical that is not closed, open since its first_seen.
-
-    Whole days, rounded down. ``id`` is the id of the row to link to: the current row of that finding."""
-    from django.db.models import OuterRef, Subquery
-
-    from cveFeed.models import CVEMatch, HygieneFinding
-    from cveFeed.threat import HIGH_CVSS
-    from startScan.models import Vulnerability
-    now = now or timezone.now()
-    best = {'at': None, 'kind': None, 'id': None}
-
-    def consider(kind, at, row_id):
-        if at is not None and (best['at'] is None or at < best['at']):
-            best.update(at=at, kind=kind, id=row_id)
-
-    first_match = Subquery(CVEMatch.objects.filter(
-        cve_entry=OuterRef('cve_entry'), subdomain__target_domain=OuterRef('subdomain__target_domain'),
-        subdomain__name=OuterRef('subdomain__name')).order_by('created_at').values('created_at')[:1])
-    row = (exposed_matches().filter(cve_entry__cvss__gte=HIGH_CVSS).annotate(first=first_match).order_by('first', 'id').values('id', 'first').first())
-    if row:
-        consider('cve', row['first'], row['id'])
-    # The scanner finding that has been open longest, open since the earliest discovery of the same finding (name) on the same host (target and name). It was a
-    # correlated subquery per candidate (0.4 s for 20,000 findings); now the candidates and the earliest discoveries of their names are two reads and the
-    # comparison is made here. Ties are broken by id (the SQL left them to the database).
-    from django.db.models import Min
-    candidates = list(actionable_findings(Vulnerability.objects.filter(severity__gte=3, subdomain__isnull=False, subdomain__target_domain__isnull=False))
-                      .values_list('id', 'name', 'subdomain__target_domain', 'subdomain__name'))  # a host with no target never had its earliest discovery found (NULL is not equal to NULL)
-    if candidates:
-        earliest = {(name, domain, host): first for name, domain, host, first in
-                    Vulnerability.objects.filter(name__in={c[1] for c in candidates}, discovered_date__isnull=False,  # the candidates' own names, targets and hosts only
-                                                 subdomain__target_domain__in={c[2] for c in candidates}, subdomain__name__in={c[3] for c in candidates})
-                    .values_list('name', 'subdomain__target_domain', 'subdomain__name').annotate(first=Min('discovered_date')).order_by()}
-        found = [(earliest[(name, domain, host)], row_id) for row_id, name, domain, host in candidates if (name, domain, host) in earliest]
-        if found:
-            first, row_id = min(found)
-            consider('scanner', first, row_id)
-    row = actionable_hygiene(HygieneFinding.objects.all(), 3).order_by('first_seen', 'id').values('id', 'first_seen').first()
-    if row:
-        consider('hygiene', row['first_seen'], row['id'])
-    if best['at'] is None:
-        return {'days': None, 'kind': None, 'id': None}
-    return {'days': max(0, (now - best['at']).days), 'kind': best['kind'], 'id': best['id']}
 
 
 def expiring_certificates(qs, days=CERT_WARNING_DAYS):

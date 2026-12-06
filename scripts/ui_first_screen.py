@@ -21,7 +21,7 @@ At 1366x768, 1280x720, 1440x900, 1920x1080 and 390x844 (a touch screen) it asser
   - Findings and CVE matches: each row's severity chip is inside the row, whole, not under the row menu, and not faded out;
   - CVE matches has the three retest chips the Findings filter has;
   - an empty, never-scanned project says nothing has been scanned yet on Findings and Hygiene, never "healthy" or "Every finding is fixed";
-  - on a phone the Hygiene tile buttons, the project switcher, the Overview map tiles and the About button are at least 44px.
+  - on a phone the Hygiene tile buttons, the project switcher, the Overview's Post-quantum readiness row (opened) and the About button are at least 44px.
   - Settings, configMaxxing, Auto-tuning: the History's newest five changes are whole on a 1280x720 first screen, each says Why and What happened, none of the text above shows, and on a phone Revert and Apply are 44px;
 Rows must be above the bottom bar a phone draws, not only inside the window. Exit status 1 when any assertion fails. CHROMIUM=/path/to/chrome picks the browser.
 """
@@ -216,15 +216,13 @@ def measure_all(b, shots):
             small = pg.evaluate("""() => [...document.querySelectorAll('main button.tile, #scope-btn')].filter((e) => e.getClientRects().length).map((e) => [e.id || e.textContent.trim().slice(0, 24), Math.round(e.getBoundingClientRect().height)]).filter(([, hh]) => hh < 44)""")
             check(not small, f'{tag}: the Hygiene tile buttons and the project switcher are 44px high ({small})')
             open_page(pg, f'?project={PROJECT}')
-            sample = """() => { const t = [...document.querySelectorAll('.map .hx')].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect()); return [t.length, t.filter((q) => q.width < 43.5 || q.height < 43.5).length]; }"""
-            tiles = pg.evaluate(sample)
-            for _ in range(20):  # a tile scales in when it appears: measure when two samples, half a second apart, agree
-                pg.wait_for_timeout(500)
-                again = pg.evaluate(sample)
-                if again == tiles:
-                    break
-                tiles = again
-            check(tiles[0] > 0 and tiles[1] == 0, f'{tag}: the Overview map tiles are 44x44 or more ({tiles[1]} of {tiles[0]} are smaller)')
+            # the Health group's Post-quantum readiness row, opened: its summary and every link in it are 44px, and it never widens the page
+            pq = pg.evaluate("""async () => { const d = document.getElementById('h-pq'); if (!d) return null; d.open = true;
+              const body = document.getElementById('pq-body');
+              for (let i = 0; i < 60 && body.textContent.trim() === 'Reading the TLS audits.'; i++) await new Promise((r) => setTimeout(r, 250));
+              const small = [...d.querySelectorAll('summary, a')].filter((e) => e.getClientRects().length).map((e) => [e.textContent.trim().slice(0, 30), Math.round(e.getBoundingClientRect().height)]).filter(([, hh]) => hh < 44);
+              return {small, sideways: document.documentElement.scrollWidth > innerWidth, drawn: body.textContent.trim() !== 'Reading the TLS audits.'}; }""")
+            check(bool(pq) and pq['drawn'] and not pq['small'] and not pq['sideways'], f'{tag}: the Post-quantum readiness row opens with 44px targets and no sideways scroll ({pq})')
             open_page(pg, f'{PROJECT}/hygiene/')
             about = pg.evaluate("document.querySelector('main .about-btn') ? Math.round(document.querySelector('main .about-btn').getBoundingClientRect().height) : 0")
             check(about >= 44, f'{tag}: the About this page button is 44px high ({about})')

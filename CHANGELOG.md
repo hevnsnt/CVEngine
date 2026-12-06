@@ -2,6 +2,22 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Added
+
+- The Overview's Health group has a Post-quantum readiness row: one count per state (post-quantum ready, hybrid supported, classical only, broken today, not measured) that adds up to your internet-facing TLS terminators, the hosts of each state with the port, what was measured and when (broken today first and linked to its finding, classical only next), why it matters with the federal and NIST dates, and a link to the Crypto readiness docs. When nothing is measured yet it says so in one sentence, and asks you to update your Sentinels only when the ones that ran the TLS audit are too old to measure the key exchange. It changes no other figure: the planning finding stays out of Needs you now, Fix first and every count. The same data is in `pq_readiness` of the Overview's JSON.
+
+### Changed
+
+- The Overview's Health group no longer has the Hygiene, Longest unfixed and Riskiest hosts rows, which said little a security team could act on: the Hygiene page lists every hygiene issue, the Hosts page lists hosts highest score first with each score explained, and Fix first and Needs you now name what to fix first, a critical or high certificate issue included. The Overview's live graph now asks without the per-host hover cards it no longer draws, and the stats answer drops the two figures only those rows read. A hygiene title made from a TLS audit check name says TLS, not Tlsa.
+
+### Fixed
+
+- A rate limited AI provider no longer stops all AI work for 15 minutes. Three refusals (HTTP 429) in a row used to pause every stage, so a busy provider left the reviewer idle most of the day and the queue grew. A rate limit now waits as long as the provider's `Retry-After` asks (at most five minutes), runs fewer jobs side by side and raises the pace again as calls go through, and work on another provider keeps running. A refused call is retried once, by the reviewer, from the Flex tier to the normal tier ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
+- The AI finding review runs again while the pipeline's AI jobs are queued. The reviewer container used to review findings only on a pass that took no job, and triage nearly always has a backlog, so false positives stopped being closed. The review now takes its turn at its own pace beside the jobs, within its daily limit, and the system status gives `last_finding_review_at` ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
+- `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
+
 ## v1.5.3.1 (2026-12-06)
 
 ### Highlights
@@ -11,6 +27,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Fixed
 
 - Two system status checks no longer time out on a busy install. The Sentinels check read the last day's finished Sentinel tasks eight times over and now reads them once, and the open findings by host are counted by the half hourly operations checks instead of inside the status call, which shows the last count (marked stale) until a new one is there ([AGENT-API.md](docs/AGENT-API.md)).
+- The daily limit of AI host reviews counts the reviews the model answered. It used to count every attempt queued that day, so a day of rate limited calls filled the limit with a handful of real reviews and held the queued host reviews back until the next day. The status line for queued AI jobs now gives the reason that holds (the provider rate limiting calls, the host review limit used up, or work not due yet) instead of always naming a daily limit ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
 ### Project
