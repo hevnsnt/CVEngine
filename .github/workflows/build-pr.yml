@@ -312,14 +312,21 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: web/
+          build-contexts: reviewer=reviewer  # the AI reviewer package the image carries for manage.py ai_compare (web/Dockerfile)
           platforms: ${{ matrix.platform }}
           push: false
           load: true  # the next step runs it
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            cvengine-web-ci:local
           labels: ${{ steps.meta.outputs.labels }}
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha,scope=image-${{ matrix.arch }}
           cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope=image-{0}', matrix.arch) || '' }}
+      - name: 🧪 The image imports the AI reviewer modules ai_compare uses, with no source checkout beside it
+        run: |
+          docker run --rm --network none --user 10002:10002 --entrypoint python cvengine-web-ci:local -c \
+            "import os, sys; sys.path.insert(0, '/usr/src/app'); from cveFeed.ai_compare import reviewer_modules; jobs, guard, prompts = reviewer_modules(); assert not os.path.isdir('/usr/src/reviewer'); assert jobs.__file__.startswith('/opt/cvengine-reviewer/'), jobs.__file__; print('ai_compare reviewer modules ok', jobs.__file__)"
 
   reviewer-image:
     needs: changes

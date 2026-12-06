@@ -7,6 +7,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Fixed
 
 - The AI finding reviewer no longer reviews a finding again because a rescan took a new screenshot of its host. The review key held the host's state with the screenshot hash, which changes on almost every scan, so every open finding of the host was a new billed review with the same evidence and could get a different verdict. The key now leaves the screenshot out and keeps the addresses, ports, versions, technologies, HTTP status and page title. Two rows of one finding with the same key are handed out once, and the update carries the reviews of each host's current state over to the new key (`cveFeed` 0208), so it does not review them all again ([AI-REVIEWER.md](docs/AI-REVIEWER.md#finding-review-in-detail)).
+- `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
 
 ## v1.5.3.1 (2026-12-06)
 

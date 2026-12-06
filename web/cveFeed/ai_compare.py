@@ -49,13 +49,18 @@ REASONING_ROOM = {'none': 0, 'minimal': 1024, 'low': 2048, 'medium': 4096, 'high
 
 
 def reviewer_modules():
-    """The AI reviewer container's ``jobs``, ``guard`` and ``prompts`` modules (standard library only), from the repository's reviewer/."""
+    """The AI reviewer container's ``jobs``, ``guard`` and ``prompts`` modules (standard library only). A source checkout uses its own
+    reviewer/ folder beside web/; the web image has no such folder and carries a copy of the package instead (web/Dockerfile, the ``reviewer``
+    build context, on the path through a .pth file)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    checkout = os.path.abspath(os.path.join(here, '..', '..', 'reviewer'))
+    if os.path.isdir(os.path.join(checkout, 'cvengine_reviewer')) and checkout not in sys.path:
+        sys.path.insert(0, checkout)
     try:
         from cvengine_reviewer import guard, jobs, prompts
-    except ImportError:
-        here = os.path.dirname(os.path.abspath(__file__))
-        sys.path.insert(0, os.path.abspath(os.path.join(here, '..', '..', 'reviewer')))
-        from cvengine_reviewer import guard, jobs, prompts
+    except ImportError as exc:
+        raise ImportError('the AI reviewer package (cvengine_reviewer) is not in this image or checkout: rebuild the web image with the compose '
+                          'files of this release, which pass reviewer/ as its "reviewer" build context') from exc
     return jobs, guard, prompts
 
 
