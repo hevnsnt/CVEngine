@@ -1,8 +1,8 @@
 """Alerts that link to exactly what they name (cveFeed.alert_links) and emergency alerts for proven exposures (cveFeed.exposure_alerts).
 
 An emergency email or a chat message names a few findings and counts the rest; its link opens the Findings list filtered to every finding it
-counts, never the whole list, and every match of an event is stored (no cap at 20). An open database, a takeover, a public bucket with sensitive
-files and an exposed admin service page once each, through the same email hold, limits and unsubscribe as the CVE fire events.
+counts, never the whole list, and every match of an event is stored (no cap at 20). An open database pages once, through the same email hold,
+limits and unsubscribe as the CVE fire events; a dangling DNS record, a public bucket and an exposed admin service never page.
 """
 from datetime import timedelta
 from unittest import mock
@@ -182,7 +182,7 @@ class ExposureTests(Base):
         self.assertEqual(self.findings('al-web', alert=str(event.link_id))[1], [('scanner', db.pk)])
         self.assertFalse(ExposureAnnounced.objects.get(item_id=self.backlog.pk).sent)
 
-    def test_each_kind_of_proven_exposure_pages_and_the_lesser_ones_do_not(self):
+    def test_takeovers_buckets_and_cleartext_services_never_page(self):
         takeover = self.vuln(name='Dangling CNAME to an unclaimed bucket', source='bbot', severity=3, host='old.al.test',
                              description='baddns text\n\ncvENGINE check: the target is at a provider anyone can claim')  # rated by cvENGINE's own check
         unchecked = self.vuln(name='Dangling NS Records (NS records without SOA)', source='bbot', severity=3, host='lame.al.test')  # nobody checked it
@@ -194,14 +194,15 @@ class ExposureTests(Base):
         ftp = self.hygiene('cleartext_ftp', 3, host='ftp.al.test', title='FTP is open')  # a file service, not administration
         closed = self.vuln(host='fixed-db.al.test', remediation_status='fixed')
         got = exposure_alerts.sweep()
-        self.assertEqual(got, {'takeover': 1})  # hygiene findings (buckets, cleartext services) are never an emergency (cveFeed.emergency_rule)
+        # hygiene findings (buckets, cleartext services) and dangling DNS records, checked or not, are never an emergency (cveFeed.emergency_rule)
+        self.assertEqual(got, {})
         announced = set(ExposureAnnounced.objects.filter(sent=True).values_list('source', 'item_id'))
-        self.assertEqual(announced, {('vulnerability', takeover.pk)})
-        for left_out in (('vulnerability', stale.pk), ('vulnerability', unchecked.pk), ('hygiene', sensitive.pk), ('hygiene', unclaimed.pk),
+        self.assertEqual(announced, set())
+        for left_out in (('vulnerability', takeover.pk), ('vulnerability', stale.pk), ('vulnerability', unchecked.pk), ('hygiene', sensitive.pk), ('hygiene', unclaimed.pk),
                          ('hygiene', telnet.pk), ('hygiene', plain.pk), ('hygiene', ftp.pk), ('vulnerability', closed.pk)):
             self.assertNotIn(left_out, announced)
-        self.assertEqual(sorted(EmergencyAlert.objects.values_list('kind', flat=True)), ['takeover'])
-        self.assertEqual(len(self.sent), 1)  # one chat message for the sweep
+        self.assertFalse(EmergencyAlert.objects.exists())
+        self.assertEqual(len(self.sent), 0)  # no chat message either
 
     def test_the_email_names_the_exposure_and_links_to_it(self):
         self.vuln()

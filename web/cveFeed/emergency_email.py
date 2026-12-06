@@ -5,8 +5,7 @@ The events are the fire pages of ``cveFeed.notify``: a new fire-tier match, a ma
 CVE joined the KEV or gained a known exploit (``cves_turned_hot``), and a template test that confirmed a host vulnerable (``template_hits``). Each
 page claims its matches once per heat rule before it sends, and ``record`` is called with what that page claimed, so a rescan, a heat policy switch
 or a backlog never makes a second email about the same match. A match a person re-rated by hand is not emailed: the person who raised it knows.
-Proven exposures that are not CVEs (an open database, a takeover, a public bucket with sensitive files, an exposed admin service) come from
-``cveFeed.exposure_alerts`` through ``record_exposures``, claimed once per finding the same way, and go through the same hold, limits and
+Proven exposures that are not CVEs (an open database) come from ``cveFeed.exposure_alerts`` through ``record_exposures``, claimed once per finding the same way, and go through the same hold, limits and
 unsubscribe.
 
 Each event stores every match or finding it is about (``AlertLink``, ``cveFeed.alert_links``), and the email's link opens the Findings list filtered
@@ -431,12 +430,15 @@ def _messages(cfg, project, events, people_):
 
 LEDGER = {'match': 'mail:match', 'vulnerability': 'mail:vuln', 'secret': 'mail:secret'}  # ExposureAnnounced.source of a finding already emailed
 HYGIENE_KINDS = ('admin', 'bucket')  # events an older release recorded for hygiene findings: never sent
+DANGLING_KINDS = ('takeover',)  # events an older release recorded for a dangling DNS record: never sent (cveFeed.emergency_rule)
 WHY_SKIPPED = {
     'closed': 'nothing sent: every finding it named closed or was dismissed before the email went out',
     'hygiene': 'nothing sent: hygiene findings are not emergencies; they stay on the front page and in the weekly report',
     'unconfirmed': 'nothing sent: not confirmed within one verification pass; it stays on the front page and in the weekly report',
     'emailed': 'nothing sent: every finding it named was already in an emergency email',
     'unknown': 'nothing sent: the event does not say which findings it is about, so they cannot be checked again',
+    'dangling': ('nothing sent: a dangling DNS record shows a name that could be claimed, not a takeover that happened; it stays on the front page '
+                 'and in the weekly report'),
 }
 
 
@@ -472,6 +474,8 @@ def gate(event, now):
     named = _event_items(event)
     if event.kind in HYGIENE_KINDS or (named is not None and named['hygiene'] and not (named['match'] or named['vulnerability'] or named['secret'])):
         return 'skip', WHY_SKIPPED['hygiene']
+    if event.kind in DANGLING_KINDS:
+        return 'skip', WHY_SKIPPED['dangling']
     if named is None:
         return 'skip', WHY_SKIPPED['unknown']
     ready, waiting = emergency_rule.items([event.project_id], matches=named['match'], vulnerabilities=named['vulnerability'], secrets=named['secret'])
