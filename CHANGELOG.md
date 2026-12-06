@@ -12,6 +12,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 - The Overview's Health group no longer has the Hygiene, Longest unfixed and Riskiest hosts rows, which said little a security team could act on: the Hygiene page lists every hygiene issue, the Hosts page lists hosts highest score first with each score explained, and Fix first and Needs you now name what to fix first, a critical or high certificate issue included. The Overview's live graph now asks without the per-host hover cards it no longer draws, and the stats answer drops the two figures only those rows read. A hygiene title made from a TLS audit check name says TLS, not Tlsa.
 
+### Fixed
+
+- `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
+
 ## v1.5.3.1 (2026-12-06)
 
 ### Highlights

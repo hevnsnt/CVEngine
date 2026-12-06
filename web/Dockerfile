@@ -19,6 +19,12 @@ RUN set -eu; \
     rm -f /opt/python/lib/python*/EXTERNALLY-MANAGED; \
     /opt/python/bin/python3 -c "import sys; v = sys.version_info[:3]; print('Python', sys.version); sys.exit(1 if v[:2] == (3, 14) and v[2] <= 4 else 0)"
 
+# The AI reviewer package (reviewer/cvengine_reviewer), which `manage.py ai_compare` imports to build the exact messages the reviewer container sends.
+# The compose files and the image workflows pass the repository's reviewer/ folder as the `reviewer` build context, which replaces this empty stage;
+# a build without it fails at the COPY below instead of making an image in which ai_compare cannot start
+# (`docker build --build-context reviewer=reviewer web` builds by hand).
+FROM scratch AS reviewer
+
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 RUN ARCH=$(dpkg --print-architecture) \
@@ -81,6 +87,14 @@ RUN python -c "import json,importlib.metadata as m; print('Sentinel library', js
 # whatportis (the port name lookup) truncates its table instead of purging it (upstream issue 984). Patched here, at build
 # time, because the installed packages belong to root and the workers do not run as root (below).
 RUN sed -i 's/purge()/truncate()/g' "$(python -c "import os, whatportis; print(os.path.join(os.path.dirname(whatportis.__file__), 'cli.py'))")"
+
+# The reviewer package sits outside the application source (root's, read only to every account) and a .pth file in the environment puts it on the
+# path. Only its standard library modules are imported here (jobs, guard and prompts, with what they import); tests/test_image_reviewer_modules.py
+# checks that every module ai_compare names is in the package and that each build of this image passes the context.
+COPY --from=reviewer cvengine_reviewer /opt/cvengine-reviewer/cvengine_reviewer
+RUN chmod -R a+rX,go-w /opt/cvengine-reviewer \
+    && python -c "import sysconfig; open(sysconfig.get_paths()['purelib'] + '/cvengine_reviewer.pth', 'w').write('/opt/cvengine-reviewer\\n')" \
+    && python -c "from cvengine_reviewer import guard, jobs, prompts; print('AI reviewer modules', jobs.__file__)"
 
 # The unprivileged account web, celery, celery-beat and the one-off migrate service run as (docs/DEPLOYMENT.md, "Who the containers run as"). The
 # uid is fixed, 10002, the AI reviewer container's: the server writes the reviewer's token, and a file it creates is then the reviewer's own with no
