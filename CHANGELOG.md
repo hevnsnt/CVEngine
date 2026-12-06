@@ -11,6 +11,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Changed
 
 - The Overview's Health group no longer has the Hygiene, Longest unfixed and Riskiest hosts rows, which said little a security team could act on: the Hygiene page lists every hygiene issue, the Hosts page lists hosts highest score first with each score explained, and Fix first and Needs you now name what to fix first, a critical or high certificate issue included. The Overview's live graph now asks without the per-host hover cards it no longer draws, and the stats answer drops the two figures only those rows read. A hygiene title made from a TLS audit check name says TLS, not Tlsa.
+- **pypdf 7.3.0 (was 7.2.0).** The library that stamps the page numbers on a long PDF report rendered in parts is on its newest release, which reads large PDFs faster and fixes three bugs.
 
 ### Fixed
 
