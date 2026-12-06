@@ -11,6 +11,7 @@ from django.core.cache import cache
 
 from cveFeed import changes, reviewer, triage
 from cveFeed.models import CVEMatch, FindingReview, HostState, Triage
+from startScan.models import ScanHistory, Subdomain
 from tests.test_reviewer import Fixture
 
 STATE = {'ips': {'203.0.113.10': {'ports': {'443/tcp': {'service': 'https', 'product': 'nginx', 'version': '1.25.3'}}}},
@@ -88,7 +89,8 @@ class ReporterScenarioTests(ReviewKeyFixture):
         row = Triage.objects.get(match=self.match)
         from cveFeed import host_review
         source = inspect.getsource(host_review.apply_reply)
-        self.assertIn('reviewer.review_key(triage, review_fingerprint(state.state, state.fingerprint))', source)
+        self.assertTrue('reviewer.review_key(triage, review_fingerprint(state.state, state.fingerprint))' in source,
+                        'host_review.apply_reply must key its verdicts as the finding reviewer does')
         self.assertEqual(reviewer.review_key(row, changes.review_fingerprint(state.state, state.fingerprint)),
                          reviewer.review_key(row, reviewer._fingerprints({(row.project_id, row.host)})[(row.project_id, row.host)]))
 
@@ -98,8 +100,10 @@ class TwinRowTests(ReviewKeyFixture):
         """Two open rows with the same host, kind and evidence key (the same review key) cost one call, in one batch and in the next."""
         self.set_state({**STATE, 'screenshot': shot('a' * 64)})
         row = Triage.objects.get(match=self.match)
-        copy = CVEMatch.objects.create(cve_entry=self.cve, subdomain=self.sub, source='tech', matched_product='lib-a', matched_version='1.2',
-                                       version_in_range=False, confidence=0.8, ai_verdict='uncertain', scan_history=self.scan,
+        scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, scan_status=2, start_scan_date=self.scan.start_scan_date)
+        rescanned = Subdomain.objects.create(name=self.sub.name, target_domain=self.domain, scan_history=scan)  # a rescan's new row
+        copy = CVEMatch.objects.create(cve_entry=self.cve, subdomain=rescanned, source='tech', matched_product='lib-a', matched_version='1.2',
+                                       version_in_range=False, confidence=0.8, ai_verdict='uncertain', scan_history=scan,
                                        evidence={'source': 'tech'})
         triage.track([copy])
         twin = Triage.objects.get(match=copy)
