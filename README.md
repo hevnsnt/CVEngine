@@ -9,7 +9,7 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.3.1" src="https://img.shields.io/badge/release-1.5.3.1-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.3.2" src="https://img.shields.io/badge/release-1.5.3.2-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
@@ -66,6 +66,11 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **Exposed secrets and SSH** | A project secrets inventory fed by Kingfisher and TruffleHog. Every exposed key is checked live with its provider (read-only) and mapped to what it can reach: broad access is Fire, a locked-down or dead key closes as a false positive, and the full key is on the finding with a Copy button. Export the list as SARIF or JSON. SSH inspection with sshamble checks host keys against a known-bad list and tries the pre-login bypasses, never with a credential of yours. |
 | **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
+
+### New in 1.5.3.2
+
+- **Post-quantum readiness on the Overview.** One count per state for your internet-facing TLS terminators, with the hosts of each state and why it matters ([CRYPTO-READINESS.md](docs/CRYPTO-READINESS.md#where-it-shows)). The Hygiene, Longest unfixed and Riskiest hosts rows are gone from the Overview; the Hygiene and Hosts pages keep the full lists.
+- **The AI finding review keeps up.** It runs beside a busy job queue, does not review a host's findings again for a new screenshot, and slows down for a rate limited provider instead of stopping ([AI-REVIEWER.md](docs/AI-REVIEWER.md#finding-review-in-detail)).
 
 ### New in 1.5.3.1
 
@@ -187,7 +192,7 @@ Only scan systems you own or are authorized to test.
 | Doc | What it covers |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md) | Install, HTTPS, Cloudflare, backups, small hosts |
-| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3 and 1.5.3.1 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
+| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1 and 1.5.3.2 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
 | [Sentinels](docs/SENTINELS.md) and [Built-in scanner](docs/BUILTIN-SCANNER.md) | Where every scan runs, scaling out and scanning private networks |
 | [Pipeline](docs/PIPELINE.md) and [Architecture](docs/ARCHITECTURE.md) | How it works, stage by stage |
 | [Search](docs/SEARCH.md), [Situations](docs/SITUATIONS.md) and [Fire, smoke, and ice](docs/FIRE-SMOKE-ICE.md) | Finding what matters, and how CVEs are rated |

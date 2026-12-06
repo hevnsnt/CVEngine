@@ -8,6 +8,43 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.3.1 to 1.5.3.2
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application and the AI reviewer and restarts them; the web image now also carries the reviewer's message code, so `manage.py ai_compare` runs in the web container;
+- runs one migration, `cveFeed` 0208, after a database dump: no schema change, it gives the AI finding reviews of each host's current state their new review key ([what it does](#what-the-1532-migrations-do));
+- keeps the built-in scanner on Sentinel v1.5.1 (the same pin and image digest as 1.5.3.1), so it is not pulled again.
+
+**What changes for you after the update.**
+
+- **The Overview** has a Post-quantum readiness row in its Health group: your internet-facing TLS terminators counted by state, with the hosts of each state ([CRYPTO-READINESS.md](CRYPTO-READINESS.md#where-it-shows)). The Hygiene, Longest unfixed and Riskiest hosts rows are gone; the Hygiene page, the Hosts page, Fix first and Needs you now keep what they showed.
+- **The AI finding review** runs beside the pipeline's queued AI jobs, within its daily limit, and the system status gives `last_finding_review_at`. A new screenshot of a host no longer makes it review the host's open findings again ([AI-REVIEWER.md](AI-REVIEWER.md#finding-review-in-detail)).
+- **A rate limited AI provider** (HTTP 429) is waited out for as long as its `Retry-After` asks, at most five minutes, with fewer calls side by side, instead of a 15 minute pause of every AI stage ([AI-REVIEWER.md](AI-REVIEWER.md)).
+- **The daily limit of AI host reviews** counts the reviews the model answered, and the queued AI jobs status line names what holds them.
+- **System status**: the Sentinels check and the open findings by host no longer time out on a busy install; the open findings by host show the last count of the half hourly operations checks, marked stale until a new one is there ([AGENT-API.md](AGENT-API.md)).
+
+### What the 1.5.3.2 migrations do
+
+| Migration | What it does | On 1.5.3.1 after a rollback |
+| --- | --- | --- |
+| `cveFeed` 0208 | No schema change. For each host whose stored state holds a screenshot, it gives the AI finding reviews made in the host's current state the review key without the screenshot hash, written by primary key in batches of 1,000. Reviews of an earlier state of the host keep their key. | Harmless: no column or table changed. 1.5.3.1 does not find the moved keys, so it reviews those findings once more (AI calls billed by your provider, within your daily limit). Going back does not move the keys back. |
+
+The newest migration of every other app is the one 1.5.3 shipped: `agentapi` 0027, `dashboard` 0043, `recon_note` 0002, `scanEngine` 0009, `startScan` 0038 and `targetApp` 0009.
+
+### Rolling back to 1.5.3.1
+
+Set **Settings, Updates** to Manual first, then build v1.5.3.1 again from its tag:
+
+```bash
+git checkout v1.5.3.1
+env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
+```
+
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). The migration stays applied, as the table above says; the only complete way back is the dump the update took before it migrated.
+
+A 1.5.3 install updates straight to 1.5.3.2 and gets [Upgrading from 1.5.3 to 1.5.3.1](#upgrading-from-153-to-1531) in the same run; a 1.5.2 install also gets [Upgrading from 1.5.2 to 1.5.3](#upgrading-from-152-to-153).
+
 ## Upgrading from 1.5.3 to 1.5.3.1
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it; it runs no migration, and the built-in scanner keeps Sentinel v1.5.1 (the same pin and image digest as 1.5.3), so it is not pulled again.
