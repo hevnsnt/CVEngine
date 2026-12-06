@@ -71,6 +71,8 @@ services:
   migrate:
     build:  # the same image as web (cvengine/web:latest), built with it
       context: ./web
+      additional_contexts:
+        reviewer: ./reviewer  # the AI reviewer package, which manage.py ai_compare imports (web/Dockerfile)
     image: cvengine/web:latest
     entrypoint: /usr/src/app/migrate-entrypoint.sh
     # DEVELOPMENT ONLY: ./web is bind-mounted writable over the image's source (edit and reload), and those files belong to your account, not to the
@@ -111,6 +113,8 @@ services:
       - "host.docker.internal:host-gateway"  # lets "localhost" in Settings > AI model mean this server (see cvengine/ai_providers.py reachable_url)
     build:
       context: ./web
+      additional_contexts:
+        reviewer: ./reviewer  # the AI reviewer package, which manage.py ai_compare imports (web/Dockerfile)
     restart: always
     init: true  # tini as PID 1; the entrypoint turns SIGTERM into a warm worker shutdown and exits when a worker dies (see docker-compose.yml)
     stop_grace_period: 60s
@@ -171,7 +175,10 @@ services:
   celery-beat:
     mem_limit: "${BEAT_MEM_LIMIT:-512m}"  # container ceiling; heavy scanner jobs queue inside it (cvengine/resources.py)
     restart: always
-    build: ./web
+    build:
+      context: ./web
+      additional_contexts:
+        reviewer: ./reviewer  # the AI reviewer package, which manage.py ai_compare imports (web/Dockerfile)
     entrypoint: /usr/src/app/beat-entrypoint.sh
     # DEVELOPMENT ONLY: ./web is bind-mounted writable over the image's source (edit and reload), and those files belong to your account, not to the
     # image's (uid 10002), so these containers run as root here. Production (docker-compose.yml) runs the image's own source as uid 10002 with no
@@ -221,6 +228,8 @@ services:
       - "host.docker.internal:host-gateway"  # lets "localhost" in Settings > AI model mean this server (see cvengine/ai_providers.py reachable_url)
     build:
       context: ./web
+      additional_contexts:
+        reviewer: ./reviewer  # the AI reviewer package, which manage.py ai_compare imports (web/Dockerfile)
     entrypoint: /usr/src/app/entrypoint.sh
     # DEVELOPMENT ONLY: ./web is bind-mounted writable over the image's source (edit and reload), and those files belong to your account, not to the
     # image's (uid 10002), so these containers run as root here. Production (docker-compose.yml) runs the image's own source as uid 10002 with no

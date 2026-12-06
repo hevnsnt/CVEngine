@@ -6,6 +6,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
 ### Project
