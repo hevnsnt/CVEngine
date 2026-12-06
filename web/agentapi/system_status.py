@@ -684,7 +684,14 @@ def _ai(problems=None):
             'validation_attempts_today': today,
             'autotune_advisor_today': {'used': autotune.advisor_calls_today(), 'cap': tunables.value('autotune_ai_max_per_day'),
                                        'since': 'UTC midnight'},
-            'jobs': _ai_jobs(problems, ai_jobs)}
+            'jobs': _ai_jobs(problems, ai_jobs), 'last_finding_review_at': _last_finding_review()}
+
+
+def _last_finding_review():
+    """When the finding reviewer last wrote a review (its own rows, refusals included; a host review's verdicts are not its work): a date
+    that stops moving while reviews are on and due means the reviews are not getting their turn."""
+    from cveFeed.models import FindingReview
+    return _iso(FindingReview.objects.filter(host_review__isnull=True).order_by('-created_at').values_list('created_at', flat=True).first())
 
 
 def _ai_jobs(problems, ai_jobs):

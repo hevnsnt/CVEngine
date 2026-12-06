@@ -6,6 +6,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- The AI finding review runs again while the pipeline's AI jobs are queued. The reviewer container used to review findings only on a pass that took no job, and triage nearly always has a backlog, so false positives stopped being closed. The review now takes its turn at its own pace beside the jobs, within its daily limit, and the system status gives `last_finding_review_at` ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
 
 ### Project
