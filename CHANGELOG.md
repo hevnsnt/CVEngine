@@ -12,6 +12,12 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 - The Overview's Health group no longer has the Hygiene, Longest unfixed and Riskiest hosts rows, which said little a security team could act on: the Hygiene page lists every hygiene issue, the Hosts page lists hosts highest score first with each score explained, and Fix first and Needs you now name what to fix first, a critical or high certificate issue included. The Overview's live graph now asks without the per-host hover cards it no longer draws, and the stats answer drops the two figures only those rows read. A hygiene title made from a TLS audit check name says TLS, not Tlsa.
 
+## v1.5.3.1 (2026-12-06)
+
+### Highlights
+
+- **An emergency email is only for an actual emergency.** A dangling DNS record (a dangling NS delegation, CNAME or storage reference) no longer sends one, whatever its rating: it shows a name that could be claimed, not a takeover that happened, so it stays a proven finding on the Overview and in the weekly email and the PDF. Emergency emails now go out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login.
+
 ### Fixed
 
 - A dangling DNS record no longer sends an emergency email, whatever its rating or confidence: a dangling NS delegation, a dangling CNAME and a dangling storage reference show a name that could be claimed, not a takeover that happened. Each one stays where it belongs, as a proven finding with its host named in the weekly email's and the PDF's Confirmed by a check list and on the Overview, ranked with the other proven exposures. An emergency email now goes out only for a live credential with broad access, a reproduced CVE that is known exploited or has a public exploit, and a database open without a login, and an event an older release recorded for a dangling record is skipped with that reason ([REPORTING.md](docs/REPORTING.md#what-counts-as-an-emergency)).
