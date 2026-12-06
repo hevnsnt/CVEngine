@@ -388,7 +388,7 @@ def sentence(services, total):
 
 # ----------------------------------------------------------------------------- the Overview's row
 
-KEX_CONTRACT = 15  # the Sentinel result contract whose testssl result carries the ``key_exchange`` handshake
+KEX_CONTRACT = 15  # the Sentinel result contract whose TLS audit result carries the ``key_exchange`` handshake
 OVERVIEW_COUNTS = ('ready', 'supported', 'classical', 'broken', 'not_measured')  # the count line, best first
 OVERVIEW_GROUPS = ('broken', 'classical', 'supported', 'ready', 'not_measured')  # the host lists: broken today, then the migration work
 OVERVIEW_LABEL = {'ready': 'Post-quantum ready', 'supported': 'Hybrid supported', 'classical': 'Classical only', 'broken': 'Broken today',
@@ -410,8 +410,9 @@ def older_sentinels(project_ids, now=None):
     """How many Sentinels that ran a TLS audit for ``project_ids`` in the last ``FRESH_DAYS`` days speak a contract older than ``KEX_CONTRACT``
     (or never said which), so they cannot measure the key exchange. Read from the Sentinel's own reported contract (``Agent.info``)."""
     from agentapi.models import Agent, SentinelTask
+    from cveFeed import tls_audit
     since = (now or timezone.now()) - timedelta(days=FRESH_DAYS)
-    agent_ids = list(SentinelTask.objects.filter(project_id__in=list(project_ids), kind='testssl', finished_at__gte=since, agent__isnull=False)
+    agent_ids = list(SentinelTask.objects.filter(project_id__in=list(project_ids), kind=tls_audit.PROBE, finished_at__gte=since, agent__isnull=False)
                      .order_by().values_list('agent_id', flat=True).distinct()[:500])
     if not agent_ids:
         return 0
