@@ -4,9 +4,19 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- The Overview's Health group has a Post-quantum readiness row: one count per state (post-quantum ready, hybrid supported, classical only, broken today, not measured) that adds up to your internet-facing TLS terminators, the hosts of each state with the port, what was measured and when (broken today first and linked to its finding, classical only next), why it matters with the federal and NIST dates, and a link to the Crypto readiness docs. When nothing is measured yet it says so in one sentence, and asks you to update your Sentinels only when the ones that ran the TLS audit are too old to measure the key exchange. It changes no other figure: the planning finding stays out of Needs you now, Fix first and every count. The same data is in `pq_readiness` of the Overview's JSON.
+
+### Changed
+
+- The Overview's Health group no longer has the Hygiene, Longest unfixed and Riskiest hosts rows, which said little a security team could act on: the Hygiene page lists every hygiene issue, the Hosts page lists hosts highest score first with each score explained, and Fix first and Needs you now name what to fix first, a critical or high certificate issue included. The Overview's live graph now asks without the per-host hover cards it no longer draws, and the stats answer drops the two figures only those rows read. A hygiene title made from a TLS audit check name says TLS, not Tlsa.
+
 ### Fixed
 
 - The AI finding reviewer no longer reviews a finding again because a rescan took a new screenshot of its host. The review key held the host's state with the screenshot hash, which changes on almost every scan, so every open finding of the host was a new billed review with the same evidence and could get a different verdict. The key now leaves the screenshot out and keeps the addresses, ports, versions, technologies, HTTP status and page title. Two rows of one finding with the same key are handed out once, and the update carries the reviews of each host's current state over to the new key (`cveFeed` 0208), so it does not review them all again ([AI-REVIEWER.md](docs/AI-REVIEWER.md#finding-review-in-detail)).
+- A rate limited AI provider no longer stops all AI work for 15 minutes. Three refusals (HTTP 429) in a row used to pause every stage, so a busy provider left the reviewer idle most of the day and the queue grew. A rate limit now waits as long as the provider's `Retry-After` asks (at most five minutes), runs fewer jobs side by side and raises the pace again as calls go through, and work on another provider keeps running. A refused call is retried once, by the reviewer, from the Flex tier to the normal tier ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
+- The AI finding review runs again while the pipeline's AI jobs are queued. The reviewer container used to review findings only on a pass that took no job, and triage nearly always has a backlog, so false positives stopped being closed. The review now takes its turn at its own pace beside the jobs, within its daily limit, and the system status gives `last_finding_review_at` ([AI-REVIEWER.md](docs/AI-REVIEWER.md)).
 - `manage.py ai_compare` runs in the web container of a standard Docker Compose install. It stopped with `ModuleNotFoundError: No module named 'cvengine_reviewer'`, because the AI reviewer's message code it imports lived only in the reviewer image. The web image now carries that package from `reviewer/`, passed as a second build context by the compose files and the image workflows, and a test and a CI step check that the image holds every module the command imports ([AI-USAGE.md](docs/AI-USAGE.md#comparing-models-offline)).
 
 ## v1.5.3.1 (2026-12-06)

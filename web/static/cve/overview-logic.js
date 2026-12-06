@@ -109,6 +109,25 @@ export const sentinelText = (s) => (s && typeof s.text === "string" ? s.text : "
 const PANE = /^\/cve\/[-\w]+\/(hosts|situations|vulns|hygiene|secrets)\/(\?[-\w=%.&~]*)?(#[-\w:]*)?$/;
 export const rowHref = (href) => (typeof href === "string" && PANE.test(href) ? href : "");
 
+// The Post-quantum readiness row (cveFeed.crypto_readiness.overview). A host links to its finding (a pane of a project), the "and N more" line to the
+// Crypto readiness page filtered to one state, and the docs link to the one docs page. Anything else is dropped.
+const PQ_PAGE = /^\/cve\/[-\w]+\/crypto\/(\?state=(broken|classical|supported|ready|not_measured))?$/;
+const PQ_DOCS = "https://github.com/hevnsnt/CVEngine/blob/HEAD/docs/CRYPTO-READINESS.md";
+export const pqPageHref = (href) => (typeof href === "string" && PQ_PAGE.test(href) ? href : "");
+export const pqDocsHref = (href) => (href === PQ_DOCS ? href : "");
+export const PQ_STATES = ["ready", "supported", "classical", "broken", "not_measured"];
+const PQ_LABEL = { ready: "Post-quantum ready", supported: "Hybrid supported", classical: "Classical only", broken: "Broken today", not_measured: "Not measured" };
+// The count line: one entry per state, best first, and the numbers add up to the total the server sent (a state it left out counts 0).
+export function pqCounts(p) {
+  const counts = (p && p.counts) || {};
+  const labels = (p && p.labels) || {};
+  const rows = PQ_STATES.map((s) => ({ state: s, n: Number(counts[s]) || 0, label: labels[s] || PQ_LABEL[s] }));
+  return { rows, total: rows.reduce((n, r) => n + r.n, 0) };
+}
+// "port 443, TLS" for a row of the host list
+export const pqWhere = (row) => [row && row.port ? `port ${row.port}` : "", (row && row.service) || ""].filter(Boolean).join(", ");
+export const pqMore = (n) => `and ${plural(n, "more host", "more hosts")} on the Crypto readiness page`;
+
 // The changes link: the Changes page narrowed to the week (the server sends the start as an ISO time; only its date is used).
 export function changesHref(slug, since) {
   if (!SLUG.test(slug || "")) return "";

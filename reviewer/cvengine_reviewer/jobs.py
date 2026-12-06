@@ -235,7 +235,8 @@ def job_image(job):
 
 def run_job(server, provider, job):
     """Run one pipeline job and send the answer (or the failure, by category) back. Returns ``(server's answer, failure category)``: the
-    category is '' when the model answered, for the caller's back-off."""
+    category is '' when the model answered, for the caller's back-off. A failed call adds a third item, the seconds a rate limited provider
+    asked to wait (None when it named none)."""
     ref, lease = job.get('id'), job.get('lease')
     try:
         system = job.get('system')
@@ -256,7 +257,7 @@ def run_job(server, provider, job):
                 body[key] = getattr(exc, key)
         if llm.usage_limit_message(exc):
             body['provider_message'] = llm.usage_limit_message(exc)  # the server's alert names the pause (and its resume date) from this
-        return server.job_result(ref, body), llm.failure_category(exc)
+        return server.job_result(ref, body), llm.failure_category(exc), getattr(exc, 'retry_after', None)
     body = {'lease': lease, 'text': text[:JOB_REPLY_LIMIT], 'calls': calls[:8], 'provider': provider.get('provider'),
             'model': str(model)[:200]}
     return server.job_result(ref, body), ''

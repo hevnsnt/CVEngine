@@ -791,7 +791,7 @@ class EndpointTests(Fixture):
         r = self.get(self.user, project='sa')
         self.assertEqual(r.status_code, 200, r.content)
         data = r.json()
-        self.assertEqual(set(data), {'status', 'kpis', 'threats', 'fix_first', 'what_changed', 'updated_at', 'projects', 'sentinels'})
+        self.assertEqual(set(data), {'status', 'kpis', 'threats', 'fix_first', 'what_changed', 'pq_readiness', 'updated_at', 'projects', 'sentinels'})
         self.assertIsNone(data['sentinels'])
         self.assertEqual(self.get(self.user, project='sb').status_code, 404)
         self.assertEqual(self.get(self.other, project='sa').status_code, 404)

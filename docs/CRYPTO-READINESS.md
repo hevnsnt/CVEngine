@@ -81,6 +81,10 @@ family), never a per-host alert.
 
 * **Page**: Findings, then *Crypto readiness* (`/cve/<project>/crypto/`, also for all projects): the counts per state (services and host
   names), the rows (worst first, internet-facing first), the dates, the certificate and host key roll-up, and the exports.
+* **Overview**: the Health group's *Post-quantum readiness* row (`pq_readiness` in `GET /cve/api/overview`, `crypto_readiness.overview`): the
+  internet-facing TLS terminators only, one count per state that adds up to their number, the hosts of each state (broken today first, then
+  classical only), why it matters and a link here. When nothing is measured it says so in one sentence, and asks to update the Sentinels only
+  when the Sentinels that ran the TLS audit report a result contract older than 15. It changes no other figure on the page.
 * **REST**: `GET /api/v1/projects/<slug>/crypto-readiness` (`state`, `service`, `q`, `page`, `page_size`) and
   `GET /api/v1/projects/<slug>/crypto-readiness/export?format=json|csv|cbom` (JSON by default).
 * **MCP**: `get_crypto_readiness` (with `format` it returns the export as text).

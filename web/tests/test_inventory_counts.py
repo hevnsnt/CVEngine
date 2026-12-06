@@ -26,50 +26,6 @@ WORLDS = int(os.environ.get('INVENTORY_FUZZ_WORLDS', '15'))
 SEED = int(os.environ.get('INVENTORY_FUZZ_SEED', '7001'))
 
 
-def previous_oldest_open(now):
-    """``counts.oldest_open`` as it was (a correlated first-seen subquery per scanner finding), with ties broken by id: the oracle."""
-    from django.db.models import OuterRef, Subquery
-
-    from cveFeed.threat import HIGH_CVSS
-    best = {'at': None, 'kind': None, 'id': None}
-
-    def consider(kind, at, row_id):
-        if at is not None and (best['at'] is None or at < best['at']):
-            best.update(at=at, kind=kind, id=row_id)
-    first_match = Subquery(CVEMatch.objects.filter(cve_entry=OuterRef('cve_entry'), subdomain__target_domain=OuterRef('subdomain__target_domain'),
-                                                   subdomain__name=OuterRef('subdomain__name')).order_by('created_at').values('created_at')[:1])
-    row = counts.exposed_matches().filter(cve_entry__cvss__gte=HIGH_CVSS).annotate(first=first_match).order_by('first', 'id').values('id', 'first').first()
-    if row:
-        consider('cve', row['first'], row['id'])
-    first_finding = Subquery(Vulnerability.objects.filter(name=OuterRef('name'), subdomain__target_domain=OuterRef('subdomain__target_domain'),
-                                                          subdomain__name=OuterRef('subdomain__name'), discovered_date__isnull=False).order_by('discovered_date').values('discovered_date')[:1])
-    row = (counts.actionable_findings(Vulnerability.objects.filter(severity__gte=3, subdomain__isnull=False)).annotate(first=first_finding)
-           .filter(first__isnull=False).order_by('first', 'id').values('id', 'first').first())
-    if row:
-        consider('scanner', row['first'], row['id'])
-    row = counts.actionable_hygiene(HygieneFinding.objects.all(), 3).order_by('first_seen', 'id').values('id', 'first_seen').first()
-    if row:
-        consider('hygiene', row['first_seen'], row['id'])
-    if best['at'] is None:
-        return {'days': None, 'kind': None, 'id': None}
-    return {'days': max(0, (now - best['at']).days), 'kind': best['kind'], 'id': best['id']}
-
-
-class OldestOpenTests(TestCase):
-    def test_a_finding_on_a_host_with_no_target_is_not_the_oldest_open_one(self):
-        """develop gives 3 days here; 30 days was the finding on the host that has no target (its earliest discovery was never found: NULL is not equal to NULL)."""
-        now = timezone.now()
-        org = Org.objects.create(name='o', slug='o')
-        project = Project.objects.create(name='p', slug='p', insert_date=now, org=org)
-        domain = Domain.objects.create(name='d.t', project=project, insert_date=now)
-        host = Subdomain.objects.create(name='a.d.t', target_domain=domain)
-        orphan = Subdomain.objects.create(name='orphan', target_domain=None)
-        Vulnerability.objects.create(name='v', severity=4, subdomain=host, target_domain=domain, open_status=True, discovered_date=now - timedelta(days=3), http_url='x')
-        Vulnerability.objects.create(name='v', severity=4, subdomain=orphan, target_domain=None, open_status=True, discovered_date=now - timedelta(days=30), http_url='x')
-        self.assertEqual(counts.oldest_open(now), previous_oldest_open(now))
-        self.assertEqual(counts.oldest_open(now)['days'], 3)
-
-
 class YieldTests(TestCase):
     def test_the_python_pass_yields_to_a_gevent_workers_other_greenlets(self):
         from unittest import mock
@@ -166,8 +122,6 @@ class RandomInventories(TestCase):
                 if {r[0] for r in rows} != expected:
                     bad.append(('current', w, sorted({r[0] for r in rows} ^ expected)[:10]))
                 shared = system_status._shared_inputs(ids)
-                if counts.oldest_open(now) != previous_oldest_open(now):
-                    bad.append(('oldest_open', w, counts.oldest_open(now), previous_oldest_open(now)))
                 if set(inventory_counts.rep_ids()) != set(counts.host_reps().values_list('pk', flat=True)):
                     bad.append(('rep_ids', w))
                 web = inventory_counts.web_hosts_by_project()
