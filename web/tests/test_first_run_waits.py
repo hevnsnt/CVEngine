@@ -68,7 +68,9 @@ class EmptyDashboardTests(SimpleTestCase):
 	def test_the_dashboard_script_shows_the_note_only_while_no_host_exists(self):
 		js = read('static', 'cve', 'dashboard.js')
 		self.assertIn('first-note', js)
-		self.assertRegex(js, r'first-note[\s\S]{0,400}hosts')
+		# the script asks first-note-logic.js, which hides the note once the counts have a host
+		self.assertRegex(js, r'first-note[\s\S]{0,400}firstNoteHidden\(dash\.dataset\.first, statsNow\)')
+		self.assertIn('!stats.hosts', read('static', 'cve', 'first-note-logic.js'))
 
 	def test_the_first_discovery_answer_is_drawn_not_thrown_away(self):
 		# The first answer names the scan being shown. Asking the same URL again for it came back 304 (the tag of that very answer), so the line stayed
