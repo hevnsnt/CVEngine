@@ -61,7 +61,7 @@
       {% for line in d.progress.lines %}<p class="ink" style="margin:0 0 10px 0;font:400 15px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#2e2e32">{{ line }}</p>{% endfor %}
 
       {% if d.whats_new %}
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="note" style="width:100%;margin:32px 0 0 0;border-left:2px solid #ff5a00"><tr><td style="padding:2px 0 2px 16px">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="note" style="width:100%;margin:32px 0 0 0;border-left:2px solid #d4d4d8"><tr><td style="padding:2px 0 2px 16px">
         <div class="ink" style="font:700 15px/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b;margin:0 0 4px 0">New in cvENGINE</div>
         {% for n in d.whats_new %}<div class="soft" style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66;margin:4px 0 0 0">{% if n.link %}<a class="plain" href="{{ n.link }}" style="color:#5f5f66">{{ n.text }}</a>{% else %}{{ n.text }}{% endif %}</div>{% endfor %}
       </td></tr></table>

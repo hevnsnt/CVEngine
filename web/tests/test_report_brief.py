@@ -109,7 +109,7 @@ class ConfirmedTests(Scene):
         item = next(i for i in brief['needs'] if i['host'] == 'old.example.test')
         self.assertEqual(item['cls'], situations.LIKELY_CLASS)
         self.assertTrue(item['sure_text'].startswith('Likely, version based'), item['sure_text'])
-        self.assertTrue(item['why'].startswith('Attackers already exploit this flaw'), item['why'])
+        self.assertTrue(item['why'].startswith('This flaw is known to be exploited in the wild'), item['why'])
         self.assertEqual([i['cls'] for i in brief['needs']], ['confirmed', 'likely'])  # confirmed first
 
     def test_a_bucket_of_unknown_owner_says_check_whether_it_is_yours(self):
@@ -130,7 +130,7 @@ class CountTests(Scene):
         self.assertEqual(n, 2)
         self.assertTrue(report_digest.subject(d).endswith(': 2 things need you'), report_digest.subject(d))
         self.assertEqual(d['brief_headline'], '2 things need you this week.')
-        self.assertEqual(d['brief_sub'], 'They are on 2 hosts: 1 confirmed by a check and 1 likely and worth a review.')
+        self.assertEqual(d['brief_sub'], 'These are on 2 hosts: 1 confirmed by a check and 1 likely and worth a review.')
         _, text, html = report_digest.render(d, None, 'a@example.org', 'https://x/u/')
         for body in (text, html):
             self.assertIn('2 things need you this week.', body)

@@ -8,11 +8,13 @@ inbox as inert text. Links start with ``mailer.base_url()`` (never a request's H
 ``render`` turns the data into a subject, a plain-text part and an HTML part for one recipient. The HTML is table-based with inline styles, no
 image, font or tracking pixel, and stays far under the 100 KB at which Gmail clips a message.
 
-**At a glance** is calm by design: it opens with the Overview's own status sentence (``cveFeed.overview.status_block``, one implementation of the words), then four
-tiles (hosts that need attention, hosts with open findings, new issues worth a look, fixed), then one quiet line with the big totals and the Fire / Smoke / Ice line
-explained. The raw totals are never a headline.
+**The brief comes first** (``cveFeed.report_brief``): one sentence of what needs the reader, a short numbered list in the order to act (each item says
+what it is, why it matters, what to do and how sure cvENGINE is), settings to tidy up, findings to check whether they are the reader's, then what
+improved and what cvENGINE watched (``progress``) and, once after an update, what is new in cvENGINE (``cveFeed.whats_new``). The subject says the
+brief's own count. The Overview's figures (``headline``: open findings, distinct issues, the heat line) and the grouped ``top_findings`` stay in the
+data for the API and the agreement tests; the email no longer prints them (docs/EMAIL.md).
 
-The ``threats`` list ("This week's most important vulnerabilities") is filled by ``cveFeed.report_threats`` and holds only what affects the scope's own hosts
+The ``threats`` list (the email's "New this week that reaches your hosts", which prints ``threats_new``: the items the brief does not already name) is filled by ``cveFeed.report_threats`` and holds only what affects the scope's own hosts
 (``report_threats.affects``: an open match, or a host running the product a Zero Wire briefing with no CVE names), grouped by product the way the Overview's threat
 cards are (``overview.threat_groups``), in the order of real risk, at most THREATS_SHOWN of them; ``threats_more`` counts the groups left out. Nothing about the
 announcements that affect no host is said. With none, the section is ``threats_empty`` (``report_threats.empty_sentence``: "Nothing new this week affects your
@@ -149,7 +151,7 @@ def _hygiene_groups(scope, qs):
 
 
 def _top_findings(scope, sources, base, now):
-    """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
+    """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Acme Web") with the host names under it
     (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by the Situations urgency (``situations.urgency``: proven
     exploitable flaws and observed exposures, then likely KEV CVEs, then proven configuration hygiene with high hygiene, then the rest), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
     or an exposure cvENGINE observed directly; ``risk`` is the PDF's priority word for the tier. CVE matches, scanner findings and hygiene findings

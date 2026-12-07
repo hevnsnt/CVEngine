@@ -147,7 +147,7 @@ def _texts(entries):
 def _why_cve(lead, internal, summary):
     where = 'your internal network' if internal else 'the internet'
     if lead.get('kev'):
-        return f'Attackers already exploit this flaw, and this host can be reached from {where}.'
+        return f'This flaw is known to be exploited in the wild, and this host can be reached from {where}.'
     if summary:
         return _sentence(summary, 140)
     sev = lead.get('severity_n') or 0
@@ -287,11 +287,14 @@ def build(ids, base, ranking=None, org_slug=None, as_of=None):
     groups = situations.ranked(ids)[0] if ranking is None else ranking
     info = situations._scope_info(ids)
     wanted = [g for g in groups if any((g.get('c') or {}).values()) or (g.get('c') is None and g['top'] >= situations.HYGIENE)]
-    items = situations._read_items(wanted, situations.DETAIL_ITEMS) if wanted else {}
+    # a host whose list items already hold every finding that has a class (the ranking's first LIST_ITEMS per source) needs no read of its own
+    complete = {id(g) for g in wanted if 'items' in g and g.get('c') is not None and sum(1 for i in g['items'] if i.get('cls')) >= sum(g['c'].values())}
+    read = [g for g in wanted if id(g) not in complete]
+    items = situations._read_items(read, situations.DETAIL_ITEMS) if read else {}
     entries, hygiene_rows, owner_rows = [], [], []
     for g in wanted:
         slug, project = info.get(g['pid'], ('', ''))
-        mine = situations._items_of(g, items)
+        mine = [dict(i) for i in g['items']] if id(g) in complete else situations._items_of(g, items)
         for i in mine:
             if i.get('cls') is None and 'cls' not in i:
                 i['cls'] = situations.finding_class(i['tier'], i.get('urgency', situations.urgency(i['tier'], bool(i.get('kev')))), i.get('on') or g['name'],
@@ -325,7 +328,7 @@ def headline(brief, period_word='week'):
         head = f"{_plural(n, 'thing')} need{'s' if n == 1 else ''} you this {period_word}."
         parts = [p for p in (f"{c['confirmed']:,} confirmed by a check" if c['confirmed'] else '',
                              f"{c['likely']:,} likely and worth a review" if c['likely'] else '') if p]
-        sub = f"{'It is' if n == 1 else 'They are'} on {_plural(c['needs_hosts'], 'host')}: {' and '.join(parts)}."
+        sub = f"{'It is' if n == 1 else 'These are'} on {_plural(c['needs_hosts'], 'host')}: {' and '.join(parts)}."
         return head, sub
     if c['hygiene']:
         return (f"Nothing urgent this {period_word}.", f"{_plural(c['hygiene'], 'setting')} to tidy up when you have a moment.")
