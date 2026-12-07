@@ -139,6 +139,21 @@ def _vendor(name):
     return hosting.vendor_platform(name)
 
 
+def vendor_q(field):
+    """``hosting.vendor_platform`` over the host name column ``field`` in SQL: the row's name is on a vendor's shared platform."""
+    from cveFeed import hosting
+    q = Q(pk__in=[])
+    suffixes = [sfx for sfx, _provider, kind in hosting.PLATFORM_SUFFIXES if kind in hosting.SHARED_KINDS] + [sfx for sfx, _p in hosting.STORAGE_SUFFIXES]
+    for sfx in suffixes:
+        q |= Q(**{f'{field}__iexact': sfx}) | Q(**{f'{field}__iendswith': '.' + sfx})
+    return q | Q(**{f'{field}__iregex': r'(^|\.)s3[.-][a-z0-9-]+\.amazonaws\.com(:[0-9]+)?$'})
+
+
+def owner_unknown(name, guess=False):
+    """Whether a finding on ``name`` is one the company may not own: a vendor's shared platform, or a bucket whose owner was only guessed."""
+    return bool(guess or _vendor(name))
+
+
 def finding_class(tier, urgency_, name='', guess=False):
     """The class of one finding (see ``BRIEF_CLASSES``) from its tier, its urgency (``urgency``), the name it was found on and whether its owner was
     only guessed; None for an exposure or a minor finding."""

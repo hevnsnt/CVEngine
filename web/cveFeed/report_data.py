@@ -776,22 +776,30 @@ def risk_key(issue):
     return (*risk_order_key(issue.get('urgency', issue['tier']), issue['heat_n'], issue['sev'], issue['host_count'], issue['title']), BASIS.index(issue['basis']), -(issue['cvss'] or 0))
 
 
-def _risk_label(issue):
-    """The Priority word of an issue, by the rule the brief and the Overview count by (``situations.finding_class``): a proven configuration weakness
-    (a weak cipher, renegotiation) is Hygiene, not Proven, and an issue found only on a vendor's shared platform or on a bucket whose owner was only
-    guessed is Check owner, never Proven or Likely."""
-    from cveFeed import hosting, situations
+def _theirs(m):
+    """Whether one member of an issue is on a name the company may not own (``situations.owner_unknown``): a vendor's shared platform, or a bucket whose
+    owner the bucket check only guessed."""
+    from cveFeed import situations
+    obj = m.get('_obj')
+    ev = getattr(obj, 'evidence', None)
+    guess = isinstance(ev, dict) and str(getattr(obj, 'check_name', '') or '').startswith('bkt_') and ev.get('tier') == 'guess'
+    return situations.owner_unknown(m.get('host') or '', guess)
+
+
+def _settle_risk(issue):
+    """The Priority word of an issue and the tier and urgency it sorts by, by the rule the brief and the Overview count by (``situations.finding_class``):
+    a proven configuration weakness (a weak cipher, renegotiation) is Hygiene, not Proven, and an issue found only on a vendor's shared platform or on a
+    bucket whose owner was only guessed is Check owner, ranked with the exposures, never Proven or Likely. The email's top findings apply the same rule
+    (``report_digest._top_findings``), so both lists keep one order."""
+    from cveFeed import situations
     tier = issue['tier']
-    if tier in (situations.PROVEN, situations.LIKELY, situations.HYGIENE):
-        def theirs(m):
-            obj = m.get('_obj')
-            guess = isinstance(getattr(obj, 'evidence', None), dict) and str(getattr(obj, 'check_name', '') or '').startswith('bkt_') and obj.evidence.get('tier') == 'guess'
-            return guess or bool(hosting.vendor_platform(m.get('host') or ''))
-        if issue['members'] and all(theirs(m) for m in issue['members']):
-            return 'Check owner'
+    if tier in (situations.PROVEN, situations.LIKELY, situations.HYGIENE) and issue['members'] and all(_theirs(m) for m in issue['members']):
+        issue['tier'], issue['urgency'], issue['risk'] = situations.EXPOSURE, min(issue['urgency'], situations.U_EXPOSURE), 'Check owner'
+        return
     if tier == situations.PROVEN and issue.get('urgency', situations.U_PROVEN) != situations.U_PROVEN:
-        return RISK_LABELS[situations.HYGIENE]
-    return RISK_LABELS.get(tier, RISK_LABELS[0])
+        issue['tier'], issue['risk'] = situations.HYGIENE, RISK_LABELS[situations.HYGIENE]
+        return
+    issue['risk'] = RISK_LABELS.get(tier, RISK_LABELS[0])
 
 
 def _issues(rows):
@@ -830,7 +838,7 @@ def _issues(rows):
                        'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members,
                        'tier': max(m['tier'] for m in members), 'urgency': max(m.get('urgency', 0) for m in members), 'heat_n': max(m['heat_n'] for m in members), 'sev': max(m['sev'] for m in members),
                        'confirmed_hosts': sorted({m['host'] for m in members if m['confirmed']}, key=str.lower)})
-        issues[-1]['risk'] = _risk_label(issues[-1])
+        _settle_risk(issues[-1])
     issues.sort(key=risk_key)
     return issues
 

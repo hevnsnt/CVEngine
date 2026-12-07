@@ -5,7 +5,7 @@ backed by a line of CHANGELOG.md (the comment above it quotes the start of that 
 plumbing, no dependency updates, and no version numbers in the text (the reader never sees a version here). ``link`` names a page of the email's
 ``links`` (``report_digest._links``) when one exists.
 
-``for_subscription`` decides whether a report shows the block: when the server's version (``settings.RENGINE_CURRENT_VERSION``) differs from the
+``for_subscription`` decides whether a report shows the block: when the server's version (``settings.CVENGINE_CURRENT_VERSION``) differs from the
 version the last real email of the same subscription was made by (``ReportDelivery.summary['version']``, written at every send), it returns the
 entries of the releases after that version up to this one, newest first, at most ``SHOWN``. A test send and a preview read the same last real email
 and record nothing, so they show what the next real email will. The first email of a subscription shows none (there is nothing it is new since).
@@ -62,7 +62,7 @@ def parse(version):
 
 def current():
     from django.conf import settings
-    return str(getattr(settings, 'RENGINE_CURRENT_VERSION', '') or '')
+    return str(getattr(settings, 'CVENGINE_CURRENT_VERSION', '') or '')
 
 
 def since(last, now):

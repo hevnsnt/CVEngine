@@ -116,8 +116,9 @@ def _group_rows(qs, keys, host_expr, project_field, tier, kind):
     worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own (``heat_rank``, ``sev``,
     ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is settled by
     ``report_data.risk_order_key`` in Python, as the PDF settles it."""
+    owned = ~situations.vendor_q('subdomain__name')  # a name the company runs, not a vendor's shared platform (situations.owner_unknown)
     return list(qs.order_by().annotate(g_row_tier=tier).annotate(g_row_urgency=situations.urgency_expr(kind, 'g_row_tier')).values(*keys, pid=F(project_field))
-                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()),
+                .annotate(g_hosts=Count(host_expr, distinct=True), g_owned=Count('pk', filter=owned), g_tier=Max('g_row_tier', output_field=IntegerField()),
                           g_urgency=Max('g_row_urgency', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'), g_since=Min('when'))
                 .order_by('-g_urgency', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
 
@@ -140,6 +141,8 @@ def _hygiene_groups(scope, qs):
             g['g_since'] = r['first_seen']
         g['hosts'].add(report_data._host_key({'host': r['host']}))
         g['rows'].append(r)
+        if not situations.owner_unknown(r['host'], r['check_name'].startswith('bkt_') and bool(situations.OWNERSHIP_HEDGE.search(r['title'] or ''))):
+            g['g_owned'] = g.get('g_owned', 0) + 1
     for g in groups.values():
         g['g_hosts'] = len(g['hosts'])
     return list(groups.values())
@@ -173,6 +176,12 @@ def _top_findings(scope, sources, base, now):
     for row in _hygiene_groups(scope, sources['hygiene']):
         row['sort_title'] = report_data._hygiene_title(row['check'], [r['title'] for r in row['rows']], [r['host'] for r in row['rows']])
         groups.append(('hygiene', row, hygiene.filter(pk__in=[r['pk'] for r in row['rows']]), F('host')))
+    for _kind, row, _qs, _host in groups:  # the PDF's rule (report_data._settle_risk): a vendor's platform or a guessed bucket ranks with the exposures,
+        tier = row['g_tier']                # a proven setting with hygiene
+        if tier in (situations.PROVEN, situations.LIKELY, situations.HYGIENE) and not row.get('g_owned'):
+            row['g_tier'], row['g_urgency'] = situations.EXPOSURE, min(row['g_urgency'], situations.U_EXPOSURE)
+        elif tier == situations.PROVEN and row['g_urgency'] != situations.U_PROVEN:
+            row['g_tier'] = situations.HYGIENE
     # the PDF's own order (report_data.risk_order_key), so the email's top findings and the PDF's issues come in the same order
     groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_urgency'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
     out = []

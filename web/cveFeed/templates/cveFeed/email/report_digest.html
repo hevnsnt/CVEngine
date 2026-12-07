@@ -20,7 +20,7 @@
           <td valign="top" style="padding:{% if forloop.first %}0{% else %}22px{% endif %} 0 0 0;word-break:break-word">
             <div class="ink" style="font:700 16px/1.45 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">{{ i.what }}</div>
             <div class="ink" style="font:400 15px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#2e2e32;margin:4px 0 0 0">{{ i.why }}</div>
-            <div style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin:6px 0 0 0"><a class="act" href="{{ i.link }}" style="color:#c2410c;font-weight:700;text-decoration:none">{{ i.action }}</a> <span class="soft" style="color:#68686f">{{ i.sure_text }}</span></div>
+            <div style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;margin:6px 0 0 0"><a class="act" href="{{ i.link }}" style="color:#c2410c;font-weight:700;text-decoration:none">{{ i.action }}</a> <span class="soft" style="color:#5f5f66">{{ i.sure_text }}</span></div>
           </td>
         </tr>{% endfor %}
       </table>
@@ -29,20 +29,20 @@
 
       {% if b.hygiene %}
       <h2 class="ink" style="margin:36px 0 4px 0;font:700 18px/1.3 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">Settings to tidy up</h2>
-      <p class="soft" style="margin:0 0 6px 0;font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">Not urgent, and none is a confirmed vulnerability. Each fix covers every host it names.</p>
+      <p class="soft" style="margin:0 0 6px 0;font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66">Not urgent, and none is a confirmed vulnerability. Each fix covers every host it names.</p>
       {% for h in b.hygiene %}<div class="rule" style="padding:12px 0 0 0;margin:12px 0 0 0;border-top:1px solid #e4e4e7;word-break:break-word">
-        <div style="font:400 15px/1.45 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"><a class="act" href="{{ h.link }}" style="color:#c2410c;font-weight:700;text-decoration:none">{{ h.action }}</a></div>
-        <div class="soft" style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f;margin:2px 0 0 0">{{ h.why }}</div>
+        <div style="font:600 15px/1.45 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"><a class="plain" href="{{ h.link }}" style="color:#0a0a0b;text-decoration:none">{{ h.action }}</a></div>
+        <div class="soft" style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66;margin:2px 0 0 0">{{ h.why }}</div>
       </div>{% endfor %}
       {% if b.hygiene_more %}<p class="soft" style="margin:12px 0 0 0;font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">And {{ b.hygiene_more }} more setting{{ b.hygiene_more|pluralize }} in cvENGINE.</p>{% endif %}
       {% endif %}
 
       {% if b.check_owner %}
       <h2 class="ink" style="margin:36px 0 4px 0;font:700 18px/1.3 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">Check whether these are yours</h2>
-      <p class="soft" style="margin:0 0 6px 0;font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">Found on services run by others or on names we could not tie to you, so none is counted above.</p>
+      <p class="soft" style="margin:0 0 6px 0;font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66">Found on services run by others or on names we could not tie to you, so none is counted above.</p>
       {% for o in b.check_owner %}<div class="rule" style="padding:12px 0 0 0;margin:12px 0 0 0;border-top:1px solid #e4e4e7;word-break:break-word">
-        <div class="ink" style="font:600 15px/1.45 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">{{ o.what }}</div>
-        <div class="soft" style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f;margin:2px 0 0 0">{{ o.why }} <a class="plain" href="{{ o.link }}" style="color:#0a0a0b;font-weight:600">{{ o.action }}</a></div>
+        <div style="font:600 15px/1.45 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"><a class="plain" href="{{ o.link }}" style="color:#0a0a0b;text-decoration:none">{{ o.what }}</a></div>
+        <div class="soft" style="font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66;margin:2px 0 0 0">{{ o.why }} {{ o.action }}</div>
       </div>{% endfor %}
       {% if b.owner_more %}<p class="soft" style="margin:12px 0 0 0;font:400 14px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">And {{ b.owner_more }} more to check in cvENGINE.</p>{% endif %}
       {% endif %}
@@ -58,7 +58,7 @@
       {% endif %}
 
       <h2 class="ink" style="margin:36px 0 8px 0;font:700 18px/1.3 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0a0a0b">Since last {{ period_word }}</h2>
-      {% for line in d.progress.lines %}<p class="ink" style="margin:0 0 6px 0;font:400 15px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#2e2e32">{{ line }}</p>{% endfor %}
+      {% for line in d.progress.lines %}<p class="ink" style="margin:0 0 10px 0;font:400 15px/1.5 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#2e2e32">{{ line }}</p>{% endfor %}
 
       {% if d.whats_new %}
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="note" style="width:100%;margin:30px 0 0 0;background:#fff7f2;border-left:3px solid #ff5a00;border-radius:8px"><tr><td style="padding:16px 18px">
@@ -77,9 +77,9 @@
     </td></tr>
     <tr><td style="padding:18px 8px 0 8px;text-align:center">
       {% for n in d.data_notices %}<p class="soft" style="margin:0 0 6px 0;font:400 12px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">{{ n }}</p>{% endfor %}
-      <p class="soft" style="margin:0 0 6px 0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">You get this because {% if owner %}{{ owner }}{% else %}someone{% endif %} added you to the {{ d.cadence }} email &lsquo;{{ sub_name }}&rsquo; for {{ d.scope_name }} on cvENGINE ({{ d.instance }}).</p>
-      <p class="soft" style="margin:0 0 6px 0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#68686f">{% if unsubscribe_url %}<a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">Unsubscribe</a> &middot; {% endif %}<a class="plain" href="{{ d.links.manage }}" style="color:#68686f">Manage email reports</a></p>
-      <p class="soft" style="margin:0;font:400 12px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#8e8e98">Counts reflect what scans identified up to {{ d.as_of }}. Sent by cvENGINE from {{ d.instance }}.</p>
+      <p class="soft" style="margin:0 0 6px 0;font:400 13px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66">You get this because {% if owner %}{{ owner }}{% else %}someone{% endif %} added you to the {{ d.cadence }} email &lsquo;{{ sub_name }}&rsquo; for {{ d.scope_name }} on cvENGINE ({{ d.instance }}).</p>
+      <p class="soft" style="margin:0 0 6px 0;font:400 13px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#5f5f66">{% if unsubscribe_url %}<a class="plain" href="{{ unsubscribe_url }}" style="color:#68686f">Unsubscribe</a> &middot; {% endif %}<a class="plain" href="{{ d.links.manage }}" style="color:#68686f">Manage email reports</a></p>
+      <p class="soft" style="margin:0;font:400 12.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#6b6b73">Counts reflect what scans identified up to {{ d.as_of }}. Sent by cvENGINE from {{ d.instance }}.</p>
     </td></tr>
   </table>
 </td></tr>

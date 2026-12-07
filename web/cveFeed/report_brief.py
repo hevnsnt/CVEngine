@@ -132,7 +132,11 @@ def _texts(entries):
     vulns = sorted({i['id'] for e in entries for i in e['members'] if i['kind'] == 'vulnerability'})
     cve_text = {}
     for cve_id, summary, title, affected in CVEEntry.objects.filter(cve_id__in=cves).values_list('cve_id', 'summary', 'title', 'affected') if cves else ():
-        fixed = sorted({str(r.get('fixed')) for a in (affected or []) if isinstance(a, dict) for r in (a.get('ranges') or []) if isinstance(r, dict) and r.get('fixed')})
+        fixed = {}
+        for a in affected or []:
+            if isinstance(a, dict):
+                product = str(a.get('product') or '').strip().lower()
+                fixed.setdefault(product, set()).update(str(r['fixed']) for r in (a.get('ranges') or []) if isinstance(r, dict) and r.get('fixed'))
         plain = summary or (title if title and not _CVE.fullmatch((title or '').strip()) else '')
         cve_text[cve_id.upper()] = {'summary': plain, 'fixed': fixed}
     vuln_text = {pk: {'description': d, 'remediation': r} for pk, d, r in
@@ -185,7 +189,10 @@ def _describe(entry, g, base, slug, project, cve_text, vuln_text):
         text = cve_text.get(first, {})
         why = _why_cve(lead, g.get('internal'), text.get('summary'))
         from cveFeed.report_data import _fix_for
-        fixed = _fix_for(lead.get('version') or '', text.get('fixed') or [])
+        # the fixed releases of the CVE's entry for this product only: another product's range says nothing about this one
+        mine = (lead.get('product') or '').strip().lower()
+        ranges = sorted({v for p, vs in (text.get('fixed') or {}).items() if p and mine and (p in mine or mine in p) for v in vs})
+        fixed = _fix_for(lead.get('version') or '', ranges) if ranges else ''
         name = clean(lead.get('product') or '', 60) or 'the software'
         action = f'Upgrade {name} on {host} to {fixed} or later.' if fixed else f'Upgrade {name} on {host} to a fixed version.'
     elif lead['kind'] == 'secret':
@@ -231,7 +238,8 @@ def _hygiene(rows, base, as_of):
     for f in fixes.values():
         g, item, slug = f['first']
         n = len(f['hosts'])
-        hosts = ', '.join(f['hosts'][:HOSTS_NAMED]) + (f' and {n - HOSTS_NAMED} more' if n > HOSTS_NAMED else '')
+        named = f['hosts'][:HOSTS_NAMED] + ([f'{n - HOSTS_NAMED} more'] if n > HOSTS_NAMED else [])
+        hosts = named[0] if len(named) == 1 else f"{', '.join(named[:-1])} and {named[-1]}"
         by = _renew_by(item, as_of) if f['label'].startswith('Renew') and n == 1 else ''
         action = f"{f['label']} on {hosts}" + (f' before {by}' if by else '') + '.'
         out.append({'label': f['label'], 'action': clean(action, 260), 'why': HYGIENE_WHY.get(f['label'], HYGIENE_WHY_DEFAULT), 'hosts': n,
