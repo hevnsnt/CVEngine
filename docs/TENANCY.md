@@ -15,6 +15,8 @@ Superusers (App Admins) are admin everywhere, and only they open instance-wide s
 
 **Organization admin limits.** Only App Admins create or delete organizations, delete accounts, or grant bug bounty access. An organization admin manages only non-superusers who belong to an organization they administer. Resetting a password or two-step sign-in, or deactivating an account, is refused (403) when the account also belongs to an organization they do not administer or holds bug bounty access. They may add a membership only for a brand-new user, a user who has never signed in and has no memberships, or one whose memberships are all in organizations they administer. They cannot lower their own role or disable their own account, and lifting a host exclusion needs organization admin.
 
+**What an admin sees of a person.** The People list and each person's **Scope** (what they can see) are built only from roles in the organizations the viewer administers. A person who also holds a role in another organization shows only the places in the viewer's organizations; the other organization's name and its projects are left out, the same way the person's memberships list leaves them out. An App Admin sees every role.
+
 **Passwords.** A password an App Admin or organization admin sets, and the generated one `make admin` prints, must be replaced at the next sign-in: until then pages redirect to My account and API calls answer 403 "choose your own password first". A password you chose yourself is not forced to change.
 
 The bug bounty page is available to App Admins and to users an App Admin authorizes on **Administration, People, Manage**, whatever their role ([BUG-BOUNTY.md](BUG-BOUNTY.md)).
