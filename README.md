@@ -178,6 +178,8 @@ The installer adds what is missing, generates every secret, creates the HTTPS ce
 
 A public name with a trusted certificate, a Cloudflare Tunnel, Mac and Windows: see [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md).
 
+Prefer not to run it yourself? There is a hosted cvENGINE at [cvengine.live](https://cvengine.live). Same engine, no server to maintain.
+
 ## Safe by design
 
 - **Bounded checks.** No password lists. Nuclei's default-login and brute-force templates try a product's vendor default logins (an App Admin can turn them off), a found key is checked only with its provider's read-only validator and never in a bug bounty project, and denial-of-service templates are excluded.
