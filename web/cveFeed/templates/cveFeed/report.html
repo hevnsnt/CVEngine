@@ -40,6 +40,10 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
   .pre { white-space: pre-line; }
   .lead { color: #374151; }
   section.page { break-before: page; }
+  .brief { margin: 4pt 0 14pt; } .brief-head { font-size: 13pt; font-weight: bold; color: #111827; margin: 0 0 3pt; }
+  ol.brief-list { margin: 8pt 0 6pt; padding-left: 16pt; } ol.brief-list li { margin-bottom: 8pt; line-height: 1.45; }
+  .act { font-weight: bold; color: #9a3412; }
+  .newbox { margin: 10pt 0 0; padding: 7pt 10pt; border-left: 2.5pt solid var(--accent); background: #fff7f2; }
   ul.tight, ol.tight { margin: 0 0 6pt; padding-left: 14pt; } ul.tight li, ol.tight li { margin-bottom: 3pt; }
 
   .cover { page: cover; height: 297mm; padding: 34mm 24mm 22mm 30mm; border-left: 10mm solid var(--accent); position: relative; }
@@ -176,11 +180,19 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
 <section class="page" id="exec">
   <h2>Executive summary</h2>
   {% for p in r.executive.paragraphs %}<p>{{ p }}</p>{% endfor %}
-  {% if r.needs_now %}<h3>Needs you now</h3>
-  <p>{{ r.needs_now.headline }}{% if r.needs_now.sub %} {{ r.needs_now.sub }}{% endif %}</p>
-  {% for g in r.needs_now.groups %}<p class="small" style="margin:6pt 0 2pt 0"><b>{{ g.title }} ({{ g.count }} host{{ g.count|pluralize }})</b></p>
-  <ul class="tight">{% for h in g.hosts %}<li><a href="{{ h.link }}">{{ h.label }}</a>, {{ h.project }}: {% for i in h.items %}<a href="{{ i.link }}">{{ i.text }}</a>{% if i.proof or i.heat_note %} ({{ i.proof }}{% if i.proof and i.heat_note %} {% endif %}{{ i.heat_note }}){% endif %}{% if not forloop.last %}; {% endif %}{% endfor %}{% if h.more %}; and {{ h.more }} more finding{{ h.more|pluralize }} of this kind on this host{% endif %}</li>{% endfor %}
-  {% if g.more %}<li><a href="{{ r.needs_now.link }}">and {{ g.more }} more host{{ g.more|pluralize }} in cvENGINE</a></li>{% endif %}</ul>{% endfor %}{% endif %}
+  {% if r.needs_now %}<div class="brief">
+  <h3>What needs you</h3>
+  <p class="brief-head">{{ r.needs_now.headline }}</p>{% if r.needs_now.sub %}<p>{{ r.needs_now.sub }}</p>{% endif %}
+  {% if r.needs_now.needs %}<ol class="brief-list">{% for i in r.needs_now.needs %}<li><b><a href="{{ i.link }}">{{ i.what }}</a></b><br>{{ i.why }}<br><span class="act">{{ i.action }}</span> <span class="mute">{{ i.sure_text }}.</span></li>{% endfor %}</ol>
+  {% if r.needs_now.needs_more %}<p class="small"><a href="{{ r.needs_now.link }}">And {{ r.needs_now.needs_more }} more in cvENGINE</a>: {{ r.needs_now.needs_more_text }}.</p>{% endif %}{% endif %}
+  {% if r.needs_now.hygiene %}<h4>Settings to tidy up</h4>
+  <p class="small mute">Not urgent, and none is a confirmed vulnerability. Each fix covers every host it names.</p>
+  <ul class="tight">{% for h in r.needs_now.hygiene %}<li><a href="{{ h.link }}"><b>{{ h.action }}</b></a> <span class="mute">{{ h.why }}</span></li>{% endfor %}{% if r.needs_now.hygiene_more %}<li class="mute">And {{ r.needs_now.hygiene_more }} more setting{{ r.needs_now.hygiene_more|pluralize }} in cvENGINE.</li>{% endif %}</ul>{% endif %}
+  {% if r.needs_now.check_owner %}<h4>Check whether these are yours</h4>
+  <p class="small mute">Found on services run by others or on names we could not tie to you, so none is counted above.</p>
+  <ul class="tight">{% for o in r.needs_now.check_owner %}<li><a href="{{ o.link }}"><b>{{ o.what }}</b></a> {{ o.why }} {{ o.action }}</li>{% endfor %}{% if r.needs_now.owner_more %}<li class="mute">And {{ r.needs_now.owner_more }} more to check in cvENGINE.</li>{% endif %}</ul>{% endif %}
+  {% if r.whats_new %}<div class="newbox"><b>New in cvENGINE</b><ul class="tight">{% for n in r.whats_new %}<li>{{ n.text }}</li>{% endfor %}</ul></div>{% endif %}
+  </div>{% endif %}
   <h3>Issues by severity</h3>
   <table class="grid">
     <thead><tr><th>Severity</th><th class="num">Issues</th><th class="num">Hosts affected</th><th class="num">Findings</th></tr></thead>

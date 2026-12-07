@@ -120,6 +120,45 @@ CONFIG_HYGIENE_WORDS = CONFIG_HYGIENE_CVES + (
 URGENCY_PHRASE = {U_PROVEN: 'Proven by a check', U_LIKELY_KEV: 'Likely real', U_LIKELY: 'Likely real', U_EXPOSURE: 'Exposed', U_MINOR: 'Lower priority only'}
 
 
+# What one finding asks of the reader, the one rule behind the weekly email's and the PDF's brief (``cveFeed.report_brief``) and the Overview's
+# status sentence (``overview.host_class``):
+# - ``confirmed``: a proven finding (``PROVEN``) that is not configuration hygiene, on a name the company runs: a check reproduced the flaw, or
+#   cvENGINE observed the exposure directly (an open database, a public bucket, a live secret);
+# - ``likely``: a likely finding (``LIKELY``) on a name the company runs: a version match or a scanner sign nothing has reproduced yet;
+# - ``hygiene``: a setting to fix: proven configuration hygiene (weak ciphers, old TLS, renegotiation) and high-priority hygiene (certificates, mail);
+# - ``check_owner``: any of those on a name of a vendor's shared platform (``hosting.vendor_platform``: a SaaS, PaaS, CDN or storage name) or a
+#   bucket whose owner the bucket check only guessed. It is never counted as confirmed or likely and never reaches a headline: the reader is asked
+#   to check whether it is theirs.
+# Exposure and minor findings have no class: they stay on the Situations and Findings pages.
+CONFIRMED_CLASS, LIKELY_CLASS, HYGIENE_CLASS, CHECK_OWNER_CLASS = 'confirmed', 'likely', 'hygiene', 'check_owner'
+BRIEF_CLASSES = (CONFIRMED_CLASS, LIKELY_CLASS, HYGIENE_CLASS, CHECK_OWNER_CLASS)
+
+
+def _vendor(name):
+    from cveFeed import hosting
+    return hosting.vendor_platform(name)
+
+
+def finding_class(tier, urgency_, name='', guess=False):
+    """The class of one finding (see ``BRIEF_CLASSES``) from its tier, its urgency (``urgency``), the name it was found on and whether its owner was
+    only guessed; None for an exposure or a minor finding."""
+    if tier not in (PROVEN, LIKELY, HYGIENE):
+        return None
+    if guess or _vendor(name):
+        return CHECK_OWNER_CLASS
+    if tier == PROVEN and urgency_ == U_PROVEN:
+        return CONFIRMED_CLASS
+    if tier == LIKELY:
+        return LIKELY_CLASS
+    return HYGIENE_CLASS
+
+
+def row_class(kind, r):
+    """``finding_class`` of one values row of ``kind`` as the ranking reads it (``FIELDS``)."""
+    guess = kind == 'hygiene' and bool(OWNERSHIP_HEDGE.search(r.get('title') or ''))
+    return finding_class(r.get('tier', HYGIENE), row_urgency(kind, r), r.get('lname') or '', guess)
+
+
 def config_hygiene_text(text):
     """Whether ``text`` (a CVE id, a scanner finding's name, a hygiene finding's title) names configuration hygiene (``CONFIG_HYGIENE_WORDS``)."""
     text = str(text or '').lower()
@@ -633,7 +672,8 @@ def _build_groups(ids):
         g = groups.get(gid)
         if g is None:
             g = groups[gid] = {'pid': pid, 'rep': reps.get(found['id']) if found else None, 'names': set(), 'n': dict.fromkeys(TIER_ORDER, 0),
-                               'sev': dict.fromkeys(TIER_ORDER, 0), 'kev': 0, 'manual': 0, 'oldest': None, 'best': None, 'at': {}}
+                               'sev': dict.fromkeys(TIER_ORDER, 0), 'kev': 0, 'manual': 0, 'oldest': None, 'best': None, 'at': {},
+                               'c': dict.fromkeys(BRIEF_CLASSES, 0)}
         g['names'].add(lname)  # as the findings store it (``name:443`` too): the items are read by it
         return g
 
@@ -661,6 +701,10 @@ def _build_groups(ids):
             g['best'] = best if g['best'] is None or best > g['best'] else g['best']
             for u, count in at.items():
                 g['at'][u] = g['at'].get(u, 0) + count
+            for k, r in kind_rows:  # what each finding asks of the reader (row_class): the Overview's counts and the report brief read it
+                cls = row_class(k, r)
+                if cls:
+                    g['c'][cls] += 1
     by_rep = defaultdict(set)
     for (pid, name), found in inventory.hosts.items():
         by_rep[found['id']].add(name)
@@ -801,7 +845,8 @@ def _vulnerability_item(r):
 def _hygiene_item(r):
     what = (HYGIENE_WHAT.get(r['check_name'], 'hygiene') if r['tier'] == HYGIENE else 'admin' if r['tier'] == EXPOSURE
             else OBSERVED_HYGIENE.get(r['check_name'], 'hygiene') if r['tier'] == PROVEN else 'hygiene')
-    return _item('hygiene', r['pk'], OWNERSHIP_HEDGE.sub('', r['title'] or ''), r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'])
+    return _item('hygiene', r['pk'], OWNERSHIP_HEDGE.sub('', r['title'] or ''), r['tier'], r['sev'], 0, r['first'], what, check=r['check_name'],
+                 guess=bool(OWNERSHIP_HEDGE.search(r['title'] or '')))
 
 
 def _secret_item(r):
@@ -827,7 +872,7 @@ def _items_from_rows(rows, cap, keys=None, disputed=()):
         out = []
         for kind, rows_ in by_kind.items():
             rows_.sort(key=_secret_order if kind == 'secret' else _row_order(kind))
-            out += [{**ITEM_OF[kind](r), 'urgency': row_urgency(kind, r), 'on': r['lname'],  # ``on``: the name the finding is stored under (``name:443``, an alias)
+            out += [{**ITEM_OF[kind](r), 'urgency': row_urgency(kind, r), 'on': r['lname'], 'cls': row_class(kind, r),  # ``on``: the name the finding is stored under (``name:443``, an alias)
                      'emergency': emergency_rule.kind_of(kind, r, disputed)} for r in rows_[:cap]]  # the emergency email's own rule
         out.sort(key=_item_key)
         items[key] = out

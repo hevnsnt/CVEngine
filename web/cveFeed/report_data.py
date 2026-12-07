@@ -776,6 +776,24 @@ def risk_key(issue):
     return (*risk_order_key(issue.get('urgency', issue['tier']), issue['heat_n'], issue['sev'], issue['host_count'], issue['title']), BASIS.index(issue['basis']), -(issue['cvss'] or 0))
 
 
+def _risk_label(issue):
+    """The Priority word of an issue, by the rule the brief and the Overview count by (``situations.finding_class``): a proven configuration weakness
+    (a weak cipher, renegotiation) is Hygiene, not Proven, and an issue found only on a vendor's shared platform or on a bucket whose owner was only
+    guessed is Check owner, never Proven or Likely."""
+    from cveFeed import hosting, situations
+    tier = issue['tier']
+    if tier in (situations.PROVEN, situations.LIKELY, situations.HYGIENE):
+        def theirs(m):
+            obj = m.get('_obj')
+            guess = isinstance(getattr(obj, 'evidence', None), dict) and str(getattr(obj, 'check_name', '') or '').startswith('bkt_') and obj.evidence.get('tier') == 'guess'
+            return guess or bool(hosting.vendor_platform(m.get('host') or ''))
+        if issue['members'] and all(theirs(m) for m in issue['members']):
+            return 'Check owner'
+    if tier == situations.PROVEN and issue.get('urgency', situations.U_PROVEN) != situations.U_PROVEN:
+        return RISK_LABELS[situations.HYGIENE]
+    return RISK_LABELS.get(tier, RISK_LABELS[0])
+
+
 def _issues(rows):
     """The open instance rows grouped into issues, in risk order (``risk_key``). Each issue is a dict with its members (strongest first: the issue's
     own kind, then severity, then basis). A scanner or configuration finding about one CVE joins that CVE's issue when the CVE is open here (the
@@ -812,7 +830,7 @@ def _issues(rows):
                        'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members,
                        'tier': max(m['tier'] for m in members), 'urgency': max(m.get('urgency', 0) for m in members), 'heat_n': max(m['heat_n'] for m in members), 'sev': max(m['sev'] for m in members),
                        'confirmed_hosts': sorted({m['host'] for m in members if m['confirmed']}, key=str.lower)})
-        issues[-1]['risk'] = RISK_LABELS.get(issues[-1]['tier'], RISK_LABELS[0])
+        issues[-1]['risk'] = _risk_label(issues[-1])
     issues.sort(key=risk_key)
     return issues
 
@@ -1369,17 +1387,17 @@ REPORT_TITLES = {'findings': 'External Attack Surface Assessment', 'host': 'Host
 
 
 def _needs_now(project, everywhere, org, now):
-    """The status sentence of the Overview and the weekly email ("1 host has a confirmed vulnerability, ...") with the hosts behind each of its counts
-    (``cveFeed.needs_now``), for the findings report of a project or an organization: the same ranking, the same rule and the same words as the email."""
-    from cveFeed import mailer, needs_now, overview, situations
+    """The brief of the weekly email (``cveFeed.report_brief``) for the findings report of a project or an organization: the same ranking, the same rule,
+    the same items and the same words as the email, so the PDF and the email carry the same counts."""
+    from cveFeed import mailer, report_brief, situations
     ids = sorted(project.ids) if everywhere else [project.pk]
-    ranking, inventory = situations.ranked(ids)
-    status = overview.status_block(inventory, overview.host_counts(ranking), situations.last_scan(ids) if inventory else None, now)
-    return {'headline': clean(status['headline'], 400), 'sub': clean(status['sub'], 400),
-            **needs_now.build(ids, mailer.base_url(), ranking, org_slug=org.slug if everywhere and org is not None else None)}
+    ranking, _inventory = situations.ranked(ids)
+    brief = report_brief.build(ids, mailer.base_url(), ranking, org_slug=org.slug if everywhere and org is not None else None, as_of=timezone.localtime(now))
+    head, sub = report_brief.headline(brief, 'week')
+    return {'headline': clean(head.replace(' this week', ' now'), 400), 'sub': clean(sub, 400), **brief}
 
 
-def collect(project, host=None, include_closed=False, now=None, kind='findings', org=None, whole=True):
+def collect(project, host=None, include_closed=False, now=None, kind='findings', org=None, whole=True, whats_new=None):
     """Everything one report prints, for the whole project or for one host (``host``: its exact name). Raises LookupError for a host the
     project's current inventory does not hold.
 
@@ -1481,7 +1499,7 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
         'host_alias': hosts[0]['alias'] if host and hosts else '', 'host_label': hosts[0].get('host_label', '') if host and hosts else '', 'host_note': hosts[0].get('note', '') if host and hosts else '',
         'generated': _stamp(now), 'generated_date': _date(now), 'report_date': _long_date(now),
         'include_closed': False if hosts_report else include_closed, 'branding': _branding(),
-        'scope': scope, 'summary': summary, 'executive': executive, 'needs_now': needs,
+        'scope': scope, 'summary': summary, 'executive': executive, 'needs_now': needs, 'whats_new': whats_new or [],
         'hosts_summary': _hosts_overview(raw, hosts, _new_hosts(project, now)) if hosts_report else None,
         'hosts': hosts, 'findings': findings, 'issues': issues, 'major': major[:SUMMARY_ROWS], 'major_more': max(0, len(major) - SUMMARY_ROWS),
         'detailed': detailed, 'minor': minor[:caps['minor']], 'minor_more': max(0, len(minor) - caps['minor']), 'minor_total': len(minor),

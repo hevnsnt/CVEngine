@@ -135,7 +135,7 @@ def size_text(n):
     return f'{n / 1024 / 1024:.1f} MB' if n >= 1024 * 1024 else f'{max(1, round(n / 1024))} KB'
 
 
-def _attachment(scope, sub, now):
+def _attachment(scope, sub, now, whats_new=None):
     """``(tuple for the message or None, info for the email, delivery code, bytes)``: the full report as a file, unless it is over the size cap or
     could not be made (the email is sent either way and says which)."""
     if sub.attach == 'none':
@@ -145,7 +145,7 @@ def _attachment(scope, sub, now):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, secrets.token_hex(24) + '.' + sub.attach)
     try:
-        report_export.build_file(scope, 'findings', sub.attach, False, path, now)
+        report_export.build_file(scope, 'findings', sub.attach, False, path, now, whats_new=whats_new)
         size = os.path.getsize(path)
         if size > limit * 1024 * 1024:
             return None, {'state': 'too_large', 'kind': sub.attach, 'mb': f'{size / 1024 / 1024:.1f}', 'limit_mb': limit}, 'too_large', size
@@ -222,7 +222,7 @@ def _finish(delivery, sub, now, scope):
 
 
 def _digest(scope, sub, start, end, now):
-    return report_digest.build(scope, start, end, sub.cadence, now, tz=sub.timezone)
+    return report_digest.build(scope, start, end, sub.cadence, now, tz=sub.timezone, sub=sub)
 
 
 def deliver_period(sub, now):
@@ -262,8 +262,9 @@ def deliver_period(sub, now):
             r.update(status='failed', error='the report could not be built; it will be tried again', transient=True)
         _finish(delivery, sub, now, scope)
         return delivery.status
-    delivery.summary = {k: digest['headline'][k] for k in ('open_findings', 'exposed_hosts', 'new_findings', 'fixed')}
-    _send(delivery, sub, digest, _attachment(scope, sub, now), emails)
+    delivery.summary = {**{k: digest['headline'][k] for k in ('open_findings', 'exposed_hosts', 'new_findings', 'fixed')},
+                        'needs': digest['brief']['counts']['needs'], 'version': digest['version']}  # the version decides the next email's New in cvENGINE
+    _send(delivery, sub, digest, _attachment(scope, sub, now, digest.get('whats_new')), emails)
     _finish(delivery, sub, now, scope)
     prune(sub)
     return delivery.status
@@ -300,7 +301,7 @@ def retry_failed(now):
                 d.save(update_fields=['status'])
                 continue
             digest = _digest(scope, sub, d.period_start, d.period_end, now)
-            _send(d, sub, digest, _attachment(scope, sub, now), wanted)
+            _send(d, sub, digest, _attachment(scope, sub, now, digest.get('whats_new')), wanted)
             _finish(d, sub, now, scope)
             done += 1
         except Exception:  # noqa: BLE001 - one delivery's failure never stops the rest
@@ -347,7 +348,7 @@ def send_test(sub, user, now=None):
         return delivery
     try:
         digest = _digest(scope, sub, start, now, now)
-        _send(delivery, sub, digest, _attachment(scope, sub, now), [user.email], test=True)
+        _send(delivery, sub, digest, _attachment(scope, sub, now, digest.get('whats_new')), [user.email], test=True)
     except Exception:  # noqa: BLE001
         logger.exception('test send of email report %s failed', sub.pk)
         delivery.recipients[0].update(status='failed', error='the report could not be built')
