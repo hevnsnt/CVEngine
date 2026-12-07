@@ -891,15 +891,19 @@ def settings_page(request):
     return render(request, 'cveFeed/settings.html', ui_context(request, 'settings'))
 
 
-def wp_token_nudge_dismiss(request):
-    """"Hide for 30 days" on the WordPress token reminder (``cveFeed.wp_token_nudge``). A POST (a form with the CSRF token), so a link cannot do it;
-    it goes back to the page it was pressed on."""
-    from django.http import HttpResponseNotAllowed
+def wp_token_nudge_post(request):
+    """The WordPress token reminder's two POSTs (``cveFeed.wp_token_nudge``, a form or a fetch with the CSRF token, so a link can do neither):
+    ``action=seen``, sent by the page that showed it (no other page shows it that day; answered 204), and ``action=hide``, "Hide for 30 days"
+    (it goes back to the page it was pressed on)."""
+    from django.http import HttpResponse, HttpResponseNotAllowed
     from django.utils.http import url_has_allowed_host_and_scheme
 
     from cveFeed import wp_token_nudge
     if request.method != 'POST':
         return HttpResponseNotAllowed(['POST'])
+    if request.POST.get('action') == 'seen':
+        wp_token_nudge.seen(request.user)
+        return HttpResponse(status=204)
     wp_token_nudge.dismiss(request.user)
     target = request.POST.get('next') or '/cve/'
     if not url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):

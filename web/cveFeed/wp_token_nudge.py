@@ -8,12 +8,12 @@ so once, gently, to the people who can fix it:
 - only a person who can set the token sees it: an App Admin, or an Org Admin for the projects of the organizations they administer (the same
   people ``agentapi.services._api_key_project`` and ``admin_api.org_api_credential_set`` let save a key); never an API token or an MCP call;
 - only while one of those projects has WordPress sites and neither the project nor its organization has a token;
-- at most once a day per person (the first page of the day; ``UserProfile.nudges['wpscan_token']['shown_on']``), and not at all for 30 days
+- at most once a day per person (the first page of the day, which posts ``seen``; ``UserProfile.nudges['wordpress_token']['shown_on']``), and not at all for 30 days
   after they press "Hide for 30 days" (``dismissed_until``);
 - it never blocks anything, and it is gone for good once a token is saved, which also queues the sites for a check (``wpscan_scan.queue_after_token``).
 
 Cost: the person's profile row is already read for the page (``tenancy.mfa_nag``), and the count is kept in the cache for ``CACHE_SECONDS`` per
-person, so a page normally adds no query; a page that shows the reminder writes the day on the profile once.
+person, so a page normally adds no query and never writes.
 """
 from datetime import timedelta
 
@@ -28,6 +28,7 @@ APP_SETTINGS_URL = '/cve/settings/#keys'  # Settings, API keys (App Admins)
 ORG_SETTINGS_URL = '/cve/admin/'  # Administration, the organization's API keys (Org Admins)
 # The Settings page itself (where the token is entered) shows no reminder about it
 EXEMPT_PAGES = frozenset({'settings'})
+POST_URL = '/cve/nudges/wordpress-token/'  # action=seen (the page that showed it) or action=hide (Hide for 30 days)
 
 
 def text(count):
@@ -96,7 +97,7 @@ def _save(profile, state):
 
 def for_request(request, is_admin, active=''):
     """The reminder's context for this page, or None when it is not shown. ``is_admin`` is ``roles.is_admin_anywhere(user)``, which the shell has
-    already computed. Showing it records the day, so the next page of the same day shows none."""
+    already computed. A page never writes: the page that shows it posts ``seen`` (``seen``), so the next page of the same day shows none."""
     user = getattr(request, 'user', None)
     if not (user is not None and user.is_authenticated and is_admin) or active in EXEMPT_PAGES or getattr(request, 'api_token', None):
         return None
@@ -111,11 +112,19 @@ def for_request(request, is_admin, active=''):
     count = wordpress_sites(user)
     if not count:
         return None
-    _save(profile, {**state, 'shown_on': today})
     from cveFeed import wpscan_scan
     return {'count': count, 'text': text(count), 'register_url': wpscan_scan.REGISTER_URL,
             'settings_url': APP_SETTINGS_URL if user.is_superuser else ORG_SETTINGS_URL,
-            'dismiss_url': '/cve/nudges/wordpress-token/dismiss/', 'next': request.get_full_path()}
+            'post_url': POST_URL, 'next': request.get_full_path()}
+
+
+def seen(user):
+    """Record that ``user`` was shown the reminder today: no other page shows it until tomorrow."""
+    profile = getattr(user, 'tenancy_profile', None)
+    if profile is None:
+        return False
+    _save(profile, {**_state(profile), 'shown_on': timezone.localdate().isoformat()})
+    return True
 
 
 def dismiss(user):

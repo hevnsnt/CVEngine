@@ -51,13 +51,13 @@ class SwitchTests(SimpleTestCase):
 
 
 class WpscanTokenAndPassTests(TestCase):
-    def test_the_token_is_never_sent_and_the_thorough_pass_sends_nothing(self):
+    def test_the_token_saved_on_the_install_is_the_one_sent_and_without_one_the_thorough_pass_sends_nothing(self):
         project = mock.Mock()
         with mock.patch('cveFeed.api_credentials.resolve_for_project', return_value={'wpscan': {'api_key': 'k' * 43}}):
             with off_env():
                 self.assertEqual(wpscan_scan.api_token(project), 'k' * 43)
-            with mock.patch.dict(os.environ, ON):
-                self.assertEqual(wpscan_scan.api_token(project), '')
+            with mock.patch.dict(os.environ, ON):  # a hosted install runs the scan only under the token saved on it
+                self.assertEqual(wpscan_scan.api_token(project), 'k' * 43)
         with mock.patch.dict(os.environ, ON), mock.patch('agentapi.sentinel_dispatch.wrap_wpscan_thorough_runner') as wrap:
             out = wpscan_scan.run_thorough(1)
         self.assertEqual(out['skipped'], wpscan_scan.WPSCAN_OFF)
@@ -65,7 +65,7 @@ class WpscanTokenAndPassTests(TestCase):
 
 
 class PolicyTests(PolicyBase):
-    def test_wpscan_is_denied_above_an_own_allow_only_while_the_switch_is_on(self):
+    def test_wpscan_is_denied_above_an_own_allow_only_while_the_switch_is_on_and_no_token_is_saved(self):
         agent = self.external('wp', caps=('nmap', 'wpscan', 'wpscan_thorough'))
         self.manage(agent, {'kinds': {'wpscan': {'mode': 'allow', 'max_concurrent': None}}})
         agent.refresh_from_db()

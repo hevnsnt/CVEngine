@@ -19,12 +19,17 @@ if (data && marker) {
   const actions = el("div", "sb-actions");
   actions.append(el("a", "btn sm", "Get a WPScan token", { href: nudge.register_url, target: "_blank", rel: "noopener" }));
   actions.append(el("a", "btn sm ghost", "Add token", { href: nudge.settings_url }));
-  const form = el("form", null, null, { method: "post", action: nudge.dismiss_url });
-  form.append(el("input", null, null, { type: "hidden", name: "csrfmiddlewaretoken", value: marker.dataset.csrf || "" }));
+  const csrf = marker.dataset.csrf || "";
+  const form = el("form", null, null, { method: "post", action: nudge.post_url });
+  form.append(el("input", null, null, { type: "hidden", name: "csrfmiddlewaretoken", value: csrf }));
+  form.append(el("input", null, null, { type: "hidden", name: "action", value: "hide" }));
   form.append(el("input", null, null, { type: "hidden", name: "next", value: nudge.next }));
   form.append(el("button", "btn sm ghost", "Hide for 30 days", { type: "submit" }));
   actions.append(form);
   row.append(actions);
   // rank 2: a note, after any scanner or alert notice that needs the person now
   setNotices("wpnudge", [{ kind: "wpnudge", text: nudge.text, rank: 2, node: row }]);
+  // shown on this page: no other page shows it today (the server keeps the day; a failed post only means it may show once more)
+  const seen = new URLSearchParams({ action: "seen", csrfmiddlewaretoken: csrf });
+  fetch(nudge.post_url, { method: "POST", credentials: "same-origin", headers: { "X-CSRFToken": csrf }, body: seen }).catch(() => {});
 }
