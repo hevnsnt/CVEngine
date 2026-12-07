@@ -394,7 +394,7 @@ export async function apiKeysPanel(mount) {
     top.append(name);
     t.append(top);
     if (svc.service === "wpscan" && !svc.retired) {
-      const why = el("details", "ak-why");
+      const why = el("details", "ak-why", null, { "data-keep-key": "ak-why-wpscan" });
       why.append(el("summary", "", "Why a WPScan token?"), el("p", "note", WPSCAN_WHY));
       t.append(why);
     }
