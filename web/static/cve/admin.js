@@ -20,6 +20,7 @@ import { watchdogPanel } from "/staticfiles/cve/watchdog-panel.js";
 
 import { legacyAdminTarget } from "/staticfiles/cve/admin-legacy-logic.js";
 import { orgCell } from "/staticfiles/cve/admin-projects.js";
+import { canSee, scopeBlock, scopeCell, scopeFilter, searchText } from "/staticfiles/cve/admin-people.js";
 
 // The Agents tab moved: Sentinels have their own page, and the rest of its work is on the API keys page.
 const moved = legacyAdminTarget(location.hash);
@@ -94,8 +95,10 @@ async function usersTab(panel) {
     placeholder: "Search people",
     "aria-label": "Search people",
   });
+  const where = scopeFilter(orgs.results, projects.results); // "Can see: any / an organization / a project"
   tools.append(
     q,
+    ...(where ? [where] : []),
     button(
       "+ New person",
       () =>
@@ -110,11 +113,11 @@ async function usersTab(panel) {
     const term = q.value.toLowerCase();
     const rows = users.results.filter(
       (u) =>
-        !term ||
-        `${u.username} ${u.name} ${u.email}`.toLowerCase().includes(term),
+        (!term || searchText(u).includes(term)) &&
+        (!where || canSee(u, where.value, projects.results)),
     );
     if (!rows.length) {
-      list.append(el("p", "empty", "Nobody here yet."));
+      list.append(el("p", "empty", term || (where && where.value) ? "Nobody matches." : "Nobody here yet."));
       return;
     }
     list.append(
@@ -137,6 +140,7 @@ async function usersTab(panel) {
             },
           },
           { label: "Role", render: (u) => u.role_label },
+          { label: "Scope", render: scopeCell },
           {
             label: "Two-step",
             render: (u) =>
@@ -185,6 +189,7 @@ async function usersTab(panel) {
     );
   };
   q.addEventListener("input", draw);
+  if (where) where.addEventListener("change", draw);
   draw();
 }
 const reset = (panel) => {
@@ -295,6 +300,7 @@ function manageUser(u, orgs, projects, done) {
         "note",
         `${u.username} · joined ${shortDate(u.date_joined)} · last sign-in ${shortDate(u.last_login)}`,
       ),
+      scopeBlock(u),
       field("First name", first),
       field("Last name", last),
       field("Email", email),
