@@ -347,7 +347,7 @@ def refuse_unavailable(agent, change):
     for kind, entry in change.items():
         if entry is None or entry['mode'] == 'deny':
             continue
-        if kind in license_safe.denied_kinds():
+        if kind in license_safe.licensed_kinds() and kind in license_safe.denied_kinds():
             from cveFeed import wpscan_scan
             raise ApiError(409, f'{label(kind)} is {wpscan_scan.POLICY_REASON}; it cannot be allowed here until then')
         if kind in veto:
