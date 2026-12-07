@@ -65,7 +65,7 @@ class RiskOrderTests(RiskScene):
         mismatch = titles.index('TLS certificate does not match the host name')
         self.assertEqual(self.issue(data, 'TLS certificate does not match')['level'], 'high')
         for i in data['issues'][:mismatch]:
-            self.assertIn(i['risk'], ('Proven', 'Likely', 'Hygiene', 'Exposure'), i['title'])
+            self.assertIn(i['risk'], ('Proven', 'Likely', 'Hygiene', 'Exposure', 'Check owner'), i['title'])
         self.assertLess(titles.index('Expired TLS certificate'), mismatch)
         self.assertTrue(all(titles.index(t) < titles.index('Expired TLS certificate') for t in titles if t.startswith('CVE-2099-42')))
         # the order is the risk key, and the numbers follow it
@@ -140,10 +140,11 @@ class AgreesWithTheEmailTests(RiskScene):
         html = report_pdf.build_html(data)
         self.assertNotIn(f'{len(issues)} distinct issue', html)
 
-    def test_needs_you_now_is_the_emails(self):
-        data, digest = self.pdf(), self.digest()
-        self.assertEqual(data['needs_now']['groups'], digest['needs_now']['groups'])
-        self.assertEqual(data['needs_now']['headline'], digest['status']['headline'])
+    def test_what_needs_you_is_the_emails(self):
+        data, digest = self.pdf(), self.digest(org=True)
+        self.assertEqual(data['needs_now']['counts'], digest['brief']['counts'])
+        self.assertEqual(data['needs_now']['needs'], digest['brief']['needs'])
+        self.assertEqual(data['needs_now']['headline'], digest['brief_headline'].replace(' this week', ' now'))
 
 
 class TitleTests(RiskScene):

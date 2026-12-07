@@ -228,16 +228,18 @@ def _fail(job, message):
     return {'status': 'failed', 'error': message}
 
 
-def build_file(scope, kind, fmt, include_closed, out_path, now, host=''):
+def build_file(scope, kind, fmt, include_closed, out_path, now, host='', whats_new=None):
     """Write one report of ``scope`` (an ``agentapi.report_scope.ReportScope``) to ``out_path`` and return what it holds (the summary a report row keeps).
-    Raises LookupError for a host the inventory no longer holds and ``report_pdf.RenderError`` for a PDF that could not be laid out."""
+    Raises LookupError for a host the inventory no longer holds and ``report_pdf.RenderError`` for a PDF that could not be laid out. ``whats_new``: the
+    New in cvENGINE lines of the email the PDF is attached to (``cveFeed.whats_new``), printed in its brief."""
     from cveFeed import report_csv, report_data, report_pdf
     target = scope.svc_scope()
     if fmt == 'csv':
         organization = scope.org.name if scope.kind == 'org' else (scope.project.org.name if scope.project.org_id else '')
         written = report_csv.write(target, kind, include_closed, out_path, now, organization=organization)
         return {'rows': written['rows'], 'omitted': {'rows': written['omitted']}}
-    data = report_data.collect(target, host=host or None, include_closed=include_closed, now=now, kind=kind, org=scope.org, whole=scope.whole)
+    data = report_data.collect(target, host=host or None, include_closed=include_closed, now=now, kind=kind, org=scope.org, whole=scope.whole,
+                               whats_new=whats_new)
     report_pdf.render_pdf(report_pdf.build_html(data), out_path)
     return {'hosts': len(data['hosts']), 'findings': data['summary']['findings'], 'findings_total': data['summary']['findings'],
             'hygiene': data['summary']['hygiene'], 'issues': data['summary']['issues'], 'detailed': len(data['detailed']),

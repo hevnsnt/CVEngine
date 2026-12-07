@@ -85,21 +85,20 @@ class NeedsListTests(Scene):
         self.assertEqual(item['heat_note'], '')
         self.assertTrue(digest['needs_now']['link'].endswith('/cve/_all/situations/?org=acme-org'), digest['needs_now']['link'])
 
-    def test_the_plain_text_and_the_html_carry_the_same_lists(self):
+    def test_the_plain_text_and_the_html_carry_the_same_brief(self):
         digest = self.digest()
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
+        brief = digest['brief']
+        self.assertEqual((brief['counts']['needs'], brief['counts']['confirmed'], brief['counts']['likely']), (8, 1, 7))
         for body in (text, html):
-            self.assertIn('www.acme.test (203.0.113.5)', body)
-            self.assertIn('CVE-2099-4253 in NGINX Open Source 1.31.1', body)
-            self.assertNotIn('Its heat is Ice', body)
-            self.assertIn('cert.acme.test (203.0.113.90)', body)
-            self.assertIn('Certificate for cert.acme.test:443 expired 48 days ago', body)
-            self.assertIn('and 2 more hosts', body)
-            for sub in self.likely_hosts[:needs_now.HOSTS_SHOWN]:
-                self.assertIn(sub.name, body)
-        self.assertIn('CONFIRMED BY A CHECK (1 host)', text)
-        self.assertIn('LIKELY, NEEDS REVIEW (7 hosts)', text)
-        self.assertIn('HIGH-PRIORITY HYGIENE (1 host)', text)
+            self.assertIn('8 things need you this week.', body)
+            self.assertIn('www.acme.test runs NGINX Open Source 1.31.1, which has a known security flaw (CVE-2099-4253).', body)
+            self.assertIn('Renew the certificate on cert.acme.test', body)
+            self.assertIn('And 3 more in cvENGINE', body)
+            for item in brief['needs']:
+                self.assertIn(item['what'], body)
+                self.assertIn(item['action'], body)
+        self.assertNotIn('CONFIRMED BY A CHECK', text)
 
     def test_nothing_needs_you_lists_nothing(self):
         self.quiet()
@@ -111,15 +110,15 @@ class NeedsListTests(Scene):
 
 
 class OneDefinitionTests(Scene):
-    def test_a_confirmed_finding_is_fire_and_leads_the_top_findings(self):
+    def test_a_confirmed_finding_is_fire_and_leads_the_top_findings_and_the_brief(self):
         digest = self.digest()
         self.assertEqual(digest['headline']['heat']['fire'], 1)  # reproduced on the host: Fire, KEV or not (audit item 3)
         first = digest['top_findings'][0]
         self.assertEqual((first['title'], first['heat'], first['proven']), ('CVE-2099-4253 in NGINX Open Source 1.31.1', 'fire', True))
         self.assertTrue(all(not f['proven'] for f in digest['top_findings'][1:]))
-        _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn('- [FIRE] [CONFIRMED] CVE-2099-4253 in NGINX Open Source 1.31.1', text)
-        self.assertIn('>confirmed</span>', html)
+        lead = digest['brief']['needs'][0]
+        self.assertEqual((lead['cls'], lead['host']), ('confirmed', 'www.acme.test'))
+        self.assertTrue(all(i['cls'] == 'likely' for i in digest['brief']['needs'][1:]))
 
     def test_every_smoke_top_finding_is_on_a_host_the_box_counts(self):
         digest = self.digest()
@@ -172,22 +171,17 @@ class OneDefinitionTests(Scene):
 
 
 class TotalsTests(Scene):
-    def test_the_totals_add_up_and_the_total_is_said_once(self):
+    def test_the_counts_add_up_and_no_inventory_line_is_printed(self):
         digest = self.digest()
-        h = digest['headline']
-        line, issues = report_digest.totals_line(digest), report_digest.issues_line(digest)
-        numbers = [int(n.replace(',', '')) for n in re.findall(r'[\d,]+(?=\s)', line)]
-        total, parts = numbers[0], numbers[1:]
-        self.assertEqual(total, sum(parts), line)
-        self.assertEqual(total, h['open_findings'])
-        self.assertEqual(parts[0], sum(h['heat'].values()))  # the heat line under it splits this part
-        self.assertTrue(issues.startswith(f"They are {h['open_issues']:,} distinct issue"), issues)
-        self.assertNotIn(f"{total:,} finding", issues)
+        c = digest['brief']['counts']
+        self.assertEqual(c['needs'], c['confirmed'] + c['likely'])
+        self.assertEqual(c['needs'], len(digest['brief']['needs']) + digest['brief']['needs_more'])
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertEqual(text.count(f'{total:,} items are tracked'), 1, text)
-        self.assertNotIn(f'{total:,} findings in', text)  # the old second line repeated the total
+        for body in (text, html):
+            self.assertNotIn('items are tracked', body)
+            self.assertNotIn('distinct issue', body)
 
-    def test_the_fixed_tile_says_how_the_findings_were_fixed(self):
+    def test_real_fixes_and_findings_no_longer_seen_are_said_apart(self):
         CVEMatch.objects.filter(subdomain=self.likely_hosts[0]).update(remediation_status='fixed', remediation_updated_at=NOW + HOUR, remediation_by=self.org_admin)
         CVEMatch.objects.filter(subdomain=self.likely_hosts[1]).update(remediation_status='fixed', remediation_updated_at=NOW + HOUR,
                                                                       remediation_note='Closed automatically: fixed version read.')
@@ -196,24 +190,24 @@ class TotalsTests(Scene):
         self.assertLess(NOW + HOUR, END)
         digest = self.digest()
         self.assertEqual(digest['headline']['fixed'], 3)
-        tile = {t['label']: t for t in report_digest._tiles(digest)}['Fixed this week']
-        self.assertEqual(tile['note'], '1 marked fixed by a person, 1 found fixed by a later scan, 1 closed because the host was archived or went away')
+        self.assertEqual((digest['progress']['fixed'], digest['progress']['gone']), (2, 1))
         _, text, _ = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn('- Fixed this week: 3 (1 marked fixed by a person, 1 found fixed by a later scan, 1 closed because the host was archived or went away)', text)
+        self.assertIn('2 issues were fixed this week: 1 by your team and 1 found fixed by a later scan.', text)
+        self.assertIn('1 finding is no longer seen because its host was archived or went away.', text)
+        self.assertNotIn('Fixed this week', text)
 
 
 class PdfTests(Scene):
-    def test_the_findings_pdf_lists_the_same_hosts_under_the_same_sentence(self):
+    def test_the_findings_pdf_carries_the_emails_brief(self):
         digest = self.digest()
         scope = self.scope(org='acme-org')
         data = report_data.collect(scope.svc_scope(), now=END, org=self.org_a)
-        self.assertEqual([(g['key'], g['count'], [h['host'] for h in g['hosts']]) for g in data['needs_now']['groups']],
-                         [(g['key'], g['count'], [h['host'] for h in g['hosts']]) for g in digest['needs_now']['groups']])
-        self.assertEqual(data['needs_now']['headline'], digest['status']['headline'])
+        self.assertEqual(data['needs_now']['counts'], digest['brief']['counts'])
+        self.assertEqual([i['what'] for i in data['needs_now']['needs']], [i['what'] for i in digest['brief']['needs']])
         html = render_to_string('cveFeed/report.html', {'r': data})
-        self.assertIn('Needs you now', html)
-        self.assertIn('www.acme.test (203.0.113.5)', html)
-        self.assertIn('CVE-2099-4253 in NGINX Open Source 1.31.1', html)
+        self.assertIn('What needs you', html)
+        self.assertIn('8 things need you now.', html)
+        self.assertIn('www.acme.test runs NGINX Open Source 1.31.1, which has a known security flaw (CVE-2099-4253).', html)
 
     def test_a_host_report_has_no_needs_section(self):
         data = report_data.collect(self.web, host='www.acme.test', now=END)

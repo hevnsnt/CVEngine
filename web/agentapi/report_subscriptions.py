@@ -308,7 +308,7 @@ def _preview(ctx, sub, scope, fmt):
     if fmt not in ('html', 'text', 'json'):
         raise ApiError(400, 'format must be html, text or json')
     now = timezone.now()
-    digest = report_digest.build(scope, report_schedule.trailing(sub, now), now, sub.cadence, now, tz=sub.timezone)
+    digest = report_digest.build(scope, report_schedule.trailing(sub, now), now, sub.cadence, now, tz=sub.timezone, sub=sub if sub.pk else None)
     subject, text, html = report_digest.render(digest, sub if sub.pk else None, ctx.user.email or 'you@example.org',
                                                report_digests._unsubscribe_url(sub, 'x@example.org', test=True), owner_name=ctx.user.get_full_name() or ctx.user.username)
     if fmt == 'html':

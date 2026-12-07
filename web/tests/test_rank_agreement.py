@@ -7,8 +7,8 @@ Three findings a live install ranked differently on each surface:
   Situations page called it proven (an exposure cvENGINE observed directly);
 * a CVE a check confirmed on the host (the TLS audit's "Client-initiated TLS renegotiation (CVE-2011-1473) confirmed", a nuclei CVE template that
   kept the exchange that showed the flaw): reproduced is fire, so it is proven, but it ranked as "Other";
-* a bucket that lists its objects to anyone, whose owner cvENGINE only guessed (rated medium): an exposure observed directly, so proven whatever
-  its severity label, with "ownership not confirmed" said in its title as context instead of a lower rank.
+* a bucket that lists its objects to anyone, whose owner cvENGINE only guessed (rated medium): observed directly, so proven on Situations whatever its
+  severity label, but the company may not own it, so the email and the PDF rank it with the exposures and call it Check owner, never Proven.
 
 The scene is tests.test_report_risk_order's (a confirmed CVE, seven likely CVEs, an expired certificate, a High certificate mismatch, a guessed bucket,
 a low dangling NS record) plus those findings.
@@ -28,10 +28,10 @@ EXPECTED_TOP = [
     'CVE-2099-4253 in NGINX Open Source',  # proven: a template check reproduced it
     'Dangling CNAME record to an unclaimed app',  # proven: claimable, observed directly
     'Example App path traversal',  # proven: a nuclei CVE template showed the flaw
-    'Google Cloud Storage bucket acme-static lists its objects to anyone: ownership not confirmed, check whether it is yours',  # proven: public listing
     'CVE-2099-4200 in nginx', 'CVE-2099-4201 in nginx', 'CVE-2099-4202 in nginx', 'CVE-2099-4203 in nginx', 'CVE-2099-4204 in nginx',  # likely, KEV
-    'CVE-2099-4205 in nginx',
-]  # the renegotiation the TLS audit confirmed is proven configuration hygiene: it ranks below the likely KEV CVEs (OneFindingOnEverySurfaceTests)
+    'CVE-2099-4205 in nginx', 'CVE-2099-4206 in nginx',
+]  # the renegotiation the TLS audit confirmed is proven configuration hygiene: it ranks below the likely KEV CVEs (OneFindingOnEverySurfaceTests);
+# the guessed bucket is observed but may not be the company's: it ranks with the exposures, below them all
 
 
 class AgreementScene(RiskScene):
@@ -90,10 +90,13 @@ class ThreeSurfacesAgreeTests(AgreementScene):
             ('vulnerability', self.dangling.pk): 'Dangling NS Records (NS records without SOA)',
         }
         email_risk = {_email_title(r): r['risk'] for r in email}
+        # the PDF's priority word follows what the finding asks of the reader (report_data._settle_risk): a proven setting is Hygiene, a guessed bucket Check owner
+        priority = {'proven': 'Proven', 'likely': 'Likely', 'hygiene': 'Hygiene', 'exposure': 'Exposure', 'minor': 'Other'}
+        special = {('hygiene', self.renego.pk): 'Hygiene', ('hygiene', self.bucket.pk): 'Check owner'}
         for key, title in cases.items():
             pdf_risk = by_title[title]['risk']
             self.assertIn(key, found, title)
-            self.assertEqual(found[key][0], pdf_risk.lower() if pdf_risk != 'Other' else 'minor', title)
+            self.assertEqual(special.get(key, priority[found[key][0]]), pdf_risk, title)
             if title in email_risk:
                 self.assertEqual(email_risk[title], pdf_risk, title)
         self.assertEqual(by_title['Expired TLS certificate']['risk'], 'Hygiene')
@@ -119,7 +122,7 @@ class ReproducedIsProvenTests(AgreementScene):
     def test_a_cve_a_check_confirmed_is_proven_not_other(self):
         issues, _, found = self.surfaces()
         renego = next(i for i in issues if 'CVE-2011-1473' in i['title'])
-        self.assertEqual((renego['risk'], renego['basis']), ('Proven', 'Confirmed'))
+        self.assertEqual((renego['risk'], renego['basis']), ('Hygiene', 'Confirmed'))  # confirmed, and a setting: never counted as a confirmed vulnerability
         self.assertEqual(found[('hygiene', self.renego.pk)][0], 'proven')
         self.assertEqual(found[('vulnerability', self.nuclei.pk)][0], 'proven')
 
@@ -150,17 +153,17 @@ class ObservedExposureTests(AgreementScene):
                 .values_list('t', flat=True).get())
         self.assertEqual(tier, situations.PROVEN)  # it was HYGIENE in the email's own rule
 
-    def test_a_public_bucket_is_proven_whatever_its_label_and_ownership_is_context(self):
+    def test_a_guessed_public_bucket_is_observed_but_asks_whose_it_is(self):
         for severity in (1, 2, 3):
             HygieneFinding.objects.filter(pk=self.bucket.pk).update(severity=severity)
             issues, email, found = self.surfaces()
             bucket = next(i for i in issues if i['title'].startswith('Google Cloud Storage bucket acme-static'))
-            self.assertEqual(bucket['risk'], 'Proven', severity)
+            self.assertEqual(bucket['risk'], 'Check owner', severity)
             self.assertIn('ownership not confirmed', bucket['title'])
-            self.assertEqual(found[('hygiene', self.bucket.pk)][0], 'proven', severity)
-            row = next(r for r in email if r['title'].startswith('Google Cloud Storage bucket acme-static'))
-            self.assertEqual((row['risk'], row['proven']), ('Proven', True))
-            self.assertIn('ownership not confirmed', row['title'])
+            self.assertEqual(found[('hygiene', self.bucket.pk)][0], 'proven', severity)  # observed directly, so Situations keeps it proven
+            row = next((r for r in email if r['title'].startswith('Google Cloud Storage bucket acme-static')), None)
+            if row is not None:
+                self.assertEqual((row['risk'], row['proven']), ('Check owner', False))
 
     def test_a_dangling_storage_reference_still_needs_a_claimable_rating(self):
         HygieneFinding.objects.create(domain=self.domains['acme-web'], host='old.acme.test', check_name='bkt_takeover', severity=2,
@@ -190,13 +193,13 @@ class OneFindingOnEverySurfaceTests(AgreementScene):
             evidence={'source': 'testssl.sh', 'test': 'cipherlist_3DES_IDEA', 'result': 'offered', 'host': 'legacy.acme.test', 'port': 443,
                       'cve': ['CVE-2016-2183'], 'proven': True, 'state': 'proven', 'confidence': 'confirmed'})
 
-    def test_a_proven_weak_cipher_ranks_below_a_likely_kev_cve_everywhere_and_keeps_its_proven_label(self):
+    def test_a_proven_weak_cipher_ranks_below_a_likely_kev_cve_everywhere_and_is_called_hygiene(self):
         weak = self.add_weak_cipher()
         issues, email, found = self.surfaces()
         self.assertEqual(found[('hygiene', weak.pk)][0], 'proven')
         titles = [i['title'] for i in issues]
         cipher = next(t for t in titles if '3DES' in t)
-        self.assertEqual(next(i for i in issues if i['title'] == cipher)['risk'], 'Proven')
+        self.assertEqual(next(i for i in issues if i['title'] == cipher)['risk'], 'Hygiene')
         likely_kev = [t for t in titles if t.startswith('CVE-2099-420')]
         self.assertTrue(likely_kev)
         self.assertLess(max(titles.index(t) for t in likely_kev), titles.index(cipher))

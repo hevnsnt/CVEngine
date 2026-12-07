@@ -8,11 +8,13 @@ inbox as inert text. Links start with ``mailer.base_url()`` (never a request's H
 ``render`` turns the data into a subject, a plain-text part and an HTML part for one recipient. The HTML is table-based with inline styles, no
 image, font or tracking pixel, and stays far under the 100 KB at which Gmail clips a message.
 
-**At a glance** is calm by design: it opens with the Overview's own status sentence (``cveFeed.overview.status_block``, one implementation of the words), then four
-tiles (hosts that need attention, hosts with open findings, new issues worth a look, fixed), then one quiet line with the big totals and the Fire / Smoke / Ice line
-explained. The raw totals are never a headline.
+**The brief comes first** (``cveFeed.report_brief``): one sentence of what needs the reader, a short numbered list in the order to act (each item says
+what it is, why it matters, what to do and how sure cvENGINE is), settings to tidy up, findings to check whether they are the reader's, then what
+improved and what cvENGINE watched (``progress``) and, once after an update, what is new in cvENGINE (``cveFeed.whats_new``). The subject says the
+brief's own count. The Overview's figures (``headline``: open findings, distinct issues, the heat line) and the grouped ``top_findings`` stay in the
+data for the API and the agreement tests; the email no longer prints them (docs/EMAIL.md).
 
-The ``threats`` list ("This week's most important vulnerabilities") is filled by ``cveFeed.report_threats`` and holds only what affects the scope's own hosts
+The ``threats`` list (the email's "New this week that reaches your hosts", which prints ``threats_new``: the items the brief does not already name) is filled by ``cveFeed.report_threats`` and holds only what affects the scope's own hosts
 (``report_threats.affects``: an open match, or a host running the product a Zero Wire briefing with no CVE names), grouped by product the way the Overview's threat
 cards are (``overview.threat_groups``), in the order of real risk, at most THREATS_SHOWN of them; ``threats_more`` counts the groups left out. Nothing about the
 announcements that affect no host is said. With none, the section is ``threats_empty`` (``report_threats.empty_sentence``: "Nothing new this week affects your
@@ -30,7 +32,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 
 from agentapi import services as svc
-from cveFeed import crypto_readiness, feed_notice, mailer, needs_now, overview, report_data, report_schedule, report_threats, situations
+from cveFeed import feed_notice, mailer, needs_now, overview, report_brief, report_data, report_schedule, report_threats, situations, whats_new
 from cveFeed.report_data import HEAT_NAMES, clean
 
 TOP_FINDINGS = 5  # grouped rows of the top findings
@@ -38,12 +40,9 @@ FINDING_HOSTS_SHOWN = 5  # host names listed under a grouped row
 THREATS_SHOWN = 5  # vulnerability items in the email; the rest are "plus N more"
 HOSTS_SHOWN = 5  # hosts named under a vulnerability item
 NEW_HOSTS_SHOWN = 5
-# the colours of the app's heat semantics (static/cve/cve.css), inlined because an email carries no stylesheet of ours
-HEAT_COLOURS = {'fire': '#b3261e', 'smoke': '#b9822a', 'ice': '#7a8594'}
 SOURCE_FIELD = {'cve': 'created_at', 'scanner': 'discovered_date', 'hygiene': 'first_seen'}  # when a finding of each kind first appeared
 EPOCH = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
 HASH_KIND = {'cve': 'match', 'scanner': 'vulnerability', 'hygiene': 'hygiene'}  # a finding's address on the Findings page
-HEAT_LINE_LABEL = 'CVE matches and scanner findings by heat'  # what the heat line counts (cveFeed.counts.HEAT_KINDS), printed beside it
 
 
 def _links(scope, base):
@@ -119,8 +118,9 @@ def _group_rows(qs, keys, host_expr, project_field, tier, kind):
     worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own (``heat_rank``, ``sev``,
     ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is settled by
     ``report_data.risk_order_key`` in Python, as the PDF settles it."""
+    owned = ~situations.vendor_q('subdomain__name')  # a name the company runs, not a vendor's shared platform (situations.owner_unknown)
     return list(qs.order_by().annotate(g_row_tier=tier).annotate(g_row_urgency=situations.urgency_expr(kind, 'g_row_tier')).values(*keys, pid=F(project_field))
-                .annotate(g_hosts=Count(host_expr, distinct=True), g_tier=Max('g_row_tier', output_field=IntegerField()),
+                .annotate(g_hosts=Count(host_expr, distinct=True), g_owned=Count('pk', filter=owned), g_tier=Max('g_row_tier', output_field=IntegerField()),
                           g_urgency=Max('g_row_urgency', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'), g_since=Min('when'))
                 .order_by('-g_urgency', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
 
@@ -143,13 +143,15 @@ def _hygiene_groups(scope, qs):
             g['g_since'] = r['first_seen']
         g['hosts'].add(report_data._host_key({'host': r['host']}))
         g['rows'].append(r)
+        if not situations.owner_unknown(r['host'], r['check_name'].startswith('bkt_') and bool(situations.OWNERSHIP_HEDGE.search(r['title'] or ''))):
+            g['g_owned'] = g.get('g_owned', 0) + 1
     for g in groups.values():
         g['g_hosts'] = len(g['hosts'])
     return list(groups.values())
 
 
 def _top_findings(scope, sources, base, now):
-    """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Endless") with the host names under it
+    """The first open findings, grouped: findings of one title in one project are one row ("Dangling NS records: 5 hosts in Acme Web") with the host names under it
     (``FINDING_HOSTS_SHOWN``, then "+N more"). At most TOP_FINDINGS rows, ordered by the Situations urgency (``situations.urgency``: proven
     exploitable flaws and observed exposures, then likely KEV CVEs, then proven configuration hygiene with high hygiene, then the rest), then by heat, then by severity, then by how many hosts (``report_data.risk_sort_key``, the PDF's order). ``proven`` marks a row a check confirmed
     or an exposure cvENGINE observed directly; ``risk`` is the PDF's priority word for the tier. CVE matches, scanner findings and hygiene findings
@@ -176,6 +178,12 @@ def _top_findings(scope, sources, base, now):
     for row in _hygiene_groups(scope, sources['hygiene']):
         row['sort_title'] = report_data._hygiene_title(row['check'], [r['title'] for r in row['rows']], [r['host'] for r in row['rows']])
         groups.append(('hygiene', row, hygiene.filter(pk__in=[r['pk'] for r in row['rows']]), F('host')))
+    for _kind, row, _qs, _host in groups:  # the PDF's rule (report_data._settle_risk): a vendor's platform or a guessed bucket ranks with the exposures,
+        tier = row['g_tier']                # a proven setting with hygiene
+        if tier in (situations.PROVEN, situations.LIKELY, situations.HYGIENE) and not row.get('g_owned'):
+            row['g_tier'], row['g_urgency'], row['theirs'] = situations.EXPOSURE, min(row['g_urgency'], situations.U_EXPOSURE), True
+        elif tier == situations.PROVEN and row['g_urgency'] != situations.U_PROVEN:
+            row['g_tier'] = situations.HYGIENE
     # the PDF's own order (report_data.risk_order_key), so the email's top findings and the PDF's issues come in the same order
     groups.sort(key=lambda g: report_data.risk_order_key(g[1]['g_urgency'], g[1]['g_heat'], g[1]['g_sev'], g[1]['g_hosts'], g[1]['sort_title']))
     out = []
@@ -196,7 +204,7 @@ def _top_findings(scope, sources, base, now):
         total = row['g_hosts']
         link = _finding_link(base, scope, kind, rep.pk, project)
         out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'tier': row['g_tier'],
-                    'risk': report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
+                    'risk': 'Check owner' if row.get('theirs') else report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,
@@ -341,14 +349,10 @@ def _fixed(closed, start, end):
     return sum(how.values()), how
 
 
-def fixed_note(how):
-    """"54 found fixed by a later scan, 57 closed because the host was archived or went away": what the Fixed tile counts, in plain words; '' when nothing was fixed."""
-    return ', '.join(text.format(n=how[key]) for key, text in FIXED_HOW if how.get(key))
-
-
-def build(scope, start, end, cadence, now, tz='UTC'):
+def build(scope, start, end, cadence, now, tz='UTC', sub=None):
     """The digest of ``scope`` (an ``agentapi.report_scope.ReportScope``) for the period from ``start`` to ``end`` (aware datetimes). ``tz``: the
-    zone the period and the "as of" line are written in."""
+    zone the period and the "as of" line are written in. ``sub``: the ReportSubscription it is for (None for a preview of unsaved settings), which
+    decides whether the email says what is new in cvENGINE (``cveFeed.whats_new``)."""
     base = mailer.base_url()
     sources, _ = report_data._sources(scope.svc_scope(), False)
     closed, _ = report_data._sources(scope.svc_scope(), True)
@@ -377,6 +381,12 @@ def build(scope, start, end, cadence, now, tz='UTC'):
                 'fixed_how': fixed_how, 'needs': host_groups['needs'], 'proven': host_groups['proven'], 'likely': host_groups['likely'], 'hygiene_high': host_groups['hygiene'],
                 'hygiene_open': hygiene['open'], 'compared': before is not None, 'compared_note': '' if before is not None else 'First report: no comparison yet',
                 'needs_prev': (before or {}).get('needs'), **{f'{k}_prev': (before or {}).get(k) for k in ('open_findings', 'exposed_hosts', 'hosts')}}
+    links = _links(scope, base)
+    # the brief (cveFeed.report_brief): what needs the reader, in the order to act, from the same ranking the status sentence counts
+    brief = report_brief.build(scope.ids, base, ranking, org_slug=scope.org.slug if scope.kind == 'org' else None, as_of=local_end)
+    brief_head, brief_sub = report_brief.headline(brief, period_word)
+    new_hosts = _new_hosts(scope, start, end, base)
+    listed = {c for item in brief['needs'] for c in item['cves']}
     return {
         'title': 'Monthly report' if monthly else 'Weekly report', 'cadence': cadence, 'scope_name': clean(scope.label, 120), 'scope_kind': scope.kind,
         'org_name': clean(scope.org.name if scope.kind == 'org' else (scope.project.org.name if scope.project.org_id else ''), 120),
@@ -384,117 +394,55 @@ def build(scope, start, end, cadence, now, tz='UTC'):
         'period': {'start': start.isoformat(), 'end': end.isoformat(), 'label': label,
                    'short': label if label != report_schedule.period_label(start, end, tz) else report_schedule.short_label(start, end, tz)},
         'status': {k: clean(status[k], 400) for k in ('tone', 'pill', 'headline', 'sub', 'state')},
-        # the hosts behind each count of the status sentence, from the same ranking and rule (cveFeed.needs_now)
+        'brief': brief, 'brief_headline': clean(brief_head, 200), 'brief_sub': clean(brief_sub, 300),
+        # the hosts behind each count of the Overview's status sentence, from the same ranking and rule (cveFeed.needs_now)
         'needs_now': needs_now.build(scope.ids, base, ranking, org_slug=scope.org.slug if scope.kind == 'org' else None),
         'headline': headline, 'threats': threats, 'threats_more': more, 'threats_checked': checked, 'threats_note': note, 'threats_ok': ok,
         'threats_empty': '' if (threats or not ok) else report_threats.empty_sentence(period_word),
+        # the threats the email prints: the ones the brief does not already list as a thing that needs the reader
+        'threats_new': [t for t in threats if not (set(t['cve_ids']) and set(t['cve_ids']) <= listed)],
         'top_findings': _top_findings(scope, sources, base, now),
         'data_notices': feed_notice.notices_for(sources),  # the Greenbone Community Feed's ODbL notice when OpenVAS results are among the findings
-        'new_hosts': _new_hosts(scope, start, end, base), 'hygiene': hygiene, 'links': _links(scope, base),
-        # one quiet line, only when a service uses cryptography that is broken today (cveFeed.crypto_readiness); the classical-only key exchange never
-        'crypto_line': clean(crypto_readiness.digest_line(scope.ids), 300),
+        'new_hosts': new_hosts, 'hygiene': hygiene, 'links': links,
+        'progress': progress(fixed_how, now_numbers['hosts'], len(scope.ids), new_hosts, period_word),
+        'whats_new': whats_new.for_subscription(sub, links, before=start),
+        'version': whats_new.current(),
         'instance': mailer._instance(mailer.row()), 'as_of': f'{local_end:%b} {local_end.day}, {local_end:%H:%M} ({tz})',
     }
 
 
+def progress(how, hosts, projects, new_hosts, period_word='week'):
+    """``{fixed, gone, lines}``: what improved and what cvENGINE watched, in plain words. Real fixes (a person, a retest, a later scan) are counted apart
+    from findings closed because their host was archived or went away, which are no longer seen, not fixed. ``lines`` is at most three sentences."""
+    fixed = sum(how.get(k, 0) for k in ('person', 'retest', 'scan'))
+    gone = how.get('gone', 0)
+    lines = []
+    if fixed:
+        parts = [p for p in (f"{how['person']:,} by your team" if how.get('person') else '', f"{how['retest']:,} confirmed by a retest" if how.get('retest') else '',
+                             f"{how['scan']:,} found fixed by a later scan" if how.get('scan') else '') if p]
+        lines.append(f"{fixed:,} issue{'' if fixed == 1 else 's'} {'was' if fixed == 1 else 'were'} fixed this {period_word}: {' and '.join([', '.join(parts[:-1]), parts[-1]] if len(parts) > 2 else parts)}.")
+    if gone:
+        lines.append(f"{gone:,} finding{'' if gone == 1 else 's'} {'is' if gone == 1 else 'are'} no longer seen because {'its host was' if gone == 1 else 'their hosts were'} archived or went away.")
+    watched = f"cvENGINE watched {hosts:,} host{'' if hosts == 1 else 's'}" + (f" in {projects:,} projects" if projects > 1 else '')
+    n = new_hosts.get('count') or 0
+    if n:
+        names = ', '.join(x['host'] for x in new_hosts['names'][:3])
+        watched += f" and found {n:,} new one{'' if n == 1 else 's'}: {names}" + (f" and {n - 3:,} more" if n > 3 else '')
+    lines.append(watched + '.')
+    return {'fixed': fixed, 'gone': gone, 'lines': lines}
+
+
 # --- writing it ----------------------------------------------------------------------------------------------------------------
 
-def _delta(now, before, unit, rise='bad'):
-    """``(text, tone)`` for a figure: "▼ 4 since last week" and "▲ 3 since last week", a word as well as a colour so it reads without one. ``rise`` is the tone of a
-    rise: ``'bad'`` (red; a fall is green) for a figure that is better when lower, ``'neutral'`` (grey either way) for one that is not news either way, such as the
-    number of discovered hosts. Empty when there is nothing to compare with."""
-    if before is None:
-        return '', ''
-    diff = now - before
-    if diff == 0:
-        return f'no change since {unit}', 'flat'
-    if rise == 'neutral':
-        return (f'▼ {-diff} since {unit}' if diff < 0 else f'▲ {diff} since {unit}'), 'neutral'
-    return (f'▼ {-diff} since {unit}', 'good') if diff < 0 else (f'▲ {diff} since {unit}', 'bad')
-
-
-def _tiles(digest):
-    h = digest['headline']
-    unit = 'last month' if digest['cadence'] == 'monthly' else 'last week'
-    period = 'this month' if digest['cadence'] == 'monthly' else 'this week'
-    needs, n_tone = _delta(h['needs'], h['needs_prev'], unit)
-    facing, e_tone = _delta(h['exposed_hosts'], h['exposed_hosts_prev'], unit, rise='neutral')
-    of_hosts = f"out of {h['hosts']:,} host{'' if h['hosts'] == 1 else 's'}" if h['hosts'] else ''
-    return [{'label': 'Needs attention', 'value': f"{h['needs']:,}", 'delta': needs, 'tone': n_tone, 'note': f"host{'' if h['needs'] == 1 else 's'} to look at"},
-            {'label': 'Hosts with open findings', 'value': f"{h['exposed_hosts']:,}", 'delta': facing, 'tone': e_tone, 'note': of_hosts},
-            {'label': 'New issues worth a look', 'value': f"{h['new_worth_a_look']:,}", 'delta': '', 'tone': '', 'note': period},
-            {'label': f'Fixed {period}', 'value': f"{h['fixed']:,}", 'delta': '', 'tone': '', 'note': fixed_note(h.get('fixed_how') or {})}]
-
-
-def heat_line(digest):
-    """``[{'heat', 'text', 'gloss'}]``: Fire, Smoke and Ice in words: "No Fire", "14 Smoke (worth a look)", "643 Ice (low priority)". The counts are the
-    open CVE matches and scanner findings by heat (``HEAT_LINE_LABEL``), the PDF report's figure."""
-    heat = digest['headline']['heat']
-    spec = (('fire', 'Fire', 'needs action now'), ('smoke', 'Smoke', 'worth a look'), ('ice', 'Ice', 'low priority'))
-    return [{'heat': key, 'text': f'{heat[key]:,} {name}' if heat[key] else f'No {name}', 'gloss': f'({gloss})' if heat[key] else ''} for key, name, gloss in spec]
-
-
-def totals_parts(digest):
-    """``(total, parts)``: the open items as the totals line says them, every part counted once: the CVE matches and scanner findings (the sum of the
-    heat line below it, which splits them into Fire, Smoke and Ice) and the hygiene notes. ``total`` is the sum of the parts, so the sentence always
-    adds up; it equals ``open_findings`` (the Overview's figure, ``tests/test_count_rules.py``)."""
-    h = digest['headline']
-    findings = sum(h['heat'][k] for k in ('fire', 'smoke', 'ice'))
-    parts = []
-    if findings:
-        parts.append(f"{findings:,} CVE match{'' if findings == 1 else 'es'} and scanner finding{'' if findings == 1 else 's'}")
-    if h['hygiene_open']:
-        parts.append(f"{h['hygiene_open']:,} hygiene note{'' if h['hygiene_open'] == 1 else 's'}")
-    return findings + h['hygiene_open'], parts
-
-
-def totals_line(digest):
-    """The big totals as one quiet sentence, never a tile: "1,246 items are tracked in cvENGINE: 884 CVE matches and scanner findings and
-    362 hygiene notes." The parts add up to the total (``totals_parts``); "lower-priority items" when nothing needs a person."""
-    h = digest['headline']
-    total, parts = totals_parts(digest)
-    if not total:
-        return ''
-    quiet = not (h['needs'] or h['heat']['fire'] or h['heat']['smoke'])
-    return (f"{total:,} {'lower-priority ' if quiet else ''}item{'' if total == 1 else 's'} {'is' if total == 1 else 'are'} tracked in cvENGINE"
-            + (f": {' and '.join(parts)}" if parts else '') + '.')
-
-
-def issues_line(digest):
-    """The same open items as distinct issues, the sentence after the totals line (which already gave their number, so it is not repeated): "They are
-    883 distinct issues. Version-only matches on the same product and version of one host are one fix, so they count as one issue." Empty when nothing
-    is open (or the digest predates the figure)."""
-    from cveFeed import counts
-    h = digest['headline']
-    if not h.get('open_findings') or h.get('open_issues') is None:
-        return ''
-    issues = h['open_issues']
-    return f"{'It is' if h['open_findings'] == 1 else 'They are'} {issues:,} distinct issue{'' if issues == 1 else 's'}. {counts.ISSUES_NOTE}"
-
-
 def _preheader(digest):
-    status = digest['status']['headline'].rstrip('.')
-    if digest['threats']:
-        n = len(digest['threats']) + digest['threats_more']
-        return f"{digest['scope_name']}: {n} new vulnerabilit{'y' if n == 1 else 'ies'} affect{'s' if n == 1 else ''} your hosts. {status}."
-    if digest['threats_empty']:  # the first words the inbox shows: nothing new reaches a host here
-        return f"{digest['scope_name']}: {digest['threats_empty']} {status}."
-    return f"{digest['scope_name']}: {status}."
+    """The first words the inbox shows after the subject: the brief's headline and its next sentence."""
+    return clean(f"{digest['scope_name']}: {digest['brief_headline']} {digest['brief_sub']}".strip(), 300)
 
 
 def subject(digest):
-    """The subject: the scope and period, then one calm clause that says what is true: fire, something proven, hosts worth a look or nothing."""
-    h = digest['headline']
-    text = f"cvENGINE {digest['cadence']} report: {digest['scope_name']} ({digest['period']['short']})"
-    fire = h['heat']['fire']
-    if fire:
-        text += f': {fire} on fire'
-    elif h['proven']:
-        text += f": {h['proven']} proven"
-    elif h['needs']:
-        text += f": {h['needs']} host{'' if h['needs'] == 1 else 's'} worth a look"
-    else:
-        text += ': nothing needs you'
+    """The subject: the scope and period, then the brief's own count (``report_brief.subject_clause``), so the subject, the headline and the first
+    list always say the same number."""
+    text = f"cvENGINE {digest['cadence']} report: {digest['scope_name']} ({digest['period']['short']}): {report_brief.subject_clause(digest['brief'])}"
     return text if len(text) <= 120 else text[:119].rstrip() + '…'
 
 
@@ -502,10 +450,7 @@ def render(digest, sub=None, recipient='', unsubscribe_url='', attachment=None, 
     """``(subject, text, html)`` of the email for one recipient. ``sub``: the ReportSubscription (its name and owner go in the footer), None for a
     preview of unsaved settings. ``attachment``: how the full report went, ``{state: 'attached'|'too_large'|'failed', kind, filename, mb, limit_mb}``
     or None for none."""
-    tiles = _tiles(digest)
-    context = {'d': digest, 'tiles': tiles, 'tile_rows': [tiles[i:i + 2] for i in range(0, len(tiles), 2)], 'sub_name': clean(sub.name, 80) if sub is not None else digest['title'],
+    context = {'d': digest, 'b': digest['brief'], 'sub_name': clean(sub.name, 80) if sub is not None else digest['title'],
                'owner': clean(owner_name, 80), 'unsubscribe_url': unsubscribe_url, 'attachment': attachment, 'preheader': _preheader(digest),
-               'heat_line': heat_line(digest), 'heat_label': HEAT_LINE_LABEL, 'totals_line': totals_line(digest), 'issues_line': issues_line(digest), 'colours': HEAT_COLOURS,
-               'tone_colour': {'fire': HEAT_COLOURS['fire'], 'smoke': HEAT_COLOURS['smoke'], 'ok': '#2f6048'}.get(digest['status']['tone'], HEAT_COLOURS['ice']),
                'period_word': 'month' if digest['cadence'] == 'monthly' else 'week', 'cadence_upper': digest['cadence'].upper()}
     return (subject(digest), render_to_string('cveFeed/email/report_digest.txt', context), render_to_string('cveFeed/email/report_digest.html', context))

@@ -95,6 +95,31 @@ def _suffix_match(host):
     return None
 
 
+# Names that are a bucket or a database on a cloud storage service: the service's, never one tenant's own server
+STORAGE_SUFFIXES = (("storage.googleapis.com", "Google Cloud Storage"), ("storage.cloud.google.com", "Google Cloud Storage"),
+                    ("s3.amazonaws.com", "Amazon S3"), ("firebaseio.com", "Firebase"), ("digitaloceanspaces.com", "DigitalOcean Spaces"))
+_S3_REGIONAL = re.compile(r"(?:^|\.)s3[.-][a-z0-9-]+\.amazonaws\.com$")
+
+
+def vendor_platform(name):
+    """The provider's name when ``name`` (a host name, with or without a port) is a name on a vendor's shared platform: a SaaS, PaaS, CDN or storage
+    name such as ``acme.atlassian.net`` or ``bucket.storage.googleapis.com``. Such a name is the vendor's service, so a finding there is the vendor's
+    to fix unless the company shows the account is its own. '' for any other name."""
+    host = (name or "").strip().lower()
+    if re.fullmatch(r"[^:\[\]]+:\d+", host):
+        host = host.rsplit(":", 1)[0]
+    host = _host(host)
+    if not host:
+        return ""
+    found = _suffix_match(host)
+    if found and found[1] in SHARED_KINDS:
+        return found[0]
+    for suffix, provider in STORAGE_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return provider
+    return "Amazon S3" if _S3_REGIONAL.search(host) else ""
+
+
 def classify(name="", cname="", webserver="", reverse_pointers=(), cdn_name="", is_cdn=False):
     """``{'provider', 'kind', 'shared_ip', 'infrastructure', 'evidence'}`` for one name. Order of trust: its CNAME, its own name,
     the Server header, the recorded CDN flag. ``infrastructure`` is the cloud its addresses reverse-resolve to, when one does."""
