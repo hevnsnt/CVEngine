@@ -179,7 +179,7 @@ def _top_findings(scope, sources, base, now):
     for _kind, row, _qs, _host in groups:  # the PDF's rule (report_data._settle_risk): a vendor's platform or a guessed bucket ranks with the exposures,
         tier = row['g_tier']                # a proven setting with hygiene
         if tier in (situations.PROVEN, situations.LIKELY, situations.HYGIENE) and not row.get('g_owned'):
-            row['g_tier'], row['g_urgency'] = situations.EXPOSURE, min(row['g_urgency'], situations.U_EXPOSURE)
+            row['g_tier'], row['g_urgency'], row['theirs'] = situations.EXPOSURE, min(row['g_urgency'], situations.U_EXPOSURE), True
         elif tier == situations.PROVEN and row['g_urgency'] != situations.U_PROVEN:
             row['g_tier'] = situations.HYGIENE
     # the PDF's own order (report_data.risk_order_key), so the email's top findings and the PDF's issues come in the same order
@@ -202,7 +202,7 @@ def _top_findings(scope, sources, base, now):
         total = row['g_hosts']
         link = _finding_link(base, scope, kind, rep.pk, project)
         out.append({'heat': HEAT_NAMES.get(row['g_heat'], 'ice'), 'proven': row['g_tier'] == situations.PROVEN, 'tier': row['g_tier'],
-                    'risk': report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
+                    'risk': 'Check owner' if row.get('theirs') else report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,

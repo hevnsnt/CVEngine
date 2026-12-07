@@ -29,8 +29,9 @@ def old_group_rows(qs, kev=None, manual=None, distinct=None):
 
 
 def _bare(items):
-	"""Items without the emergency mark (cveFeed.emergency_rule), which the reference read below predates."""
-	return [{k: v for k, v in i.items() if k != 'emergency'} for i in items]
+	"""Items without the emergency mark (cveFeed.emergency_rule) and the class and ownership marks (situations.row_class), which the reference read
+	below predates."""
+	return [{k: v for k, v in i.items() if k not in ('emergency', 'cls', 'guess')} for i in items]
 
 
 def old_read_items(groups, cap):

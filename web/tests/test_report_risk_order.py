@@ -140,10 +140,11 @@ class AgreesWithTheEmailTests(RiskScene):
         html = report_pdf.build_html(data)
         self.assertNotIn(f'{len(issues)} distinct issue', html)
 
-    def test_needs_you_now_is_the_emails(self):
-        data, digest = self.pdf(), self.digest()
-        self.assertEqual(data['needs_now']['groups'], digest['needs_now']['groups'])
-        self.assertEqual(data['needs_now']['headline'], digest['status']['headline'])
+    def test_what_needs_you_is_the_emails(self):
+        data, digest = self.pdf(), self.digest(org=True)
+        self.assertEqual(data['needs_now']['counts'], digest['brief']['counts'])
+        self.assertEqual(data['needs_now']['needs'], digest['brief']['needs'])
+        self.assertEqual(data['needs_now']['headline'], digest['brief_headline'].replace(' this week', ' now'))
 
 
 class TitleTests(RiskScene):

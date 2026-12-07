@@ -167,10 +167,10 @@ def _sure(entry):
             when = _date(proof.get('at'))
             return 'Confirmed', f"Confirmed by a {clean(proof['check'], 60)}{f' on {when}' if when else ''}"
         if lead['kind'] == 'secret':
-            return 'Confirmed', 'The key was tested and it works'
+            return 'Confirmed', 'Confirmed: the key was tested and it works'
         if lead.get('what') in ('database', 'bucket', 'dns'):
-            return 'Confirmed', 'Observed directly by cvENGINE'
-        return 'Confirmed', 'Reproduced by a check on this host'
+            return 'Confirmed', 'Confirmed: cvENGINE observed it directly'
+        return 'Confirmed', 'Confirmed: a check reproduced it on this host'
     if lead['kind'] == 'match':
         return 'Likely', 'Likely, version based: the version matches and the flaw itself was not tested'
     return 'Likely', 'Likely from a scanner sign that nothing has reproduced yet'
@@ -207,7 +207,7 @@ def _describe(entry, g, base, slug, project, cve_text, vuln_text):
         label = situations.fix_label(lead)
         action = _sentence(text.get('remediation'), 130) or (f'{label} on {host}.' if label != 'See how to fix' else 'Open the finding for the fix.')
     return {'cls': entry['cls'], 'host': host, 'project': clean(project, 80), 'what': clean(what, 220), 'why': clean(why, 200), 'action': clean(action, 200),
-            'sure': sure, 'sure_text': clean(sure_text, 160), 'link': _link(base, slug, lead), 'kev': bool(lead.get('kev')), 'internal': bool(g.get('internal')),
+            'sure': sure, 'sure_text': clean(sure_text, 160), 'sure_rest': clean(sure_text, 160)[len(sure):], 'link': _link(base, slug, lead), 'kev': bool(lead.get('kev')), 'internal': bool(g.get('internal')),
             # every CVE the item covers (one upgrade fixes them all), so another list of the email does not name them again
             'cves': sorted(set(entry['cves']) | {c.upper() for i in entry['members'] for c in _CVE.findall(i.get('title') or '')})}
 

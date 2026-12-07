@@ -12,7 +12,7 @@
 And {{ b.needs_more }} more in cvENGINE: {{ b.needs_more_text }}. {{ b.link }}
 {% endif %}{% if b.hygiene %}
 SETTINGS TO TIDY UP
-Not urgent, and none is a confirmed vulnerability. Each fix covers every host it names.
+None of these is a confirmed vulnerability. Each fix covers every host it names.
 {% for h in b.hygiene %}
 - {{ h.action }}
   {{ h.why }}
