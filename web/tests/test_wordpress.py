@@ -192,7 +192,8 @@ class StateTests(WordPressFixture, TestCase):
                 raise wpscan_scan.Blocked('403 forbidden')
             return PLUGIN_REPORT
         self.go(runner=runner)
-        self.assertEqual(wpscan_scan.status_counts([self.project.id]), {'hosts': 2, 'scanned': 1, 'never_scanned': 1, 'reasons': {'blocked': 1}, 'thorough': {'pending': 1}})
+        self.assertEqual(wpscan_scan.status_counts([self.project.id]), {'hosts': 2, 'scanned': 1, 'never_scanned': 1, 'reasons': {'blocked': 1}, 'thorough': {'pending': 1},
+                                                                             'not_checked_no_token': 1})
         self.assertEqual(wpscan_scan.status_counts([self.project.id + 999])['hosts'], 0)  # another project's hosts are not counted
 
 
