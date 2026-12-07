@@ -28,7 +28,7 @@ if (data && marker) {
   actions.append(form);
   row.append(actions);
   // rank 2: a note, after any scanner or alert notice that needs the person now
-  setNotices("wpnudge", [{ kind: "wpnudge", text: nudge.text, rank: 2, node: row }]);
+  setNotices("wpnudge", [{ kind: "wpnudge", text: nudge.lead || nudge.text, rank: 2, node: row }]); // the strip's line; Details holds the sentence and the buttons
   // shown on this page: no other page shows it today (the server keeps the day; a failed post only means it may show once more)
   const seen = new URLSearchParams({ action: "seen", csrfmiddlewaretoken: csrf });
   fetch(nudge.post_url, { method: "POST", credentials: "same-origin", headers: { "X-CSRFToken": csrf }, body: seen }).catch(() => {});

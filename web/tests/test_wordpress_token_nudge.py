@@ -78,6 +78,7 @@ class NudgeTests(Base):
     def test_an_app_admin_sees_it_with_the_count_and_both_buttons(self):
         data = nudge_of(self.page())
         self.assertEqual(data['text'], 'We found 3 WordPress sites. Add a WPScan API token to check their plugins and themes against known vulnerabilities.')
+        self.assertEqual(data['lead'], 'We found 3 WordPress sites. Open Details to check them.')
         self.assertEqual(data['register_url'], 'https://wpscan.com/register/')
         self.assertEqual(data['settings_url'], '/cve/settings/#keys')
         self.assertIsNotNone(nudge_of(self.page()))  # a page never writes: until the page that showed it says so, the next one shows it too

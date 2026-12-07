@@ -93,6 +93,7 @@ TOKEN_ADDED = 'A WPScan token was added; this site is queued for a check of its 
 # The status strip reminder (cveFeed.wp_token_nudge) shown to people who can set the token: its sentence and where to get a token
 NUDGE_TEXT = ('We found {n} WordPress sites. Add a WPScan API token to check their plugins and themes against known vulnerabilities.',
               'We found 1 WordPress site. Add a WPScan API token to check its plugins and themes against known vulnerabilities.')
+NUDGE_LEAD = ('We found {n} WordPress sites. Open Details to check them.', 'We found 1 WordPress site. Open Details to check it.')  # the strip's one line
 REGISTER_URL = 'https://wpscan.com/register/'  # WPScan's own sign up page, where a person gets a token
 TOKEN_SERVICE = 'wpscan'  # the key of the token in cveFeed.api_credentials.SERVICES
 POLICY_REASON = 'off on this hosted install (CVENGINE_HOSTED_LICENSE_SAFE) until a WPScan API token is saved in Settings, API keys'

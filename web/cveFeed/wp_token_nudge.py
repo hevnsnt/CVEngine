@@ -113,7 +113,8 @@ def for_request(request, is_admin, active=''):
     if not count:
         return None
     from cveFeed import wpscan_scan
-    return {'count': count, 'text': text(count), 'register_url': wpscan_scan.REGISTER_URL,
+    lead = wpscan_scan.NUDGE_LEAD[1] if count == 1 else wpscan_scan.NUDGE_LEAD[0].format(n=count)
+    return {'count': count, 'text': text(count), 'lead': lead, 'register_url': wpscan_scan.REGISTER_URL,
             'settings_url': APP_SETTINGS_URL if user.is_superuser else ORG_SETTINGS_URL,
             'post_url': POST_URL, 'next': request.get_full_path()}
 
