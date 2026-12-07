@@ -289,12 +289,12 @@ def is_builtin(agent):
 def resolve(agent, builtin=None):
     """``{kind: {'mode', 'cap', 'source', 'by', 'at', 'machine'}}`` for every kind. ``source`` says which level decided the mode: ``machine`` (a veto, mode
     ``deny``), ``agent`` (this Sentinel's own policy), ``instance default`` or ``default`` (nothing set: ``allow``); ``hosted license`` (mode ``deny``) for the WordPress
-    scanner's kinds on an install that sets ``CVENGINE_HOSTED_LICENSE_SAFE`` (``cveFeed.license_safe``), above every policy. ``builtin`` is whether the Sentinel is
+    scanner's kinds on an install that sets ``CVENGINE_HOSTED_LICENSE_SAFE`` (``cveFeed.license_safe``) while no vulnerability data token for it is saved, above every policy. ``builtin`` is whether the Sentinel is
     the install's own scanner (looked up when not given)."""
     from cveFeed import license_safe
     builtin = is_builtin(agent) if builtin is None else builtin
     veto = machine_denied(agent)
-    hosted = set(license_safe.licensed_kinds()) if license_safe.enabled() else set()  # a hosted install never runs the WordPress scanner, whatever a policy says
+    hosted = set(license_safe.denied_kinds())  # a hosted install runs the WordPress scanner only once its token is saved, whatever a policy says
     pauses = active_pauses(agent)
     own, own_at, own_by = managed_envelope(agent)
     shared = defaults()
@@ -347,8 +347,9 @@ def refuse_unavailable(agent, change):
     for kind, entry in change.items():
         if entry is None or entry['mode'] == 'deny':
             continue
-        if kind in license_safe.licensed_kinds() and license_safe.enabled():
-            raise ApiError(409, f'{label(kind)} is {license_safe.REASON}; it cannot be allowed here')
+        if kind in license_safe.denied_kinds():
+            from cveFeed import wpscan_scan
+            raise ApiError(409, f'{label(kind)} is {wpscan_scan.POLICY_REASON}; it cannot be allowed here until then')
         if kind in veto:
             raise ApiError(409, f'{label(kind)} is turned off on the Sentinel\'s machine (CVENGINE_SENTINEL_DISABLE); cvENGINE cannot turn it back on, change it on the machine')
         if kind not in declared:

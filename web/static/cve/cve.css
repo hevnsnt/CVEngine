@@ -3160,6 +3160,11 @@ a.ov-fix-action.primary:hover{background:var(--ink-2)}
 .sb-row-mfa,.sb-row .sb-mfa{margin:0}
 .sb-row-mfa{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap}
 .sb-row-mfa form{margin:0}
+.sb-row-wpnudge,.sb-row .sb-wpnudge{margin:0}
+.sb-row-wpnudge{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap}
+.sb-row-wpnudge .sb-wpnudge{flex:1 1 20em}
+.sb-row-wpnudge .sb-actions{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap}
+.sb-row-wpnudge form{margin:0}
 /* the Hygiene list keeps a host name on one line on a wide screen (a bucket name such as name-static.storage.googleapis.com broke in two) */
 @media (min-width:640px){#section[data-kind="hygiene"] .table td[data-label="Host"]{white-space:nowrap;overflow-wrap:normal}}
 /* Crypto readiness (static/cve/crypto.js): the state tiles and the export buttons wrap on a narrow screen */

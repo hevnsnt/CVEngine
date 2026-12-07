@@ -40,6 +40,9 @@ const WHAT = {
     "WordPress core, plugin and theme vulnerabilities for the WPScan pass",
   runzero: "Imports the runZero asset inventory on a schedule",
 };
+// "Why a WPScan token?" under the WPScan tile: what the token adds, and WPScan's own plan limits (wpscan.com/pricing), as plain facts
+export const WPSCAN_WHY =
+  "Without a token, cvENGINE still finds your WordPress sites and lists their plugins and themes, but cannot check them against known vulnerabilities. Once a token is saved, those sites are checked by themselves. WPScan's free account allows 25 lookups a day for non-commercial use, about one typical site a day; commercial use needs a paid WPScan plan.";
 const GROUPS = [
   [
     "discovery",
@@ -390,6 +393,11 @@ export async function apiKeysPanel(mount) {
     );
     top.append(name);
     t.append(top);
+    if (svc.service === "wpscan" && !svc.retired) {
+      const why = el("details", "ak-why");
+      why.append(el("summary", "", "Why a WPScan token?"), el("p", "note", WPSCAN_WHY));
+      t.append(why);
+    }
     const state = el("div", "ak-state");
     if (svc.retired) state.append(badge("not used", "fire"));
     else if (!svc.configured) state.append(badge("not set", "queued"));

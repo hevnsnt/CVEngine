@@ -433,13 +433,20 @@ def org_api_credential_set(request, actor, org_id, service):
     cred.value = value
     cred.save()
     audit(actor, 'org.api_key.set', service, org=org)
-    return {'service': service}
+    out = {'service': service}
+    from cveFeed import wp_token_nudge
+    if wp_token_nudge.is_token_service(service):  # the WordPress sites not checked for want of it are queued now
+        out['wordpress_sites_queued'] = wp_token_nudge.token_changed(set(Project.objects.filter(org=org).values_list('id', flat=True)), saved=True)
+    return out
 
 
 def org_api_credential_delete(request, actor, org_id, service):
     org = _need_org(actor, org_id)
     ApiCredential.objects.filter(org=org, service=service).delete()
     audit(actor, 'org.api_key.remove', service, org=org)
+    from cveFeed import wp_token_nudge
+    if wp_token_nudge.is_token_service(service):
+        wp_token_nudge.token_changed(set(), saved=False)
     return {'deleted': True}
 
 

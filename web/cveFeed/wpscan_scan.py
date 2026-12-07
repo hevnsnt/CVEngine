@@ -14,7 +14,8 @@ The Sentinel reports a raw JSON report, an exit code and the tail of stderr; ``_
 Nothing in a report is trusted or executed: it is clipped and stored. The report's vulnerability data comes from a vulnerability API, so the
 token is a project or organization API key (Settings, API keys), sent with the one task and scrubbed from it afterwards. The free plan allows
 25 requests a day: when the budget is spent the scan still runs without the token (versions, plugins, themes, exposures and users come from the
-scan itself) and the host says its vulnerability data was not checked.
+scan itself) and the host says its vulnerability data was not checked. A site whose plugins and themes were not checked because no token was set
+says so in plain words (``NO_TOKEN``), and is due again as soon as a token is saved (``queue_after_token``), whatever the ledger says.
 
 Results become findings (source ``wpscan``, with CVE ids where the report names them and what to do about them), technology rows and, for the
 core, every plugin and every theme, versioned sightings (``ProbeObservation`` rows) that ``cveFeed.wp_correlation`` correlates with CVEs by
@@ -46,8 +47,8 @@ THOROUGH_PROBE = 'wpscan-thorough'
 THOROUGH_SERVICE = 'wpscan-thorough'
 THOROUGH_QUEUE = QUEUE
 THOROUGH_KIND = 'wpscan_thorough'
-LICENSED_KINDS = (SERVICE, THOROUGH_KIND)  # the task kinds a hosted license-safe install denies (cveFeed.license_safe): the license asks for a commercial one for hosted use
-WPSCAN_OFF = ('WPScan is off on this hosted install (CVENGINE_HOSTED_LICENSE_SAFE): it needs a commercial license for hosted use. '
+LICENSED_KINDS = (SERVICE, THOROUGH_KIND)  # the task kinds a hosted license-safe install denies until a token is saved (cveFeed.license_safe)
+WPSCAN_OFF = ('WPScan runs on this hosted install (CVENGINE_HOSTED_LICENSE_SAFE) only under the project\'s own WPScan token, and none is set. '
               'WordPress detection and the WordPress templates of the template scan still run')
 DEFAULT_THOROUGH_TIMEOUT = 12 * 60 * 60
 MIN_THOROUGH_TIMEOUT = 600
@@ -82,13 +83,25 @@ INTERESTING_SEVERITY = {'config_backup': 3, 'db_export': 3, 'debug_log': 2, 'upl
 CVE_PART = re.compile(r'^(?:CVE-)?(\d{4}-\d{4,})$', re.I)
 NOT_WORDPRESS = re.compile(r'not seem to be running wordpress', re.I)
 BLOCKED = re.compile(r'\b(?:403|429|503|forbidden|blocked|waf|firewall|captcha|challenge|access denied|too many requests)\b', re.I)
-VULN_DATA = {'checked': 'checked', 'no_token': 'not checked: no API token', 'exhausted': 'not checked: API token budget exhausted',
+# A WordPress site whose plugins and themes were not checked against known vulnerabilities because no token is set: the words the host page,
+# the counts and the system status use (and the one reason a hosted license-safe install gives for a site it did not scan at all)
+NO_TOKEN = 'Not checked for WordPress plugin and theme vulnerabilities: no WPScan token yet'
+NO_TOKEN_TEXTS = (NO_TOKEN, 'not checked: no API token')  # the second is what earlier runs stored: read as the first
+VULN_DATA = {'checked': 'checked', 'no_token': NO_TOKEN, 'exhausted': 'not checked: API token budget exhausted',
              'error': 'not checked: the vulnerability API returned an error'}
+TOKEN_ADDED = 'A WPScan token was added; this site is queued for a check of its plugins and themes'
+# The status strip reminder (cveFeed.wp_token_nudge) shown to people who can set the token: its sentence and where to get a token
+NUDGE_TEXT = ('We found {n} WordPress sites. Add a WPScan API token to check their plugins and themes against known vulnerabilities.',
+              'We found 1 WordPress site. Add a WPScan API token to check its plugins and themes against known vulnerabilities.')
+REGISTER_URL = 'https://wpscan.com/register/'  # WPScan's own sign up page, where a person gets a token
+TOKEN_SERVICE = 'wpscan'  # the key of the token in cveFeed.api_credentials.SERVICES
+POLICY_REASON = 'off on this hosted install (CVENGINE_HOSTED_LICENSE_SAFE) until a WPScan API token is saved in Settings, API keys'
 BUDGET_ERROR = re.compile(r'limit|quota|exhaust|too many|requests', re.I)
 # any of these in a technology name says the host runs (or is hosted for) WordPress
 WP_TECH = re.compile(r'^(wordpress|woocommerce|wp ?engine|elementor|wpml|yoast|wp-)', re.I)
 WP_URL = r'/wp-(content|includes|json|login\.php|admin)|/xmlrpc\.php'
-STATES = ('not_wordpress', 'candidate', 'detected', 'scanned', 'blocked', 'failed', 'waiting', 'queued', 'unavailable', 'unreachable', 'redirected', 'not_scannable')
+STATES = ('not_wordpress', 'candidate', 'detected', 'scanned', 'blocked', 'failed', 'waiting', 'queued', 'unavailable', 'unreachable', 'redirected', 'not_scannable',
+          'needs_token')  # needs_token: a hosted license-safe install runs the scan only under the project's own token, and there is none yet
 RECENT_PROBE = timedelta(days=1)  # a site the WordPress probe read this recently that now reads as down is a failure to retry, not a site that is gone
 QUICK_ATTEMPTS = 6   # a deferred site is asked again this many times, a little later each time, before it waits for the next scan
 QUICK_DELAY = 120    # seconds; the n-th retry waits n times this
@@ -144,13 +157,15 @@ def max_probe_hosts():
 
 
 def api_token(project):
-    """The project's (or its organization's) WordPress vulnerability API token, or ''. Always '' on a hosted license-safe install
-    (``cveFeed.license_safe``): the WPScan vulnerability database needs an Enterprise plan for use in a service."""
-    from cveFeed import license_safe
+    """The project's (or its organization's) WordPress vulnerability API token, or ''. On a hosted license-safe install (``cveFeed.license_safe``) it is
+    also what lets the scan run at all for that project."""
     from cveFeed.api_credentials import resolve_for_project
-    if license_safe.enabled():
-        return ''
-    return (resolve_for_project(project).get('wpscan') or {}).get('api_key') or ''
+    return (resolve_for_project(project).get(TOKEN_SERVICE) or {}).get('api_key') or ''
+
+
+def needs_token(state):
+    """Whether a host's WordPress state (``state_of``) says its plugins and themes were not checked for want of a token."""
+    return bool(state) and (state.get('state') == 'needs_token' or state.get('vulnerability_data') in NO_TOKEN_TEXTS)
 
 
 def severity_from_score(score):
@@ -578,7 +593,7 @@ def state_of(rows):
     if scan is not None:
         evidence = scan.evidence or {}
         return {**base, 'state': evidence.get('state') or 'failed', 'reason': evidence.get('reason', ''), 'scanned_at': scan.observed_at.isoformat(),
-                'findings': evidence.get('findings'), 'vulnerability_data': evidence.get('vulnerability_data', ''),
+                'findings': evidence.get('findings'), 'vulnerability_data': _vuln_text(evidence.get('vulnerability_data', '')),
                 'next_scan': evidence.get('next_scan', ''), 'core': scan.version}
     if detect_row is not None:
         if detect_row.outcome == 'found':
@@ -593,6 +608,10 @@ def state_of(rows):
     return None
 
 
+def _vuln_text(value):
+    return NO_TOKEN if value in NO_TOKEN_TEXTS else value
+
+
 def record_signals(project_id, domain_id, host, signals):
     from cveFeed.models import ProbeObservation
     ProbeObservation.objects.update_or_create(
@@ -603,19 +622,22 @@ def record_signals(project_id, domain_id, host, signals):
 
 def _fold_counts(host_rows):
     """The ``status_counts`` answer over ``host_rows``: one list of probe rows per host."""
-    reasons, scanned, hosts, thorough = {}, 0, 0, {}
+    reasons, scanned, hosts, thorough, no_token = {}, 0, 0, {}, 0
     for rows in host_rows:
         state = state_of(rows)
         if state is None or state['state'] == 'not_wordpress':
             continue
         hosts += 1
+        if needs_token(state):
+            no_token += 1
         if state['state'] == 'scanned':
             scanned += 1
         else:
             reasons[state['state']] = reasons.get(state['state'], 0) + 1
         if state['thorough']:
             thorough[state['thorough']['state']] = thorough.get(state['thorough']['state'], 0) + 1
-    return {'hosts': hosts, 'scanned': scanned, 'never_scanned': hosts - scanned, 'reasons': reasons, 'thorough': thorough}
+    # not_checked_no_token: hosts whose plugins and themes were not checked against known vulnerabilities because no token is set, scanned or not
+    return {'hosts': hosts, 'scanned': scanned, 'never_scanned': hosts - scanned, 'reasons': reasons, 'thorough': thorough, 'not_checked_no_token': no_token}
 
 
 def _wordpress_rows(project_ids=None):
@@ -630,13 +652,14 @@ def _wordpress_rows(project_ids=None):
 
 
 def status_counts(project_ids=None):
-    """``{'hosts', 'scanned', 'never_scanned', 'reasons': {state: n}}`` over the hosts with any WordPress state: the system status line."""
+    """``{'hosts', 'scanned', 'never_scanned', 'reasons': {state: n}, 'thorough', 'not_checked_no_token'}`` over the hosts with any WordPress state:
+    the system status line."""
     return _fold_counts(_wordpress_rows(project_ids).values())
 
 
 def _counting_rows(project_ids):
-    """``_wordpress_rows`` for a count: each row carries only what ``state_of`` reads to name a state (the probe, its outcome, source, version and time, and the ``state`` key
-    of the evidence, which the database picks out of the JSON). The scan's findings and the probe's other evidence are never decoded, only to be thrown away."""
+    """``_wordpress_rows`` for a count: each row carries only what ``state_of`` reads to name a state (the probe, its outcome, source, version and time, and the ``state`` and
+    ``vulnerability_data`` keys of the evidence, which the database picks out of the JSON). The scan's findings and the probe's other evidence are never decoded, only to be thrown away."""
     from types import SimpleNamespace
 
     from django.db.models.fields.json import KeyTransform
@@ -644,10 +667,14 @@ def _counting_rows(project_ids):
     from cveFeed.models import ProbeObservation
     qs = ProbeObservation.objects.filter(kind='wordpress', probe__in=('wpscan', 'wordpress-detect', 'wordpress-signals', THOROUGH_PROBE), project_id__in=project_ids)
     by_host = {}
-    for project_id, host, probe, outcome, source, version, observed_at, state in qs.annotate(evidence_state=KeyTransform('state', 'evidence')).order_by(
-            'project_id', 'host', 'id').values_list('project_id', 'host', 'probe', 'outcome', 'source', 'version', 'observed_at', 'evidence_state'):
+    rows = qs.annotate(evidence_state=KeyTransform('state', 'evidence'), evidence_vuln=KeyTransform('vulnerability_data', 'evidence')).order_by(
+        'project_id', 'host', 'id').values_list('project_id', 'host', 'probe', 'outcome', 'source', 'version', 'observed_at', 'evidence_state', 'evidence_vuln')
+    for project_id, host, probe, outcome, source, version, observed_at, state, vuln in rows:
+        evidence = {} if state is None else {'state': state}
+        if isinstance(vuln, str):
+            evidence['vulnerability_data'] = vuln
         by_host.setdefault((project_id, host), []).append(SimpleNamespace(probe=probe, outcome=outcome, source=source, version=version, observed_at=observed_at,
-                                                                          evidence={} if state is None else {'state': state}))
+                                                                          evidence=evidence))
     return by_host
 
 
@@ -752,7 +779,10 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
     from cveFeed import license_safe
     real_runner = runner is None
     unavailable = None
-    hosted_off = real_runner and license_safe.enabled()  # no WPScan task on a hosted install, so no Sentinel is ever asked for one (and none waited for)
+    token = api_token(domain.project)
+    # a hosted license-safe install runs the scan only under the project's own token: without one no WPScan task is sent, so no Sentinel is ever
+    # asked for one (and none waited for), and each site says why it was not checked
+    hosted_off = real_runner and license_safe.enabled() and not token
     if real_runner and not hosted_off:
         from agentapi import sentinel_dispatch
         try:
@@ -784,14 +814,18 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
     if probe_waiting is not None:  # the sites with a sign of WordPress are still scanned below; the ones only the probe could name wait for it
         summary['probe_waiting'] = probe_waiting.kind
     wp_correlation.carry_forward(scan)
-    if hosted_off:  # a hosted install sends no WPScan task: detection above ran, the sites are not marked waiting and the scan is not queued again
-        return {**summary, 'skipped': WPSCAN_OFF, 'license_safe': True}
+    if hosted_off:  # no WPScan task without the project's own token: detection above ran, each site says why it was not checked, nothing is queued again
+        for host in wanted:
+            record_state(project, domain.id, host, 'needs_token', NO_TOKEN)
+        return {**summary, 'skipped': WPSCAN_OFF, 'license_safe': True, 'needs_token': len(wanted)}
     if not wanted:
         if probe_waiting is not None:  # nothing could be asked: not 'no WordPress here', and every site stays due
             return {**summary, 'skipped': f'no scanner could take this work ({probe_waiting.kind}); the sites stay due until one can'}
         return summary
     fresh = set() if force else (ledger.fresh(SERVICE, wanted, project) | ledger.fresh(PARTIAL_SERVICE, wanted, project)
                                 | ledger.fresh(REDIRECT_SERVICE, wanted, project) | ledger.fresh(NOT_SCANNABLE_SERVICE, wanted, project))
+    if token and fresh:  # a site last scanned without a token is due again once there is one: its plugins and themes were never checked
+        fresh -= _scanned_without_token(project, fresh)
     summary['reused'] = len([h for h in wanted if h in fresh])
     if fresh:  # not scanned again inside the window: the core, plugin and theme versions its last run read stay on this scan's rows
         from cveFeed import tech_carry
@@ -815,7 +849,6 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
             record_state(project, domain.id, host, 'waiting', f'no scanner could take this work ({unavailable.kind}); it goes first next time')
         activity.log('run_check', f'WordPress scan for {domain.name} is waiting: {message}', project=project, scan_id=scan.id)
         return {**summary, 'skipped': message}
-    token = api_token(domain.project)
     running = activity.log('run_check', f'The WordPress scan is checking {len(todo)} WordPress site(s) of {domain.name}'
                            + ('' if token else ' (no API token: versions, plugins and exposures only)'),
                            project=project, status='running', scan_id=scan.id)
@@ -1067,8 +1100,11 @@ def run_thorough(project_id, runner=None):
     from cveFeed import activity, exclusions, ledger, license_safe, wp_correlation
     from cvengine import resources
     summary = {'done': 0, 'partial': 0, 'blocked': 0, 'failed': 0}
-    if runner is None and license_safe.enabled():  # a hosted install sends no WPScan task
-        return {**summary, 'skipped': WPSCAN_OFF}
+    if runner is None and license_safe.enabled():  # a hosted install sends a WPScan task only under the project's own token
+        from dashboard.models import Project
+        project = Project.objects.filter(pk=project_id).first()
+        if project is None or not api_token(project):
+            return {**summary, 'skipped': WPSCAN_OFF}
     owner = f'thorough-{os.getpid()}'
     with resources.redis_claim(f'cvengine:wpscan:thorough:{project_id}', owner, 300) as holder:
         if holder is not True:
@@ -1189,6 +1225,40 @@ def _probe_positive(project_id, host):
     """Whether the WordPress probe read a signature on this host (a stored result, for a host the probe skipped this scan as fresh)."""
     from cveFeed.models import ProbeObservation
     return ProbeObservation.objects.filter(project_id=project_id, host=host.lower(), probe='wordpress-detect', kind='wordpress', outcome='found').exists()
+
+
+def _scanned_without_token(project_id, hosts):
+    """The hosts of ``hosts`` whose last WordPress scan state says their plugins and themes were not checked for want of a token."""
+    from cveFeed.models import ProbeObservation
+    rows = ProbeObservation.objects.filter(project_id=project_id, host__in=[h.lower() for h in hosts], probe='wpscan', kind='wordpress', product='WordPress')
+    return {host for host, evidence in rows.values_list('host', 'evidence') if (evidence or {}).get('vulnerability_data') in NO_TOKEN_TEXTS
+            or (evidence or {}).get('state') == 'needs_token'}
+
+
+def queue_after_token(project_ids):
+    """After a WPScan token is saved: every WordPress site of these projects whose plugins and themes were not checked for want of a token is
+    queued for the quick pass at once (``wpscan_quick``, one task per scan that last saw the site), and says so on its host. The sites are due
+    again whatever the ledger says (``run_wpscan`` drops them from its fresh set once there is a token). Returns how many sites were queued."""
+    by_scan = {}
+    for (project_id, host), rows in _wordpress_rows(list(project_ids)).items():
+        if not needs_token(state_of(rows)):
+            continue
+        sub = _latest_row(project_id, host)
+        if sub is None:
+            continue
+        by_scan.setdefault(sub.scan_history_id, (project_id, sub.target_domain_id, []))[2].append(host)
+    queued = 0
+    from cveFeed.tasks import wpscan_quick
+    for scan_id, (project_id, domain_id, hosts) in sorted(by_scan.items()):
+        try:
+            wpscan_quick.apply_async(args=[scan_id, sorted(hosts), 1], queue=QUEUE)
+        except Exception:  # noqa: BLE001 - the sites stay as they were: the next scan checks them, now that there is a token
+            logger.exception('could not queue the WordPress quick pass after a token was added for project %s', project_id)
+            continue
+        for host in hosts:  # still not checked until the pass runs: the host says both
+            record_state(project_id, domain_id, host, 'queued', TOKEN_ADDED, vulnerability_data=NO_TOKEN)
+        queued += len(hosts)
+    return queued
 
 
 def _hint(reason, token):

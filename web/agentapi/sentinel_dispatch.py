@@ -140,7 +140,7 @@ def _no_local(kind, why, waiting=False, note=True):
     ever take it, so queueing the hosts again would only repeat the wait; nor is a target a Sentinel refused as out of its scope (``note`` False)."""
     from cveFeed import license_safe, scanner_wait
     from cvengine.resources import ScannerUnavailable
-    if note and not (license_safe.enabled() and kind in license_safe.licensed_kinds()):  # a kind the install turns off never comes back: nothing waits for it
+    if note and kind not in license_safe.denied_kinds():  # a kind the install turns off comes back only with a token: nothing waits for it
         scanner_wait.noted(kind)
     raise ScannerUnavailable(kind, why, waiting=waiting)
 

@@ -1229,7 +1229,11 @@ const WP_STATE_LABELS = {
   scanned: "Scanned", detected: "WordPress detected, not scanned yet", candidate: "Signs of WordPress, not confirmed",
   blocked: "Blocked by the edge", failed: "Scan failed", waiting: "Waiting for the next scan", queued: "Queued, the scan runs on it in the background", unavailable: "Scan not available",
   not_wordpress: "Not WordPress", unreachable: "Site did not answer", redirected: "Redirects to another site", not_scannable: "Not scannable by WPScan",
+  needs_token: "Not checked yet",
 };
+// The words cveFeed.wpscan_scan.NO_TOKEN uses for a site whose plugins and themes were not checked because no WPScan token is set
+const WP_NO_TOKEN = "Not checked for WordPress plugin and theme vulnerabilities: no WPScan token yet";
+const WP_TOKEN_HELP = "An administrator can add a WPScan API token in Settings, API keys. This site is then checked by itself, with no new scan needed.";
 // The thorough pass asks the site for every plugin and theme the scanner knows (hours per site) after the quick pass, in the background, on a Sentinel.
 const WP_THOROUGH_LABELS = {
   pending: "Thorough pass queued (takes hours, runs in the background)", running: "Thorough pass running (takes hours)", done: "Thorough pass finished",
@@ -1254,6 +1258,7 @@ const wordpressCard = (h) => {
     if (st.thorough.reason) rows.push({ label: "Thorough pass note", value: st.thorough.reason });
   }
   box.append(kvBox(rows));
+  if (st.state === "needs_token" || st.vulnerability_data === WP_NO_TOKEN) box.append(el("p", "note", WP_TOKEN_HELP));
   const list = (title, items, withLatest) => {
     if (!items.length) return;
     box.append(el("h3", "sec", `${title} (${items.length})`));

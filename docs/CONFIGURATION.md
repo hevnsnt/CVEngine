@@ -249,8 +249,7 @@ Some tools and data sources cvENGINE uses are free for testing your own systems 
 
 | What | Why it is off | What happens |
 | :- | :- | :- |
-| WPScan (task kinds `wpscan` and `wpscan_thorough`) | The WPScan Public Source License needs a commercial license for managed or hosted use | Denied on every Sentinel, built-in and external, above every capability policy (shown as **Off on this hosted server**, source `hosted license`); allowing it is refused. The WordPress stage still detects WordPress and the Nuclei WordPress templates still run; it sends no WPScan task |
-| WPScan vulnerability database token | Its API needs an Enterprise plan for use in a service | Never sent with a task |
+| WPScan (task kinds `wpscan` and `wpscan_thorough`) | The WPScan Public Source License needs a commercial license for managed or hosted use | Runs only under a WPScan API token saved on the install (Settings, API keys, for a project or its organization). Until one is saved the kinds are denied on every Sentinel, built-in and external, above every capability policy (shown as **Off on this hosted server**, source `hosted license`), allowing them is refused, and each WordPress site says *Not checked for WordPress plugin and theme vulnerabilities: no WPScan token yet*. The WordPress stage still detects WordPress and the Nuclei WordPress templates still run. Once a token is saved the kinds are offered again, and a project sends WPScan tasks only when it or its organization has a token, with that token |
 | Shodan InternetDB | Free for non-commercial use only | Discovery leaves bbot's `shodan_idb` module out |
 | Internet Archive (Wayback) | Access is granted for scholarship and research | The server's CDX lookups stop and discovery leaves bbot's `wayback` module out |
 | Cloudflare Radar Zero Wire | CC BY-NC 4.0 | The feed is not read and email reports name no briefing, whatever the Reporting page switch says |
