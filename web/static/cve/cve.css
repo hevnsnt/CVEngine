@@ -363,6 +363,14 @@ a.cve-link{font-family:var(--mono)}
 .port{font:var(--fw-semi) var(--fs-1) var(--mono);padding:var(--s-1) var(--s-2);border-radius:var(--r-s);background:var(--surface);border:1px solid var(--line-2);color:var(--ink-2)}
 .cards{display:grid;gap:var(--s-3);grid-template-columns:1fr}
 .row-card{display:flex;flex-direction:column;gap:var(--s-1)}
+/* Administration, People: what a person can see (admin-people.js); one place per line, its organization or project count in small text */
+.scope-cell{display:flex;flex-direction:column;gap:var(--s-1);min-width:0}
+.scope-item{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:var(--s-2)}
+.scope-name{white-space:nowrap}
+.scope-item .note,.scope-more{font-size:var(--fs-1)}
+.scope-full{margin:var(--s-3) 0 var(--s-4);padding:var(--s-3) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.scope-full .scope-lead{margin:0 0 var(--s-1);font-weight:var(--fw-semi)}
+.scope-full .note{margin:0}
 .more-row{display:flex;justify-content:center;margin-top:var(--s-4)}
 .selbar{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap;padding:var(--s-2) var(--s-3);margin-bottom:var(--s-3);background:var(--ink);color:var(--on-ink);border-radius:var(--r);font-size:var(--fs-3);font-weight:var(--fw-semi)}
 .selbar .btn.ghost{background:transparent;color:var(--on-ink);border-color:color-mix(in srgb,var(--on-ink) 40%,transparent)}
@@ -392,6 +400,9 @@ a.cve-link{font-family:var(--mono)}
   .table td.full{display:block;text-align:left}
   .table td.full::before{display:none}
   .table .row-card{text-align:left}
+  .table td:has(> .scope-cell){align-items:flex-start}
+  .table .scope-cell{align-items:flex-end}
+  .table .scope-item{justify-content:flex-end}
   .table select{max-width:60%}
   .table td.sel{width:auto;justify-content:flex-start;padding:var(--s-2) 0}
   .table td.sel::before{display:none}

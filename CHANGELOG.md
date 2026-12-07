@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **Administration, People shows what each person can see.** A Scope column names the organizations (with how many projects) or projects (with their organization) each person can see, Everything for an App Admin, and an amber nothing yet for a person with no access; a Can see choice filters the list to one organization or project, the search also matches those names, and Manage lists every place at the top. An organization admin only ever sees the names of their own organizations.
+
 ### Fixed
 
 - **The weekly and monthly email says what each issue is and what to do, and calls only real vulnerabilities confirmed.** It opens with one sentence of what needs you (*2 things need you this week.*, or *Nothing needs you this week.*) and a short numbered list in the order to act, each item saying what it is, why it matters, what to do first with a link to the finding, and how sure cvENGINE is (reproduced by a check, observed directly, or likely from the version). Confirmed now means a check reproduced the flaw or cvENGINE observed it on a name the company runs, and it is not a setting: weak ciphers, old TLS versions and TLS renegotiation are grouped under *Settings to tidy up*, one line per fix, and a finding on a vendor's shared platform (a SaaS, PaaS, CDN or storage name) or on a bucket whose owner was only guessed is asked about under *Check whether these are yours*, never counted. One CVE stored as a match and a scanner finding on one host is one item, and the CVEs one upgrade fixes are one item. The subject, the headline, the list, the Overview's status sentence and the findings PDF (which opens with the same brief and calls a proven setting *Hygiene* and a vendor's finding *Check owner*) carry one count. *Since last week* splits real fixes from findings no longer seen because their host went away, and the tiles, the raw totals and the heat line are gone from the email. The first email after an update says what is new in cvENGINE, from a reviewed list backed by this changelog ([EMAIL.md](docs/EMAIL.md)).
