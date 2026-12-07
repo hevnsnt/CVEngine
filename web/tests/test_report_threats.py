@@ -479,6 +479,8 @@ class OnlyWhatAffectsTests(ThreatBase):
         proven = self.kev('CVE-2099-6041', cvss=7.2)
         self.hit(kev), self.hit(proven, template_result='vulnerable')
         body = call(self.org_admin, 'GET', '/api/v1/reporting/threats?project=acme-web')[1]
+        from django.core.cache import cache
+        cache.clear()  # the ranking is a shared snapshot of a few seconds: read the matches made above, not a copy from before them
         digest = report_digest.build(self.scope(), START, END, 'weekly', NOW)
         threats = overview._threats([self.web.pk], 'Acme Web', {self.web.pk: 'Acme Web'}, NOW)
         page = [(i['cve_ids'], i['host_total'], i['action']) for i in body['items']]
