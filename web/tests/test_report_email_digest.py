@@ -50,17 +50,16 @@ class StatusAndTileTests(Base):
         self.assertEqual((h['heat']['fire'], h['needs'], h['new_worth_a_look']), (0, 0, 0))
         self.assertGreaterEqual(h['new_findings'], 30)  # the raw count is there, but never a headline
         self.assertEqual(digest['status']['headline'], 'Nothing needs you right now.')
-        tiles = {t['label']: t for t in report_digest._tiles(digest)}
-        self.assertEqual(tiles['Needs attention']['value'], '0')
-        self.assertEqual(tiles['New issues worth a look']['value'], '0')
-        self.assertNotIn('Open findings', tiles)
-        self.assertEqual(report_digest.totals_line(digest), '30 lower-priority items are tracked in cvENGINE: 30 CVE matches and scanner findings.')
+        self.assertEqual(digest['brief_headline'], 'Nothing needs you this week.')
         self.assertTrue(report_digest.subject(digest).endswith(': nothing needs you'))
         pre = report_digest._preheader(digest)
-        self.assertIn('Nothing needs you right now', pre)
+        self.assertIn('Nothing needs you this week', pre)
         self.assertNotIn('fire', pre.lower())
         self.assertNotIn('30', pre)
-        self.assertEqual(report_digest.heat_line(digest)[0], {'heat': 'fire', 'text': 'No Fire', 'gloss': ''})
+        _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
+        for body in (text, html):
+            self.assertNotIn('items are tracked', body)
+            self.assertNotIn(' Ice', body)
 
     def test_the_status_sentence_is_the_overviews_own(self):
         digest = self.digest()
@@ -68,37 +67,21 @@ class StatusAndTileTests(Base):
         expected = overview.status_block(hosts, overview.host_counts(ranking), situations.last_scan(list(self.scope().ids)), END, None, None)
         self.assertEqual(digest['status']['headline'], expected['headline'])
 
-    def test_a_fire_shows_in_the_subject_and_the_tiles(self):
+    def test_the_subject_says_the_briefs_count_and_no_tiles_are_printed(self):
         digest = self.digest()
         self.assertEqual(digest['headline']['heat']['fire'], 1)
-        self.assertTrue(report_digest.subject(digest).endswith(': 1 on fire'))
-        self.assertGreaterEqual(digest['headline']['new_worth_a_look'], 1)
+        n = digest['brief']['counts']['needs']
+        self.assertGreaterEqual(n, 1)
+        self.assertTrue(report_digest.subject(digest).endswith(f": {n} thing{'' if n == 1 else 's'} need{'s' if n == 1 else ''} you"), report_digest.subject(digest))
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
         for body in (text, html):
-            self.assertIn('Hosts with open findings', body)
-            self.assertNotIn('Externally facing', body)
-            self.assertNotIn('Exposed hosts', body)
-        self.assertIn('1 Fire (needs action now). No Smoke. No Ice', text)
-
-    def test_the_hosts_delta_is_neutral_and_the_attention_delta_is_red_only_when_it_rises(self):
-        digest = self.digest()
-        digest['headline'].update({'exposed_hosts': 24, 'exposed_hosts_prev': 16, 'needs': 3, 'needs_prev': 1})
-        tiles = {t['label']: t for t in report_digest._tiles(digest)}
-        self.assertEqual((tiles['Hosts with open findings']['delta'], tiles['Hosts with open findings']['tone']), ('▲ 8 since last week', 'neutral'))
-        self.assertEqual(tiles['Needs attention']['tone'], 'bad')
-        digest['headline'].update({'exposed_hosts': 8, 'needs_prev': 5})
-        tiles = {t['label']: t for t in report_digest._tiles(digest)}
-        self.assertEqual((tiles['Hosts with open findings']['tone'], tiles['Needs attention']['tone']), ('neutral', 'good'))
-        _, _, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        cell = re.search(r'<div class="(\w+)"[^>]*>(▼ 8 since last week)</div>', html)
-        self.assertEqual(cell.group(1), 'soft')  # grey, not the red or green class
+            for gone in ('Hosts with open findings', 'Needs attention', 'Externally facing', 'Exposed hosts', 'Fire (needs action now)'):
+                self.assertNotIn(gone, body)
 
     def test_the_comparison_reads_the_snapshot_of_the_hosts_that_need_attention(self):
         StatsSnapshot.objects.create(project=self.web, date=(NOW - timedelta(days=9)).date(), hosts=1, exposed_hosts=3, open_findings={}, needs_hosts=0)
         h = self.digest()['headline']
         self.assertEqual((h['needs_prev'], h['needs']), (0, 1))
-        tiles = {t['label']: t for t in report_digest._tiles({**self.digest(), 'headline': h})}
-        self.assertEqual((tiles['Needs attention']['delta'], tiles['Needs attention']['tone']), ('▲ 1 since last week', 'bad'))
         StatsSnapshot.objects.all().update(needs_hosts=None)  # a day from before the figure was kept: no comparison, no invented one
         self.assertIsNone(self.digest()['headline']['needs_prev'])
 
@@ -132,8 +115,9 @@ class ThreatSectionTests(Base):
         self.assertEqual(digest['threats'], [])
         self.assertEqual(digest['threats_empty'], 'Nothing new this week affects your hosts.')  # one true sentence; nothing about what was checked and missed
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn('Nothing new this week affects your hosts.', html)
-        self.assertIn('Nothing new this week affects your hosts.', text)
+        # the email leads with what needs the reader: a week where nothing new reaches a host says nothing about it
+        self.assertNotIn('Nothing new this week affects your hosts.', html + text)
+        self.assertNotIn('reaches your hosts', html + text)
         self.assertNotIn('CVE-2099-6011', html + text)
         self.assertNotIn('Ghostware', html)
         self.assertNotIn('Version unknown', html)
@@ -153,9 +137,7 @@ class ThreatSectionTests(Base):
         self.assertEqual(item['fixed_in'], ['9.9.9'])
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
         self.assertIn('PHP: three critical flaws', html)
-        for cve in cves:
-            self.assertIn(cve.cve_id, text)
-        self.assertIn('Update PHP to 9.9.9 on these 2 hosts.', text)  # what to do, after the hosts and before the advisory's line
+        self.assertIn('Update PHP to 9.9.9 on these 2 hosts.', text)  # what to do, after the hosts
         self.assertLess(text.index('On 2 of your hosts'), text.index('Update PHP to 9.9.9'))
 
     def test_at_most_five_items_then_plus_n_more(self):
@@ -165,10 +147,10 @@ class ThreatSectionTests(Base):
         digest = self.digest()
         self.assertEqual((len(digest['threats']), digest['threats_more']), (5, 2))
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn('plus 2 more in cvENGINE', html)
-        self.assertIn('plus 2 more in cvENGINE: https://cve.example.org/cve/?project=acme-web', text)
-        self.assertEqual(html.count('class="threat box"'), 5)
-        self.assertIn('Acme Web: 7 new vulnerabilities affect your hosts.', report_digest._preheader(digest))
+        self.assertIn('And 2 more in cvENGINE', html)
+        self.assertIn('And 2 more in cvENGINE: https://cve.example.org/cve/?project=acme-web', text)
+        self.assertEqual(html.count('class="threat rule"'), len(digest['threats_new']))
+        self.assertTrue(report_digest._preheader(digest).startswith(f"Acme Web: {digest['brief_headline']}"))
 
     def test_each_item_names_up_to_five_hosts_with_their_project_then_plus_n_more_hosts(self):
         cve = self.product_cve('CVE-2099-6301', 'nginx')
@@ -180,11 +162,10 @@ class ThreatSectionTests(Base):
         self.assertEqual((len(item['hosts']), item['hosts_more'], item['hosts_total'], item['unknown']), (5, 3, 8, 1))
         self.assertTrue(all(h['project'] == 'Acme Web' for h in item['hosts']))
         _, text, html = report_digest.render(self.digest(), None, 'a@example.org', 'https://x/u/')
-        self.assertIn('+3 more hosts', html)
-        self.assertIn('Version unknown on 1 more host.', html)
-        self.assertRegex(html, r'h1\.acme\.test &middot; <span[^>]*>Acme Web</span>')
-        self.assertIn('    h1.acme.test - Acme Web\n', text)
-        self.assertIn('+3 more hosts', text)
+        for body in (text, html):
+            self.assertIn('On 8 of your hosts: ', body)
+            self.assertIn('h1.acme.test', body)
+            self.assertIn(' and 3 more.', body)
 
     def test_an_organization_report_names_each_hosts_own_project(self):
         cve = self.product_cve('CVE-2099-6401', 'tomcat')
@@ -233,18 +214,10 @@ class TopFindingTests(Base):
         row = rows[0]
         self.assertEqual((row['title'], row['count'], len(row['hosts']), row['more']), ('Dangling NS Records (NS records without SOA)', 7, 5, 2))
         self.assertEqual(row['hosts'], sorted(row['hosts']))
-        _, text, html = report_digest.render(self.digest(), None, 'a@example.org', 'https://x/u/')
-        self.assertIn('Dangling NS Records (NS records without SOA)', html)
-        self.assertIn(': 7 hosts</span>', html)
-        self.assertIn('+2 more</a>', html)
         # the row names five of seven hosts: its "+2 more" opens the Findings list holding all seven findings of the row
         more = row['more_link']
         self.assertIn('/cve/acme-web/vulns/?ids=', more)
         self.assertEqual(len(more.split('ids=')[1].split('&')[0].split(',')), 7)
-        self.assertIn(f'href="{more}"', html.replace('&amp;', '&'))
-        self.assertIn(f'+2 more: {more}', text)
-        self.assertIn('Dangling NS Records (NS records without SOA): 7 hosts\n  ns0.acme-web.test, ns1.acme-web.test', text)
-        self.assertNotIn('with known impact', html)
 
     def test_an_organization_report_groups_by_project_hottest_then_largest_first(self):
         self.quiet()
@@ -252,8 +225,6 @@ class TopFindingTests(Base):
         self.dangling(4, 'acme-api')
         rows = self.digest(org=True)['top_findings']
         self.assertEqual([(r['project'], r['count']) for r in rows], [('Acme API', 4), ('Acme Web', 2)])
-        _, _, html = report_digest.render(self.digest(org=True), None, 'a@example.org', 'https://x/u/')
-        self.assertIn(': 4 hosts in Acme API</span>', html)
 
     def test_a_single_finding_keeps_its_host_age_and_status_and_the_list_is_capped(self):
         self.quiet()

@@ -344,7 +344,7 @@ class EmailTests(SubBase, ThreatBase):
         self.assertEqual([t['source'] for t in digest['threats']], ['cve'])
         self.assertTrue(digest['threats_note'])
         self.assertEqual(digest['threats_empty'], '')
-        self.assertIn('1 new vulnerability affects your hosts', report_digest._preheader(digest))
+        self.assertTrue(report_digest._preheader(digest).startswith(f"Acme Web: {digest['brief_headline']}"))  # the email leads with the brief
 
 
 class RouteTests(ThreatBase):
@@ -437,7 +437,7 @@ class OnlyWhatAffectsTests(ThreatBase):
         self.assertEqual((status, body['items'], body['empty']), (200, [], 'Nothing new this week affects your hosts.'))
         digest = report_digest.build(self.scope(), START, END, 'weekly', NOW)
         self.assertEqual((digest['threats'], digest['threats_empty']), ([], body['empty']))
-        self.assertTrue(report_digest._preheader(digest).startswith('Acme Web: Nothing new this week affects your hosts.'))
+        self.assertTrue(report_digest._preheader(digest).startswith(f"Acme Web: {digest['brief_headline']}"))
         monthly = report_digest.build(self.scope(), START, END, 'monthly', NOW)
         self.assertEqual(monthly['threats_empty'], 'Nothing new this month affects your hosts.')
         threats = overview._threats([self.web.pk], 'Acme Web', {self.web.pk: 'Acme Web'}, NOW)
@@ -480,6 +480,10 @@ class OnlyWhatAffectsTests(ThreatBase):
         self.assertEqual([(g['cve_ids'], g['affected'], g['action']) for g in threats['groups']], page)
         self.assertEqual(body['empty'], '')
         _, text, html = report_digest.render(digest)
+        listed = ' '.join(i['what'] for i in digest['brief']['needs'])
+        self.assertIn('CVE-2099-6041', listed)  # the reproduced CVE is the brief's first item, so the threats section does not say it again
+        self.assertNotIn(['CVE-2099-6041'], [t['cve_ids'] for t in digest['threats_new']])
         for part in (text, html):
             self.assertNotIn('Drupal', part)
-            self.assertLess(part.index('www.acme.test'), part.index('Update nginx to 1.20.0'))
+            for t in digest['threats_new']:
+                self.assertLess(part.index('www.acme.test'), part.index(t['action']))

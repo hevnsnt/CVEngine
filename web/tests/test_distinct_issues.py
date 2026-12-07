@@ -191,23 +191,19 @@ class StatusTests(World):
 
 
 class EmailAndPdfTests(World):
-    def test_the_weekly_email_prints_the_issues_beside_the_open_findings(self):
+    def test_the_weekly_email_counts_one_item_per_fix_and_prints_no_inventory_line(self):
         scope = report_scope.resolve(self.ctx, project='di-p')
         start, end = NOW - timedelta(days=7), NOW + timedelta(minutes=5)
         digest = report_digest.build(scope, start, end, 'weekly', end)
         h = digest['headline']
-        self.assertEqual((h['open_findings'], h['open_issues']), (19, 7))
-        line = report_digest.issues_line(digest)
-        # the totals line just above gave the 19, so the issues line does not repeat it (the email said "1,246" twice)
-        self.assertEqual(line, 'They are 7 distinct issues. Version-only matches on the same product and version of one host are one fix, '
-                               'so they count as one issue.')
+        self.assertEqual((h['open_findings'], h['open_issues']), (19, 7))  # the figure stays for the Overview and the PDF
+        brief = digest['brief']
+        # the brief lists the CVE matches of one product and version of a host as one item, as the distinct issues count them
+        self.assertLessEqual(brief['counts']['needs'], h['open_issues'])
         _subject, text, html = report_digest.render(digest)
-        self.assertIn(line, text)
-        self.assertIn('They are 7 distinct issues.', html)
-        self.assertRegex(report_digest.totals_line(digest), r'^19 (lower-priority )?items are tracked in cvENGINE: ')
-        self.assertIn(report_digest.totals_line(digest), text)
-        self.assertEqual(report_digest.issues_line({'headline': {'open_findings': 0, 'open_issues': 0}}), '')
-        self.assertEqual(report_digest.issues_line({'headline': {'open_findings': 3}}), '')  # a digest from before the figure
+        for body in (text, html):
+            self.assertNotIn('distinct issues', body)
+            self.assertNotIn('items are tracked', body)
 
     def test_the_pdf_prints_the_issues_beside_its_counts(self):
         data = report_data.collect(self.project)

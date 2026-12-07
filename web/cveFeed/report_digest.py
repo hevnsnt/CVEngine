@@ -38,12 +38,9 @@ FINDING_HOSTS_SHOWN = 5  # host names listed under a grouped row
 THREATS_SHOWN = 5  # vulnerability items in the email; the rest are "plus N more"
 HOSTS_SHOWN = 5  # hosts named under a vulnerability item
 NEW_HOSTS_SHOWN = 5
-# the colours of the app's heat semantics (static/cve/cve.css), inlined because an email carries no stylesheet of ours
-HEAT_COLOURS = {'fire': '#b3261e', 'smoke': '#b9822a', 'ice': '#7a8594'}
 SOURCE_FIELD = {'cve': 'created_at', 'scanner': 'discovered_date', 'hygiene': 'first_seen'}  # when a finding of each kind first appeared
 EPOCH = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
 HASH_KIND = {'cve': 'match', 'scanner': 'vulnerability', 'hygiene': 'hygiene'}  # a finding's address on the Findings page
-HEAT_LINE_LABEL = 'CVE matches and scanner findings by heat'  # what the heat line counts (cveFeed.counts.HEAT_KINDS), printed beside it
 
 
 def _links(scope, base):
@@ -341,11 +338,6 @@ def _fixed(closed, start, end):
     return sum(how.values()), how
 
 
-def fixed_note(how):
-    """"54 found fixed by a later scan, 57 closed because the host was archived or went away": what the Fixed tile counts, in plain words; '' when nothing was fixed."""
-    return ', '.join(text.format(n=how[key]) for key, text in FIXED_HOW if how.get(key))
-
-
 def build(scope, start, end, cadence, now, tz='UTC', sub=None):
     """The digest of ``scope`` (an ``agentapi.report_scope.ReportScope``) for the period from ``start`` to ``end`` (aware datetimes). ``tz``: the
     zone the period and the "as of" line are written in. ``sub``: the ReportSubscription it is for (None for a preview of unsaved settings), which
@@ -430,20 +422,6 @@ def progress(how, hosts, projects, new_hosts, period_word='week'):
 
 
 # --- writing it ----------------------------------------------------------------------------------------------------------------
-
-def _delta(now, before, unit, rise='bad'):
-    """``(text, tone)`` for a figure: "▼ 4 since last week" and "▲ 3 since last week", a word as well as a colour so it reads without one. ``rise`` is the tone of a
-    rise: ``'bad'`` (red; a fall is green) for a figure that is better when lower, ``'neutral'`` (grey either way) for one that is not news either way, such as the
-    number of discovered hosts. Empty when there is nothing to compare with."""
-    if before is None:
-        return '', ''
-    diff = now - before
-    if diff == 0:
-        return f'no change since {unit}', 'flat'
-    if rise == 'neutral':
-        return (f'▼ {-diff} since {unit}' if diff < 0 else f'▲ {diff} since {unit}'), 'neutral'
-    return (f'▼ {-diff} since {unit}', 'good') if diff < 0 else (f'▲ {diff} since {unit}', 'bad')
-
 
 def _preheader(digest):
     """The first words the inbox shows after the subject: the brief's headline and its next sentence."""

@@ -145,7 +145,7 @@ def _attachment(scope, sub, now, whats_new=None):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = os.path.join(directory, secrets.token_hex(24) + '.' + sub.attach)
     try:
-        report_export.build_file(scope, 'findings', sub.attach, False, path, now, whats_new=whats_new)
+        report_export.build_file(scope, 'findings', sub.attach, False, path, now, **({'whats_new': whats_new} if whats_new else {}))
         size = os.path.getsize(path)
         if size > limit * 1024 * 1024:
             return None, {'state': 'too_large', 'kind': sub.attach, 'mb': f'{size / 1024 / 1024:.1f}', 'limit_mb': limit}, 'too_large', size

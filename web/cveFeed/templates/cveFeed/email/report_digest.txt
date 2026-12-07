@@ -32,7 +32,8 @@ NEW THIS {{ period_word|upper }} THAT REACHES YOUR HOSTS
 - {{ t.title }}
   On {{ t.hosts_total }} of your host{{ t.hosts_total|pluralize }}{% if t.proven %}, {{ t.proven }} confirmed by a check{% endif %}: {% for h in t.hosts %}{{ h.host }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if t.hosts_more %} and {{ t.hosts_more }} more{% endif %}.{% if t.action %} {{ t.action }}{% endif %}{% if t.link %}
   {{ t.link }}{% endif %}
-{% endfor %}{% if d.threats_note %}{{ d.threats_note }}
+{% endfor %}{% if d.threats_more %}And {{ d.threats_more }} more in cvENGINE: {{ d.links.overview }}
+{% endif %}{% if d.threats_note %}{{ d.threats_note }}
 {% endif %}{% endif %}
 SINCE LAST {{ period_word|upper }}
 {% for line in d.progress.lines %}{{ line }}

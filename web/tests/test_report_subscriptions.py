@@ -381,7 +381,7 @@ class MessageTests(SubBase):
         sub = self.make()
         report_digests.deliver_period(sub, NOW)
         html = mail.outbox[0].alternatives[0][0]
-        for needle in ('role="presentation"', 'max-width:600px', 'prefers-color-scheme:dark', '@media (max-width:620px)', 'At a glance', 'Top findings', 'New hosts', 'Hygiene'):
+        for needle in ('role="presentation"', 'max-width:600px', 'prefers-color-scheme:dark', '@media (max-width:620px)', 'need', 'Since last week'):
             self.assertIn(needle, html)
         for forbidden in ('<img', '<script', '<link', 'src="http', "url(http", '@import'):
             self.assertNotIn(forbidden, html)
@@ -392,10 +392,10 @@ class MessageTests(SubBase):
         sub = self.make()
         report_digests.deliver_period(sub, NOW)
         body = mail.outbox[0].body
-        self.assertIn('First report: no comparison yet', body)
-        self.assertIn('Needs attention:', body)
+        self.assertIn('1 thing needs you this week.', body)
+        self.assertIn('SINCE LAST WEEK', body)
+        self.assertNotIn('Needs attention:', body)
         self.assertNotIn('Open findings:', body)
-        self.assertIn('1 Fire (needs action now)', body)
         self.assertIn('/cve/acme-web/vulns/', body)
 
     def test_a_comparison_with_an_earlier_snapshot_says_up_or_down(self):
@@ -404,8 +404,9 @@ class MessageTests(SubBase):
         sub = self.make()
         report_digests.deliver_period(sub, NOW)
         body = mail.outbox[0].body
-        self.assertIn('since last week', body)
+        self.assertIn('SINCE LAST WEEK', body)  # what improved and what was watched, never a raw delta of an inventory figure
         self.assertNotIn('First report', body)
+        self.assertNotIn('\u25b2', body)
 
     def test_the_subject_and_the_threat_slot(self):
         start = NOW - timedelta(days=7)
@@ -414,14 +415,13 @@ class MessageTests(SubBase):
         subject = report_digest.subject(digest)
         self.assertTrue(subject.startswith('cvENGINE weekly report: Acme Web ('))
         self.assertLessEqual(len(subject), 120)
-        digest['threats'] = [{'source': 'zero_wire', 'title': 'A <b>briefing</b>', 'summary': 'Update now.', 'link': 'https://radar.cloudflare.com/zero-wire/x', 'badges': ['Cloudflare Zero Wire'],
+        digest['threats'] = digest['threats_new'] = [{'source': 'zero_wire', 'title': 'A <b>briefing</b>', 'summary': 'Update now.', 'link': 'https://radar.cloudflare.com/zero-wire/x', 'badges': ['Cloudflare Zero Wire'],
                               'cves': [], 'cve_ids': [], 'fixed_in': ['1.2.3'], 'hosts': [{'host': 'www.acme.test', 'project': 'Acme Web'}], 'hosts_more': 2, 'hosts_total': 3, 'unknown': 0,
                               'proven': 0, 'product': ''}]
         _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn("most important vulnerabilities", html)
+        self.assertIn("that reaches your hosts", html)
         self.assertIn('A &lt;b&gt;briefing&lt;/b&gt;', html)
-        self.assertIn('On 3 of your hosts', text)
-        self.assertIn('www.acme.test - Acme Web', text)
+        self.assertIn('On 3 of your hosts: www.acme.test and 2 more.', text)
 
 
 class AttachmentTests(SubBase):
@@ -578,7 +578,7 @@ class PreviewTests(SubBase):
         self.assertIn('sandbox', policy)
         self.assertIn("default-src 'none'", policy)
         self.assertEqual((response['X-Content-Type-Options'], response['Cache-Control']), ('nosniff', 'private, no-store'))
-        self.assertIn('At a glance', response.content.decode())
+        self.assertIn('Since last week', response.content.decode())
 
     def test_text_and_json_previews_give_the_subject_and_the_digest(self):
         sub = self.make()
