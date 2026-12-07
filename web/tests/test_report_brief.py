@@ -229,7 +229,7 @@ class WhatsNewTests(Scene):
         sub = self._sub()
         d = self.digest(sub=sub)
         self.assertEqual(d['version'], whats_new.current())
-        with mock.patch.object(report_digests, '_send'), mock.patch.object(report_digests, '_finish'), mock.patch.object(report_digests.mailer, 'ready', return_value=True):
+        with mock.patch.object(report_digests, '_send'), mock.patch.object(report_digests.mailer, 'ready', return_value=True):
             ReportSubscription.objects.filter(pk=sub.pk).update(next_run_at=END)
             sub.refresh_from_db()
             report_digests.deliver_period(sub, END)

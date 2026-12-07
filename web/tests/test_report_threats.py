@@ -313,23 +313,30 @@ class EmailTests(SubBase, ThreatBase):
         CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9, source='port')
         self.briefing(title='nginx <b>2root</b>', summary='Update <img src=x onerror=1> now.', cve_ids=[cve.cve_id])
         sub = self.make(next_run_at=NOW - timedelta(hours=1))
-        report_digests.deliver_period(sub, NOW)
+        real = report_digest.build
+
+        def build(*a, **kw):  # the numbered list names this CVE already, so the section would leave it out: show it, to check its escaping
+            d = real(*a, **kw)
+            return {**d, 'threats_new': d['threats']}
+        with mock.patch.object(report_digest, 'build', side_effect=build):
+            report_digests.deliver_period(sub, NOW)
         html, text = mail.outbox[0].alternatives[0][0], mail.outbox[0].body
-        self.assertIn('most important vulnerabilities', html)
+        self.assertIn('that reaches your hosts', html)
         self.assertIn('nginx &lt;b&gt;2root&lt;/b&gt;', html)
         self.assertNotIn('<img src=x', html)
         self.assertNotIn('<b>2root</b>', html)
-        self.assertIn('Cloudflare Zero Wire', html)
         self.assertIn('https://radar.cloudflare.com/zero-wire/nginx2root', html)
         self.assertIn('Zero Wire', text)
         self.assertIn('Cloudflare Radar Zero Wire (radar.cloudflare.com/zero-wire)', html)
         self.assertLess(len(html.encode()), 100_000)
 
-    def test_an_empty_period_still_shows_the_section(self):
+    def test_an_empty_period_says_nothing_about_it(self):
+        """The email leads with what needs the reader; a week where nothing new reaches a host spends no line on it (the Reporting tab and the
+        Overview still say the one sentence)."""
         sub = self.make(next_run_at=NOW - timedelta(hours=1))
         report_digests.deliver_period(sub, NOW)
-        self.assertIn('Nothing new this week affects your hosts.', mail.outbox[0].alternatives[0][0])
-        self.assertIn('Nothing new this week affects your hosts.', mail.outbox[0].body)
+        self.assertNotIn('Nothing new this week affects your hosts.', mail.outbox[0].alternatives[0][0])
+        self.assertNotIn('that reaches your hosts', mail.outbox[0].body.lower())
 
     def test_a_failure_in_the_section_never_stops_the_email(self):
         sub = self.make(next_run_at=NOW - timedelta(hours=1))
@@ -480,7 +487,7 @@ class OnlyWhatAffectsTests(ThreatBase):
         self.assertEqual([(g['cve_ids'], g['affected'], g['action']) for g in threats['groups']], page)
         self.assertEqual(body['empty'], '')
         _, text, html = report_digest.render(digest)
-        listed = ' '.join(i['what'] for i in digest['brief']['needs'])
+        listed = {c for i in digest['brief']['needs'] for c in i['cves']}
         self.assertIn('CVE-2099-6041', listed)  # the reproduced CVE is the brief's first item, so the threats section does not say it again
         self.assertNotIn(['CVE-2099-6041'], [t['cve_ids'] for t in digest['threats_new']])
         for part in (text, html):

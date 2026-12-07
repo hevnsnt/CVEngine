@@ -135,7 +135,8 @@ class ThreatSectionTests(Base):
         self.assertEqual(sorted(item['cve_ids']), sorted(c.cve_id for c in cves))
         self.assertEqual(item['hosts_total'], 2)
         self.assertEqual(item['fixed_in'], ['9.9.9'])
-        _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
+        self.assertEqual(digest['threats_new'], [])  # the numbered list already names these CVEs on both hosts: not said twice
+        _, text, html = report_digest.render({**digest, 'threats_new': digest['threats']}, None, 'a@example.org', 'https://x/u/')
         self.assertIn('PHP: three critical flaws', html)
         self.assertIn('Update PHP to 9.9.9 on these 2 hosts.', text)  # what to do, after the hosts
         self.assertLess(text.index('On 2 of your hosts'), text.index('Update PHP to 9.9.9'))
@@ -161,7 +162,11 @@ class ThreatSectionTests(Base):
         item = self.digest()['threats'][0]
         self.assertEqual((len(item['hosts']), item['hosts_more'], item['hosts_total'], item['unknown']), (5, 3, 8, 1))
         self.assertTrue(all(h['project'] == 'Acme Web' for h in item['hosts']))
-        _, text, html = report_digest.render(self.digest(), None, 'a@example.org', 'https://x/u/')
+        digest = self.digest()
+        # the brief already names this CVE on the hosts it lists, so the section does not say it a second time
+        self.assertIn('CVE-2099-6301', {c for i in digest['brief']['needs'] for c in i['cves']})
+        self.assertEqual(digest['threats_new'], [])
+        _, text, html = report_digest.render({**digest, 'threats_new': digest['threats']}, None, 'a@example.org', 'https://x/u/')
         for body in (text, html):
             self.assertIn('On 8 of your hosts: ', body)
             self.assertIn('h1.acme.test', body)

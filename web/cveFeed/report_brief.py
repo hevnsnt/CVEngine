@@ -200,7 +200,9 @@ def _describe(entry, g, base, slug, project, cve_text, vuln_text):
         label = situations.fix_label(lead)
         action = _sentence(text.get('remediation'), 130) or (f'{label} on {host}.' if label != 'See how to fix' else 'Open the finding for the fix.')
     return {'cls': entry['cls'], 'host': host, 'project': clean(project, 80), 'what': clean(what, 220), 'why': clean(why, 200), 'action': clean(action, 200),
-            'sure': sure, 'sure_text': clean(sure_text, 160), 'link': _link(base, slug, lead), 'kev': bool(lead.get('kev')), 'internal': bool(g.get('internal'))}
+            'sure': sure, 'sure_text': clean(sure_text, 160), 'link': _link(base, slug, lead), 'kev': bool(lead.get('kev')), 'internal': bool(g.get('internal')),
+            # every CVE the item covers (one upgrade fixes them all), so another list of the email does not name them again
+            'cves': sorted(set(entry['cves']) | {c.upper() for i in entry['members'] for c in _CVE.findall(i.get('title') or '')})}
 
 
 # ------------------------------------------------------------------------------------------------------------------------ settings and hygiene

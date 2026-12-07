@@ -375,7 +375,7 @@ def build(scope, start, end, cadence, now, tz='UTC', sub=None):
     brief = report_brief.build(scope.ids, base, ranking, org_slug=scope.org.slug if scope.kind == 'org' else None, as_of=local_end)
     brief_head, brief_sub = report_brief.headline(brief, period_word)
     new_hosts = _new_hosts(scope, start, end, base)
-    listed = {c.upper() for item in brief['needs'] for c in report_brief._CVE.findall(item['what'])}
+    listed = {c for item in brief['needs'] for c in item['cves']}
     return {
         'title': 'Monthly report' if monthly else 'Weekly report', 'cadence': cadence, 'scope_name': clean(scope.label, 120), 'scope_kind': scope.kind,
         'org_name': clean(scope.org.name if scope.kind == 'org' else (scope.project.org.name if scope.project.org_id else ''), 120),
