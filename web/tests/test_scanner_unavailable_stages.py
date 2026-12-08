@@ -367,7 +367,7 @@ class HostedLicenseSafeWpscanTests(WaitsMixin, RouteFixture, TestCase):
         self.assertNothingRecorded('wpscan')
 
 
-class NoLocalLicensedKindTests(SimpleTestCase):
+class NoLocalLicensedKindTests(TestCase):  # whether the kind comes back depends on a saved token (cveFeed.license_safe.denied_kinds)
     def noted(self, kind, env):
         from cveFeed import scanner_wait
         kinds = set()
@@ -387,6 +387,11 @@ class NoLocalLicensedKindTests(SimpleTestCase):
 
     def test_without_the_switch_wpscan_still_waits(self):
         self.assertEqual(self.noted('wpscan', {'CVENGINE_HOSTED_LICENSE_SAFE': ''}), {'wpscan'})
+
+    def test_with_a_saved_token_the_hosted_switch_waits_for_a_scanner_again(self):
+        from dashboard.models import ApiCredential, Org
+        ApiCredential.objects.create(org=Org.objects.create(name='W', slug='w-token'), service='wpscan', value={'api_key': 'k' * 43})
+        self.assertEqual(self.noted('wpscan', {'CVENGINE_HOSTED_LICENSE_SAFE': '1'}), {'wpscan'})
 
 
 class PerformanceReviewTests(SimpleTestCase):

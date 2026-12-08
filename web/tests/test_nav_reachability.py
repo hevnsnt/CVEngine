@@ -23,6 +23,7 @@ ALLOWED_UNLINKED = {
     'cve_host_screenshot': 'an image of a host, reached from the host page',
     'cve_host_rdp_screenshot': 'an image of a host, reached from the host page',
     'section:keys': 'legacy address that redirects to Settings, API keys',
+    'cve_wp_token_nudge': 'not a page: the POST target of the WordPress token reminder in the status strip (seen, hide for 30 days)',
 }
 # routes that are not pages: JSON endpoints
 NOT_PAGES = re.compile(r'^cve_api')

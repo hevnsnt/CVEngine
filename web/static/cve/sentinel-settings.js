@@ -201,7 +201,7 @@ export function kindNote(info) {
   const when = info.at ? `, ${ago(info.at)}` : "";
   if (state === "denied") {
     if (info.source === "hosted license")
-      return "Off on this hosted server (CVENGINE_HOSTED_LICENSE_SAFE): WPScan needs a commercial license for hosted use.";
+      return "Off on this hosted server (CVENGINE_HOSTED_LICENSE_SAFE) until a WPScan API token is saved in Settings, API keys.";
     if (info.source === "instance default")
       return `Denied by the instance default${info.by ? ` (set by ${info.by})` : ""}${when}.`;
     return `Denied${info.by ? ` by ${info.by}` : ""}${when}.`;

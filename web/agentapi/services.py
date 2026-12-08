@@ -4001,7 +4001,11 @@ def set_api_credential(ctx, slug, service, values):
     cred.save()
     from cveFeed.admin_api import audit
     audit(ctx.user, 'project.api_key.set', f'{project.slug}:{service}', org=project.org_id)
-    return {'service': service, 'scope': 'project'}
+    out = {'service': service, 'scope': 'project'}
+    from cveFeed import wp_token_nudge
+    if wp_token_nudge.is_token_service(service):  # the WordPress sites not checked for want of it are queued now
+        out['wordpress_sites_queued'] = wp_token_nudge.token_changed({project.pk}, saved=True)
+    return out
 
 
 def delete_api_credential(ctx, slug, service):
@@ -4012,6 +4016,9 @@ def delete_api_credential(ctx, slug, service):
     if removed:
         from cveFeed.admin_api import audit
         audit(ctx.user, 'project.api_key.remove', f'{project.slug}:{service}', org=project.org_id)
+        from cveFeed import wp_token_nudge
+        if wp_token_nudge.is_token_service(service):
+            wp_token_nudge.token_changed({project.pk}, saved=False)
     return {'deleted': True}
 
 
