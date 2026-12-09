@@ -478,6 +478,20 @@ def version_unknown(match):
     return is_version_unknown(match.evidence, match.version_in_range, getattr(match, 'template_result', ''), getattr(match, 'distro_status', ''))
 
 
+PATCH_FLAG = 'patch_level_unknown'  # a line or release read, only its patch level unknown (version_sources.PATCH_LEVEL_RUNTIMES, cveFeed.httpsys)
+
+
+def patch_level_unknown(match):
+    """Whether a version-unknown CVEMatch stands only on a patch level that cannot be read from outside (``evidence.patch_level_unknown``): the
+    product and its line were read from what it sends itself, so a hot CVE on it is likely, not merely kept for review (``threat.match_heat``)."""
+    return version_unknown(match) and evidence_flag(match.evidence, PATCH_FLAG)
+
+
+def patch_level_unknown_q(prefix=''):
+    """The database form of ``patch_level_unknown``."""
+    return version_unknown_q(prefix) & evidence_flag_q(PATCH_FLAG, prefix)
+
+
 def version_unknown_q(prefix=''):
     """The database form of ``is_version_unknown`` over CVEMatch rows (``prefix`` reaches the match from another model)."""
     from django.db.models import Q
