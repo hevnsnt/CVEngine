@@ -882,9 +882,23 @@ def _bounded(items):
 
 
 def line_possible(line, items):
-    """Whether a runtime line (``4.8``, ``26``) can be inside one of the CVE's ranges: either end of the line tested, or no bound decides."""
+    """Whether a runtime line (``4.8``, ``26``) can be inside one of the CVE's ranges: either end of the line tested, no bound decides, or a range
+    starts inside the line (a family line such as .NET Framework ``4``, which an X-AspNet-Version of 4.0.30319 states, holds the 4.8 range
+    whole, so neither of its ends is inside it)."""
     low, high = verdict(f'{line}.0', items)[0], verdict(f'{line}.99999', items)[0]
-    return low is not False or high is not False
+    if low is not False or high is not False:
+        return True
+    prefix = f'{line}.'
+    return any(str(rng.get('introduced') or '') == line or str(rng.get('introduced') or '').startswith(prefix)
+               for item in items for rng in (item.get('ranges') or []) if isinstance(rng, dict))
+
+
+# Runtimes Windows services in place: a .NET Framework line (4.x, 3.5) gets its fixes through Windows Update without its line changing, so an
+# outside check reads the line and never the patch level. A candidate on such a line, inferred from what the runtime itself sends (not a weak
+# presence), whose CVE is fixed by a build of that line, stands only on the patch level: ``evidence.patch_level_unknown``, which the heat reads as
+# likely when the CVE is on the KEV or has a public exploit (``threat.match_heat``), never fire or proof (rule: a version-only match is never an
+# emergency).
+PATCH_LEVEL_RUNTIMES = ('dotnet-framework',)
 
 
 def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidence=0.0, fix_lookup=None):
@@ -960,8 +974,12 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
                         note += f': affected only if the bundled {runtime.label} was not replaced'
                 elif possible:
                     note = f'the line read, {_text(runtime, possible[0])}, can be inside the affected range'
+                patch_only = bool(key in PATCH_LEVEL_RUNTIMES and possible and any(r[2] == 'inferred' for r in possible))
+                if patch_only:
+                    note = (f'the line read, {_text(runtime, possible[0])}, is serviced in place by Windows Update: only the patch level, which '
+                            'cannot be read from outside, decides')
                 evidence = {**base, 'runtime_unknown': True, 'raw_version': '', **({'runtime_note': note} if note else {}),
-                            **({'unbounded': True} if not bounded else {})}
+                            **({'unbounded': True} if not bounded else {}), **({'patch_level_unknown': True} if patch_only else {})}
                 row = _row(cve, subdomain, scan_history, runtime.label, '', None, confidence, evidence)
             if row is None or row['confidence'] < min_confidence or row['confidence'] <= 0.0:
                 continue

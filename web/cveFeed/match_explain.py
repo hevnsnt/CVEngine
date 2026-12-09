@@ -377,8 +377,13 @@ def _runtime_assessment(match):
         why = (f'What an outside check could not see: which {label} release this host runs. The application on it runs on {label}, but nothing '
                'that answers from outside stated the exact release' + (f'; what is known: {", ".join(known)}' if known else '') + '.'
                + (f' {note[:1].upper() + note[1:]}.' if note else '')
-               + f' Whether {cve_id} applies depends only on that release, which the host owner can read in a minute with the commands below. '
-               'Not confirmed, and it never raises the host\'s heat on its own.')
+               + f' Whether {cve_id} applies depends only on that release, which the host owner can read in a minute with the commands below. ')
+        if ev.get('patch_level_unknown'):
+            why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE on the KEV list or with a public exploit shows '
+                    'as likely on this host until its update history shows the fix: compare the installed updates (Get-HotFix) with the update '
+                    'Microsoft\'s Security Update Guide names for its Windows release, then close the match as fixed, quoting it.')
+        else:
+            why += 'Not confirmed, and it never raises the host\'s heat on its own.'
         return 'runtime_unknown', NOT_CONFIRMED, why
     reading = _plain(ev.get('reading'), 120)
     return ('runtime_version', NOT_CONFIRMED, f'The host stated its {label} release{": " + reading if reading else ""}. That is a version, not a '
