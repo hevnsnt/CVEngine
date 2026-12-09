@@ -194,3 +194,15 @@ class CorrelationTests(HttpSysFixture, TestCase):
         self.assertIn('HTTP/2 or HTTP/3', texts)
         for step in explained['steps']:
             self.assertNotIn('web.rt.test', step['command'])
+
+    def test_a_name_on_a_vendors_service_is_the_vendors_to_patch(self):
+        row = cve()
+        scan, sub = self.iis(product='', version='', scripts={'http-headers': '  Server: Microsoft-HTTPAPI/2.0\n'}, name='mail.rt.test')
+        sub.cname = 'mail.rt.test.mail.protection.outlook.com'
+        sub.save(update_fields=['cname'])
+        self.assertEqual(httpsys.vendor_service(sub), 'Microsoft 365')
+        self.assertEqual(self.correlate(scan, row), [])
+        sub.cname, sub.is_cdn, sub.cdn_name = '', True, 'Imperva'
+        sub.save(update_fields=['cname', 'is_cdn', 'cdn_name'])
+        self.assertEqual(httpsys.vendor_service(sub), '')  # a CDN in front of the company's own server: still theirs
+        self.assertEqual(len(self.correlate(scan, row)), 1)

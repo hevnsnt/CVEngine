@@ -147,6 +147,15 @@ def sightings(sub, ports=None):
     return unique
 
 
+def vendor_service(sub):
+    """The vendor when ``sub`` is a name on a vendor's own service (``hosting.classify`` kind saas, paas or storage: a mail name pointed at
+    Microsoft 365, an Azure App Service site), else ''. A CDN in front of the company's own server is not one: the origin is still theirs."""
+    from cveFeed import hosting
+    info = hosting.classify(name=sub.name, cname=getattr(sub, 'cname', '') or '', webserver=getattr(sub, 'webserver', '') or '',
+                            cdn_name=getattr(sub, 'cdn_name', '') or '', is_cdn=bool(getattr(sub, 'is_cdn', False)))
+    return info['provider'] if info['kind'] in ('saas', 'paas', 'storage') else ''
+
+
 def candidate_releases(sub, seen):
     """``(entries, basis)``: the Windows releases the host can run, from its exact release reading when it has one (``windows_builds``), else
     from the IIS versions it shows; ``(None, basis)`` when only HTTP.sys itself shows (any Windows release)."""
@@ -251,6 +260,8 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
     pool = httpsys_cves(cve_by_id)
     if not pool:
         return 0
+    if vendor_service(subdomain):
+        return 0  # a name on a vendor's own service (Microsoft 365, a PaaS): its HTTP.sys is the vendor's to patch, never the company's
     seen = sightings(subdomain)
     if not seen:
         return 0
