@@ -158,6 +158,32 @@ const section = (title, ...kids) => {
   return s;
 };
 
+// How cvENGINE checks this CVE (cve_explorer.coverage): a visible state, so a CVE no check from outside can decide never reads as a silent zero.
+const COVERAGE_TITLE = {
+  check: "Checked by an approved check",
+  decidable: "Decidable from outside",
+  outside_limit: "Cannot be decided from outside",
+  unknown: "Not assessed yet",
+};
+
+function coverageView(c) {
+  const kids = [el("p", `cvx-cov ${c.state}`, null)];
+  kids[0].append(el("b", "", COVERAGE_TITLE[c.state] || c.state), document.createTextNode(` ${c.why || ""}`));
+  if (c.hosts_note) kids.push(el("p", "note", c.hosts_note));
+  if (c.needs && c.needs.length) {
+    const ul = el("ul", "cvx-needs");
+    c.needs.forEach((n) => ul.append(el("li", "", n)));
+    kids.push(ul);
+  }
+  if (c.drafted) {
+    const when = c.drafted.at ? ` on ${fmtDay(c.drafted.at)}` : "";
+    kids.push(el("p", "note", `Last AI-written check${when}: ${c.drafted.status}${c.drafted.reason ? ` (${c.drafted.reason})` : ""}.`));
+  } else if (c.draft_note) {
+    kids.push(el("p", "note", c.draft_note));
+  }
+  return section("How cvENGINE checks it", ...kids);
+}
+
 function detailView(d) {
   const box = el("div");
   const head = el("div", "cvx-dtop");
@@ -190,6 +216,7 @@ function detailView(d) {
     affected.append(li);
   });
   box.append(section("Affected", d.affected.length ? affected : el("p", "note", "The record names no affected product yet.")));
+  if (d.coverage) box.append(coverageView(d.coverage));
   const hosts = el("ul", "cvx-hosts");
   d.hosts.forEach((h) => {
     const li = el("li", "", null, { "data-heat": h.heat });
