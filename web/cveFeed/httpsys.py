@@ -6,7 +6,7 @@ answers through it when what the scans already stored says so:
 
   * a Server header ``Microsoft-IIS/<version>`` or ``Microsoft-HTTPAPI/<version>`` (the host's stored Server header, a port's stored
     http-headers script output);
-  * nmap's product for the port: ``Microsoft IIS httpd`` (with its version) or ``Microsoft HTTPAPI httpd``;
+  * the port scan's product name for the port: ``Microsoft IIS httpd`` (with its version) or ``Microsoft HTTPAPI httpd``;
   * a technology named IIS (``Microsoft IIS:10.0``, ``IIS:8.5``).
 
 What it means. IIS ships with Windows and its version names a range of Windows releases (``IIS_RELEASES``: IIS 10.0 is Windows Server 2016 and
@@ -77,7 +77,7 @@ PROTOCOL_NEEDS = {
 }
 
 _SERVER = re.compile(r'\bMicrosoft-(IIS|HTTPAPI)/(\d{1,2}\.\d{1,2})\b', re.IGNORECASE)
-_NMAP = re.compile(r'^Microsoft (IIS|HTTPAPI) httpd\b', re.IGNORECASE)
+_SCANNED = re.compile(r'^Microsoft (IIS|HTTPAPI) httpd\b', re.IGNORECASE)
 _TECH = re.compile(r'^(?:Microsoft[ -]?)?(IIS)(?:\s*[: ]\s*(\d{1,2}\.\d{1,2}))?$', re.IGNORECASE)
 _VERSION = re.compile(r'^(\d{1,2}\.\d{1,2})')
 
@@ -119,10 +119,10 @@ def sightings(sub, ports=None):
         if (port.state or 'open') not in ('', 'open'):
             continue
         product = str(port.product or '')
-        nmap = _NMAP.match(product)
-        if nmap:
+        scanned = _SCANNED.match(product)
+        if scanned:
             version = _VERSION.match(str(port.version or ''))
-            out.append({'kind': nmap.group(1).upper(), 'version': version.group(1) if version else '', 'port': port.number,
+            out.append({'kind': scanned.group(1).upper(), 'version': version.group(1) if version else '', 'port': port.number,
                         'said': f'port {port.number}: {product[:60]}{(" " + str(port.version)[:20]) if port.version else ""}'})
         scripts = ((port.extra or {}).get('scripts') or {}) if isinstance(port.extra, dict) else {}
         text = str(scripts.get('http-headers') or '') if isinstance(scripts, dict) else ''

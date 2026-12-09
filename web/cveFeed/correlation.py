@@ -2475,7 +2475,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     edge_builds.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     # The Windows release an NTLM challenge states (cveFeed.windows_builds): the release is known, its update revision is not, so a KEV or
     # critical network CVE whose own record names the release and whose range covers it is a needs-validation candidate, never a version in range.
-    # A web server answering through HTTP.sys (cveFeed.httpsys: an IIS or HTTPAPI Server header, nmap's IIS product): a network CVE whose words
+    # A web server answering through HTTP.sys (cveFeed.httpsys: an IIS or HTTPAPI Server header, the port scan's IIS product name): a network CVE whose words
     # name HTTP.sys and whose record names a Windows release the host can run is a needs-validation candidate (the same release-known,
     # patch-unknown match), with the HTTP/2 exposure a write-up names. Before the NTLM candidates: it says which component is reached.
     from cveFeed import httpsys

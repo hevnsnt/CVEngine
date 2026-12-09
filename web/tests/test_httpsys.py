@@ -108,8 +108,10 @@ class CorrelationTests(HttpSysFixture, TestCase):
         self.assertIn('offers HTTP/2 (ALPN h2) on port 443', ev['exposure']['why'])
         self.assertEqual(match.confidence, httpsys.UNKNOWN_CONFIDENCE + 0.05)
         self.assertIsNone(match.version_in_range)
-        self.assertTrue(match_policy.version_unknown(match))
-        self.assertEqual(threat.match_heat(match), threat.ICE)
+        self.assertTrue(match_policy.version_unknown(match) and match_policy.patch_level_unknown(match))
+        self.assertEqual(threat.match_heat(match), threat.SMOKE)  # likely on the KEV list: the patch level alone is unknown, never fire
+        rank = CVEMatch.objects.filter(pk=match.pk).annotate(r=threat.match_heat_rank_expr()).values_list('r', flat=True).get()
+        self.assertEqual(rank, threat.HEAT_RANK[threat.SMOKE])
         self.assertFalse(match_policy.has_hard_evidence(match.source, ev))
         ready, _waiting = emergency_rule.items([self.project.pk], matches=[match.pk])
         self.assertEqual(ready, {})  # a guess that cannot become proof is never an emergency
