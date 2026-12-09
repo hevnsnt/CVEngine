@@ -24,7 +24,9 @@ when all of these hold:
     (``windows_builds.covers``, the update revision free).
 
 The match has the Windows release candidates' source (``windows``) and their flag (``evidence.windows_patch_unknown``), so it is read as version
-unknown everywhere: needs validation, never fire, never validated or triaged automatically. It is never ``version_in_range``. The explanation and
+unknown everywhere: needs validation, never fire, never validated or triaged automatically. It is never ``version_in_range``. It also carries
+``evidence.patch_level_unknown``: the component and its Windows family are read from what the server sends itself, only the patch level is not,
+so a CVE on the KEV list or with a public exploit shows as likely (smoke), never fire, proof or an emergency (``threat.match_heat``). The explanation and
 the confirmation guide name what was read (the header and the port) and the commands that read the update revision on the host.
 
 HTTP/2 exposure. Some HTTP.sys flaws are reached only through one protocol, and the CVE record may not say so while the vendor's or the
@@ -283,7 +285,7 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
         if confidence < min_confidence:
             continue
         fixed_build = fixed[0]['fixed_build'] if single and fixed else ''
-        evidence = {'source': windows_builds.MATCH_SOURCE, FLAG: True, 'raw_version': '',
+        evidence = {'source': windows_builds.MATCH_SOURCE, FLAG: True, 'patch_level_unknown': True, 'raw_version': '',
                     'release': names[0] if single else ' or '.join(names[:4]), 'build': entry['build'] if single else '',
                     'windows': {'line': entry['line'] if single else '', 'candidates': names[:8], 'ambiguous': not single, 'basis': basis,
                                 'sources': [], 'end_of_support': '', 'esu_until': '', 'lifecycle': ''},

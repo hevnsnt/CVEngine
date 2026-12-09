@@ -518,6 +518,32 @@ Settling it. The explanation (`match_explain`) and the guide (`confirm_guide`) g
 
 After an update the upgrade backfill `backfill_windows_builds` reads the stored script output of every current host that has any, stores the readings and correlates those hosts against the stored Windows CVEs.
 
+### Windows HTTP.sys from the web server
+
+`cveFeed/httpsys.py`. HTTP.sys is the Windows kernel HTTP driver under IIS and every HTTP Server API application. A host answers through it when
+what the scans already stored says so: a `Server` header `Microsoft-IIS/<version>` or `Microsoft-HTTPAPI/<version>` (the host's own, or a port's
+`http-headers` output), nmap's product `Microsoft IIS httpd` or `Microsoft HTTPAPI httpd`, or an IIS technology. Nothing is sent for it. The IIS
+version names the Windows releases it ships with (10.0: Windows Server 2016 and later, Windows 10 and later; 8.5: Windows Server 2012 R2 or 8.1;
+8.0: 2012 or 8; 7.5: 2008 R2 or 7); `Microsoft-HTTPAPI/2.0` alone names none, and an NTLM release reading of the same host
+([Windows release from NTLM](#windows-release-from-ntlm)) narrows it to that release.
+
+A CVE whose own words name HTTP.sys ("HTTP.sys", or Microsoft's "HTTP Protocol Stack"), reachable over the network without user interaction,
+whose record names a Windows release the host can run with a range that covers it, is a candidate: source `windows`, `evidence.windows_patch_unknown`
+and `evidence.patch_level_unknown`, `limit` `httpsys`, the releases it can be (`windows.candidates`) and each one's fixed build (`fixed_builds`).
+Unlike the NTLM candidates it needs no KEV or critical rating: the component itself answers. It is version unknown (needs validation, never fire,
+never an emergency); a CVE on the KEV list or with a public exploit is likely (smoke). The explanation gives the commands that read the update
+revision and the fixed build of each release.
+
+Exposure. For an HTTP.sys flaw whose record does not say which protocol reaches it but whose write-up does (`httpsys.PROTOCOL_NEEDS`: the HTTP/2
+range over-read, CVE-2026-145705, is reached only over HTTP/2 or HTTP/3), the host's fresh HTTP/2 reading (ALPN, the `http2` service feature) is
+read: `yes` on the host itself (not an edge in front of it) makes the match "exposed until the update is installed" (`evidence.exposure`, confidence
+up by 0.05) and the explanation names the stopgap (turn off HTTP/2 and HTTP/3 in HTTP.sys). A `no` never rules it out: HTTP/3 reaches the same code
+and is not read.
+
+No probe of that flaw is sent. Showing it would take the two-range HTTP/2 request, and that request makes HTTP.sys send bytes from past the end of a
+cached file (memory of the worker process, which can hold other users' pages and configuration files) and, for an HTTP Server API application
+served from the kernel cache, stops the machine with a bug check. A check that reads a server's memory or can stop it is not a read-only check.
+
 ### TLS audit
 
 [testssl.sh](https://testssl.sh) (GPLv2, run as a separate program) tests what a handshake cannot show: the protocols and cipher categories a server offers, forward secrecy, renegotiation and the TLS vulnerabilities that have names (Heartbleed, CCS injection, ROBOT, POODLE, FREAK, DROWN, Logjam, SWEET32, Ticketbleed, RC4, CRIME, Winshock, BEAST, Lucky13, BREACH). It is a slow background sweep, never part of a scan: `testssl_sweep` runs daily at 02:20 UTC on its own `testssl_queue`, tests one port at a time (about a minute each), the longest-waiting first, at most 40 per run (`CVENGINE_TESTSSL_MAX_TARGETS`), one sweep at a time, and stops while scanning is paused. A target is retested after 14 days (`CVENGINE_TTL_TESTSSL`); one that could not be tested is asked again after three days.
