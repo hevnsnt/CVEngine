@@ -178,9 +178,10 @@ class DotnetFrontTests(DotnetFixture, TestCase):
 
 class MigrationTests(Fronts, TestCase):
     def test_the_update_marks_the_cves_of_open_windows_and_patch_level_candidates_for_recorrelation(self):
-        row, other = bleed(), bleed(cve_id='CVE-2026-90104')
+        row = bleed()
         scan, sub = self.host(address='203.0.113.56', ports=((443, 'https', 'Microsoft IIS httpd', '10.0', {}),))
         self.correlate(scan, row)
+        other = bleed(cve_id='CVE-2026-90104')
         CVEMatch.objects.create(cve_entry=other, subdomain=sub, source='windows', matched_product='Windows HTTP.sys', confidence=0.0,
                                 ai_verdict='not_affected', evidence={})  # already closed: nothing to judge again
         CVEEntry.objects.update(needs_recorrelation=False)
