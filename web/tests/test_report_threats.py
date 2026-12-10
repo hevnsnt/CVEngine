@@ -307,11 +307,51 @@ class BriefingTests(ThreatBase):
         self.assertEqual(report_threats.top(self.scope(), START, END)[0], [])
 
 
+class CveTieTests(ThreatBase):
+    """A threat names each CVE with cvENGINE's own words, never a feed's filler, and a match a person closed drops out of it."""
+
+    def test_filler_is_never_the_sentence(self):
+        self.assertEqual(report_threats.plain_text('Prioritize patching.'), '')
+        self.assertEqual(report_threats.plain_text('Prioritize patching. Patch immediately.'), '')
+        self.assertEqual(report_threats.plain_text('Prioritize patching. A crafted request runs code as the site.'), 'A crafted request runs code as the site.')
+        self.assertEqual(report_threats.plain_text('A stored summary.'), 'A stored summary.')
+
+    def test_a_briefing_of_only_filler_has_no_text_and_names_its_cve(self):
+        cve = self.kev('CVE-2099-3401')
+        cve.summary = 'Prioritize patching.'
+        cve.title = 'Example Server remote code execution'
+        cve.original_description = 'A crafted request to Example Server runs code as the service account.'
+        cve.save()
+        CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9, source='port')
+        self.briefing(summary='Prioritize patching.', cve_ids=[cve.cve_id])
+        (e,) = report_threats.top(self.scope(), START, END)[0]
+        self.assertEqual((e['summary'], e['detail']), ('', ''))
+        (c,) = e['cves']
+        self.assertEqual((c['id'], c['title']), ('CVE-2099-3401', 'Example Server remote code execution'))
+        self.assertEqual(c['sentence'], 'A crafted request to Example Server runs code as the service account.')
+        self.assertNotIn('Prioritize', str(e))
+
+    def test_each_host_carries_its_match_ids_and_a_closed_match_drops_out(self):
+        cve = self.kev('CVE-2099-3402')
+        m = CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, matched_product='nginx', matched_version='', version_in_range=None, confidence=.5,
+                                    source='windows', evidence={'source': 'windows', 'windows_patch_unknown': True, 'patch_level_unknown': True})
+        (e,) = report_threats.top(self.scope(), START, END, keep_hosts=True)[0]
+        (detail,) = e['_per_cve']['CVE-2099-3402'].values()
+        self.assertEqual(detail['ids'], [m.pk])
+        self.assertTrue(detail['likely'] and detail['patch_unknown'] and detail['microsoft'])
+        self.assertNotIn('_per_cve', report_threats.top(self.scope(), START, END)[0][0])  # internal unless asked for
+        m.remediation_status, m.remediation_note = 'fixed', 'UBR read on the host is above the fixed build'
+        m.save()
+        self.assertEqual(report_threats.top(self.scope(), START, END)[0], [])
+
+
 class EmailTests(SubBase, ThreatBase):
     def test_the_email_names_a_briefing_with_its_text_escaped(self):
         cve = self.kev('CVE-2099-3301')  # a briefing is listed only when it reaches a host: this one names a CVE that matches www.acme.test
         CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9, source='port')
-        self.briefing(title='nginx <b>2root</b>', summary='Update <img src=x onerror=1> now.', cve_ids=[cve.cve_id])
+        cve.title = 'nginx <b>2root</b>'
+        cve.save()
+        self.briefing(title='nginx briefing', summary='Update <img src=x onerror=1> now.', cve_ids=[cve.cve_id])
         sub = self.make(next_run_at=NOW - timedelta(hours=1))
         real = report_digest.build
 
@@ -329,6 +369,11 @@ class EmailTests(SubBase, ThreatBase):
         self.assertIn('Zero Wire', text)
         self.assertIn('Cloudflare Radar Zero Wire (radar.cloudflare.com/zero-wire)', html)
         self.assertLess(len(html.encode()), 100_000)
+        # the item names its CVE (a link to the CVE page) with the CVE's own title, and every host is a link to its page
+        self.assertIn('/cve/cves/?id=CVE-2099-3301', html)
+        self.assertIn('CVE-2099-3301: nginx &lt;b&gt;2root&lt;/b&gt;', html)
+        self.assertRegex(html, r'<a href="[^"]*/cve/acme-web/hosts/\?host=www\.acme\.test"[^>]*>www\.acme\.test</a>')
+        self.assertIn('Read the Zero Wire briefing', html)
 
     def test_an_empty_period_says_nothing_about_it(self):
         """The email leads with what needs the reader; a week where nothing new reaches a host spends no line on it (the Reporting tab and the

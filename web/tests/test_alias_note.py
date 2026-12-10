@@ -391,7 +391,8 @@ class ReportTests(Base):
 		single = report_data.collect(self.p1, host='cam.lab.test')
 		self.assertEqual((single['host_alias'], single['host_note'], single['host']), ('Door camera', 'firmware 2.1', 'cam.lab.test'))
 		page = report_pdf.build_html(single)
-		self.assertIn('cam.lab.test (Door camera)', page)
+		self.assertRegex(page, r'cam\.lab\.test(</a>)? \(Door camera\)')
+		self.assertIn('/cve/an-p1/hosts/?host=cam.lab.test', page)  # the host is a link to its page
 		self.assertIn('firmware 2.1', page)
 
 	def test_markup_in_the_alias_and_note_reaches_the_report_as_inert_text(self):

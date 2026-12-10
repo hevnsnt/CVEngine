@@ -1011,6 +1011,21 @@ _HEAT_RANK = {'fire': 3, 'smoke': 2, 'ice': 1}
 MAX_GROUP_CVES = 200  # the most CVEs one command names (a host past it settles the rest after the first ones are closed)
 
 
+def _one_per_cve(rows):
+    """``rows`` (sorted) with one entry per CVE: the first row of each CVE, given ``match_ids`` (every match of that CVE the group settles, on any
+    copy of the host or from any source) and ``matches`` (how many). A CVE is one line of the plan however many rows hold it."""
+    out, at = [], {}
+    for r in rows:
+        if r['cve_id'] in at:
+            first = out[at[r['cve_id']]]
+            first['match_ids'].append(r['match_id'])
+            first['matches'] += 1
+            continue
+        at[r['cve_id']] = len(out)
+        out.append({**r, 'match_ids': [r['match_id']], 'matches': 1})
+    return out
+
+
 def validate_plan(matches, hint='', heat_of=None):
     """The short list of commands for a host's owner that settles the most of its open ``matches``: one group per package that decides them
     ("Is the installed httpd package patched?"), each with its steps and the matches it resolves, ordered exploited (KEV) first, then by heat,
@@ -1063,7 +1078,7 @@ def validate_plan(matches, hint='', heat_of=None):
                               'product': _LABELS.get(key, ''), 'source': m.source})
     out = []
     for (family, package), g in groups.items():
-        rows = sorted(g['rows'], key=lambda r: (not r['kev'], -_HEAT_RANK.get(r['heat'], 0), r['cve_id'], r['match_id']))
+        rows = _one_per_cve(sorted(g['rows'], key=lambda r: (not r['kev'], -_HEAT_RANK.get(r['heat'], 0), r['cve_id'], r['match_id'])))
         cves = sorted({r['cve_id'] for r in rows}, key=lambda c: (not any(r['kev'] for r in rows if r['cve_id'] == c), c))
         if g.get('runtime') is not None:
             question = runtime_question(g['runtime'])

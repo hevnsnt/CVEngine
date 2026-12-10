@@ -38,13 +38,47 @@ export function shownResolves(resolves, max = 12) {
 
 export const matchHref = (project, id) => `/cve/${encodeURIComponent(project)}/matches/#${encodeURIComponent(String(id))}`;
 
-// The line above the host plan: how many questions settle how many open matches, and who can answer them.
+// One entry per CVE, whatever copies or sources held it (the server sends them so; an older answer may not): the first row of each CVE, with
+// every match id of that CVE in ``match_ids``.
+export function onePerCve(resolves) {
+  const out = [];
+  const at = new Map();
+  (Array.isArray(resolves) ? resolves : []).forEach((r) => {
+    if (!r || !r.cve_id) return;
+    const ids = Array.isArray(r.match_ids) ? r.match_ids : r.match_id != null ? [r.match_id] : [];
+    if (at.has(r.cve_id)) {
+      const first = out[at.get(r.cve_id)];
+      ids.forEach((id) => { if (!first.match_ids.includes(id)) first.match_ids.push(id); });
+      first.kev = first.kev || Boolean(r.kev);
+      return;
+    }
+    at.set(r.cve_id, out.length);
+    out.push({ ...r, match_ids: [...ids] });
+  });
+  return out;
+}
+
+// Every match id one question settles, each once: what its close buttons send.
+export const planMatchIds = (group) => [...new Set(onePerCve((group || {}).resolves).flatMap((r) => r.match_ids))];
+
+// A CVE's own page (the CVE explorer opened on it).
+export const cveHref = (cveId) => `/cve/cves/?id=${encodeURIComponent(String(cveId))}`;
+
+// How many distinct CVEs the plan settles (a CVE held by two rows of the host is one).
+export function planCves(plan) {
+  const ids = new Set();
+  (Array.isArray(plan) ? plan : []).forEach((g) => onePerCve(g && g.resolves).forEach((r) => ids.add(r.cve_id)));
+  return ids.size;
+}
+
+// The line above the host plan: how many questions settle the open matches of how many CVEs, and who can answer them.
 export function planIntro(plan, host) {
   const groups = Array.isArray(plan) ? plan : [];
-  const matches = groups.reduce((n, g) => n + (Number(g.count) || 0), 0);
   if (!groups.length) return "";
+  const counted = planCves(groups);
+  const cves = counted || groups.reduce((n, g) => n + (Number(g.count) || 0), 0);
   const q = groups.length === 1 ? "One question" : `${groups.length} questions`;
-  return `${q} on ${host || "the host"} settle${groups.length === 1 ? "s" : ""} ${matches} open match${matches === 1 ? "" : "es"}. Someone with a shell on the host can answer them; every command only reads. Start at the top: exploited CVEs come first.`;
+  return `${q} on ${host || "the host"} settle${groups.length === 1 ? "s" : ""} the open matches of ${cves} CVE${cves === 1 ? "" : "s"}. Someone with a shell on the host can answer them; every command only reads. Start at the top: exploited CVEs come first.`;
 }
 
 // A group's one-line summary: "Is the installed httpd package patched? · 70 matches · listed as exploited".

@@ -9,6 +9,7 @@ import { thinkingOrb } from "/staticfiles/cve/thinking-orb.js";
 import { detailCache, kindChips, versionBlock } from "/staticfiles/cve/sentinel-settings.js";
 import { createGet, createPace, every, staleRows } from "/staticfiles/cve/poll.js";
 import { renderKeepingState } from "/staticfiles/cve/keep-state.js";
+import { hostAnchor } from "/staticfiles/cve/links.js";
 
 const LIVE = "/api/v1/sentinels/live";
 const POLL_MS = 5000;
@@ -349,7 +350,7 @@ function openvasQueue(queue) {
     const list = el("ul");
     queue.next.forEach((row) => {
       const item = el("li");
-      item.append(el("b", "mono", row.host), el("span", "", row.project));
+      item.append(row.project ? hostAnchor(row.project, row.host) : el("b", "mono", row.host), el("span", "", row.project));
       if (row.heat) item.append(badge(row.heat, row.heat));
       list.append(item);
     });
@@ -367,7 +368,7 @@ function openvasQueue(queue) {
     const list = el("ul");
     queue.not_due.forEach((row) => {
       const item = el("li");
-      item.append(el("b", "mono", row.host), el("span", "", row.project), el("span", "sl-openvas-reason", row.reason || "Not due"));
+      item.append(row.project ? hostAnchor(row.project, row.host) : el("b", "mono", row.host), el("span", "", row.project), el("span", "sl-openvas-reason", row.reason || "Not due"));
       list.append(item);
     });
     deferred.append(list);
