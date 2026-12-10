@@ -218,7 +218,7 @@ class WhatsNewTests(Scene):
     def test_every_entry_is_plain_and_versionless(self):
         for release, entries in whats_new.RELEASES.items():
             self.assertIsNotNone(whats_new.parse(release))
-            self.assertTrue(1 <= len(entries) <= 3, release)
+            self.assertTrue(1 <= len(entries) <= whats_new.SHOWN, release)
             for e in entries:
                 self.assertNotRegex(e['text'], r'\d+\.\d+\.\d+')
                 self.assertNotRegex(e['text'], '[\u2013\u2014]|--')
