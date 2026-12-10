@@ -108,12 +108,53 @@ def _short_date(iso):
     return f'{moment:%b} {moment.day}'
 
 
+# A sentence that only tells the reader to hurry (a feed's opening "Prioritize patching."), with nothing about the flaw: never shown as what a CVE is.
+FILLER = re.compile(r'^\W*(prioriti[sz]e (patching|remediation|this|the (patch|update|fix))|patch (now|immediately|promptly|urgently|as soon as possible)'
+                    r'|apply (the |all )?(available |latest )?(vendor\W?s? |security )?(patch(es)?|updates?|fix(es)?)( (now|immediately|promptly|urgently))?'
+                    r'|update (now|immediately|promptly)|act (now|fast)|urgent( action)?( required)?|immediate action( is)? required|critical(ity)?: high)\W*$', re.I)
+MIN_SENTENCE = 24  # characters a real sentence about a flaw has at least; anything shorter says nothing
+
+
+def plain_text(text, limit=320):
+    """``text`` without its filler sentences (``FILLER``), at most ``limit`` characters; '' when nothing real is left, so a surface shows no box rather
+    than a placeholder."""
+    kept = [s.strip() for s in SENTENCE.split(clean(text or '', 2000)) if s.strip() and not FILLER.match(s.strip())]
+    out = ' '.join(kept)
+    return clean(out, limit) if len(out) >= MIN_SENTENCE else ''
+
+
 def writeup(cve):
-    """A short plain description of a CVE from what is stored: its summary, else the first two sentences of its title and description, at most 320 characters."""
-    if (cve.summary or '').strip():
-        return clean(cve.summary, 320)
+    """A short plain description of a CVE from what is stored: its summary, else the first two sentences of its title and description, at most 320 characters.
+    Filler sentences are dropped (``plain_text``)."""
+    if plain_text(cve.summary):
+        return plain_text(cve.summary, 320)
     text = clean(f'{cve.title or ""}. {cve.original_description or ""}'.strip('. '), 2000)
-    return clean(' '.join(SENTENCE.split(text)[:2]), 320)
+    return plain_text(' '.join([s for s in SENTENCE.split(text) if not FILLER.match(s.strip())][:2]), 320)
+
+
+def cve_title(cve):
+    """The CVE's own plain title: its catalog title, else the name CISA gave it, else the first sentence of its description (never cut mid phrase)."""
+    title = clean(cve.title or _kev(cve).get('name') or '', 200)
+    if title and title.upper() != cve.cve_id.upper():
+        return re.sub(r'^CVE-\d{4}-\d+:\s*', '', title)
+    first = SENTENCE.split(clean(cve.original_description or '', 600))[0].strip()
+    return clean(first, 200)
+
+
+def cve_sentence(cve):
+    """One plain sentence of what the flaw is, from cvENGINE's own CVE data (``writeup``), not repeating the title; '' when the catalog holds none."""
+    title = cve_title(cve).rstrip('.').lower()
+    for s in SENTENCE.split(writeup(cve)):
+        s = s.strip()
+        if s and s.rstrip('.').lower() != title and len(s) >= MIN_SENTENCE:
+            return clean(s, 240)
+    return ''
+
+
+def cve_info(cve):
+    """What a surface prints about one CVE: ``{id, title, sentence, kev, exploit, remote_no_login, cvss}`` (``sentence`` '' when the catalog has none)."""
+    return {'id': cve.cve_id, 'title': cve_title(cve), 'sentence': cve_sentence(cve), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
+            'remote_no_login': remote_no_login(cve.cvss_vector), 'cvss': cve.cvss}
 
 
 def one_line(text, limit=SUMMARY_LINE):
@@ -179,16 +220,19 @@ def impact(ids, cves, sightings=None, machines=None):
     rows = list(CVEMatch._base_manager.filter(cve_entry_id__in=list(out), subdomain__target_domain__project_id__in=list(ids)).filter(correlation.latest_scan_q('subdomain__'))
                 .exclude(ai_verdict='not_affected').exclude(remediation_status__in=closure.CLOSED).exclude(triage__classification__in=FALSE_POSITIVES)
                 .exclude(Q(evidence__has_key='reported_by') & Q(evidence__reported_by=SHODAN_PROVIDER))  # a Shodan InternetDB reading is a lead, never a host that matches (cveFeed.source_versions)
-                .values_list('cve_entry_id', 'subdomain_id', 'template_result', 'triage__validation_status'))
+                .values_list('cve_entry_id', 'subdomain_id', 'template_result', 'triage__validation_status', 'id', 'evidence', 'version_in_range', 'distro_status',
+                             'source', 'matched_product'))
     if machines is None and (rows or sightings is None):
         machines = counts.machines(ids)
-    for cve_id, sub_id, result, validation in rows:
+    for cve_id, sub_id, result, validation, match_id, evidence, in_range, distro, source, product in rows:
         key = machines.of_row(sub_id)
         if key is None:
             continue
         out[cve_id]['matched'].add(key)
-        if result == 'vulnerable' or validation == 'hit':
+        proven = result == 'vulnerable' or validation == 'hit'
+        if proven:
             out[cve_id]['confirmed'].add(key)
+        _note_match(out[cve_id].setdefault('detail', {}), key, match_id, proven, evidence, in_range, result, distro, source, product)
     index = correlation.build_product_index(cves)
     by_id = {c.id: c for c in cves}
     connected, unknown, versioned = {}, defaultdict(set), defaultdict(set)
@@ -201,6 +245,24 @@ def impact(ids, cves, sightings=None, machines=None):
     for cve_id, row in out.items():
         row['product_only'] = unknown[cve_id] - versioned[cve_id] - row['matched']
     return out
+
+
+MICROSOFT_WORDS = ('windows', '.net', 'iis', 'http.sys', 'microsoft', 'exchange', 'sharepoint')
+
+
+def _note_match(detail, key, match_id, proven, evidence, in_range, result, distro, source, product):
+    """Record one open match of a CVE on the machine ``key`` in ``detail`` (``{key: {ids, confirmed, likely, patch_unknown, microsoft}}``): the match ids
+    a status control closes, whether a check proved it, whether it stands only on a version that cannot be read (``match_policy.is_version_unknown``,
+    \"likely\") and whether only the patch level is unknown (``patch_level_unknown``), which a surface explains in one short sentence."""
+    from cveFeed import match_policy
+    row = detail.setdefault(key, {'ids': [], 'confirmed': False, 'likely': True, 'patch_unknown': True, 'microsoft': False})
+    row['ids'].append(match_id)
+    unknown = match_policy.is_version_unknown(evidence, in_range, result or '', distro or '')
+    row['confirmed'] = row['confirmed'] or proven
+    row['likely'] = row['likely'] and unknown and not proven
+    row['patch_unknown'] = row['patch_unknown'] and unknown and match_policy.evidence_flag(evidence, match_policy.PATCH_FLAG)
+    text = f'{source or ""} {product or ""}'.lower()
+    row['microsoft'] = row['microsoft'] or source == 'windows' or any(w in text for w in MICROSOFT_WORDS)
 
 
 def host_labels(ids, keys, raw=False, machines=None):
@@ -339,7 +401,8 @@ def _cve_entry(cve, row, scope, base, source):
     line, tone = impact_line(len(row['matched']), len(row['confirmed']), len(row['product_only']), product, scope.label)
     fixed = [clean(v, 60) for v in svc._fixed_versions(cve, product)[:4]] if row['matched'] else []  # only an item that is listed needs its fix read
     detail = writeup(cve)
-    return {'source': source, 'title': clean(f"{cve.cve_id}: {cve.title or _kev(cve).get('name') or ''}".strip(': '), 200), 'summary': one_line(detail), 'detail': detail,
+    return {'source': source, 'title': clean(f"{cve.cve_id}: {cve_title(cve)}".strip(': '), 200), 'summary': one_line(detail), 'detail': detail,
+            'cves': [cve_info(cve)], '_per_cve': {cve.cve_id: dict(row.get('detail') or {})},
             'link': f'{base}/cve/cves/?id={cve.cve_id}', 'badges': _cve_badges(cve), 'cve_ids': [cve.cve_id], 'impact_line': line, 'impact': tone,
             'fixed_in': fixed, 'matched': len(row['matched']), 'confirmed': len(row['confirmed']),
             'product_only': len(row['product_only']), 'product': product, 'cvss': cve.cvss, 'kev_added': _kev_added(cve) or None,
@@ -377,8 +440,9 @@ def _briefing_entry(b, held, rows, sightings, scope, base):
         badges.append(f'CVSS {top:g}')
     if any(c.exploit_db for c in cves):
         badges.append('Public exploit')
-    detail = clean(b.summary, 400)
-    return {'source': 'zero_wire', 'title': clean(b.title, 200), 'summary': one_line(detail), 'detail': detail, 'link': b.link, 'badges': badges,
+    detail = plain_text(b.summary, 400)  # the feed's own text, without its "Prioritize patching." opener; '' when that is all it says
+    return {'source': 'zero_wire', 'title': clean(b.title, 200), 'summary': one_line(detail) if detail else '', 'detail': detail, 'link': b.link, 'badges': badges,
+            'cves': [cve_info(c) for c in cves[:8]], '_per_cve': {c.cve_id: dict(rows[c.id].get('detail') or {}) for c in cves[:8]},
             'cve_ids': list(b.cve_ids)[:8], 'impact_line': line, 'impact': tone, 'fixed_in': [], 'matched': len(matched), 'confirmed': len(confirmed),
             'product_only': len(product_only), 'product': product, 'published': b.published_at.isoformat(), 'categories': list(b.categories)[:8],
             'cvss': top, 'remote_no_login': bool(cves) and all(remote_no_login(c.cvss_vector) for c in cves), '_kev': any(c.kev for c in cves), '_briefing_by_tag': not cves,
@@ -436,5 +500,6 @@ def top(scope, start, end, limit=None, keep_hosts=False, with_hosts=True, stats=
         e.pop('_kev', None)
         if not keep_hosts:
             e.pop('_hosts', None)
+            e.pop('_per_cve', None)
     note = ' '.join(n for n, on in ((NOTE_ZERO_WIRE, any(e['source'] == 'zero_wire' for e in entries)), (NOTE_CVES, any(e['source'] != 'zero_wire' for e in entries))) if on)
     return entries, note

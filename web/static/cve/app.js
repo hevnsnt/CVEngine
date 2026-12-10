@@ -51,6 +51,8 @@ import * as RT from "/staticfiles/cve/retest-logic.js";
 import { notesList, notesSummary } from "/staticfiles/cve/notes-logic.js";
 import { askClosureNote } from "/staticfiles/cve/closure-note.js";
 import { explainCard, validatePlanCard } from "/staticfiles/cve/match-explain.js";
+import { closeMatches } from "/staticfiles/cve/match-close.js";
+import * as MC from "/staticfiles/cve/match-close-logic.js";
 import { OS_LABEL, confirmBox } from "/staticfiles/cve/confirm-guide.js";
 import { checkStateText } from "/staticfiles/cve/confirm-guide-logic.js";
 import * as LM from "/staticfiles/cve/loadmore-logic.js";
@@ -619,6 +621,41 @@ const copyValue = async (text, label) => {
     toast(`Could not copy the ${label}`, true);
   }
 };
+
+// A host's likely CVE matches (open, held because the version or patch level cannot be read from outside): one row per CVE, the id a link to
+// the CVE's page, its own title, how sure, and the same closing statuses as any match (fixed, false positive, accepted risk, with a note).
+function likelyMatchesCard(h, project, readOnly) {
+  const box = el("div", "why likely-matches", null, { id: "likely-matches" });
+  const rows = h.likely_matches || [];
+  box.append(el("h3", "sec", `Likely, patch level not readable from outside (${rows.length})`));
+  box.append(el("p", "note", "Not confirmed and not counted as CVE matches. When you know the host is patched, close them here; a closed match stays closed on the next scan."));
+  rows.forEach((r) => {
+    const line = el("div", "find likely-row");
+    line.append(el("a", "mono", r.cve_id, { href: `/cve/cves/?id=${encodeURIComponent(r.cve_id)}` }));
+    if (r.title) line.append(el("span", "", r.title));
+    if (r.kev) line.append(kevBadge(false));
+    line.append(el("span", "note", r.patch_unknown ? "likely, patch level unknown" : "likely, by version"));
+    if (!readOnly && project && project !== "_all") {
+      const tools = el("span", "tools likely-close");
+      MC.CLOSE_CHOICES.forEach(([status, label]) => {
+        const b = el("button", "btn ghost xs", label, { type: "button", "data-close": status, "aria-label": `${label}: ${r.cve_id} on ${h.host}` });
+        b.onclick = async () => {
+          b.disabled = true;
+          const done = await closeMatches(project, r.match_ids, status, { cveId: r.cve_id, host: h.host });
+          b.disabled = false;
+          if (done) {
+            line.classList.add("closed");
+            tools.replaceChildren(el("span", "note", MC.closedText(r.cve_id, "", status)));
+          }
+        };
+        tools.append(b);
+      });
+      line.append(tools);
+    }
+    box.append(line);
+  });
+  return box;
+}
 
 const tile = (label, n, { hot = "", onClick = null, href = "" } = {}) => {
   const t = el(href ? "a" : onClick ? "button" : "div", `tile${n ? ` ${hot}` : " dim"}`.trimEnd());
@@ -4040,6 +4077,8 @@ const pages = {
         tile("Open findings", h.vuln_count ?? (h.vulns || []).filter((v) => v.severity !== "info").length, { hot: "smoke", onClick: () => openTab("findings") }),
         tile("CVE matches", h.cve_matches, { hot: "fire", href: h.cve_matches ? `/cve/${encodeURIComponent(projectOf(h))}/matches/?host=${encodeURIComponent(h.host)}` : "" }),
       );
+      // the matches that stand on a version or patch level unreadable from outside: counted apart, never as confirmed, the same rows the settle panel lists
+      if (h.cve_likely) stats.append(tile("Likely CVEs", h.cve_likely, { onClick: () => openTab("findings") }));
       pane.append(stats);
       OV.main.append(hostReviewCard({ base: baseOf(projectOf(h)), hostId: h.id, isCurrent: () => current === h.id, ago: fullScanAgo }));
       // the commands for the host's owner that settle the most of its open matches, one question per package, exploited first
@@ -4064,6 +4103,8 @@ const pages = {
           if (r.id) line.append(aiBadge({ classification: r.classification, status: r.classification ? "triaged" : "pending" }, { project: projectOf(h), kind: r.finding === "match" ? "match" : "vulnerability", id: r.id }));
           why.append(line);
         });
+      } else if (h.heat === "clean" && h.cve_likely) {
+        why.append(el("p", "note", `No confirmed CVE matches. ${h.cve_likely} likely CVE${h.cve_likely === 1 ? "" : "s"} wait${h.cve_likely === 1 ? "s" : ""} on a patch level that cannot be read from outside: see Settle these matches on the host, or the Findings tab.`));
       } else if (h.heat === "clean") {
         why.append(el("p", "note", "No CVE matches and no open findings are recorded for this host."));
       }
@@ -4215,6 +4256,7 @@ const pages = {
       // the host's open CVE matches, one collapsed row per product version reading (nginx 1.31.1: 18 CVEs, upgrade to 1.31.9), each opening to its CVEs
       if (h.cve_matches)
         S.findings.append(versionGroupsCard({ base: baseOf(projectOf(h)), project: projectOf(h), host: h.host, names: [h.host, ...(h.aliases || [])], isCurrent: () => current === h.id }));
+      if ((h.likely_matches || []).length) S.findings.append(likelyMatchesCard(h, projectOf(h), ALL));
       findingLines("Open findings", (h.vulns || []).filter((v) => v.severity !== "info"), h.vuln_count);
       findingLines("Informational detections", (h.vulns || []).filter((v) => v.severity === "info"), h.info_count);
       // the validation and remediation work agents hold or wait for on this host
@@ -4250,7 +4292,7 @@ const pages = {
         tabBar.append(b);
       });
       setTabCount("services", portTotal);
-      setTabCount("findings", h.vuln_count ?? findingCount);
+      setTabCount("findings", (h.vuln_count ?? findingCount) + (h.cve_matches || 0) + (h.cve_likely || 0));
       if (h.inventory) setTabCount("inventory", h.inventory.packages);
       pane.append(tabBar, ...Object.values(S));
       openTab(hostTab in S ? hostTab : "overview");

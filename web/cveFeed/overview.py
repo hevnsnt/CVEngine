@@ -398,11 +398,23 @@ def _group_title(product, entries):
     leading entry, the first that reaches a host by version, "plus N more advisories" for the rest, never a count of entries that reads as a count of flaws."""
     n = len(entries)
     if n == 1:
-        return _entry_title(product, entries[0])
+        e = entries[0]
+        info = (e.get('cves') or [None])[0]
+        if len(e.get('cve_ids') or []) == 1 and info and info.get('title'):  # one CVE: its id and its own plain title
+            return f"{e['cve_ids'][0]}: {info['title']}"
+        return _entry_title(product, e)
     if not all(len(e.get('cve_ids') or []) == 1 for e in entries) or len({c for e in entries for c in e['cve_ids']}) != n:
+        # several advisories (a briefing and a CVE, or two briefings) about the same CVEs: the title names the CVEs, never "plus N more advisories"
         lead = next((e for e in entries if e.get('matched') or e.get('confirmed')), entries[0])
-        more = n - 1
-        return f"{_entry_title(product, lead)}, plus {more:,} more advisor{'y' if more == 1 else 'ies'}"
+        ids = []
+        for e in entries:
+            ids += [c for c in e.get('cve_ids') or [] if c not in ids]
+        info = next((c for e in entries for c in e.get('cves') or [] if c.get('id') == (ids or [''])[0]), None)
+        if len(ids) == 1:
+            return f"{ids[0]}: {info['title']}" if info and info.get('title') else f'{ids[0]}: {_short_title(lead)}'
+        if ids:
+            return f"{product}: {plural(len(ids), 'CVE', 'CVEs')}" if product else f"{_short_title(lead)} ({plural(len(ids), 'CVE', 'CVEs')})"
+        return _entry_title(product, lead)
     cvss = [e['cvss'] for e in entries if e.get('cvss') is not None]
     kev = sum(1 for e in entries if e.get('kev_added') or 'CISA KEV' in ' '.join(e.get('badges') or []))
     if cvss and all(c >= 9.0 for c in cvss) and len(cvss) == n:
@@ -448,8 +460,28 @@ def _group(product_key, entries, names, many_projects):
     summaries = []
     for e in entries:
         s = _first_sentence(e.get('summary') or '') if len(entries) > 1 else clean(e.get('summary') or '', 400)
+        s = report_threats.plain_text(s, 400)  # a feed's "Prioritize patching." says nothing about the flaw: never shown
         if s and s not in summaries:
             summaries.append(s)
+    cves, per_cve = [], {}
+    for e in entries:  # one row per CVE, whichever advisories named it; the hosts each is open on are filled in by host_links
+        for c in e.get('cves') or []:
+            if c.get('id') and c['id'] not in per_cve:
+                cves.append({**c, 'href': cve_href(c['id']), 'hosts': [], 'host_total': 0, 'patch_unknown': False, 'microsoft': False})
+                per_cve[c['id']] = {}
+        for cid, detail in (e.get('_per_cve') or {}).items():
+            merged = per_cve.setdefault(cid, {})
+            for key, row in detail.items():
+                old = merged.get(key)
+                merged[key] = dict(row) if old is None else {'ids': old['ids'] + [i for i in row['ids'] if i not in old['ids']],
+                                                               'confirmed': old['confirmed'] or row['confirmed'], 'likely': old['likely'] and row['likely'],
+                                                               'patch_unknown': old['patch_unknown'] and row['patch_unknown'],
+                                                               'microsoft': old['microsoft'] or row['microsoft']}
+    for c in cves:
+        rows = per_cve.get(c['id']) or {}
+        c['host_total'] = len(rows)
+        c['patch_unknown'] = bool(rows) and all(r['patch_unknown'] for r in rows.values())
+        c['microsoft'] = any(r['microsoft'] for r in rows.values())
     summary = clean(' '.join(summaries), 600)
     fixed = []
     for e in entries:
@@ -479,12 +511,50 @@ def _group(product_key, entries, names, many_projects):
         'all_kev': all(e.get('kev_added') or 'CISA KEV' in ' '.join(e.get('badges') or []) for e in entries),
         'all_critical': bool(cvss) and len(cvss) == len(entries) and all(c >= 9.0 for c in cvss),
         'lines': [{'product': e.get('product') or '', 'title': _short_title(e), 'detail': _item_line(e)} for e in entries],
-        '_keys': {'matched': matched, 'product_only': unknown, 'cve_ids': cve_ids},
+        'cves': cves[:12], 'host_rows': [],
+        '_keys': {'matched': matched, 'product_only': unknown, 'cve_ids': cve_ids, 'per_cve': per_cve},
     }
 
 
 def _or_list(items):
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} or {items[-1]}"
+
+
+def cve_href(cve_id, base=''):
+    """The CVE's own page (the CVE explorer opened on it): every surface that names a CVE links it here."""
+    return f"{base}/cve/cves/?id={quote(cve_id, safe='')}"
+
+
+def host_href(slug, name, base=''):
+    """A host's own page, selected (static/cve/links.js ``hostHref``): every surface that names a host links it here."""
+    return f"{base}/cve/{quote(slug, safe='')}/hosts/?host={quote(name, safe='')}"
+
+
+CVE_HOSTS = 25  # hosts listed under one CVE of a card; the row says how many in all
+
+
+def cve_hosts(groups, labels, slugs):
+    """Fill each CVE row of ``groups`` with ``hosts``: ``[{host, project, slug, href, status, match_ids}]``, every machine the CVE is open on (from the
+    digest's match rows, ``_keys.per_cve``), confirmed first; ``status`` is ``confirmed`` (a check reproduced it), ``likely`` (it stands on a version or
+    patch level that cannot be read from outside) or ``version`` (the version read is inside the range). A machine of a project without a slug here, or
+    with no name, is counted in ``host_total`` and never named."""
+    for g in groups:
+        keys = sorted((g['_keys'].get('matched') or set()) | (g['_keys'].get('product_only') or set()), key=str)
+        g['host_rows'] = [{'host': labels[k]['host'], 'project': labels[k]['project'], 'href': host_href(slugs[_project_of(k)], labels[k].get('name') or labels[k]['host'])}
+                          for k in keys if k in labels and _project_of(k) in slugs][:CVE_HOSTS]
+        per_cve = (g.get('_keys') or {}).get('per_cve') or {}
+        for c in g.get('cves') or []:
+            rows = per_cve.get(c['id']) or {}
+            order = sorted(rows, key=lambda k: (not rows[k]['confirmed'], rows[k]['likely'], str(k)))
+            hosts = []
+            for key in order:
+                label, slug = labels.get(key), slugs.get(_project_of(key))
+                if not label or not slug or len(hosts) >= CVE_HOSTS:
+                    continue
+                r = rows[key]
+                hosts.append({'host': label['host'], 'project': label['project'], 'slug': slug, 'href': host_href(slug, label.get('name') or label['host']),
+                              'status': 'confirmed' if r['confirmed'] else 'likely' if r['likely'] else 'version', 'match_ids': sorted(r['ids'])[:20]})
+            c['hosts'] = sorted(hosts, key=lambda h: ({'confirmed': 0, 'version': 1, 'likely': 2}[h['status']], h['host'].lower()))
 
 
 def threat_groups(entries, names, many_projects, links=None):
@@ -576,7 +646,12 @@ def host_links(groups, ids, slugs, labels_of=None):
             for part in _by_project(g['_keys'][bucket]).values():
                 if len(part) <= LINK_NAMES:
                     wanted |= part
+    for g in groups:  # the machines each CVE row names (cve_hosts), at most CVE_HOSTS of each, and the card's own hosts
+        wanted |= set(sorted(g['_keys']['matched'] | g['_keys']['product_only'], key=str)[:CVE_HOSTS])
+        for rows in ((g.get('_keys') or {}).get('per_cve') or {}).values():
+            wanted |= set(sorted(rows, key=str)[:CVE_HOSTS * 2])
     labels = labels_of(wanted) if wanted else {}
+    cve_hosts(groups, labels, slugs)
     for g in groups:
         links = {}
         for bucket, words in _BUCKETS:
