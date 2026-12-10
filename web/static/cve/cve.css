@@ -1410,6 +1410,9 @@ a.bb-tile{text-decoration:none;color:inherit;display:block}a.bb-tile:focus-visib
 .host-rescan{margin-left:auto}
 .host-labels{display:flex;flex-wrap:wrap;gap:var(--s-2);margin-top:2px}
 .split-pane .tiles{grid-template-columns:repeat(3,1fr);margin:var(--s-4) 0 0}
+/* a host with likely CVEs has a fourth tile: two by two, or one row of four where there is room */
+.split-pane .tiles:has(> :nth-child(4)){grid-template-columns:repeat(2,1fr)}
+@media (min-width:1280px){.split-pane .tiles:has(> :nth-child(4)){grid-template-columns:repeat(4,1fr)}}
 .host-tabs{position:sticky;top:var(--bar);z-index:4;display:flex;width:100%;margin:var(--s-4) 0 var(--s-4);padding:var(--s-1);background:var(--sunk);border-radius:var(--r);overflow-x:auto}
 .host-tabs [role=tab]{flex:1 0 auto;justify-content:center}
 .host-tabs [role=tab][aria-selected="true"]{background:var(--ink)!important;color:var(--on-ink)!important}
@@ -3059,12 +3062,15 @@ a.hr-name{text-underline-offset:2px}
 .ov-cve-id{font-family:var(--mono);font-size:var(--fs-3);font-weight:var(--fw-semi);color:var(--ink);text-decoration:none;white-space:nowrap}
 .ov-cve-id:hover,.ov-cve-id:focus-visible{text-decoration:underline}
 .ov-cve-title{color:var(--ink);min-width:0}
-.ov-threat-text,.ov-note-line{margin:0;color:var(--ink-2);overflow-wrap:anywhere;max-width:72ch}
+.ov-threat-text,.ov-note-line{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .ov-note-line{font-size:var(--fs-2);color:var(--muted)}
-.ov-hosts{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;border-top:1px solid var(--line)}
-.ov-host{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:var(--s-3);min-height:40px;padding:var(--s-1) 0;border-bottom:1px solid var(--line)}
-.ov-host-name{font-weight:var(--fw-medium);overflow-wrap:anywhere;min-width:0}
-.ov-host-status{font-size:var(--fs-1);color:var(--muted);white-space:nowrap}
+.ov-hosts{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:var(--s-3);border-top:1px solid var(--line)}
+/* every row on the list's own columns (subgrid), so the status and the button line up down the list whatever each row holds */
+.ov-host{grid-column:1 / -1;display:grid;grid-template-columns:subgrid;align-items:center;min-height:40px;padding:var(--s-1) 0;border-bottom:1px solid var(--line)}
+.ov-host>:only-child,.ov-host>:nth-child(2):last-child{grid-column:auto / span 1}
+.ov-host-name{font-weight:var(--fw-medium);color:var(--ink);overflow-wrap:anywhere;min-width:0;text-decoration:underline;text-decoration-color:var(--line-2,var(--line));text-underline-offset:3px}
+.ov-host-name:hover,.ov-host-name:focus-visible{text-decoration-color:currentColor}
+.ov-host-status{font-size:var(--fs-1);color:var(--ink-2);white-space:nowrap}
 .ov-host-status.hot{color:var(--fire-ink);font-weight:var(--fw-semi)}
 .ov-host-done{font-size:var(--fs-1);color:var(--muted)}
 .ov-host.closed .ov-host-name{color:var(--muted);text-decoration:line-through}
@@ -3074,7 +3080,8 @@ a.hr-name{text-underline-offset:2px}
 .ov-threat-sub{margin:0;font-size:var(--fs-2);color:var(--ink-2)}
 .ov-threat-open{width:100%;justify-content:center;margin-top:var(--s-2)}
 .ov-quiet-link{font-size:var(--fs-2);color:var(--ink-2);align-self:flex-start;min-height:var(--hit);display:inline-flex;align-items:center}
-@media (max-width:719px){.ov-threat{grid-template-columns:minmax(0,1fr)}.ov-threat-side{flex-direction:row;flex-wrap:wrap;align-items:center;gap:var(--s-2) var(--s-4)}.ov-threat-open{width:auto;margin-top:0}.ov-host{grid-template-columns:minmax(0,1fr) auto}.ov-host-status{grid-column:1;grid-row:2}.ov-host-close{grid-row:1 / span 2;grid-column:2}}
+@media (pointer:coarse){.btn.xs{min-height:var(--hit)}}
+@media (max-width:719px){.ov-threat{grid-template-columns:minmax(0,1fr)}.ov-threat-side{padding-top:var(--s-4);border-top:1px solid var(--line)}.ov-hosts{grid-template-columns:minmax(0,1fr) auto}.ov-host-status{grid-column:1;grid-row:2}.ov-host-close{grid-row:1 / span 2;grid-column:2}}
 .ov-threat-hosts{font-weight:var(--fw-semi);color:var(--fire-ink);overflow-wrap:anywhere}
 .ov-fix-line{font-size:var(--fs-2);color:var(--ink-2)}
 .ov-cves{font:var(--fw-regular) var(--fs-1) var(--mono);color:var(--muted);overflow-wrap:anywhere}
