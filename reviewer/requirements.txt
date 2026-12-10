@@ -1,7 +1,7 @@
-# The reviewer's only dependencies: the Anthropic SDK and what it pulls in, every version pinned (pip freeze of anthropic==2.19.0).
+# The reviewer's only dependencies: the Anthropic SDK and what it pulls in, every version pinned (pip freeze of anthropic==2.20.0).
 # OpenAI-compatible servers and Ollama are called with the standard library; nothing else is installed.
 annotated-types==0.8.0
-anthropic==2.19.0
+anthropic==2.20.0
 anyio==4.16.0
 docstring_parser==0.18.0
 h11==0.16.0
