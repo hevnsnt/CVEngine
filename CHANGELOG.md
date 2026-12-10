@@ -14,6 +14,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Changed
 
 - **Base images at their newest digests.** nginx 1.31.11 (was 1.31.10), Redis 8.12.2 (was 8.12.1), PostgreSQL 18.7 on Alpine 3.25 (was Alpine 3.24) and the AI reviewer's Python 3.14.11 (was 3.14.10) move to the digests their tags name today, and the server image's build stage uses uv 0.13.14 (was 0.13.13). The server image keeps CPython 3.14.10, because no uv release offers the 3.14.11 build yet. An update pulls the new images and restarts the proxy, Redis, the database and the reviewer once; nothing is migrated.
+- **Python packages at their newest releases.** pypdf 7.3.1 (was 7.3.0; limits the work a crafted PDF can cause in its text maps, named destinations and outlines), xmltodict 1.1.1 (was 1.0.6; the scanner library's XML reader, with fixes for writing XML) and, in the AI reviewer image, the Anthropic SDK 2.19.0 (was 2.17.0) with httpx2 and httpcore2 2.18.1. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
 
 ### Fixed
 
