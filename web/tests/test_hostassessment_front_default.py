@@ -19,9 +19,9 @@ from targetApp.models import Domain
 OLD_COLUMNS = ('project_id', 'domain_id', 'host', 'source', 'requested_by_id', 'status', 'scan_id', 'celery_id', 'result', 'error',
                'created_at', 'started_at', 'finished_at')
 
-# The last migration of each app in the newest release tag (v1.5.3.2): everything after them runs while that release's containers may still be
+# The last migration of each app in the newest release tag (v1.5.3.3): everything after them runs while that release's containers may still be
 # inserting. Move these to the new leaves when a release moves the base. OLD_COLUMNS above stays 1.4.2's: it is the insert 0193 was written for.
-RELEASED_LEAVES = {'cveFeed': '0208_findingreview_key_without_screenshot', 'dashboard': '0043_tenant_deleting',
+RELEASED_LEAVES = {'cveFeed': '0209_recorrelate_windows_candidates', 'dashboard': '0044_userprofile_nudges',
                    'startScan': '0038_vulnerability_nuclei_fields', 'agentapi': '0027_sentineltask_autovacuum',
                    'scanEngine': '0009_rename_show_banner', 'targetApp': '0009_domain_display_name_printer',
                    'recon_note': '0002_drop_todonote'}

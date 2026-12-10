@@ -8,6 +8,44 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.3.2 to 1.5.3.3
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application and the AI reviewer and restarts them, and pulls the newer database, Redis and proxy images (same major versions) and restarts those services once;
+- runs two migrations after a database dump, `dashboard` 0044 (one new column with a database default) and `cveFeed` 0209 (no schema change) ([what they do](#what-the-1533-migrations-do));
+- keeps the built-in scanner on Sentinel v1.5.1 (the same pin and image digest as 1.5.3.2), so it is not pulled again.
+
+**What changes for you after the update.**
+
+- **The weekly and monthly email** opens with one sentence of what needs you and a short numbered list in the order to act, and the findings PDF opens with the same brief ([EMAIL.md](EMAIL.md)). The first email after the update has a short *New in cvENGINE* block.
+- **HTTP.sys and .NET Framework CVEs** reach the hosts that answer through IIS or HTTP.sys and the hosts that state ASP.NET, with the patch level shown as unknown. Within about half an hour of the update the re-correlation closes the candidates on a vendor's own service, such as a tenant's autodiscover name on Microsoft 365, with the reason ([PIPELINE.md](PIPELINE.md#windows-httpsys-from-the-web-server)).
+- **The CVE page** says how cvENGINE checks each CVE, or why no safe check from outside can.
+- **WordPress sites** without a WPScan API token say their plugins and themes were not checked, and a person who can set the token sees a reminder in the status strip at most once a day ([PIPELINE.md](PIPELINE.md#wordpress-and-wpscan)). On a hosted license-safe install the WordPress scan runs once a token is saved on the install ([CONFIGURATION.md](CONFIGURATION.md#hosted-license-safe-mode)).
+- **Administration, People** has a Scope column and a Can see filter ([TENANCY.md](TENANCY.md)).
+
+### What the 1.5.3.3 migrations do
+
+| Migration | What it does | On 1.5.3.2 after a rollback |
+| --- | --- | --- |
+| `dashboard` 0044 | Adds the `nudges` column to user profiles with a database default of an empty object: the day the WordPress token reminder was last shown to a person and until when they hid it. No row is rewritten. | Harmless: 1.5.3.2 ignores the column, and its inserts get the database default. Going back to 1.5.3.3 later keeps the stored reminder state. |
+| `cveFeed` 0209 | No schema change. It marks the CVEs that hold an open HTTP.sys, Windows release or .NET Framework patch level candidate for re-correlation, written by primary key in batches of 1,000; the next re-correlation run judges them again and closes the candidates that no longer stand, with the reason. No match is written by the migration. | Harmless: no column or table changed. 1.5.3.2 matches the closed candidates again on its next pass over those CVEs. |
+
+The newest migration of every other app is the one 1.5.3 shipped: `agentapi` 0027, `recon_note` 0002, `scanEngine` 0009, `startScan` 0038 and `targetApp` 0009.
+
+### Rolling back to 1.5.3.2
+
+Set **Settings, Updates** to Manual first, then build v1.5.3.2 again from its tag:
+
+```bash
+git checkout v1.5.3.2
+env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
+```
+
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). The migrations stay applied, as the table above says; the only complete way back is the dump the update took before it migrated.
+
+A 1.5.3.1 install updates straight to 1.5.3.3 and gets [Upgrading from 1.5.3.1 to 1.5.3.2](#upgrading-from-1531-to-1532) in the same run; a 1.5.3 or 1.5.2 install also gets the sections below it.
+
 ## Upgrading from 1.5.3.1 to 1.5.3.2
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
