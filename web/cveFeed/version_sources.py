@@ -914,10 +914,17 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
         return 0
     taken = {r['cve_entry_id'] for r in rows if r.get('subdomain_id') == subdomain.id}
     found = 0
+    vendor = None
     for key, runtime in catalogue.RUNTIMES.items():
         mine = [r for r in readings if r[0] == key]
         if not mine or key not in pool:
             continue
+        if key in PATCH_LEVEL_RUNTIMES:
+            if vendor is None:
+                from cveFeed import hosting
+                vendor = hosting.vendor_front(subdomain)[0]
+            if vendor:
+                continue  # a runtime Windows services in place, on a vendor's own service (Microsoft 365, Azure App Service): the vendor patches it
         exact = [r for r in mine if r[2] == 'exact' and r[1] and not r[3]]
         lines = [r for r in mine if r[1] and (r[3] or r[2] != 'exact')]
         present = any(r[2] in ('exact', 'inferred') for r in mine)

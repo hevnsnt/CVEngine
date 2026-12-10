@@ -525,7 +525,19 @@ what the scans already stored says so: a `Server` header `Microsoft-IIS/<version
 `http-headers` output), nmap's product `Microsoft IIS httpd` or `Microsoft HTTPAPI httpd`, or an IIS technology. Nothing is sent for it. The IIS
 version names the Windows releases it ships with (10.0: Windows Server 2016 and later, Windows 10 and later; 8.5: Windows Server 2012 R2 or 8.1;
 8.0: 2012 or 8; 7.5: 2008 R2 or 7); `Microsoft-HTTPAPI/2.0` alone names none, and an NTLM release reading of the same host
-([Windows release from NTLM](#windows-release-from-ntlm)) narrows it to that release. A name on a vendor's own service (a mail name pointed at Microsoft 365, an Azure App Service site: `hosting.classify` kind saas, paas or storage) is left out: its HTTP.sys is the vendor's to patch. A CDN in front of the company's own IIS is not: the origin is still theirs.
+([Windows release from NTLM](#windows-release-from-ntlm)) narrows it to that release. A name on a vendor's own service is left out: its HTTP.sys is the vendor's to patch (`hosting.vendor_front`). That is
+decided from what is stored, the same way the shared platform checks decide: a CNAME, name or Server header of a SaaS, PaaS or storage platform
+(`hosting.classify`), or addresses that all lie in a vendor's published service ranges (`hosting.VENDOR_SERVICE_RANGES`: Microsoft 365's Exchange
+Online and Entra ID ranges, so a tenant's `autodiscover` name answers from Microsoft's front even when its CNAME was never stored). The label alone
+is never enough: a company that runs its own Exchange or IIS under `autodiscover` still matches. A port reading taken on a shared address (flagged by
+the port stage, `hosting.mark_shared`, or inside a CDN's or vendor's published range) is the platform's server and is not read either, while the
+host's own `Server` header and technologies still are, so a CDN in front of the company's own IIS keeps the match: the origin is still theirs. An
+`HTTPAPI` banner on a Windows Remote Management port (5985, 5986, 47001) is the WS-Management listener, not a web server: it serves no files or
+ranges for the driver to cut, so it does not count (the Windows release behind it is read from its NTLM challenge). An internal address is the
+company's own host and counts like any other. The same vendor test applies to the NTLM release candidates (whose NTLM and SMB answers on a shared
+address are not read either) and to the .NET Framework patch level candidates. A candidate stored before its host was known as a vendor's or a
+shared one is closed by the next correlation pass with that reason. A candidate whose Windows release was not read is named `Windows HTTP.sys`,
+never a release the host was not seen to run; the evidence lists the releases HTTP.sys ships with that the record names.
 
 A CVE whose own words name HTTP.sys ("HTTP.sys", or Microsoft's "HTTP Protocol Stack"), reachable over the network without user interaction,
 whose record names a Windows release the host can run with a range that covers it, is a candidate: source `windows`, `evidence.windows_patch_unknown`
