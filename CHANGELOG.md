@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Changed
+
+- **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0); its dependencies are unchanged and already at their newest releases. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
+
 ### Fixed
 
 - **Route checks no longer hold the database for minutes on a large project.** The scope policy of a web route check (and of every other probe task) asked for each candidate host whether the organization excluded it, and with a do-not-scan network listed (this server's own addresses always are) each answer loaded every stored address of the project: a route stage asked it once per same-site host, so a project with tens of thousands of addresses kept the discovery workers and the database busy for minutes per scan. The exclusion set is now read once per task, as is the KEV version re-read's, and every host gets the same answer as before. The CVE correlation's vendor and HTTP.sys tests are measured to cost a fixed number of statements per host, none per CVE.
