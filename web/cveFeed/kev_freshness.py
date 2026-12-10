@@ -128,12 +128,12 @@ def reread(subdomain_ids):
     Returns the number of hosts read."""
     from cveFeed import probes
     from cveFeed.archive_rediscovery import archived_names
-    from cveFeed.exclusions import is_excluded
+    from cveFeed.exclusions import excluded_names, normalize
     from cveFeed.match_policy import unversioned_products
     from cvengine import resources
     from startScan.models import Subdomain
     from targetApp.models import Domain
-    read = 0
+    read, banned = 0, {}
     subs = Subdomain.objects.filter(pk__in=list(subdomain_ids)[:MAX_REREAD_HOSTS]).select_related('target_domain').prefetch_related(
         'technologies', 'ip_addresses__ports')
     for sub in subs:
@@ -143,7 +143,10 @@ def reread(subdomain_ids):
         project = target.project_id
         if resources.global_pause_requested(fail_closed=True):
             break
-        if is_excluded(project, sub.name) or sub.name.lower() in archived_names(project):
+        if project not in banned:
+            banned[project] = excluded_names(project)  # once per project, not once per host: the address-aware read loads every stored address
+        name = normalize(sub.name)
+        if (name and name in banned[project]) or sub.name.lower() in archived_names(project):
             continue
         from cveFeed.correlation import split_name_version
         leads = [{'name': split_name_version(t.name)[0], 'source': 'tech'} for t in sub.technologies.all() if ':' in t.name]

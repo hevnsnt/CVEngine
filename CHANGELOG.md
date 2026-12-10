@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **Route checks no longer hold the database for minutes on a large project.** The scope policy of a web route check (and of every other probe task) asked for each candidate host whether the organization excluded it, and with a do-not-scan network listed (this server's own addresses always are) each answer loaded every stored address of the project: a route stage asked it once per same-site host, so a project with tens of thousands of addresses kept the discovery workers and the database busy for minutes per scan. The exclusion set is now read once per task, as is the KEV version re-read's, and every host gets the same answer as before. The CVE correlation's vendor and HTTP.sys tests are measured to cost a fixed number of statements per host, none per CVE.
+
 ## v1.5.3.3 (2026-12-10)
 
 ### Highlights
