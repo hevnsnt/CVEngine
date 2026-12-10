@@ -536,7 +536,7 @@ host's own `Server` header and technologies still are, so a CDN in front of the 
 ranges for the driver to cut, so it does not count (the Windows release behind it is read from its NTLM challenge). An internal address is the
 company's own host and counts like any other. The same vendor test applies to the NTLM release candidates (whose NTLM and SMB answers on a shared
 address are not read either) and to the .NET Framework patch level candidates. A candidate stored before its host was known as a vendor's or a
-shared one is closed by the next correlation pass with that reason. A candidate whose Windows release was not read is named `Windows HTTP.sys`,
+shared one is closed with that reason by the next correlation pass, and by the sweep that `reconcile_invalid_correlations` runs on every stored copy of the name, including a copy a later scan replaced (the correlation pass reads only the current scans). A closed candidate keeps its remediation state, and a person's own decision is never changed. A candidate whose Windows release was not read is named `Windows HTTP.sys`,
 never a release the host was not seen to run; the evidence lists the releases HTTP.sys ships with that the record names.
 
 A CVE whose own words name HTTP.sys ("HTTP.sys", or Microsoft's "HTTP Protocol Stack"), reachable over the network without user interaction,

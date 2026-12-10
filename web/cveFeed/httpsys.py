@@ -25,7 +25,9 @@ when all of these hold:
   * the host is the company's to patch: not a name on a vendor's own service (``hosting.vendor_front``: a CNAME, name or Server header of a
     SaaS or PaaS, or addresses all inside a vendor's published service ranges, such as a tenant's autodiscover name on Microsoft 365), and
     the sighting is not a port of a platform's shared address or an HTTPAPI banner on a remote management port (``sightings``). A stale
-    candidate of such a host is closed by the next pass with that reason (``correlation.close_stale``).
+    candidate of such a host is closed with that reason by the next pass (``correlation.close_stale``), and by the sweep over every stored
+    copy of the name (``close_vendor_candidates``, run by ``reconcile_invalid_correlations``): a copy a later scan replaced is never in the
+    current pass.
 
 The product of a candidate is the Windows release only when one release was read; otherwise it is ``MATCHED_PRODUCT`` (the component that
 answered), and the evidence lists the releases HTTP.sys ships with that the record names.
@@ -379,3 +381,44 @@ def host_ids(base_qs):
     techs = Technology.objects.filter(name__iregex=r'^(microsoft[ -]?)?iis([: ]|$)').values('id')
     by_tech = Subdomain.technologies.through.objects.filter(technology_id__in=techs).values('subdomain_id')
     return base_qs.filter(Q(webserver__iregex=server) | Q(id__in=by_port) | Q(id__in=by_tech)).values('id')
+
+
+# The sweep over every stored copy of a vendor's name.
+
+VENDOR_CANDIDATE_SOURCES = ('windows', 'runtime')  # HTTP.sys and the Windows release (windows); the .NET Framework patch level (runtime)
+
+
+def close_vendor_candidates(match_model=None, subdomain_model=None):
+    """Close the open candidates that stand on a name a vendor's own service answers for (``hosting.vendor_front``), on every stored
+    copy of the name, not only the current inventory. ``correlation.close_stale`` reaches the rows of the current scans, so a copy that a
+    later scan replaced kept its open candidate for good: a review of the stored rows found such copies on one vendor's
+    names. A closed candidate is not open, so a second pass closes nothing.
+
+    Only rows still ``remediation_status='open'`` change, and only those no person acted on (``remediation_by``) and no template
+    confirmed. A row is set to ``ai_verdict='not_affected'`` with the note ``stale_reason`` stores, the same note the stale-candidate
+    closure stores. Returns ``{'closed': n, 'hosts': [subdomain ids whose candidates closed]}``. The models are the historical ones when
+    a migration passes them; by default the live models are used."""
+    from django.utils import timezone
+
+    from cveFeed import hosting
+    if match_model is None:
+        from cveFeed.models import CVEMatch as match_model
+    if subdomain_model is None:
+        from startScan.models import Subdomain as subdomain_model
+    open_rows = (match_model.objects.filter(source__in=VENDOR_CANDIDATE_SOURCES, remediation_status='open', remediation_by__isnull=True)
+                 .exclude(ai_verdict='not_affected').exclude(template_result='vulnerable'))
+    hosts = sorted(set(open_rows.values_list('subdomain_id', flat=True)))
+    closed, touched = 0, []
+    for start in range(0, len(hosts), 500):
+        subs = subdomain_model.objects.filter(pk__in=hosts[start:start + 500]).prefetch_related('ip_addresses')
+        for sub in subs:
+            if not hosting.vendor_front(sub)[0]:
+                continue
+            reason = stale_reason(sub, vendor_only=True)
+            if not reason:
+                continue
+            done = open_rows.filter(subdomain_id=sub.pk).update(ai_verdict='not_affected', confidence=0.0, updated_at=timezone.now(), ai_reason=reason)
+            if done:
+                closed += done
+                touched.append(sub.pk)
+    return {'closed': closed, 'hosts': touched}

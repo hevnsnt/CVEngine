@@ -10,6 +10,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **Microsoft 365 names no longer keep open HTTP.sys, Windows or .NET Framework candidates on copies a later scan replaced.** The re-correlation reads only the current scans, so an autodiscover name on Microsoft 365 kept the open candidates of the scan copy it replaced. `reconcile_invalid_correlations` now closes them on every stored copy of such a name, with the same closing note the current copy gets, and leaves a remediation a person set alone.
 - **Route checks no longer hold the database for minutes on a large project.** The scope policy of a web route check (and of every other probe task) asked for each candidate host whether the organization excluded it, and with a do-not-scan network listed (this server's own addresses always are) each answer loaded every stored address of the project: a route stage asked it once per same-site host, so a project with tens of thousands of addresses kept the discovery workers and the database busy for minutes per scan. The exclusion set is now read once per task, as is the KEV version re-read's, and every host gets the same answer as before. The CVE correlation's vendor and HTTP.sys tests are measured to cost a fixed number of statements per host, none per CVE.
 
 ## v1.5.3.3 (2026-12-10)
