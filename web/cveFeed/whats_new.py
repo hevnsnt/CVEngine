@@ -23,7 +23,7 @@ RELEASES = {
         {'text': 'IIS and ASP.NET servers are now matched to Windows and .NET flaws such as IIS2BLEED and NemesIIS, leaving Microsoft 365 names out.',
          'link': 'findings'},
         # CHANGELOG v1.5.3.3, Added: "**WordPress sites say when their plugins and themes were not checked, and cvENGINE asks for the token that checks them.**"
-        {'text': 'WordPress sites say when their plugins were not checked, and cvENGINE reminds you to add the WPScan token that checks them.', 'link': ''},
+        {'text': 'WordPress sites say when their plugins were not checked, and cvENGINE reminds you to add the API token that checks them.', 'link': ''},
         # CHANGELOG v1.5.3.3, Added: "**Administration, People shows what each person can see.**"
         {'text': 'Administration, People shows which organizations and projects each person can see.', 'link': ''},
     ],
