@@ -112,7 +112,7 @@ def _short_date(iso):
 FILLER = re.compile(r'^\W*(prioriti[sz]e (patching|remediation|this|the (patch|update|fix))|patch (now|immediately|promptly|urgently|as soon as possible)'
                     r'|apply (the |all )?(available |latest )?(vendor\W?s? |security )?(patch(es)?|updates?|fix(es)?)( (now|immediately|promptly|urgently))?'
                     r'|update (now|immediately|promptly)|act (now|fast)|urgent( action)?( required)?|immediate action( is)? required|critical(ity)?: high)\W*$', re.I)
-MIN_SENTENCE = 24  # characters a real sentence about a flaw has at least; anything shorter says nothing
+MIN_SENTENCE = 8  # characters a sentence has at least; a stub shorter than this says nothing
 
 
 def plain_text(text, limit=320):
@@ -147,7 +147,9 @@ def cve_sentence(cve):
     for s in SENTENCE.split(writeup(cve)):
         s = s.strip()
         if s and s.rstrip('.').lower() != title and len(s) >= MIN_SENTENCE:
-            return clean(s, 240)
+            s = clean(s, 240)
+            return s if s[-1] in '.!?\u2026' else f'{s}.'
+
     return ''
 
 
