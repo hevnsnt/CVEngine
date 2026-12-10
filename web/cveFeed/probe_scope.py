@@ -83,14 +83,23 @@ class _Gate:
         self.archived = set() if allow_archived else set(archived_names(project_id))  # the archived-host review asks about archived names on purpose
         self.bounty = Gate()
         self.memo = {}
+        self.banned = None  # the project's ExclusionSet, read on the first question (``excluded``)
+
+    def excluded(self, name):
+        """``exclusions.is_excluded(project, name)``, with the project's exclusion set read once per gate rather than once per name: an address-aware
+        read loads every stored address of the project, so asking it per name made one policy cost one full read per candidate host."""
+        from cveFeed.exclusions import excluded_names, normalize
+        if self.banned is None:
+            self.banned = excluded_names(self.project)
+        name = normalize(name)
+        return bool(name) and name in self.banned
 
     def refusal(self, name):
         name = (name or '').strip().lower().rstrip('.')
         if name not in self.memo:
-            from cveFeed.exclusions import is_excluded
             if not name:
                 why = 'no host'
-            elif is_excluded(self.project, name) or name in self.archived:
+            elif self.excluded(name) or name in self.archived:
                 why = 'excluded'
             else:
                 why = self.bounty.refusal(self.project, name, unattended=self.unattended) or ''
@@ -243,16 +252,15 @@ def for_routes(project_id, scan, hosts, unattended=False):
     CDNs. A same-site host that is excluded, archived or outside the bounty program's scope is never listed. Sorted, so the same task is the same
     task on every pass of an asynchronous stage."""
     from cveFeed import js_libraries
-    from cveFeed.exclusions import is_excluded
     from startScan.models import Subdomain
     names = sorted({(h or '').strip().lower().rstrip('.') for h in hosts} - {''})
     listed, excluded = [], set()
+    gate = _Gate(project_id, unattended=unattended)
     for name in names:
-        if is_excluded(project_id, name):
+        if gate.excluded(name):
             excluded.add(name)
         else:
             listed.append(name)
-    gate = _Gate(project_id, unattended=unattended)
     subs = Subdomain.objects.filter(scan_history=scan, name__in=listed).select_related('target_domain').order_by('name')
     known = {}  # the holders of the names looked up for this task, so the hosts of one site share one lookup
     for sub in subs:
@@ -274,9 +282,10 @@ def for_signed_routes(project_id, hosts):
     """The policy of a route_probe_signed task: exactly the hosts the signed-in route plan chose, and nothing else (no same-site host, no library CDN: no
     script is read signed in). A host that is excluded since the plan was made is dropped; the scanner holds every hop and address to the list, and the
     stored sign-in goes only where this list, the credential's own origins and its host agree. Sorted, so the same task is the same task on every pass."""
-    from cveFeed.exclusions import is_excluded
+    from cveFeed.exclusions import excluded_names, normalize
     names = sorted({(h or '').strip().lower().rstrip('.') for h in hosts} - {''})
-    listed = [name for name in names if not is_excluded(project_id, name)][:MAX_HOSTS]
+    banned = excluded_names(project_id)  # once per task, not once per host (``_Gate.excluded``)
+    listed = [name for name in names if not (normalize(name) and normalize(name) in banned)][:MAX_HOSTS]
     excluded = sorted(set(names) - set(listed))
     return {'hosts': listed, 'domains': [], 'excluded': excluded[:5000], 'excluded_trees': [], **address_rules(project_id)}
 
