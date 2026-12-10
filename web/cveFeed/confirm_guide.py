@@ -937,13 +937,31 @@ def _windows_release(match, cve, strategy, host):
     port = _port(ev.get('port'))
     if port:
         where.append({'label': 'Port', 'text': str(port)})
-    look_for = [{'label': 'Windows release read from outside', 'quote': f'{release}, build {build}'},
+    look_for = [{'label': 'Windows release read from outside', 'quote': f'{release}, build {build}' if build else release},
                 {'label': 'How it was read', 'quote': _quote(str(ev.get('said') or ev.get('reading') or ''), 300) or 'an NTLM challenge'}]
     if windows.get('ambiguous'):
         look_for.append({'label': 'The build is shared by', 'quote': _quote(' and '.join(str(c) for c in (windows.get('candidates') or [])[:3]), 200)})
-    steps = [_step('What an outside check could not see', f'The NTLM challenge states {release}, build {build}: the release, never its update revision '
-                   '(UBR), so whether the update that fixes this CVE is installed is not known. The build is not read as revision 0. The commands below '
-                   'read the revision on the host.')]
+    httpsys = ev.get('httpsys') if isinstance(ev.get('httpsys'), dict) else None
+    exposure = ev.get('exposure') if isinstance(ev.get('exposure'), dict) else {}
+    if httpsys is not None:
+        look_for[0] = {'label': 'Windows releases the web server allows', 'quote': release}
+        steps = [_step('What an outside check could not see', f'The web server answers through Windows HTTP.sys ({_quote(str(ev.get("said") or ""), 160)}). '
+                       f'{_quote(str(httpsys.get("basis") or ""), 200)}. Nothing read from outside states the update revision (UBR), so whether the '
+                       'update that fixes this CVE is installed is not known. No request that triggers the flaw is sent. The commands below read the '
+                       'revision on the host.')]
+        fixed_list = '; '.join(f"{_quote(str(f.get('release') or ''), 60)}: {_quote(str(f.get('fixed_build') or ''), 30)}"
+                               for f in (ev.get('fixed_builds') or [])[:8] if isinstance(f, dict))
+        if fixed_list:
+            steps.append(_step('Fixed builds per release', f'Compare the host\'s full build (ver) with the fixed build of its release: {fixed_list}.'))
+        if exposure.get('state') == 'exposed':
+            steps.append(_step('Exposure read from outside', f'{_quote(str(exposure.get("why") or ""), 200)}. The flaw is reached over '
+                               f'{_quote(str(exposure.get("what") or ""), 40)}.'))
+        if exposure.get('workaround'):
+            steps.append(_step('Until the update is installed', _quote(str(exposure['workaround']), 400)))
+    else:
+        steps = [_step('What an outside check could not see', f'The NTLM challenge states {release}, build {build}: the release, never its update revision '
+                       '(UBR), so whether the update that fixes this CVE is installed is not known. The build is not read as revision 0. The commands below '
+                       'read the revision on the host.')]
     if eos:
         steps.append(_step('End of support', f'{release} left Microsoft support on {_quote(str(eos.get("date") or ""), 10)}, before this CVE was published. '
                            'It gets the fix only with a paid Extended Security Updates subscription'

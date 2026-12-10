@@ -188,12 +188,16 @@ def readings_from(sources):
 def host_sources(sub, ports=None):
     """``[(script, port, parsed)]``: what the NTLM scripts on the open ports of ``sub`` and the smb-os-discovery of its addresses say. ``ports``
     is ``[(address, Port)]`` (``version_sources._ports``). nmap's OS guess is never read."""
+    from cveFeed import hosting
     if ports is None:
         from cveFeed import version_sources
         ports = version_sources._ports(sub)
+    # an address a platform shares with other customers (``hosting.shared_address``: Microsoft 365's front a tenant's autodiscover name
+    # answers from, a CDN edge) answers with the platform's own Windows, never the company's: its NTLM and SMB answers are not read
+    shared = {ip.address for ip in sub.ip_addresses.all() if ip.address and hosting.shared_address(ip)}
     out, smb_port = [], {}
     for address, port in ports:
-        if (port.state or 'open') not in ('', 'open'):
+        if (port.state or 'open') not in ('', 'open') or address in shared:
             continue
         if port.number == 445:
             smb_port[address] = 445
@@ -206,6 +210,8 @@ def host_sources(sub, ports=None):
                 if parsed:
                     out.append((script, port.number, parsed))
     for ip in sub.ip_addresses.all():
+        if ip.address in shared:
+            continue
         scripts = ((ip.fingerprint or {}).get('scripts') or {}) if isinstance(ip.fingerprint, dict) else {}
         text = scripts.get(SMB_SCRIPT) if isinstance(scripts, dict) else None
         if isinstance(text, str):
@@ -348,6 +354,9 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
     readings = host_releases(subdomain)
     if not readings:
         return 0
+    from cveFeed import hosting
+    if hosting.vendor_front(subdomain)[0]:
+        return 0  # a name on a vendor's own service (Microsoft 365, a PaaS): its Windows is the vendor's to patch, never the company's
     taken = {r['cve_entry_id'] for r in rows if r.get('subdomain_id') == subdomain.id}
     found = 0
     for entry, windows, port, said in readings:

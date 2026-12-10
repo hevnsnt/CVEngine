@@ -1236,6 +1236,8 @@ def runtime_of_item(item):
             continue
         if vendor in runtime.any_product_of and products and not any(p.startswith(runtime.never_products) for p in products if runtime.never_products):
             return key
-        if any(p in runtime.products or (key == 'dotnet-framework' and p.startswith('netframework')) for p in products):
+        # Microsoft, the CNA of every .NET Framework CVE, names the product with its line and the lines it ships with ("Microsoft .NET Framework
+        # 4.8", "Microsoft .NET Framework 3.5 AND 4.8.1"): a product that starts with the runtime's name is the runtime
+        if any(p in runtime.products or (key == 'dotnet-framework' and p.startswith(('netframework', 'microsoftnetframework'))) for p in products):
             return key
     return None

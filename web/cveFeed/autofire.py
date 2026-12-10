@@ -47,14 +47,20 @@ def hot_cves_without_run(limit=CANDIDATE_LIMIT):
     """FIRE and SMOKE CVEs by ``threat.attention_tier`` (KEV, exploit, CVSS, EPSS: the heat policy does not narrow detection) that have not fired yet, newest first, plus those whose only run ended in an error within the retry
     window (one failed run, say an AI outage, must not leave a CVE unchecked for good). The tier is decided by the database, and
     only the columns correlation and the AI prompt read are loaded."""
-    from django.db.models import Q
+    from django.db.models import Exists, OuterRef, Q
     from django.utils import timezone
 
-    from cveFeed.models import CVEEntry
+    from cveFeed.models import CVEEntry, CVEMatch
     from cveFeed.threat import attention_hot_q
     retry = Q(autofire__status='error', autofire__created_at__gte=timezone.now() - ERROR_RETRY_WINDOW)
+    # A run that found no target is fired again once a host is matched to the CVE after that run (a new scan, or a matching rule that reached
+    # the CVE's product only later): the host gets its test, and with it the AI-written check when no approved one covers the CVE. Firing again
+    # moves the run's time (``fire_for_cve``), so a run that again finds no target waits for the next new match.
+    later = CVEMatch.objects.filter(cve_entry=OuterRef('pk'), created_at__gt=OuterRef('autofire__created_at'))
+    grown = Q(autofire__status='no_targets') & Q(Exists(later))
     # what is looked for is the attention rating (KEV, exploit, CVSS, EPSS) under either heat policy: the policy decides heat, not detection
-    return list(CVEEntry.objects.filter(Q(autofire__isnull=True) | retry).filter(attention_hot_q()).only(
+    return list(CVEEntry.objects
+                .filter(Q(autofire__isnull=True) | retry | grown).filter(attention_hot_q()).only(
         "id", "cve_id", "title", "summary", "original_description", "cvss", "affected", "kev", "epss_reached", "exploit_db",
         "published_at", "cvss_vector", "local_only").order_by("-published_at")[:limit])  # vector, locality: cveFeed.windows_builds.eligible
 
@@ -114,6 +120,9 @@ def fire_for_cve(cve, engine_id=None, max_hosts=DEFAULT_MAX_HOSTS, provider=None
     run = AutoFireRun.objects.filter(cve_entry=cve).first()  # a retry reuses the errored row (one run per CVE)
     if run is None:
         run = AutoFireRun(cve_entry=cve)
+    elif run.status == 'no_targets':
+        from django.utils import timezone
+        run.created_at = timezone.now()  # fired again for a later match (``hot_cves_without_run``): the next new match is counted from now
     # what auto-fire acts on is the CVE's signals (threat.attention_tier, under either heat policy): the run records that tier, and the log says
     # what the heat policy rates the CVE when the two differ (a CVSS 9.8 CVE neither on the KEV nor exploited is tested, and is ice)
     from cveFeed.threat import attention_tier

@@ -163,6 +163,7 @@ class UserProfile(models.Model):
 	mfa_last_step = models.BigIntegerField(default=0)  # last accepted TOTP step, blocks code replay
 	onboarded = models.BooleanField(default=False)  # finished the first-run wizard
 	must_change_password = models.BooleanField(default=False)  # set when an admin issued a temporary password
+	nudges = models.JSONField(default=dict, blank=True, db_default={})  # gentle reminders' per-person state, e.g. cveFeed.wp_token_nudge
 
 	def __str__(self):
 		return f'profile of {self.user}'

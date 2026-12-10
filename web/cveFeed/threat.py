@@ -233,6 +233,10 @@ def match_heat(match, capped=True):
     if capped and match_policy.is_reported_only(match):
         return ICE  # a third party's word for the version (runZero) is a candidate to check: ice until a first-party read or a check confirms it
     if policy != LEGACY_POLICY:
+        if match.distro_status != "patched" and match_policy.patch_level_unknown(match) and is_hot(cve.kev, cve.exploit_db):
+            # the product and its line are read, only the patch level is not: a hot CVE on it is likely (smoke) until the host's update history
+            # says otherwise, never fire without a check that reproduced it (validation heat: what proving it would give)
+            return FIRE if not capped else capped_by_triage(SMOKE, match)
         if match.distro_status == "patched" or match_policy.version_unknown(match):
             return ICE
         if reproduced(match):
@@ -285,6 +289,8 @@ REASON_RUNTIME_UNKNOWN = "the language runtime's version could not be read from 
 REASON_RANGE_READ = "only a range of the appliance's builds could be read from outside: kept for review"
 REASON_BUNDLED = "the bundled component's version is only inferred from the product release: kept for review"
 REASON_WINDOWS_PATCH = "the Windows release is known, but its patch level cannot be read from outside: kept for review"
+REASON_PATCH_LEVEL = ("on the KEV or with a public exploit, and the product and its line are read from outside, but its patch level cannot be: "
+                      "likely until the host's update history shows the fix")
 REASON_NOT_HOT = "not on the KEV and no known exploit"
 REASON_REPORTED_ONLY = "the version was only reported by a third party: ice until our own read or a check confirms it"
 REASON_REPRODUCED = "not on the KEV, but cvENGINE's own check reproduced it on this host, which is a known exploit here"
@@ -318,6 +324,8 @@ def heat_reason(match, heat=None, person=True):
     heat = heat or match_heat(match)
     if match.distro_status == "patched":
         return REASON_PATCHED
+    if match_policy.patch_level_unknown(match) and heat_policy() != LEGACY_POLICY and is_hot(cve.kev, cve.exploit_db) and heat != ICE:
+        return REASON_PATCH_LEVEL
     if match_policy.version_unknown(match):
         if match_policy.evidence_flag(match.evidence, 'java_unknown'):
             return REASON_JAVA_UNKNOWN
@@ -363,9 +371,17 @@ def match_heat_rank_expr(capped=True):
     person set wins (the Triage row is joined, never read per row)."""
     from django.db.models import Case, IntegerField, Q, Value, When
     from cveFeed.match_policy import hard_evidence_q, version_only_q, version_unknown_q
-    whens = [*_manual_whens(),
-             When(distro_status="patched", then=Value(HEAT_RANK[ICE])),
-             When(version_unknown_q(), then=Value(HEAT_RANK[ICE]))]
+    whens = [*_manual_whens(), When(distro_status="patched", then=Value(HEAT_RANK[ICE]))]
+    if heat_policy() != LEGACY_POLICY:
+        from cveFeed.match_policy import patch_level_unknown_q
+        # ``match_heat``: a hot CVE on a line whose patch level alone is unknown is smoke (fire as validation heat), held by triage like smoke
+        patch_hot = patch_level_unknown_q() & hot_q("cve_entry__")
+        if capped:
+            from cveFeed.match_policy import reported_only_q
+            patch_hot &= ~reported_only_q()  # ``match_heat``: a reported-only version is ice before anything else
+            whens.append(When(patch_hot & triage_clean_q(match=True), then=Value(HEAT_RANK[ICE])))
+        whens.append(When(patch_hot, then=Value(HEAT_RANK[SMOKE if capped else FIRE])))
+    whens.append(When(version_unknown_q(), then=Value(HEAT_RANK[ICE])))
     if capped:
         from cveFeed.match_policy import reported_only_q
         whens.append(When(reported_only_q(), then=Value(HEAT_RANK[ICE])))  # ``match_heat``: a reported-only version is ice

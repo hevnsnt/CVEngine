@@ -159,7 +159,7 @@ TOOLS = [
          'Redis 8 and later: RSALv2, SSPLv1 or AGPLv3 at your option; Redis 7.2 and earlier: BSD-3-Clause. The digest docker-compose.yml pins says which release',
          'The Celery broker, the cache and the locks', where='server'),
     tool('nginx', 'nginx', GH + 'nginx/nginx', 'platform', 'nginx:alpine, pinned by digest', 'BSD-2-Clause', 'The reverse proxy that terminates TLS', where='server'),
-    tool('anthropic-sdk', 'Anthropic SDK', GH + 'anthropics/anthropic-sdk-python', 'platform', '2.17.0', 'Apache-2.0',
+    tool('anthropic-sdk', 'Anthropic SDK', GH + 'anthropics/anthropic-sdk-python', 'platform', '2.19.0', 'Apache-2.0',
          'The AI reviewer container\'s only dependency of note (with its pinned dependencies); OpenAI-compatible servers and Ollama are called with the standard library',
          where='server', optional='idles until an AI provider is set up', pins=[('reviewer/requirements.txt', r'(?m)^anthropic==([0-9.]+)')]),
 ]

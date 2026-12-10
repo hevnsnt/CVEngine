@@ -439,6 +439,14 @@ Some models (measured: `claude-sonnet-5-5` and `claude-opus-5-5`) answer the Nuc
 
 ## AI-written templates: validated by the system, never by a person
 
+**Before the gate.** A draft's no-op keys are taken out before the static gate sees it (`templategen.normalize_draft`): `redirects: false`,
+`host-redirects: false` and `max-redirects: 0` (the default; the gate refuses the keys whatever their value), and a network block's `read: true`
+or `read: <bytes>`, written as `read-size`. The clean-up edits whole lines and keeps the result only when the parsed draft equals the original
+with exactly those keys changed; anything else is left for the gate, which is unchanged. The gate also applies the own-target rule now (a
+network check that names a port of its own), so such a draft gets its one repair request, and the repair request carries a plain instruction
+(`how_to_fix`: delete the key itself, name no port) beside the gate's reason. Drafts are asked for when a CVE's automatic pass (auto-fire)
+finds a host to test; a CVE whose pass found no host is passed again once a host is matched to it later.
+
 Since 1.4 this runs only after an administrator switched it on (it ships off: see the setting above). There is no review page, so nothing waits for one. A draft (`GeneratedTemplate`, status `draft`, shown as "being checked") is taken through every gate by `cveFeed/templatevalidate.py`, a task that runs every five minutes (`validate_template_drafts`, scheduled by migration 0154, which also pushes every draft that was stuck waiting into the validator once):
 
 1. **Static gate** again (protocols, destinations bound to the scanned host, at most six read-only requests, real matchers, nothing generic).

@@ -103,10 +103,8 @@ class CountConsistencyTests(CountRuleBase):
         self.assertGreater(pdf['summary']['by_kind']['scanner'], 0)
         cve_only = report_data._tally({'cve': report_data._sources(self.web, False)[0]['cve']})[1]
         self.assertNotEqual(digest['headline']['heat'], cve_only)  # the scanner findings' heat is in the line
-        _, text, html = report_digest.render(digest, None, 'a@example.org', 'https://x/u/')
-        self.assertIn('(CVE matches and scanner findings by heat)', text)
-        self.assertIn('CVE matches and scanner findings by heat', html)
-        self.assertNotIn('(CVE matches by heat)', text)
+        # the email no longer prints the heat line (it leads with the brief); the figure stays the PDF's own
+        self.assertEqual(digest['headline']['heat'], pdf['summary']['heat'])
 
     def test_no_individual_heat_changes(self):
         """The rule decides what is counted, never a finding's own heat: a dismissed finding keeps the heat it shows in the list."""

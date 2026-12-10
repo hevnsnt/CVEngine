@@ -363,6 +363,14 @@ a.cve-link{font-family:var(--mono)}
 .port{font:var(--fw-semi) var(--fs-1) var(--mono);padding:var(--s-1) var(--s-2);border-radius:var(--r-s);background:var(--surface);border:1px solid var(--line-2);color:var(--ink-2)}
 .cards{display:grid;gap:var(--s-3);grid-template-columns:1fr}
 .row-card{display:flex;flex-direction:column;gap:var(--s-1)}
+/* Administration, People: what a person can see (admin-people.js); one place per line, its organization or project count in small text */
+.scope-cell{display:flex;flex-direction:column;gap:var(--s-1);min-width:0}
+.scope-item{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:var(--s-2)}
+.scope-name{white-space:nowrap}
+.scope-item .note,.scope-more{font-size:var(--fs-1)}
+.scope-full{margin:var(--s-3) 0 var(--s-4);padding:var(--s-3) 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.scope-full .scope-lead{margin:0 0 var(--s-1);font-weight:var(--fw-semi)}
+.scope-full .note{margin:0}
 .more-row{display:flex;justify-content:center;margin-top:var(--s-4)}
 .selbar{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap;padding:var(--s-2) var(--s-3);margin-bottom:var(--s-3);background:var(--ink);color:var(--on-ink);border-radius:var(--r);font-size:var(--fs-3);font-weight:var(--fw-semi)}
 .selbar .btn.ghost{background:transparent;color:var(--on-ink);border-color:color-mix(in srgb,var(--on-ink) 40%,transparent)}
@@ -392,6 +400,9 @@ a.cve-link{font-family:var(--mono)}
   .table td.full{display:block;text-align:left}
   .table td.full::before{display:none}
   .table .row-card{text-align:left}
+  .table td:has(> .scope-cell){align-items:flex-start}
+  .table .scope-cell{align-items:flex-end}
+  .table .scope-item{justify-content:flex-end}
   .table select{max-width:60%}
   .table td.sel{width:auto;justify-content:flex-start;padding:var(--s-2) 0}
   .table td.sel::before{display:none}
@@ -2343,6 +2354,9 @@ section.internal[hidden]{display:none}
 .cvx-more{margin-top:var(--s-2);font-size:var(--fs-2);color:var(--muted)}.cvx-more summary{cursor:pointer;font-weight:var(--fw-semi)}.cvx-more p{margin-top:var(--s-2)}
 .cvx-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-4);margin:0;font-size:var(--fs-2)}
 .cvx-facts dt{color:var(--muted)}.cvx-facts dd{margin:0;overflow-wrap:anywhere}
+.cvx-cov b{margin-right:var(--s-1)}
+.cvx-cov.outside_limit b{color:var(--smoke-ink)}
+.cvx-needs{margin:var(--s-2) 0 0;padding-left:var(--s-4);font-size:var(--fs-3)}
 .cvx-affected,.cvx-hosts,.cvx-refs{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-2)}
 .cvx-affected li{display:grid;gap:2px;font-size:var(--fs-3);overflow-wrap:anywhere}
 .cvx-hosts li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px var(--s-3);align-items:center;padding:var(--s-2) var(--s-3);border:1px solid var(--line);border-radius:var(--r);border-left-width:4px;border-left-color:var(--ice)}
@@ -3160,6 +3174,11 @@ a.ov-fix-action.primary:hover{background:var(--ink-2)}
 .sb-row-mfa,.sb-row .sb-mfa{margin:0}
 .sb-row-mfa{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap}
 .sb-row-mfa form{margin:0}
+.sb-row-wpnudge,.sb-row .sb-wpnudge{margin:0}
+.sb-row-wpnudge{display:flex;gap:var(--s-3);align-items:center;flex-wrap:wrap}
+.sb-row-wpnudge .sb-wpnudge{flex:1 1 auto;min-width:0}
+.sb-row-wpnudge .sb-actions{display:flex;gap:var(--s-2);align-items:center;flex-wrap:wrap}
+.sb-row-wpnudge form{margin:0}
 /* the Hygiene list keeps a host name on one line on a wide screen (a bucket name such as name-static.storage.googleapis.com broke in two) */
 @media (min-width:640px){#section[data-kind="hygiene"] .table td[data-label="Host"]{white-space:nowrap;overflow-wrap:normal}}
 /* Crypto readiness (static/cve/crypto.js): the state tiles and the export buttons wrap on a narrow screen */

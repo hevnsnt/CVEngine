@@ -377,8 +377,13 @@ def _runtime_assessment(match):
         why = (f'What an outside check could not see: which {label} release this host runs. The application on it runs on {label}, but nothing '
                'that answers from outside stated the exact release' + (f'; what is known: {", ".join(known)}' if known else '') + '.'
                + (f' {note[:1].upper() + note[1:]}.' if note else '')
-               + f' Whether {cve_id} applies depends only on that release, which the host owner can read in a minute with the commands below. '
-               'Not confirmed, and it never raises the host\'s heat on its own.')
+               + f' Whether {cve_id} applies depends only on that release, which the host owner can read in a minute with the commands below. ')
+        if ev.get('patch_level_unknown'):
+            why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE on the KEV list or with a public exploit shows '
+                    'as likely on this host until its update history shows the fix: compare the installed updates (Get-HotFix) with the update '
+                    'Microsoft\'s Security Update Guide names for its Windows release, then close the match as fixed, quoting it.')
+        else:
+            why += 'Not confirmed, and it never raises the host\'s heat on its own.'
         return 'runtime_unknown', NOT_CONFIRMED, why
     reading = _plain(ev.get('reading'), 120)
     return ('runtime_version', NOT_CONFIRMED, f'The host stated its {label} release{": " + reading if reading else ""}. That is a version, not a '
@@ -443,8 +448,36 @@ def windows_steps(fixed='', end_of_support=False):
     return steps
 
 
+def _httpsys_why(match):
+    """The assessment text of an HTTP.sys candidate (``cveFeed.httpsys``): what was read, which releases it allows, the HTTP/2 exposure."""
+    ev = _ev(match)
+    cve_id = _cve_id(match) or 'this CVE'
+    httpsys = ev.get('httpsys') if isinstance(ev.get('httpsys'), dict) else {}
+    windows = ev.get('windows') if isinstance(ev.get('windows'), dict) else {}
+    names = [_plain(c, 60) for c in (windows.get('candidates') or [])[:4]]
+    fixed = [f"{_plain(f.get('release'), 60)} {_plain(f.get('fixed_build'), 30)}" for f in (ev.get('fixed_builds') or [])[:4] if isinstance(f, dict)]
+    exposure = ev.get('exposure') if isinstance(ev.get('exposure'), dict) else {}
+    why = (f'What an outside check read: {_plain(ev.get("reading"), 220)}. The web server answers through HTTP.sys, the Windows HTTP driver '
+           f'{cve_id} is in. {_plain(httpsys.get("basis"), 200)}'
+           + (f' ({" or ".join(names)})' if names and len(names) > 1 else '')
+           + '. Nothing read from outside states the update revision (the patch level), so whether the update that fixes it is installed is not known.'
+           + (f' The fix is build {"; ".join(fixed)}.' if fixed else ''))
+    if exposure.get('state') == 'exposed':
+        why += (f' Exposure: {_plain(exposure.get("why"), 200)}. The flaw is reached over {_plain(exposure.get("what"), 40)} '
+                f'({_plain(exposure.get("source"), 80)}: "{_plain(exposure.get("quote"), 160)}").')
+    elif exposure:
+        why += (f' The flaw is reached over {_plain(exposure.get("what"), 40)}; whether this host offers it is not known: '
+                f'{_plain(exposure.get("why"), 160)}.')
+    if exposure.get('workaround'):
+        why += ' ' + _plain(exposure.get('workaround'), 400)
+    return why + (' Not confirmed: no request that triggers the flaw is sent, and the match never raises the host\'s heat on its own. The host '
+                  'owner reads the revision in a minute with the commands below.')
+
+
 def _windows_assessment(match):
     ev = _ev(match)
+    if isinstance(ev.get('httpsys'), dict):
+        return 'windows_patch_unknown', NOT_CONFIRMED, _httpsys_why(match)
     cve_id = _cve_id(match) or 'this CVE'
     release = _plain(ev.get('release'), 60) or 'this Windows release'
     build = _plain(ev.get('build'), 20)
@@ -658,6 +691,9 @@ def _found(match, family, key, label, version):
                 else f'The Java runtime on this host stated {_plain(ev.get("reading"), 120) or named}.')
     elif match.source == 'build_range':
         head = f'This appliance\'s build was read only as a range: {_plain(ev.get("reading"), 160) or named}.'
+    elif match.source == 'windows' and isinstance(ev.get('httpsys'), dict):
+        head = (f'This host answers through Windows HTTP.sys ({_plain(ev.get("said"), 120)}), on {_plain(ev.get("release"), 160) or label}; its '
+                'update revision (the patch level) was not read.')
     elif match.source == 'windows':
         head = (f'This host runs {_plain(ev.get("release"), 60) or label}, build {_plain(ev.get("build"), 20)}, as its NTLM challenge states; its '
                 'update revision (the patch level) was not read.')

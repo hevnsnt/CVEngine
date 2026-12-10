@@ -552,10 +552,12 @@ def ui_context(request, active, slug=None, remember=True):
     nav = navmod.build(active, current, bounty_enabled=bounty_on, sentinels_enabled=sentinels_on, all_projects=slug == ALL_PROJECTS,
                        internal_enabled=internal_on)
     is_admin = is_admin_anywhere(request.user)
+    from cveFeed import wp_token_nudge
     from tenancy import mfa_nag
     return {'nav': nav, 'active': active, 'slug': current, 'projects': projects, 'orgs': orgs if len(orgs) >= 2 else [], 'current_org': current_org, 'sections': SECTIONS, 'is_admin': is_admin,
             'is_app_admin': request.user.is_superuser,
             'mfa_nag': mfa_nag.for_request(request, is_admin, active),  # an administrator without two-step sign-in is reminded on every page
+            'wp_token_nudge': wp_token_nudge.for_request(request, is_admin, active),  # WordPress sites found and no vulnerability data token: once a day at most
             'bounty_enabled': bounty_on,
             'sentinels_enabled': sentinels_on,
             'internal_enabled': internal_on,
@@ -839,7 +841,7 @@ def account_page(request):
 
 # The version this page's claims were last checked against. Bump it, after rereading cveFeed/how.html, whenever web/.version moves
 # (tests/test_how_it_works.py fails until it matches, so a release cannot ship a stale page).
-HOW_REVIEWED_VERSION = '1.5.3.2'
+HOW_REVIEWED_VERSION = '1.5.3.3'
 
 
 def how_page(request):
@@ -887,6 +889,26 @@ def admin_page(request):
 
 def settings_page(request):
     return render(request, 'cveFeed/settings.html', ui_context(request, 'settings'))
+
+
+def wp_token_nudge_post(request):
+    """The WordPress token reminder's two POSTs (``cveFeed.wp_token_nudge``, a form or a fetch with the CSRF token, so a link can do neither):
+    ``action=seen``, sent by the page that showed it (no other page shows it that day; answered 204), and ``action=hide``, "Hide for 30 days"
+    (it goes back to the page it was pressed on)."""
+    from django.http import HttpResponse, HttpResponseNotAllowed
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    from cveFeed import wp_token_nudge
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+    if request.POST.get('action') == 'seen':
+        wp_token_nudge.seen(request.user)
+        return HttpResponse(status=204)
+    wp_token_nudge.dismiss(request.user)
+    target = request.POST.get('next') or '/cve/'
+    if not url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        target = '/cve/'
+    return redirect(target)
 
 
 def _public_host_context(request):

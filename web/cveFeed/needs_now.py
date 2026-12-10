@@ -28,6 +28,7 @@ HOSTS_SHOWN = 5  # hosts listed under each count; the rest are "and N more" with
 ITEMS_SHOWN = 2  # distinct findings named for one host
 TITLES = {'proven': 'Confirmed by a check', 'likely': 'Likely, needs review', 'hygiene': 'High-priority hygiene'}
 TIER_OF = {'proven': situations.PROVEN, 'likely': situations.LIKELY, 'hygiene': situations.HYGIENE}
+CLASS_OF = {'proven': situations.CONFIRMED_CLASS, 'likely': situations.LIKELY_CLASS, 'hygiene': situations.HYGIENE_CLASS}  # situations.row_class
 HEAT_WORDS = {3: 'Fire', 2: 'Smoke', 1: 'Ice'}
 
 
@@ -111,7 +112,10 @@ def _proof(item):
 def _host_items(g, all_items, tier, base, slug, notes):
     """``(items, more)``: the distinct findings of ``tier`` among ``all_items`` of the host of ``g``, at most ITEMS_SHOWN, and how many of its findings of
     that tier are not named."""
-    rows = [i for i in all_items if i['tier'] == tier]
+    cls = CLASS_OF[next(k for k, t in TIER_OF.items() if t == tier)]
+    counted = g.get('c')
+    # a finding is listed under the count its class (situations.row_class) puts it in; a ranking cached by an older release has no class: its tier
+    rows = [i for i in all_items if (i.get('cls') == cls if counted is not None and 'cls' in i else i['tier'] == tier)]
     distinct = {}
     for i in rows:
         key = (i['kind'], _text(i))
@@ -122,7 +126,8 @@ def _host_items(g, all_items, tier, base, slug, notes):
     shown = list(distinct.values())[:ITEMS_SHOWN]
     items = [{'text': clean(_text(i) + _on(i, g['name']), 200), 'link': f'{base}{situations._link(quote(slug, safe=""), i)}', 'proof': _proof(i),
               'heat_note': notes.get((i['kind'], i['id']), '')} for i, _n in shown]
-    return items, max(0, g['n'][tier] - sum(n for _i, n in shown))
+    total = counted[cls] if counted is not None else g['n'][tier]
+    return items, max(0, total - sum(n for _i, n in shown))
 
 
 def build(ids, base, ranking=None, org_slug=None):
@@ -133,7 +138,7 @@ def build(ids, base, ranking=None, org_slug=None):
     info = situations._scope_info(ids)
     by_class = {key: [] for key in overview.NEEDS_CLASSES}
     for g in groups:
-        key = overview.host_class(g['n'])
+        key = overview.host_class(g['n'], g.get('c'))
         if key in by_class:
             by_class[key].append(g)
     listed = [g for key in overview.NEEDS_CLASSES for g in by_class[key][:HOSTS_SHOWN]]

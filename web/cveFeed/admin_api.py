@@ -88,22 +88,59 @@ def _prefetched(u, name):
     return getattr(u, '_prefetched_objects_cache', {}).get(name)
 
 
-def user_dict(actor, u, managed=None):
-    """``managed``: ``roles.managed_org_ids(actor)`` when the caller already read it. A user from ``users_list`` comes with their memberships and
-    profile prefetched, so a list of 500 users is a handful of queries instead of four per user."""
+def org_project_counts(org_ids):
+    """Live projects per organization for ``org_ids``, in one statement: the "all N projects" of an Org Member's scope."""
+    from django.db.models import Count
+    return dict(Project.objects.filter(org_id__in=org_ids).values('org_id').annotate(n=Count('id')).values_list('org_id', 'n'))
+
+
+def _scope(u, org_rows, project_rows, counts):
+    """What ``u`` can see, in plain words, built only from the memberships the viewer may see (``org_rows`` and ``project_rows`` are
+    already limited to the viewer's organizations, so a name from any other organization never reaches this). An App Admin sees everything;
+    otherwise the organizations they hold a role in (with how many projects each has), then the projects they hold a role in outside those
+    organizations. An invited person already holds their roles, so this is what they will see once they sign in."""
+    if u.is_superuser:
+        return {'everything': True, 'orgs': [], 'projects': [], 'summary': 'Everything'}
+    orgs = sorted({m.org_id: m.org for m in org_rows if m.org.deleting_at is None}.values(), key=lambda o: (o.name.lower(), o.pk))
+    covered = {o.pk for o in orgs}
+    projects = sorted({m.project_id: m.project for m in project_rows
+                       if m.project.deleting_at is None and m.project.org_id not in covered}.values(),
+                      key=lambda p: ((p.org.name.lower() if p.org else ''), p.name.lower(), p.pk))
+    org_items = [{'id': o.pk, 'name': o.name, 'projects': counts.get(o.pk, 0)} for o in orgs]
+    project_items = [{'id': p.pk, 'name': p.name, 'org_id': p.org_id, 'org_name': p.org.name if p.org else ''} for p in projects]
+    names = [o['name'] for o in org_items] + [p['name'] for p in project_items]
+    if not names:
+        summary = 'Nothing yet'
+    elif len(names) <= 2:
+        summary = ' and '.join(names)
+    else:
+        summary = f'{names[0]}, {names[1]} and {len(names) - 2} more'
+    return {'everything': False, 'orgs': org_items, 'projects': project_items, 'summary': summary}
+
+
+def user_dict(actor, u, managed=None, counts=None):
+    """``managed``: ``roles.managed_org_ids(actor)`` when the caller already read it; ``counts``: ``org_project_counts(managed)`` likewise.
+    A user from ``users_list`` comes with their memberships and profile prefetched, so a list of 500 users is a handful of queries instead
+    of four per user."""
     managed = roles.managed_org_ids(actor) if managed is None else managed
     memberships = []
     org_rows = _prefetched(u, 'org_memberships')
     project_rows = _prefetched(u, 'project_memberships')
+    seen_orgs, seen_projects = [], []
     for m in (OrgMembership.objects.filter(user=u).select_related('org') if org_rows is None else org_rows):
         if actor.is_superuser or m.org_id in managed:
+            seen_orgs.append(m)
             memberships.append({'kind': 'org', 'id': m.id, 'scope_id': m.org_id, 'scope_name': m.org.name, 'role': m.role,
                                 'label': roles.ROLE_LABELS.get(('org', m.role), m.role)})
     for m in (ProjectMembership.objects.filter(user=u).select_related('project__org') if project_rows is None else project_rows):
         if actor.is_superuser or m.project.org_id in managed:
+            seen_projects.append(m)
             memberships.append({'kind': 'project', 'id': m.id, 'scope_id': m.project_id,
                                 'scope_name': f'{m.project.name}' + (f' ({m.project.org.name})' if m.project.org else ''),
                                 'role': m.role, 'label': roles.ROLE_LABELS.get(('project', m.role), m.role)})
+    if counts is None:
+        counts = org_project_counts({m.org_id for m in seen_orgs}) if seen_orgs and not u.is_superuser else {}
+    scope = _scope(u, seen_orgs, seen_projects, counts)
     if getattr(u, '_profile_read', False):
         p = u._profile
     else:
@@ -112,7 +149,7 @@ def user_dict(actor, u, managed=None):
             'name': u.get_full_name() or u.username, 'email': u.email, 'is_active': u.is_active, 'is_superuser': u.is_superuser,
             'last_login': u.last_login.isoformat() if u.last_login else None, 'date_joined': u.date_joined.isoformat(),
             'mfa_enabled': bool(p and p.mfa_enabled), 'bugbounty_enabled': bounty_switch.enabled() and (u.is_superuser or bool(p and p.bugbounty_enabled)),
-            'must_change_password': bool(p and p.must_change_password), 'memberships': memberships,
+            'must_change_password': bool(p and p.must_change_password), 'memberships': memberships, 'scope': scope,
             'invite_pending': bool(p and p.must_change_password) and not u.has_usable_password(),
             'role_label': 'App Admin' if u.is_superuser else (memberships[0]['label'] if memberships else 'No access')}
 
@@ -138,7 +175,8 @@ def users_list(request, actor):
     for u in users:
         u._profile, u._profile_read = profiles.get(u.pk), True
     managed = roles.managed_org_ids(actor)
-    return {'results': [user_dict(actor, u, managed) for u in users], 'actor': {'is_superuser': actor.is_superuser, 'id': actor.id, 'bounty_available': bounty_switch.enabled()},
+    counts = org_project_counts(managed) if users else {}
+    return {'results': [user_dict(actor, u, managed, counts) for u in users], 'actor': {'is_superuser': actor.is_superuser, 'id': actor.id, 'bounty_available': bounty_switch.enabled()},
             'email_ready': mailer.ready()}
 
 
@@ -433,13 +471,20 @@ def org_api_credential_set(request, actor, org_id, service):
     cred.value = value
     cred.save()
     audit(actor, 'org.api_key.set', service, org=org)
-    return {'service': service}
+    out = {'service': service}
+    from cveFeed import wp_token_nudge
+    if wp_token_nudge.is_token_service(service):  # the WordPress sites not checked for want of it are queued now
+        out['wordpress_sites_queued'] = wp_token_nudge.token_changed(set(Project.objects.filter(org=org).values_list('id', flat=True)), saved=True)
+    return out
 
 
 def org_api_credential_delete(request, actor, org_id, service):
     org = _need_org(actor, org_id)
     ApiCredential.objects.filter(org=org, service=service).delete()
     audit(actor, 'org.api_key.remove', service, org=org)
+    from cveFeed import wp_token_nudge
+    if wp_token_nudge.is_token_service(service):
+        wp_token_nudge.token_changed(set(), saved=False)
     return {'deleted': True}
 
 

@@ -2273,6 +2273,7 @@ def close_stale(current, covered):
         reasons, held = _library_closures([m for m in stale_keep if m.source == 'tech' and js_libraries.is_library(m.matched_product)])
         stale_keep = [m for m in stale_keep if m.pk not in held]
         hosts = {m.subdomain_id for m in stale_keep}
+        reasons.update(_platform_closures([m for m in stale_keep if m.source in ('windows', 'runtime')], current))
     if stale_keep:
         by_reason = {}
         for m in stale_keep:
@@ -2338,6 +2339,29 @@ def _any_library_standing(matches):
             m.source, m.evidence, m.version_in_range, m.distro_status)) for m in matches for status, classification in triaged.get(m.pk, ()))
     finally:
         match_policy.forget_primed(matches)
+
+
+def _platform_closures(matches, current=()):
+    """``{match id: stored reason}`` for the stale Windows and runtime candidates among ``matches`` whose host is not the company's to patch: a
+    name on a vendor's own service, or HTTP.sys seen only on a platform's shared address or a remote management port (``httpsys.stale_reason``).
+    An HTTP.sys candidate that ``current`` holds again under the component's name (``httpsys.MATCHED_PRODUCT``: its release was never read)
+    says so. Any other stale match keeps the generic closing note."""
+    if not matches:
+        return {}
+    from cveFeed import httpsys
+    from startScan.models import Subdomain
+    subs = Subdomain.objects.filter(pk__in={m.subdomain_id for m in matches}).prefetch_related('ip_addresses__ports', 'technologies')
+    why = {sub.pk: (httpsys.stale_reason(sub, vendor_only=True), httpsys.stale_reason(sub)) for sub in subs}
+    out = {}
+    for m in matches:
+        vendor, any_reason = why.get(m.subdomain_id, ('', ''))
+        reason = any_reason if (m.evidence or {}).get('limit') == 'httpsys' else vendor  # the HTTP.sys notes only for an HTTP.sys candidate
+        if not reason and (m.cve_entry_id, m.subdomain_id, m.source, httpsys.MATCHED_PRODUCT) in current:
+            reason = (f'Closed automatically: replaced by the same candidate named {httpsys.MATCHED_PRODUCT}, because no Windows release was read '
+                      'on this host, only HTTP.sys answering.')
+        if reason:
+            out[m.pk] = reason
+    return out
 
 
 def _library_closures(matches):
@@ -2475,6 +2499,11 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     edge_builds.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     # The Windows release an NTLM challenge states (cveFeed.windows_builds): the release is known, its update revision is not, so a KEV or
     # critical network CVE whose own record names the release and whose range covers it is a needs-validation candidate, never a version in range.
+    # A web server answering through HTTP.sys (cveFeed.httpsys: an IIS or HTTPAPI Server header, the port scan's IIS product name): a network CVE whose words
+    # name HTTP.sys and whose record names a Windows release the host can run is a needs-validation candidate (the same release-known,
+    # patch-unknown match), with the HTTP/2 exposure a write-up names. Before the NTLM candidates: it says which component is reached.
+    from cveFeed import httpsys
+    httpsys.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     from cveFeed import windows_builds
     windows_builds.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     return rows
@@ -2835,5 +2864,8 @@ def candidate_subdomains(product_index, base=None):
         # a Windows release an NTLM challenge states (cveFeed.windows_builds): matched by the CVE's own entry naming the release
         from cveFeed import windows_builds
         wanted |= Q(id__in=windows_builds.host_ids(Subdomain.objects if base is None else base))
+        # a web server answering through HTTP.sys (cveFeed.httpsys): matched by the CVE's words and its entry naming a release
+        from cveFeed import httpsys
+        wanted |= Q(id__in=httpsys.host_ids(Subdomain.objects if base is None else base))
     qs = (Subdomain.objects if base is None else base).filter(wanted).filter(latest_scan_q())
     return qs.prefetch_related("technologies", "ip_addresses__ports")

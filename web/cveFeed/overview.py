@@ -252,18 +252,30 @@ HOST_CLASSES = ((situations.PROVEN, 'proven'), (situations.LIKELY, 'likely'), (s
 NEEDS_CLASSES = ('proven', 'likely', 'hygiene')  # the hosts that need a person soon
 
 
-def host_class(n):
-    """What a host of the ranking is counted as, from its items per tier ``n``: the first of proven, likely, hygiene, exposure and minor it has, or None.
-    The one rule behind ``host_counts`` and the hosts the email lists under each count (``cveFeed.needs_now``), so a count and its list never differ."""
+def host_class(n, c=None):
+    """What a host of the ranking is counted as: the first of proven, likely, hygiene, exposure and minor it has, or None. ``c`` is the host's findings
+    by what each asks of the reader (``situations.row_class``, the ranking's ``c``): with it, proven means a confirmed finding (a check reproduced it or
+    cvENGINE observed it, it is not configuration hygiene, and it is on a name the company runs), likely a likely finding on such a name, hygiene a
+    setting to fix, and a host whose only such findings sit on a vendor's shared platform or a bucket of unknown owner is ``check_owner``, which no
+    headline counts. Without ``c`` (a ranking cached by an older release) the tiers ``n`` decide. The one rule behind ``host_counts``, the hosts the
+    email lists under each count (``cveFeed.needs_now``) and the report brief (``cveFeed.report_brief``), so a count and its list never differ."""
+    if c is not None:
+        for key, name in ((situations.CONFIRMED_CLASS, 'proven'), (situations.LIKELY_CLASS, 'likely'), (situations.HYGIENE_CLASS, 'hygiene'),
+                          (situations.CHECK_OWNER_CLASS, 'check_owner')):
+            if c.get(key):
+                return name
+        n = {**n, situations.PROVEN: 0, situations.LIKELY: 0, situations.HYGIENE: 0}
     return next((name for tier, name in HOST_CLASSES if n[tier]), None)
 
 
 def host_counts(groups):
     """Hosts of the ranking by what leads them, counted once each (``host_class``): ``proven``, ``likely`` (findings that look real, none proven), ``hygiene``
-    (high hygiene only), ``exposure`` and ``minor``. ``needs`` is the first three: the hosts that need a person soon."""
+    (settings only), ``check_owner`` (findings only on a vendor's platform or a bucket of unknown owner), ``exposure`` and ``minor``. ``needs`` is the first
+    three: the hosts that need a person soon."""
     c = {name: 0 for _, name in HOST_CLASSES}
+    c['check_owner'] = 0
     for g in groups:
-        name = host_class(g['n'])
+        name = host_class(g['n'], g.get('c'))
         if name:
             c[name] += 1
     c['needs'] = sum(c[k] for k in NEEDS_CLASSES)

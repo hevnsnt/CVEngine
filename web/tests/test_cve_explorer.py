@@ -230,3 +230,52 @@ class PageTests(ExplorerBase):
 		r = client_for(self.solo).get('/cve/cves/', {'q': '" autofocus onfocus="x'})
 		self.assertEqual(r.status_code, 200)
 		self.assertContains(r, 'value="&quot; autofocus onfocus=&quot;x"')
+
+
+class CoverageTests(ExplorerBase):
+	"""The CVE page says how cvENGINE checks a CVE (cve_explorer.coverage): a CVE no check from outside can decide is said to be one, with the
+	reason, the caller's own hosts and why no AI-written check exists, instead of a silent zero."""
+
+	def detail(self, cve_id, user=None):
+		r = client_for(user or self.admin).get(f'{API}/{cve_id}')
+		self.assertEqual(r.status_code, 200, r.content)
+		return r.json()['coverage']
+
+	def record(self, entry, determinable, state='likely'):
+		from cveFeed.models import CVEDetection
+		CVEDetection.objects.create(cve_entry=entry, strategy={'remote_checks': [], 'validation': {
+			'remote_determinable': determinable, 'max_remote_state': state,
+			'needs_validation_when': ['only the reported Microsoft .NET Framework 4.8 version is in an affected range']}})
+
+	def test_a_patch_level_cve_with_no_host_says_it_cannot_be_decided_and_why_nothing_was_drafted(self):
+		self.record(self.unrelated, 'partial')
+		c = self.detail('CVE-2024-63870')
+		self.assertEqual((c['state'], c['decidable'], c['max_state'], c['host_count']), ('outside_limit', 'partial', 'likely', 0))
+		self.assertIn('No safe check from outside can decide this CVE', c['why'])
+		self.assertIn('patch level', c['why'])
+		self.assertIn('No host in your projects matches', c['hosts_note'])
+		self.assertIn('no host matches it', c['draft_note'])
+		self.assertEqual(c['needs'], ['only the reported Microsoft .NET Framework 4.8 version is in an affected range'])
+
+	def test_the_newest_ai_written_check_and_its_reason_are_shown(self):
+		from cveFeed.models import GeneratedTemplate
+		self.record(self.unrelated, 'partial')
+		GeneratedTemplate.objects.create(cve_entry=self.unrelated, yaml='x', status=GeneratedTemplate.STATUS_INVALID,
+			validation_reason="static check: forbidden key 'redirects'")
+		c = self.detail('CVE-2024-63870')
+		self.assertEqual((c['drafted']['status'], c['drafted']['reason']), ('invalid', "static check: forbidden key 'redirects'"))
+		self.assertNotIn('draft_note', c)
+
+	def test_states_without_a_record_and_with_a_deciding_check(self):
+		self.assertEqual(self.detail('CVE-2024-63870')['state'], 'unknown')
+		self.record(self.ssh_title, 'yes', 'confirmed')
+		self.assertEqual(self.detail('CVE-2025-1111')['state'], 'decidable')
+		self.assertEqual(self.detail('CVE-2024-4577')['state'], 'check')  # an installed template in the pinned release covers it
+
+	def test_hosts_whose_patch_level_is_unknown_are_counted_from_the_callers_own_hosts(self):
+		self.record(self.regresshion, 'partial')
+		CVEMatch.objects.filter(cve_entry=self.regresshion, subdomain=self.hosts[('mine', 1)]).update(
+			version_in_range=None, evidence={'windows_patch_unknown': True})
+		c = self.detail('CVE-2024-6387', user=self.solo)
+		self.assertEqual((c['host_count'], c['patch_unknown']), (2, 1))  # only the projects solo can see
+		self.assertIn('1 of your 2 matched hosts run a release whose patch level cannot be read from outside', c['hosts_note'])
