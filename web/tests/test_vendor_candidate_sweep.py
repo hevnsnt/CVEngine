@@ -2,8 +2,8 @@
 
 An open HTTP.sys, Windows release or .NET Framework patch level candidate on a name a vendor's own service answers for (hosting.vendor_front)
 is closed on every stored copy of that name. The re-correlation reaches only the rows of the current scans, so a copy a later scan replaced
-kept its candidate open. The sweep closes it, leaves a remediation a person set alone, and a second pass closes nothing. Hosts are stored
-fakes: example.test names, documentation addresses, and 52.96.10.10 for an address in Microsoft 365's published range.
+kept its candidate open. The sweep closes it, leaves a remediation a person set alone, and a second pass closes nothing. The hosts are
+fixtures: example.test names, documentation addresses, and 52.96.10.10 for an address in Microsoft 365's published range.
 """
 from django.test import TestCase
 
@@ -12,7 +12,7 @@ from cveFeed.models import CVEMatch
 from tests.test_httpsys import cve as bleed
 from tests.test_httpsys_vendor_fronts import EXCHANGE_ONLINE, Fronts
 
-DASHES = ('\u2014', '\u2013', '--')  # em dash, en dash, double hyphen
+DASHES = ('\u2014', '\u2013', '-' * 2)  # em dash, en dash, double hyphen
 
 
 class VendorSweepTests(Fronts, TestCase):

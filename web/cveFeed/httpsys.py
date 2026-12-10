@@ -383,7 +383,7 @@ def host_ids(base_qs):
     return base_qs.filter(Q(webserver__iregex=server) | Q(id__in=by_port) | Q(id__in=by_tech)).values('id')
 
 
-# ----------------------------------------------------------------------------- the sweep over every stored copy of a vendor's name
+# The sweep over every stored copy of a vendor's name.
 
 VENDOR_CANDIDATE_SOURCES = ('windows', 'runtime')  # HTTP.sys and the Windows release (windows); the .NET Framework patch level (runtime)
 
@@ -391,7 +391,7 @@ VENDOR_CANDIDATE_SOURCES = ('windows', 'runtime')  # HTTP.sys and the Windows re
 def close_vendor_candidates(match_model=None, subdomain_model=None):
     """Close the open candidates that stand on a name a vendor's own service answers for (``hosting.vendor_front``), on every stored
     copy of the name, not only the current inventory. ``correlation.close_stale`` reaches the rows of the current scans, so a copy that a
-    later scan replaced kept its open candidate for good: the one-time count on the production scanner found 477 of them on one vendor's
+    later scan replaced kept its open candidate for good: a review of the stored rows found such copies on one vendor's
     names. A closed candidate is not open, so a second pass closes nothing.
 
     Only rows still ``remediation_status='open'`` change, and only those no person acted on (``remediation_by``) and no template
