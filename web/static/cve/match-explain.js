@@ -109,7 +109,7 @@ export function validatePlanCard(plan, { host = "", project = "", onClosed = nul
   const groups = Array.isArray(plan) ? plan : [];
   if (!groups.length) return null;
   const box = el("div", "why validate-plan", null, { id: "validate-plan" });
-  box.append(el("h3", "sec", "Settle these matches on the host"), el("p", "note", EX.planIntro(groups, host)));
+  box.append(el("h3", "sec", "Settle these matches on the host"), el("p", "note", EX.planIntro(groups, "this host")));
   groups.forEach((g, i) => {
     const det = el("details", "x-group", null, { "data-keep-key": `plan:${g.key}` });
     if (i === 0) det.open = true;

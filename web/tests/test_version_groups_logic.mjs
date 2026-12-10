@@ -111,7 +111,9 @@ test('the host card asks for the grouped CVE matches and draws one collapsed row
   assert.match(card.textContent, /73 CVE matches in 2 rows/);
   // the single match stays its own row with its own link; the sibling host's match is not this host's
   const links = find(card, (n) => n.tag === 'a');
-  assert.deepEqual(links.map((a) => a.attrs.href), ['/cve/initech/matches/#7']);
+  assert.deepEqual(links.filter((a) => a.attrs.href.includes('/matches/')).map((a) => a.attrs.href), ['/cve/initech/matches/#7']);
+  // the host each row is on is a link to its page
+  assert.ok(links.some((a) => a.attrs.href === '/cve/initech/hosts/?host=initech.example'));
   assert.doesNotMatch(card.textContent, /stage\.initech\.example/);
 });
 
@@ -123,7 +125,7 @@ test('opening a group draws every CVE beneath it, each a link to its own finding
   row.dispatch('toggle'); // a second toggle draws nothing twice
   const items = find(row, (n) => n.tag === 'li');
   assert.equal(items.length, 72);
-  const hrefs = find(row, (n) => n.tag === 'a').map((a) => a.attrs.href);
+  const hrefs = find(row, (n) => n.tag === 'a').map((a) => a.attrs.href).filter((h) => h.includes('/matches/'));
   assert.equal(new Set(hrefs).size, 72);
   assert.ok(hrefs.every((h) => /^\/cve\/initech\/matches\/#\d+$/.test(h)));
   assert.match(row.textContent, /These rest on the version read \(nginx 1\.31\.1\), not on a check of each flaw: none of them is confirmed on the host\./);

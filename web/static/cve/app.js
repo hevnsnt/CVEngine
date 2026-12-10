@@ -658,6 +658,10 @@ function likelyMatchesCard(h, project, readOnly) {
   return box;
 }
 
+// Every hostname or IP the page prints is a link to that host's page (links.js); only with no project to open it in is it plain text.
+const hostLinkOrText = (project, name, kind = "host") =>
+  !name ? el("span", "", "") : project && project !== "_all" ? (kind === "ip" ? ipAnchor(project, name) : hostAnchor(project, name)) : el("span", "mono", name);
+
 const tile = (label, n, { hot = "", onClick = null, href = "" } = {}) => {
   const t = el(href ? "a" : onClick ? "button" : "div", `tile${n ? ` ${hot}` : " dim"}`.trimEnd());
   if (href) t.setAttribute("href", href);
@@ -1092,7 +1096,7 @@ const surfaceCard = (h, openServices) => {
   h.ips.forEach((ip) => {
     const row = el("div", "surface-ip");
     const top = el("div", "surface-top");
-    top.append(el("b", "mono", ip.address), copyButton(ip.address, "address"));
+    top.append(hostLinkOrText(projectOf(h), ip.address, "ip"), copyButton(ip.address, "address"));
     [ip.os, ip.country, ip.is_cdn ? "CDN" : ""].filter(Boolean).forEach((t) => top.append(el("span", "chip", t)));
     row.append(top);
     const chips = el("div", "surface-ports");
@@ -1341,7 +1345,7 @@ const alsoServedCard = (h) => {
     box.append(el("p", "note", "Another site answers on this host's address under its own name, found by asking the address once for each name the project already knows. A distinct application is a host of its own, and what its page states is matched to CVEs like any other technology."));
     items.forEach((a) => {
       const line = el("div", "find tech-line");
-      line.append(el("strong", "", a.name), el("span", "chip", a.address));
+      line.append(hostLinkOrText(projectOf(h), a.name), hostLinkOrText(projectOf(h), a.address, "ip"));
       if (a.status) line.append(el("span", "chip", `HTTP ${a.status}`));
       if (a.title) line.append(el("span", "note", a.title));
       box.append(line);
@@ -3610,7 +3614,7 @@ const pages = {
           frame.append(img);
         } else frame.append(el("span", "shot-none", "No screenshot", h.screenshot_note ? { title: h.screenshot_note } : {}));
         const meta = el("span", "shot-meta");
-        meta.append(el("b", "mono", h.host), el("span", "note", [h.alias, `score ${h.score || 0}`, h.http_status ? `HTTP ${h.http_status}` : "", h.title].filter(Boolean).join(" · ")));
+        meta.append(hostLinkOrText(projectOf(h), h.host), el("span", "note", [h.alias, `score ${h.score || 0}`, h.http_status ? `HTTP ${h.http_status}` : "", h.title].filter(Boolean).join(" · ")));
         card.append(frame, meta);
         card.onclick = () => {
           galleryOn = false;
@@ -4185,7 +4189,9 @@ const pages = {
       S.services.append(el("h3", "sec", `Services (${portTotal})`));
       if (!h.ips.length) S.services.append(el("p", "note", "No IP addresses resolved yet."));
       h.ips.forEach((ip) => {
-        S.services.append(el("div", "ip-line", ip.address + (ip.os ? `  ·  ${ip.os}` : "")));
+        const ipLine = el("div", "ip-line");
+        ipLine.append(hostLinkOrText(projectOf(h), ip.address, "ip"), ip.os ? `  ·  ${ip.os}` : "");
+        S.services.append(ipLine);
         const identity = factLine(ip.facts);
         if (identity) S.services.append(el("div", "note", identity));
         const inventory = runzeroLine(ip.runzero);
@@ -4581,7 +4587,12 @@ const pages = {
       const notice = (data.results || []).map((r) => r.data_notice).find(Boolean);
       if (notice) header.append(el("br"), el("span", "data-notice", notice));
       // an alert's link opened after a finding it named closed: say when and why, so an old email does not read as still open
-      for (const c of (alertFilter && data.alert_closed) || []) header.append(el("br"), el("span", "alert-closed", `${c.host ? `${c.host}: ` : ""}${c.text}`));
+      for (const c of (alertFilter && data.alert_closed) || []) {
+        const line = el("span", "alert-closed");
+        if (c.host) line.append(hostLinkOrText(projectOf(c) || slug, c.host), ": ");
+        line.append(c.text);
+        header.append(el("br"), line);
+      }
     }
     // a group row: how many hosts (or CVEs, grouped by product), their own statuses, and the members themselves (each opens its own finding here)
     const groupHosts = (f) => {
