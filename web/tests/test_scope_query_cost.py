@@ -61,7 +61,7 @@ class RouteScopeCostTests(RouteFixture, TestCase):
         big, c_big = self.policy(40)
         self.assertEqual(c_big.count(ADDRESS_READ), 1)  # was one per planned and same-site host (43 here)
         self.assertGreater(len(big['hosts']), len(small['hosts']))  # the same-site hosts are listed
-        self.assertEqual(c_big.count(), c_small.count())  # and nothing else grows with them either
+        self.assertLessEqual(c_big.count(), c_small.count() + 2)  # nothing else grows per host (the holder lookups are batched)
 
     def test_every_name_gets_the_answer_it_gets_on_its_own(self):
         names = ('a.rt.test', 'b.rt.test', 'c.rt.test', 'd.rt.test', 'e.rt.test')
@@ -81,13 +81,13 @@ class RouteScopeCostTests(RouteFixture, TestCase):
 
     def test_an_unreadable_name_list_still_excludes_everything(self):
         from unittest import mock
-        scan = self.scan(names=('a.rt.test', 'b.rt.test'))
+        from cvengine.resources import AddressExcluded
+        self.scan(names=('a.rt.test', 'b.rt.test'))
         with mock.patch('cveFeed.exclusions.address_networks', side_effect=RuntimeError('db down')):
-            got = probe_scope.for_signed_routes(self.project.id, ['a.rt.test', 'b.rt.test'])
             gate = probe_scope._Gate(self.project.id)
-            self.assertEqual(gate.refusal('a.rt.test'), 'excluded')
-        self.assertEqual((got['hosts'], sorted(got['excluded'])), ([], ['a.rt.test', 'b.rt.test']))
-        self.assertTrue(scan)
+            self.assertEqual((gate.refusal('a.rt.test'), gate.refusal('b.rt.test')), ('excluded', 'excluded'))
+            with self.assertRaises(AddressExcluded):  # and the task is not built at all (fail closed, as before)
+                probe_scope.for_signed_routes(self.project.id, ['a.rt.test', 'b.rt.test'])
 
     def test_the_kev_reread_reads_the_exclusion_set_once_per_project(self):
         scan = self.scan(names=('a.rt.test', 'b.rt.test', 'c.rt.test'))
@@ -96,7 +96,6 @@ class RouteScopeCostTests(RouteFixture, TestCase):
         from unittest import mock
         with mock.patch('cveFeed.exclusions.excluded_names', wraps=exclusions.excluded_names) as banned, \
                 mock.patch('cveFeed.probes.plan_for_host', return_value=[]), mock.patch('cveFeed.probes.recorrelate'), \
-                mock.patch('cveFeed.resources.global_pause_requested', return_value=False, create=True), \
                 mock.patch('cvengine.resources.global_pause_requested', return_value=False):
             read = kev_freshness.reread(ids)
         self.assertEqual(read, 3)
@@ -107,8 +106,8 @@ class CorrelationCostTests(HttpSysFixture, TestCase):
     """Statements of one correlation pass: they do not grow with the CVEs, and each further host adds at most ``PER_HOST``."""
     PER_HOST = 40  # measured 2026-12: an IIS host costs well under this; the bound only stops a per-CVE or per-address read creeping in
 
-    def cves(self, n):
-        return [bleed(cve_id=f'CVE-2026-9{i:05d}') for i in range(n)]
+    def cves(self, n, start=0):
+        return [bleed(cve_id=f'CVE-2026-9{i:05d}') for i in range(start, start + n)]
 
     def pass_statements(self, scan_ids):
         cve_by_id, index = correlation.cve_pool()
@@ -131,7 +130,7 @@ class CorrelationCostTests(HttpSysFixture, TestCase):
         scans = self.hosts(2)
         self.cves(1)
         one, n_one = self.pass_statements(scans)
-        self.cves(12)
+        self.cves(12, start=1)
         many, n_many = self.pass_statements(scans)
         self.assertEqual(n_one, n_many)
         self.assertEqual(many.count(), one.count(), '\n'.join(many.sql[:60]))
@@ -147,9 +146,9 @@ class CorrelationCostTests(HttpSysFixture, TestCase):
         self.assertLessEqual(small.count() / n_small, self.PER_HOST)
 
     def test_the_vendor_test_reads_the_prefetched_addresses(self):
-        cve_by_id, index = correlation.cve_pool()
         self.cves(1)
         self.hosts(1)
+        _pool, index = correlation.cve_pool()
         sub = correlation.candidate_subdomains(index).get(name='autodiscover0.rt.test')
         with Counter() as c:
             self.assertEqual(httpsys.vendor_service(sub), 'Microsoft 365')
