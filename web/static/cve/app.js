@@ -645,7 +645,8 @@ function likelyMatchesCard(h, project, readOnly) {
           b.disabled = false;
           if (done) {
             line.classList.add("closed");
-            tools.replaceChildren(el("span", "note", MC.closedText(r.cve_id, "", status)));
+            tools.hidden = true;
+            line.append(el("span", "note", MC.closedText(r.cve_id, "", status)));
           }
         };
         tools.append(b);

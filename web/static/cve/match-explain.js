@@ -129,7 +129,6 @@ export function validatePlanCard(plan, { host = "", project = "", onClosed = nul
       if (r.kev) list.append(document.createTextNode(" (exploited)"));
     });
     if (more) list.append(document.createTextNode(` and ${more} more`));
-    det.append(list);
     // the outcomes above say "close the match as fixed": these buttons do it, for every match this question settles, with the note
     const ids = EX.planMatchIds(g);
     if (project && project !== "_all" && ids.length) {
@@ -147,9 +146,8 @@ export function validatePlanCard(plan, { host = "", project = "", onClosed = nul
         };
         tools.append(b);
       });
-      det.append(tools);
-    }
-    det.append(list);
+      det.append(list, tools);
+    } else det.append(list);
     box.append(det);
   });
   return box;
