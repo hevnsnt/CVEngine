@@ -64,6 +64,70 @@ PROVIDER_RANGES = (
                            "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32")),
 )
 _RANGES = None
+# Address ranges a SaaS vendor publishes for the service a company points a name at. Microsoft 365 (https://endpoints.office.com/endpoints/worldwide,
+# entries 1, 9 and 10: Exchange Online, which the autodiscover and MX names of a tenant answer from; entry 56: Microsoft Entra ID, the sign-in front
+# the msoid and enterpriseregistration names reach). A name whose stored addresses all sit inside them is the vendor's service: what answers there
+# (HTTP.sys, an NTLM challenge, a .NET header) is the vendor's server and the vendor's to patch, never the company's. Kept apart from
+# ``PROVIDER_RANGES`` (a CDN's edge), which other checks read as a shared edge that fronts the company's own origin.
+VENDOR_SERVICE_RANGES = (
+    ("Microsoft 365", "saas", ("13.107.6.152/31", "13.107.18.10/31", "13.107.128.0/22", "40.96.0.0/13", "40.104.0.0/15", "52.96.0.0/14",
+                               "131.253.33.215/32", "132.245.0.0/16", "150.171.32.0/22", "204.79.197.215/32", "2603:1006::/36", "2603:1016::/36",
+                               "2603:1026::/36", "2603:1036::/36", "2603:1046::/36", "2603:1056::/36", "2620:1ec:4::152/127", "2620:1ec:c::10/127",
+                               "2620:1ec:d::10/127", "2620:1ec:8f0::/46", "2620:1ec:900::/46", "2620:1ec:a92::152/127",
+                               "40.92.0.0/15", "40.107.0.0/16", "52.100.0.0/14", "52.238.78.88/32", "104.47.0.0/17", "2a01:111:f400::/48",
+                               "2a01:111:f403::/48", "20.20.32.0/19", "20.190.128.0/18", "20.231.128.0/19", "40.126.0.0/18", "2603:1007:200::/48",
+                               "2603:1017::/48", "2603:1027:1::/48", "2603:1037:1::/48", "2603:1047:1::/48", "2603:1057:2::/48")),
+)
+_VENDOR_RANGES = None
+VENDOR_KINDS = ("saas", "paas", "storage")  # a vendor runs the service itself; a CDN only fronts the company's own origin
+
+
+def _in_ranges(address, table):
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0].strip())
+    except ValueError:
+        return None
+    for provider, kind, nets in table:
+        if any(ip.version == net.version and ip in net for net in nets):
+            return provider, kind
+    return None
+
+
+def vendor_range(address):
+    """``(vendor, kind)`` when ``address`` is inside a range a SaaS vendor publishes for its own service (``VENDOR_SERVICE_RANGES``), else ``None``."""
+    import ipaddress
+    global _VENDOR_RANGES
+    if _VENDOR_RANGES is None:
+        _VENDOR_RANGES = [(provider, kind, [ipaddress.ip_network(n) for n in nets]) for provider, kind, nets in VENDOR_SERVICE_RANGES]
+    return _in_ranges(address, _VENDOR_RANGES)
+
+
+def shared_address(ip):
+    """Whether a stored ``IpAddress`` belongs to a platform other customers share, so what its ports answer is the platform's server, not the
+    company's: flagged by the port stage (``shared_by_address`` then ``mark_shared``, which resolved the names on it to a platform), or inside a
+    CDN's published edge range or a vendor's published service range."""
+    address = getattr(ip, "address", ip) or ""
+    return bool(getattr(ip, "is_cdn", False)) or bool(provider_range(address)) or bool(vendor_range(address))
+
+
+def vendor_front(sub):
+    """``(vendor, why)`` when the stored host row ``sub`` is a name on a vendor's own service, else ``('', '')``. Read from what is stored, the
+    same way the shared platform checks decide: its CNAME, its own name or its Server header names a SaaS, PaaS or storage platform
+    (``classify``), or every stored address of it lies inside a vendor's published service range (``vendor_range``). A name's label alone
+    (autodiscover, enterpriseenrollment) is never enough: a company can run its own Exchange under it. A CDN in front of the company's own
+    server is not a vendor front either: the origin is still theirs."""
+    info = classify(name=getattr(sub, "name", "") or "", cname=getattr(sub, "cname", "") or "", webserver=getattr(sub, "webserver", "") or "",
+                    cdn_name=getattr(sub, "cdn_name", "") or "", is_cdn=bool(getattr(sub, "is_cdn", False)))
+    if info["kind"] in VENDOR_KINDS and info["provider"]:
+        return info["provider"], "; ".join(info["evidence"][:2]) or info["provider"]
+    addresses = [ip.address for ip in sub.ip_addresses.all() if ip.address] if getattr(sub, "pk", None) else []
+    found = [hit for hit in (vendor_range(a) for a in addresses) if hit]
+    if addresses and len(found) == len(addresses):
+        vendors = sorted({hit[0] for hit in found})
+        if len(vendors) == 1:
+            return vendors[0], f"its addresses are in {vendors[0]}'s published service ranges"
+    return "", ""
 
 
 def provider_range(address):

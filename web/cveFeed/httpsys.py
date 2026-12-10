@@ -21,7 +21,14 @@ when all of these hold:
   * its CVSS vector is network-reachable with no user interaction and it is not local only (``windows_builds`` rules, without its KEV or
     critical limit: a web server answering through HTTP.sys is the component itself, not a guess from the system);
   * one of its affected entries names a Windows release the host can run, and that entry's range covers the release
-    (``windows_builds.covers``, the update revision free).
+    (``windows_builds.covers``, the update revision free);
+  * the host is the company's to patch: not a name on a vendor's own service (``hosting.vendor_front``: a CNAME, name or Server header of a
+    SaaS or PaaS, or addresses all inside a vendor's published service ranges, such as a tenant's autodiscover name on Microsoft 365), and
+    the sighting is not a port of a platform's shared address or an HTTPAPI banner on a remote management port (``sightings``). A stale
+    candidate of such a host is closed by the next pass with that reason (``correlation.close_stale``).
+
+The product of a candidate is the Windows release only when one release was read; otherwise it is ``MATCHED_PRODUCT`` (the component that
+answered), and the evidence lists the releases HTTP.sys ships with that the record names.
 
 The match has the Windows release candidates' source (``windows``) and their flag (``evidence.windows_patch_unknown``), so it is read as version
 unknown everywhere: needs validation, never fire, never validated or triaged automatically. It is never ``version_in_range``. It also carries
@@ -50,6 +57,7 @@ logger = logging.getLogger(__name__)
 WORDS = re.compile(r'\bHTTP\.sys\b|\bHTTP Protocol Stack\b', re.IGNORECASE)
 _DB_WORDS = r'http\.sys|http protocol stack'  # the same words as a Postgres case-insensitive regex
 FLAG = 'windows_patch_unknown'
+MATCHED_PRODUCT = 'Windows HTTP.sys'  # the product of a candidate whose Windows release was not read (``collect_matches``)
 UNKNOWN_CONFIDENCE = 0.4  # the Windows family is known, its patch level is not (the correlation floor)
 
 # IIS ships with Windows: the IIS version names the Windows builds it can run on (Microsoft, "IIS release history"). 10.0 covers every
@@ -80,6 +88,7 @@ _SERVER = re.compile(r'\bMicrosoft-(IIS|HTTPAPI)/(\d{1,2}\.\d{1,2})\b', re.IGNOR
 _SCANNED = re.compile(r'^Microsoft (IIS|HTTPAPI) httpd\b', re.IGNORECASE)
 _TECH = re.compile(r'^(?:Microsoft[ -]?)?(IIS)(?:\s*[: ]\s*(\d{1,2}\.\d{1,2}))?$', re.IGNORECASE)
 _VERSION = re.compile(r'^(\d{1,2}\.\d{1,2})')
+WINRM_PORTS = (5985, 5986, 47001)  # Windows Remote Management (WS-Management over HTTP, HTTPS, and the local listener): HTTP.sys, not a web server
 
 
 def _build_key(build):
@@ -107,30 +116,50 @@ def parse_server(text):
     return (found.group(1).upper(), found.group(2)) if found else None
 
 
-def sightings(sub, ports=None):
+def sightings(sub, ports=None, skipped=None):
     """``[{'kind': 'IIS' | 'HTTPAPI', 'version', 'port', 'said'}]``: where the stored scan data shows HTTP.sys answering for ``sub``. ``ports`` is
-    ``[(address, Port)]`` (``version_sources._ports``)."""
-    from cveFeed import version_catalogue
+    ``[(address, Port)]`` (``version_sources._ports``). Two port readings are not the company's web server and are left out (``skipped``, when a
+    list is given, receives why):
+
+      * a port on a shared address (``hosting.shared_address``: flagged by the port stage as a platform's, or inside a CDN's or a vendor's
+        published range): the banner is the platform's server, such as Microsoft 365's front that a tenant's autodiscover name answers from;
+      * an HTTPAPI banner on a Windows Remote Management port (``WINRM_PORTS``): the WS-Management listener, not a web server. It serves no
+        files and no ranges for the driver to cut, which the HTTP/2 range over-read needs (the iis2bleed.com write-up, under Who is
+        affected: an application that serves HTTP/2 through http.sys and lets the driver process ranges). The Windows release behind it is read by its NTLM challenge
+        (``cveFeed.windows_builds``)."""
+    from cveFeed import hosting, version_catalogue
     if ports is None:
         from cveFeed import version_sources
         ports = version_sources._ports(sub)
+    shared = {ip.address for ip in sub.ip_addresses.all() if ip.address and hosting.shared_address(ip)} if getattr(sub, 'pk', None) else set()
     out = []
-    for _address, port in ports:
+    for address, port in ports:
         if (port.state or 'open') not in ('', 'open'):
             continue
+        found = []
         product = str(port.product or '')
         scanned = _SCANNED.match(product)
         if scanned:
             version = _VERSION.match(str(port.version or ''))
-            out.append({'kind': scanned.group(1).upper(), 'version': version.group(1) if version else '', 'port': port.number,
-                        'said': f'port {port.number}: {product[:60]}{(" " + str(port.version)[:20]) if port.version else ""}'})
+            found.append({'kind': scanned.group(1).upper(), 'version': version.group(1) if version else '', 'port': port.number,
+                          'said': f'port {port.number}: {product[:60]}{(" " + str(port.version)[:20]) if port.version else ""}'})
         scripts = ((port.extra or {}).get('scripts') or {}) if isinstance(port.extra, dict) else {}
         text = str(scripts.get('http-headers') or '') if isinstance(scripts, dict) else ''
         if text:
             server = version_catalogue.header_lines(text).get('server', '')
             parsed = parse_server(server)
             if parsed:
-                out.append({'kind': parsed[0], 'version': parsed[1], 'port': port.number, 'said': f'port {port.number}: Server: {server[:80]}'})
+                found.append({'kind': parsed[0], 'version': parsed[1], 'port': port.number, 'said': f'port {port.number}: Server: {server[:80]}'})
+        for item in found:
+            if address in shared:
+                why = 'shared'
+            elif item['kind'] == 'HTTPAPI' and port.number in WINRM_PORTS:
+                why = 'winrm'
+            else:
+                out.append(item)
+                continue
+            if skipped is not None:
+                skipped.append({**item, 'why': why, 'address': address})
     parsed = parse_server(getattr(sub, 'webserver', '') or '')
     if parsed:
         out.append({'kind': parsed[0], 'version': parsed[1], 'port': 0, 'said': f'Server: {str(sub.webserver)[:80]}'})
@@ -148,12 +177,32 @@ def sightings(sub, ports=None):
 
 
 def vendor_service(sub):
-    """The vendor when ``sub`` is a name on a vendor's own service (``hosting.classify`` kind saas, paas or storage: a mail name pointed at
-    Microsoft 365, an Azure App Service site), else ''. A CDN in front of the company's own server is not one: the origin is still theirs."""
+    """The vendor when ``sub`` is a name on a vendor's own service (``hosting.vendor_front``: a mail name pointed at Microsoft 365 by its CNAME or
+    by addresses in Microsoft's published service ranges, an Azure App Service site), else ''. A CDN in front of the company's own server is not
+    one: the origin is still theirs."""
     from cveFeed import hosting
-    info = hosting.classify(name=sub.name, cname=getattr(sub, 'cname', '') or '', webserver=getattr(sub, 'webserver', '') or '',
-                            cdn_name=getattr(sub, 'cdn_name', '') or '', is_cdn=bool(getattr(sub, 'is_cdn', False)))
-    return info['provider'] if info['kind'] in ('saas', 'paas', 'storage') else ''
+    return hosting.vendor_front(sub)[0]
+
+
+def stale_reason(sub, vendor_only=False):
+    """Why the HTTP.sys, Windows and .NET Framework candidates of ``sub`` no longer stand when the host is not the company's to patch (the
+    closing note ``correlation.close_stale`` stores), or '' when nothing here says so. ``vendor_only``: only a name on a vendor's own service
+    (the note for a candidate that did not come from an HTTP.sys sighting)."""
+    from cveFeed import hosting
+    vendor, why = hosting.vendor_front(sub)
+    if vendor:
+        return (f"Closed automatically: {str(sub.name)[:120]} is a name on {vendor}'s own service ({why[:160]}), so what answers there is "
+                f"{vendor}'s server and {vendor}'s to patch, not the company's.")
+    if vendor_only:
+        return ''
+    skipped = []
+    if sightings(sub, skipped=skipped) or not skipped:
+        return ''
+    if all(s['why'] == 'shared' for s in skipped):
+        return ('Closed automatically: HTTP.sys answered only on an address a platform shares with other customers, so the banner is the '
+                "platform's server, not the company's.")
+    return ('Closed automatically: HTTP.sys answered only on a Windows Remote Management port, the management listener rather than a web '
+            'server; the Windows release itself is read from its NTLM challenge.')
 
 
 def candidate_releases(sub, seen):
@@ -307,7 +356,9 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
         if exposure:
             evidence['exposure'] = exposure
         rows.append({'cve_entry_id': cve.id, 'subdomain_id': subdomain.id, 'source': windows_builds.MATCH_SOURCE,
-                     'matched_product': (str(item.get('product') or '') or entry['name'])[:255], 'matched_version': '',
+                     # one release read (an NTLM answer, an IIS version that ships with one release): that release; several: the component
+                     # that answered, never a release the host was not seen to run
+                     'matched_product': ((str(item.get('product') or '') or entry['name']) if single else MATCHED_PRODUCT)[:255], 'matched_version': '',
                      'version_in_range': None, 'confidence': confidence,
                      'scan_history_id': scan_history.id if scan_history else subdomain.scan_history_id,
                      'distro_status': 'no_data', 'distro_fixed_version': '', 'evidence': evidence})
