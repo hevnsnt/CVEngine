@@ -2,7 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.3.4 (2026-12-10)
+
+### Highlights
+
+- **Scans on large servers no longer slow down when many hosts are checked.** A web route check (and every other probe task) now reads the organization's do-not-scan list once per task instead of once per host, so a project with tens of thousands of addresses no longer keeps the discovery workers and the database busy for minutes per scan. Every host gets the same scope answer as before.
+- **Newest dependencies.** The AI reviewer installs the Anthropic SDK 2.20.0.
 
 ### Changed
 
