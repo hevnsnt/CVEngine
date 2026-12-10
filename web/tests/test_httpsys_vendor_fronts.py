@@ -6,10 +6,13 @@ flag the port stage sets (``hosting.mark_shared``) and the vendor's published se
 the same label still matches, and so does an internal address; a Windows Remote Management listener is not a web server. No network: every
 host is a stored fake (example.test names, documentation and private addresses; 52.96.10.10 stands for an address in Microsoft's published
 Exchange Online range)."""
+import importlib
+
+from django.apps import apps
 from django.test import SimpleTestCase, TestCase
 
 from cveFeed import emergency_rule, hosting, httpsys, threat, windows_builds
-from cveFeed.models import CVEMatch
+from cveFeed.models import CVEEntry, CVEMatch
 from startScan.models import IpAddress, Subdomain
 from tests.test_dotnet_framework_patch import DotnetFixture
 from tests.test_dotnet_framework_patch import cve as nemesiis
@@ -171,3 +174,27 @@ class DotnetFrontTests(DotnetFixture, TestCase):
         self.assertNotEqual(threat.match_heat(match), threat.FIRE)
         IpAddress.objects.filter(address='203.0.113.61').update(is_cdn=True)  # a CDN in front: the runtime header is still the origin's
         self.assertEqual(len([m for m in self.correlate(scan, row) if m.ai_verdict != 'not_affected']), 1)
+
+
+class MigrationTests(Fronts, TestCase):
+    def test_the_update_marks_the_cves_of_open_windows_and_patch_level_candidates_for_recorrelation(self):
+        row, other = bleed(), bleed(cve_id='CVE-2026-90104')
+        scan, sub = self.host(address='203.0.113.56', ports=((443, 'https', 'Microsoft IIS httpd', '10.0', {}),))
+        self.correlate(scan, row)
+        CVEMatch.objects.create(cve_entry=other, subdomain=sub, source='windows', matched_product='Windows HTTP.sys', confidence=0.0,
+                                ai_verdict='not_affected', evidence={})  # already closed: nothing to judge again
+        CVEEntry.objects.update(needs_recorrelation=False)
+        importlib.import_module('cveFeed.migrations.0209_recorrelate_windows_candidates').mark_for_recorrelation(apps, None)
+        self.assertEqual(set(CVEEntry.objects.filter(needs_recorrelation=True).values_list('cve_id', flat=True)), {row.cve_id})
+
+    def test_the_refreshed_cve_run_the_feed_sync_queues_closes_the_stale_candidate(self):
+        row = bleed()
+        scan, sub = self.host(address='203.0.113.57')
+        self.assertEqual(len(self.correlate(scan, row)), 1)
+        hosting.mark_shared({'203.0.113.57': {}})
+        importlib.import_module('cveFeed.migrations.0209_recorrelate_windows_candidates').mark_for_recorrelation(apps, None)
+        from cveFeed import tasks
+        tasks.correlate_refreshed_cves()
+        match, = self.all_matches(scan)
+        self.assertEqual((match.ai_verdict, match.confidence), ('not_affected', 0.0))
+        self.assertFalse(CVEEntry.objects.filter(needs_recorrelation=True).exists())
