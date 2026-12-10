@@ -2,7 +2,19 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.3.3 (2026-12-10)
+
+### Highlights
+
+- **The weekly and monthly email says what needs you and what to do.** It opens with one sentence and a short numbered list in the order to act, and each item says what it is, why it matters, what to do first and how sure cvENGINE is. Only a flaw a check reproduced or cvENGINE observed is called confirmed; weak TLS settings are grouped by the fix, and a finding on a vendor's shared platform is asked about, never counted. The findings PDF opens with the same brief.
+- **IIS2BLEED and the other HTTP.sys CVEs reach your Windows web servers.** A host that answers through IIS or HTTP.sys becomes a candidate for the HTTP.sys CVEs of its Windows release, patch level unknown, and one that offers HTTP/2 shows as exposed to the HTTP/2 range over-read (CVE-2026-145705) until the update is installed, with the stopgap. No request that triggers the flaw is sent.
+- **NemesIIS and the other .NET Framework CVEs reach the hosts that run ASP.NET.** CVE-2026-142748 and its kind now match the .NET Framework line a host states; one on the KEV list or with a public exploit shows as likely until the host's update history shows the fix.
+- **Microsoft 365 names stay out of those matches.** A tenant's autodiscover name, a platform's shared address and a Windows Remote Management listener no longer become HTTP.sys or .NET Framework candidates, and the ones already stored close on the next correlation pass.
+- **Each CVE says how cvENGINE checks it.** The CVE page says whether an approved check covers it, whether a check from outside can decide it, or why no safe check from outside can.
+- **WordPress sites say when their plugins and themes were not checked.** Without a WPScan API token the host page says so, and a person who can set the token gets a gentle reminder at most once a day; saving a token queues those sites for a check at once.
+- **Administration, People shows what each person can see**, with a Scope column and a Can see filter.
+- **AI-written checks get through the safety gate.** Keys that change nothing no longer get a draft refused (the gate itself is unchanged), and a CVE is drafted for again once a host matches it.
+- **Newest dependencies.** pypdf 7.3.1, xmltodict 1.1.1, the Anthropic SDK 2.19.0, nginx 1.31.11, Redis 8.12.2, the reviewer's Python 3.14.11, uv 0.13.14 and the CodeQL action 4.39.6.
 
 ### Added
 

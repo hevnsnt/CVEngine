@@ -1,6 +1,6 @@
 """New in cvENGINE: the few product changes a report reader would care about, shown once in the first email report after the server was updated.
 
-``RELEASES`` is the curated list, kept by hand and reviewed with each release: per release, one to three plain one-liners for a security team, each
+``RELEASES`` is the curated list, kept by hand and reviewed with each release: per release, one to four plain one-liners for a security team, each
 backed by a line of CHANGELOG.md (the comment above it quotes the start of that line). Only features that help the reader go here: no fixes of internal
 plumbing, no dependency updates, and no version numbers in the text (the reader never sees a version here). ``link`` names a page of the email's
 ``links`` (``report_digest._links``) when one exists.
@@ -15,6 +15,18 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.3.3': [
+        # CHANGELOG v1.5.3.3, Fixed: "**The weekly and monthly email says what each issue is and what to do, and calls only real vulnerabilities confirmed.**"
+        {'text': 'This email now opens with what needs you, in the order to act, and says how sure cvENGINE is of each item.', 'link': 'reporting'},
+        # CHANGELOG v1.5.3.3, Added: "**HTTP.sys CVEs reach the Windows web servers that answer through HTTP.sys.**" and Fixed: "**.NET Framework CVEs reach the
+        # hosts that run ASP.NET.**"
+        {'text': 'IIS and ASP.NET servers are now matched to Windows and .NET flaws such as IIS2BLEED and NemesIIS, leaving Microsoft 365 names out.',
+         'link': 'findings'},
+        # CHANGELOG v1.5.3.3, Added: "**WordPress sites say when their plugins and themes were not checked, and cvENGINE asks for the token that checks them.**"
+        {'text': 'WordPress sites say when their plugins were not checked, and cvENGINE reminds you to add the API token that checks them.', 'link': ''},
+        # CHANGELOG v1.5.3.3, Added: "**Administration, People shows what each person can see.**"
+        {'text': 'Administration, People shows which organizations and projects each person can see.', 'link': ''},
+    ],
     '1.5.3.2': [
         # CHANGELOG v1.5.3.2, Added: "The Overview's Health group has a Post-quantum readiness row: one count per state (post-quantum ready, ..."
         {'text': 'The Overview shows which of your internet-facing services are ready for post-quantum encryption and which are broken today.',
