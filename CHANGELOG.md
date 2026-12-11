@@ -2,6 +2,28 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.3.4 (2026-12-11)
+
+### Highlights
+
+- **Every threat card names its CVEs, and every host is a link.** A card in This week's threats lists one row per CVE with its own title, one plain sentence of what the flaw is, its KEV and exploit facts and every host it is open on. Host names and addresses on the host page, the threat cards, the Sentinel scan queue, the weekly email and the PDF report open that host's page.
+- **Likely matches are counted and can be closed.** A match that stands on a version or patch level that cannot be read from outside counts as a Likely CVE on the host page (never as a confirmed match), is listed on the Findings tab and can be marked fixed, false positive or accepted risk; a closed match stays closed on the next correlation pass.
+- **Likely KEV CVEs used in ransomware rank first,** followed by candidates on a Windows release that no update reaches.
+- **Scans on large servers no longer slow down when many hosts are checked.** A web route check (and every other probe task) now reads the organization's do-not-scan list once per task instead of once per host, so a project with tens of thousands of addresses no longer keeps the discovery workers and the database busy for minutes per scan. Every host gets the same scope answer as before.
+- **Microsoft 365 names no longer keep stale Windows candidates** from a scan copy a later scan replaced.
+- **Newest dependencies.** The AI reviewer installs the Anthropic SDK 2.20.0 and idna 3.22, and Redis moves to the newest `redis:alpine` digest.
+
+### Changed
+
+- **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0) and idna 3.22 (was 3.21); its other dependencies are already at their newest releases. The `redis:alpine` tag was rebuilt upstream (still Redis 8.12.2), so `docker-compose.yml` and `docker-compose.dev.yml` move to its newest digest. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
+- **Likely matches of KEV CVEs used in ransomware rank first.** Among the hosts a KEV CVE likely affects, a CVE that CISA lists as used in ransomware campaigns ranks ahead of the others whatever their severity, and a candidate on a Windows release Microsoft lists no update for (IIS 8.5, 8.0 or 7.x for CVE-2026-142748) ranks next. Both stay likely matches: their heat and tier are unchanged, and the ranking reason names the priority. The ransomware flag is read from the KEV record cvENGINE already stores.
+
+### Fixed
+
+- **Every threat and match names its CVE, every host is a link, and a likely match can be closed.** A card in This week's threats is one row per CVE: the CVE id (a link to its page) with its own plain title, one sentence of what the flaw is from cvENGINE's CVE catalog (a feed opener such as "Prioritize patching." is never shown, and with no real sentence there is no text box), the KEV and exploit facts, and every host the CVE is open on as a link to that host's page with how sure the match is and a Mark fixed control; the count, one button for the hosts and the Zero Wire briefing as a quiet link sit beside it, aligned to the card's first line. A title never reads "plus N more advisories". On the host page, matches that stand on a version or patch level that cannot be read from outside are counted as Likely CVEs (never as confirmed matches), listed on the Findings tab with fixed, false positive and accepted risk controls, and the Settle these matches on the host panel lists each CVE once and closes the matches it settles with a note; a closed match stays closed on the next correlation pass and leaves the threat counts. Hosts printed on the host page, its CVE groups, the Sentinel scan queue, the weekly email and the PDF report are links to the host's page.
+- **Microsoft 365 names no longer keep open HTTP.sys, Windows or .NET Framework candidates on copies a later scan replaced.** The re-correlation reads only the current scans, so an autodiscover name on Microsoft 365 kept the open candidates of the scan copy it replaced. `reconcile_invalid_correlations` now closes them on every stored copy of such a name, with the same closing note the current copy gets, and leaves a remediation a person set alone.
+- **Route checks no longer hold the database for minutes on a large project.** The scope policy of a web route check (and of every other probe task) asked for each candidate host whether the organization excluded it, and with a do-not-scan network listed (this server's own addresses always are) each answer loaded every stored address of the project: a route stage asked it once per same-site host, so a project with tens of thousands of addresses kept the discovery workers and the database busy for minutes per scan. The exclusion set is now read once per task, as is the KEV version re-read's, and every host gets the same answer as before. The CVE correlation's vendor and HTTP.sys tests are measured to cost a fixed number of statements per host, none per CVE.
+
 ## v1.5.3.3 (2026-12-10)
 
 ### Highlights

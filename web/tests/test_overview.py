@@ -359,7 +359,8 @@ class ThreatGroupTests(SimpleTestCase):
         (dash,) = overview.threat_groups([briefing, product_only], self.names, False)[0]
         (mail,) = overview.threat_groups([e for e in (briefing, product_only) if e['matched'] or e['confirmed']], self.names, False)[0]
         self.assertEqual(mail['title'], 'phpAfterShell and six other PHP critical flaws')
-        self.assertEqual(dash['title'], 'phpAfterShell and six other PHP critical flaws, plus 1 more advisory')
+        self.assertEqual(dash['title'], 'PHP: 8 CVEs')  # the CVEs it holds, never "plus 1 more advisory"
+        self.assertNotIn('more advisor', dash['title'])
         self.assertNotIn('two', dash['title'])
         for g in (dash, mail):
             self.assertEqual(g['cve_ids'], ids)  # the same eight CVEs under the same leading title
@@ -375,7 +376,7 @@ class ThreatGroupTests(SimpleTestCase):
         self.assertEqual(len(g['cve_ids']), 3)
         twice = [entry('CVE-2026-1', matched={'1:i:1'}), entry('CVE-2026-1', matched={'1:i:2'})]  # one CVE in two entries is one flaw, not two
         (g,) = overview.threat_groups(twice, self.names, False)[0]
-        self.assertEqual((g['title'], g['cve_ids']), ('PHP: a flaw, plus 1 more advisory', ['CVE-2026-1']))
+        self.assertEqual((g['title'], g['cve_ids']), ('CVE-2026-1: a flaw', ['CVE-2026-1']))
 
     def test_a_group_with_hosts_that_only_run_the_product_stays_a_card(self):
         groups, folded = overview.threat_groups([entry('CVE-2026-1', unknown={'1:n:a'})], self.names, False)
@@ -393,6 +394,48 @@ def link_params(href):
     """``(path, {param: value})`` of a Hosts page link."""
     parts = urlsplit(href)
     return parts.path, {k: v[0] for k, v in parse_qs(parts.query).items()}
+
+
+class ThreatCveRowTests(SimpleTestCase):
+    """Each card names its CVEs by id, one row per CVE, each with the hosts it is open on as links to their pages and the match ids a close sends."""
+    names: ClassVar[dict] = {1: 'Globex', 2: 'Stark'}
+
+    def entry(self):
+        e = entry('CVE-2026-142748', product='Microsoft .NET Framework', matched={'1:i:a', '1:i:b', '2:i:c'}, source='zero_wire', summary='Prioritize patching.')
+        e['cves'] = [{'id': 'CVE-2026-142748', 'title': '.NET Framework remote code execution', 'sentence': 'A crafted request runs code as the site.',
+                      'kev': True, 'exploit': False, 'remote_no_login': True, 'cvss': 9.8}]
+        e['_per_cve'] = {'CVE-2026-142748': {
+            '1:i:a': {'ids': [11, 12], 'confirmed': False, 'likely': True, 'patch_unknown': True, 'microsoft': True},
+            '1:i:b': {'ids': [13], 'confirmed': True, 'likely': False, 'patch_unknown': False, 'microsoft': True},
+            '2:i:c': {'ids': [14], 'confirmed': False, 'likely': True, 'patch_unknown': True, 'microsoft': True}}}
+        return e
+
+    def labels(self, keys):
+        return {k: {'host': f'{k[-1]}.example.test', 'project': self.names[int(k[0])], 'name': f'{k[-1]}.example.test'} for k in keys}
+
+    def test_one_row_per_cve_with_linked_hosts_status_and_match_ids(self):
+        twice = self.entry()
+        twice['source'] = 'kev'  # the same CVE through a briefing and the KEV list: one card, one row
+        (g,) = overview.threat_groups([self.entry(), twice], self.names, True,
+                                      links=lambda live: overview.host_links(live, [1, 2], {1: 'globex', 2: 'stark'}, labels_of=self.labels))[0]
+        self.assertEqual(g['title'], 'CVE-2026-142748: .NET Framework remote code execution')
+        self.assertNotIn('more advisor', g['title'])
+        self.assertEqual(g['summary'], '')  # the feed's "Prioritize patching." is never shown
+        (row,) = g['cves']
+        self.assertEqual((row['id'], row['href'], row['host_total'], row['microsoft']), ('CVE-2026-142748', '/cve/cves/?id=CVE-2026-142748', 3, True))
+        self.assertEqual([(h['host'], h['status'], h['match_ids'], h['href']) for h in row['hosts']],
+                         [('b.example.test', 'confirmed', [13], '/cve/globex/hosts/?host=b.example.test'),
+                          ('a.example.test', 'likely', [11, 12], '/cve/globex/hosts/?host=a.example.test'),
+                          ('c.example.test', 'likely', [14], '/cve/stark/hosts/?host=c.example.test')])
+        self.assertFalse(row['patch_unknown'])  # one host is confirmed: the patch level note is not the whole story
+        self.assertTrue(all(h['href'] for h in g['host_rows']))
+        self.assertNotIn('_keys', g)
+
+    def test_a_host_of_a_project_without_a_slug_is_counted_never_named(self):
+        (g,) = overview.threat_groups([self.entry()], self.names, True,
+                                      links=lambda live: overview.host_links(live, [1, 2], {1: 'globex'}, labels_of=self.labels))[0]
+        self.assertEqual([h['host'] for h in g['cves'][0]['hosts']], ['b.example.test', 'a.example.test'])
+        self.assertEqual(g['cves'][0]['host_total'], 3)
 
 
 class ThreatLinkTests(SimpleTestCase):

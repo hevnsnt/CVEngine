@@ -15,6 +15,13 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.3.4': [
+        # CHANGELOG v1.5.3.4, Fixed: "**Every threat and match names its CVE, every host is a link, and a likely match can be closed.**"
+        {'text': 'Each threat now lists its CVEs one by one, and every host name and address opens that host\'s page.', 'link': 'overview'},
+        {'text': 'Likely matches, whose version cannot be read from outside, are counted on the host page and can now be closed.', 'link': 'findings'},
+        # CHANGELOG v1.5.3.4, Fixed: "**Route checks no longer hold the database for minutes on a large project.**"
+        {'text': 'Scans on large servers no longer slow down when many hosts are checked.', 'link': ''},
+    ],
     '1.5.3.3': [
         # CHANGELOG v1.5.3.3, Fixed: "**The weekly and monthly email says what each issue is and what to do, and calls only real vulnerabilities confirmed.**"
         {'text': 'This email now opens with what needs you, in the order to act, and says how sure cvENGINE is of each item.', 'link': 'reporting'},

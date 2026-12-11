@@ -1530,6 +1530,17 @@ def reconcile_invalid_correlations(limit=50):
     from cveFeed import correlation, js_libraries
     from cveFeed.models import BackgroundCursor, CVEMatch
 
+    # Every stored copy of a vendor's own name (cveFeed.httpsys): its open HTTP.sys, Windows and .NET Framework candidates close here, also on
+    # the copies a later scan replaced, which the re-correlation (current scans only) never reaches. A failed sweep is retried by the next run.
+    try:
+        from cveFeed import httpsys, scoring
+        swept = httpsys.close_vendor_candidates()
+        if swept['closed']:
+            scoring.rescore_subdomain_ids(swept['hosts'])
+            logger.info('vendor-front sweep closed %d candidate(s) on %d stored host(s)', swept['closed'], len(swept['hosts']))
+    except Exception:  # noqa: BLE001 - the backfill below still runs; the sweep is retried on the next run
+        logger.exception('vendor-front candidate sweep failed')
+
     batch_size = max(1, min(int(limit), 100))
     with transaction.atomic():
         cursor, _ = BackgroundCursor.objects.select_for_update().get_or_create(lane='invalid_correlation')

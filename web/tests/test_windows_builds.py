@@ -437,6 +437,49 @@ class CorrelationTests(WindowsFixture, TestCase):
             self.assertNotIn('srv.rt.test', step['command'])
 
 
+class LikelyMatchTests(WindowsFixture, TestCase):
+    """A patch level unknown match is a real row: the host page counts it apart from confirmed matches, lists it once per CVE, and a person can
+    close it; the next correlation pass keeps the closure."""
+
+    def host_row(self, sub):
+        return services._host(Subdomain.objects.get(pk=sub.pk))
+
+    def stored(self):
+        scan, sub = self.rdp_2022()
+        version_sources.refresh_host(sub)
+        return scan, sub
+
+    def test_counted_apart_listed_once_closable_and_kept_closed(self):
+        cve('CVE-2026-33824', server_2022(), kev=True)
+        scan, sub = self.stored()
+        self.correlate(scan)
+        (match,) = CVEMatch.objects.filter(subdomain__scan_history=scan)
+        self.assertTrue(match_policy.version_unknown(match))
+        row = self.host_row(sub)
+        self.assertEqual(row['cve_matches'], 0)  # never confirmed
+        self.assertEqual(row['cve_likely'], 1)
+        (likely,) = row['likely_matches']
+        self.assertEqual((likely['cve_id'], likely['match_ids'], likely['kev']), ('CVE-2026-33824', [match.pk], True))
+        # the settle panel reads the same rows: one entry per CVE, the same count
+        plan_cves = {r['cve_id'] for g in row['validate_plan'] for r in g['resolves']}
+        self.assertEqual(len(plan_cves), row['cve_likely'])
+        self.assertEqual(sum(g['count'] for g in row['validate_plan']), row['cve_likely'])
+        match.remediation_status, match.remediation_note = 'fixed', 'UBR 2762 read on the host'
+        match.save()
+        self.correlate(scan)  # the next correlation pass keeps what a person decided
+        rows = list(CVEMatch.objects.filter(subdomain__scan_history=scan, cve_entry__cve_id='CVE-2026-33824'))
+        self.assertTrue(rows)
+        self.assertEqual({(m.remediation_status, m.remediation_note) for m in rows}, {('fixed', 'UBR 2762 read on the host')})
+        row = self.host_row(sub)
+        self.assertEqual((row['cve_likely'], row['validate_plan']), (0, []))
+
+    def test_the_plan_lists_a_cve_once_however_many_rows_hold_it(self):
+        rows = [{'match_id': 1, 'cve_id': 'CVE-2021-31166', 'kev': True}, {'match_id': 2, 'cve_id': 'CVE-2021-31166', 'kev': False},
+                {'match_id': 3, 'cve_id': 'CVE-2022-21907', 'kev': False}]
+        out = match_explain._one_per_cve(rows)
+        self.assertEqual([(r['cve_id'], r['match_ids'], r['matches']) for r in out], [('CVE-2021-31166', [1, 2], 2), ('CVE-2022-21907', [3], 1)])
+
+
 class SearchTests(WindowsFixture, TestCase):
     def hosts(self, value):
         spec = tech_search.parse(value)

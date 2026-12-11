@@ -1800,6 +1800,9 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
             # a finding the triage dismissed (``counts.dismissed_q``) stays in the list above with its classification but is not counted, as on every other surface
             'vuln_count': sum(1 for v in vulns if v.severity != 0 and not _dismissed(v)), 'info_count': sum(1 for v in vulns if v.severity == 0),
             'cve_matches': cve_count,
+            # the open matches that stand only on a version or patch level that cannot be read from outside (the review queue, counts.held_q):
+            # never confirmed and never counted above, but real rows a person can close; one entry per CVE, the same rows validate_plan settles
+            **_likely_matches(sub, others),
             'labels': list(labels),
             'profile': profile or dict(NO_PROFILE), 'excluded': bool(excluded),
             # what a person calls the host and wrote about it (display only; ``aliases`` above are the other DNS names on its addresses)
@@ -1828,6 +1831,29 @@ def _port_distro_field(port):
         if stored.get(key):
             out[key] = str(stored[key])
     return out
+
+
+def _likely_matches(sub, others):
+    """``{'cve_likely': n, 'likely_matches': [...]}`` of a host (all its current copies): its open CVE matches held for review because the version
+    or patch level cannot be read from outside (``counts.match_held``), one entry per CVE: ``{cve_id, title, kev, match_ids, patch_unknown, product}``,
+    exploited first. They are what the host's settle panel lists, so its counts and the page's agree; they never count as confirmed."""
+    from cveFeed import report_threats
+    from cveFeed.counts import match_held, match_is_open
+    from cveFeed.match_policy import patch_level_unknown
+    by = {}
+    for row in [sub, *others]:
+        for m in row.cve_matches.all():
+            if not (match_is_open(m) and match_held(m)):
+                continue
+            cve = m.cve_entry
+            e = by.get(cve.cve_id)
+            if e is None:
+                e = by[cve.cve_id] = {'cve_id': cve.cve_id, 'title': report_threats.cve_title(cve), 'kev': bool(cve.kev), 'match_ids': [],
+                                      'patch_unknown': True, 'product': m.matched_product or ''}
+            e['match_ids'].append(m.id)
+            e['patch_unknown'] = e['patch_unknown'] and patch_level_unknown(m)
+    rows = sorted(by.values(), key=lambda r: (not r['kev'], r['cve_id']))
+    return {'cve_likely': len(rows), 'likely_matches': rows[:100]}
 
 
 def _validate_plan(sub, others, ips, techs, reasons):

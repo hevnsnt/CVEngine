@@ -899,6 +899,30 @@ def line_possible(line, items):
 # likely when the CVE is on the KEV or has a public exploit (``threat.match_heat``), never fire or proof (rule: a version-only match is never an
 # emergency).
 PATCH_LEVEL_RUNTIMES = ('dotnet-framework',)
+# The Windows NT version below which a CVE's listed updates do not reach (Microsoft's advisory lists fixed builds for these releases only). For
+# NemesIIS: the rows of the Security Updates table are Windows 10, Windows 11 and Windows Server 2016 to 2025 (NT 10.0); nothing is listed for
+# Windows 8.1, 8, 7, Server 2012, 2012 R2 or 2008 R2. A host whose IIS places it below the line has no update to install.
+NO_UPDATE_BELOW_NT = {'CVE-2026-142748': (10, 0)}
+NO_UPDATE_RELEASE = {'8.5': 'Windows 8.1 or Windows Server 2012 R2', '8.0': 'Windows 8 or Windows Server 2012',
+                     '7.5': 'Windows 7 or Windows Server 2008 R2', '7.0': 'Windows Vista or Windows Server 2008'}
+
+
+def no_update_release(subdomain, cve_id):
+    """The Windows release (``NO_UPDATE_RELEASE``) a host runs below the NT version a CVE's updates reach, read from the IIS version the stored
+    scan data shows (``httpsys.sightings``), or ''. Nothing is sent: the release is what IIS 8.5, 8.0 or 7.x can only run on."""
+    below = NO_UPDATE_BELOW_NT.get(cve_id or '')
+    if not below:
+        return ''
+    from cveFeed import httpsys
+    for sighting in httpsys.sightings(subdomain):
+        version = sighting.get('version') or ''
+        span = httpsys.IIS_RELEASES.get(version) if sighting.get('kind') == 'IIS' else None
+        if not span:
+            continue
+        nt = tuple(int(x) for x in span[0].split('.')[:2])
+        if nt < below:
+            return NO_UPDATE_RELEASE.get(version) or f'Windows NT {nt[0]}.{nt[1]}'
+    return ''
 
 
 def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidence=0.0, fix_lookup=None):
@@ -987,6 +1011,11 @@ def collect_matches(subdomain, cve_by_id, rows, scan_history=None, min_confidenc
                             'cannot be read from outside, decides')
                 evidence = {**base, 'runtime_unknown': True, 'raw_version': '', **({'runtime_note': note} if note else {}),
                             **({'unbounded': True} if not bounded else {}), **({'patch_level_unknown': True} if patch_only else {})}
+                release = no_update_release(subdomain, getattr(cve, 'cve_id', '')) if patch_only else ''
+                if release and possible:  # the release has no update to install: the note says so instead of asking for the patch level
+                    evidence.update({'no_update_listed': True, 'windows_release': release,
+                                     'runtime_note': (f'the line read, {_text(runtime, possible[0])}, runs on {release}: Microsoft lists no update for '
+                                                      'that release, so no installed update clears it')})
                 row = _row(cve, subdomain, scan_history, runtime.label, '', None, confidence, evidence)
             if row is None or row['confidence'] < min_confidence or row['confidence'] <= 0.0:
                 continue
