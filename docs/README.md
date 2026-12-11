@@ -25,6 +25,7 @@ Start with the [project README](../README.md) for what cvENGINE is and how to in
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Services, stack, main models, Sentinels, where AI is used, and the code layout                     |
 | [PIPELINE.md](PIPELINE.md)         | How a target becomes findings: stages, triage, changes, CVE intelligence, schedules                |
 | [CVE-INTAKE.md](CVE-INTAKE.md)     | How a new CVE becomes guidance, which CVEs an outside scan can decide, and what is never a finding |
+| [CHECK-BANK.md](CHECK-BANK.md)     | The shared check bank: detection records one server's AI model wrote, exported and checked for use by other servers |
 
 ## Scanning from your own networks, and more sources
 
