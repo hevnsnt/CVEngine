@@ -2615,10 +2615,12 @@ def author_cve_detections():
     """Every 30 minutes: write the shared detection record of every CVE that has none (hottest first, so new CVEs and the back
     catalogue are covered the same way), refresh rules-written checks whose CVE changed, and spend the daily AI budget on the
     CVEs attackers use. See cveFeed.detection and cveFeed.detection_author."""
-    from cveFeed import ai_jobs, detection_author
+    from cveFeed import ai_jobs, check_bank, detection_author
+    bank = check_bank.run_scheduled()  # records another server's model already wrote, before this server's model is asked (docs/CHECK-BANK.md)
     rules_first = detection_author.author_all_rules()  # the whole back catalogue by itself after an update, not a small batch per run
     out = detection_author.author_pending(ai_jobs.ai_on())  # the model's questions are queued for the AI reviewer container
     out['rules_first'] = rules_first
+    out['check_bank'] = bank
     from cveFeed import locality
     locality.refresh(limit=100000)
     out['local_closed'] = locality.close_local_matches()  # a CVE the model just judged local-only is never a finding

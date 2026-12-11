@@ -388,6 +388,7 @@ def progress():
     pace = min(answered, daily) if daily else 0
     return {'cves': totals['total'], 'local_only': totals['local'], 'rules': by_source.get('rules', 0), 'ai': by_source.get('ai', 0),
             'manual': by_source.get('manual', 0), 'ai_pending': pending,
+            'bank': CVEDetection.objects.filter(ai_model__startswith='bank:').count(),  # of ``ai``: written by a model elsewhere (cveFeed.check_bank)
             'ai_last_day': ai_used_last_day(now), 'ai_answered_last_day': answered, 'ai_queued': queued_questions(),
             'daily_budget': daily, 'days_left': (-(-pending // pace) if pending and pace else 0 if not pending else None)}
 
@@ -547,7 +548,9 @@ def author_with_ai(ai=True, per_run=None, within_budget=True):
     from cveFeed.models import CVEMatch
     now = timezone.now()
     due = due_q(now)
+    # a record from the shared check bank (cveFeed.check_bank) is already written by a model: it is never asked for again here
     pool = (CVEEntry.objects.filter(detection__isnull=False).filter(due_q(now, 'detection__')).exclude(detection__source='manual')
+            .exclude(detection__ai_model__startswith='bank:')
             .annotate(on_a_host=Exists(CVEMatch.objects.filter(cve_entry=OuterRef('pk')))))
     # matchable before local-only; then a CVE attackers use (known exploited, a public exploit) or one matched to a host in any project; then
     # known exploited, public exploit, exploit probability, score, newest
