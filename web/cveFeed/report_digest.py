@@ -278,11 +278,19 @@ def _threat_item(group, base, monthly):
     if group['confirmed']:
         badges.insert(1, f"Proven on {group['confirmed']:,} host{'' if group['confirmed'] == 1 else 's'}")
     ids = group['cve_ids']
-    link = group['link'] or (f'{base}/cve/cves/?id={quote(ids[0], safe="")}' if len(ids) == 1 else '')
-    summary = report_threats.one_line(group['summary'])  # one line: the hosts and the action come first, the vendor's text is not the point
+    # the title opens the CVE's own page when it names one CVE; a briefing is its own quiet link (``briefing``)
+    link = f'{base}/cve/cves/?id={quote(ids[0], safe="")}' if len(ids) == 1 else (group['link'] or '')
+    summary = report_threats.one_line(group['summary']) if group['summary'] else ''  # one line: the hosts and the action come first
+    # every host the email names is a link to its page: the CVE rows carry each machine's page (overview.cve_hosts)
+    pages = {(h['host'], h['project']): f"{base}{h['href']}" for c in group.get('cves') or [] for h in c.get('hosts') or [] if h.get('href')}
+    cves = [{'id': c['id'], 'link': f"{base}{c['href']}", 'title': c.get('title') or '', 'sentence': c.get('sentence') or '',
+             'hosts': [{'host': h['host'], 'link': f"{base}{h['href']}", 'status': h['status']} for h in (c.get('hosts') or [])[:HOSTS_SHOWN]],
+             'host_total': c.get('host_total') or 0, 'patch_unknown': bool(c.get('patch_unknown'))} for c in (group.get('cves') or [])[:12]]
     return {'source': 'zero_wire' if group['link'] else 'cve', 'title': clean(group['title'], 200), 'summary': summary.replace(' this week', ' this month') if monthly else summary,
-            'link': link, 'badges': badges, 'cves': [{'id': c, 'link': f'{base}/cve/cves/?id={quote(c, safe="")}'} for c in ids[:12]], 'cve_ids': ids[:12],
-            'fixed_in': [clean(v, 60) for v in group['fixed_in'][:4]], 'hosts': [{'host': h['host'], 'project': h['project']} for h in shown],
+            'link': link, 'briefing': group['link'] or '', 'badges': badges,
+            'cves': cves or [{'id': c, 'link': f'{base}/cve/cves/?id={quote(c, safe="")}'} for c in ids[:12]], 'cve_ids': ids[:12],
+            'fixed_in': [clean(v, 60) for v in group['fixed_in'][:4]],
+            'hosts': [{'host': h['host'], 'project': h['project'], 'link': pages.get((h['host'], h['project']), '')} for h in shown],
             'hosts_more': max(0, total - len(shown)), 'hosts_total': total, 'hosts_link': f'{base}{hosts_href}' if hosts_href else '', 'unknown': group['product_only'] if group['matched'] else 0,
             'proven': group['confirmed'], 'product': group['product'], 'action': group.get('action') or '', 'tier': group.get('tier') or ''}
 

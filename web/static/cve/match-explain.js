@@ -5,6 +5,8 @@
 // allow-listed package name and a validated CVE id; everything is drawn as text (el() sets textContent), and only https links open.
 import { el, badge } from "/staticfiles/cve/ui.js";
 import * as EX from "/staticfiles/cve/match-explain-logic.js";
+import { CLOSE_CHOICES, closedText } from "/staticfiles/cve/match-close-logic.js";
+import { closeMatches } from "/staticfiles/cve/match-close.js";
 
 const copyButton = (text) => {
   const b = el("button", "btn ghost sm", "Copy", { type: "button", "aria-label": "Copy the command" });
@@ -103,11 +105,11 @@ export function explainCard(x, { status = "open", readOnly = false, onClose = nu
 }
 
 // One host: the questions that settle the most of its open matches, in order.
-export function validatePlanCard(plan, { host = "", project = "" } = {}) {
+export function validatePlanCard(plan, { host = "", project = "", onClosed = null } = {}) {
   const groups = Array.isArray(plan) ? plan : [];
   if (!groups.length) return null;
   const box = el("div", "why validate-plan", null, { id: "validate-plan" });
-  box.append(el("h3", "sec", "Settle these matches on the host"), el("p", "note", EX.planIntro(groups, host)));
+  box.append(el("h3", "sec", "Settle these matches on the host"), el("p", "note", EX.planIntro(groups, "this host")));
   groups.forEach((g, i) => {
     const det = el("details", "x-group", null, { "data-keep-key": `plan:${g.key}` });
     if (i === 0) det.open = true;
@@ -118,17 +120,34 @@ export function validatePlanCard(plan, { host = "", project = "" } = {}) {
     det.append(sum, stepList(g.steps));
     const outcomes = outcomeList(g.outcomes);
     if (outcomes) det.append(outcomes);
-    const { shown, more } = EX.shownResolves(g.resolves);
+    const { shown, more } = EX.shownResolves(EX.onePerCve(g.resolves));
     const list = el("p", "note x-resolves");
     list.append(document.createTextNode("Answers: "));
     shown.forEach((r, k) => {
       if (k) list.append(document.createTextNode(", "));
-      list.append(project ? el("a", "mono", r.cve_id, { href: EX.matchHref(project, r.match_id), title: [r.product, r.source].filter(Boolean).join(", ") })
-        : el("span", "mono", r.cve_id));
+      list.append(el("a", "mono", r.cve_id, { href: EX.cveHref(r.cve_id), title: [r.product, r.source].filter(Boolean).join(", ") }));
       if (r.kev) list.append(document.createTextNode(" (exploited)"));
     });
     if (more) list.append(document.createTextNode(` and ${more} more`));
-    det.append(list);
+    // the outcomes above say "close the match as fixed": these buttons do it, for every match this question settles, with the note
+    const ids = EX.planMatchIds(g);
+    if (project && project !== "_all" && ids.length) {
+      const tools = el("div", "tools x-close");
+      CLOSE_CHOICES.forEach(([status, label]) => {
+        const b = el("button", "btn ghost sm", `${label}…`, { type: "button", "data-close": status, title: `Closes the ${ids.length} match${ids.length === 1 ? "" : "es"} this question settles on ${host || "the host"}` });
+        b.onclick = async () => {
+          b.disabled = true;
+          const done = await closeMatches(project, ids, status, { host });
+          b.disabled = false;
+          if (done) {
+            tools.replaceChildren(el("span", "note", closedText("", "", status, ids.length)));
+            if (onClosed) onClosed();
+          }
+        };
+        tools.append(b);
+      });
+      det.append(list, tools);
+    } else det.append(list);
     box.append(det);
   });
   return box;

@@ -6,10 +6,9 @@
 import { renderKeepingState } from "/staticfiles/cve/keep-state.js";
 import { fmtDay, fmtTime } from "/staticfiles/cve/prefs.js";
 import { createGet, createPace, every } from "/staticfiles/cve/poll.js";
-import { threatHostsLine } from "/staticfiles/cve/reports-logic.js";
+import { threatCard } from "/staticfiles/cve/threat-card.js";
 import {
-  allHostsText, changesHref, impactPanel, kpiHref, pillClass, pqCounts, pqDocsHref, pqMore, pqPageHref, pqWhere, readLink, rowHref, seeHostsHref, seeHostsText,
-  sentinelText, sparkLabel, sparkPoints, toneClass,
+  allHostsText, changesHref, kpiHref, pillClass, pqCounts, pqDocsHref, pqMore, pqPageHref, pqWhere, rowHref, sentinelText, sparkLabel, sparkPoints, toneClass,
 } from "/staticfiles/cve/overview-logic.js";
 
 const root = document.getElementById("ov");
@@ -92,58 +91,6 @@ if (root) {
   }
 
   // --- threats ------------------------------------------------------------------------
-  function badge(b) {
-    return el("span", `ov-badge ${b.kind || ""}`, b.text);
-  }
-  function threatCard(g) {
-    const art = el("article", "ov-threat");
-    const main = el("div", "ov-threat-main");
-    const badges = el("div", "ov-badges");
-    // only what affects a host here is sent (cveFeed.report_threats): the card leads with those hosts and what to do, the advisory's text comes last, folded
-    main.append(el("h3", "", g.title));
-    main.append(el("p", "ov-threat-hosts", threatHostsLine({ hosts: g.hosts, host_total: g.affected || g.matched || g.product_only, confirmed: g.confirmed })));
-    if (g.action) {
-      const p = el("p", "ov-fix-line");
-      p.append(el("strong", "", "Do:"), ` ${g.action}`);
-      main.append(p);
-    } else if (g.fix) {
-      const p = el("p", "ov-fix-line");
-      p.append(el("strong", "", "Fix:"), ` ${g.fix}`);
-      main.append(p);
-    }
-    badges.append(el("span", "ov-badge reach", g.matched ? "Reaches your hosts" : "Runs on your hosts"));
-    (g.badges || []).forEach((b) => badges.append(badge(b)));
-    main.append(badges);
-    if (g.summary || (g.cve_ids && g.cve_ids.length)) {
-      const about = el("details", "ov-det ov-threat-about", null, { "data-keep-key": `about-${g.key || g.title}` });
-      about.append(el("summary", "", "About this advisory"));
-      if (g.summary) about.append(el("p", "ov-threat-text", g.summary));
-      if (g.cve_ids && g.cve_ids.length) about.append(el("p", "ov-cves", g.cve_ids.join(" · ")));
-      main.append(about);
-    }
-    const side = el("div", "ov-impact");
-    const panel = impactPanel(g);
-    // a count is a link to exactly the hosts it counts, and so is each project's share in the sentence under it (overview-logic.js checked every href)
-    const impactRow = (row, cls) => {
-      const d = el("div", "ov-impact-row");
-      d.append(row.href ? el("a", cls, row.big, { href: row.href }) : el("span", cls, row.big));
-      const text = el("span", "ov-impact-text");
-      row.parts.forEach((p) => text.append(typeof p === "string" ? p : p.href ? el("a", "ov-impact-link", p.text, { href: p.href }) : p.text));
-      d.append(text);
-      return d;
-    };
-    if (panel.matched) side.append(impactRow(panel.matched, "ov-impact-big hot"));
-    if (panel.unknown) side.append(impactRow(panel.unknown, `ov-impact-big${panel.matched ? " small" : " hot"}`));
-    const actions = el("div", "ov-actions-row");
-    const hosts = seeHostsHref(slug, g);
-    const n = g.matched || g.product_only;
-    if (hosts && n) actions.append(el("a", "btn sm", seeHostsText(n), { href: hosts }));
-    const link = readLink(g);
-    if (link) actions.append(el("a", "btn ghost sm", link.label, link.external ? { href: link.href, rel: "noopener noreferrer", target: "_blank" } : { href: link.href }));
-    side.append(actions);
-    art.append(main, side);
-    return art;
-  }
   function paintThreats(t) {
     $("threats-period").textContent = t.period ? `${t.period} · CISA KEV, new critical CVEs with an exploit${t.note && /Zero Wire/.test(t.note) ? ", Cloudflare Zero Wire" : ""}` : "";
     renderKeepingState($("threats-body"), () => {
@@ -156,7 +103,7 @@ if (root) {
         keyed(el("p", "ov-empty", "This week's threats could not be read just now. They will be tried again."), "failed");
         return blocks;
       }
-      t.groups.forEach((g, i) => keyed(threatCard(g), `threat-${g.key || i}`));
+      t.groups.forEach((g, i) => keyed(threatCard(g, slug), `threat-${g.key || i}`));
       // nothing new affects a host here: one sentence, never a list of what does not
       if (!t.groups.length) keyed(el("p", "ov-empty", t.empty || "Nothing new this week affects your hosts."), "empty");
       if (t.note && t.groups.length) keyed(el("p", "ov-note", t.note), "note");

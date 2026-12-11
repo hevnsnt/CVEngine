@@ -1500,7 +1500,7 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
             issue['tracking'] = [m for m in issue['members'] if m['tracking']['assignee'] or m['tracking']['note']][:TRACKING_ROWS]
     findings = [_public(r) for r in rows]
     closed = [_public(r) for r in closed]
-    return {
+    data = {
         'kind': kind, 'scope_kind': 'org' if everywhere else 'project', 'scope_projects': scope_projects,
         'title': title, 'subject': label, 'client': client, 'header': clean(host, 200) if host else client,
         'project': project_line, 'organization': organization, 'host': clean(host or '', 200),
@@ -1523,3 +1523,30 @@ def collect(project, host=None, include_closed=False, now=None, kind='findings',
         # the Greenbone Community Feed's ODbL notice when any finding in the report came from OpenVAS (cveFeed.feed_notice)
         'data_notices': feed_notice.notices_for(sources),
     }
+    from cveFeed import mailer
+    link_hosts(data, _slug_of(project, everywhere), mailer.base_url())
+    return data
+
+
+def _slug_of(project, everywhere):
+    """``slug_of(project name)``: the slug a host row's project opens under; one project's report has one."""
+    if not everywhere:
+        return lambda _name: project.slug
+    from dashboard.models import Project
+    slugs = dict(Project.objects.filter(pk__in=list(getattr(project, 'ids', None) or [])).values_list('name', 'slug'))
+    return lambda name: slugs.get(name or '', '')
+
+
+def host_page(base, slug, name):
+    """The address of a host's page in cvENGINE (static/cve/links.js ``hostHref``), for a link in a report or an email."""
+    from urllib.parse import quote
+    return f"{base}/cve/{quote(slug, safe='')}/hosts/?host={quote(name, safe='')}" if slug and name else ''
+
+
+def link_hosts(data, slug_of, base):
+    """Give every host a report names an ``href`` to its page in cvENGINE: the host table, each written up issue's hosts, the closed findings and the
+    report's own host. A row whose project has no slug here keeps an empty ``href`` and is printed as text."""
+    issues = data.get('detailed') or []
+    for row in [*(data.get('hosts') or []), *(data.get('closed') or []), *[h for i in issues for h in [*(i.get('hosts') or []), *(i.get('tracking') or [])]]]:
+        row['href'] = host_page(base, slug_of(row.get('project')), row.get('host') or '')
+    data['host_href'] = host_page(base, slug_of(None), data.get('host') or '') if data.get('host') else ''

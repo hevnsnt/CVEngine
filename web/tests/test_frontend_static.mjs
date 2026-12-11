@@ -189,11 +189,11 @@ const sentinelEl = (tag, cls, text, attrs) => new SentinelElement(tag, cls, text
 const sentinelText = (node) => typeof node === 'string' ? node : [node.text, ...node.children.map(sentinelText)].join(' ');
 globalThis.localStorage = {getItem: () => null};
 globalThis.document = {createTextNode: (text) => new SentinelElement('#text', '', text), getElementById: () => null};
-globalThis.__sentinelUi = {el: sentinelEl, badge: (text) => sentinelEl('span', 'badge', text)};
+globalThis.__sentinelUi = {el: sentinelEl, badge: (text) => sentinelEl('span', 'badge', text), hostAnchor: (project, host) => sentinelEl('a', 'host-link', host, {href: `/cve/${project}/hosts/?host=${host}`})};
 const sentinelSource = read('sentinel-live.js');
 const sentinelModule = sentinelSource.replace(/^import .*;\n/gm, '');
 const {task, recent, openvasQueue, utilisationBar} = await import(`data:text/javascript,${encodeURIComponent(
-  `const {el, badge} = globalThis.__sentinelUi;\n${sentinelModule}\nexport {task, recent, openvasQueue, utilisationBar};`,
+  `const {el, badge, hostAnchor} = globalThis.__sentinelUi;\n${sentinelModule}\nexport {task, recent, openvasQueue, utilisationBar};`,
 )}`);
 
 test('current and recent Sentinel tasks prefer the server label for multi-host work', () => {

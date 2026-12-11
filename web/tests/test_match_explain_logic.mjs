@@ -76,7 +76,16 @@ test('only an https link opens, and the plan reads in plain words', () => {
   assert.equal(logic.safeHref('https://access.redhat.com/security/cve/CVE-2024-38475'), 'https://access.redhat.com/security/cve/CVE-2024-38475');
   assert.equal(logic.matchHref('umbrella project', 7), '/cve/umbrella%20project/matches/#7');
   assert.equal(logic.planIntro([{count: 70}, {count: 4}], 'media.umbrella.example'),
-               '2 questions on media.umbrella.example settle 74 open matches. Someone with a shell on the host can answer them; every command only reads. Start at the top: exploited CVEs come first.');
+               '2 questions on media.umbrella.example settle the open matches of 74 CVEs. Someone with a shell on the host can answer them; every command only reads. Start at the top: exploited CVEs come first.');
+  // a CVE held by two rows (two copies of the host, two sources) is one CVE, counted once and listed once with both match ids
+  const twice = [{count: 4, resolves: [{match_id: 1, cve_id: 'CVE-2021-31166', kev: true}, {match_id: 2, cve_id: 'CVE-2021-31166'},
+                                       {match_id: 3, cve_id: 'CVE-2022-21907'}, {match_id: 4, cve_id: 'CVE-2022-21907'}]}];
+  assert.equal(logic.planCves(twice), 2);
+  assert.match(logic.planIntro(twice, 'a.example.test'), /settles the open matches of 2 CVEs/);
+  assert.deepEqual(logic.onePerCve(twice[0].resolves).map((r) => [r.cve_id, r.match_ids, Boolean(r.kev)]),
+                   [['CVE-2021-31166', [1, 2], true], ['CVE-2022-21907', [3, 4], false]]);
+  assert.deepEqual(logic.planMatchIds(twice[0]), [1, 2, 3, 4]);
+  assert.equal(logic.cveHref('CVE-2021-31166'), '/cve/cves/?id=CVE-2021-31166');
   assert.equal(logic.planIntro([], 'h'), '');
   assert.deepEqual(logic.shownResolves([1, 2, 3], 2), {shown: [1, 2], more: 1});
   assert.equal(logic.groupSummary({question: 'Is the installed httpd package patched?', count: 70, kev: true}),
@@ -120,7 +129,15 @@ test('the host plan draws one question per package with its commands and the mat
   assert.equal(groups[1].open, false);
   assert.match(groups[0].textContent, /Is the installed httpd package patched\?Exploited 3 matches · Red Hat Enterprise Linux/);
   const links = find(groups[0], (n) => n.tag === 'a').map((a) => [a.textContent, a.attrs.href]);
-  assert.deepEqual(links, [['CVE-2024-38475', '/cve/umbrella/matches/#5'], ['CVE-2024-38476', '/cve/umbrella/matches/#6']]);
+  assert.deepEqual(links, [['CVE-2024-38475', '/cve/cves/?id=CVE-2024-38475'], ['CVE-2024-38476', '/cve/cves/?id=CVE-2024-38476']]);
+  // "close the match as fixed" is a real button: fixed, false positive and accepted risk for every match the question settles
+  assert.deepEqual(find(groups[0], (n) => n.tag === 'button' && n.attrs['data-close']).map((b) => b.attrs['data-close']), ['fixed', 'false_positive', 'accepted_risk']);
+  assert.equal(find(groups[1], (n) => n.tag === 'button' && n.attrs['data-close']).length, 0, 'a question that settles no match has nothing to close');
+  // on the all-projects view a match has no project to be saved in: no buttons
+  assert.equal(find(validatePlanCard(plan, {host: 'h', project: '_all'}), (n) => n.tag === 'button' && n.attrs['data-close']).length, 0);
+  // the same CVE twice is listed once
+  const dup = [{...plan[0], resolves: [...plan[0].resolves, {match_id: 7, cve_id: 'CVE-2024-38475', kev: true}]}];
+  assert.equal(find(validatePlanCard(dup, {host: 'h', project: 'umbrella'}), (n) => n.tag === 'a').length, 2);
   assert.equal(validatePlanCard([], {}), null);
 });
 
