@@ -16,7 +16,13 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 - runs no migration: the newest migration of every app is the one 1.5.3.3 shipped (`cveFeed` 0209, `dashboard` 0044, `agentapi` 0027, `recon_note` 0002, `scanEngine` 0009, `startScan` 0038 and `targetApp` 0009);
 - keeps the built-in scanner on Sentinel v1.5.1 (the same pin and image digest as 1.5.3.3), so it is not pulled again.
 
-**What changes for you after the update.** Scans on a large project no longer keep the discovery workers and the database busy: a web route check, and every other probe task, reads the organization's do-not-scan list once per task instead of once per host, and every host gets the same scope answer as before ([PIPELINE.md](PIPELINE.md)).
+**What changes for you after the update.**
+
+- A card in This week's threats lists one row per CVE, with the hosts it is open on; every host name and address the app, the weekly email and the PDF report print is a link to that host's page ([FRONTEND.md](FRONTEND.md), [REPORTING.md](REPORTING.md)).
+- Matches that stand on a version or patch level that cannot be read from outside are counted as Likely CVEs on the host page and listed on its Findings tab, where they can be marked fixed, false positive or accepted risk. A closed match stays closed on the next correlation pass.
+- Among likely KEV matches, a CVE that CISA lists as used in ransomware ranks first, then a candidate on a Windows release that no update reaches.
+- The periodic `reconcile_invalid_correlations` task closes HTTP.sys, Windows and .NET Framework candidates left open on older stored copies of a Microsoft 365 name, with the same closing note as the current copy ([PIPELINE.md](PIPELINE.md)).
+- Scans on a large project no longer keep the discovery workers and the database busy: a web route check, and every other probe task, reads the organization's do-not-scan list once per task instead of once per host, and every host gets the same scope answer as before ([PIPELINE.md](PIPELINE.md)).
 
 ### Rolling back to 1.5.3.3
 

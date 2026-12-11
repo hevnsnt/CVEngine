@@ -69,6 +69,8 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 
 ### New in 1.5.3.4
 
+- **Every threat card names its CVEs, and every host is a link.** One row per CVE with a plain sentence of what it is and the hosts it is open on; host names and addresses across the app, the weekly email and the PDF report open the host's page ([FRONTEND.md](docs/FRONTEND.md)).
+- **Likely matches are counted and can be closed.** A match whose version cannot be read from outside counts as a Likely CVE on the host page, never as confirmed, and can be marked fixed, false positive or accepted risk.
 - **Scans on large servers no longer slow down when many hosts are checked.** The do-not-scan list is read once per task, not once per host ([PIPELINE.md](docs/PIPELINE.md)).
 
 ### New in 1.5.3.3
