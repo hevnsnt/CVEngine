@@ -157,7 +157,7 @@ REFUSED_WAIT = timedelta(hours=24)  # how long such a finding waits before it is
 OPS_RETRY_WAIT = timedelta(hours=1)  # a failed operations job runs again after this at the earliest
 
 
-JOB_WORKERS = 4  # pipeline jobs the container runs side by side
+JOB_WORKERS = 8  # pipeline jobs the container runs side by side (its MAX_WORKERS); it halves this at a rate limit and climbs back
 
 
 def config(now=None):

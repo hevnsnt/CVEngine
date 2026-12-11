@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **CVE guidance written by the model now reaches its daily limit.** A run queued at most 100 questions (4,800 a day, whatever the limit said), the AI reviewer container handed out jobs strictly by urgency so a standing triage backlog held every CVE guidance question back, and it ran the finding reviews one at a time while jobs waited. A run now queues up to its share of the limit and tops the queue up rather than stacking it, one slot in four of every hand-out goes to bulk work that has waited, the container runs eight jobs side by side and reviews four side by side, CVEs matched to a host rank with known exploited ones, and the days left shown in Settings use the pace the model really answered at. The money budgets stay hard stops and every answer passes the same validation.
+
 ## v1.5.3.4 (2026-12-11)
 
 ### Highlights

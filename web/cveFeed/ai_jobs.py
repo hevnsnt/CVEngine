@@ -19,6 +19,7 @@ reviewer to serve the queue (``CVENGINE_REVIEWER=0``, the container down, scanni
 A job never answered within ``TTL`` expires and its stage is told, so the work is asked again by the stage's own sweep.
 """
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -48,6 +49,10 @@ PACKET_MAX = 1_000_000           # bytes of a job's packet without its image
 BATCH_BYTES = 6_000_000          # bytes of jobs handed out in one answer
 BATCH_MAX = 20
 WINDOW = 200                     # queued jobs looked at per hand-out (some may wait for tomorrow's budget)
+BULK_PRIORITY = 6                # jobs of this priority and above are bulk work (CVE guidance, templates, targeting, host reviews), see next_jobs
+BULK_SHARE = 4                   # one slot in this many of a hand-out is kept for bulk work while urgent jobs are queued
+BULK_WINDOW = 50                 # queued jobs of one bulk kind looked at per hand-out
+BULK_AFTER = timedelta(minutes=2)  # bulk work that has waited this long gets its share of every hand-out
 WAITING_AFTER = timedelta(minutes=15)  # a queued job older than this means the queue is not being served
 CALLED_RECENTLY = timedelta(minutes=5)  # the container asks every 15 seconds while it has nothing (a minute's resolution on last_seen): a call this recent means it is serving
 MEDIA_TYPES = ('image/png', 'image/jpeg', 'image/webp', 'image/gif')
@@ -278,9 +283,27 @@ def _expire(job, now, category='expired'):
     return True
 
 
+_small_handouts = itertools.count()
+
+
+def _bulk_slots(limit):
+    """How many of a hand-out of ``limit`` jobs are kept for bulk work (``BULK_PRIORITY``) that has waited: one in ``BULK_SHARE``. A hand-out
+    smaller than that gets its bulk slot on one hand-out in ``BULK_SHARE``, so a rate limited container that asks for one job at a time still
+    serves bulk work."""
+    whole, part = divmod(max(0, int(limit)), BULK_SHARE)
+    return whole + (1 if part and next(_small_handouts) % BULK_SHARE < part else 0)
+
+
 def next_jobs(limit=8, now=None):
     """Up to ``limit`` jobs for the container, each leased to it for a while with a fresh lease token, oldest of the most urgent first.
-    Nothing while the queue may not be served (``serving``)."""
+    Nothing while the queue may not be served (``serving``).
+
+    Urgent kinds (priority under ``BULK_PRIORITY``: triage, validation planning, an administrator's guidance) go first, but they never take
+    the whole hand-out while bulk work has waited ``BULK_AFTER``: ``_bulk_slots`` of it go to bulk kinds (CVE guidance, template drafts, tag
+    targeting, host reviews), one kind after another in turn, and any slot the urgent kinds leave empty goes to bulk work too. Strict priority
+    order let a triage queue that never emptied hold every bulk job back for days. A kind whose stage holds its jobs back (``job_admit``) gives
+    its turn to the next."""
+    from django.db.models import Min
     from cveFeed.models import AIJob
     row = provider_row()
     if not serving(row)[0]:
@@ -289,23 +312,51 @@ def next_jobs(limit=8, now=None):
     release_expired(now)
     limit = max(1, min(int(limit or 1), BATCH_MAX))
     seconds = lease_seconds(row)
-    out, size = [], 0
+    taken, size = [], [0]
+
+    def take(job):
+        admitted = _admit(job) if job.attempt == 1 else True
+        if admitted == 'drop':
+            _expire(job, now, 'dropped')
+            return False
+        if not admitted:
+            return False
+        job.status, job.lease, job.lease_until, job.leases = 'leased', secrets.token_hex(12), now + timedelta(seconds=seconds), job.leases + 1
+        job.save(update_fields=['status', 'lease', 'lease_until', 'leases', 'updated_at'])
+        packet = _for_container(job, row)
+        size[0] += len(json.dumps(packet, default=str))
+        taken.append(((job.priority, job.created_at, job.pk), packet))
+        return True
+
+    def full():
+        return len(taken) >= limit or size[0] > BATCH_BYTES
+
     with transaction.atomic():
-        for job in AIJob.objects.select_for_update(skip_locked=True).filter(status='queued').order_by('priority', 'created_at', 'id')[:WINDOW]:
-            if len(out) >= limit or size > BATCH_BYTES:
+        queued = AIJob.objects.select_for_update(skip_locked=True).filter(status='queued').order_by('priority', 'created_at', 'id')
+        oldest = dict(AIJob.objects.filter(status='queued', priority__gte=BULK_PRIORITY).order_by().values_list('kind')
+                      .annotate(oldest=Min('created_at')))
+        lanes = {kind: iter(queued.filter(kind=kind, priority__gte=BULK_PRIORITY)[:BULK_WINDOW]) for kind in sorted(oldest)}
+
+        def take_bulk(slots, kinds):
+            kinds = [k for k in kinds if k in lanes]
+            while slots > 0 and kinds and not full():
+                for kind in list(kinds):  # one job of each bulk kind in turn
+                    if slots <= 0 or full():
+                        break
+                    if next((j for j in lanes[kind] if take(j)), None) is None:
+                        kinds.remove(kind)  # nothing more of this kind can go now
+                        lanes.pop(kind)
+                    else:
+                        slots -= 1
+
+        waited = [kind for kind in sorted(oldest) if oldest[kind] <= now - BULK_AFTER]
+        take_bulk(_bulk_slots(limit) if waited else 0, waited)
+        for job in queued.filter(priority__lt=BULK_PRIORITY)[:WINDOW]:
+            if full():
                 break
-            admitted = _admit(job) if job.attempt == 1 else True
-            if admitted == 'drop':
-                _expire(job, now, 'dropped')
-                continue
-            if not admitted:
-                continue
-            job.status, job.lease, job.lease_until, job.leases = 'leased', secrets.token_hex(12), now + timedelta(seconds=seconds), job.leases + 1
-            job.save(update_fields=['status', 'lease', 'lease_until', 'leases', 'updated_at'])
-            packet = _for_container(job, row)
-            size += len(json.dumps(packet, default=str))
-            out.append(packet)
-    return out
+            take(job)
+        take_bulk(limit - len(taken), sorted(lanes))  # what the urgent kinds left
+    return [packet for _key, packet in sorted(taken, key=lambda item: item[0])]  # the most urgent first, as before
 
 
 def release_expired(now=None):
@@ -579,6 +630,10 @@ def held_reason(now=None):
         if held:
             reasons.append(f"{held} host review{'s' if held != 1 else ''} wait{'' if held != 1 else 's'} for tomorrow because "
                            f"{why}")
+    backlog = AIJob.objects.filter(status='queued', created_at__lt=now - WAITING_AFTER).count()
+    if backlog > BATCH_MAX:  # more than one hand-out has waited: a backlog the container works through, not jobs a stage holds back
+        reasons.append(f"{backlog:,} of them wait their turn: the container answers the most urgent kinds first and keeps one slot in "
+                       f"{BULK_SHARE} of every hand-out for bulk work such as CVE guidance")
     if not reasons:
         return 'these are held back by their stage until they are due (a retry waiting for its time)'
     return '; '.join(reasons)

@@ -133,7 +133,11 @@ when it lands.
    the RDP reading, one bounded image. Every string is masked for secrets first, as every prompt was. What the continuation needs (the claim,
    the rows, the facts the question was asked on) stays on the server and never leaves it.
 2. **The container takes it.** `GET /api/v1/reviewer/jobs/next` hands out up to 20 queued jobs, most urgent and oldest first, each leased
-   to the container for a while with a fresh lease token. A stage may hold a job back on a day whose budget is spent: a triage queued on an
+   to the container for a while with a fresh lease token. Urgent kinds (triage, validation plans, an administrator's guidance) never take
+   the whole hand-out while bulk work (CVE guidance, template drafts, tag targeting, host reviews) has waited two minutes: one slot in four
+   goes to bulk work, one kind after another in turn, and slots the urgent kinds leave empty go to bulk work too. The container runs up to
+   eight jobs side by side (half as many after a rate limit, climbing back after each batch that goes through), and the finding reviews of
+   a batch run four side by side after the first, so they do not hold the jobs back. A stage may hold a job back on a day whose budget is spent: a triage queued on an
    earlier day is counted again against today's caps when it is handed out, so a reviewer that was off for a week never spends more than a
    day's budget in a day.
 3. **The container asks the model.** It fences each untrusted part between nonce markers (`guard.fence`), adds the trusted facts (enums, counts, dates and flags, with any marker token defused) and puts the wording of cvENGINE's own results that can quote a host or a template (the heat reason, hard-evidence lines, check labels: a matcher name, a product name) in a second fenced block, `COMPUTED_TEXT`, as data,
