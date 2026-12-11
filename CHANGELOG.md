@@ -2,11 +2,21 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.3.4 (2026-12-11)
+
+### Highlights
+
+- **Every threat card names its CVEs, and every host is a link.** A card in This week's threats lists one row per CVE with its own title, one plain sentence of what the flaw is, its KEV and exploit facts and every host it is open on. Host names and addresses on the host page, the threat cards, the Sentinel scan queue, the weekly email and the PDF report open that host's page.
+- **Likely matches are counted and can be closed.** A match that stands on a version or patch level that cannot be read from outside counts as a Likely CVE on the host page (never as a confirmed match), is listed on the Findings tab and can be marked fixed, false positive or accepted risk; a closed match stays closed on the next correlation pass.
+- **Likely KEV CVEs used in ransomware rank first,** followed by candidates on a Windows release that no update reaches.
+- **Scans on large servers no longer slow down when many hosts are checked.** A web route check (and every other probe task) now reads the organization's do-not-scan list once per task instead of once per host, so a project with tens of thousands of addresses no longer keeps the discovery workers and the database busy for minutes per scan. Every host gets the same scope answer as before.
+- **Microsoft 365 names no longer keep stale Windows candidates** from a scan copy a later scan replaced.
+- **Newest dependencies.** The AI reviewer installs the Anthropic SDK 2.20.0 and idna 3.22, and Redis moves to the newest `redis:alpine` digest.
 
 ### Changed
 
 - **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0) and idna 3.22 (was 3.21); its other dependencies are already at their newest releases. The `redis:alpine` tag was rebuilt upstream (still Redis 8.12.2), so `docker-compose.yml` and `docker-compose.dev.yml` move to its newest digest. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
+- **Likely matches of KEV CVEs used in ransomware rank first.** Among the hosts a KEV CVE likely affects, a CVE that CISA lists as used in ransomware campaigns ranks ahead of the others whatever their severity, and a candidate on a Windows release Microsoft lists no update for (IIS 8.5, 8.0 or 7.x for CVE-2026-142748) ranks next. Both stay likely matches: their heat and tier are unchanged, and the ranking reason names the priority. The ransomware flag is read from the KEV record cvENGINE already stores.
 
 ### Fixed
 
