@@ -14,6 +14,7 @@ batch that went through), and work on another provider keeps running. The one re
 refused on the Flex tier is asked once more at the normal tier here (``llm._attempt``), and the cvengine.live AI gateway does not retry it
 again."""
 import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -21,6 +22,7 @@ from cvengine_reviewer import jobs, llm
 from cvengine_reviewer.server import Server, ServerError, latest_templates_release
 
 logger = logging.getLogger('cvengine_reviewer')
+_LOCK = threading.Lock()  # the loop's state is changed from the review threads too
 
 BATCH = 10
 BUSY_SLEEP = 20
@@ -33,6 +35,7 @@ OPS_RETRY_SECONDS = 3600  # the operations job runs at most once an hour, whatev
 JOB_POLL = 15          # seconds between asks for pipeline jobs while there are none
 JOB_BATCH = 8          # jobs taken per ask
 MAX_WORKERS = 8        # pipeline jobs run side by side (the server says how many, up to this)
+REVIEW_WORKERS = 4     # finding reviews of one batch run side by side, after the first
 # Failures of the provider itself (as against an answer that was cut off or empty): three in a row pause the work.
 OUTAGE = ('provider_usage_limit', 'auth', 'network', 'http', 'provider_auth', 'provider_network', 'provider_http',
           'provider_timeout', 'provider_connect_timeout', 'provider_error')
@@ -149,24 +152,37 @@ def run_reviews(server, config, state):
             logger.warning('operations: not completed (%s); next try in an hour', type(exc).__name__)
     left = int(config.get('reviews_left_today') or 0)
     if left and config.get('review') and not _waiting(state, config['review']):
-        for packet in server.next_findings(min(BATCH, left)):
+        packets = list(server.next_findings(min(BATCH, left)))
+
+        def one(packet):
             if state['pause_until'] > time.monotonic() or _waiting(state, config['review']):
-                break  # paused or rate limited: the rest are handed out again later
+                return 0  # paused or rate limited: the rest are handed out again later
             try:
                 answer = jobs.review_one(server, config['review'], packet)
-                state['failures'] = 0
+                with _LOCK:
+                    state['failures'] = 0
             except llm.ModelError as exc:
                 category = llm.failure_category(exc)
-                _failed(state, category, config['review'], getattr(exc, 'retry_after', None))
+                with _LOCK:
+                    _failed(state, category, config['review'], getattr(exc, 'retry_after', None))
                 if category not in OUTAGE + RATE_LIMIT:  # the model refused, answered nothing or was cut off twice: say so, or it is asked again every 15 minutes
                     jobs.report_unanswered(server, config['review'], packet, exc.category)
-                continue
+                return 0
             except ServerError as exc:
                 logger.info('verdict for %s not taken: %s', packet.get('ref'), exc)
-                continue
+                return 0
             if answer:
-                worked += 1
                 logger.info('reviewed %s: %s', packet.get('ref'), answer.get('outcome'))
+                return 1
+            return 0
+
+        # The first review goes alone, so a provider that refuses (a rate limit, an outage) sees one call; the rest run side by side. One at a
+        # time, a batch of ten reviews held the pipeline's jobs (CVE guidance, triage) back for over a minute in every pass.
+        if packets:
+            worked += one(packets[0])
+        if packets[1:]:
+            with ThreadPoolExecutor(max_workers=min(REVIEW_WORKERS, len(packets) - 1)) as pool:
+                worked += sum(pool.map(one, packets[1:]))
     if worked:
         return BUSY_SLEEP
     limited = _waiting(state, config.get('review')) if config.get('review') else 0
