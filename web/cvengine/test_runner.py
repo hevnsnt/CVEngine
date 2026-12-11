@@ -91,6 +91,7 @@ def hermetic_egress():
     callback is never queued, and a test that calls a pipeline expects its result. The tests of asynchronous stages switch it on themselves
     (``tests.fake_scanner.FakeScanner(async_stages=True)`` and ``drain``)."""
     os.environ.setdefault('CVENGINE_ASYNC_STAGES', '0')
+    os.environ.setdefault('CVENGINE_CHECK_BANK', '0')  # the authoring task would fetch the published check bank; its tests switch it on
     from django.test import SimpleTestCase
     if getattr(SimpleTestCase, '_egress_hermetic', False):
         return

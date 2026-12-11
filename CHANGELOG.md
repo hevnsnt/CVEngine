@@ -6,6 +6,8 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Added
 
+- **Servers import the shared check bank instead of paying to write the same records again.** Once a day, before the model is asked, the detection authoring task fetches the published check bank (`CVENGINE_CHECK_BANK`, `CVENGINE_CHECK_BANK_URL`), checks it against its manifest, validates every line exactly as a model answer, scans it with the server's own scrub, and fills only CVEs whose data matches and that have no record a person or the server's own model wrote. Imported records are marked `bank:<model>`, are never asked for again, and any authoring question already queued for them is expired. Runs are bounded and resume; `manage.py import_check_bank` runs it by hand (docs/CHECK-BANK.md). A model record an older seed brought in without naming its model, which the server used to queue for writing again, is replaced by the bank's verified one.
+
 - **A shared check bank of AI written detection records, export side.** `manage.py export_check_bank` writes the detection records this server's own AI model wrote as a bank file other servers can use instead of paying to write the same records again (docs/CHECK-BANK.md). It only reads, and it carries only records that pass the model answer validation, whose CVE is unchanged since the model read it, that no administrator steered with guidance or a strategy, and in which the strict seed scrub finds none of the server's names, hosts, addresses, paths or secrets; each line carries its model, schema and the hash of the CVE data it was written from.
 
 ### Fixed

@@ -37,3 +37,33 @@ The export only reads; nothing in the database changes. It writes a record only 
 * the record passes the same validation as a model answer (`invalid` otherwise);
 * the strict scrub of the CVE seed (`cveFeed.seed_scrub`) finds nothing of this server in it: its organizations, projects, domains, host
   names and addresses, private addresses, internal paths, or anything that looks like a secret (`scrub:<reason>` otherwise).
+
+## Importing the bank
+
+Every server fetches the published bank once a day, in the 30 minute detection authoring task, before the model is asked for anything
+(`CVENGINE_CHECK_BANK`, on by default; `CVENGINE_CHECK_BANK_URL` for another location). The manifest is read first, and the file is only
+downloaded when its sha256 differs from the one already imported. The download must match the manifest's size and sha256.
+
+Nothing in the file is trusted. Each line is:
+
+1. validated exactly as a model answer is (`detection.validate_strategy`: allowed keys only, `safety` must be `read_only`, every check one
+   of the fixed kinds with allowlisted parameters, read only HTTP methods, no commands, length caps), with any check that fails dropped
+   on its own, and its commands and validation profile rendered here;
+2. scanned with this server's own strict scrub; a line naming this server is not used;
+3. used only when this server's copy of the CVE has the same `content_hash` (a changed CVE is not filled) and is not local only.
+
+A record a person wrote, or a record this server's own model wrote, always wins. A bank line fills only a CVE with no record, a rules
+record, or a model record of unknown origin (one an older seed file brought in without naming its model). An imported record is stored
+with `ai_model` set to `bank:<model>`: the authoring pass counts it as written and does not ask the model for it, an authoring question
+already queued for it is expired, and the next rules pass merges this server's own rules checks into it. When the CVE changes later, the
+usual revision pass treats it like any record the model wrote.
+
+A run stops after 90 seconds and the next run resumes from a durable cursor, so a large file never holds the authoring task. Running the
+same file again writes nothing.
+
+By hand:
+
+```
+docker compose exec web python3 manage.py import_check_bank                       # the published bank, now
+docker compose exec web python3 manage.py import_check_bank --file bank.jsonl.gz   # a local file, bank.jsonl.gz.manifest.json beside it
+```
