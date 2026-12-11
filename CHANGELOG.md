@@ -6,7 +6,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Changed
 
-- **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0); its dependencies are unchanged and already at their newest releases. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
+- **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0) and idna 3.22 (was 3.21); its other dependencies are already at their newest releases. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
 
 ### Fixed
 
