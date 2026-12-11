@@ -165,6 +165,15 @@ class DotnetFrontTests(DotnetFixture, TestCase):
         scan2, _sub2 = self.dotnet_host(name='autodiscover.example.test', address=EXCHANGE_ONLINE)
         self.assertEqual(self.correlate(scan2, row), [])
 
+    def test_a_companys_aspnet_host_behind_a_cdn_keeps_its_candidate(self):
+        # the CDN's published edge range is not a vendor's own service: the origin behind it is still the company's
+        row = nemesiis()
+        scan, sub = self.dotnet_host(name='www.example.test', address='104.16.5.9')
+        self.assertEqual(hosting.vendor_front(sub), ('', ''))
+        match, = self.correlate(scan, row)
+        self.assertNotEqual(match.ai_verdict, 'not_affected')
+        self.assertTrue(match.evidence['patch_level_unknown'])
+
     def test_the_companys_own_aspnet_host_keeps_its_candidate(self):
         row = nemesiis()
         scan, sub = self.dotnet_host(name='autodiscover.example.test', address='203.0.113.61')

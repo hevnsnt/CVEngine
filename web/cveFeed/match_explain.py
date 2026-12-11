@@ -378,7 +378,11 @@ def _runtime_assessment(match):
                'that answers from outside stated the exact release' + (f'; what is known: {", ".join(known)}' if known else '') + '.'
                + (f' {note[:1].upper() + note[1:]}.' if note else '')
                + f' Whether {cve_id} applies depends only on that release, which the host owner can read in a minute with the commands below. ')
-        if ev.get('patch_level_unknown'):
+        if ev.get('no_update_listed'):
+            release = _plain(ev.get('windows_release'), 60) or 'this Windows release'
+            why += (f'Not confirmed. Microsoft lists no update for {release}, so no installed update clears this host: it stays exposed while '
+                    'legacy path handling is on, and the release is the thing to change.')
+        elif ev.get('patch_level_unknown'):
             why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE on the KEV list or with a public exploit shows '
                     'as likely on this host until its update history shows the fix: compare the installed updates (Get-HotFix) with the update '
                     'Microsoft\'s Security Update Guide names for its Windows release, then close the match as fixed, quoting it.')

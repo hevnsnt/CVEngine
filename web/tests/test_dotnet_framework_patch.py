@@ -2,11 +2,13 @@
 CNA's product names reach the runtime, a family line (CLR 4.0.30319 is every 4.x) can hold a range, the candidate stands only on the patch level
 (``evidence.patch_level_unknown``), a CVE on the KEV is likely (smoke) and never fire, proof or an emergency, and the same holds in the database
 form of the heat. No network: every host is a stored fake (rt.test names, documentation addresses)."""
+from datetime import datetime
+
 from django.db.models import Q
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from cveFeed import correlation, emergency_rule, match_explain, match_policy, threat, version_catalogue, version_sources
+from cveFeed import correlation, emergency_rule, match_explain, match_policy, situations, threat, version_catalogue, version_sources
 from cveFeed.models import CVEEntry, CVEMatch
 from startScan.models import Subdomain
 from tests.test_version_sources import VersionFixture
@@ -118,3 +120,77 @@ class CorrelationTests(DotnetFixture, TestCase):
         self.assertEqual(threat.match_heat(match), threat.ICE)
         self.assertEqual(self.rank(match), threat.HEAT_RANK[threat.ICE])
         self.assertFalse(CVEMatch.objects.filter(Q(pk=match.pk) & match_policy.patch_level_unknown_q()).exists())
+
+
+class PriorityTests(SimpleTestCase):
+    """A likely KEV CVE used in ransomware campaigns goes ahead of its urgency peers, and a candidate on a release no update reaches goes ahead of
+    the rest of them; both stay likely (never proof, never fire). Through the ranking's own functions, with no database."""
+
+    def finding(self, cve_id, sev, ransom=False, platform=False):
+        row = {'tier': situations.LIKELY, 'sev': sev, 'cve_entry__cve_id': cve_id, 'cve_entry__kev': True, 'triage__heat_override': None,
+               'priority_ransom': ransom, 'priority_platform': platform}
+        return ('match', row)
+
+    def key(self, cve_id, sev, ransom=False, platform=False, name=None):
+        best, at = situations.host_lead([self.finding(cve_id, sev, ransom, platform)])
+        return situations.lead_key(best, at, False, 'unknown', datetime(2026, 12, 1), name or cve_id, 1), best
+
+    def test_ransomware_use_ranks_ahead_of_a_higher_severity_likely_kev(self):
+        ransom, _ = self.key('CVE-2026-90301', 7.5, ransom=True)
+        plain, _ = self.key('CVE-2026-90302', 9.8)
+        platform, _ = self.key('CVE-2026-90303', 9.8, platform=True)
+        self.assertLess(ransom, plain)
+        self.assertLess(ransom, platform)
+        self.assertLess(platform, plain)  # no update listed sits ahead of an ordinary likely KEV, behind the ransomware one
+
+    def test_the_reason_names_the_priority_and_the_host_stays_likely(self):
+        _key, best = self.key('CVE-2026-90301', 7.5, ransom=True)
+        self.assertEqual(situations._reason(best, False), 'Likely real, known exploited, used in ransomware campaigns, internet-facing')
+        self.assertEqual(best[3], situations.LIKELY)  # the tier is unchanged: a likely finding, never proven
+        _key, best = self.key('CVE-2026-90303', 9.8, platform=True)
+        self.assertIn('no update listed for its Windows release', situations._reason(best, False))
+
+    def test_a_proven_finding_or_another_kind_takes_no_priority(self):
+        proven = {'tier': situations.PROVEN, 'sev': 7.5, 'cve_entry__cve_id': 'CVE-2026-90304', 'cve_entry__kev': True, 'triage__heat_override': None,
+                  'priority_ransom': True, 'priority_platform': True}
+        best, _at = situations.host_lead([('match', proven)])
+        self.assertEqual(best[5], 0)
+        best, _at = situations.host_lead([('vulnerability', {'tier': situations.LIKELY, 'sev': 7, 'name': 'x', 'kev': True,
+                                                              'triage__heat_override': None, 'priority_ransom': True})])
+        self.assertEqual(best[5], 0)
+
+    def test_a_cache_written_before_the_priority_read_still_ranks(self):
+        best = (situations.U_LIKELY_KEV, 9.8, 1, situations.LIKELY, 0)  # five fields: the shape an older release cached
+        key = situations.lead_key(best, {}, False, 'unknown', datetime(2026, 12, 1), 'h', 1)
+        self.assertEqual(key[1], 0)
+        self.assertIn('known exploited', situations._reason(best, False))
+
+
+class NoUpdateTests(DotnetFixture, TestCase):
+    def test_an_iis_85_host_runs_a_release_no_update_reaches(self):
+        row = cve()
+        scan = self.host_scan(techs=('.NET Framework CLR:4.0.30319', 'Microsoft IIS:8.5'), names=('legacy.rt.test',), address='203.0.113.40')
+        sub = Subdomain.objects.prefetch_related('technologies', 'ip_addresses__ports').get(scan_history=scan, name='legacy.rt.test')
+        version_sources.refresh_host(sub)
+        self.assertEqual(version_sources.no_update_release(sub, row.cve_id), 'Windows 8.1 or Windows Server 2012 R2')
+        match, = self.correlate(scan, row)
+        ev = match.evidence
+        self.assertTrue(ev['no_update_listed'] and ev['patch_level_unknown'])
+        self.assertEqual(ev['windows_release'], 'Windows 8.1 or Windows Server 2012 R2')
+        self.assertIn('Microsoft lists no update for that release', ev['runtime_note'])
+        self.assertEqual(threat.match_heat(match), threat.SMOKE)  # still likely: the heat is unchanged, never fire
+        self.assertIn('Microsoft lists no update', match_explain.explain(match)['why'])
+        self.assertEqual(CVEMatch.objects.filter(pk=match.pk, evidence__no_update_listed=True).count(), 1)
+
+    def test_an_iis_10_host_has_no_update_flag(self):
+        row = cve()
+        scan, sub = self.dotnet_host()
+        self.assertEqual(version_sources.no_update_release(sub, row.cve_id), '')
+        match, = self.correlate(scan, row)
+        self.assertNotIn('no_update_listed', match.evidence)
+        self.assertNotIn('no update', match.evidence['runtime_note'])
+
+    def test_a_cve_without_a_release_table_is_never_flagged(self):
+        scan = self.host_scan(techs=('.NET Framework CLR:4.0.30319', 'Microsoft IIS:8.5'), names=('other.rt.test',), address='203.0.113.41')
+        sub = Subdomain.objects.get(scan_history=scan, name='other.rt.test')
+        self.assertEqual(version_sources.no_update_release(sub, 'CVE-2026-90401'), '')
