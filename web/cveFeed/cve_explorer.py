@@ -209,7 +209,7 @@ def coverage(entry, host_count, unknown=0):
     """What the CVE page says about how this CVE is checked (see above). ``host_count`` is the caller's own matched hosts, ``unknown`` how many
     of them stand on a release or line whose patch level cannot be read from outside."""
     from cveFeed.models import CVEDetection, GeneratedTemplate
-    record = CVEDetection.objects.filter(cve_entry=entry).only('strategy', 'source').first()
+    record = CVEDetection.objects.filter(cve_entry=entry).only('strategy', 'source', 'ai_model').first()
     strategy = (record.strategy if record is not None else None) or {}
     profile = strategy.get('validation') if isinstance(strategy, dict) and isinstance(strategy.get('validation'), dict) else {}
     decidable = str(profile.get('remote_determinable') or '')
@@ -228,6 +228,9 @@ def coverage(entry, host_count, unknown=0):
         out['why'] = 'A check from outside can decide a match of this CVE; it runs on the hosts that match.'
     else:
         out['why'] = 'This CVE has no detection record yet: it is written when the CVE is first matched or reviewed.'
+    if record is not None and record.source == 'ai' and (record.ai_model or '').startswith('bank:'):
+        # written by a model on another server and taken from the shared check bank (cveFeed.check_bank) after this server's own checks
+        out['written_by'] = 'Written by AI on a shared bank, checked on import.'
     if host_count and unknown:
         out['hosts_note'] = (f'{unknown} of your {host_count} matched host{"s" if host_count != 1 else ""} run a release whose patch level cannot be '
                              'read from outside: check the installed update on each (its update history, or the build the advisory names).')
