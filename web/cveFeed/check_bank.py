@@ -443,3 +443,97 @@ def verify_file(path):
 def bank_records():
     """How many detection records on this server came from the bank."""
     return CVEDetection.objects.filter(ai_model__startswith=MODEL_PREFIX).count()
+
+
+SAVING_DAYS = 30
+
+
+def saving_usd(records, now=None):
+    """What ``records`` bank records saved, at this server's own price for one authoring answer: the cost of the detection answers of the
+    last ``SAVING_DAYS`` days (priced at the rates entered on the AI usage page) divided by their number, times ``records``. None when no
+    answer was priced in that window (no price entered, or no answer yet), so the page never shows a made-up figure."""
+    import datetime
+    from decimal import Decimal
+    from django.db.models import Count, Sum
+    from cveFeed import ai_usage
+    from cveFeed.models import AIPriceRate, AIUsage
+    if not records:
+        return None
+    since = (now or timezone.now()) - datetime.timedelta(days=SAVING_DAYS)
+    rows = (AIUsage.objects.filter(stage='cve_detection', status='succeeded', started_at__gte=since).values('provider', 'model')
+            .annotate(calls=Count('id'), input_sum=Sum('input_tokens'), output_sum=Sum('output_tokens'),
+                      cache_read_sum=Sum('cache_read_tokens'), cache_write_sum=Sum('cache_write_tokens')))
+    rates = {(r.provider, r.model): r for r in AIPriceRate.objects.all()}
+    calls, cost = 0, Decimal(0)
+    for row in rows:
+        amount = ai_usage._estimate(row, rates.get((row['provider'], row['model'])))
+        if amount is None:
+            continue
+        calls += row['calls']
+        cost += Decimal(amount)
+    if not calls:
+        return None
+    return str((cost / calls * records).quantize(Decimal('0.01')))
+
+
+# --- building the published bank from several servers' exports ---------------------------------------------------------------
+
+def _rank(line, raw):
+    return (line['schema_version'], str(raw.get('written_at') or ''))
+
+
+def build_bank(paths, out_path):
+    """Merge export files (each with its manifest beside it) into one bank file: every line validated again, scanned for secrets, internal
+    paths and private addresses (no server's own names are known here; each export already left those out), one line per CVE (the higher
+    schema, then the newer write). Uses no database. Returns the manifest."""
+    from cveFeed import seed_scrub
+    scrub = seed_scrub.Scrub()
+    best, stats = {}, {'inputs': 0, 'read': 0, 'invalid': 0, 'scrub': 0, 'duplicates': 0, 'conflicts': 0}
+    for path in paths:
+        verify_file(path)
+        stats['inputs'] += 1
+        stream = read_lines(path)
+        next(stream)
+        for raw in stream:
+            stats['read'] += 1
+            line, _reason = clean_line(raw)
+            if line is None:
+                stats['invalid'] += 1
+                continue
+            if scrub.check({'model': line['model'], 'strategy': line['strategy']}, strict=True):
+                stats['scrub'] += 1
+                continue
+            line['written_at'] = str(raw.get('written_at') or '')[:40] or None
+            held = best.get(line['cve_id'])
+            if held is not None:
+                stats['duplicates'] += 1
+                stats['conflicts'] += held['strategy'] != line['strategy']
+                if _rank(held, held) >= _rank(line, line):
+                    continue
+            best[line['cve_id']] = line
+    directory = os.path.dirname(os.path.abspath(out_path))
+    handle, tmp = tempfile.mkstemp(prefix='.check-bank-', dir=directory)
+    os.close(handle)
+    models = {}
+    try:
+        with gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=9) as out:
+            out.write(json.dumps({'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(),
+                                  'detection_schema': detection.SCHEMA_VERSION}) + '\n')
+            for cve_id in sorted(best):
+                line = best[cve_id]
+                out.write(json.dumps({**line, 'source': 'ai'}, separators=(',', ':'), sort_keys=True) + '\n')
+                models[line['model']] = models.get(line['model'], 0) + 1
+        digest = hashlib.sha256()
+        with open(tmp, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                digest.update(block)
+        os.replace(tmp, out_path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    manifest = {'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(), 'count': len(best), 'models': models,
+                'merged': stats, 'bytes': os.path.getsize(out_path), 'sha256': digest.hexdigest()}
+    with open(out_path + '.manifest.json', 'w', encoding='utf-8') as f:
+        json.dump(manifest, f, indent=1, sort_keys=True)
+    return manifest

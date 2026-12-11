@@ -376,6 +376,8 @@ def progress():
     has still to read (matchable ones first), and how many it handled in the last day."""
     from django.db.models import Count, Q
     totals = CVEEntry.objects.aggregate(total=Count('id'), local=Count('id', filter=Q(local_only=True)))
+    from cveFeed import check_bank
+    bank = check_bank.bank_records()
     by_source = dict(CVEDetection.objects.exclude(strategy={}).values_list('source').annotate(n=Count('id')))
     now = timezone.now()
     # every record the model has not written yet, its question queued or not: a queued question is not an answer (not given up ones)
@@ -388,7 +390,7 @@ def progress():
     pace = min(answered, daily) if daily else 0
     return {'cves': totals['total'], 'local_only': totals['local'], 'rules': by_source.get('rules', 0), 'ai': by_source.get('ai', 0),
             'manual': by_source.get('manual', 0), 'ai_pending': pending,
-            'bank': CVEDetection.objects.filter(ai_model__startswith='bank:').count(),  # of ``ai``: written by a model elsewhere (cveFeed.check_bank)
+            'bank': bank, 'bank_saving_usd': check_bank.saving_usd(bank),  # of ``ai``: written by a model elsewhere (cveFeed.check_bank)
             'ai_last_day': ai_used_last_day(now), 'ai_answered_last_day': answered, 'ai_queued': queued_questions(),
             'daily_budget': daily, 'days_left': (-(-pending // pace) if pending and pace else 0 if not pending else None)}
 

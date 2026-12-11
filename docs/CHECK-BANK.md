@@ -67,3 +67,29 @@ By hand:
 docker compose exec web python3 manage.py import_check_bank                       # the published bank, now
 docker compose exec web python3 manage.py import_check_bank --file bank.jsonl.gz   # a local file, bank.jsonl.gz.manifest.json beside it
 ```
+
+## Where an imported record shows
+
+* The CVE page's "How cvENGINE checks it" section says "Written by AI on a shared bank, checked on import." for a record that came from
+  the bank.
+* Settings > AI model counts them in the CVE guidance line, and, when the AI usage page has a price for the model this server uses, says
+  about how much they saved: the cost of this server's own detection answers of the last 30 days divided by their number, times the bank
+  records. Without a price, no figure is shown.
+
+## Building the published bank
+
+`manage.py build_detection_bank --out detection-bank.jsonl.gz EXPORT [EXPORT ...]` merges exports from several servers (each with its
+manifest beside it) without a database: every line is validated again and scanned for secrets, internal paths and private addresses, and
+one record is kept per CVE (the higher schema, then the newer write). The manifest says how many lines were read, invalid, scrubbed,
+duplicated and in conflict.
+
+The `Detection bank` workflow (`.github/workflows/detection-bank.yml`) runs the same build on GitHub, started by hand only. It reads the
+exports attached to a release (`inputs_tag`) and keeps the result as a run artifact for review. Only with `publish` set does it write a
+signed build provenance attestation for the file and upload the file and its manifest to the `detection-bank` release that servers fetch.
+Anyone can check where a published file came from:
+
+```
+gh attestation verify detection-bank.jsonl.gz --repo hevnsnt/CVEngine
+```
+
+Servers do not depend on the attestation for safety: every line is validated again on import, as above.
