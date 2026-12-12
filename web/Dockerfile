@@ -8,8 +8,8 @@
 # (python.org, Python 3.14.5 release notes): under the gevent pool of the celery workers it crashed the process with "Fatal Python error: Segmentation
 # fault" inside the collector. This stage installs the pinned CPython (a python-build-standalone build, fetched and checksum verified by uv, for amd64 and
 # arm64 alike) into /opt/python, which the image stage copies; uv itself stays out of the image. tests/test_image_python.py refuses a known bad version here.
-ARG PYTHON_VERSION=3.14.10
-FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
+ARG PYTHON_VERSION=3.14.11
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS python
 ARG PYTHON_VERSION
 COPY --from=uv /uv /usr/local/bin/uv
