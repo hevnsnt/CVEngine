@@ -1541,6 +1541,24 @@ def stored_hit(project_id, host, cve_id, template_ids, match_ids):
     return None
 
 
+NOT_REMOTE_REASON = ("no check from outside can decide it: the flaw is reached on the host itself, so its patch level there decides, and no AI "
+                     "check is written")
+
+
+def not_remote_reason(cve):
+    """Why no AI scan template is worth writing for ``cve``, or ''. A CVE marked local only, or whose detection record says no check from outside
+    decides it and whose attack vector is local or physical (``detection.validation_profile``), has nothing a template could read over the
+    network: every such draft ended at its fixture (the CVE data does not say what an affected host shows) after spending the day's budget."""
+    if getattr(cve, 'local_only', False):
+        return NOT_REMOTE_REASON
+    row = getattr(cve, 'detection', None)
+    strategy = (row.strategy if row is not None else None) or {}
+    profile = strategy.get('validation') if isinstance(strategy, dict) else None
+    if isinstance(profile, dict) and profile.get('remote_determinable') == 'no' and profile.get('attack_vector') in ('local', 'physical'):
+        return NOT_REMOTE_REASON
+    return ''
+
+
 def run_cve_tests(cve, hosts, ai=False, project=None):
     """Stage 7: test with a policy-approved installed template, or (``ai``) ask for an unrun draft.
 
@@ -1558,6 +1576,10 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
     else:
         if not ai:
             return {"source": "none", "template": "", "results": [], "reason": reason or "no AI provider configured"}
+        local = not_remote_reason(cve)
+        if local:  # a draft could only be refused at its fixture: the CVE data cannot say what an affected host shows from outside
+            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {local}', project=project, cve_id=cve.cve_id)
+            return {"source": "none", "template": "", "results": [], "reason": local, "not_remote": True}
         try:
             job = generate_template(cve, project=project, candidate_only=True)
         except (TemplateBudgetExceeded, ScannerUnavailable) as exc:

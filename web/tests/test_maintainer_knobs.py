@@ -522,6 +522,18 @@ class KindPauseTests(SentinelBase):
         self.assertEqual([m['hours'] for m in made], [4])
 
 
+    def test_a_refusal_every_sentinel_gives_for_the_same_task_never_pauses_the_kind(self):
+        refused = "refused: template not validated: a http block uses a key not on the allowlist: 'disable-path-automerge'"
+        for name in ('sentinel-1', 'sentinel-2', 'sentinel-3'):
+            self.tasks(3, 'failed', refused, kind='nuclei_validate', ago=timedelta(minutes=20), agent=name)
+        self.assertEqual(autotune.pause_failing_kinds('auto', timezone.now()), [])
+        self.assertFalse(TuningDecision.objects.filter(setting='sentinel_pause:nuclei_validate').exists())
+        self.tasks(3, 'failed', 'refused: this Sentinel has nuclei 3.1.0, and an AI-written check needs nuclei 3.4.0 or newer',
+                   kind='nmap', ago=timedelta(minutes=20), agent='sentinel-1')
+        made = autotune.pause_failing_kinds('auto', timezone.now())  # a refusal only this Sentinel gives is about this Sentinel
+        self.assertEqual([(m['sentinel'], m['kind']) for m in made], [('sentinel-1', 'nmap')])
+
+
 class KindPauseLivenessTests(SentinelBase):
     """FC-3: a kind is paused on a Sentinel only when ANOTHER live Sentinel can take that work for the same projects."""
 
