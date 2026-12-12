@@ -216,7 +216,12 @@ class PanelIdentityTests(Base):
         identities.collect_leads(sub, index, cve_by_id, [], leads=leads_of)
         self.assertIn(globalprotect.id, leads_of)  # a lead for the targeted checks
         probes.recorrelate(sub)
-        self.assertFalse(CVEMatch.objects.exists())  # naming a product says nothing about which advisory applies
+        # naming a product says nothing about which advisory applies: a critical CVE of a vendor-built product named without a version is at
+        # most a likely row, patch level unknown (correlation._unversioned_rows), never a version in range
+        self.assertTrue(CVEMatch.objects.exists())
+        self.assertFalse(CVEMatch.objects.exclude(source='product').exists())
+        self.assertFalse(CVEMatch.objects.exclude(version_in_range__isnull=True).exists())
+        self.assertTrue(all(m.evidence.get('product_unversioned') for m in CVEMatch.objects.all()))
 
     def test_a_version_reading_of_the_product_stands(self):
         from tests.test_panel_versions import GRAFANA_LOCAL
