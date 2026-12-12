@@ -1559,6 +1559,23 @@ def not_remote_reason(cve):
     return ''
 
 
+BANNER_ONLY_REASON = ('no template needed: a version match is the check, because its detection record reads only a version a banner shows '
+                      'and no request whose answer an affected host changes')
+
+
+def banner_only_reason(cve):
+    """Why no AI scan template is drafted for ``cve`` because a version match is its check (``detection.banner_only``), or ''. Drafts for
+    such CVEs never passed their fixture, so the small daily draft budget goes to CVEs a template can test."""
+    from cveFeed.detection import banner_only
+    row = getattr(cve, 'detection', None)
+    return BANNER_ONLY_REASON if row is not None and banner_only(row.strategy) else ''
+
+
+def skip_draft_reason(cve):
+    """Why no AI draft is worth asking for ``cve`` (no check from outside, or a version match is the check), or ''."""
+    return not_remote_reason(cve) or banner_only_reason(cve)
+
+
 def run_cve_tests(cve, hosts, ai=False, project=None):
     """Stage 7: test with a policy-approved installed template, or (``ai``) ask for an unrun draft.
 
@@ -1580,6 +1597,10 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
         if local:  # a draft could only be refused at its fixture: the CVE data cannot say what an affected host shows from outside
             activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {local}', project=project, cve_id=cve.cve_id)
             return {"source": "none", "template": "", "results": [], "reason": local, "not_remote": True}
+        banner = banner_only_reason(cve)
+        if banner:  # a version read is all the record names: a draft would be refused at its fixture the same way
+            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {banner}', project=project, cve_id=cve.cve_id)
+            return {"source": "none", "template": "", "results": [], "reason": banner, "banner_only": True}
         try:
             job = generate_template(cve, project=project, candidate_only=True)
         except (TemplateBudgetExceeded, ScannerUnavailable) as exc:
