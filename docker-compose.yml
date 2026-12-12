@@ -66,7 +66,7 @@ services:
 
   redis:
     restart: always
-    image: "redis:alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177"
+    image: "redis:alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
     hostname: redis
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
@@ -407,7 +407,7 @@ services:
     profiles: ["tailscale"]
     # Pinned on purpose: this container sits inside the scanner's namespace. To update, change the tag (releases and the security
     # bulletins are at https://tailscale.com/security-bulletins) or set TAILSCALE_IMAGE in .env, then `docker compose up -d tailscale`.
-    image: "${TAILSCALE_IMAGE:-tailscale/tailscale:v1.106.4}"
+    image: "${TAILSCALE_IMAGE:-tailscale/tailscale:v1.106.5}"
     restart: always
     network_mode: "service:scanner"
     depends_on:

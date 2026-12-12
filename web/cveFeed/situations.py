@@ -545,7 +545,12 @@ def _ranking_values(kind, qs, disputed):
         return list(_values(kind, qs))
     fields = [f for f in FIELDS[kind] if f != 'tier'] + ['triage__validation_status']
     if kind == 'match':
-        fields += ['template_result']
+        # the two priority reads (``row_priority``): the KEV record's ransomware flag, and the release a candidate sits on (no update listed)
+        qs = qs.annotate(priority_ransom=Case(When(cve_entry__intel__kev__cisa_kev__ransomware=True, then=Value(True)), default=Value(False),
+                                              output_field=BooleanField()),
+                         priority_platform=Case(When(evidence__no_update_listed=True, then=Value(True)), default=Value(False),
+                                                output_field=BooleanField()))
+        fields += ['template_result', 'priority_ransom', 'priority_platform']
     if kind == 'vulnerability':
         qs = qs.annotate(observed=_flag(_vuln_observed_q()), exposed=_flag(_exposure_q()))
         fields += ['observed', 'exposed']
@@ -649,13 +654,18 @@ def _scope_word(internal):
 
 def _reason(best, internal, criticality='unknown'):
     """Why a host ranks where it does, in one short phrase about its single worst finding ``best`` (``lead_of_row``) and the host's own facts."""
-    u, _sev, kev, tier, manual = best
+    u, _sev, kev, tier, manual = best[:5]
+    prio = best[5] if len(best) > 5 else 0
     if u == U_HYGIENE:
         parts = ['Proven configuration weakness' if tier == PROVEN else TIER_PHRASE[HYGIENE]]
     else:
         parts = [URGENCY_PHRASE[u]]
     if kev:
         parts.append('known exploited')
+    if prio == PRIORITY_RANSOMWARE:
+        parts.append('used in ransomware campaigns')
+    elif prio == PRIORITY_NO_UPDATE:
+        parts.append('no update listed for its Windows release')
     parts.append(_scope_word(internal))
     if criticality in ('critical', 'high', 'low'):
         parts.append(f'{criticality} criticality host')
@@ -775,10 +785,25 @@ def _gone(groups):
     return set(host_resolver.gone_names(sorted(hosts), hosts))
 
 
+PRIORITY_RANSOMWARE, PRIORITY_NO_UPDATE = 2, 1  # ``row_priority``: a CVE CISA lists as used in ransomware campaigns; a Windows release no update reaches
+
+
+def row_priority(kind, r):
+    """How far a likely finding goes ahead of its urgency peers (``lead_key``): 2 for a KEV CVE that CISA lists as used in ransomware campaigns
+    (``priority_ransom``, read from the KEV record), 1 for a candidate on a Windows release the advisory lists no update for (``priority_platform``).
+    Only a likely match takes it: a proven finding already ranks by its proof, and every other kind keeps its urgency alone."""
+    if kind != 'match' or r.get('tier') != LIKELY:
+        return 0
+    if r.get('priority_ransom') and row_kev(kind, r):
+        return PRIORITY_RANSOMWARE
+    return PRIORITY_NO_UPDATE if r.get('priority_platform') else 0
+
+
 def lead_of_row(kind, r):
-    """``(urgency, severity, kev, tier, manual)`` of one finding row, all of them that finding's own: a host's rank is the largest of these over its
-    findings (``lead_key``), so its rank and its reason always describe one finding."""
-    return (row_urgency(kind, r), r.get('sev') or 0, int(row_kev(kind, r)), r.get('tier', HYGIENE), int(r.get('triage__heat_override') in MANUAL_HEAT))
+    """``(urgency, severity, kev, tier, manual, priority)`` of one finding row, all of them that finding's own: a host's rank is the largest of these
+    over its findings (``lead_key``), so its rank and its reason always describe one finding."""
+    return (row_urgency(kind, r), r.get('sev') or 0, int(row_kev(kind, r)), r.get('tier', HYGIENE), int(r.get('triage__heat_override') in MANUAL_HEAT),
+            row_priority(kind, r))
 
 
 def host_lead(kind_rows):
@@ -798,7 +823,8 @@ def lead_key(best, at, internal, criticality, oldest, name, pid):
     KEV listing, then internet-facing before internal, the criticality a person set, how many findings share that urgency, the oldest open item,
     the name and the project. ``at``: ``{urgency: findings}`` of the host."""
     u, sev, kev = best[:3] if best else (U_MINOR, 0, 0)
-    return (-u, -sev, -kev, 1 if internal else 0, -CRITICALITY_RANK.get(criticality, 2), -(at or {}).get(u, 0),
+    prio = best[5] if best and len(best) > 5 else 0  # a cache written before the priority read has none: no priority
+    return (-u, -prio, -sev, -kev, 1 if internal else 0, -CRITICALITY_RANK.get(criticality, 2), -(at or {}).get(u, 0),
             oldest.timestamp() if oldest else float('inf'), name.lower(), pid)
 
 

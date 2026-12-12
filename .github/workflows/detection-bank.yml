@@ -1,0 +1,91 @@
+name: 🧠 Detection bank
+
+# Builds the shared check bank (docs/CHECK-BANK.md) from the export files an operator attached to the release tagged by `inputs_tag`
+# (manage.py export_check_bank on each server, with each file's .manifest.json). Every line is validated again and one record per CVE is
+# kept (manage.py build_detection_bank, no database). The file and its manifest are always kept as a run artifact for review. Only when
+# `publish` is true does the run attest the file (gh attestation verify detection-bank.jsonl.gz --repo OWNER/REPO) and upload both as the
+# assets of the release tagged `detection-bank` that servers fetch. Started by hand only: no schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      inputs_tag:
+        description: Release tag that holds the export files (*.jsonl.gz and their .manifest.json)
+        required: true
+        default: detection-bank-inputs
+      publish:
+        description: Attest and publish the bank (false only builds it and keeps it as a run artifact)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: detection-bank
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # uploading the release assets (only when publish is true)
+      id-token: write  # the signed attestation
+      attestations: write
+    env:
+      DOMAIN_NAME: localhost
+      CVENGINE_HOME: ${{ github.workspace }}/web
+      # the settings need database names to load; the build reads files only and never connects
+      POSTGRES_DB: none
+      POSTGRES_USER: none
+      POSTGRES_PASSWORD: none
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: 5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # no later step pushes with git, so the token is not left in .git/config
+      - name: Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: web/requirements.txt
+      - name: Install application dependencies
+        run: |
+          sed '/^psycopg2==/d' web/requirements.txt > "$RUNNER_TEMP/cvengine-ci-requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.13
+      - name: Download the export files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUTS_TAG: ${{ inputs.inputs_tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/out"
+          gh release download "$INPUTS_TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/inputs" --pattern '*.jsonl.gz' --pattern '*.jsonl.gz.manifest.json'
+          ls -l "$RUNNER_TEMP/inputs"
+      - name: Build the bank (validated again, one record per CVE)
+        working-directory: web
+        env:
+          DEBUG: '0'
+        run: python manage.py build_detection_bank --out "$RUNNER_TEMP/out/detection-bank.jsonl.gz" "$RUNNER_TEMP"/inputs/*.jsonl.gz
+      - name: Keep the file for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: detection-bank
+          path: ${{ runner.temp }}/out/
+          retention-days: 14
+      - name: Signed build provenance attestation (gh attestation verify)
+        if: inputs.publish
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/out/detection-bank.jsonl.gz
+      - name: Publish as the detection-bank release assets
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view detection-bank --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create detection-bank --repo "$GITHUB_REPOSITORY" --title "Shared check bank" --prerelease \
+              --notes "AI written detection records servers import instead of writing them again (docs/CHECK-BANK.md). Replaced by the Detection bank workflow; not a software release."
+          fi
+          gh release upload detection-bank --repo "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP/out/detection-bank.jsonl.gz" "$RUNNER_TEMP/out/detection-bank.jsonl.gz.manifest.json"

@@ -262,7 +262,7 @@ class CatalogueTests(TestCase):
 		detection_author.author_rules(batch=10)
 		cfg = AIProviderSettings.objects.create(cve_guidance_daily=3)
 		self.assertEqual((detection_author.daily_limit(), detection_author.per_run_for(3), detection_author.per_run_for(0)), (3, 1, 0))
-		self.assertEqual(detection_author.per_run_for(5000), 100)
+		self.assertEqual(detection_author.per_run_for(5000), 105)
 		asked = []
 
 		class P(Provider):

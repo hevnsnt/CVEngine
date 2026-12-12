@@ -4,9 +4,37 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **The shared check bank shows where it helped, and can be built from several servers.** The CVE page says "Written by AI on a shared bank, checked on import." for a record that came from the bank, and Settings > AI model counts those records and, when the model has a price on the AI usage page, about how much they saved at this server's own cost per answer. `manage.py build_detection_bank` merges several servers' exports into one bank file without a database (validated again, one record per CVE), and the `Detection bank` workflow runs it by hand, keeps the result for review and attests and uploads it only when asked (docs/CHECK-BANK.md).
+
+- **Servers import the shared check bank instead of paying to write the same records again.** Once a day, before the model is asked, the detection authoring task fetches the published check bank (`CVENGINE_CHECK_BANK`, `CVENGINE_CHECK_BANK_URL`), checks it against its manifest, validates every line exactly as a model answer, scans it with the server's own scrub, and fills only CVEs whose data matches and that have no record a person or the server's own model wrote. Imported records are marked `bank:<model>`, are never asked for again, and any authoring question already queued for them is expired. Runs are bounded and resume; `manage.py import_check_bank` runs it by hand (docs/CHECK-BANK.md). A model record an older seed brought in without naming its model, which the server used to queue for writing again, is replaced by the bank's verified one.
+
+- **A shared check bank of AI written detection records, export side.** `manage.py export_check_bank` writes the detection records this server's own AI model wrote as a bank file other servers can use instead of paying to write the same records again (docs/CHECK-BANK.md). It only reads, and it carries only records that pass the model answer validation, whose CVE is unchanged since the model read it, that no administrator steered with guidance or a strategy, and in which the strict seed scrub finds none of the server's names, hosts, addresses, paths or secrets; each line carries its model, schema and the hash of the CVE data it was written from.
+
+### Fixed
+
+- **CVE guidance written by the model now reaches its daily limit.** A run queued at most 100 questions (4,800 a day, whatever the limit said), the AI reviewer container handed out jobs strictly by urgency so a standing triage backlog held every CVE guidance question back, and it ran the finding reviews one at a time while jobs waited. A run now queues up to its share of the limit and tops the queue up rather than stacking it, one slot in four of every hand-out goes to bulk work that has waited, the container runs eight jobs side by side and reviews four side by side, CVEs matched to a host rank with known exploited ones, and the days left shown in Settings use the pace the model really answered at. The money budgets stay hard stops and every answer passes the same validation.
+
 ### Changed
 
-- **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0); its dependencies are unchanged and already at their newest releases. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
+- **Newest dependencies on the release day.** The server image runs CPython 3.14.11 (uv 0.13.15 now offers it), the AI reviewer moves to the newest `python:3.14-slim-trixie` digest (rebuilt upstream), and the optional Tailscale sidecar moves to 1.106.5.
+
+## v1.5.3.4 (2026-12-11)
+
+### Highlights
+
+- **Every threat card names its CVEs, and every host is a link.** A card in This week's threats lists one row per CVE with its own title, one plain sentence of what the flaw is, its KEV and exploit facts and every host it is open on. Host names and addresses on the host page, the threat cards, the Sentinel scan queue, the weekly email and the PDF report open that host's page.
+- **Likely matches are counted and can be closed.** A match that stands on a version or patch level that cannot be read from outside counts as a Likely CVE on the host page (never as a confirmed match), is listed on the Findings tab and can be marked fixed, false positive or accepted risk; a closed match stays closed on the next correlation pass.
+- **Likely KEV CVEs used in ransomware rank first,** followed by candidates on a Windows release that no update reaches.
+- **Scans on large servers no longer slow down when many hosts are checked.** A web route check (and every other probe task) now reads the organization's do-not-scan list once per task instead of once per host, so a project with tens of thousands of addresses no longer keeps the discovery workers and the database busy for minutes per scan. Every host gets the same scope answer as before.
+- **Microsoft 365 names no longer keep stale Windows candidates** from a scan copy a later scan replaced.
+- **Newest dependencies.** The AI reviewer installs the Anthropic SDK 2.20.0 and idna 3.22, and Redis moves to the newest `redis:alpine` digest.
+
+### Changed
+
+- **The AI reviewer uses the newest Anthropic SDK.** The reviewer image installs the Anthropic SDK 2.20.0 (was 2.19.0) and idna 3.22 (was 3.21); its other dependencies are already at their newest releases. The `redis:alpine` tag was rebuilt upstream (still Redis 8.12.2), so `docker-compose.yml` and `docker-compose.dev.yml` move to its newest digest. Django stays on 6.0.11 because django-celery-beat 2.9.0, its newest release, requires a Django below 6.1, and whatportis stays on 0.8 because 0.8.2 pins requests 2.25.1.
+- **Likely matches of KEV CVEs used in ransomware rank first.** Among the hosts a KEV CVE likely affects, a CVE that CISA lists as used in ransomware campaigns ranks ahead of the others whatever their severity, and a candidate on a Windows release Microsoft lists no update for (IIS 8.5, 8.0 or 7.x for CVE-2026-142748) ranks next. Both stay likely matches: their heat and tier are unchanged, and the ranking reason names the priority. The ransomware flag is read from the KEV record cvENGINE already stores.
 
 ### Fixed
 

@@ -40,7 +40,7 @@ The server image carries no scan tool and no template set: what it knows about [
 
 ## Stack
 
-Ubuntu 26.04, Python 3.14 (a pinned CPython build, 3.14.10, not Ubuntu's 3.14.4: see `PYTHON_VERSION` in web/Dockerfile), Django 6.0, PostgreSQL 18. The scan tools are in the Sentinel image, whose Go tools are built from source with Go 1.27.
+Ubuntu 26.04, Python 3.14 (a pinned CPython build, 3.14.11, not Ubuntu's 3.14.4: see `PYTHON_VERSION` in web/Dockerfile), Django 6.0, PostgreSQL 18. The scan tools are in the Sentinel image, whose Go tools are built from source with Go 1.27.
 
 ## Main data
 
