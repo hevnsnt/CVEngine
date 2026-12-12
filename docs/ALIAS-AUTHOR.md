@@ -134,3 +134,11 @@ hosts that show the names. A mapping an administrator edited is never replaced b
 model's rate on the AI usage page (a top-tier price when no rate is entered), without asking the model. Its first line gives the count and
 the price for every unmapped name and for only the names whose CVEs can become likely rows, then which one is in force. `--queue` asks now, the same as one
 scheduled run. A question is about 1,400 input tokens (the system prompt is cached for an hour between runs) and 250 output tokens.
+
+## Shared with other servers
+
+Accepted mappings travel in the shared check bank as alias lines ([CHECK-BANK.md](CHECK-BANK.md#name-mappings-in-the-bank)). The export
+carries only this server's own accepted, enabled and untouched mappings with public product names. The import decides each one again with
+the acceptor against this server's own vocabulary, inventory and catalog; an accepted one is stored with source `bank` and model
+`bank:<model>`, one wider than the host cap is held, any other is refused and not stored. A mapping from the bank counts as decided: the
+author does not ask about it, and a question already queued for it is expired. A person's mapping and this server's own answers always win.
