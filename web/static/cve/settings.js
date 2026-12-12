@@ -401,6 +401,7 @@ const sections = {
     const mapNote = el("div", "note ai-name-mappings");
     if (nm) {
       mapNote.append(el("p", "note", nm.line));
+      if (nm.scope_line) mapNote.append(el("p", "note", nm.scope_line));
       for (const row of nm.listed || []) {
         mapNote.append(el("p", "note", `${row.status === "held" ? "Held" : "Refused"}: ${row.vendor} ${row.product}${row.names.length ? ` (${row.names.join(", ")})` : ""}. ${row.reason}`));
       }
