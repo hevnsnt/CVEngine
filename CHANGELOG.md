@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **Auto-tuning no longer pauses a Sentinel task kind for a task every Sentinel refuses.** A template check that every Sentinel refused by its own rules (a key its allowlist does not know) counted as that Sentinel failing, so auto-tuning paused template checks on one Sentinel after another, which also held back the checks AI drafts need, while the same refused task kept coming back. A refusal more than one Sentinel gave for the same kind is now the task's fault and is not counted; a refusal only one Sentinel gives still pauses the kind there.
+
 ## v1.5.4 (2026-12-12)
 
 ### Highlights
