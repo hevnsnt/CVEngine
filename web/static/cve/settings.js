@@ -395,6 +395,15 @@ const sections = {
     const guideNote = el("p", "note", gp
       ? `${gp.cves.toLocaleString()} CVEs: guidance written by rules for ${gp.rules.toLocaleString()}, by the model for ${gp.ai.toLocaleString()}, by a person for ${gp.manual.toLocaleString()}. ${gp.local_only.toLocaleString()} are only usable from the host itself and never matched. ${gp.ai_pending.toLocaleString()} still wait for the model${gp.days_left ? `: about ${gp.days_left.toLocaleString()} day${gp.days_left === 1 ? "" : "s"} at the pace of the last day` : ""}. In the last day the model answered ${(gp.ai_answered_last_day ?? 0).toLocaleString()} and ${gp.ai_last_day.toLocaleString()} were asked, of a limit of ${gp.daily_budget.toLocaleString()} a day.${gp.bank ? ` ${gp.bank.toLocaleString()} of the model's records came from the shared check bank and were checked on import${gp.bank_saving_usd != null ? `, saving about $${gp.bank_saving_usd} at your model's price` : ""}.` : ""}`
       : "CVE guidance progress is not available yet.");
+    // product name mappings written by AI and checked by rules (alias_author.settings_summary): the held and refused ones with their reasons
+    const nm = s.name_mappings;
+    const mapNote = el("div", "note ai-name-mappings");
+    if (nm) {
+      mapNote.append(el("p", "note", nm.line));
+      for (const row of nm.listed || []) {
+        mapNote.append(el("p", "note", `${row.status === "held" ? "Held" : "Refused"}: ${row.vendor} ${row.product}${row.names.length ? ` (${row.names.join(", ")})` : ""}. ${row.reason}`));
+      }
+    }
     const guideNow = text("200", { type: "number", min: "1", max: "5000", "aria-label": "How many CVEs to write guidance for now" });
     const guideRun = button("Write now", async () => {
       const r = await api("POST", "cve_guidance/run", { count: guideNow.value });
@@ -591,6 +600,7 @@ const sections = {
         const row = el("div", "tools guide-now", null, { "data-nodirty": "" });
         row.append(el("span", "note", "Or, from what is left of today's budget, write the next"), guideNow, el("span", "note", "CVEs now"), guideRun);
         f.append(row);
+        f.append(mapNote);
         return f;
       })(),
       adv,

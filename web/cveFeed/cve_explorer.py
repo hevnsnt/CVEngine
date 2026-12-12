@@ -207,6 +207,25 @@ def _approved_check(cve_id):
     return path
 
 
+def name_mapping(entry):
+    """The sentence the CVE page says when an accepted AI name mapping (``cveFeed.alias_author``) reads a scanned name as one of the CVE's products,
+    '' when none does (one query)."""
+    from cveFeed.alias_author import product_hash
+    from cveFeed.models import ProductAlias
+    hashes = {product_hash(item.get('vendor'), item.get('product')) for item in (entry.affected or []) if isinstance(item, dict) and item.get('product')}
+    if not hashes:
+        return ''
+    rows = list(ProductAlias.objects.filter(product_hash__in=sorted(hashes)[:500], status='accepted', enabled=True).values_list('product', 'aliases')[:5])
+    if not rows:
+        return ''
+    parts = []
+    for product, aliases in rows:
+        names = ', '.join(str(a.get('name') or '')[:80] for a in (aliases or [])[:4] if isinstance(a, dict))
+        parts.append(f'{product[:120]} when they show {names}')
+    return ('Name mapping written by AI, checked by rules: hosts are matched to ' + '; '.join(parts) + '. A match through it stays likely, '
+            'because the version cannot be read from outside.')
+
+
 def coverage(entry, host_count, unknown=0):
     """What the CVE page says about how this CVE is checked (see above). ``host_count`` is the caller's own matched hosts, ``unknown`` how many
     of them stand on a release or line whose patch level cannot be read from outside."""
@@ -234,6 +253,9 @@ def coverage(entry, host_count, unknown=0):
     if record is not None and record.source == 'ai' and (record.ai_model or '').startswith('bank:'):
         # written by a model on another server and taken from the shared check bank (cveFeed.check_bank) after this server's own checks
         out['written_by'] = 'Written by AI on a shared bank, checked on import.'
+    mapping = name_mapping(entry)
+    if mapping:
+        out['name_mapping'] = mapping
     if host_count and unknown:
         out['hosts_note'] = (f'{unknown} of your {host_count} matched host{"s" if host_count != 1 else ""} run a release whose patch level cannot be '
                              'read from outside: check the installed update on each (its update history, or the build the advisory names).')

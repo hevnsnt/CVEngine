@@ -170,6 +170,7 @@ function coverageView(c) {
   const kids = [el("p", `cvx-cov ${c.state}`, null)];
   kids[0].append(el("b", "", COVERAGE_TITLE[c.state] || c.state), document.createTextNode(` ${c.why || ""}`));
   if (c.written_by) kids.push(el("p", "note", c.written_by));
+  if (c.name_mapping) kids.push(el("p", "note", c.name_mapping));
   if (c.hosts_note) kids.push(el("p", "note", c.hosts_note));
   if (c.needs && c.needs.length) {
     const ul = el("ul", "cvx-needs");

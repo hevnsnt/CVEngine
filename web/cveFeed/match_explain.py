@@ -507,10 +507,15 @@ def _unversioned_assessment(match):
     ev = _ev(match)
     cve_id = _cve_id(match) or 'this CVE'
     seen = _plain(ev.get('seen_as'), 120) or _plain(getattr(match, 'matched_product', ''), 120) or 'the product'
+    mapped = ''
+    if ev.get('name_mapping') == 'ai':
+        product = _plain(getattr(match, 'matched_product', ''), 120) or 'the product the CVE names'
+        mapped = (f' The CVE names {product}; a name mapping written by AI and checked by rules reads {seen} as that product, so the match '
+                  'stands on the name alone.')
     return ('product_unversioned', NOT_CONFIRMED,
             f'The host shows {seen}, but nothing it answers from outside states the version, so whether the update that fixes {cve_id} is '
-            'installed is not known. It is listed as likely because the CVE is on the KEV list or critical; check the installed update against '
-            'the advisory, then close the match as fixed. Not confirmed, and never an emergency on its own.')
+            'installed is not known.' + mapped + ' It is listed as likely because the CVE is on the KEV list or critical; check the installed '
+            'update against the advisory, then close the match as fixed. Not confirmed, and never an emergency on its own.')
 
 
 def _bundled_assessment(match):

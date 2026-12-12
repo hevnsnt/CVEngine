@@ -154,6 +154,15 @@ def _nuclei_in_force(cfg):
         return ''
 
 
+def _name_mappings():
+    """The product name mappings written by AI (``cveFeed.alias_author.settings_summary``); None when the table cannot be read."""
+    from cveFeed import alias_author
+    try:
+        return alias_author.settings_summary()
+    except Exception:  # noqa: BLE001 - the page still loads
+        return None
+
+
 def _bulk_and_budget(cfg):
     """The bulk model and the AI money budget as the AI section shows them: what is saved, what is in force and where it comes from, and the
     spend of this month and today (``cveFeed.ai_budget.state``)."""
@@ -193,7 +202,7 @@ def ai_get(request):
            'has_key': bool(cfg.api_key), 'auto_fire': cfg.auto_fire,
            'auto_fire_max_scans': cfg.auto_fire_max_scans, 'plan_daily_total': cfg.plan_daily_total,
            'plan_daily_per_project': cfg.plan_daily_per_project, 'cve_guidance_daily': cfg.cve_guidance_daily,
-           'cve_guidance': _guidance_progress(), 'default_models': DEFAULT_MODELS, 'nuclei_model': cfg.nuclei_model,
+           'cve_guidance': _guidance_progress(), 'name_mappings': _name_mappings(), 'default_models': DEFAULT_MODELS, 'nuclei_model': cfg.nuclei_model,
            'nuclei_model_in_force': _nuclei_in_force(cfg),
            'providers': [p for p, _ in AIProviderSettings.PROVIDER_CHOICES]}
     out.update(_bulk_and_budget(cfg))
