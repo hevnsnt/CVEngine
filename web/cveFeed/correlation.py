@@ -1631,10 +1631,12 @@ def tech_distro(host, name, version, raw=""):
 
 def _record_matches(subdomain, name, version, token, source, product_index,
                     cve_by_id, min_confidence, scan_history, rows=None, cpe="", distro=None, fix_lookup=None, evidence=None,
-                    corroborated=(), leads=None, confidence_cap=None, cpe_derived=False):
+                    corroborated=(), leads=None, confidence_cap=None, cpe_derived=False, unversioned=None):
     """Work out the CVEMatch rows for one discovered product on a subdomain and append them to ``rows``
     (written in a batch by ``save_matches``). Returns the number of matches found. ``leads``, when given, is a dict that receives
-    ``{cve.id: {(domain id, host name)}}`` for the CVEs a product seen without a version could be about."""
+    ``{cve.id: {(domain id, host name)}}`` for the CVEs a product seen without a version could be about. ``unversioned``, when given
+    (``collect_subdomain_matches``), receives the product seen without a version (``pending``) and the products seen with one (``versioned``),
+    for ``_unversioned_rows``."""
     if not version and cpe:  # nmap sometimes names the version only in the CPE
         version = (parse_cpe(cpe) or ("", "", ""))[2]
     version = stated_version(name, version)  # a protocol's version is no version of the product (Microsoft HTTPAPI httpd 2.0)
@@ -1647,11 +1649,18 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         if leads is not None:
             for cve, _product, _in_range in _match_candidates(name, None, token, product_index, cve_by_id, cpe=cpe, cpe_derived=cpe_derived):
                 leads.setdefault(cve.id, set()).add((subdomain.target_domain_id, subdomain.name))
+        if unversioned is not None and match_policy.unversioned_product(name):
+            unversioned['pending'].append({'name': name, 'token': token, 'cpe': cpe or '', 'cpe_derived': cpe_derived, 'source': source,
+                                           'evidence': evidence or {}})
         return 0
+    if unversioned is not None:
+        unversioned['versioned'].add(token)
     found = 0
     details = {}
     for cve, matched_product, in_range in _match_candidates(
             name, ver, token, product_index, cve_by_id, cpe=cpe, details=details, raw=version, cpe_derived=cpe_derived):
+        if unversioned is not None:
+            unversioned['decided'].add(cve.id)  # a version read on the host was tested against this CVE: that reading decides it
         confidence = confidence_for(ver, in_range, cve.kev)
         if confidence_cap is not None and confidence > 0.0:
             confidence = min(confidence, confidence_cap)  # how far the version itself can be trusted (a library's file-name hint)
@@ -1703,6 +1712,54 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         })
         found += 1
     return found
+
+
+# A vendor-built product seen without a version (match_policy.unversioned_product) against a KEV or critical CVE of its own
+# (match_policy.unversioned_cve): a likely row, patch level unknown, never a version in range (source ``product``, evidence.product_unversioned
+# and patch_level_unknown, which the heat reads as smoke at most for a KEV or exploited CVE and triage as needs validation without a model).
+UNVERSIONED_SOURCE = "product"
+UNVERSIONED_CONFIDENCE = 0.4  # the version-unknown floor (correlate_cves keeps matches at 0.4 and above)
+
+
+def unversioned_note(product):
+    """The one plain sentence a likely row of a product seen without a version says (``evidence.note``)."""
+    return (f"Seen as {product}; the version cannot be read from outside, so check the installed update against the advisory.")
+
+
+def _unversioned_rows(subdomain, unversioned, product_index, cve_by_id, rows, scan_history=None, min_confidence=0.0):
+    """Append a likely row for each KEV or critical CVE of a vendor-built product the host shows without a version (``unversioned['pending']``
+    from ``_record_matches``). None when the same product was seen with a version on the host, or a version or build range read on the host
+    was tested against the CVE (that reading decides), for a CVE the host already has a row of, below ``min_confidence``, or on a name of a vendor's own service (``hosting.vendor_front``: Microsoft 365, a SaaS
+    or a PaaS patches its own servers). Returns how many."""
+    pending = [p for p in unversioned['pending'] if p['token'] not in unversioned['versioned']]
+    if not pending or UNVERSIONED_CONFIDENCE < min_confidence:
+        return 0
+    taken = {r["cve_entry_id"] for r in rows if r.get("subdomain_id") == subdomain.id} | unversioned.get('decided', set())
+    hits = []
+    for seen in pending:
+        for cve, matched_product, _in_range in _match_candidates(seen['name'], None, seen['token'], product_index, cve_by_id,
+                                                                 cpe=seen['cpe'] or None, cpe_derived=seen['cpe_derived']):
+            if cve.id not in taken and not getattr(cve, "local_only", False) and match_policy.unversioned_cve(cve):
+                taken.add(cve.id)
+                hits.append((seen, cve, matched_product))
+    if not hits:
+        return 0
+    from cveFeed import edge_builds, hosting
+    if hosting.vendor_front(subdomain)[0]:
+        return 0  # read once per host, only when there is a row to add
+    pool = edge_builds.range_cves(cve_by_id)
+    ranged = {cve.id for product, *_rest in (edge_builds.range_readings(subdomain) if pool else ()) for cve, _items in pool.get(product, ())}
+    hits = [h for h in hits if h[1].id not in ranged]  # the appliance's build range was read: edge_builds decided those CVEs
+    for seen, cve, matched_product in hits:
+        rows.append({
+            "cve_entry_id": cve.id, "subdomain_id": subdomain.id, "source": UNVERSIONED_SOURCE,
+            "matched_product": matched_product[:255], "matched_version": "", "version_in_range": None, "confidence": UNVERSIONED_CONFIDENCE,
+            "scan_history_id": scan_history.id if scan_history else subdomain.scan_history_id,
+            "distro_status": distro_lib.NO_DATA, "distro_fixed_version": "",
+            "evidence": {**seen['evidence'], "seen_as": seen['name'][:120], "seen_source": seen['source'], "raw_version": "",
+                         match_policy.UNVERSIONED_FLAG: True, match_policy.PATCH_FLAG: True, "note": unversioned_note(seen['name'][:120])},
+        })
+    return len(hits)
 
 
 BACKPORT_CONFIDENCE = 0.5  # distro.BACKPORT: a fixed build exists for the host's release and the installed build is not known
@@ -1861,7 +1918,7 @@ def invalid_identity_reason(match):
     reason = library_provenance_reason(match)
     if reason:
         return reason
-    if match.source in ('java', 'runtime', 'build_range', 'windows'):  # build_range: cveFeed.edge_builds matched the CVE's own vendor and product;
+    if match.source in ('java', 'runtime', 'build_range', 'windows', UNVERSIONED_SOURCE):  # product: _unversioned_rows stored the advisory's own name; build_range: cveFeed.edge_builds matched the CVE's own vendor and product;
         # windows: cveFeed.windows_builds matched the CVE's own entry naming the Windows release
         # Not a name match either (runtime: cveFeed.version_sources, the same for a language runtime): the CVE's own affected entry names the Java runtime (java_runtime.is_runtime_item) and the host's runtime was
         # read or is unknown; the stored name is the fixed "Java runtime", which no advisory spells, so a name comparison would close every one
@@ -2208,7 +2265,7 @@ def retriage_after_commit(changed_ids, fresh_keys=()):
     transaction.on_commit(queue)
 
 
-_CORRELATED_SOURCES = ("tech", "port", "java", "runtime", "bundled", "build_range", "windows")  # java: cveFeed.java_runtime; runtime, bundled: cveFeed.version_sources; build_range: cveFeed.edge_builds; windows: cveFeed.windows_builds
+_CORRELATED_SOURCES = ("tech", "port", "java", "runtime", "bundled", "build_range", "windows", UNVERSIONED_SOURCE)  # java: cveFeed.java_runtime; runtime, bundled: cveFeed.version_sources; build_range: cveFeed.edge_builds; windows: cveFeed.windows_builds
 
 
 # a CVE that is no vulnerability any more: rejected by its CNA, or withdrawn or merged (superseded) into another entry by the feed (cve.now's tombstones)
@@ -2398,6 +2455,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     """
     rows = [] if rows is None else rows
     fix_lookup = fix_lookup or DbFixLookup()
+    unversioned = {'pending': [], 'versioned': set(), 'decided': set()}  # a vendor-built product seen without a version (``_unversioned_rows``)
 
     # Technology fingerprints (httpx tech-detect). A version of a one-core product the evidence disproves (jQuery's number read as
     # WordPress's) is kept on the host as evidence and not matched.
@@ -2443,7 +2501,8 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
             product_index, cve_by_id, min_confidence, scan_history, rows, evidence={"source": "tech", "source_id": tech.id, **library,
                                                                                    **({"cpe": tech_cpe[:255]} if tech_cpe else {}),
                                                                                    **({"cpe_derived": True} if derived else {})},
-            leads=leads, confidence_cap=cap, distro=tech_distro(hint, name, version, tech.name), fix_lookup=fix_lookup, cpe=tech_cpe, cpe_derived=derived)
+            leads=leads, confidence_cap=cap, distro=tech_distro(hint, name, version, tech.name), fix_lookup=fix_lookup, cpe=tech_cpe, cpe_derived=derived,
+            unversioned=unversioned)
 
     # nmap -sV service data on the host's open ports (Shodan-style inventory).
     from startScan.models import open_services
@@ -2467,7 +2526,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
                           # a vendor's own build: its banner states the version that runs (match_policy.vendor_built; a distribution-
                           # packaged, OS-serviced or unknown product's does not); always written, so a row without it predates the rule
                           "vendor_banner": match_policy.vendor_built(name)},
-                leads=leads)
+                leads=leads, unversioned=unversioned)
 
     # The versions a third party reported for the host (cveFeed.source_versions: Shodan's InternetDB CPEs, runZero's operating system), under the
     # freshness rule: never when a first-party reading names the product, never older than REPORTED_MAX_AGE_DAYS; CPE first, confidence capped.
@@ -2506,6 +2565,8 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     httpsys.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     from cveFeed import windows_builds
     windows_builds.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
+    # Last: a vendor-built product seen without a version, for a KEV or critical CVE no reading above matched (``_unversioned_rows``).
+    _unversioned_rows(subdomain, unversioned, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     return rows
 
 
