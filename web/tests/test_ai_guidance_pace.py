@@ -141,6 +141,17 @@ class HandOutShareTests(TestCase):
         self.assertEqual(got.count('cve_detection'), 2)
 
 
+    def test_every_waiting_bulk_kind_is_served_under_a_standing_triage_backlog(self):
+        self.queue('triage', 3, 60, minutes_ago=1)
+        for minutes, kind in ((300, 'cve_detection'), (240, 'host_review'), (180, 'local_checks'), (120, 'nuclei_targeting'),
+                              (60, 'template_generation')):
+            self.queue(kind, 7, 20, minutes_ago=minutes)
+        served = set()
+        for _ in range(5):  # two bulk slots a hand-out: in name order cve_detection and host_review took both, every time
+            served |= set(self.kinds(ai_jobs.next_jobs(8)))
+        self.assertTrue({'cve_detection', 'host_review', 'local_checks', 'nuclei_targeting', 'template_generation'} <= served, served)
+
+
 class HeldReasonTests(TestCase):
     def test_a_backlog_is_named_as_one_not_as_a_retry_waiting(self):
         old = timezone.now() - timedelta(hours=2)

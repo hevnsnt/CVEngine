@@ -284,6 +284,7 @@ def _expire(job, now, category='expired'):
 
 
 _small_handouts = itertools.count()
+_bulk_turns = itertools.count()  # where the next hand-out's bulk turn starts (next_jobs)
 
 
 def _bulk_slots(limit):
@@ -300,7 +301,8 @@ def next_jobs(limit=8, now=None):
 
     Urgent kinds (priority under ``BULK_PRIORITY``: triage, validation planning, an administrator's guidance) go first, but they never take
     the whole hand-out while bulk work has waited ``BULK_AFTER``: ``_bulk_slots`` of it go to bulk kinds (CVE guidance, template drafts, tag
-    targeting, host reviews), one kind after another in turn, and any slot the urgent kinds leave empty goes to bulk work too. Strict priority
+    targeting, host reviews), one kind after another in turn, each hand-out starting at the next kind, and any slot the urgent kinds leave
+    empty goes to bulk work too. Strict priority
     order let a triage queue that never emptied hold every bulk job back for days. A kind whose stage holds its jobs back (``job_admit``) gives
     its turn to the next."""
     from django.db.models import Min
@@ -349,13 +351,18 @@ def next_jobs(limit=8, now=None):
                     else:
                         slots -= 1
 
-        waited = [kind for kind in sorted(oldest) if oldest[kind] <= now - BULK_AFTER]
+        # each hand-out starts its turn at the next bulk kind: in name order the same one or two kinds took every bulk slot of every hand-out
+        # while a triage backlog filled the rest, and the kinds named later (tag targeting, template drafts) were never served
+        names = sorted(oldest)
+        start = next(_bulk_turns) % len(names) if names else 0
+        by_turn = names[start:] + names[:start]
+        waited = [kind for kind in by_turn if oldest[kind] <= now - BULK_AFTER]
         take_bulk(_bulk_slots(limit) if waited else 0, waited)
         for job in queued.filter(priority__lt=BULK_PRIORITY)[:WINDOW]:
             if full():
                 break
             take(job)
-        take_bulk(limit - len(taken), sorted(lanes))  # what the urgent kinds left
+        take_bulk(limit - len(taken), [kind for kind in by_turn if kind in lanes])  # what the urgent kinds left
     return [packet for _key, packet in sorted(taken, key=lambda item: item[0])]  # the most urgent first, as before
 
 
