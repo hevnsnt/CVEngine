@@ -106,8 +106,19 @@ configured, when the daily cap is 0, or when an AI dollar limit is reached. Othe
 jobs of the kind `alias_mapping` on the bulk model. That kind is check writing work: it draws on the share of the daily AI dollars and of each
 hand-out reserved for writing checks (Settings, AI model, Reserved for writing checks), and the daily and monthly limits stay hard stops.
 
-The names asked first are the most valuable: vendors that show on this server's hosts, then names with KEV CVEs, then CVEs of the last 30
-days, then all CVEs. A name whose vendor shows on no host and that has no KEV CVE is never asked. A name is asked once; a failed question is
+The names asked first are the most valuable: vendors that show on this server's hosts, then names with KEV CVEs, then names with more CVEs
+that can become likely rows, then CVEs of the last 30 days, then all CVEs. A name whose vendor shows on no host and that has no KEV CVE is
+never asked.
+
+A name is asked only when at least one of its CVEs is one the matcher lists as a likely row (`match_policy.unversioned_cve`: on the KEV list,
+CVSS 9.0 or more, or CVSS 7.0 or more with a public exploit). A mapping is read only for those CVEs, so a name whose CVEs are all below that
+gate can never produce a row, and asking about it would only cost money. This leaves out most names of desktop software with moderate
+CVEs. A client product with a KEV or critical CVE (a browser, for example) still passes the gate and is asked once; the model is told to
+answer with an empty list for a product no scan can see, and that answer is stored as `no_alias`, so it is not asked again.
+
+`CVENGINE_ALIAS_ALL_NAMES=1` in the `.env` file widens the questions to every unmapped name whose vendor shows on a host or that has a KEV
+CVE, as before this gate. Settings, AI model says which of the two is in force. Widening raises the number of names asked once and the cost
+in proportion; the estimate below shows both. A name is asked once; a failed question is
 asked again on a later run, at most three times.
 
 The cap is Settings, AI model, Product name mappings asked per day (`alias_names_per_day`, default 300, 0 turns the author off). An agent token
@@ -120,5 +131,6 @@ hosts that show the names. A mapping an administrator edited is never replaced b
 ## Before a first run on a server
 
 `python3 manage.py author_product_aliases --estimate` counts the names a run would ask and what asking each once would cost at the bulk
-model's rate on the AI usage page (a top-tier price when no rate is entered), without asking the model. `--queue` asks now, the same as one
+model's rate on the AI usage page (a top-tier price when no rate is entered), without asking the model. Its first line gives the count and
+the price for every unmapped name and for only the names whose CVEs can become likely rows, then which one is in force. `--queue` asks now, the same as one
 scheduled run. A question is about 1,400 input tokens (the system prompt is cached for an hour between runs) and 250 output tokens.

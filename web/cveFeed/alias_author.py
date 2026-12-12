@@ -421,8 +421,17 @@ def settings_summary():
         listed.append({'id': row['id'], 'vendor': row['vendor'][:80], 'product': row['product'][:160], 'status': row['status'],
                        'reason': '; '.join(str(r)[:200] for r in (row['reasons'] or [])[:3]),
                        'names': [str(a.get('name') or '')[:80] for a in (row['aliases'] or [])[:4] if isinstance(a, dict)]})
-    return {'counts': {k: counts.get(k, 0) for k in STATUSES}, 'listed': listed,
-            'line': summary_line(counts)}
+    return {'counts': {k: counts.get(k, 0) for k in STATUSES}, 'listed': listed, 'scope': scope(),
+            'line': summary_line(counts), 'scope_line': scope_line()}
+
+
+def scope_line(current=None):
+    """Which product names the model is asked about, for Settings, AI model."""
+    if (current or scope()) == ALL:
+        return ('The model is asked about every unmapped product name whose vendor shows on a host or that has a KEV CVE '
+                f'({SCOPE_ENV}=1), including names whose CVEs can never give a likely row.')
+    return ('The model is asked only about product names with a KEV CVE, a critical CVE or a high severity CVE with a public exploit, the '
+            f'CVEs a name mapping can turn into likely rows. {SCOPE_ENV}=1 asks about every unmapped name, at a higher cost.')
 
 
 def summary_line(counts):
@@ -500,18 +509,37 @@ def _resources(cve_by_id=None, index=None, now_s=None):
     return value
 
 
-def candidates(cve_by_id, index, vocab, known=frozenset(), limit=PER_RUN, deadline=None, now=None):
-    """The CVE product names worth a question, most valuable first: ``[{'vendor', 'product', 'hash', 'cves', 'kev', 'recent', 'on_hosts'}]``.
+SCOPE_ENV = 'CVENGINE_ALIAS_ALL_NAMES'  # set to 1 to ask about every unmapped name, not only the ones whose CVEs can give a likely row
+LIKELY, ALL = 'likely', 'all'
+
+
+def scope():
+    """``'likely'`` (the default): only a name with a CVE the matcher would list as a likely row (``match_policy.unversioned_cve``: KEV,
+    critical, or a public exploit at high severity) is asked, because a mapping of any other name can never produce a row. ``'all'`` with
+    ``CVENGINE_ALIAS_ALL_NAMES=1``: every unmapped name whose vendor shows on a host or that has a KEV CVE, as before."""
+    import os
+    return ALL if os.environ.get(SCOPE_ENV, '').strip().lower() in ('1', 'on', 'true', 'yes') else LIKELY
+
+
+def candidates(cve_by_id, index, vocab, known=frozenset(), limit=PER_RUN, deadline=None, now=None, names=None):
+    """The CVE product names worth a question, most valuable first: ``[{'vendor', 'product', 'hash', 'cves', 'kev', 'likely', 'recent',
+    'on_hosts'}]``.
 
     A name is listed when no name of the vocabulary reaches it through the matcher's own rules (``correlation.named_hits`` with the hand
     table), it is not a Windows release (``windows_release``), its record names a vendor, it has no decided row (``known``: product hashes),
-    and its vendor shows on this server's hosts or a CVE of it is on the KEV list. Ordered by: the vendor shows on hosts, KEV CVEs, CVEs of the
-    last 30 days, all CVEs. ``deadline`` (monotonic seconds) stops the reach walk early; nothing is listed then."""
+    and its vendor shows on this server's hosts or a CVE of it is on the KEV list. In the ``likely`` scope (``names``, default ``scope()``) it
+    must also have a CVE the matcher lists as a likely row (``match_policy.unversioned_cve``): a mapping is read only for those
+    (``correlation._ai_alias_rows``), so a name without one, such as a desktop application with only moderate CVEs, is never asked. Ordered
+    by: the vendor shows on hosts, KEV CVEs, likely row CVEs, CVEs of the last 30 days, all CVEs. ``deadline`` (monotonic seconds) stops the
+    reach walk early; nothing is listed then."""
     import time
     from datetime import timedelta
 
     from django.utils import timezone
+
+    from cveFeed import match_policy
     now = now or timezone.now()
+    names = names or scope()
     recent_after = now - timedelta(days=30)
     memo = _CACHE.get('reached')
     if memo and memo[0] is cve_by_id and memo[1] == len(vocab):
@@ -532,6 +560,7 @@ def candidates(cve_by_id, index, vocab, known=frozenset(), limit=PER_RUN, deadli
         if getattr(cve, 'local_only', False):
             continue
         published = getattr(cve, 'published_at', None)
+        likely = match_policy.unversioned_cve(cve)
         for item in cve.affected or ():
             if not isinstance(item, dict):
                 continue
@@ -551,15 +580,18 @@ def candidates(cve_by_id, index, vocab, known=frozenset(), limit=PER_RUN, deadli
                 vendor_token = C._norm(vendor, True)
                 words = {w for w in C._WORD_RE.findall(vendor.lower()) if len(w) >= 3}
                 on_hosts = any(same_vendor(v, vendor_token) for v in stored_vendors) or bool(words & stored_words)
-                row = pairs[key] = {'vendor': vendor[:200], 'product': product[:255], 'hash': digest, 'cves': set(), 'kev': set(), 'recent': set(),
-                                    'on_hosts': on_hosts}
+                row = pairs[key] = {'vendor': vendor[:200], 'product': product[:255], 'hash': digest, 'cves': set(), 'kev': set(), 'likely': set(),
+                                    'recent': set(), 'on_hosts': on_hosts}
             row['cves'].add(cve.id)
             if getattr(cve, 'kev', False):
                 row['kev'].add(cve.id)
+            if likely:
+                row['likely'].add(cve.id)
             if published is not None and published >= recent_after:
                 row['recent'].add(cve.id)
-    listed = [dict(r, cves=len(r['cves']), kev=len(r['kev']), recent=len(r['recent'])) for r in pairs.values() if r['on_hosts'] or r['kev']]
-    listed.sort(key=lambda r: (not r['on_hosts'], -r['kev'], -r['recent'], -r['cves'], r['vendor'], r['product']))
+    listed = [dict(r, cves=len(r['cves']), kev=len(r['kev']), likely=len(r['likely']), recent=len(r['recent'])) for r in pairs.values()
+              if (r['on_hosts'] or r['kev']) and (names == ALL or r['likely'])]
+    listed.sort(key=lambda r: (not r['on_hosts'], -r['kev'], -r['likely'], -r['recent'], -r['cves'], r['vendor'], r['product']))
     return listed[:limit]
 
 
@@ -671,8 +703,10 @@ OUTPUT_TOKENS = 250   # one answer: a short JSON object
 
 
 def estimate(limit=100000, seconds=900):
-    """What asking every listed name once would cost, without asking: ``{'names', 'on_hosts', 'kev', 'model', 'usd_per_name', 'usd'}``,
-    priced at the bulk model's rate on the AI usage page (else ``ai_budget.CEILING``, a top-tier price). Reads the catalog and the inventory."""
+    """What asking every listed name once would cost, without asking: ``{'names', 'on_hosts', 'kev', 'scope', 'names_all', 'names_likely',
+    'usd_all', 'usd_likely', 'model', 'usd_per_name', 'usd'}``. ``names`` and ``usd`` are for the scope in force (``scope()``); the ``_all``
+    and ``_likely`` figures show both scopes from one walk, so the narrowing can be read before and after. Priced at the bulk model's rate on
+    the AI usage page (else ``ai_budget.CEILING``, a top-tier price). Reads the catalog and the inventory."""
     import time
     from decimal import Decimal
 
@@ -681,12 +715,20 @@ def estimate(limit=100000, seconds=900):
     from cvengine import ai_routing
     cve_by_id, index = C.cve_pool()
     vocab, _catalog = _resources(cve_by_id, index)
-    listed = candidates(cve_by_id, index, vocab, known=known_hashes(), limit=limit, deadline=time.monotonic() + seconds)
+    every = candidates(cve_by_id, index, vocab, known=known_hashes(), limit=limit, deadline=time.monotonic() + seconds, names=ALL)
+    narrow = [c for c in every if c['likely']]
+    current = scope()
+    listed = every if current == ALL else narrow
     row = ai_jobs.provider_row()
     model = ai_routing.bulk_model(row) if row is not None else ''
     rate = AIPriceRate.objects.filter(provider=getattr(row, 'provider', ''), model=model).first() if model else None
     prices = ai_budget.complete_rate(ai_budget._rate_dict(rate)) if rate is not None else ai_budget.CEILING
     per = (Decimal(INPUT_TOKENS) * prices['input'] + Decimal(OUTPUT_TOKENS) * prices['output']) / Decimal(1_000_000)
-    return {'names': len(listed), 'on_hosts': sum(1 for c in listed if c['on_hosts']), 'kev': sum(1 for c in listed if c['kev']),
+
+    def usd(n):
+        return str((per * n).quantize(Decimal('0.01')))
+    return {'scope': current, 'names': len(listed), 'on_hosts': sum(1 for c in listed if c['on_hosts']),
+            'kev': sum(1 for c in listed if c['kev']), 'names_all': len(every), 'names_likely': len(narrow),
+            'usd_all': usd(len(every)), 'usd_likely': usd(len(narrow)),
             'model': model or 'none configured', 'priced': rate is not None, 'usd_per_name': str(per.quantize(Decimal('0.00001'))),
-            'usd': str((per * len(listed)).quantize(Decimal('0.01'))), 'first': [f"{c['vendor']} {c['product']}" for c in listed[:10]]}
+            'usd': usd(len(listed)), 'first': [f"{c['vendor']} {c['product']}" for c in listed[:10]]}

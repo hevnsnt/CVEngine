@@ -137,6 +137,64 @@ class AuthorTests(Fixture, TestCase):
         self.assertIn('name_mappings', send(c, 'GET', 'ai')[1])
 
 
+class ScopeTests(Fixture, TestCase):
+    """Only names whose CVEs can give a likely row (match_policy.unversioned_cve) are asked, unless CVENGINE_ALIAS_ALL_NAMES widens it."""
+
+    def setUp(self):
+        super().setUp()
+        alias_author._CACHE.clear()
+        self.addCleanup(alias_author._CACHE.clear)
+
+    def world(self):
+        AuthorTests.world(self)
+        # Microsoft shows on a host, but this product's CVEs are neither KEV, nor critical, nor high with a public exploit: no row is possible
+        CVEEntry.objects.create(cve_id='CVE-2099-73005', title='p', cvss=6.5, kev=False, affected=[{'vendor': 'Microsoft', 'product': 'Paint Viewer Desktop'}])
+        CVEEntry.objects.create(cve_id='CVE-2099-73006', title='e', cvss=7.5, kev=False, exploit_db=True,
+                                affected=[{'vendor': 'Microsoft', 'product': 'Exploited Viewer Desktop'}])
+
+    def asked_text(self):
+        return ' '.join(json.dumps(j.packet) for j in AIJob.objects.filter(kind=alias_author.KIND))
+
+    def test_a_name_that_can_never_give_a_row_is_not_asked(self):
+        self.world()
+        ai_queue.configure('anthropic', model='fake-model')
+        self.assertEqual(alias_author.scope(), alias_author.LIKELY)
+        out = alias_author.run()
+        self.assertEqual(out['queued'], 3, out)
+        asked = self.asked_text()
+        self.assertNotIn('Paint Viewer Desktop', asked)
+        self.assertIn('Exploited Viewer Desktop', asked)  # a public exploit at high severity: the matcher's likely gate
+        self.assertIn(PRODUCT, asked)
+
+    def test_the_switch_asks_about_every_name(self):
+        self.world()
+        ai_queue.configure('anthropic', model='fake-model')
+        with mock.patch.dict('os.environ', {alias_author.SCOPE_ENV: '1'}):
+            self.assertEqual(alias_author.scope(), alias_author.ALL)
+            self.assertEqual(alias_author.run()['queued'], 4)
+            self.assertIn('every unmapped product name', alias_author.settings_summary()['scope_line'])
+        self.assertIn("Paint Viewer Desktop", self.asked_text())
+        self.assertIn('only about product names with a KEV CVE', alias_author.settings_summary()['scope_line'])
+
+    def test_the_estimate_prices_both_scopes(self):
+        self.world()
+        ai_queue.configure('anthropic', model='fake-model')
+        out = alias_author.estimate()
+        self.assertEqual((out['scope'], out['names'], out['names_likely'], out['names_all']), ('likely', 3, 3, 4), out)
+        self.assertEqual(out['usd'], out['usd_likely'])
+        self.assertGreater(float(out['usd_all']), float(out['usd_likely']))
+        with mock.patch.dict('os.environ', {alias_author.SCOPE_ENV: '1'}):
+            wide = alias_author.estimate()
+        self.assertEqual((wide['scope'], wide['names'], wide['usd']), ('all', 4, out['usd_all']))
+        from io import StringIO
+
+        from django.core.management import call_command
+        text = StringIO()
+        call_command('author_product_aliases', '--estimate', stdout=text)
+        self.assertIn('names to ask: 4 with every unmapped name, 3 with only the names whose CVEs can give a likely row', text.getvalue())
+        self.assertEqual(AIJob.objects.filter(kind=alias_author.KIND).count(), 0)
+
+
 class EstimateTests(Fixture, TestCase):
     def test_the_estimate_counts_and_prices_without_asking(self):
         AuthorTests.world(self)
