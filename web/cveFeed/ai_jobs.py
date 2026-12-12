@@ -70,6 +70,7 @@ HANDLERS = {
     'triage': 'cveFeed.triage',
     'local_checks': 'cveFeed.triage',
     'cve_detection': 'cveFeed.detection_author',
+    'alias_mapping': 'cveFeed.alias_author',
     'autotune_advice': 'cveFeed.autotune',
     'rdp_screenshot': 'cveFeed.rdp_shot',
     'template_generation': 'cveFeed.templategen',

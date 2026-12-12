@@ -379,6 +379,7 @@ const sections = {
       max: "100000",
     });
     const guideDaily = text(s.cve_guidance_daily, { type: "number", min: "0", max: "100000" });
+    const aliasDaily = text(s.alias_names_per_day ?? 300, { type: "number", min: "0", max: "5000" });
     const monthlyBudget = text(s.monthly_budget_usd ?? "", { type: "number", min: "0", max: "1000000", step: "0.01", placeholder: s.budget && s.budget.monthly_source === "env" ? `${s.budget.monthly_usd} (from .env)` : "no limit" });
     const dailyBudget = text(s.daily_budget_usd ?? "", { type: "number", min: "0", max: "1000000", step: "0.01", placeholder: s.budget && s.budget.daily_source === "env" ? `${s.budget.daily_usd} (from .env)` : "no limit" });
     const checkShare = text(s.check_writing_share ?? "", { type: "number", min: "0", max: "50", step: "1", placeholder: s.budget && s.budget.check_share != null ? `${s.budget.check_share} (default)` : "15 (default)" });
@@ -457,6 +458,7 @@ const sections = {
       const saved = await api("PUT", "ai", {
         ...values,
         cve_guidance_daily: guideDaily.value,
+        alias_names_per_day: aliasDaily.value,
         plan_daily_total: planTotal.value,
         plan_daily_per_project: planProject.value,
         provider: provider.value,
@@ -600,6 +602,10 @@ const sections = {
         const row = el("div", "tools guide-now", null, { "data-nodirty": "" });
         row.append(el("span", "note", "Or, from what is left of today's budget, write the next"), guideNow, el("span", "note", "CVEs now"), guideRun);
         f.append(row);
+        return f;
+      })(),
+      (() => {
+        const f = field("Product name mappings asked per day (CVE product names the model maps to scanned names, checked by rules; 0 turns it off)", aliasDaily);
         f.append(mapNote);
         return f;
       })(),

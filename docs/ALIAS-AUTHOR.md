@@ -97,3 +97,28 @@ Settings, AI model shows how many mappings are in use, held and refused, and lis
 administrator approves a held mapping, edits a mapping's names or disables one under Administration, Product name mappings (the Django
 administration at `/admin/cveFeed/productalias/`); the person's name is kept on the row, an edited row's source becomes `admin`, and the
 matcher reads the change on its next pass.
+
+## The author
+
+`alias_author.run` is queued by every CVE guidance run (`author_cve_detections`, every 30 minutes) as its own task, `author_product_aliases`,
+which is time boxed (the walk over the catalog stops after two minutes and the task after ten). A run asks nothing when no AI provider is
+configured, when the daily cap is 0, or when an AI dollar limit is reached. Otherwise it queues up to 50 questions, within the day's cap, as AI
+jobs of the kind `alias_mapping` on the bulk model. That kind is check writing work: it draws on the share of the daily AI dollars and of each
+hand-out reserved for writing checks (Settings, AI model, Reserved for writing checks), and the daily and monthly limits stay hard stops.
+
+The names asked first are the most valuable: vendors that show on this server's hosts, then names with KEV CVEs, then CVEs of the last 30
+days, then all CVEs. A name whose vendor shows on no host and that has no KEV CVE is never asked. A name is asked once; a failed question is
+asked again on a later run, at most three times.
+
+The cap is Settings, AI model, Product name mappings asked per day (`alias_names_per_day`, default 300, 0 turns the author off). An agent token
+may lower it but never raise it.
+
+An answer is decided by the acceptor as soon as it arrives. An answer outside the schema is sent back once with why, like a detection record;
+the second answer counts. An accepted mapping marks the CVEs that name the product for re-correlation, so the next re-correlation run matches the
+hosts that show the names. A mapping an administrator edited is never replaced by the model.
+
+## Before a first run on a server
+
+`python3 manage.py author_product_aliases --estimate` counts the names a run would ask and what asking each once would cost at the bulk
+model's rate on the AI usage page (a top-tier price when no rate is entered), without asking the model. `--queue` asks now, the same as one
+scheduled run. A question is about 1,400 input tokens (the system prompt is cached for an hour between runs) and 250 output tokens.
