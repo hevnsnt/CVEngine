@@ -2,7 +2,8 @@ name: 🧠 Detection bank
 
 # Builds the shared check bank (docs/CHECK-BANK.md) from the export files an operator attached to the release tagged by `inputs_tag`
 # (manage.py export_check_bank on each server, with each file's .manifest.json). Every line is validated again and one record per CVE is
-# kept (manage.py build_detection_bank, no database). The file and its manifest are always kept as a run artifact for review. Only when
+# kept, then one product name mapping per product (alias lines, typed so older servers skip them) (manage.py build_detection_bank, no
+# database). The file and its manifest are always kept as a run artifact for review. Only when
 # `publish` is true does the run attest the file (gh attestation verify detection-bank.jsonl.gz --repo OWNER/REPO) and upload both as the
 # assets of the release tagged `detection-bank` that servers fetch. Started by hand only: no schedule.
 on:
@@ -67,6 +68,11 @@ jobs:
         env:
           DEBUG: '0'
         run: python manage.py build_detection_bank --out "$RUNNER_TEMP/out/detection-bank.jsonl.gz" "$RUNNER_TEMP"/inputs/*.jsonl.gz
+      - name: What the bank holds
+        env:
+          MANIFEST: ${{ runner.temp }}/out/detection-bank.jsonl.gz.manifest.json
+        run: |
+          python -c 'import json, os; m = json.load(open(os.environ["MANIFEST"])); print("detection records:", m["count"], "name mappings:", m.get("aliases", 0), "bytes:", m["bytes"], "sha256:", m["sha256"]); print("merge:", json.dumps(m["merged"], sort_keys=True))' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the file for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

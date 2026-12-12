@@ -3,7 +3,10 @@ the same record again.
 
 A bank file is a gzip of JSON lines. Line 1 is the header ``{"format": 1, "kind": "cvengine-detection-bank", ...}``; every other line is one
 record: the CVE id, the model that wrote it, the schema it was written under, the hash of the CVE data it was written from
-(``content_hash``), when it was written, and the strategy. ``<file>.manifest.json`` beside it carries the count, size and sha256.
+(``content_hash``), when it was written, and the strategy. ``<file>.manifest.json`` beside it carries the count, size and sha256. A line with ``"type": "alias"`` is a product name mapping
+(``cveFeed.alias_bank``); a line with no ``type`` (or ``"detection"``) is a detection record, and a line of a type this release does not
+know is counted and skipped. A server on an older release reads only detection lines: an alias line has no ``cve_id`` and no ``source``, so
+its ``clean_line`` counts it invalid and moves on.
 
 Export (``export_bank``, the ``export_check_bank`` command) only reads. It takes the records this server's own model wrote and nothing else:
 never a rules or manual record, never a record an administrator steered with guidance or a strategy of their own, never a record whose
@@ -40,6 +43,8 @@ KIND = 'cvengine-detection-bank'
 MODEL_PREFIX = 'bank:'  # ``CVEDetection.ai_model`` of a record that came from the bank: ``bank:<the model that wrote it>``
 DROPPED_KEYS = ('validation', 'revision_note')  # recomputed by the importer / may quote what an administrator told the model
 DEFAULT_URL = 'https://github.com/hevnsnt/CVEngine/releases/download/detection-bank/detection-bank.jsonl.gz'
+DETECTION, ALIAS = 'detection', 'alias'  # the record types (``type`` of a line; absent means detection, as every older file is)
+RECORD_TYPES = (DETECTION, ALIAS)
 GUIDED_ACTION = 'cve.detection.update'  # the audit entry of an administrator's guidance or strategy for one CVE (agentapi.services)
 
 
@@ -93,14 +98,23 @@ def line_for(row):
             'strategy': strategy}, None
 
 
-def export_bank(path, scrub=None, stage=None):
-    """Write this server's own model records to ``path`` (and ``path`` + ``.manifest.json``). Reads only. Returns the manifest, whose
-    ``skipped`` counts every record left out by reason (``guided``, ``stale``, ``invalid``, ``scrub:<reason>``); it never holds the text."""
-    from cveFeed import seed_scrub
+def _header():
+    return {'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(), 'detection_schema': detection.SCHEMA_VERSION,
+            'record_types': list(RECORD_TYPES)}
+
+
+def export_bank(path, scrub=None, stage=None, aliases=True):
+    """Write this server's own model records to ``path`` (and ``path`` + ``.manifest.json``), then its own accepted name mappings
+    (``cveFeed.alias_bank``) unless ``aliases`` is False. Reads only. Returns the manifest, whose ``skipped`` counts every record left out by
+    reason (``guided``, ``stale``, ``invalid``, ``scrub:<reason>``) and ``alias_skipped`` every mapping left out (``private_name``,
+    ``invalid``, ``scrub:<reason>``); it never holds the text."""
+    from cveFeed import alias_bank, seed_scrub
     say = stage or (lambda text: None)
     scrub = scrub if scrub is not None else seed_scrub.Scrub.from_database()
     guided_ids, guided_records = guided_cves()
     skipped, models, count = {}, {}, 0
+    alias_lines, alias_skipped = alias_bank.export_lines(scrub) if aliases else ([], {})
+    alias_models = {}
 
     def skip(reason):
         skipped[reason] = skipped.get(reason, 0) + 1
@@ -111,8 +125,7 @@ def export_bank(path, scrub=None, stage=None):
     say('Writing the records')
     try:
         with gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=9) as out:
-            out.write(json.dumps({'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(),
-                                  'detection_schema': detection.SCHEMA_VERSION}) + '\n')
+            out.write(json.dumps(_header()) + '\n')
             for row in candidates().iterator(chunk_size=500):
                 if row.pk in guided_records or row.cve_entry.cve_id.upper() in guided_ids:
                     skip('guided')
@@ -129,6 +142,9 @@ def export_bank(path, scrub=None, stage=None):
                 out.write(json.dumps(line, separators=(',', ':'), sort_keys=True) + '\n')
                 models[line['model']] = models.get(line['model'], 0) + 1
                 count += 1
+            for line in alias_lines:
+                out.write(json.dumps(line, separators=(',', ':'), sort_keys=True) + '\n')
+                alias_models[line['model']] = alias_models.get(line['model'], 0) + 1
         digest = hashlib.sha256()
         with open(tmp, 'rb') as f:
             for block in iter(lambda: f.read(1 << 20), b''):
@@ -139,10 +155,18 @@ def export_bank(path, scrub=None, stage=None):
             os.unlink(tmp)
         raise
     manifest = {'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(), 'count': count, 'models': models,
-                'skipped': skipped, 'bytes': os.path.getsize(path), 'sha256': digest.hexdigest()}
+                'skipped': skipped, 'aliases': len(alias_lines), 'alias_models': alias_models, 'alias_skipped': alias_skipped,
+                'bytes': os.path.getsize(path), 'sha256': digest.hexdigest()}
     with open(path + '.manifest.json', 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=1, sort_keys=True)
     return manifest
+
+
+def record_type(raw):
+    """The record type of a decoded line: ``detection`` when it names none (every file before name mappings), else what it says."""
+    if isinstance(raw, dict) and 'type' in raw:
+        return raw['type'] if isinstance(raw['type'], str) else ''
+    return DETECTION
 
 
 def read_lines(path, max_line=256 * 1024):
@@ -186,7 +210,7 @@ FAILURE_WAIT = 6 * 3600  # a failed fetch is not retried before this
 LANE_FILE, LANE_LINE, LANE_DONE = 'check_bank_file', 'check_bank_line', 'check_bank_done'  # BackgroundCursor rows
 _MODEL = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}\Z')
 _HASH = re.compile(r'^[0-9a-f]{64}\Z')
-REASONS = ('invalid', 'scrub', 'unknown_cve', 'local_only', 'changed', 'local_wins', 'already')
+REASONS = ('invalid', 'scrub', 'unknown_cve', 'local_only', 'changed', 'local_wins', 'already', 'unknown_type')
 
 
 def enabled():
@@ -312,16 +336,21 @@ def import_bank(path, sha256, seconds=None, batch=IMPORT_BATCH, scrub=None):
         _set(LANE_FILE, key)
         _set(LANE_LINE, 0)
     start = _cursor(LANE_LINE).last_pk
-    counts = {'read': 0, 'written': 0, 'questions_expired': 0, **{r: 0 for r in REASONS}, 'done': False}
+    from cveFeed import alias_bank
+    counts = {'read': 0, 'written': 0, 'questions_expired': 0, **{r: 0 for r in REASONS}, 'aliases_accepted': 0, 'aliases_held': 0,
+              **{r: 0 for r in alias_bank.REASONS}, 'done': False}
     stream = read_lines(path)
     next(stream)  # the header was checked by read_lines
-    number, pending = 0, []
+    number, pending, pending_aliases = 0, [], []
 
     def flush():
         if pending:
             written = _apply_batch(pending, scrub, counts)
             counts['questions_expired'] += _expire_questions(written)
             pending.clear()
+        if pending_aliases:
+            alias_bank.apply_batch(pending_aliases, scrub, counts)
+            pending_aliases.clear()
         _set(LANE_LINE, number)
 
     for raw in stream:
@@ -329,11 +358,19 @@ def import_bank(path, sha256, seconds=None, batch=IMPORT_BATCH, scrub=None):
         if number <= start:
             continue
         counts['read'] += 1
-        line, reason = clean_line(raw)
+        kind = record_type(raw)
+        if kind == ALIAS:
+            line, reason = alias_bank.clean_line(raw)
+            target = pending_aliases
+        elif kind == DETECTION:
+            line, reason = clean_line(raw)
+            target = pending
+        else:
+            line, reason, target = None, 'unknown_type', None  # a record type of a later release: skipped, never an error
         if line is None:
             counts[reason] += 1
         else:
-            pending.append(line)
+            target.append(line)
         if counts['read'] % batch == 0:
             flush()
             if time.monotonic() >= deadline:
@@ -484,17 +521,35 @@ def _rank(line, raw):
 
 def build_bank(paths, out_path):
     """Merge export files (each with its manifest beside it) into one bank file: every line validated again, scanned for secrets, internal
-    paths and private addresses (no server's own names are known here; each export already left those out), one line per CVE (the higher
-    schema, then the newer write). Uses no database. Returns the manifest."""
-    from cveFeed import seed_scrub
+    paths and private addresses (no server's own names are known here; each export already left those out), one detection line per CVE (the
+    higher schema, then the newer write) and one name mapping line per product (the higher confidence, then the model name). Detection lines
+    come first and keep the shape every older release reads; name mapping lines follow. Uses no database. Returns the manifest."""
+    from cveFeed import alias_bank, seed_scrub
     scrub = seed_scrub.Scrub()
-    best, stats = {}, {'inputs': 0, 'read': 0, 'invalid': 0, 'scrub': 0, 'duplicates': 0, 'conflicts': 0}
+    best, aliases = {}, {}
+    stats = {'inputs': 0, 'read': 0, 'invalid': 0, 'scrub': 0, 'duplicates': 0, 'conflicts': 0, 'alias_read': 0, 'alias_invalid': 0,
+             'alias_scrub': 0, 'alias_duplicates': 0, 'alias_conflicts': 0, 'unknown_type': 0}
     for path in paths:
         verify_file(path)
         stats['inputs'] += 1
         stream = read_lines(path)
         next(stream)
         for raw in stream:
+            kind = record_type(raw)
+            if kind == ALIAS:
+                stats['alias_read'] += 1
+                line, _reason = alias_bank.clean_line(raw)
+                if line is None:
+                    stats['alias_invalid'] += 1
+                elif scrub.check({'vendor': line['vendor'], 'product': line['product'], 'aliases': line['aliases'], 'model': line['model']},
+                                 strict=True):
+                    stats['alias_scrub'] += 1
+                else:
+                    alias_bank.merge(aliases, line, stats)
+                continue
+            if kind != DETECTION:
+                stats['unknown_type'] += 1
+                continue
             stats['read'] += 1
             line, _reason = clean_line(raw)
             if line is None:
@@ -514,15 +569,18 @@ def build_bank(paths, out_path):
     directory = os.path.dirname(os.path.abspath(out_path))
     handle, tmp = tempfile.mkstemp(prefix='.check-bank-', dir=directory)
     os.close(handle)
-    models = {}
+    models, alias_models = {}, {}
     try:
         with gzip.open(tmp, 'wt', encoding='utf-8', compresslevel=9) as out:
-            out.write(json.dumps({'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(),
-                                  'detection_schema': detection.SCHEMA_VERSION}) + '\n')
+            out.write(json.dumps(_header()) + '\n')
             for cve_id in sorted(best):
                 line = best[cve_id]
                 out.write(json.dumps({**line, 'source': 'ai'}, separators=(',', ':'), sort_keys=True) + '\n')
                 models[line['model']] = models.get(line['model'], 0) + 1
+            for digest in sorted(aliases):
+                line = aliases[digest]
+                out.write(json.dumps(line, separators=(',', ':'), sort_keys=True) + '\n')
+                alias_models[line['model']] = alias_models.get(line['model'], 0) + 1
         digest = hashlib.sha256()
         with open(tmp, 'rb') as f:
             for block in iter(lambda: f.read(1 << 20), b''):
@@ -533,7 +591,8 @@ def build_bank(paths, out_path):
             os.unlink(tmp)
         raise
     manifest = {'format': FORMAT, 'kind': KIND, 'generated_at': timezone.now().isoformat(), 'count': len(best), 'models': models,
-                'merged': stats, 'bytes': os.path.getsize(out_path), 'sha256': digest.hexdigest()}
+                'aliases': len(aliases), 'alias_models': alias_models, 'merged': stats, 'bytes': os.path.getsize(out_path),
+                'sha256': digest.hexdigest()}
     with open(out_path + '.manifest.json', 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=1, sort_keys=True)
     return manifest

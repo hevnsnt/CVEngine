@@ -414,15 +414,19 @@ def settings_summary():
     from django.db.models import Count
 
     from cveFeed.models import ProductAlias
-    counts = dict(ProductAlias.objects.values_list('status').annotate(n=Count('id')).values_list('status', 'n'))
+    counts, bank = {}, 0
+    for status, source, enabled, n in ProductAlias.objects.values_list('status', 'source', 'enabled').annotate(n=Count('id')).order_by():
+        counts[status] = counts.get(status, 0) + n
+        if source == 'bank' and status == ACCEPTED and enabled:
+            bank += n
     listed = []
     for row in ProductAlias.objects.filter(status__in=(HELD, REJECTED)).order_by('-updated_at').values(
             'id', 'vendor', 'product', 'status', 'reasons', 'aliases')[:LISTED]:
         listed.append({'id': row['id'], 'vendor': row['vendor'][:80], 'product': row['product'][:160], 'status': row['status'],
                        'reason': '; '.join(str(r)[:200] for r in (row['reasons'] or [])[:3]),
                        'names': [str(a.get('name') or '')[:80] for a in (row['aliases'] or [])[:4] if isinstance(a, dict)]})
-    return {'counts': {k: counts.get(k, 0) for k in STATUSES}, 'listed': listed, 'scope': scope(),
-            'line': summary_line(counts), 'scope_line': scope_line()}
+    return {'counts': {k: counts.get(k, 0) for k in STATUSES}, 'listed': listed, 'scope': scope(), 'bank': bank,
+            'line': summary_line(counts, bank), 'scope_line': scope_line()}
 
 
 def scope_line(current=None):
@@ -434,11 +438,13 @@ def scope_line(current=None):
             f'CVEs a name mapping can turn into likely rows. {SCOPE_ENV}=1 asks about every unmapped name, at a higher cost.')
 
 
-def summary_line(counts):
+def summary_line(counts, bank=0):
     accepted, held, refused = counts.get(ACCEPTED, 0), counts.get(HELD, 0), counts.get(REJECTED, 0)
     if not any(counts.values()):
         return 'No product name mapping has been written by the model yet.'
-    return (f'Product name mappings written by AI, checked by rules: {accepted} in use, {held} held for a person, {refused} refused. '
+    banked = (f' {bank} name mapping{"s" if bank != 1 else ""} came from the shared bank and {"were" if bank != 1 else "was"} checked by the '
+              'same rules on import.') if bank else ''
+    return (f'Product name mappings written by AI, checked by rules: {accepted} in use, {held} held for a person, {refused} refused.{banked} '
             'An administrator approves, edits or disables one under Administration, Product name mappings.')
 
 
