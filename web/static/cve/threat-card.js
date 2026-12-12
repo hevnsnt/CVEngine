@@ -51,7 +51,11 @@ function cveBlock(c, first) {
     if (more > 0) box.append(el("p", "ov-note-line", `And ${more} more host${more === 1 ? "" : "s"}.`));
   }
   const note = patchNote(c);
-  if (note) box.append(el("p", "ov-note-line", note));
+  if (Array.isArray(note)) {
+    const steps = el("ul", "ov-note-steps", null, { "aria-label": `What to do about ${c.id}` });
+    note.forEach((line) => steps.append(el("li", "ov-note-line", line)));
+    box.append(steps);
+  } else if (note) box.append(el("p", "ov-note-line", note));
   return box;
 }
 export function threatCard(g, slug) {

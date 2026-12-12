@@ -3064,6 +3064,7 @@ a.hr-name{text-underline-offset:2px}
 .ov-cve-title{color:var(--ink);min-width:0}
 .ov-threat-text,.ov-note-line{margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .ov-note-line{font-size:var(--fs-2);color:var(--muted)}
+.ov-note-steps{margin:0;padding-left:16px;display:grid;gap:4px}
 .ov-hosts{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:var(--s-3);border-top:1px solid var(--line)}
 /* every row on the list's own columns (subgrid), so the status and the button line up down the list whatever each row holds */
 .ov-host{grid-column:1 / -1;display:grid;grid-template-columns:subgrid;align-items:center;min-height:40px;padding:var(--s-1) 0;border-bottom:1px solid var(--line)}
