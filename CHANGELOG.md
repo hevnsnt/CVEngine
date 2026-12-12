@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **Every kind of AI background work gets its turn.** The bulk share of each AI job hand-out went to its kinds in name order, so under a standing triage backlog CVE guidance and host reviews took every bulk slot and tag targeting, host check suggestions and AI written template drafts were never handed out (template drafts could wait unanswered for days). Each hand-out now starts its bulk turn at the next kind.
+
 ## v1.5.4 (2026-12-12)
 
 ### Highlights
