@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **No AI scan template is drafted for a CVE no check from outside can decide.** A CVE marked local only, or a local or physical flaw whose detection record names no remote check, has nothing a template could read over the network; each such draft was refused at its fixture (the CVE data does not say what an affected host shows) after using a share of the daily template budget. The check now records that the host's own patch level decides, and the budget goes to CVEs a template can test.
+
 ## v1.5.4 (2026-12-12)
 
 ### Highlights
