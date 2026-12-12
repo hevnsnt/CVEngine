@@ -19,7 +19,7 @@
 | Your data | Stays on your server. Nothing is sent to the authors. | Managed service. It states SOC 2 Type II and zero data retention. | Different |
 | AI models | Bring your own: Anthropic, OpenAI, OpenRouter, or a local Ollama, vLLM or LM Studio, on every install | Standard and frontier models. Bring your own key is enterprise only. | cvENGINE |
 | Support | Community, through GitHub | Vendor support | ProjectDiscovery |
-| Maturity | New: 1.5.3.4 is a young release, written quickly and tested far less | Years in production | ProjectDiscovery |
+| Maturity | New: 1.5.4 is a young release, written quickly and tested far less | Years in production | ProjectDiscovery |
 
 ## Discovery
 

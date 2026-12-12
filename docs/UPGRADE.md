@@ -8,6 +8,32 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.3.4 to 1.5.4
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application (now on CPython 3.14.11) and the AI reviewer and restarts them;
+- runs no migration: the newest migration of every app is the one 1.5.3.3 shipped (`cveFeed` 0209, `dashboard` 0044, `agentapi` 0027, `recon_note` 0002, `scanEngine` 0009, `startScan` 0038 and `targetApp` 0009);
+- keeps the built-in scanner on Sentinel v1.5.1 (the same pin and image digest as 1.5.3.4), so it is not pulled again.
+
+**What changes for you after the update.**
+
+- **The shared check bank is on.** Once a day the 30 minute detection authoring task reads the published bank's manifest from GitHub (`https://github.com/hevnsnt/CVEngine/releases/download/detection-bank/detection-bank.jsonl.gz.manifest.json`) and downloads the file beside it (about 9 MB) only when its checksum differs from the one already imported. This is new outbound HTTPS traffic to github.com. Every line is validated exactly like a model answer and scanned with this server's own scrub, and it fills only a CVE whose data matches and that has no record a person or this server's own model wrote. An authoring question already queued for a filled CVE is expired, so the model is not paid to write that record again. Settings > AI model counts the imported records. To switch it off, set `CVENGINE_CHECK_BANK=0` in the `.env` file and recreate the containers (`docker compose up -d` with the options your installation uses); `CVENGINE_CHECK_BANK_URL` points it at another copy ([CHECK-BANK.md](CHECK-BANK.md)).
+- **CVE guidance keeps pace with its daily limit.** A run queues up to its share of the limit instead of at most 100 questions, background work gets one slot in four of the AI reviewer's hand-out, and the reviewer runs eight jobs (and four finding reviews) side by side. Expect more AI calls per hour than before, within the same daily and monthly budgets, which stay hard stops ([AI-USAGE.md](AI-USAGE.md)).
+
+### Rolling back to 1.5.3.4
+
+Set **Settings, Updates** to Manual first, then build v1.5.3.4 again from its tag:
+
+```bash
+git checkout v1.5.3.4
+env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
+```
+
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). No migration has to be undone. Records imported from the bank stay (marked `bank:<model>`), and 1.5.3.4 treats them as written.
+
+A 1.5.3.3 install updates straight to 1.5.4 and gets [Upgrading from 1.5.3.3 to 1.5.3.4](#upgrading-from-1533-to-1534) in the same run; older installs also get the sections below it.
+
 ## Upgrading from 1.5.3.3 to 1.5.3.4
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
