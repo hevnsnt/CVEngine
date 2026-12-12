@@ -117,7 +117,7 @@ TOOLS = [
          'Builds nuclei, naabu, sshamble, gowitness, trajan, trufflehog and fingerprintx from source in a build stage of the Sentinel image, every Go module at or above a '
          'fixed-CVE floor (the ARG GO_DEPENDENCY_FLOOR= list); no Go is in the final image',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOVERSION=([0-9.]+)')]),
-    tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.106.4', 'BSD-3-Clause',
+    tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.106.5', 'BSD-3-Clause',
          'The optional sidecar that joins a tailnet so scans can reach it', where='server', optional='COMPOSE_PROFILES=tailscale',
          pins=[('docker-compose.yml', r'tailscale/tailscale:v([0-9.]+)')]),
     # -- OpenVAS add-on -----------------------------------------------------------------------------------------------------------------------------
@@ -141,7 +141,7 @@ TOOLS = [
     # -- Platform -----------------------------------------------------------------------------------------------------------------------------------
     tool('ubuntu', 'Ubuntu', 'https://ubuntu.com', 'platform', '26.04', 'Free software, each package under its own license', 'The base of the server and Sentinel images',
          where='both', pins=[('web/Dockerfile', r'(?m)^FROM ubuntu:([0-9.]+)@sha256:[0-9a-f]{64}$'), (SENTINEL_DOCKERFILE, r'(?m)^FROM ubuntu:([0-9.]+)@')]),
-    tool('python', 'Python', 'https://www.python.org', 'platform', '3.14.10', 'PSF License', 'The runtime of the server image (python-build-standalone, pinned: 3.14.0 to 3.14.4 '
+    tool('python', 'Python', 'https://www.python.org', 'platform', '3.14.11', 'PSF License', 'The runtime of the server image (python-build-standalone, pinned: 3.14.0 to 3.14.4 '
          'had the incremental garbage collector that crashed the workers)', where='server', pins=[('web/Dockerfile', r'ARG PYTHON_VERSION=([0-9.]+)')]),
     tool('python-sentinel', 'Python (Sentinel and reviewer)', 'https://www.python.org', 'platform', 'distribution package', 'PSF License',
          'The runtime of the Sentinel client and the AI reviewer (the reviewer image is python:3.14-slim-trixie)', where='sentinel'),

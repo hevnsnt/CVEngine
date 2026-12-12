@@ -117,7 +117,7 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 
 - **Internal networks, done right.** An internal Sentinel scans only the ranges you declared, the new **Internal network** page shows those hosts by name (`printer-2 (192.168.1.71)`), and printers are scanned gently: no tool ever sends data to a raw print port.
 - **Never scans itself.** The server's own names and origin addresses are excluded for every project, found by the installer and every update, even behind Cloudflare.
-- **Hardened server.** The containers run Python 3.14.10 as a non-root account, the server uses a least-privilege database role, and `make rotate-secrets` and `make restore-check` cover secrets and backups.
+- **Hardened server.** The containers run Python 3.14.11 as a non-root account, the server uses a least-privilege database role, and `make rotate-secrets` and `make restore-check` cover secrets and backups.
 - **AI spend you can cap.** A monthly or daily dollar budget, and a cheaper bulk model for the high-volume stages.
 - **Safer updates.** The update checks the proxy configuration before it changes anything and puts the previous version back when it fails.
 
