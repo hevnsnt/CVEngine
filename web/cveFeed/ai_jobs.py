@@ -285,6 +285,21 @@ def _expire(job, now, category='expired'):
 
 _small_handouts = itertools.count()
 _bulk_turns = itertools.count()  # where the next hand-out's bulk turn starts (next_jobs)
+_check_handouts = itertools.count()  # the share of a hand-out reserved for writing checks (_check_slots)
+CHECK_SLOT_FLOOR = 25  # percent: at least one slot in four goes to writing checks while the reservation is on
+
+
+def _check_slots(limit, share):
+    """How many of a hand-out of ``limit`` jobs go first to writing checks (``ai_budget.CHECK_WRITING_KINDS``) that have waited: ``share``
+    percent of it, at least one slot in four, none when the share is 0. A part of a slot is served on that share of the hand-outs, so a container
+    that asks for one job at a time still gets check work on one hand-out in four."""
+    if not share:
+        return 0
+    whole, part = divmod(max(0, int(limit)) * max(int(share), CHECK_SLOT_FLOOR), 100)
+    if not part:
+        return whole
+    n = next(_check_handouts)  # spread evenly: a quarter of a slot is one hand-out in four, never 25 in a row out of 100
+    return whole + ((n + 1) * part // 100 - n * part // 100)
 
 
 def _bulk_slots(limit):
@@ -304,7 +319,9 @@ def next_jobs(limit=8, now=None):
     targeting, host reviews), one kind after another in turn, each hand-out starting at the next kind, and any slot the urgent kinds leave
     empty goes to bulk work too. Strict priority
     order let a triage queue that never emptied hold every bulk job back for days. A kind whose stage holds its jobs back (``job_admit``) gives
-    its turn to the next."""
+    its turn to the next. Before both, ``_check_slots`` of the hand-out go to writing checks (detection records and template drafts) that have
+    waited, and while the other stages have spent today's dollars less the unused check writing reserve (``ai_budget.check_reserve``), only
+    check work goes out. The reserved share is at most half, so the urgent kinds always keep at least one slot in four of a hand-out of four."""
     from django.db.models import Min
     from cveFeed.models import AIJob
     row = provider_row()
@@ -333,10 +350,18 @@ def next_jobs(limit=8, now=None):
     def full():
         return len(taken) >= limit or size[0] > BATCH_BYTES
 
+    from cveFeed import ai_budget
+    checks = ai_budget.CHECK_WRITING_KINDS
+    reserve = ai_budget.check_reserve(now, row, waiting=lambda: AIJob.objects.filter(status='queued', kind__in=checks).exists())
     with transaction.atomic():
         queued = AIJob.objects.select_for_update(skip_locked=True).filter(status='queued').order_by('priority', 'created_at', 'id')
-        oldest = dict(AIJob.objects.filter(status='queued', priority__gte=BULK_PRIORITY).order_by().values_list('kind')
-                      .annotate(oldest=Min('created_at')))
+        if reserve['holding']:
+            # the other stages have spent today's limit less the part of the check writing reserve still unused: only check work goes out
+            queued = queued.filter(kind__in=checks)
+        waiting = AIJob.objects.filter(status='queued', priority__gte=BULK_PRIORITY)
+        if reserve['holding']:
+            waiting = waiting.filter(kind__in=checks)
+        oldest = dict(waiting.order_by().values_list('kind').annotate(oldest=Min('created_at')))
         lanes = {kind: iter(queued.filter(kind=kind, priority__gte=BULK_PRIORITY)[:BULK_WINDOW]) for kind in sorted(oldest)}
 
         def take_bulk(slots, kinds):
@@ -357,7 +382,10 @@ def next_jobs(limit=8, now=None):
         start = next(_bulk_turns) % len(names) if names else 0
         by_turn = names[start:] + names[:start]
         waited = [kind for kind in by_turn if oldest[kind] <= now - BULK_AFTER]
-        take_bulk(_bulk_slots(limit) if waited else 0, waited)
+        # writing checks first: the reserved share of the hand-out (ai_budget.check_share), before the bulk turn and the urgent kinds
+        writing = [kind for kind in waited if kind in checks]
+        take_bulk(_check_slots(limit, reserve['share']) if writing else 0, writing)
+        take_bulk(_bulk_slots(limit) if waited else 0, [kind for kind in waited if kind in lanes])
         for job in queued.filter(priority__lt=BULK_PRIORITY)[:WINDOW]:
             if full():
                 break
