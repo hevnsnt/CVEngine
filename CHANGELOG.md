@@ -7,6 +7,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Fixed
 
 - **Auto-tuning no longer pauses a Sentinel task kind for a task every Sentinel refuses.** A template check that every Sentinel refused by its own rules (a key its allowlist does not know) counted as that Sentinel failing, so auto-tuning paused template checks on one Sentinel after another, which also held back the checks AI drafts need, while the same refused task kept coming back. A refusal more than one Sentinel gave for the same kind is now the task's fault and is not counted; a refusal only one Sentinel gives still pauses the kind there.
+- **No AI scan template is drafted for a CVE no check from outside can decide.** A CVE marked local only, or a local or physical flaw whose detection record names no remote check, has nothing a template could read over the network; each such draft was refused at its fixture (the CVE data does not say what an affected host shows) after using a share of the daily template budget. The check now records that the host's own patch level decides, and the budget goes to CVEs a template can test.
 
 ## v1.5.4 (2026-12-12)
 
