@@ -381,6 +381,9 @@ const sections = {
     const guideDaily = text(s.cve_guidance_daily, { type: "number", min: "0", max: "100000" });
     const monthlyBudget = text(s.monthly_budget_usd ?? "", { type: "number", min: "0", max: "1000000", step: "0.01", placeholder: s.budget && s.budget.monthly_source === "env" ? `${s.budget.monthly_usd} (from .env)` : "no limit" });
     const dailyBudget = text(s.daily_budget_usd ?? "", { type: "number", min: "0", max: "1000000", step: "0.01", placeholder: s.budget && s.budget.daily_source === "env" ? `${s.budget.daily_usd} (from .env)` : "no limit" });
+    const checkShare = text(s.check_writing_share ?? "", { type: "number", min: "0", max: "50", step: "1", placeholder: s.budget && s.budget.check_share != null ? `${s.budget.check_share} (default)` : "15 (default)" });
+    // the share of the daily dollars and of each hand-out kept for detection records and template drafts (ai_budget.check_share): one sentence from the server
+    const checkNote = el("p", "note ai-check-share", (s.budget && s.budget.check_line) || "");
     const budgetNote = el("p", "note ai-budget", "", { role: "status", "aria-live": "polite" });
     const drawBudget = () => {
       const b = s.budget || {};
@@ -454,6 +457,7 @@ const sections = {
         use_bulk_model: useBulk.box.checked,
         monthly_budget_usd: monthlyBudget.value,
         daily_budget_usd: dailyBudget.value,
+        check_writing_share: checkShare.value,
         api_key: key.value,
         base_url: base.value,
         enabled: enabled.box.checked,
@@ -576,6 +580,8 @@ const sections = {
       enabled.wrap,
       field("AI budget per month, US dollars (empty: no limit, or the .env value)", monthlyBudget),
       field("AI budget per day, US dollars (optional)", dailyBudget),
+      field("Reserved for writing checks, percent of the day (0 to 50; empty: the default)", checkShare),
+      checkNote,
       budgetNote,
       field("Validation planning requests per day, all projects", planTotal),
       field("Validation planning requests per day, one project", planProject),

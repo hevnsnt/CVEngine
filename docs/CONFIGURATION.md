@@ -349,8 +349,11 @@ A money limit on AI calls. When it is spent, the AI job queue hands out nothing 
 | --- | --- | --- |
 | `CVENGINE_AI_MONTHLY_BUDGET_USD` | unset (no limit) | US dollars of AI calls in a UTC calendar month, 0 to 1000000. |
 | `CVENGINE_AI_DAILY_BUDGET_USD` | unset (no limit) | US dollars of AI calls in a UTC day, 0 to 1000000. |
+| `CVENGINE_AI_CHECK_WRITING_SHARE` | 15 | Percent of the daily budget and of every AI job hand-out reserved for writing checks (detection records and scan template drafts), 0 to 50. 0 turns the reservation off. Settings, AI model (`check_writing_share`) wins. |
 
 Spend is the AI usage ledger priced at the rates entered on the AI usage page, cache reads and cache writes included, failed calls that used tokens included. A model with no rate counts at the highest rate entered for any model; with no rate entered at all every call counts at a top-tier list price (15 USD per million input tokens, 75 per million output tokens), so enter your provider's rates to see the real figure. Self-hosted servers (Ollama, vLLM, LM Studio) cost nothing here. At 80 percent of a budget, and when it is reached, an App Admin sees a line in the status strip ("AI budget reached: $X of $Y this month, resumes 2026-12-01 (UTC).") and the same on the Settings page.
+
+**Reserved for writing checks.** Of the daily budget and of every AI job hand-out, a share (default 15 percent, at least one slot in four of a hand-out, at most 50 percent) goes first to writing checks: the CVE detection records and the AI scan template drafts. While such work waits, the other AI stages stop at the daily budget less the part of the reserve not yet used today; from 20:00 UTC, or as soon as no check work waits, the unused part goes back to them. With no daily budget only the hand-out share applies. The daily and monthly budgets stay hard stops for every kind of AI work. Settings, AI model shows the share in one sentence ("15 percent reserved for writing checks: ..."), and the AI usage page shows it with what was used today.
 
 ## AI limits
 

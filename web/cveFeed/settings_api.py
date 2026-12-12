@@ -169,7 +169,7 @@ def _bulk_and_budget(cfg):
             'main_stages': sorted(stage for stage, kind in ai_routing.STAGE_MODEL.items() if kind == ai_routing.MAIN),
             'monthly_budget_usd': str(cfg.monthly_budget_usd) if cfg.monthly_budget_usd is not None else None,
             'daily_budget_usd': str(cfg.daily_budget_usd) if cfg.daily_budget_usd is not None else None,
-            'budget': budget}
+            'check_writing_share': cfg.check_writing_share, 'budget': budget}
 
 
 def _budget_value(data, key):
@@ -303,7 +303,7 @@ def ai_put(request):
             cfg.auto_fire_max_scans = max(1, min(int(data['auto_fire_max_scans']), 5000))
         except (TypeError, ValueError):
             raise SettingsError(400, 'auto_fire_max_scans must be a number')
-    old_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd)
+    old_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd, cfg.check_writing_share)
     if 'bulk_model' in data:
         raw = '' if data['bulk_model'] is None else data['bulk_model']
         if not isinstance(raw, str) or (raw.strip() and not MODEL_NAME.match(raw.strip())):
@@ -316,6 +316,13 @@ def ai_put(request):
     for key in ('monthly_budget_usd', 'daily_budget_usd'):
         if key in data:
             setattr(cfg, key, _budget_value(data, key))
+    if 'check_writing_share' in data:
+        from cveFeed import ai_budget
+        raw = data['check_writing_share']
+        share = ai_budget.clean_share(raw)
+        if share is None and not (raw is None or (isinstance(raw, str) and not raw.strip())):
+            raise SettingsError(400, f'check_writing_share must be a whole percent from 0 to {ai_budget.CHECK_SHARE_MAX}, or empty for the default')
+        cfg.check_writing_share = share
     for key in ('plan_daily_total', 'plan_daily_per_project', 'cve_guidance_daily'):
         if key in data:
             try:
@@ -331,13 +338,14 @@ def ai_put(request):
     connection = [label for label, was, now in (('provider', old_connection[0], cfg.provider), ('model', old_connection[1], cfg.model),
                   ('base_url', old_connection[2], cfg.base_url), ('api_key', old_connection[3], cfg.api_key)) if was != now]
     nuclei = ['nuclei_model'] if cfg.nuclei_model != old_nuclei else []
-    new_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd)
+    new_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd, cfg.check_writing_share)
     if new_bulk != old_bulk:
         from cveFeed import ai_budget
         ai_budget.clear_cache()
         audit(request.user, 'ai.budget', cfg.provider, bulk_model=cfg.bulk_model or 'default', use_bulk_model=cfg.use_bulk_model,
               monthly_budget_usd=str(cfg.monthly_budget_usd) if cfg.monthly_budget_usd is not None else 'none',
-              daily_budget_usd=str(cfg.daily_budget_usd) if cfg.daily_budget_usd is not None else 'none')
+              daily_budget_usd=str(cfg.daily_budget_usd) if cfg.daily_budget_usd is not None else 'none',
+              check_writing_share=cfg.check_writing_share if cfg.check_writing_share is not None else 'default')
     if nuclei:
         audit(request.user, 'ai.nuclei_model', cfg.provider, changed=nuclei, nuclei_model=cfg.nuclei_model or 'default')  # a model name, never a key
     if changed or connection:  # names of what changed, and the new value of a setting that is a number or a word; never a key or an address

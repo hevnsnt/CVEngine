@@ -224,8 +224,9 @@ def snapshot(days=7, with_cost=True):
     except Exception:  # noqa: BLE001 - the usage page never breaks on the budget; the queue holds the work when the ledger cannot be read
         current = None
     # the spend against the AI money limits in force (Settings, AI model), in the words the page shows: ``ai_budget.state``, as the strip and the queue read it
-    extra['budget'] = ({key: current[key] for key in ('monthly_usd', 'daily_usd', 'month_spent_usd', 'day_spent_usd', 'reached', 'warn', 'resumes', 'line')}
-                       if current and current['line'] else None)
+    extra['budget'] = ({key: current.get(key) for key in ('monthly_usd', 'daily_usd', 'month_spent_usd', 'day_spent_usd', 'reached', 'warn', 'resumes', 'line',
+                                                         'check_share', 'check_used_usd', 'check_line')}
+                       if current and (current['line'] or current.get('check_line')) else None)
     if with_cost:
         rows = cost_by_stage_day(days, rates=rates, limit=COST_ROWS_MAX + 1)  # every provider: earlier versions left out OpenAI and gateway installs
         extra.update(cost_by_stage_day=rows[:COST_ROWS_MAX], cost_by_stage_day_has_more=len(rows) > COST_ROWS_MAX)

@@ -102,6 +102,8 @@ class AIProviderSettings(models.Model):
 	# The AI money budget in USD (cveFeed/ai_budget.py). NULL = not set here: CVENGINE_AI_MONTHLY_BUDGET_USD / _DAILY_ then apply, else no limit.
 	monthly_budget_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 	daily_budget_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+	# percent of the daily dollars and of each AI hand-out reserved for writing checks (cveFeed.ai_budget.check_share); empty: the .env value, else 15
+	check_writing_share = models.PositiveSmallIntegerField(null=True, blank=True)
 	verified_at = models.DateTimeField(null=True, blank=True)
 	verified_provider = models.CharField(max_length=32, blank=True, default='')
 	verified_model = models.CharField(max_length=200, blank=True, default='')

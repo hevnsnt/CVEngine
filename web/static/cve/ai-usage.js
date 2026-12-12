@@ -123,6 +123,10 @@ if (mount) {
         const level = data.budget.reached ? "bad" : data.budget.warn ? "warn" : "ok";
         built.append(el("p", `card ai-usage-budget ${level}`, data.budget.line, { "data-keep-key": "budget", role: data.budget.reached ? "alert" : "status" }));
       }
+      if (data.budget && data.budget.check_line) {
+        // how much of the day is reserved for writing checks (ai_budget.check_share), and how much of it was used today
+        built.append(el("p", "card ai-usage-check-share", data.budget.check_line, { "data-keep-key": "check-share" }));
+      }
       const cards = el("div", "ai-usage-grid", null, { "data-keep-key": "metrics" });
       const successRate = data.attempts ? `${Math.round(data.successes / data.attempts * 100)}%` : "-";
       const inputTokens = data.models.reduce((sum, row) => sum + (row.input_sum || 0), 0);
