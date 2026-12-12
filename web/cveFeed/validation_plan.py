@@ -348,6 +348,9 @@ def generate_candidate(project_id, cve, provider):
     (``plan``'s second value)."""
     if not provider:
         return {'status': 'unavailable', 'reason': 'AI provider is not configured'}
+    skip = templategen.skip_draft_reason(cve)
+    if skip:  # no check from outside decides it, or a version match is its check: a draft would only be refused at its fixture
+        return {'status': 'not_needed', 'reason': skip}
     signature = hashlib.sha256(f'validation-template-v1:{project_id}:{cve.cve_id}'.encode()).hexdigest()[:40]
     claim, why = _reserve(project_id, signature)
     if claim is None:
