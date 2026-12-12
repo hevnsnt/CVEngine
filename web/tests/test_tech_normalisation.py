@@ -371,8 +371,11 @@ class DatabaseTests(TestCase):
         self.assertEqual(list(CVEMatch.objects.filter(subdomain=self.fw).values_list('cve_entry__cve_id', 'version_in_range')),
                          [('CVE-2020-3452', True)])
         self.assertFalse(CVEMatch.objects.filter(subdomain=self.web).exists())  # the framework is not Ubiquiti's device
+        # the ASA the port names without a version: its KEV CVE is a likely row, patch level unknown, never a version in range
+        self.assertEqual(list(CVEMatch.objects.filter(subdomain=self.svc).values_list('cve_entry__cve_id', 'source', 'version_in_range')),
+                         [('CVE-2020-3452', 'product', None)])
         call_command('backfill_name_aliases', apply=True, stdout=out)  # again: nothing changes
-        self.assertEqual(CVEMatch.objects.count(), 1)
+        self.assertEqual(CVEMatch.objects.count(), 2)
 
     def test_the_backfill_is_registered_before_the_rescore(self):
         names = upgrade_backfills.BACKFILLS

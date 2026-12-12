@@ -546,6 +546,18 @@ Unlike the NTLM candidates it needs no KEV or critical rating: the component its
 never an emergency); a CVE on the KEV list or with a public exploit is likely (smoke). The explanation gives the commands that read the update
 revision and the fixed build of each release.
 
+**A vendor-built product seen without a version.** A product seen with no version is a lead and matches nothing, with one exception: a
+vendor-built product (`match_policy.unversioned_product`: the appliances and vendor servers of `VENDOR_PRODUCT_PREFIXES`, and Microsoft Exchange,
+SharePoint and IIS) against a CVE of its own that is on the KEV list, critical (CVSS 9.0 or more), or has a public exploit at CVSS 7.0 or more
+(`match_policy.unversioned_cve`). `correlation._unversioned_rows` adds such a CVE last, as a likely row: source `product`, `evidence.product_unversioned`
+and `evidence.patch_level_unknown`, `seen_as` (the name seen) and `note`, one sentence such as "Seen as BIG-IP; the version cannot be read from
+outside, so check the installed update against the advisory." It is version unknown: needs validation without a model, never confirmed, never fire,
+never an emergency; a CVE on the KEV list or with a public exploit is likely (smoke). It is counted in the host page's Likely CVEs and on the threat
+cards and in the digest as likely, and a person closes it with the match status controls; the next pass keeps the closure. None is made when the host
+shows the same product with a version, when a version or build range read on the host was tested against the CVE, for a distribution-packaged or
+unknown product (nginx or Apache with no version is in hundreds of advisories, and a distribution backports fixes), or on a name of a vendor's own
+service (`hosting.vendor_front`).
+
 Exposure. For an HTTP.sys flaw whose record does not say which protocol reaches it but whose write-up does (`httpsys.PROTOCOL_NEEDS`: the HTTP/2
 range over-read, CVE-2026-145705, is reached only over HTTP/2 or HTTP/3), the host's fresh HTTP/2 reading (ALPN, the `http2` service feature) is
 read: `yes` on the host itself (not an edge in front of it) makes the match "exposed until the update is installed" (`evidence.exposure`, confidence
