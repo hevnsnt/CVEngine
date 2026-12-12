@@ -289,6 +289,30 @@ class LoopTests(unittest.TestCase):
             loop.cycle(server, state)
         review.assert_called_once()
 
+    def test_the_reviews_of_a_batch_run_side_by_side_after_the_first(self):
+        """One at a time, a batch of ten reviews held the pipeline's jobs back for over a minute in every pass."""
+        import threading
+        server = FakeServer(self.REVIEW_CONFIG)
+        server.packets = [{'ref': f'f{i}'} for i in range(5)]
+        lock, active, peak, first_done, order = threading.Lock(), [0], [0], threading.Event(), []
+
+        def review(_server, _provider, packet):
+            with lock:
+                order.append((packet['ref'], first_done.is_set()))
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            loop.time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            first_done.set()
+            return {'outcome': 'held'}
+        with mock.patch.object(jobs, 'review_one', side_effect=review):
+            self.assertEqual(loop.run_reviews(server, self.REVIEW_CONFIG, loop.new_state()), loop.BUSY_SLEEP)
+        self.assertEqual(order[0], ('f0', False))  # the first goes alone
+        self.assertTrue(all(done for _ref, done in order[1:]))
+        self.assertEqual(peak[0], loop.REVIEW_WORKERS)  # the other four side by side
+        self.assertEqual(sorted(ref for ref, _ in order), [f'f{i}' for i in range(5)])
+
     def test_a_rate_limited_review_is_not_an_unanswered_packet(self):
         server = FakeServer(self.REVIEW_CONFIG)
         server.packets = [{'ref': 'f1'}, {'ref': 'f2'}]

@@ -8,7 +8,7 @@ import json
 import logging
 import os
 
-from django.db.models import F, Q
+from django.db.models import Case, F, IntegerField, Q, Value, When
 from django.utils import timezone
 
 from cveFeed import detection
@@ -332,9 +332,28 @@ def daily_limit():
     return limit('DETECTION_AI_PER_DAY')
 
 
+PER_RUN_MAX = 1000  # questions one run may queue: a day's limit of 48,000 still fits in the 48 runs of a day
+QUEUE_RUNS = 2  # the periodic run tops the queue up to this many runs' share of questions, never more
+
+
 def per_run_for(daily):
-    """The periodic task runs every 30 minutes: its share of the day's budget, at least one and at most 100 a run."""
-    return max(1, min(100, -(-daily // 48))) if daily else 0
+    """The periodic task runs every 30 minutes: its share of the day's budget, at least one and at most ``PER_RUN_MAX`` a run. It was at most
+    100, so any day's limit above 4,800 was never reached (48 runs of 100) whatever the setting said."""
+    return max(1, min(PER_RUN_MAX, -(-daily // 48))) if daily else 0
+
+
+def queued_questions():
+    """The authoring questions queued and not yet handed to the AI reviewer container."""
+    from cveFeed.models import AIJob
+    return AIJob.objects.filter(kind='cve_detection', dedupe__endswith=':author', status='queued').count()
+
+
+def ai_answered_last_day(now=None):
+    """The authoring and guidance questions the model answered in the last 24 hours (the answer arrived and went through validation): the real
+    pace, which ``progress`` estimates the days left from. ``ai_used_last_day`` counts the questions queued, which is what the day's limit holds."""
+    from cveFeed.models import AIJob
+    now = now or timezone.now()
+    return AIJob.objects.filter(kind='cve_detection', status='applied', finished_at__gte=now - datetime.timedelta(days=1)).count()
 
 
 def ai_used_last_day(now=None):
@@ -357,15 +376,23 @@ def progress():
     has still to read (matchable ones first), and how many it handled in the last day."""
     from django.db.models import Count, Q
     totals = CVEEntry.objects.aggregate(total=Count('id'), local=Count('id', filter=Q(local_only=True)))
+    from cveFeed import check_bank
+    bank = check_bank.bank_records()
     by_source = dict(CVEDetection.objects.exclude(strategy={}).values_list('source').annotate(n=Count('id')))
     now = timezone.now()
-    waiting = CVEDetection.objects.filter(ai_attempted_at__isnull=True).exclude(source='manual')
+    # every record the model has not written yet, its question queued or not: a queued question is not an answer (not given up ones)
+    waiting = CVEDetection.objects.filter(ai_model='', ai_failures__lt=AI_MAX_FAILURES).exclude(source='manual')
     daily = daily_limit()
     pending = waiting.count() + CVEEntry.objects.filter(detection__isnull=True).count()
+    answered = ai_answered_last_day(now)
+    # the days left at the pace the model really answered in the last day; the day's limit only when it is the slower of the two. None when
+    # the model answered nothing in the last day: no pace to estimate from.
+    pace = min(answered, daily) if daily else 0
     return {'cves': totals['total'], 'local_only': totals['local'], 'rules': by_source.get('rules', 0), 'ai': by_source.get('ai', 0),
             'manual': by_source.get('manual', 0), 'ai_pending': pending,
-            'ai_last_day': ai_used_last_day(now),
-            'daily_budget': daily, 'days_left': (-(-pending // daily) if daily else None)}
+            'bank': bank, 'bank_saving_usd': check_bank.saving_usd(bank),  # of ``ai``: written by a model elsewhere (cveFeed.check_bank)
+            'ai_last_day': ai_used_last_day(now), 'ai_answered_last_day': answered, 'ai_queued': queued_questions(),
+            'daily_budget': daily, 'days_left': (-(-pending // pace) if pending and pace else 0 if not pending else None)}
 
 
 def due_q(now, prefix=''):
@@ -513,14 +540,27 @@ def author_with_ai(ai=True, per_run=None, within_budget=True):
         return 0
     per_run = per_run_for(daily_limit()) if per_run is None else per_run
     allowed = min(per_run, ai_budget_left()) if within_budget else per_run  # an administrator's explicit "write N now" is not held to the day's budget
+    if within_budget:
+        # topped up to QUEUE_RUNS runs' share, not stacked: questions the container has not reached yet wait in the queue (and count against
+        # the day's limit) without being answered, so the next run only fills what was answered since
+        allowed = min(allowed, max(0, QUEUE_RUNS * per_run - queued_questions()))
     if allowed <= 0:
         return 0
+    from django.db.models import Exists, OuterRef
+    from cveFeed.models import CVEMatch
     now = timezone.now()
     due = due_q(now)
-    pool = CVEEntry.objects.filter(detection__isnull=False).filter(due_q(now, 'detection__')).exclude(detection__source='manual')
-    ids = list(_priority(pool).order_by('local_only', F('kev').desc(nulls_last=True), F('exploit_db').desc(nulls_last=True),
-                                        F('epss_reached').desc(nulls_last=True), F('cvss').desc(nulls_last=True), '-published_at', '-id'
-                                        ).values_list('detection__id', flat=True)[:allowed])
+    # a record from the shared check bank (cveFeed.check_bank) is already written by a model: it is never asked for again here
+    pool = (CVEEntry.objects.filter(detection__isnull=False).filter(due_q(now, 'detection__')).exclude(detection__source='manual')
+            .exclude(detection__ai_model__startswith='bank:')
+            .annotate(on_a_host=Exists(CVEMatch.objects.filter(cve_entry=OuterRef('pk')))))
+    # matchable before local-only; then a CVE attackers use (known exploited, a public exploit) or one matched to a host in any project; then
+    # known exploited, public exploit, exploit probability, score, newest
+    pool = pool.annotate(urgent=Case(When(Q(kev=True) | Q(exploit_db=True) | Q(on_a_host=True), then=Value(1)), default=Value(0),
+                                     output_field=IntegerField()))
+    ids = list(pool.order_by('local_only', '-urgent', F('kev').desc(nulls_last=True), F('exploit_db').desc(nulls_last=True),
+                             F('epss_reached').desc(nulls_last=True), F('cvss').desc(nulls_last=True), F('published_at').desc(nulls_last=True), '-id'
+                             ).values_list('detection__id', flat=True)[:allowed])
     queued = 0
     rows = {row.pk: row for row in CVEDetection.objects.filter(due, pk__in=ids).select_related('cve_entry')}
     for row in (rows[pk] for pk in ids if pk in rows):  # in priority order, so the queue answers the hottest first
