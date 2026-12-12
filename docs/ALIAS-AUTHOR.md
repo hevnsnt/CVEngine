@@ -80,3 +80,20 @@ the mapped product, with the patch level unknown: never confirmed, never fire, n
 closable like any match. A version on the observed name is never compared with the CVE's ranges through an AI mapping, whatever `match` says,
 because no rule can check that two products number their releases the same way. A name on a vendor's own service (`hosting.vendor_front`) gets
 none. The row says that the name mapping was written by AI and checked by rules, and the CVE page says the same under How cvENGINE checks it.
+
+## Storage and administration
+
+Every decision is one row of the `cveFeed_productalias` table (`ProductAlias`, migration `cveFeed` 0210), keyed by `product_hash`. The matcher
+reads only the rows that are `accepted` and `enabled` (`correlation.load_ai_aliases`): once per correlation pass, and again only when a row
+changed (a cache version moves on every save or delete), so a host costs no query for them. A row without a vendor is never read, and a name the
+hand table maps or restricts is never read from a row.
+
+A match made through a mapping is a row of source `product` with `evidence.name_mapping` set to `ai` and `evidence.alias_id` naming the row. The
+match explanation says that a name mapping written by AI and checked by rules reads the scanned name as the CVE's product, and the CVE page says
+the same under How cvENGINE checks it. Disabling a mapping closes its open rows on the next pass, as the product being gone does; a row a person
+already worked (fixed, false positive, accepted risk) keeps its status.
+
+Settings, AI model shows how many mappings are in use, held and refused, and lists the newest held and refused ones with their reasons. An
+administrator approves a held mapping, edits a mapping's names or disables one under Administration, Product name mappings (the Django
+administration at `/admin/cveFeed/productalias/`); the person's name is kept on the row, an edited row's source becomes `admin`, and the
+matcher reads the change on its next pass.

@@ -3327,3 +3327,52 @@ class WatchdogState(models.Model):
 
     def __str__(self):
         return f"watchdog {self.rule}: {self.status}"
+
+
+class ProductAlias(models.Model):
+    """A product name mapping written by the AI model and checked by rules (``cveFeed.alias_author``, docs/ALIAS-AUTHOR.md): the names a scan
+    reports (``aliases``) for one CVE product name (``vendor``, ``product``) that no hand rule reaches. Only an ``accepted`` and ``enabled`` row is
+    read by the matcher (``correlation.load_ai_aliases``), beside ``data/product_aliases.json``, which wins on any conflict. A held row waits for an
+    administrator; a rejected one keeps its reasons. Public product names only: no host, address or project is ever stored here."""
+
+    STATUSES = ('accepted', 'held', 'rejected', 'redundant', 'no_alias', 'windows_path', 'queued', 'failed')
+    SOURCES = ('ai', 'bank', 'admin')
+
+    vendor = models.CharField(max_length=200, blank=True, default='')
+    product = models.CharField(max_length=255)
+    product_hash = models.CharField(max_length=64, unique=True)  # alias_author.product_hash(vendor, product)
+    status = models.CharField(max_length=16, default='queued', db_index=True)
+    reasons = models.JSONField(default=list, blank=True)  # why it was refused or held, in plain words
+    aliases = models.JSONField(default=list, blank=True)  # [{'name', 'token', 'kind', 'match', 'why'}]
+    dropped = models.JSONField(default=list, blank=True)  # [{'name', 'reason'}]: names left out of the answer
+    confidence = models.FloatField(default=0.0)
+    hosts = models.IntegerField(default=0)  # hosts of this server's inventory the names reached when decided
+    source = models.CharField(max_length=8, default='ai')
+    model = models.CharField(max_length=200, blank=True, default='')
+    prompt_version = models.CharField(max_length=32, blank=True, default='')
+    enabled = models.BooleanField(default=True)  # an administrator's switch: a disabled row is never read by the matcher
+    edited_by = models.CharField(max_length=150, blank=True, default='')  # the administrator who last approved, edited or disabled it
+    cves = models.IntegerField(default=0)  # CVEs naming the product when it was asked (KEV and last 30 days below)
+    kev = models.IntegerField(default=0)
+    recent = models.IntegerField(default=0)
+    attempts = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'product name mapping'
+        indexes = [models.Index(fields=['status', 'enabled'], name='productalias_status_idx')]
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from cveFeed import correlation
+        correlation.ai_aliases_changed()
+
+    def __str__(self):
+        return f"{self.vendor} {self.product}: {self.status}"
+
+
+@receiver(post_delete, sender=ProductAlias)
+def _product_alias_deleted(sender, instance, **kwargs):
+    from cveFeed import correlation
+    correlation.ai_aliases_changed()

@@ -468,6 +468,69 @@ def load_aliases(path=ALIASES_FILE):
 load_aliases()
 
 
+# Product name mappings written by the AI model and accepted by the rules of ``cveFeed.alias_author`` (the ProductAlias table, docs/ALIAS-AUTHOR.md),
+# read beside the hand table, which wins: a name the hand table maps or restricts is never read from here. Loaded once per correlation pass
+# (``load_ai_aliases``) and only when a row changed (``ai_aliases_changed`` moves a cache version), so a host costs no query for them. Only
+# ``_ai_alias_rows`` reads them: a mapped name gives likely rows with the patch level unknown, never a version compared with a range.
+AI_ALIASES = {}  # tech token -> {product token: (vendor tokens, ProductAlias id, product name)}
+AI_ALIAS_VERSION_KEY = "cvengine:ai_alias_version"
+AI_ALIAS_CONFIDENCE = 0.4  # the version-unknown floor, as for a vendor-built product seen without a version
+_AI_STATE = {"version": None}
+
+
+def ai_aliases_changed():
+    """A ProductAlias row was written or removed: every process reads the table again on its next pass."""
+    import uuid
+
+    from django.core.cache import cache
+    try:
+        cache.set(AI_ALIAS_VERSION_KEY, uuid.uuid4().hex, None)
+    except Exception:  # noqa: BLE001 - no cache: this process reads again below, the others within a minute (``load_ai_aliases``)
+        logger.warning("the name mapping version could not be written to the cache")
+    _AI_STATE["version"] = None
+
+
+def ai_alias_table(rows):
+    """``AI_ALIASES`` built from ``(id, vendor, product, aliases)`` rows, the hand table winning on any name it maps or restricts."""
+    table = {}
+    for pk, vendor, product, aliases in rows:
+        product_token = _norm(product, True)
+        vendors = _vendor_tokens([vendor])
+        if len(product_token) < _MIN_TOKEN or not vendors:
+            continue
+        for alias in aliases or ():
+            token = _norm((alias or {}).get("name") if isinstance(alias, dict) else "")
+            if len(token) < _MIN_TOKEN or token in PRODUCT_ALIASES or token in NAME_VENDORS or token == product_token:
+                continue
+            table.setdefault(token, {})[product_token] = (vendors, pk, str(product)[:255])
+    return table
+
+
+def load_ai_aliases(force=False):
+    """Read the accepted and enabled name mappings into ``AI_ALIASES`` when the version moved (one cache read; one query when it moved).
+    Without a cache the table is read again at most once a minute."""
+    import time
+    import uuid
+
+    from django.core.cache import cache
+    try:
+        version = cache.get(AI_ALIAS_VERSION_KEY)
+        if version is None:
+            cache.add(AI_ALIAS_VERSION_KEY, uuid.uuid4().hex, None)
+            version = cache.get(AI_ALIAS_VERSION_KEY) or "none"
+    except Exception:  # noqa: BLE001 - no cache
+        version = f"minute-{int(time.monotonic() // 60)}"
+    if not force and _AI_STATE["version"] == version:
+        return AI_ALIASES
+    from cveFeed.models import ProductAlias
+    rows = ProductAlias.objects.filter(status="accepted", enabled=True).values_list("id", "vendor", "product", "aliases")
+    table = ai_alias_table(rows)
+    AI_ALIASES.clear()
+    AI_ALIASES.update(table)
+    _AI_STATE["version"] = version
+    return AI_ALIASES
+
+
 def parse_cpe(cpe):
     """'cpe:/a:apache:http_server:2.4.52' (2.2) or 'cpe:2.3:a:apache:http_server:2.4.52:...' -> (vendor, product,
     version) with vendor/product normalized like the index tokens; None for an OS/hardware CPE or an unparseable one."""
@@ -1643,6 +1706,8 @@ def _record_matches(subdomain, name, version, token, source, product_index,
     ver = parse_version(version)
     if match_policy.is_os_sighting(name, cpe):
         return 0  # an operating system fingerprint is decided by the host's own report, not by its name
+    if unversioned is not None and token in AI_ALIASES:
+        unversioned.setdefault("ai", {}).setdefault(token, (name, source, evidence or {}))  # a name an AI mapping reads (``_ai_alias_rows``)
     if ver is None:
         # A product seen without a version is a lead (match_policy.unversioned_products), never a match: naming a product says nothing
         # about which of its advisories apply.
@@ -1758,6 +1823,62 @@ def _unversioned_rows(subdomain, unversioned, product_index, cve_by_id, rows, sc
             "distro_status": distro_lib.NO_DATA, "distro_fixed_version": "",
             "evidence": {**seen['evidence'], "seen_as": seen['name'][:120], "seen_source": seen['source'], "raw_version": "",
                          match_policy.UNVERSIONED_FLAG: True, match_policy.PATCH_FLAG: True, "note": unversioned_note(seen['name'][:120])},
+        })
+    return len(hits)
+
+
+def ai_alias_note(seen, product):
+    """The plain sentences a likely row through an AI name mapping says (``evidence.note``)."""
+    return (f"Seen as {seen}, which a name mapping written by AI and checked by rules reads as {product}; the version cannot be read from "
+            "outside, so check the installed update against the advisory.")
+
+
+def _ai_item_hits(item, product_token, vendors):
+    """Whether one affected entry is the mapped product: its own product token, or a longer name of it when the entry names the mapping's vendor."""
+    if not isinstance(item, dict) or not _vendor_ok(item, *vendors):
+        return False
+    tokens = affected_product_tokens(item)
+    if not _real_vendor(item) and tokens & AMBIGUOUS_PRODUCTS:
+        return False
+    return product_token in tokens or (bool(_real_vendor(item)) and any(name_matches_token(product_token, t) for t in tokens))
+
+
+def _ai_alias_rows(subdomain, unversioned, product_index, cve_by_id, rows, scan_history=None, min_confidence=0.0):
+    """Append a likely row for each KEV or critical CVE (``match_policy.unversioned_cve``) of a product an AI name mapping reads a name of
+    this host as (``unversioned['ai']``, filled by ``_record_matches``): patch level unknown, whatever version the name showed, never a version in
+    range. None for a CVE the host already has a row of, one a version read on the host decided, a local-only CVE, below ``min_confidence``, or on a
+    name of a vendor's own service (``hosting.vendor_front``). Returns how many."""
+    seen = unversioned.get("ai") or {}
+    if not seen or AI_ALIAS_CONFIDENCE < min_confidence:
+        return 0
+    taken = {r["cve_entry_id"] for r in rows if r.get("subdomain_id") == subdomain.id} | unversioned.get("decided", set())
+    hits = []
+    for token in sorted(seen):
+        name, source, evidence = seen[token]
+        for product_token, (vendors, alias_id, product) in sorted(AI_ALIASES.get(token, {}).items()):
+            for cid in sorted(set(product_index.get(product_token, ())) | _fuzzy_ids(product_token, product_index)):
+                cve = cve_by_id.get(cid)
+                if cid in taken or cve is None or getattr(cve, "local_only", False) or not match_policy.unversioned_cve(cve):
+                    continue
+                item = next((it for it in cve.affected or () if _ai_item_hits(it, product_token, vendors)), None)
+                if item is None:
+                    continue
+                taken.add(cid)
+                hits.append((name, source, evidence, cve, str(item.get("product") or product), alias_id))
+    if not hits:
+        return 0
+    from cveFeed import hosting
+    if hosting.vendor_front(subdomain)[0]:
+        return 0  # read once per host, only when there is a row to add
+    for name, source, evidence, cve, matched_product, alias_id in hits:
+        rows.append({
+            "cve_entry_id": cve.id, "subdomain_id": subdomain.id, "source": UNVERSIONED_SOURCE,
+            "matched_product": matched_product[:255], "matched_version": "", "version_in_range": None, "confidence": AI_ALIAS_CONFIDENCE,
+            "scan_history_id": scan_history.id if scan_history else subdomain.scan_history_id,
+            "distro_status": distro_lib.NO_DATA, "distro_fixed_version": "",
+            "evidence": {**{k: v for k, v in evidence.items() if k != "raw_version"}, "seen_as": name[:120], "seen_source": source,
+                         "raw_version": "", match_policy.UNVERSIONED_FLAG: True, match_policy.PATCH_FLAG: True, "name_mapping": "ai",
+                         "alias_id": alias_id, "note": ai_alias_note(name[:120], matched_product[:120])},
         })
     return len(hits)
 
@@ -2455,6 +2576,8 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     """
     rows = [] if rows is None else rows
     fix_lookup = fix_lookup or DbFixLookup()
+    if _AI_STATE["version"] is None:
+        load_ai_aliases()  # a caller that is not a pass (correlate_subdomains loads them once per pass)
     unversioned = {'pending': [], 'versioned': set(), 'decided': set()}  # a vendor-built product seen without a version (``_unversioned_rows``)
 
     # Technology fingerprints (httpx tech-detect). A version of a one-core product the evidence disproves (jQuery's number read as
@@ -2567,6 +2690,8 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     windows_builds.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     # Last: a vendor-built product seen without a version, for a KEV or critical CVE no reading above matched (``_unversioned_rows``).
     _unversioned_rows(subdomain, unversioned, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
+    # Then a name an AI name mapping reads as a CVE's product (``_ai_alias_rows``), for a KEV or critical CVE nothing above matched.
+    _ai_alias_rows(subdomain, unversioned, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     return rows
 
 
@@ -2591,6 +2716,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     from itertools import islice
 
     from cveFeed import source_versions, version_sources
+    load_ai_aliases()  # the accepted name mappings, once per pass
     walk = iter(subdomains)
     while True:
         chunk = list(islice(walk, batch))
@@ -2813,11 +2939,13 @@ def local_pool():
 
 
 def _index_hit(token, product_index):
-    """Whether any product of the index can be ``token``: by name, or by an alias (nmap's "Apache httpd" is the advisory's "HTTP Server")."""
+    """Whether any product of the index can be ``token``: by name, or by an alias (nmap's "Apache httpd" is the advisory's "HTTP Server"), or by
+    an accepted AI name mapping (``AI_ALIASES``)."""
     return (any(name_matches_token(token, product_token) for product_token in _candidate_tokens(token, product_index))
             or any(alias in product_index or (ALIAS_VENDORS.get((token, alias)) and _fuzzy_ids(alias, product_index))
                    for alias in PRODUCT_ALIASES.get(token, ()))
-            or any(_fuzzy_ids(rest, product_index) for _lead, rest in _vendor_led(token)))
+            or any(_fuzzy_ids(rest, product_index) for _lead, rest in _vendor_led(token))
+            or any(product_token in product_index or _fuzzy_ids(product_token, product_index) for product_token in AI_ALIASES.get(token, ())))
 
 
 def names_rules_touch(name, product_index, cpe="", source="tech"):
@@ -2883,6 +3011,7 @@ def candidate_subdomains(product_index, base=None):
     from cveFeed.models import CVEMatch
     from startScan.models import IpAddress, Port, Subdomain, Technology
 
+    load_ai_aliases()  # a name only an accepted AI name mapping reads still makes its host a candidate (``_index_hit``)
     tech_ids, tokens = [], {}
     for tech_id, stored in Technology.objects.values_list("id", "name").iterator():
         token = _norm(tech_name(split_name_version(stored)[0]))

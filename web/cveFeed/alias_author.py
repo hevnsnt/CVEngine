@@ -394,3 +394,32 @@ def accept(proposal, vendor, product, vocab, hosts=None, max_hosts=MAX_HOSTS, mi
     if held:
         return Verdict(HELD, held, kept, dropped, confidence, reach)
     return Verdict(ACCEPTED, [], kept, dropped, confidence, reach)
+
+
+# ------------------------------------------------------------------------------------------------------------------ Settings summary
+
+LISTED = 10  # held and refused mappings listed on Settings, newest first
+
+
+def settings_summary():
+    """What Settings, AI model shows: the count of mappings by status, and the newest held and refused ones with their reasons (two queries)."""
+    from django.db.models import Count
+
+    from cveFeed.models import ProductAlias
+    counts = dict(ProductAlias.objects.values_list('status').annotate(n=Count('id')).values_list('status', 'n'))
+    listed = []
+    for row in ProductAlias.objects.filter(status__in=(HELD, REJECTED)).order_by('-updated_at').values(
+            'id', 'vendor', 'product', 'status', 'reasons', 'aliases')[:LISTED]:
+        listed.append({'id': row['id'], 'vendor': row['vendor'][:80], 'product': row['product'][:160], 'status': row['status'],
+                       'reason': '; '.join(str(r)[:200] for r in (row['reasons'] or [])[:3]),
+                       'names': [str(a.get('name') or '')[:80] for a in (row['aliases'] or [])[:4] if isinstance(a, dict)]})
+    return {'counts': {k: counts.get(k, 0) for k in STATUSES}, 'listed': listed,
+            'line': summary_line(counts)}
+
+
+def summary_line(counts):
+    accepted, held, refused = counts.get(ACCEPTED, 0), counts.get(HELD, 0), counts.get(REJECTED, 0)
+    if not any(counts.values()):
+        return 'No product name mapping has been written by the model yet.'
+    return (f'Product name mappings written by AI, checked by rules: {accepted} in use, {held} held for a person, {refused} refused. '
+            'An administrator approves, edits or disables one under Administration, Product name mappings.')
