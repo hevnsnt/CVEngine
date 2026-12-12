@@ -63,13 +63,21 @@ def product_hash(vendor, product):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
+_WINDOWS_LINE = re.compile(r'^(?:microsoft)?windows(?:server(?:20\d\d|version\d|\d)|(?:7|8|81|10|11|rt)(?:version|for|$|\d))')
+
+
 def windows_release(product, vendor=''):
     """The ``data/windows_builds.json`` entry a CVE product name names (a Windows release line), or None. A record of another vendor never
     names a Windows release."""
     from cveFeed import windows_builds
     if vendor and 'microsoft' not in str(vendor).lower():
         return None
-    return windows_builds.release_named(product)
+    entry = windows_builds.release_named(product)
+    if entry is None and _WINDOWS_LINE.match(windows_builds.name_key(product)):
+        # a release line the table does not list yet ("Windows 11 Version 26H1"): still the Windows path's, once data/windows_builds.json names
+        # its build; a name mapping could only point it at a family name, which the Windows path reads better
+        return {'name': str(product)[:120], 'build': '', 'line': 'unlisted'}
+    return entry
 
 
 # ----------------------------------------------------------------------------------------------------------------- the vocabulary
