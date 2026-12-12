@@ -15,6 +15,12 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.4': [
+        # CHANGELOG v1.5.4, Added: "**Servers import the shared check bank instead of paying to write the same records again.**"
+        {'text': 'Servers now share the detection records AI already wrote, so a new server starts with thousands of CVE checks in place.', 'link': ''},
+        # CHANGELOG v1.5.4, Fixed: "**CVE guidance written by the model now reaches its daily limit.**"
+        {'text': 'AI background work now gets a fair share of the queue, so CVE guidance keeps up with its daily limit.', 'link': ''},
+    ],
     '1.5.3.4': [
         # CHANGELOG v1.5.3.4, Fixed: "**Every threat and match names its CVE, every host is a link, and a likely match can be closed.**"
         {'text': 'Each threat now lists its CVEs one by one, and every host name and address opens that host\'s page.', 'link': 'overview'},

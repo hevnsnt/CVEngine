@@ -2,7 +2,14 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.4 (2026-12-12)
+
+### Highlights
+
+- **Servers share the detection records AI already wrote.** Once a day a server fetches the published check bank, a file of AI written detection records for thousands of CVEs, and fills every CVE it has no record for, so a new server starts with those checks and guidance already written instead of paying its own model to write them again. Every line is validated exactly like a model answer and scanned with the server's own scrub, a record a person or the server's own model wrote always wins, and `CVENGINE_CHECK_BANK=0` switches the fetch off.
+- **Settings shows what the bank saved.** Settings > AI model counts the imported records and, when the model has a price, about how much they saved; the CVE page says when its record came from the bank.
+- **CVE guidance keeps pace with its daily limit.** AI background work gets a fair share of the queue next to triage, the AI reviewer runs eight jobs side by side, and the days left shown in Settings use the pace the model really answered at. The money budgets stay hard stops.
+- **Newest dependencies.** The server image runs CPython 3.14.11, the AI reviewer is on the newest Python 3.14 base image, and the optional Tailscale sidecar moves to 1.106.5.
 
 ### Added
 
