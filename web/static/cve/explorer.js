@@ -176,6 +176,7 @@ function coverageView(c) {
     c.needs.forEach((n) => ul.append(el("li", "", n)));
     kids.push(ul);
   }
+  if (c.no_template) kids.push(el("p", "note", c.no_template));
   if (c.drafted) {
     const when = c.drafted.at ? ` on ${fmtDay(c.drafted.at)}` : "";
     kids.push(el("p", "note", `Last AI-written check${when}: ${c.drafted.status}${c.drafted.reason ? ` (${c.drafted.reason})` : ""}.`));

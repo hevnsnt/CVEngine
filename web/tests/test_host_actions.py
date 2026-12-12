@@ -316,6 +316,14 @@ class DraftTests(Fixture):
         with mock.patch('cveFeed.validation.resolve_template', return_value=('', '')):
             self.assertNotIn('draft_check', self.offered())
 
+    def test_a_cve_whose_record_reads_only_a_version_is_not_offered_a_draft(self):
+        from cveFeed.models import CVEDetection
+        CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy={
+            'remote_checks': [{'kind': 'version_banner', 'confidence': 'low', 'params': {'product': 'BIG-IP'}}],
+            'validation': {'remote_determinable': 'partial'}})
+        with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')):
+            self.assertNotIn('draft_check', self.offered())
+
     def test_the_generators_own_budget_refuses_and_nothing_is_queued(self):
         from cveFeed import templategen
         with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'none')), \

@@ -1070,6 +1070,25 @@ def validation_profile(strategy, cvss_vector=''):
     return out
 
 
+# A remote check that sends a request whose answer an affected host changes (a template, a request, a script). A record with none of these reads
+# only what a host announces (a banner, a header, a fingerprint), and an AI scan template cannot test that either: every such draft was
+# refused at its fixture, because the CVE data does not say what an affected host shows.
+BEHAVIOR_KINDS = ('nuclei_template', 'http_probe', 'nse_script')
+
+
+def banner_only(strategy):
+    """True when a detection record's only check from outside is a version read (``version_banner``): its ``remote_determinable`` is
+    partial or no and no remote check sends a request (``BEHAVIOR_KINDS``). For such a CVE a version match is the check, so no scan template
+    is drafted for it. A record that names no remote check at all, or none yet, is not banner only."""
+    if not isinstance(strategy, dict):
+        return False
+    profile = strategy.get('validation')
+    if not isinstance(profile, dict) or profile.get('remote_determinable') not in ('partial', 'no'):
+        return False
+    kinds = {c.get('kind') for c in (strategy.get('remote_checks') or []) if isinstance(c, dict)}
+    return 'version_banner' in kinds and not kinds & set(BEHAVIOR_KINDS)
+
+
 def banner_reading(check):
     """How a ``version_banner`` check is read, from the class of its product, whoever wrote it (an older rules record or a model's check is
     rendered by the same class rules as a new one): ``script`` (a client-side library, its packaging such as ``components/jquery`` or
