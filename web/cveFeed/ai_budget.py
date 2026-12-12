@@ -41,7 +41,7 @@ CEILING = {'input': Decimal('15'), 'output': Decimal('75'), 'cache_read': Decima
 CHECK_SHARE_ENV = 'CVENGINE_AI_CHECK_WRITING_SHARE'
 CHECK_SHARE_DEFAULT = 15
 CHECK_SHARE_MAX = 50             # finding review and triage keep at least half of the day between them
-CHECK_WRITING_KINDS = ('cve_detection', 'template_generation')  # AIJob kinds, and the AIUsage stages they record
+CHECK_WRITING_KINDS = ('cve_detection', 'template_generation', 'alias_mapping')  # AIJob kinds, and the AIUsage stages they record
 RELEASE_HOUR = 20                # UTC: from this hour the part of the reserve not used today flows back to the other stages
 
 _lock = threading.Lock()

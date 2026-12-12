@@ -178,6 +178,7 @@ Which stages go through the queue in this release:
 | Triage of every finding (CVE matches, scanner, route and hygiene findings) | `triage` | `finding_triage`, `finding_triage_repair` |
 | Local-check suggestions for a match no external check can settle | `local_checks` | `local_check_suggestion` |
 | Detection records and CVE guidance (the periodic authoring, Write guidance now, and an administrator's guidance through `update_cve_detection`) | `cve_detection` | `cve_detection` |
+| Product name mappings (the names a scan reports for one CVE product name, checked by the rules of docs/ALIAS-AUTHOR.md) | `alias_mapping` | `alias_mapping` |
 | The auto-tuner's advisor (its answer is judged by the next round, against the range in force then) | `autotune_advice` | `autotune_advisor` |
 | The RDP login-screen reading (the screenshot travels in the job, at most 4 MB) | `rdp_screenshot` | `rdp_screenshot` |
 | Nuclei template drafts for a CVE with no installed template (gated when they land, never run on a host) | `template_generation` | `template_generation` |
@@ -384,6 +385,7 @@ The high-volume stages run on the **bulk model** (`bulk_model` in `GET`/`PUT /cv
 | `finding_triage`, `finding_triage_repair` | bulk |
 | `validation_plan` | bulk |
 | `cve_detection` | bulk |
+| `alias_mapping` | bulk |
 | `nuclei_targeting` | bulk (unless a Nuclei model is chosen) |
 | `finding_review` | bulk (unless a finding review model is chosen) |
 | `host_review`, `host_review_repair` | main |

@@ -164,7 +164,7 @@ AGENT_ONLY_VALUES = {'updates': {'mode': ('manual',)}}
 # Fields an agent may send only with the value they have now (read-only for an agent): where an install updates from decides what the Update button installs.
 AGENT_READ_ONLY_FIELDS = {'updates': ('repo', 'branch')}
 # Numbers of an entry's body that cost money or work: an agent may only lower them. {entry: {field: how the current number is read}}
-AGENT_LOWER_ONLY = {'ai': ('plan_daily_total', 'plan_daily_per_project', 'cve_guidance_daily', 'auto_fire_max_scans'), 'reviewer': ('review_daily_max',)}
+AGENT_LOWER_ONLY = {'ai': ('plan_daily_total', 'plan_daily_per_project', 'cve_guidance_daily', 'alias_names_per_day', 'auto_fire_max_scans'), 'reviewer': ('review_daily_max',)}
 # Dollar budgets an agent may only tighten: {entry: fields}. The limit in force (``ai_budget.limits``: the saved one, else the environment's, else none) is what a
 # new amount is compared with. No limit means unlimited, so any amount is a lowering; an amount above the limit in force is refused, and so is clearing a saved
 # amount (empty or null), which falls back to the environment's limit or to none at all.

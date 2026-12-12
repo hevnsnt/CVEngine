@@ -202,6 +202,7 @@ def ai_get(request):
            'has_key': bool(cfg.api_key), 'auto_fire': cfg.auto_fire,
            'auto_fire_max_scans': cfg.auto_fire_max_scans, 'plan_daily_total': cfg.plan_daily_total,
            'plan_daily_per_project': cfg.plan_daily_per_project, 'cve_guidance_daily': cfg.cve_guidance_daily,
+           'alias_names_per_day': cfg.alias_names_per_day,
            'cve_guidance': _guidance_progress(), 'name_mappings': _name_mappings(), 'default_models': DEFAULT_MODELS, 'nuclei_model': cfg.nuclei_model,
            'nuclei_model_in_force': _nuclei_in_force(cfg),
            'providers': [p for p, _ in AIProviderSettings.PROVIDER_CHOICES]}
@@ -332,6 +333,15 @@ def ai_put(request):
         if share is None and not (raw is None or (isinstance(raw, str) and not raw.strip())):
             raise SettingsError(400, f'check_writing_share must be a whole percent from 0 to {ai_budget.CHECK_SHARE_MAX}, or empty for the default')
         cfg.check_writing_share = share
+    if 'alias_names_per_day' in data:
+        from cveFeed import alias_author
+        try:
+            value = int(data['alias_names_per_day'])
+        except (TypeError, ValueError):
+            raise SettingsError(400, 'alias_names_per_day must be a number')
+        if not 0 <= value <= alias_author.DAILY_MAX:
+            raise SettingsError(400, f'alias_names_per_day must be between 0 and {alias_author.DAILY_MAX}')
+        cfg.alias_names_per_day = value
     for key in ('plan_daily_total', 'plan_daily_per_project', 'cve_guidance_daily'):
         if key in data:
             try:

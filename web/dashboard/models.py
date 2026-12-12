@@ -104,6 +104,8 @@ class AIProviderSettings(models.Model):
 	daily_budget_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 	# percent of the daily dollars and of each AI hand-out reserved for writing checks (cveFeed.ai_budget.check_share); empty: the .env value, else 15
 	check_writing_share = models.PositiveSmallIntegerField(null=True, blank=True)
+	# CVE product names the model is asked to map a day (cveFeed.alias_author, docs/ALIAS-AUTHOR.md); 0 turns the name mapping author off
+	alias_names_per_day = models.PositiveIntegerField(default=300, db_default=300)
 	verified_at = models.DateTimeField(null=True, blank=True)
 	verified_provider = models.CharField(max_length=32, blank=True, default='')
 	verified_model = models.CharField(max_length=200, blank=True, default='')

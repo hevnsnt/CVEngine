@@ -126,6 +126,10 @@ class AcceptTests(SimpleTestCase):
                 verdict = A.accept(proposal(product, ('Microsoft IIS httpd', 'http_server', 'Microsoft', 'product_only'), vendor='Microsoft'),
                                    'Microsoft', product, self.vocab)
                 self.assertEqual(verdict.status, A.WINDOWS_PATH)
+        for product in ('Windows 11 version 26H1', 'Windows Server 2028', 'Windows Server version 23H2'):  # lines the release table does not list yet
+            self.assertIsNotNone(A.windows_release(product, 'Microsoft'), product)
+        for product in ('Windows Admin Center', 'Windows SMB Server', 'Windows Defender', 'Microsoft Exchange Server 2019'):
+            self.assertIsNone(A.windows_release(product, 'Microsoft'), product)
         self.assertIsNone(A.windows_release('Windows Server 2019', 'Acme'))
         self.assertIsNone(A.windows_release('Exchange Server 2019', 'Microsoft'))
 
