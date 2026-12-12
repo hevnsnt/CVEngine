@@ -1307,9 +1307,22 @@ def _kind_alert(stuck):
         AdminAlert.objects.filter(pk=open_.pk).update(detail=detail + '. Auto-tuning did not pause it, because that would leave the work nowhere to go. Look at that Sentinel, or bring another one online.', last_seen=now)
 
 
+def _refused_on_several(since):
+    """``{(kind, error)}`` of the refusals (an error starting ``refused:``) that more than one Sentinel gave for the same kind since ``since``. A
+    Sentinel refuses a task whose content its own rules do not allow (a template with a key its allowlist does not know); when the others
+    refuse the same task the same way, the refusal is about the task, and pausing the kind on one Sentinel after another only stops the
+    kind's other work (the template checks AI drafts need) while the same task keeps coming back."""
+    from agentapi.models import SentinelTask
+    from django.db.models import Count
+    rows = (SentinelTask.objects.filter(finished_at__gte=since, status='failed', error__startswith='refused:').values('kind', 'error')
+            .annotate(sentinels=Count('agent', distinct=True)).filter(sentinels__gt=1).values_list('kind', 'error'))
+    return set(rows)
+
+
 def pause_failing_kinds(mode, now_dt):
     """The knob for ``Sentinel kind pause``: a task kind that failed ``PAUSE_FAILURES`` times on one Sentinel and finished none there in the last
-    ``PAUSE_WINDOW_HOURS`` (counted from the end of that Sentinel's last pause of the kind, so a pause is never repeated on the failures that caused it) is paused
+    ``PAUSE_WINDOW_HOURS`` (counted from the end of that Sentinel's last pause of the kind, so a pause is never repeated on the failures that caused it; a refusal
+    other Sentinels gave too is the task's, not the Sentinel's, and is not counted: ``_refused_on_several``) is paused
     on that Sentinel for 2 hours, 4 on the second pause within a day, then 6: ``sentinel_policy.pause`` records an expiry, so the pause always ends by itself, and
     refuses when two other kinds are paused already or when this is the last Sentinel that can run the kind. Only in mode Auto (in Suggest nothing is paused: a
     pause is not a number a person can apply with a click). Each pause is a ``TuningDecision`` (setting ``sentinel_pause:<kind>``, ``phase='pause'``, the new
@@ -1319,6 +1332,7 @@ def pause_failing_kinds(mode, now_dt):
     if mode != 'auto':
         return []
     made, stuck = [], []
+    refused_everywhere = _refused_on_several(now_dt - timedelta(hours=PAUSE_WINDOW_HOURS))
     for agent in Agent.objects.filter(kind='scanner', status='active'):
         stored = ((agent.managed_settings or {}).get('pauses') or {}).get('value') or {}
         active = sentinel_policy.active_pauses(agent, now_dt)
@@ -1326,8 +1340,10 @@ def pause_failing_kinds(mode, now_dt):
         # the tasks this Sentinel finished in the window, read once (each kind's own start is never earlier than the window), where every kind
         # took two or three queries of its own
         finished = {}
-        for kind, status, at in (SentinelTask.objects.filter(agent=agent, finished_at__gte=window, status__in=('done', 'failed'))
-                                 .values_list('kind', 'status', 'finished_at')):
+        for kind, status, at, error in (SentinelTask.objects.filter(agent=agent, finished_at__gte=window, status__in=('done', 'failed'))
+                                        .values_list('kind', 'status', 'finished_at', 'error')):
+            if status == 'failed' and (kind, error) in refused_everywhere:
+                continue  # the task's own content was refused, as every other Sentinel refuses it: no fault of this Sentinel
             finished.setdefault(kind, []).append((status, at))
         for kind in SentinelTask.KINDS:
             if kind in active:
