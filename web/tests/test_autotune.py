@@ -698,7 +698,9 @@ class RunTests(Isolated, TestCase):
         self.assertNotIn('secret-host', seen['user'])
         self.assertIn('work_depth', seen['user'])
         self.assertNotIn('heavy.', seen['user'])  # no scanner kind is offered: none runs on the server
-        self.assertNotIn('triage_max_per_day', seen['user'])  # an AI spend cap is never offered
+        self.assertNotIn('"triage_max_per_day"', seen['user'])  # an AI spend cap is never offered as a setting to raise
+        offered = json.loads(seen['user'].split('>>>\n', 1)[1].rsplit('\n<<<', 1)[0])['settings']
+        self.assertLessEqual(offered['ai:cap:triage_max_per_day']['you_may_choose_to'], 2000)  # only lowered, never above the limit set
         self.assertNotIn('work_depth', [c['setting'] for c in summary['changes']])  # the advisor held it
         self.assertEqual(summary['advisor']['accepted'], 1)
         self.assertTrue(any('not offered' in r for r in summary['advisor']['refused']))

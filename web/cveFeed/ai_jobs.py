@@ -303,12 +303,19 @@ def _check_slots(limit, share):
     return whole + ((n + 1) * part // 100 - n * part // 100)
 
 
-def _bulk_slots(limit):
-    """How many of a hand-out of ``limit`` jobs are kept for bulk work (``BULK_PRIORITY``) that has waited: one in ``BULK_SHARE``. A hand-out
-    smaller than that gets its bulk slot on one hand-out in ``BULK_SHARE``, so a rate limited container that asks for one job at a time still
+def _bulk_slots(limit, share=None):
+    """How many of a hand-out of ``limit`` jobs are kept for bulk work (``BULK_PRIORITY``) that has waited: ``share`` percent of it
+    (``ai_levers.bulk_share``: 25, one in ``BULK_SHARE``, unless the auto-tuning advisor moved it within 10 to 50 or the environment pins it). A
+    part of a slot is served on that share of the hand-outs, spread evenly, so a rate limited container that asks for one job at a time still
     serves bulk work."""
-    whole, part = divmod(max(0, int(limit)), BULK_SHARE)
-    return whole + (1 if part and next(_small_handouts) % BULK_SHARE < part else 0)
+    if share is None:
+        from cveFeed import ai_levers
+        share = ai_levers.bulk_share()
+    whole, part = divmod(max(0, int(limit)) * max(0, int(share)), 100)
+    if not part:
+        return whole
+    n = next(_small_handouts)
+    return whole + ((n + 1) * part // 100 - n * part // 100)
 
 
 def next_jobs(limit=8, now=None):
