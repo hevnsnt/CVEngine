@@ -459,11 +459,15 @@ def approved_template(path, cve_id=None):
 
 
 def resolve_template(cve_id):
-    """Choose only a currently approved, read-only and destination-bound template."""
-    from cveFeed import templategen
+    """Choose only a currently approved, read-only and destination-bound template. An installed template the Sentinels refused for its content in
+    the last days (``refused_templates``) is skipped: sending it to the next host is refused the same way."""
+    from cveFeed import refused_templates, templategen
     reason = 'no template covers this CVE'
     for path in templategen.find_existing_template(cve_id):
         _text, reason = approved_template(path, cve_id)
+        if not reason and templategen.installed_relative(path) is not None and refused_templates.refused(template_fingerprint(path)):
+            reason = refused_templates.SKIP_REASON
+            continue
         if not reason:
             return path, ''
     return '', reason
