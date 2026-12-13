@@ -1319,20 +1319,39 @@ def _refused_on_several(since):
     return set(rows)
 
 
+def _refused_repeatedly(since):
+    """``{(kind, error, template hash)}`` of the content refusals (``refused_templates.CONTENT_PREFIX``) of one template that came back more than once
+    since ``since``, from any Sentinel. The Sentinel refused the template's bytes, not the host, so the same template sent again is refused again:
+    the repeated task is the cause, and the kind's other work must keep running (with a single Sentinel, ``_refused_on_several`` never sees it)."""
+    from agentapi.models import SentinelTask
+    from django.db.models import Count
+    from django.db.models.fields.json import KT
+
+    from cveFeed import refused_templates
+    rows = (SentinelTask.objects.filter(finished_at__gte=since, status='failed', error__startswith=refused_templates.CONTENT_PREFIX)
+            .annotate(sha=KT('target__template_sha256')).values('kind', 'error', 'sha').annotate(n=Count('id')).filter(n__gt=1)
+            .values_list('kind', 'error', 'sha'))
+    return {(kind, error, sha) for kind, error, sha in rows if sha}
+
+
 def pause_failing_kinds(mode, now_dt):
     """The knob for ``Sentinel kind pause``: a task kind that failed ``PAUSE_FAILURES`` times on one Sentinel and finished none there in the last
     ``PAUSE_WINDOW_HOURS`` (counted from the end of that Sentinel's last pause of the kind, so a pause is never repeated on the failures that caused it; a refusal
-    other Sentinels gave too is the task's, not the Sentinel's, and is not counted: ``_refused_on_several``) is paused
+    other Sentinels gave too, or a content refusal of one template that came back more than once, is the task's, not the Sentinel's, and is not
+    counted: ``_refused_on_several``, ``_refused_repeatedly``) is paused
     on that Sentinel for 2 hours, 4 on the second pause within a day, then 6: ``sentinel_policy.pause`` records an expiry, so the pause always ends by itself, and
     refuses when two other kinds are paused already or when this is the last Sentinel that can run the kind. Only in mode Auto (in Suggest nothing is paused: a
     pause is not a number a person can apply with a click). Each pause is a ``TuningDecision`` (setting ``sentinel_pause:<kind>``, ``phase='pause'``, the new
     value is the hours) and an audit entry. It is not verified afterwards: it expires on its own, which is the bound. Returns the pauses made."""
+    from django.db.models.fields.json import KT
+
     from agentapi import sentinel_policy
     from agentapi.models import Agent, SentinelTask
     if mode != 'auto':
         return []
     made, stuck = [], []
     refused_everywhere = _refused_on_several(now_dt - timedelta(hours=PAUSE_WINDOW_HOURS))
+    refused_again = _refused_repeatedly(now_dt - timedelta(hours=PAUSE_WINDOW_HOURS))
     for agent in Agent.objects.filter(kind='scanner', status='active'):
         stored = ((agent.managed_settings or {}).get('pauses') or {}).get('value') or {}
         active = sentinel_policy.active_pauses(agent, now_dt)
@@ -1340,10 +1359,12 @@ def pause_failing_kinds(mode, now_dt):
         # the tasks this Sentinel finished in the window, read once (each kind's own start is never earlier than the window), where every kind
         # took two or three queries of its own
         finished = {}
-        for kind, status, at, error in (SentinelTask.objects.filter(agent=agent, finished_at__gte=window, status__in=('done', 'failed'))
-                                        .values_list('kind', 'status', 'finished_at', 'error')):
+        for kind, status, at, error, sha in (SentinelTask.objects.filter(agent=agent, finished_at__gte=window, status__in=('done', 'failed'))
+                                             .annotate(sha=KT('target__template_sha256')).values_list('kind', 'status', 'finished_at', 'error', 'sha')):
             if status == 'failed' and (kind, error) in refused_everywhere:
                 continue  # the task's own content was refused, as every other Sentinel refuses it: no fault of this Sentinel
+            if status == 'failed' and (kind, error, sha) in refused_again:
+                continue  # the same template was refused for its content again: the repeated task is the cause, not this Sentinel
             finished.setdefault(kind, []).append((status, at))
         for kind in SentinelTask.KINDS:
             if kind in active:
