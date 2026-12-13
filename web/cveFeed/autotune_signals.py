@@ -7,8 +7,10 @@ Every probe is wrapped: one that fails leaves its numbers out (None), and a rule
 * memory: per worker container, the share of memory free (the lowest over the interval, from the 30 second history ``cvengine.resources``
   keeps) and the smallest container's total (no scanner runs on the server, so nothing per scanner kind);
 * the database: client connections in use and ``max_connections``;
-* the CPU: the share of the container's CPU limit (cgroup v2 ``cpu.max`` or v1 CFS quota) it used since the last measurement, from the
-  cgroup's own accounting (the load average per core of that limit where the cgroup cannot be read);
+* the CPU: the host's one-minute load average per host CPU (``host_load``, ``/proc/loadavg``, which a container reads for the whole machine),
+  labelled ``load_kind='host'``, so the work of the workers that ran the checks and of the database counts wherever it ran; the share of the
+  measuring container's own CPU limit it used since the last measurement (``load``, cgroup accounting) is kept beside it as ``container_cpu``,
+  for reading only;
 * the discovery worker: whether it answers (the 30 second tick's record), its ceiling, the tasks it runs now and the messages waiting;
 * Sentinels: live ones, their slots and the slots in use, queued work and its age, the tasks that timed out or expired unclaimed, and one row per
   Sentinel (``machines``: its machine's CPU, load and memory as it reports them, and what it did: ``cveFeed.autotune_sentinels.collect``), which
@@ -353,6 +355,25 @@ def paused():
     return bool(pause_requested(fail_closed=True))
 
 
+LOADAVG = '/proc/loadavg'
+
+
+def host_cpus():
+    """The CPUs of the machine (not the container's quota): the load average counts runnable tasks of the whole host."""
+    return max(1, os.cpu_count() or 1)
+
+
+def host_load(path=LOADAVG):
+    """(the host's one-minute load average per host CPU, 'host'). ``/proc/loadavg`` is not namespaced, so inside a container it is the
+    machine's: every container's work (the workers that ran the checks, the database) counts. ``os.getloadavg`` where the file cannot be read."""
+    raw = _read_first(path)
+    try:
+        one = float(str(raw).split()[0]) if raw else os.getloadavg()[0]
+    except (ValueError, IndexError, OSError):
+        one = os.getloadavg()[0]
+    return round(one / host_cpus(), 2), 'host'
+
+
 def updating():
     from cveFeed import updater
     return updater.read_phase().get('phase') in ('draining', 'applying')
@@ -379,9 +400,12 @@ def collect(now=None, boot=''):
         'lanes': _probe('lane memory', lambda: lane_memory(now), {}),
         'broker': _probe('broker', broker, {}),
     }
-    measured = _probe('load', lambda: load(now))
+    measured = _probe('host load', host_load)
     if measured:
         sample['load'], sample['load_kind'] = measured
+    own = _probe('container cpu', lambda: load(now))
+    if own:
+        sample['container_cpu'] = {'value': own[0], 'kind': own[1]}
     return sample
 
 
@@ -410,7 +434,8 @@ def summarise(samples):
         'measurements': len(samples), 'minutes': int((samples[-1]['t'] - samples[0]['t']) // 60),
         'memory_free_share': span('memory', 'free_frac'), 'memory_budget_mb': (last.get('memory') or {}).get('budget_mb'),
         'database_connection_share': {'max': round(max(db), 2), 'mean': round(sum(db) / len(db), 2)} if db else None,
-        'cpu_load_per_core': span('load'),
+        'host_load_per_cpu': span('load'), 'load_source': 'host one-minute load average per host CPU',
+        'container_cpu_share': span('container_cpu', 'value'),
         'discovery': {'ceiling': (last.get('discovery') or {}).get('ceiling'), 'busy': span('discovery', 'active', digits=1),
                       'queued': span('discovery', 'queued', digits=1),
                       'not_answering': sum(1 for s in samples if (s.get('discovery') or {}).get('replying') is False)},

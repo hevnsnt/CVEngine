@@ -48,10 +48,12 @@ MEMORY_FREE_PRESSURE = 0.10    # under this share free is pressure
 DB_RAISE = 0.60                # a probe needs the database below this share of its connections
 DB_PRESSURE = 0.80             # above this share is pressure
 DB_TARGET = 0.70               # the discovery pool is sized to keep the database under this share
-# CPU load is the share of the container's CPU limit it used over the last interval (cgroup accounting, ``load_kind='cgroup'``: 1.0 is the
-# whole limit); where the cgroup cannot be read it is the one-minute load average per core of that limit (``load_kind='loadavg'``).
-LOAD_RAISE = {'cgroup': 0.70, 'loadavg': 1.0}      # a probe needs the load under this
-LOAD_PRESSURE = {'cgroup': 0.95, 'loadavg': 2.0}   # above this in two measurements in a row is pressure
+# CPU load is the host's one-minute load average per host CPU (``load_kind='host'``, ``autotune_signals.host_load``): the work of every
+# container on the machine (the workers that run the checks, the database, the web) counts, not only the container that measured it. Older
+# measurements carry the share of the measuring container's own CPU limit (``'cgroup'``: 1.0 is the whole limit) or the load average per core
+# of that limit (``'loadavg'``), and are judged by their own thresholds.
+LOAD_RAISE = {'host': 1.0, 'cgroup': 0.70, 'loadavg': 1.0}      # a probe needs the load under this
+LOAD_PRESSURE = {'host': 2.0, 'cgroup': 0.95, 'loadavg': 2.0}   # above this in two measurements in a row is pressure
 RESERVED_CONNECTIONS = 30      # database connections kept for everything but the discovery pool (web, the other workers, beat)
 AIM_WARMUP_SECONDS = 600       # no aim-high jump in the first ten minutes after a restart or an update
 AIM_FALLBACK_SECONDS = 1800    # ... and not before memory and Sentinels reported, unless this long has passed (then the optimistic values fill in)
@@ -321,10 +323,17 @@ def _db_pressure(last):
     return f'database at {round(db * 100)}% of its connections' if db is not None and db > DB_PRESSURE else None
 
 
+def load_words(load, kind):
+    """A CPU load reading in words that say what was measured."""
+    if kind == 'host':
+        return f'host load {load:.2f} per CPU'
+    return f'CPU load {load:.2f} of the limit' if kind == 'cgroup' else f'CPU load {load:.1f} per core'
+
+
 def _load_pressure(samples):
     recent = samples[-2:]
     if len(recent) == 2 and all((s.get('load') or 0) > LOAD_PRESSURE[s.get('load_kind') or 'loadavg'] for s in recent):
-        return f'CPU load {recent[-1]["load"]:.2f} of the limit' if recent[-1].get('load_kind') == 'cgroup' else f'CPU load {recent[-1]["load"]:.1f} per core'
+        return load_words(recent[-1]['load'], recent[-1].get('load_kind'))
     return None
 
 
@@ -447,7 +456,7 @@ def room(sample):
         return 'the Celery broker did not answer'
     load = sample.get('load')
     if load is not None and load >= LOAD_RAISE[sample.get('load_kind') or 'loadavg']:
-        return f'CPU load {load:.2f}' + (' of the limit' if sample.get('load_kind') == 'cgroup' else ' per core')
+        return load_words(load, sample.get('load_kind'))
     return None
 
 
