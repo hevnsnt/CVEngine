@@ -1828,7 +1828,10 @@ def _resolve_heard(now):
 def run_ops_checks(now=None):
     """The half-hourly deterministic pass: compute the checks and bring the alerts up to date (no AI involved)."""
     checks = ops_checks(now)
-    return sync_alerts(checks, now)
+    out = sync_alerts(checks, now)
+    from cveFeed import pipeline_health
+    pipeline_health.sync_alerts(now)  # the AI pipeline's own notices (a stalled kind, a pause after refusals, a KEV with no check): never raises
+    return out
 
 
 def _watchdog_events(limit=10):

@@ -717,6 +717,16 @@ def _autotune():
                                for d in full['recent_decisions'][:5]]}
 
 
+def _ai_pipeline(notes):
+    """The AI pipeline and CVE loop health (``cveFeed.pipeline_health``, cached two minutes): per AI kind the jobs waiting, the oldest, the answers
+    and the provider rate limits, the Sentinel kinds paused after refusals, each stage's backlog and the KEV times to the first record, match and
+    check. Each condition that raises a notice is also a note here."""
+    from cveFeed import pipeline_health
+    value = pipeline_health.summary()
+    notes.extend(f'ai pipeline: {line}' for line in pipeline_health.notes(value))
+    return value
+
+
 def _tools():
     """What the nuclei templates the Sentinels run are: this server keeps no copy of them and runs no scan tool. The release and size of the template
     index of the Sentinel library this server installed (``cvengine_scanner.template_index``), which is the release the Sentinel image pins; what a
@@ -939,6 +949,7 @@ def _system_probes(user):
         Probe('ai', lambda p, n, d: _ai(p)),
         Probe('signals', lambda p, n, d: _signals(d.get('queues')), after='queues'),
         Probe('autotune', lambda p, n, d: _autotune()),
+        Probe('ai_pipeline', lambda p, n, d: _ai_pipeline(n)),
         Probe('runzero', lambda p, n, d: _runzero(p)),
         Probe('udp_scan', lambda p, n, d: _udp_scan(p)),
         Probe('screenshots', lambda p, n, d: _screenshots(p, n)),
@@ -1047,6 +1058,7 @@ def _system(user, problems, notes, run=None):
     if isinstance(out['signals'], dict) and out['signals'].get('unknown'):
         notes.append('maintainer signals not fully known: ' + ', '.join(out['signals']['unknown']) + ' (see system.signals for why)')
     out['autotune'] = take('autotune')
+    out['ai_pipeline'] = take('ai_pipeline')
     if (out['autotune'] or {}).get('discovery_pin'):
         notes.append(out['autotune']['discovery_pin']['text'])
     out['runzero'] = take('runzero')
