@@ -248,10 +248,24 @@ def env_pin(tunable, env=None):
     return env is not None and env != tunable.default
 
 
-def resolve(key, stored=None, auto=None):
+def resolve(key, stored=None, auto=None, levers=True):
     """{'value', 'source'} for one key: ``admin`` (saved on the page: it pins the key), ``environment`` when the variable pins it (set and not the
     default, ``env_pin``), ``auto`` (what the auto-tuner chose, mode Auto only, for a tunable that opts in), ``environment`` or ``default``. ``stored`` is the saved mapping and ``auto`` the tuned one; by default the cached
-    copies the processes use."""
+    copies the processes use. A stage's daily AI limit (``ai_levers.CAP_KEYS``) may be lowered by the auto-tuning advisor, never raised and never
+    when a person or the environment pins it (``ai_levers.cap``, source ``auto``); ``levers=False`` reads it without that."""
+    got = _resolve(key, stored, auto)
+    if levers and key in _lever_keys():
+        from cveFeed import ai_levers
+        got = ai_levers.cap(key, got)
+    return got
+
+
+def _lever_keys():
+    from cveFeed import ai_levers
+    return ai_levers.CAP_KEYS
+
+
+def _resolve(key, stored, auto):
     tunable = BY_KEY[key]
     values = stored_values() if stored is None else stored
     saved = values.get(key)
