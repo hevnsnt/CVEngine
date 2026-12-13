@@ -233,6 +233,28 @@ class CpuSignalTests(SimpleTestCase):
         v1 = self.cgroup({'cpuacct/cpuacct.usage': '5000000000'})
         self.assertEqual(signals.cpu_used_seconds(v1), 5.0)
 
+    def test_the_cpu_signal_is_the_host_load_per_host_cpu_and_says_so(self):
+        import tempfile
+        with tempfile.NamedTemporaryFile('w', suffix='loadavg', delete=False) as f:
+            f.write('29.00 12.5 8.1 3/900 12345\n')  # the machine's load, as a container reads it
+        self.addCleanup(os.unlink, f.name)
+        with mock.patch.object(signals.os, 'cpu_count', return_value=4):
+            self.assertEqual(signals.host_load(f.name), (7.25, 'host'))
+            with mock.patch.object(signals.os, 'getloadavg', return_value=(2.0, 0, 0)):
+                self.assertEqual(signals.host_load('/nonexistent/loadavg'), (0.5, 'host'))
+        with mock.patch.object(signals, 'host_load', return_value=(7.25, 'host')), mock.patch.object(signals, 'load', return_value=(0.4, 'cgroup')):
+            sample = signals.collect(1000.0)
+        self.assertEqual((sample['load'], sample['load_kind'], sample['container_cpu']), (7.25, 'host', {'value': 0.4, 'kind': 'cgroup'}))
+        summary = signals.summarise([sample])
+        self.assertEqual(summary['host_load_per_cpu']['max'], 7.25)
+        self.assertEqual(summary['load_source'], 'host one-minute load average per host CPU')
+        self.assertEqual(summary['container_cpu_share']['max'], 0.4)
+        self.assertNotIn('cpu_load_per_core', summary)
+        hot = history(2, load=2.5, load_kind='host')
+        self.assertTrue(decide(DISCOVERY32, 24, 8, hot, past=SETTLED)['pressure'])
+        self.assertIn('host load 2.50 per CPU', decide(DISCOVERY32, 24, 8, hot, past=SETTLED)['reason'])
+        self.assertFalse(decide(DISCOVERY32, 24, 8, history(2, load=1.5, load_kind='host'), past=SETTLED)['pressure'])
+
     def test_load_thresholds_follow_the_kind_of_measurement(self):
         hot = history(2, load=0.97, load_kind='cgroup')
         self.assertTrue(decide(DISCOVERY32, 24, 8, hot, past=SETTLED)['pressure'])
@@ -1192,5 +1214,5 @@ class DocumentationTests(SimpleTestCase):
         self.assertIn('`.env` when it is not the default > tuned', section)
         self.assertIn('ten minutes', section)
         self.assertIn('max_connections=100', section)
-        self.assertIn("share of the container's CPU limit it used since the last measurement (cgroup accounting)", section)
+        self.assertIn("CPU load is the host's one-minute load average per host CPU", section)
         self.assertNotIn('no warm-up', section)
