@@ -677,6 +677,8 @@ class StatusSignalsTests(TestCase):
             self.status(self.t_root)
         with CaptureQueriesContext(connection) as again:
             self.status(self.t_root)
+        from cveFeed import pipeline_health
+        pipeline_health.forget()  # the AI pipeline probe builds its cached summary on both measured reads, so the difference is the signals alone
         with mock.patch.object(system_status, '_signals', return_value={'unknown': []}):
             with CaptureQueriesContext(connection) as without:
                 self.status(self.t_root)

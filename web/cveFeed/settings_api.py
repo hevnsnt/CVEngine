@@ -691,7 +691,10 @@ def ai_usage_get(request):
     cost = request.GET.get('cost', '1')
     if cost not in ('0', '1'):
         raise SettingsError(400, 'cost must be 0 or 1')
-    return snapshot(int(days), with_cost=cost == '1')  # ?cost=0 (the usage page): without cost_by_stage_day, which the page does not show
+    out = snapshot(int(days), with_cost=cost == '1')  # ?cost=0 (the usage page): without cost_by_stage_day, which the page does not show
+    from cveFeed import pipeline_health
+    out['pipeline'] = pipeline_health.summary()  # the AI pipeline panel: one cached summary (two minutes), shared with the system status
+    return out
 
 
 def ai_usage_rate_put(request):
