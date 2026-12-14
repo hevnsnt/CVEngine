@@ -1379,6 +1379,20 @@ def api_graph_live(request):
     return snapshot_cache.respond(request, snap['etag'], lambda: snap['payload'])
 
 
+@require_GET
+@project_scoped
+def api_soc_top(request):
+    """SOC mode's Top 10 to fix (``cveFeed.soc_top``): the first ten Needs you findings of the projects in view, in the order the weekly email and the
+    Overview rank them. A snapshot kept ``soc_top.SECONDS`` per scope, so every wall display of the same projects shares one build, with an ETag of the
+    list, so an unchanged answer is a 304."""
+    from cveFeed import soc_top
+    from dashboard.models import Project
+    params = (request.GET.get('project', ''), _live_org(request))
+    snap = snapshot_cache.snapshot('soc-top', snapshot_cache.scope_hash(*params),
+                                   lambda: soc_top.top(Project.objects.values_list('id', flat=True)), soc_top.SECONDS)  # scoped to the caller
+    return snapshot_cache.respond(request, snap['etag'], lambda: snap['payload'])
+
+
 def _graph_live_token(payload):
     """What the running scans are doing, without the clock (``at``, and each scan's ``elapsed``), as an ETag."""
     return snapshot_cache.token_of({**{k: v for k, v in payload.items() if k != 'at'},
