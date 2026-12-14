@@ -279,10 +279,10 @@ def _by_kind(rest):
     return ' and '.join([', '.join(parts[:-1]), parts[-1]] if len(parts) > 2 else parts)
 
 
-def build(ids, base, ranking=None, org_slug=None, as_of=None):
-    """The brief of the projects ``ids`` (see the module text): ``{needs, needs_more, needs_more_text, hygiene, hygiene_more, check_owner, owner_more,
-    counts, link}``. ``ranking``: ``situations.ranked(ids)[0]`` when the caller has it, so the brief and the Overview's counts come from one read."""
-    from cveFeed import needs_now
+def collect(ids, ranking=None):
+    """``(entries, hygiene_rows, owner_rows, info)`` of the projects ``ids``: every Needs you entry as ``(group, entry, slug, project name)`` in the
+    order the brief prints them (confirmed first, then likely, each by its lead item's risk), the settings and hygiene rows, the rows whose owner is
+    not confirmed, and ``{project id: (slug, name)}``. The brief and the SOC mode Top 10 (``cveFeed.soc_top``) both read this, so they agree."""
     ids = sorted(ids)
     groups = situations.ranked(ids)[0] if ranking is None else ranking
     info = situations._scope_info(ids)
@@ -304,6 +304,15 @@ def build(ids, base, ranking=None, org_slug=None, as_of=None):
         hygiene_rows += [(g, i, slug) for i in mine if i.get('cls') == situations.HYGIENE_CLASS]
         owner_rows += [(g, i, slug, project) for i in mine if i.get('cls') == situations.CHECK_OWNER_CLASS]
     entries.sort(key=lambda t: (_entry_key(t[1]), t[0]['key']))
+    return entries, hygiene_rows, owner_rows, info
+
+
+def build(ids, base, ranking=None, org_slug=None, as_of=None):
+    """The brief of the projects ``ids`` (see the module text): ``{needs, needs_more, needs_more_text, hygiene, hygiene_more, check_owner, owner_more,
+    counts, link}``. ``ranking``: ``situations.ranked(ids)[0]`` when the caller has it, so the brief and the Overview's counts come from one read."""
+    from cveFeed import needs_now
+    ids = sorted(ids)
+    entries, hygiene_rows, owner_rows, info = collect(ids, ranking)
     shown = entries[:NEEDS_SHOWN]
     cve_text, vuln_text = _texts([e for _g, e, _s, _p in shown])
     needs = [_describe(e, g, base, slug, project, cve_text, vuln_text) for g, e, slug, project in shown]

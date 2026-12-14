@@ -61,6 +61,7 @@ CVE_API = {
     'alive': (200, 8), 'stats?project={slug}': (200, 14), 'stats?project=_all': (200, 13),
     'overview?project={slug}': (200, 11), 'overview?project=_all': (200, 11), 'scanner': (200, 9),
     'graph?project={slug}': (200, 10), 'graph?project=_all': (200, 9), 'graph-live?project={slug}': (200, 10),
+    'soc-top?project={slug}': (200, 10), 'soc-top?project=_all': (200, 9),
     'node?id=sub-{host_id}&project={slug}': (404, 9), 'activity?project={slug}': (200, 19), 'activity?project=_all': (200, 17),
     'discovery?project={slug}&after=0': (200, 15), 'discovery?project=_all&after=0': (200, 14),
     'internal?project={slug}': (200, 31), 'internal?project=_all': (200, 31),

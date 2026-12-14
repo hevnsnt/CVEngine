@@ -29,7 +29,7 @@ from tests.test_all_projects import AllProjectsBase, bearer
 from tests.test_tenancy import client_for
 
 # The Overview's own calls (static/cve/dashboard.js, overview.js) and the internal network page's
-CVE_API = ('/cve/api/stats', '/cve/api/overview', '/cve/api/graph', '/cve/api/graph-live', '/cve/api/activity', '/cve/api/discovery',
+CVE_API = ('/cve/api/stats', '/cve/api/overview', '/cve/api/graph', '/cve/api/graph-live', '/cve/api/soc-top', '/cve/api/activity', '/cve/api/discovery',
            '/cve/api/internal')
 # The All projects pages the switcher opens (Situations, Findings, Hygiene, Hosts, Suppliers and their tabs)
 SECTIONS = ('situations', 'vulns', 'matches', 'hygiene', 'changes', 'hosts', 'targets', 'suppliers', 'secrets', 'scans', 'activity')
