@@ -378,7 +378,8 @@ class AgentApiTests(TestCase):
 		context = services._cve_context(self.cve)
 		self.assertEqual(context['description'], self.cve.original_description)
 		self.assertEqual(context['summary'], self.cve.summary)
-		self.assertIn('https://www.cisa.gov/known-exploited-vulnerabilities-catalog', context['references'])
+		# cve.now merges CISA KEV with other lists, so a flag it gives alone names no list: no CISA link until a list records CISA's listing
+		self.assertNotIn('https://www.cisa.gov/known-exploited-vulnerabilities-catalog', context['references'])
 		self.assertIn('https://vendor.example/advisory', context['references'])
 		self.assertNotIn('https://[bad', context['references'])
 

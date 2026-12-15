@@ -890,14 +890,14 @@ def _rating_reason(issue):
     level, base = LEVEL_LABELS[issue['level']], LEVEL_LABELS[top['base']]
     if issue['kind'] == 'cve':
         cvss = f'CVSS {top["cvss"]:.1f}' if top['cvss'] is not None else 'no CVSS score'
-        exploited = (top['kev_phrase'] if top['kev'] else 'a public exploit exists' if top['exploit']
+        exploited = (top.get('kev_phrase') or 'known to be exploited in the wild' if top['kev'] else 'a public exploit exists' if top['exploit']
                      else 'not known to be exploited and no public exploit is recorded')
         proof = {'Confirmed': f'a check reproduced it on {_plural(len({_host_key(m) for m in issue["members"] if m["confirmed"]}), "host")}',
                  'Likely': 'the version is proven on the host but the flaw was not reproduced',
                  'Version match': 'it rests on the detected version only'}.get(issue['basis'], '')
         by_score = LEVEL_LABELS[cve_base(top['cvss'], False)] if top['cvss'] is not None else ''
         if top['kev'] and by_score and by_score != base:  # the KEV listing, not the score, makes it Critical: say so instead of "CVSS 5.7 (Critical)"
-            text = f'{cvss} ({by_score} by score, {base} because it is {top["kev_phrase"]}); {proof}.'
+            text = f'{cvss} ({by_score} by score, {base} because it is {top.get("kev_phrase") or "known to be exploited in the wild"}); {proof}.'
         else:
             text = f'{cvss} ({base} on its own); {exploited}; {proof}.'
         if level != base:

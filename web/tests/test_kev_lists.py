@@ -71,7 +71,7 @@ class WordTests(SimpleTestCase):
 
     def test_a_flag_with_no_list_is_known_exploited_and_a_clear_flag_names_nothing(self):
         self.assertEqual(kev_lists.names({}, True), 'known exploited')
-        self.assertEqual(kev_lists.names({}, None), 'known exploited')
+        self.assertEqual(kev_lists.names({}, None), '')  # unknown: no claim made
         self.assertEqual(kev_lists.names({}, False), '')
         self.assertEqual(kev_lists.phrase({}, True), 'known to be exploited in the wild')
         self.assertEqual(kev_lists.phrase(intel_for((False, True, False)), True), 'listed as exploited in the wild by VulnCheck KEV')
