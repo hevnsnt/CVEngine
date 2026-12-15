@@ -136,8 +136,12 @@ when it lands.
    to the container for a while with a fresh lease token. Urgent kinds (triage, validation plans, an administrator's guidance) never take
    the whole hand-out while bulk work (CVE guidance, template drafts, tag targeting, host reviews) has waited two minutes: one slot in four
    goes to bulk work, one kind after another in turn, and slots the urgent kinds leave empty go to bulk work too. The container runs up to
-   eight jobs side by side (half as many after a rate limit, climbing back after each batch that goes through), and the finding reviews of
-   a batch run four side by side after the first, so they do not hold the jobs back. A stage may hold a job back on a day whose budget is spent: a triage queued on an
+   eight jobs side by side (half as many after a rate limit, climbing back after each pass that goes through) and keeps every slot busy: a
+   slot a finished job frees is filled from the queue at once, two or more at a time, for up to 30 seconds or 64 jobs a pass, so a slow job
+   (a host review and its repair take about a minute) no longer holds the other slots idle. The finding reviews run beside the jobs, not
+   after them, and the reviews of a batch run four side by side after the first. Before, a pass took one batch, waited for its slowest job,
+   then ran the reviews with no job at all: on a busy server about 1.5 calls were in flight on average and the queue was served at about
+   230 jobs an hour. A stage may hold a job back on a day whose budget is spent: a triage queued on an
    earlier day is counted again against today's caps when it is handed out, so a reviewer that was off for a week never spends more than a
    day's budget in a day.
 3. **The container asks the model.** It fences each untrusted part between nonce markers (`guard.fence`), adds the trusted facts (enums, counts, dates and flags, with any marker token defused) and puts the wording of cvENGINE's own results that can quote a host or a template (the heat reason, hard-evidence lines, check labels: a matcher name, a product name) in a second fenced block, `COMPUTED_TEXT`, as data,
@@ -178,6 +182,7 @@ Which stages go through the queue in this release:
 | Triage of every finding (CVE matches, scanner, route and hygiene findings) | `triage` | `finding_triage`, `finding_triage_repair` |
 | Local-check suggestions for a match no external check can settle | `local_checks` | `local_check_suggestion` |
 | Detection records and CVE guidance (the periodic authoring, Write guidance now, and an administrator's guidance through `update_cve_detection`) | `cve_detection` | `cve_detection` |
+| Product name mappings (the names a scan reports for one CVE product name, checked by the rules of docs/ALIAS-AUTHOR.md) | `alias_mapping` | `alias_mapping` |
 | The auto-tuner's advisor (its answer is judged by the next round, against the range in force then) | `autotune_advice` | `autotune_advisor` |
 | The RDP login-screen reading (the screenshot travels in the job, at most 4 MB) | `rdp_screenshot` | `rdp_screenshot` |
 | Nuclei template drafts for a CVE with no installed template (gated when they land, never run on a host) | `template_generation` | `template_generation` |
@@ -384,6 +389,7 @@ The high-volume stages run on the **bulk model** (`bulk_model` in `GET`/`PUT /cv
 | `finding_triage`, `finding_triage_repair` | bulk |
 | `validation_plan` | bulk |
 | `cve_detection` | bulk |
+| `alias_mapping` | bulk |
 | `nuclei_targeting` | bulk (unless a Nuclei model is chosen) |
 | `finding_review` | bulk (unless a finding review model is chosen) |
 | `host_review`, `host_review_repair` | main |
@@ -473,6 +479,8 @@ An install that scans only with its own Sentinels (no built-in scanner: `CVENGIN
 
 The scan path survey (`path_probe`) goes the same way: with no built-in scanner, the project's own Sentinels run it, and each Sentinel's measured path is kept as its own verdict (an OS guess from a Sentinel whose path loses the malformed probes is not believed). The install-wide verdict stays the built-in scanner's.
 
+
+**When a draft is asked** (`templategen.skip_draft_reason`). A draft is asked only for a CVE whose detection record says a check from outside can decide it (`detection.draft_decidable`): its `remote_determinable` is yes, or one of its remote checks is a request with a matcher (`http_probe`) or a template (`nuclei_template`). A CVE with no record yet waits for it, and a record that names only a version read, a script read (what a host announces: its headers, certificate or OS) or nothing at all gets no draft: the CVE data does not say what an affected host shows, so such a draft was refused at its fixture every time, and the CVE ends as a version match, at most likely, with the CVE page saying why no check was written. The rule holds for every caller (auto fire, a validation request, the host page's draft action). A draft refused because the CVE data does not say what an affected host shows records the hash of the CVE data and record it was written from (`GeneratedTemplate.input_hash`), and the CVE is not asked again until that hash changes: a new reference, a changed description or range, or a rewritten detection record.
 
 **When the draft lands** (`templategen.job_answer`). A draft the deterministic gate refuses (the static check, then the allowlist every Sentinel applies, `cveFeed.check_allowlist`; both pure, so the same text always fails them the same way: a redirect key, a seventh request, a port of its own) is sent back to the AI **once**, with the reason and the refused draft fenced, when the day's template budget has room for that second request; the repair counts against `TEMPLATE_GEN_MAX_PER_DAY` and the second answer is the one that counts. A draft no Sentinel could check at that moment is kept as a draft in the `syntax` stage ("waiting: no Sentinel can run template checks ...") and the validator checks it again when one can; before, it was closed as `invalid` ("tried again later"), which threw the paid answer away and held the CVE for `TEMPLATE_GEN_CVE_DAYS` while nothing was tried again. Every rejection names its reason (`validation_reason`): a static-check rejection and a failed provider call wrote only the output before, and a tool's own warning line (nuclei's "WARNING: sonic/ast only supports ...", printed before anything else on newer Go releases) is never taken for the reason (`templategen.plain_reason`). The update step `revalidate_ai_drafts` does the same for the rows already stored ([UPGRADE.md](UPGRADE.md)).
 

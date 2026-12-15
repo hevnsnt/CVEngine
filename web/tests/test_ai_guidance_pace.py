@@ -116,7 +116,8 @@ class HandOutShareTests(TestCase):
         self.queue('cve_detection', 8, 10, minutes_ago=60 * 24)
         self.queue('template_generation', 7, 10, minutes_ago=60 * 24)
         batch = ai_jobs.next_jobs(8)
-        self.assertEqual(self.kinds(batch), ['triage'] * 6 + ['template_generation', 'cve_detection'])  # the most urgent first, as before
+        # a quarter of the hand-out goes to writing checks first (ai_budget.check_share), a quarter to the bulk turn: the most urgent first, as before
+        self.assertEqual(self.kinds(batch), ['triage'] * 4 + ['template_generation'] * 2 + ['cve_detection'] * 2)
         self.assertEqual(len(ai_jobs.next_jobs(20)), 20)
 
     def test_fresh_bulk_work_waits_behind_urgent_work_and_takes_what_it_leaves(self):
@@ -132,13 +133,25 @@ class HandOutShareTests(TestCase):
         self.queue('host_review', 6, 5, minutes_ago=60)
         self.queue('cve_detection', 8, 5, minutes_ago=60)
         with mock.patch.object(ai_jobs, '_admit', side_effect=lambda job: job.kind != 'host_review'):
-            self.assertEqual(self.kinds(ai_jobs.next_jobs(8)), ['triage'] * 6 + ['cve_detection'] * 2)
+            self.assertEqual(self.kinds(ai_jobs.next_jobs(8)), ['triage'] * 4 + ['cve_detection'] * 4)  # its check writing slots and its bulk turn
 
     def test_a_small_hand_out_serves_bulk_work_on_one_in_four(self):
         self.queue('triage', 3, 40)
         self.queue('cve_detection', 8, 10, minutes_ago=60)
         got = [self.kinds(ai_jobs.next_jobs(1))[0] for _ in range(8)]
-        self.assertEqual(got.count('cve_detection'), 2)
+        self.assertTrue(2 <= got.count('cve_detection') <= 4, got)  # its check writing slot and its bulk slot, each one hand-out in four
+        self.assertGreaterEqual(got.count('triage'), 4)  # the urgent kinds keep the rest
+
+
+    def test_every_waiting_bulk_kind_is_served_under_a_standing_triage_backlog(self):
+        self.queue('triage', 3, 60, minutes_ago=1)
+        for minutes, kind in ((300, 'cve_detection'), (240, 'host_review'), (180, 'local_checks'), (120, 'nuclei_targeting'),
+                              (60, 'template_generation')):
+            self.queue(kind, 7, 20, minutes_ago=minutes)
+        served = set()
+        for _ in range(5):  # two bulk slots a hand-out: in name order cve_detection and host_review took both, every time
+            served |= set(self.kinds(ai_jobs.next_jobs(8)))
+        self.assertTrue({'cve_detection', 'host_review', 'local_checks', 'nuclei_targeting', 'template_generation'} <= served, served)
 
 
 class HeldReasonTests(TestCase):

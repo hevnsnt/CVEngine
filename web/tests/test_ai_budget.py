@@ -162,7 +162,9 @@ class StateTests(Base):
         self.assertEqual(page['line'], ai_budget.state(row=self.row)['line'])
         self.assertTrue(page['line'].startswith('AI spend: today '))
         self.budget()
-        self.assertIsNone(snapshot(1, with_cost=False)['budget'])
+        page = snapshot(1, with_cost=False)['budget']  # no limit: only the share reserved for writing checks is said (ai_budget.check_share)
+        self.assertEqual(page['line'], '')
+        self.assertTrue(page['check_line'].startswith('15 percent reserved for writing checks'))
 
     def test_a_warning_at_80_percent(self):
         self.budget(monthly=Decimal('110'))

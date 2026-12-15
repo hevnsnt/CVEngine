@@ -24,6 +24,7 @@ STAGE_MODEL = {
     'finding_triage_repair': BULK,
     'validation_plan': BULK,
     'cve_detection': BULK,
+    'alias_mapping': BULK,
     'nuclei_targeting': BULK,
     'finding_review': BULK,
     'host_review': MAIN,

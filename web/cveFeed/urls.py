@@ -43,6 +43,7 @@ urlpatterns = [
     path('api/scanner', views.api_scanner, name='cve_api_scanner'),
     path('api/graph', views.api_graph, name='cve_api_graph'),
     path('api/graph-live', views.api_graph_live, name='cve_api_graph_live'),
+    path('api/soc-top', views.api_soc_top, name='cve_api_soc_top'),
     path('api/node', views.api_node, name='cve_api_node'),
     path('api/activity', views.api_activity, name='cve_api_activity'),
     path('api/discovery', views.api_discovery, name='cve_api_discovery'),

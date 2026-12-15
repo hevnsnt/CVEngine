@@ -19,7 +19,7 @@
   </div>
   <button class="btn ghost sm" id="graph-fit" type="button">Fit graph</button>
   <button class="btn ghost sm" id="pods-toggle" type="button" aria-pressed="true" title="Fold each host's CVEs into its bubble. Double-click a host to open its pod.">Group CVEs</button>
-  <button class="btn sm" id="graph-soc" type="button" aria-pressed="false" title="Full-screen wall display: the graph, live counts, and the scans running now">SOC mode</button>
+  <button class="btn sm" id="graph-soc" type="button" aria-pressed="false" title="Full-screen wall display: the graph, live counts, the scans running now and the top 10 to fix">SOC mode</button>
 </div>
 <div class="card graph-card">
   <div class="soc-hud">
@@ -37,9 +37,21 @@
       <button class="btn ghost sm" id="soc-full" type="button">Full screen</button>
       <button class="btn sm" id="soc-exit" type="button">Exit SOC mode</button>
     </div>
-    <aside class="soc-feed" aria-label="Scanning now">
-      <h2>Scanning now</h2>
-      <ul id="soc-scans"></ul>
+    <aside class="soc-feed" id="soc-feed" data-panel="scans" aria-label="Scanning now">
+      <div class="soc-pane soc-pane-scans">
+        <div class="soc-feed-head">
+          <h2>Scanning now</h2>
+          <span class="soc-turn"><span class="soc-dots" aria-hidden="true"><i class="on"></i><i></i></span><span class="soc-next">Top 10 to fix in <span data-soc-next>5:00</span></span></span>
+        </div>
+        <ul id="soc-scans"></ul>
+      </div>
+      <div class="soc-pane soc-pane-top">
+        <div class="soc-feed-head">
+          <h2>Top 10 to fix <span class="soc-top-count" id="soc-top-count"></span></h2>
+          <span class="soc-turn"><span class="soc-dots" aria-hidden="true"><i></i><i class="on"></i></span><span class="soc-next">Back to Scanning now in <span data-soc-next>5:00</span></span></span>
+        </div>
+        <ol id="soc-top"></ol>
+      </div>
     </aside>
   </div>
   <div id="graph" role="img" aria-label="Interactive bubble graph of discovered assets"></div>
@@ -59,6 +71,7 @@
 <script type="module">
   import { detailDrawer, mountGraph } from '/staticfiles/cve/graph.js';
   import { createGet, createPace, every } from '/staticfiles/cve/poll.js';
+  import { clockText, renderTop, rotation } from '/staticfiles/cve/soc-top10.js';
   const drawer = detailDrawer({ onClose: () => graph.deselect() });
   const graph = mountGraph(document.getElementById('graph'), { onSelect: d => drawer.show(d) });
   document.getElementById('pods-toggle').addEventListener('click', (e) => { const on = e.currentTarget.getAttribute('aria-pressed') !== 'true'; e.currentTarget.setAttribute('aria-pressed', String(on)); graph.setPods(on); });
@@ -166,7 +179,23 @@
   // SOC mode: the graph over the whole window, with a status bar and the running scans. ?soc=1 opens it that way (a wall display
   // can load the URL); the browser only allows real full screen from a click, so that is its own button.
   const socButton = el('graph-soc');
-  const tick = () => { el('soc-clock').textContent = new Date().toLocaleTimeString(); };
+  // The side panel takes turns (static/cve/soc-top10.js): Scanning now, then the Top 10 to fix, five minutes each. The Top 10 is asked for once each
+  // time it comes up (a conditional GET: an unchanged list is a 304), never on the three second live poll.
+  const topGet = createGet();
+  let topData = null;
+  async function loadTop() {
+    try {
+      const data = await topGet('/cve/api/soc-top?' + new URLSearchParams({ project: slug }));
+      if (data) topData = data;
+    } catch (_) { /* the last list stays up; the next turn asks again */ }
+    renderTop(el('soc-top'), el('soc-top-count'), topData, slug);
+  }
+  const turns = rotation(el('soc-feed'), { onShow: (panel) => { if (panel === 'top') loadTop(); } });
+  const tick = () => {
+    el('soc-clock').textContent = new Date().toLocaleTimeString();
+    const left = clockText(turns.remaining());
+    document.querySelectorAll('[data-soc-next]').forEach((n) => { n.textContent = left; });
+  };
   let clock = null;
   function setSoc(on) {
     document.body.classList.toggle('soc', on);
@@ -174,8 +203,11 @@
     el('soc-scope').textContent = [document.querySelector('#project option:checked')?.textContent, select.value && select.selectedOptions[0].textContent]
       .filter(Boolean).join(' · ');
     clearInterval(clock);
-    if (on) { tick(); clock = setInterval(tick, 1000); }
-    else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (on) { turns.start(); loadTop(); tick(); clock = setInterval(tick, 1000); }
+    else {
+      turns.stop();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    }
     const url = new URL(location.href);
     if (on) url.searchParams.set('soc', '1'); else url.searchParams.delete('soc');
     history.replaceState(null, '', url);

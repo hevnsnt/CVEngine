@@ -160,7 +160,7 @@ SUPERUSER_ONLY = {f'settings {m} {p}' for m, p, _fn in settings_api.ROUTES} | {f
 ACCOUNT_TABLE = {f'{m} {p}': OWN for (m, p) in account_api.ROUTES}
 BOUNTY_TABLE = {f'{m} {p}': (NOT_FOUND if '(?P<engagement_id>' in p or '(?P<report_id>' in p else OWN) for m, p, _fn in bounty_api.ROUTES}
 # the web pages' own JSON views: each takes ?project= (or nothing) and answers for the caller's scope
-VIEW_GETS = ('/cve/api/feed', '/cve/api/cves', '/cve/api/stats', '/cve/api/overview', '/cve/api/scanner', '/cve/api/graph', '/cve/api/graph-live',
+VIEW_GETS = ('/cve/api/feed', '/cve/api/cves', '/cve/api/stats', '/cve/api/overview', '/cve/api/scanner', '/cve/api/graph', '/cve/api/graph-live', '/cve/api/soc-top',
              '/cve/api/activity', '/cve/api/discovery', '/cve/api/alive', '/cve/api/internal')
 
 

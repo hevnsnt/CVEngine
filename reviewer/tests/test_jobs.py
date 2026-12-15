@@ -265,8 +265,9 @@ class LoopTests(unittest.TestCase):
             clock[0] = 1031.0
             with mock.patch.object(jobs, 'run_job', return_value=({}, '')) as run:
                 loop.cycle(server, state)
-            self.assertEqual(asked, [4])  # back at a lower pace
-            self.assertEqual(rate['workers'], 5)  # and one more side by side after a batch that went through
+            self.assertEqual(asked[0], 4)  # back at a lower pace
+            self.assertTrue(all(n <= 4 for n in asked))  # each slot a finished job frees is refilled, never above that pace
+            self.assertEqual(rate['workers'], 5)  # and one more side by side after a pass that went through
             self.assertEqual(rate['streak'], 0)
 
     def test_a_rate_limit_without_retry_after_doubles_its_wait(self):
@@ -361,6 +362,91 @@ class LoopTests(unittest.TestCase):
         server.refusal = mock.Mock(side_effect=loop.ServerError('HTTP 409', 409))
         with mock.patch.object(jobs, 'review_one', side_effect=llm.ModelError('no', 'refused')):
             loop.run_reviews(server, self.REVIEW_CONFIG, loop.new_state())  # must not raise
+
+
+class RollingPassTests(unittest.TestCase):
+    """A pass keeps every job slot busy: a slot a finished job frees is refilled at once, the slowest job no longer holds the others, and the
+    finding reviews run beside the jobs. One batch per pass, waited out to its slowest job and followed by the reviews, served about 230 jobs
+    an hour with 1.5 calls in flight on average."""
+    CONFIG = {'enabled': False, 'jobs_enabled': True, 'jobs': {'provider': 'vllm'}, 'job_workers': 4}
+
+    class Queue(FakeServer):
+        def __init__(self, config, total):
+            super().__init__(config)
+            self.left, self.asks, self.next_id = total, [], 0
+
+        def next_jobs(self, limit):
+            self.asks.append(limit)
+            n = min(limit, self.left)
+            self.left -= n
+            out = [job(id=self.next_id + i) for i in range(n)]
+            self.next_id += n
+            return out
+
+    def run_pass(self, server, slow_ids=(), slow=0.3, fast=0.01):
+        import threading
+        lock, active, peak = threading.Lock(), [0], [0]
+
+        def run(_server, _provider, j):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            loop.time.sleep(slow if j['id'] in slow_ids else fast)
+            with lock:
+                active[0] -= 1
+            return {}, ''
+        with mock.patch.object(jobs, 'run_job', side_effect=run):
+            answered = loop.run_jobs(server, server._config, loop.new_state())
+        return answered, peak[0]
+
+    def test_a_slow_job_does_not_hold_the_other_slots(self):
+        server = self.Queue(self.CONFIG, total=40)
+        answered, peak = self.run_pass(server, slow_ids=(0,))
+        self.assertEqual(answered, 40)  # the 39 short jobs ran while the slow one was still out (one batch of 4 before)
+        self.assertEqual(peak, 4)  # never more side by side than the server allows
+        self.assertTrue(all(n <= 4 for n in server.asks))
+        self.assertGreater(len(server.asks), 1)
+        self.assertGreaterEqual(min(server.asks[1:-1] or [2]), 2)  # a refill asks for two or more at once, not one per answer
+
+    def test_a_pass_ends_at_its_job_limit_and_when_the_queue_is_dry(self):
+        server = self.Queue(self.CONFIG, total=1000)
+        with mock.patch.object(loop, 'JOB_PASS_MAX', 10):
+            answered, _ = self.run_pass(server)
+        self.assertEqual((answered, server.left), (10, 990))
+        server = self.Queue(self.CONFIG, total=3)
+        answered, _ = self.run_pass(server)
+        self.assertEqual(answered, 3)
+        self.assertEqual(len(server.asks), 2)  # the one empty answer ended the pass: not asked again and again
+
+    def test_a_pass_ends_at_its_time_limit(self):
+        server = self.Queue(self.CONFIG, total=1000)
+        with mock.patch.object(loop, 'JOB_PASS_SECONDS', 0.05):
+            answered, _ = self.run_pass(server, fast=0.02)
+        self.assertLess(answered, 64)
+        self.assertGreater(server.left, 900)
+
+    def test_the_reviews_run_beside_the_jobs_not_after_them(self):
+        import threading
+        config = {**self.CONFIG, 'enabled': True, 'review': {'provider': 'vllm'}, 'reviews_left_today': 1}
+        server = self.Queue(config, total=8)
+        server.packets = [{'ref': 'f1'}]
+        reviewing, overlapped = threading.Event(), []
+
+        def review(_server, _provider, packet):
+            reviewing.set()
+            loop.time.sleep(0.3)
+            reviewing.clear()
+            return {'outcome': 'held'}
+
+        def run(_server, _provider, j):
+            overlapped.append(reviewing.is_set())
+            loop.time.sleep(0.02)
+            return {}, ''
+        with mock.patch.object(jobs, 'review_one', side_effect=review), mock.patch.object(jobs, 'run_job', side_effect=run):
+            self.assertEqual(loop.cycle(server, loop.new_state()), 1)
+        self.assertEqual(len(overlapped), 8)
+        self.assertTrue(any(overlapped))  # jobs ran while the review batch was out
+        self.assertEqual(server.findings, [1])
 
 
 class OpsRetryTests(unittest.TestCase):

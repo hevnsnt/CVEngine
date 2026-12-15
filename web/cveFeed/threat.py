@@ -291,6 +291,9 @@ REASON_BUNDLED = "the bundled component's version is only inferred from the prod
 REASON_WINDOWS_PATCH = "the Windows release is known, but its patch level cannot be read from outside: kept for review"
 REASON_PATCH_LEVEL = ("on the KEV or with a public exploit, and the product and its line are read from outside, but its patch level cannot be: "
                       "likely until the host's update history shows the fix")
+REASON_PRODUCT_UNVERSIONED = ("on the KEV or with a public exploit, and the product is seen from outside, but its version cannot be read: likely "
+                              "until the installed update is checked against the advisory")
+REASON_PRODUCT_UNVERSIONED_COLD = "the product is seen, but its version cannot be read from outside: kept for review"
 REASON_NOT_HOT = "not on the KEV and no known exploit"
 REASON_REPORTED_ONLY = "the version was only reported by a third party: ice until our own read or a check confirms it"
 REASON_REPRODUCED = "not on the KEV, but cvENGINE's own check reproduced it on this host, which is a known exploit here"
@@ -325,10 +328,12 @@ def heat_reason(match, heat=None, person=True):
     if match.distro_status == "patched":
         return REASON_PATCHED
     if match_policy.patch_level_unknown(match) and heat_policy() != LEGACY_POLICY and is_hot(cve.kev, cve.exploit_db) and heat != ICE:
-        return REASON_PATCH_LEVEL
+        return REASON_PRODUCT_UNVERSIONED if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG) else REASON_PATCH_LEVEL
     if match_policy.version_unknown(match):
         if match_policy.evidence_flag(match.evidence, 'java_unknown'):
             return REASON_JAVA_UNKNOWN
+        if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG):
+            return REASON_PRODUCT_UNVERSIONED_COLD
         if match_policy.evidence_flag(match.evidence, 'range_read'):
             return REASON_RANGE_READ  # an edge appliance's build read only as a range (cveFeed.edge_builds)
         if match_policy.evidence_flag(match.evidence, 'windows_patch_unknown'):

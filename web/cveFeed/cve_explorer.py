@@ -186,6 +186,8 @@ def detail(cve_id):
 #   outside_limit no safe check from outside can decide it: only a product, a version line or a banner can be read, never the installed
 #                patch level or the setting the flaw needs (the record's ``remote_determinable`` partial or no). A match is at most likely.
 #   unknown      the CVE has no detection record yet
+# ``no_template``: set when the record reads only a version a banner shows (``detection.banner_only``), or names no request or template a check
+# could be tested on (``detection.draft_decidable`` false): no AI scan template is drafted, because a version match is the check.
 # ``drafted``: the newest AI-written check of the CVE (the catalog is shared, so is the check) with its status and reason; when there is none,
 # ``draft_note`` says why. Nothing here names another organization's hosts or counts: host numbers are the caller's own (``detail``).
 COVERAGE_STATES = ('check', 'decidable', 'outside_limit', 'unknown')
@@ -205,9 +207,30 @@ def _approved_check(cve_id):
     return path
 
 
+def name_mapping(entry):
+    """The sentence the CVE page says when an accepted AI name mapping (``cveFeed.alias_author``) reads a scanned name as one of the CVE's products,
+    '' when none does (one query)."""
+    from cveFeed.alias_author import product_hash
+    from cveFeed.models import ProductAlias
+    hashes = {product_hash(item.get('vendor'), item.get('product')) for item in (entry.affected or []) if isinstance(item, dict) and item.get('product')}
+    if not hashes:
+        return ''
+    rows = list(ProductAlias.objects.filter(product_hash__in=sorted(hashes)[:500], status='accepted', enabled=True).values_list('product', 'aliases')[:5])
+    if not rows:
+        return ''
+    parts = []
+    for product, aliases in rows:
+        names = ', '.join(str(a.get('name') or '')[:80] for a in (aliases or [])[:4] if isinstance(a, dict))
+        parts.append(f'{product[:120]} when they show {names}')
+    return ('Name mapping written by AI, checked by rules: hosts are matched to ' + '; '.join(parts) + '. A match through it stays likely, '
+            'because the version cannot be read from outside.')
+
+
 def coverage(entry, host_count, unknown=0):
     """What the CVE page says about how this CVE is checked (see above). ``host_count`` is the caller's own matched hosts, ``unknown`` how many
     of them stand on a release or line whose patch level cannot be read from outside."""
+    from cveFeed import templategen
+    from cveFeed.detection import banner_only, draft_decidable
     from cveFeed.models import CVEDetection, GeneratedTemplate
     record = CVEDetection.objects.filter(cve_entry=entry).only('strategy', 'source', 'ai_model').first()
     strategy = (record.strategy if record is not None else None) or {}
@@ -231,16 +254,30 @@ def coverage(entry, host_count, unknown=0):
     if record is not None and record.source == 'ai' and (record.ai_model or '').startswith('bank:'):
         # written by a model on another server and taken from the shared check bank (cveFeed.check_bank) after this server's own checks
         out['written_by'] = 'Written by AI on a shared bank, checked on import.'
+    mapping = name_mapping(entry)
+    if mapping:
+        out['name_mapping'] = mapping
     if host_count and unknown:
         out['hosts_note'] = (f'{unknown} of your {host_count} matched host{"s" if host_count != 1 else ""} run a release whose patch level cannot be '
                              'read from outside: check the installed update on each (its update history, or the build the advisory names).')
     elif not host_count:
         out['hosts_note'] = ('No host in your projects matches this CVE\'s affected products. cvENGINE matches a CVE by the products and versions '
                              'its hosts show from outside; a product that shows nothing (no banner, header or page) cannot be matched.')
+    if not approved and record is not None and banner_only(strategy):
+        # the record reads only a version a banner shows, so no AI scan template is drafted (templategen.banner_only_reason): say so
+        out['no_template'] = ('No template needed: a version match is the check, because the record reads only the version a banner shows '
+                              'and no request an affected host answers differently, so the installed update on each matched host decides it.')
+    elif not approved and record is not None and not draft_decidable(strategy):
+        # the record names no request or template a check could be tested on (templategen.undecided_reason): no draft is asked, say why
+        out['no_template'] = ('No template needed: a version match is the check, because the detection record names no request or template '
+                              'whose answer an affected host changes, so the CVE data does not say what an affected host shows; the installed '
+                              'update on each matched host decides it.')
     if draft is not None:
         out['drafted'] = {'status': draft.status, 'reason': (draft.validation_reason or '')[:300],
                           'at': draft.created_at.isoformat() if draft.created_at else None}
-    elif not approved:
+        if not approved and draft.status == GeneratedTemplate.STATUS_INVALID and draft.validation_reason == templategen.FIXTURE_UNKNOWN_REASON:
+            out['drafted']['reason'] += '; it is asked again only when the CVE data, its references or its detection record change'
+    elif not approved and 'no_template' not in out:
         out['draft_note'] = ('No AI-written check was drafted. One is drafted when a host matches this CVE and no approved check covers it'
                              + (', and no host matches it.' if not host_count else '; it waits for the next automatic pass or a validation request.'))
     return out
