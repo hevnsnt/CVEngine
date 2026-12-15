@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Changed
+
+- **A threat card lists at most five hosts, then a +N more note.** On the Overview a card with ten affected hosts ran most of the page. Now it shows five hosts inline and folds the rest behind a "+N more hosts" note. The See the N hosts button still names the full total and opens the full list on the Hosts page.
+
 ### Fixed
 
 - **AI check drafts go only to CVEs a check from outside can decide.** A draft is asked only when the CVE's detection record says a remote check decides it, or names a request or template a check can be tested on. A CVE with no record yet waits for it; one whose record names only a version or script read gets no draft and ends as a version match, at most likely, with the CVE page saying why. A draft refused because the CVE data does not say what an affected host shows is not asked again until the CVE data, its references or its record change. Adds the column `cveFeed` 0211.
