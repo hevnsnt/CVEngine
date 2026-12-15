@@ -117,7 +117,7 @@ TOOLS = [
          'Builds nuclei, naabu, sshamble, gowitness, trajan, trufflehog and fingerprintx from source in a build stage of the Sentinel image, every Go module at or above a '
          'fixed-CVE floor (the ARG GO_DEPENDENCY_FLOOR= list); no Go is in the final image',
          pins=[(SENTINEL_DOCKERFILE, r'ARG GOVERSION=([0-9.]+)')]),
-    tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.106.5', 'BSD-3-Clause',
+    tool('tailscale', 'Tailscale', GH + 'tailscale/tailscale', 'scanners', '1.106.6', 'BSD-3-Clause',
          'The optional sidecar that joins a tailnet so scans can reach it', where='server', optional='COMPOSE_PROFILES=tailscale',
          pins=[('docker-compose.yml', r'tailscale/tailscale:v([0-9.]+)')]),
     # -- OpenVAS add-on -----------------------------------------------------------------------------------------------------------------------------
@@ -159,7 +159,7 @@ TOOLS = [
          'Redis 8 and later: RSALv2, SSPLv1 or AGPLv3 at your option; Redis 7.2 and earlier: BSD-3-Clause. The digest docker-compose.yml pins says which release',
          'The Celery broker, the cache and the locks', where='server'),
     tool('nginx', 'nginx', GH + 'nginx/nginx', 'platform', 'nginx:alpine, pinned by digest', 'BSD-2-Clause', 'The reverse proxy that terminates TLS', where='server'),
-    tool('anthropic-sdk', 'Anthropic SDK', GH + 'anthropics/anthropic-sdk-python', 'platform', '2.20.0', 'Apache-2.0',
+    tool('anthropic-sdk', 'Anthropic SDK', GH + 'anthropics/anthropic-sdk-python', 'platform', '2.21.0', 'Apache-2.0',
          'The AI reviewer container\'s only dependency of note (with its pinned dependencies); OpenAI-compatible servers and Ollama are called with the standard library',
          where='server', optional='idles until an AI provider is set up', pins=[('reviewer/requirements.txt', r'(?m)^anthropic==([0-9.]+)')]),
 ]
