@@ -520,7 +520,7 @@ function cveRow(c) {
   );
   const meta = el("div", "meta");
   if (c.cvss != null) meta.append(el("span", "", `CVSS ${c.cvss}`));
-  if (c.kev) meta.append(el("span", "", "KEV"));
+  if (c.kev) meta.append(el("span", "", "Known exploited"));
   if (c.exploit_db) meta.append(el("span", "", "Exploit-DB"));
   if (c.matches)
     meta.append(

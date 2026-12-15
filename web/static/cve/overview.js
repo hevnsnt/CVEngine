@@ -92,7 +92,7 @@ if (root) {
 
   // --- threats ------------------------------------------------------------------------
   function paintThreats(t) {
-    $("threats-period").textContent = t.period ? `${t.period} · CISA KEV, new critical CVEs with an exploit${t.note && /Zero Wire/.test(t.note) ? ", Cloudflare Zero Wire" : ""}` : "";
+    $("threats-period").textContent = t.period ? `${t.period} · known exploited CVEs, new critical CVEs with an exploit${t.note && /Zero Wire/.test(t.note) ? ", Cloudflare Zero Wire" : ""}` : "";
     renderKeepingState($("threats-body"), () => {
       const blocks = [];
       const keyed = (node, key) => {

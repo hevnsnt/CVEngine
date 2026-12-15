@@ -239,7 +239,7 @@ class WordingAndRankingTests(ThreatBase):
         self.assertEqual([e['cve_ids'] for e in entries], [['CVE-2099-3201']])
         self.assertEqual(stats['checked'], 2)
         self.assertEqual(entries[0]['impact'], 'matched')
-        self.assertIn('Known Exploited Vulnerabilities', note)
+        self.assertIn('known exploited lists', note)
         self.assertNotIn('Zero Wire', note)
         self.assertEqual({e['source'] for e in entries}, {'kev'})
 

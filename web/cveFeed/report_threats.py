@@ -11,7 +11,7 @@ Affected means:
 - a Zero Wire briefing that names CVEs we hold: the same rule, through those CVEs;
 - a Zero Wire briefing that names no CVE we hold: a host that runs a product its tags name (the only evidence such a briefing gives).
 
-The items are ordered by real risk (``risk_key``): confirmed on a host by a check first, then CISA KEV with a match, then the other critical CVEs with a
+The items are ordered by real risk (``risk_key``): confirmed on a host by a check first, then a known exploited CVE with a match, then the other critical CVEs with a
 match, then the briefings matched by product; more hosts first within each. Each item leads with its hosts (``hosts``, ``host_total``) and one plain sentence
 of what to do (``action``); ``summary`` is one line, ``detail`` the longer text a page may fold away.
 
@@ -19,7 +19,7 @@ Two sources, both already stored (nothing is fetched or scanned here, and no AI 
 
 1. **Zero Wire briefings** published in the period (``cveFeed.zero_wire``), newest first, when an App Admin has them on. Each shows the briefing's title (linked to
    it) and its own one-sentence summary, which is the action to take. The briefing's text is third-party data: it is clipped here and escaped where shown.
-2. **CVEs** that CISA added to its KEV catalog (or VulnCheck's) in the period, and CVEs published in the period with a CVSS of 9.0 or more and a public exploit or a
+2. **CVEs** that CISA or VulnCheck added to their known exploited lists in the period, and CVEs published in the period with a CVSS of 9.0 or more and a public exploit or a
    high exploitation probability, that no briefing already covers. Their text is the stored summary, else the title and the start of the description.
 
 Impact is two honest numbers, counted in distinct machines exactly as the Hosts page folds them (``counts.machines``: two names on the same addresses are one
@@ -44,7 +44,7 @@ from datetime import datetime
 from django.db.models import Q
 from django.db.models.fields.json import KT
 
-from cveFeed import closure, correlation, counts, mailer, report_data, tech_coverage
+from cveFeed import closure, correlation, counts, kev_lists, mailer, report_data, tech_coverage
 from cveFeed.report_data import clean
 from cveFeed.source_versions import SHODAN_PROVIDER
 
@@ -76,7 +76,7 @@ def top_limit():
 # --- what was announced ----------------------------------------------------------------------------------------------------------
 
 def candidates(start, end):
-    """The CVEs that are news in ``[start, end)``: CISA (or VulnCheck) added them to KEV in it, or they were published in it with a CVSS of 9.0 or more and a public
+    """The CVEs that are news in ``[start, end)``: CISA or VulnCheck added them to their lists in it, or they were published in it with a CVSS of 9.0 or more and a public
     exploit or a high exploitation probability. A CVE that only works from the host itself (``local_only``) is left out: it never matches a host from outside. KEV
     first, then CVSS, at most CANDIDATES."""
     from cveFeed.models import CVEEntry
@@ -357,7 +357,7 @@ def action(product, fixed_in, cve_ids, hosts, confirmed=0, briefing=False):
 
 
 def tier(entry):
-    """Where an item stands in the order of real risk (``TIERS``): proven on a host by a check, a CISA KEV CVE with a match, another critical CVE with a match,
+    """Where an item stands in the order of real risk (``TIERS``): proven on a host by a check, a known exploited CVE with a match, another critical CVE with a match,
     or a briefing matched by a product a host runs."""
     if entry['confirmed']:
         return 'confirmed'
@@ -376,9 +376,10 @@ def risk_key(entry):
 def _cve_badges(cve):
     badges = []
     kev = _kev(cve) if cve.kev else {}
-    if cve.kev:
+    if cve.kev:  # the list that lists it (CISA, VulnCheck or EUVD) when one does, else known exploited: never CISA for another list
         added = _short_date(_kev_added(cve))
-        badges.append(f'CISA KEV, added {added}' if added else 'CISA KEV')
+        label = kev_lists.badge(cve.intel, True)
+        badges.append(f'{label}, added {added}' if added else label)
     if kev.get('ransomware'):
         badges.append('Ransomware use known')
     if cve.cvss is not None:
@@ -435,8 +436,9 @@ def _briefing_entry(b, held, rows, sightings, scope, base):
         affected = matched | confirmed  # through its CVEs: the same rule as a CVE of the list
         line, tone = impact_line(len(matched), len(confirmed), len(product_only), product, scope.label)
     badges = ['Cloudflare Zero Wire']
-    if any(c.kev for c in cves):
-        badges.append('CISA KEV')
+    known = [c for c in cves if c.kev]
+    if known:
+        badges.append(kev_lists.badge(known[0].intel, True) if len(known) == 1 else 'Known exploited')
     top = max((c.cvss for c in cves if c.cvss is not None), default=None)
     if top is not None:
         badges.append(f'CVSS {top:g}')
@@ -452,7 +454,7 @@ def _briefing_entry(b, held, rows, sightings, scope, base):
 
 
 NOTE_ZERO_WIRE = "Briefings from Cloudflare Radar Zero Wire (radar.cloudflare.com/zero-wire); summaries quoted from the feed; host counts from cvENGINE's own scans."
-NOTE_CVES = ("Picked from the CVEs CISA added to its Known Exploited Vulnerabilities catalog this period and new critical CVEs with a public exploit or a high exploitation "
+NOTE_CVES = ("Picked from the CVEs that CISA or VulnCheck added to their known exploited lists this period and new critical CVEs with a public exploit or a high exploitation "
              "probability, and listed only when a host here has an open match for one. Host counts come from what scans identified.")
 
 

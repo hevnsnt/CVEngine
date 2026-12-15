@@ -40,7 +40,7 @@ function cveBlock(c, first) {
   box.append(head);
   if (c.sentence) box.append(el("p", "ov-threat-text", c.sentence));
   const facts = el("div", "ov-badges");
-  if (c.kev) facts.append(el("span", "ov-badge kev", "CISA KEV"));
+  if (c.kev) facts.append(el("span", "ov-badge kev", "Known exploited"));
   if (c.exploit) facts.append(el("span", "ov-badge", "Public exploit"));
   if (c.remote_no_login) facts.append(el("span", "ov-badge", "Remote, no login"));
   if (c.cvss != null) facts.append(el("span", "ov-badge", `CVSS ${c.cvss}`));
