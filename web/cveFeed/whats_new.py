@@ -15,6 +15,14 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.4.1': [
+        # CHANGELOG v1.5.4.1, Fixed: "**KEV and critical CVEs show on hosts whose product has no version.**"
+        {'text': 'KEV and critical CVEs now show on hosts whose product has no version, as likely matches to check by hand.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.1, Fixed: "**The NemesIIS note on a threat card says what to do.**"
+        {'text': 'The NemesIIS threat card now says what to do, including how to check a patched server that may already be compromised.', 'link': ''},
+        # CHANGELOG v1.5.4.1, Fixed: "**SOC mode now takes turns between Scanning now and the Top 10 to fix, five minutes each.**"
+        {'text': 'SOC mode now takes turns between Scanning now and a list of the ten findings to fix first.', 'link': ''},
+    ],
     '1.5.4': [
         # CHANGELOG v1.5.4, Added: "**Servers import the shared check bank instead of paying to write the same records again.**"
         {'text': 'Servers now share the detection records AI already wrote, so a new server starts with thousands of CVE checks in place.', 'link': ''},

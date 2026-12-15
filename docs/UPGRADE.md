@@ -8,6 +8,42 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.4 to 1.5.4.1
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application and the AI reviewer and restarts them, and pulls the reverse proxy and Tailscale sidecar images whose pins moved;
+- runs four migrations after a database dump, `cveFeed` 0210 and 0211 and `dashboard` 0045 and 0046 (the table below): each adds a table or a column with an empty or default value, and none rewrites a row;
+- keeps the built-in scanner on Sentinel v1.5.1 (the same pin and image digest as 1.5.4), so it is not pulled again.
+
+**What changes for you after the update.**
+
+- **Product name mappings ask the AI model, within a daily limit.** Every CVE guidance run asks the bulk model about the most valuable product names no rule connects, at most 300 a day by default. Settings, AI model, Product name mappings asked per day sets the number, and 0 turns it off. Run `manage.py author_product_aliases --estimate` to see the count and the price of a first run before any question is asked. `CVENGINE_ALIAS_ALL_NAMES=1` asks about every name, as 1.5.4 did.
+- **Some AI money moves to writing checks.** 15 percent of the daily AI budget, and one slot in four of each AI hand-out, go first to detection records and scan templates while that work waits (Settings, AI model, 0 to 50 percent). A scan template is drafted only for a CVE that a check from outside can decide.
+- **Two panels are new.** In SOC mode the Top 10 to fix list takes turns with Scanning now, and the AI usage page shows the AI pipeline.
+
+What each migration does, and what a rollback to 1.5.4 meets:
+
+| Migration | What it does | On a rollback to 1.5.4 |
+| --- | --- | --- |
+| `cveFeed` 0210 | Adds the table of product name mappings (`ProductAlias`). No existing row changes. | Harmless: 1.5.4 never reads the table. |
+| `cveFeed` 0211 | Adds `generatedtemplate.input_hash` with an empty database default. No row is rewritten; a draft stored before it keeps its CVE for the template window, as before. | Harmless: the default covers 1.5.4's inserts. |
+| `dashboard` 0045 | Adds `aiprovidersettings.check_writing_share`, nullable. Empty means the default share. | Harmless: 1.5.4 never reads it. |
+| `dashboard` 0046 | Adds `aiprovidersettings.alias_names_per_day` with a database default of 300. | Harmless: the default covers 1.5.4's inserts. |
+
+### Rolling back to 1.5.4
+
+Set **Settings, Updates** to Manual first, then build v1.5.4 again from its tag:
+
+```bash
+git checkout v1.5.4
+env -i PATH="$PATH" HOME="$HOME" docker compose up -d --build
+```
+
+with the `-p`, `--env-file` and `-f` options your installation uses, as in [Rolling back](#rolling-back). No migration has to be undone: 1.5.4 ignores the new table and columns, and the product name mappings stay in the table for the next upgrade.
+
+A 1.5.4 install updates straight to 1.5.4.1; older installs also get the sections below it.
+
 ## Upgrading from 1.5.3.4 to 1.5.4
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
