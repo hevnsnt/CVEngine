@@ -34,14 +34,15 @@ class NotRemoteDraftTests(TestCase):
         draft.assert_not_called()
         self.assertTrue(out['not_remote'])
 
-    def test_a_network_cve_is_still_drafted_even_when_its_record_names_no_remote_check(self):
+    def test_a_network_cve_whose_record_names_no_remote_check_is_not_drafted_either(self):
+        # the record does not say what an affected host shows from outside (detection.draft_decidable): a version match is the check
         cve = entry(3)
         CVEDetection.objects.create(cve_entry=cve, source='rules', strategy={'validation': {'remote_determinable': 'no', 'attack_vector': 'network'}})
         out, draft = self.run_tests(CVEEntry.objects.get(pk=cve.pk))
-        draft.assert_called_once()
-        self.assertEqual(out['source'], 'candidate')
+        draft.assert_not_called()
+        self.assertEqual((out['source'], out['reason']), ('none', templategen.UNDECIDED_REASON))
 
-    def test_a_cve_with_no_record_yet_is_drafted(self):
+    def test_a_cve_with_no_record_yet_waits_for_it(self):
         out, draft = self.run_tests(entry(4))
-        draft.assert_called_once()
-        self.assertEqual(out['source'], 'candidate')
+        draft.assert_not_called()
+        self.assertEqual(out['reason'], templategen.NO_RECORD_REASON)

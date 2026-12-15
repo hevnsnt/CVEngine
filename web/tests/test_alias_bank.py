@@ -31,7 +31,9 @@ def alias_line(product=PRODUCT, vendor='Microsoft', names=(SMTPD,), confidence=0
 
 
 def write_file(path, lines):
-    with gzip.open(path, 'wt', encoding='utf-8') as f:
+    # a fixed gzip time: the same lines are the same bytes and sha256, as a published file is; a stamp of the current second made a
+    # second write of the same file a new file whenever the two writes fell in different seconds (a slow CI shard)
+    with io.TextIOWrapper(gzip.GzipFile(path, 'wb', mtime=0), encoding='utf-8') as f:
         f.write(json.dumps({'format': 1, 'kind': check_bank.KIND, 'generated_at': '2026-12-12T00:00:00+00:00'}) + '\n')
         for item in lines:
             f.write((item if isinstance(item, str) else json.dumps(item)) + '\n')

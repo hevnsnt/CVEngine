@@ -1,6 +1,7 @@
 """An AI scan template is not drafted for a CVE whose detection record reads only a version a banner shows (``detection.banner_only``): no
 such draft ever passed its fixture, because the CVE data does not say what an affected host shows, so the small daily draft budget goes to
-CVEs a template can test. A record with a request check, or no record yet, is still drafted."""
+CVEs a template can test. A record with a request check is still drafted; a CVE with no record yet waits for it
+(tests/test_template_draft_decidable.py)."""
 from unittest import mock
 
 from django.test import TestCase
@@ -53,10 +54,12 @@ class BannerOnlyDraftTests(TestCase):
         draft.assert_called_once()
         self.assertEqual(out['source'], 'candidate')
 
-    def test_a_decidable_cve_and_a_cve_with_no_record_are_drafted(self):
-        for n, record in ((3, strategy('yes', BANNER)), (4, None)):
-            out, draft = self.run_tests(entry(n, record))
-            draft.assert_called_once()
+    def test_a_decidable_cve_is_drafted_and_a_cve_with_no_record_waits_for_it(self):
+        out, draft = self.run_tests(entry(3, strategy('yes', BANNER)))
+        draft.assert_called_once()
+        out, draft = self.run_tests(entry(4, None))  # no record yet: a draft is asked once the record says a check decides it
+        draft.assert_not_called()
+        self.assertTrue(out['undecided'])
 
     def test_a_validation_request_does_not_ask_for_a_draft_either(self):
         cve = entry(5, strategy('partial', BANNER))

@@ -110,7 +110,11 @@ class PlanJobTests(TestCase):
         from dashboard.models import Project
         from tests import ai_queue
         self.project = Project.objects.create(name='P', slug='plan-jobs', insert_date=timezone.now())
+        from cveFeed.models import CVEDetection
         self.cve = CVEEntry.objects.create(cve_id='CVE-2099-4242', title='t', published_at=timezone.now())
+        # a record that says a check from outside decides it: only then is a draft asked (templategen.skip_draft_reason)
+        CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy={'remote_checks': [], 'validation': {'remote_determinable': 'yes'}})
+        self.cve = CVEEntry.objects.get(pk=self.cve.pk)
         self.queue = ai_queue
         ai_queue.configure()
 

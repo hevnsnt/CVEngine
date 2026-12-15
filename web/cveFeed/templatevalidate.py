@@ -314,7 +314,7 @@ def job_answer(job, text):
 
 def _fixture_answer(tmpl, data, now):
     if data.get('vulnerable') is None and data.get('not_affected') is None:
-        return reject(tmpl, 'the CVE data does not say what an affected host shows, so the check cannot be tested')
+        return reject(tmpl, templategen.FIXTURE_UNKNOWN_REASON)  # the CVE is not asked again until its data or record changes
     affected, fixed = templatefixture.clean_fixture(data.get('vulnerable')), templatefixture.clean_fixture(data.get('not_affected'))
     if affected is None or fixed is None:
         return _retry(tmpl, 'the AI did not give both a usable affected and a fixed response', now)
