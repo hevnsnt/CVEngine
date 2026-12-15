@@ -136,8 +136,12 @@ when it lands.
    to the container for a while with a fresh lease token. Urgent kinds (triage, validation plans, an administrator's guidance) never take
    the whole hand-out while bulk work (CVE guidance, template drafts, tag targeting, host reviews) has waited two minutes: one slot in four
    goes to bulk work, one kind after another in turn, and slots the urgent kinds leave empty go to bulk work too. The container runs up to
-   eight jobs side by side (half as many after a rate limit, climbing back after each batch that goes through), and the finding reviews of
-   a batch run four side by side after the first, so they do not hold the jobs back. A stage may hold a job back on a day whose budget is spent: a triage queued on an
+   eight jobs side by side (half as many after a rate limit, climbing back after each pass that goes through) and keeps every slot busy: a
+   slot a finished job frees is filled from the queue at once, two or more at a time, for up to 30 seconds or 64 jobs a pass, so a slow job
+   (a host review and its repair take about a minute) no longer holds the other slots idle. The finding reviews run beside the jobs, not
+   after them, and the reviews of a batch run four side by side after the first. Before, a pass took one batch, waited for its slowest job,
+   then ran the reviews with no job at all: on a busy server about 1.5 calls were in flight on average and the queue was served at about
+   230 jobs an hour. A stage may hold a job back on a day whose budget is spent: a triage queued on an
    earlier day is counted again against today's caps when it is handed out, so a reviewer that was off for a week never spends more than a
    day's budget in a day.
 3. **The container asks the model.** It fences each untrusted part between nonce markers (`guard.fence`), adds the trusted facts (enums, counts, dates and flags, with any marker token defused) and puts the wording of cvENGINE's own results that can quote a host or a template (the heat reason, hard-evidence lines, check labels: a matcher name, a product name) in a second fenced block, `COMPUTED_TEXT`, as data,
