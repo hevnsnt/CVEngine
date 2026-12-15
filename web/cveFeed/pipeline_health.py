@@ -198,7 +198,8 @@ def _checkable(rows):
     keep, outside = [], 0
     for r in rows:
         entry = by_pk.get(r['pk'])
-        if entry is not None and templategen.skip_draft_reason(entry):
+        reason = templategen.skip_draft_reason(entry) if entry is not None else ''
+        if reason and reason != templategen.NO_RECORD_REASON:  # a KEV still waiting for its record is a stall, not a version match by design
             outside += 1
         else:
             keep.append(r)
