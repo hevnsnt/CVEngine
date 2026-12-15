@@ -492,6 +492,9 @@ class GeneratedTemplate(models.Model):
     revised_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     revision_reason = models.TextField(blank=True, db_default='', default='')
     submitted_fixture = models.JSONField(null=True, blank=True)  # {vulnerable, not_affected} the reviser gave: an extra offline gate
+    # the hash of the CVE data and detection record it was written from (templategen.draft_input_hash): a draft refused because the CVE data does
+    # not say what an affected host shows holds its CVE until that hash changes (templategen.fixture_hold_reason)
+    input_hash = models.CharField(max_length=16, blank=True, db_default='', default='')
 
     class Meta:
         ordering = ["-created_at"]

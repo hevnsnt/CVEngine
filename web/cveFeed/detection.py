@@ -1089,6 +1089,26 @@ def banner_only(strategy):
     return 'version_banner' in kinds and not kinds & set(BEHAVIOR_KINDS)
 
 
+# A remote check whose answer a drafted template can be tested on: a request with a matcher (``http_probe`` always carries expect_contains or
+# expect_absent, ``_p_http_probe``) or a template. A script read (``nse_script``: every reviewed script reads what the host announces, its
+# headers, certificate or OS) and a version read show what a host says it runs, not what an affected host answers, so a draft built on them was
+# refused at its fixture every time: the CVE data does not say what an affected host shows.
+TEMPLATE_TESTABLE_KINDS = ('nuclei_template', 'http_probe')
+
+
+def draft_decidable(strategy):
+    """True when a detection record says a check from outside can decide the CVE: its ``remote_determinable`` is yes, or one of its remote
+    checks is a request a template can be tested on (``TEMPLATE_TESTABLE_KINDS``). Only such a CVE gets an AI scan template draft; any other
+    (no record yet, a record with no validation block, a version or script read only) ends as a version match, at most likely, and the CVE
+    page says why no check was written."""
+    if not isinstance(strategy, dict):
+        return False
+    profile = strategy.get('validation')
+    if isinstance(profile, dict) and profile.get('remote_determinable') == 'yes':
+        return True
+    return any(isinstance(c, dict) and c.get('kind') in TEMPLATE_TESTABLE_KINDS for c in (strategy.get('remote_checks') or []))
+
+
 def banner_reading(check):
     """How a ``version_banner`` check is read, from the class of its product, whoever wrote it (an older rules record or a model's check is
     rendered by the same class rules as a new one): ``script`` (a client-side library, its packaging such as ``components/jquery`` or

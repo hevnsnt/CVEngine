@@ -300,7 +300,13 @@ class DraftTests(Fixture):
         AIProviderSettings.objects.create(provider='anthropic', api_key='sk-test-key', enabled=True)
         return mock.patch('agentapi.sentinel_dispatch.nuclei_validate_ready', return_value=None)
 
+    def decidable(self):
+        """A detection record that says a check from outside decides the CVE: only then is a draft offered (templategen.skip_draft_reason)."""
+        from cveFeed.models import CVEDetection
+        CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy={'remote_checks': [], 'validation': {'remote_determinable': 'yes'}})
+
     def test_a_draft_check_is_offered_for_a_cve_with_no_template_and_asks_the_gated_generator(self):
+        self.decidable()
         with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')):
             self.assertEqual(self.offered()['draft_check']['targets'], [self.refs['cve_match']])
             job = mock.Mock(pk=77)
@@ -324,8 +330,19 @@ class DraftTests(Fixture):
         with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')):
             self.assertNotIn('draft_check', self.offered())
 
+    def test_a_cve_with_no_record_or_a_script_read_only_is_not_offered_a_draft(self):
+        with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')):
+            self.assertNotIn('draft_check', self.offered())  # no record yet
+        from cveFeed.models import CVEDetection
+        CVEDetection.objects.create(cve_entry=self.cve, source='ai', strategy={
+            'remote_checks': [{'kind': 'nse_script', 'confidence': 'low', 'params': {'script': 'http-headers', 'expect_contains': 'X-AspNet-Version'}}],
+            'validation': {'remote_determinable': 'partial'}})
+        with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')):
+            self.assertNotIn('draft_check', self.offered())
+
     def test_the_generators_own_budget_refuses_and_nothing_is_queued(self):
         from cveFeed import templategen
+        self.decidable()
         with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'none')), \
                 mock.patch('cveFeed.templategen.generate_template', side_effect=templategen.TemplateBudgetExceeded('the daily AI template budget is spent')):
             result = self.act('draft_check', self.refs['cve_match'])
