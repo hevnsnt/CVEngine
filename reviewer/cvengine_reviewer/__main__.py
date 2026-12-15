@@ -16,7 +16,7 @@ again."""
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from cvengine_reviewer import jobs, llm
 from cvengine_reviewer.server import Server, ServerError, latest_templates_release
@@ -35,6 +35,12 @@ OPS_RETRY_SECONDS = 3600  # the operations job runs at most once an hour, whatev
 JOB_POLL = 15          # seconds between asks for pipeline jobs while there are none
 JOB_BATCH = 8          # jobs taken per ask
 MAX_WORKERS = 8        # pipeline jobs run side by side (the server says how many, up to this)
+# A pass keeps every worker busy: a slot a finished job frees is filled from the queue at once, for this many seconds and at most this many
+# jobs, and only the jobs still running at the end are waited for. A pass used to take one batch and wait for its slowest job (a host review
+# and its repair, about a minute) while the other slots sat idle, and the finding reviews then ran with no job at all: on average 1.5 calls
+# were in flight and the queue was served at about 230 jobs an hour, whatever the backlog.
+JOB_PASS_SECONDS = 30
+JOB_PASS_MAX = 64
 REVIEW_WORKERS = 4     # finding reviews of one batch run side by side, after the first
 # Failures of the provider itself (as against an answer that was cut off or empty): three in a row pause the work.
 OUTAGE = ('provider_usage_limit', 'auth', 'network', 'http', 'provider_auth', 'provider_network', 'provider_http',
@@ -100,16 +106,16 @@ def _failed(state, category, provider=None, retry_after=None):
 
 
 def run_jobs(server, config, state):
-    """Take one batch of pipeline jobs and run them side by side. Returns how many were answered."""
+    """Serve pipeline jobs for one pass, ``workers`` side by side: a slot a finished job frees is filled from the queue at once (two or more
+    free slots are asked for together, so the server is not asked for every job) until ``JOB_PASS_SECONDS`` or ``JOB_PASS_MAX`` jobs, the
+    queue runs dry, the provider refuses with a rate limit or the work is paused. Returns how many were answered."""
     provider = config['jobs']
     if _waiting(state, provider):
         return 0  # rate limited: the jobs wait in the server's queue, not in a lease here
     cap = _rate(state, provider)['workers'] or MAX_WORKERS
-    batch = server.next_jobs(min(JOB_BATCH, cap))
-    if not batch:
-        return 0
-    workers = max(1, min(int(config.get('job_workers') or 4), MAX_WORKERS, cap, len(batch)))
-    done, limited, asked = 0, False, []
+    workers = max(1, min(int(config.get('job_workers') or 4), MAX_WORKERS, cap))
+    deadline = time.monotonic() + JOB_PASS_SECONDS
+    done, limited, asked, taken = 0, [False], [], [0]
 
     def one(job):
         try:
@@ -118,20 +124,45 @@ def run_jobs(server, config, state):
             logger.info('job %s: answer not taken: %s', job.get('id'), exc)
             return None, ''
 
+    def may_ask():
+        return (not limited[0] and taken[0] < JOB_PASS_MAX and time.monotonic() < deadline and state['pause_until'] <= time.monotonic()
+                and not _waiting(state, provider))
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for answer, category, *rest in pool.map(one, batch):
-            if category in RATE_LIMIT:
-                limited = True  # one step down per batch, however many of its calls were refused
-                asked.append(rest[0] if rest and rest[0] else 0)
-            elif category:
-                _failed(state, category)
-            elif answer is not None:
-                state['failures'] = 0
-                done += 1
-    if limited:
-        _rate_limited(state, provider, max(asked) or None)
-    else:
-        _went_through(state, provider)
+        running = set()
+
+        def fill():
+            """Ask for as many jobs as there are free slots; False when the queue gave none."""
+            free = min(workers - len(running), JOB_BATCH, JOB_PASS_MAX - taken[0])
+            batch = server.next_jobs(free) if free > 0 else []
+            for job in batch:  # each one leased to us: all are run, even if a server gave more than asked
+                running.add(pool.submit(one, job))
+            taken[0] += len(batch)
+            return bool(batch)
+
+        dry = not fill()
+        while running:
+            finished, running = wait(running, return_when=FIRST_COMPLETED)
+            for future in finished:
+                answer, category, *rest = future.result()
+                with _LOCK:
+                    if category in RATE_LIMIT:
+                        limited[0] = True  # one step down per pass, however many of its calls were refused
+                        asked.append(rest[0] if rest and rest[0] else 0)
+                    elif category:
+                        _failed(state, category)
+                    elif answer is not None:
+                        state['failures'] = 0
+                        done += 1
+            # a refill asks for two or more slots at once (one when only one runs side by side), so a queue of short jobs costs the server
+            # one hand-out per few answers rather than one per answer
+            if not dry and may_ask() and workers - len(running) >= min(2, workers):
+                dry = not fill()
+    if taken[0]:
+        if limited[0]:
+            _rate_limited(state, provider, max(asked) or None)
+        else:
+            _went_through(state, provider)
     return done
 
 
@@ -198,12 +229,16 @@ def cycle(server, state):
     if state['failures'] >= MAX_FAILURES:
         state['failures'] = 0  # the back-off has passed: try again
     jobs_on = bool(config.get('jobs_enabled') and config.get('jobs'))
-    answered = run_jobs(server, config, state) if jobs_on else 0
     # The finding review takes its turn whenever it is due, also while pipeline jobs are queued: triage nearly always has a backlog, and a
     # review that waited for a pass with no jobs never ran. Its own pace (``review_at``: BUSY_SLEEP after a batch that reviewed, IDLE_SLEEP
-    # after one that did not) and the server's daily limit (``reviews_left_today``) bound it, so the jobs keep most of each minute.
-    if config.get('enabled') and state['review_at'] <= time.monotonic() and state['pause_until'] <= time.monotonic():
-        state['review_at'] = time.monotonic() + run_reviews(server, config, state)
+    # after one that did not) and the server's daily limit (``reviews_left_today``) bound it. It runs beside the pass's jobs, never in place
+    # of them: run after them, each review batch (about 40 seconds) left every job slot idle.
+    due = bool(config.get('enabled') and state['review_at'] <= time.monotonic() and state['pause_until'] <= time.monotonic())
+    with ThreadPoolExecutor(max_workers=1) as side:
+        review = side.submit(run_reviews, server, config, state) if due else None
+        answered = run_jobs(server, config, state) if jobs_on else 0
+        if review is not None:
+            state['review_at'] = time.monotonic() + review.result()
     if state['pause_until'] > time.monotonic():
         return BACKOFF_SLEEP
     if answered:
