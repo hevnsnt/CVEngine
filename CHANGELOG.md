@@ -7,6 +7,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Changed
 
 - **A threat card lists at most five hosts, then a +N more note.** On the Overview a card with ten affected hosts ran most of the page. Now it shows five hosts inline and folds the rest behind a "+N more hosts" note. The See the N hosts button still names the full total and opens the full list on the Hosts page.
+- **Newest dependencies.** The CodeQL analysis action that scans the source moves to 4.39.7.
 - **Newest dependencies.** Python packages move to their newest releases: PyYAML 6.0.5, redis 8.2.1, pypdf 7.4.0 (the report PDFs) and the AI reviewer's Anthropic SDK 2.21.0.
 - **Newest dependencies.** The reverse proxy base image (nginx:alpine) is pinned to the digest its tag names now.
 - **Newest dependencies.** The optional Tailscale sidecar moves to 1.106.6, which fixes a MagicSock error report on IPv4-only networks.
