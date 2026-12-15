@@ -7,6 +7,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Changed
 
 - **A threat card lists at most five hosts, then a +N more note.** On the Overview a card with ten affected hosts ran most of the page. Now it shows five hosts inline and folds the rest behind a "+N more hosts" note. The See the N hosts button still names the full total and opens the full list on the Hosts page.
+- **How it works and the feature docs match what the code does now.** The page no longer says that no product name is guessed at (an AI model may propose a name that rules then check), says a vendor-built product without a version gets its KEV and critical CVEs as likely rows, says a check is drafted only for a CVE a check from outside can decide, and says a threat card shows five hosts.
 
 ### Fixed
 
