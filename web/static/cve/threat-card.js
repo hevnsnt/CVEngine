@@ -8,6 +8,8 @@ import { hostStatusText, patchNote } from "/staticfiles/cve/match-close-logic.js
 import { readLink, seeHostsHref, seeHostsText } from "/staticfiles/cve/overview-logic.js";
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// A threat card shows at most this many hosts inline; the rest fold behind "+N more hosts" and the card's "See the N hosts" button.
+const HOSTS_SHOWN = 5;
 
 // One card per threat, scannable in seconds: each CVE by id (a link to its page) with its own plain title, one sentence of what it is from
 // cvENGINE's CVE data (never a feed's filler), the hosts it is open on (each a link to its page, how sure, and a Mark fixed control), the one
@@ -44,11 +46,13 @@ function cveBlock(c, first) {
   if (c.cvss != null) facts.append(el("span", "ov-badge", `CVSS ${c.cvss}`));
   if (facts.childNodes.length) box.append(facts);
   if ((c.hosts || []).length) {
+    const shown = c.hosts.slice(0, HOSTS_SHOWN);
     const list = el("ul", "ov-hosts", null, { "aria-label": `Hosts with ${c.id}` });
-    c.hosts.forEach((h) => list.append(hostRow(c, h)));
+    shown.forEach((h) => list.append(hostRow(c, h)));
     box.append(list);
-    const more = (c.host_total || 0) - c.hosts.length;
-    if (more > 0) box.append(el("p", "ov-note-line", `And ${more} more host${more === 1 ? "" : "s"}.`));
+    // Fold the rest behind "+N more hosts": N counts everything past the rows shown, whether or not the server sent them.
+    const more = Math.max(0, (c.host_total || 0) - shown.length);
+    if (more > 0) box.append(el("p", "ov-note-line", `+${more} more host${more === 1 ? "" : "s"}`));
   }
   const note = patchNote(c);
   if (Array.isArray(note)) {
@@ -70,13 +74,16 @@ export function threatCard(g, slug) {
     if (g.summary) main.append(el("p", "ov-threat-text", g.summary));
     const rows = g.host_rows || [];
     if (rows.length) {
+      const shown = rows.slice(0, HOSTS_SHOWN);
       const list = el("ul", "ov-hosts", null, { "aria-label": "Hosts that run it" });
-      rows.forEach((h) => {
+      shown.forEach((h) => {
         const li = el("li", "ov-host");
         li.append(el("a", "host-link ov-host-name", h.host, { href: h.href }), el("span", "ov-host-status", g.product ? `runs ${g.product}` : "runs it"));
         list.append(li);
       });
       main.append(list);
+      const more = Math.max(0, (g.affected || g.matched || g.product_only || 0) - shown.length);
+      if (more > 0) main.append(el("p", "ov-note-line", `+${more} more host${more === 1 ? "" : "s"}`));
     } else main.append(el("p", "ov-note-line", threatHostsLine({ host_total: g.affected || g.matched || g.product_only })));
   }
   if (g.fix) main.append(el("p", "ov-fix-line", `Fix: ${g.fix}`));
