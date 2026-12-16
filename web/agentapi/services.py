@@ -240,7 +240,17 @@ def _comment_count(obj, kind):
     if count is not None:
         return count
     from cveFeed.models import FindingComment
-    return FindingComment.objects.filter(finding_kind=kind, finding_id=obj.pk).count()
+    return FindingComment.objects.filter(_comment_targets(kind, obj), finding_kind=kind).count()
+
+
+def _comment_targets(kind, obj):
+    """The ``finding_id`` values whose comments belong to this finding: its own id, and for a CVE match every copy of its key
+    (cveFeed.finding_key), so a note made on an earlier scan's copy is the finding's note on every scan after it."""
+    from django.db.models import Q
+    if kind == 'match' and getattr(obj, 'finding_key', ''):
+        from cveFeed.models import CVEMatch
+        return Q(finding_id=obj.pk) | Q(finding_id__in=CVEMatch.objects.filter(finding_key=obj.finding_key).values('id'))
+    return Q(finding_id=obj.pk)
 
 
 def _comment_count_annotation(kind):
@@ -251,6 +261,13 @@ def _comment_count_annotation(kind):
     from django.db.models.functions import Coalesce
 
     from cveFeed.models import FindingComment
+    if kind == 'match':  # the notes of every copy of the finding (cveFeed.finding_key), or the row's own when it has no key
+        from django.db.models import Q
+        from cveFeed.models import CVEMatch
+        copies = CVEMatch.objects.filter(finding_key=OuterRef(OuterRef('finding_key'))).exclude(finding_key='').values('id')
+        sub = FindingComment.objects.filter(finding_kind=kind).filter(Q(finding_id=OuterRef('pk')) | Q(finding_id__in=copies)) \
+            .order_by().values('finding_kind').annotate(n=Count('id')).values('n')
+        return Coalesce(Subquery(sub, output_field=IntegerField()), 0)
     sub = FindingComment.objects.filter(finding_kind=kind, finding_id=OuterRef('pk')) \
         .order_by().values('finding_id').annotate(n=Count('id')).values('n')
     return Coalesce(Subquery(sub, output_field=IntegerField()), 0)
@@ -6376,8 +6393,9 @@ def list_finding_comments(ctx, slug, kind, finding_id, params=None):
     project, _ = get_one_project(ctx, slug)
     if kind not in STATUS_KINDS:
         raise ApiError(400, f'kind must be one of {", ".join(STATUS_KINDS)}')
-    _finding_obj(project, kind, finding_id)  # 404 for an unknown finding, or one in another project
-    rows = FindingComment.objects.filter(project=project, finding_kind=kind, finding_id=finding_id).select_related('author').order_by('id')
+    obj = _finding_obj(project, kind, finding_id)  # 404 for an unknown finding, or one in another project
+    rows = (FindingComment.objects.filter(_comment_targets(kind, obj), project=project, finding_kind=kind)
+            .select_related('author').order_by('id'))
     return paginate(rows, params or {}, _comment)
 
 
@@ -6389,7 +6407,7 @@ def _finding_notes(project, kind, obj):
     from cveFeed.models import FindingComment
     if kind not in STATUS_KINDS:
         return []
-    rows = (FindingComment.objects.filter(project=project, finding_kind=kind, finding_id=obj.pk).select_related('author')
+    rows = (FindingComment.objects.filter(_comment_targets(kind, obj), project=project, finding_kind=kind).select_related('author')
             .order_by('-created_at', '-id')[:FINDING_NOTES_SHOWN])
     return [_comment(c) for c in rows]
 

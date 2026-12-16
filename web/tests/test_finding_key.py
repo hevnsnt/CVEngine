@@ -156,6 +156,19 @@ class FindingKeyCorrelationTests(_Scans):
         self.assertEqual(old.finding_key, cve_key(self.proj.pk, 'www.key.example', 'CVE-2021-41773', 'tech', 'nginx'))
         self.assertEqual(CVEMatch.objects.filter(subdomain=old_sub).count(), 1)  # the same row, not a new one
 
+    def test_a_decision_on_a_row_the_previous_release_wrote_without_a_key_still_carries(self):
+        # during an update the older release writes rows with no key: the next scan's copy takes the decision of its finding all the same
+        old_scan = self.scan()
+        old_sub = self.host(old_scan)
+        CVEMatch.objects.create(cve_entry=self.cve, subdomain=old_sub, scan_history=old_scan, matched_product='nginx',
+                                matched_version='1.18.0', source='tech', remediation_status='false_positive', remediation_note='not here')
+        scan = self.scan()
+        sub = self.host(scan)
+        correlation.save_matches([self.row(sub, scan)])
+        match = CVEMatch.objects.get(subdomain=sub)
+        self.assertEqual((match.remediation_status, match.remediation_note), ('false_positive', 'not here'))
+        self.assertEqual(match.finding_key, cve_key(self.proj.pk, 'www.key.example', 'CVE-2021-41773', 'tech', 'nginx'))
+
     def test_the_write_of_a_changed_version_keeps_the_key(self):
         first = self.scan()
         correlation.save_matches([self.row(self.host(first), first, version='1.18.0')])
@@ -213,6 +226,18 @@ class FindingKeyApiTests(_Scans):
         status, _ = call(self.token, 'PATCH', f'{self.base}/matches/{self.match.id}', {'status': 'fixed', 'note': 'patched'})
         self.assertEqual(status, 200)
         self.assertEqual(CVEMatch.objects.get(subdomain=running_sub).remediation_status, 'fixed')
+
+    def test_a_note_follows_the_finding_to_the_next_scan(self):
+        status, _ = call(self.token, 'POST', f'{self.base}/findings/match/{self.match.id}/comments', {'text': 'checked on the host'})
+        self.assertIn(status, (200, 201))
+        later = self.scan()
+        later_sub = self.host(later)
+        correlation.save_matches([self.row(later_sub, later)])
+        new = CVEMatch.objects.get(subdomain=later_sub)
+        status, data = call(self.token, 'GET', f'{self.base}/findings/match/{new.id}/comments')
+        self.assertEqual((status, [c['text'] for c in data['results']]), (200, ['checked on the host']))
+        status, data = call(self.token, 'GET', f'{self.base}/findings?type=cve')
+        self.assertEqual([r['comment_count'] for r in data['results']], [1])
 
     def test_another_organizations_token_sees_and_changes_none_of_it(self):
         status, data = call(self.token_b, 'GET', f'/api/v1/projects/key-b-proj/findings?key={self.key}')
