@@ -139,7 +139,8 @@ class WordingGuardTests(SimpleTestCase):
 
     def read(self, *parts):
         import pathlib
-        return (pathlib.Path(__file__).resolve().parent.parent / Path(*parts)).read_text(encoding='utf-8')
+        base = pathlib.Path(__file__).resolve().parent.parent  # web/
+        return (base / pathlib.Path(*parts)).read_text(encoding='utf-8')
 
     def test_the_combined_flag_surfaces_do_not_say_cisa_kev(self):
         # the only CISA KEV word a UI or report surface prints is for CISA's own listing (the signal line, the CISA chip, the source list)
