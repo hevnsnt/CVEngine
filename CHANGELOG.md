@@ -17,7 +17,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **Product names the scanner reports another way get mapped.** A CVE that names its product differently from a scan now reaches the hosts running it, once the AI model proposes a name the scanner really reports and the rules accept it.
 - **A threat card for NemesIIS says what to do.** The card lists the fixed .NET Framework builds for each line, the one PowerShell check and the restart, and says that exploitation is widespread, so a patched server can already be compromised and needs the steps to check it.
 - **AI spend goes to checks that can decide.** A scan template is drafted only for a CVE that a check from outside can decide, part of the daily AI budget is kept for writing checks, Sentinels stop getting the same refused template, and auto-tuning reads the host's CPU load and can rebalance the AI pipeline within fixed bounds.
-- **Newest dependencies.** The optional Tailscale sidecar moves to 1.106.6, the reverse proxy base image is pinned to the digest its tag names now, PyYAML, redis, pypdf and the Anthropic SDK move to their newest releases, and the CodeQL action moves to 4.39.7.
+- **Newest dependencies.** The optional Tailscale sidecar moves to 1.106.6, the reverse proxy and certificate helper base images are pinned to the digests their tags name now, PyYAML, redis, pypdf and the Anthropic SDK move to their newest releases, and the CodeQL action moves to 4.39.7.
 
 ### Added
 
@@ -30,7 +30,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **How it works and the feature docs match what the code does now.** The page no longer says that no product name is guessed at (an AI model may propose a name that rules then check), says a vendor-built product without a version gets its KEV and critical CVEs as likely rows, says a check is drafted only for a CVE a check from outside can decide, and says a threat card shows five hosts.
 - **Newest dependencies.** The CodeQL analysis action that scans the source moves to 4.39.7.
 - **Newest dependencies.** Python packages move to their newest releases: PyYAML 6.0.5, redis 8.2.1, pypdf 7.4.0 (the report PDFs) and the AI reviewer's Anthropic SDK 2.21.0.
-- **Newest dependencies.** The reverse proxy base image (nginx:alpine) is pinned to the digest its tag names now.
+- **Newest dependencies.** The reverse proxy base image (nginx:alpine) and the certificate helper's base image (alpine:3.25) are pinned to the digests their tags name now.
 - **Newest dependencies.** The optional Tailscale sidecar moves to 1.106.6, which fixes a MagicSock error report on IPv4-only networks.
 
 ### Fixed
