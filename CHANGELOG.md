@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **Each host says how sure cvENGINE is that it is the organization's own.** The host list, the host search and the MCP host tools give every host an `attribution` block: a confidence (high, medium or low), the signals behind it (DNS, the TLS certificate, a CDN or SaaS platform, a published address range, how the host was found) and flags for a shared CDN, a third-party service, an address that may have been reassigned, and a name that no longer resolves. A host with one weak signal stays listed as low. The host page shows the same line. The rule is in ATTRIBUTION.md, and it reads only what cvENGINE already stores.
+
 ### Changed
 
 - **The agent API says which known exploited list lists a CVE.** `exploitation.cisa_kev` is now true only when CISA's catalog lists the CVE; before, it was also true for a CVE that only VulnCheck KEV or ENISA EUVD lists. The new fields `vulncheck_kev` and `euvd_exploited` say which other list does, `kev` is still the combined flag, and `ransomware_use` gives the ransomware flag CISA and VulnCheck store. The CISA catalog link appears only when CISA lists the CVE. Reports, digests, emails and the CVE pages name the list that lists a CVE, or say known exploited, instead of CISA KEV for every list.

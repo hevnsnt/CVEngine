@@ -112,16 +112,22 @@ def shared_address(ip):
 
 
 def vendor_front(sub):
-    """``(vendor, why)`` when the stored host row ``sub`` is a name on a vendor's own service, else ``('', '')``. Read from what is stored, the
-    same way the shared platform checks decide: its CNAME, its own name or its Server header names a SaaS, PaaS or storage platform
-    (``classify``), or every stored address of it lies inside a vendor's published service range (``vendor_range``). A name's label alone
-    (autodiscover, enterpriseenrollment) is never enough: a company can run its own Exchange under it. A CDN in front of the company's own
-    server is not a vendor front either: the origin is still theirs."""
-    info = classify(name=getattr(sub, "name", "") or "", cname=getattr(sub, "cname", "") or "", webserver=getattr(sub, "webserver", "") or "",
-                    cdn_name=getattr(sub, "cdn_name", "") or "", is_cdn=bool(getattr(sub, "is_cdn", False)))
+    """``(vendor, why)`` when the stored host row ``sub`` is a name on a vendor's own service, else ``('', '')``. Read from what is stored
+    (``vendor_front_of``): the row's CNAME, name, Server header and CDN flag, and its stored addresses."""
+    addresses = [ip.address for ip in sub.ip_addresses.all() if ip.address] if getattr(sub, "pk", None) else []
+    return vendor_front_of(name=getattr(sub, "name", "") or "", cname=getattr(sub, "cname", "") or "", webserver=getattr(sub, "webserver", "") or "",
+                           cdn_name=getattr(sub, "cdn_name", "") or "", is_cdn=bool(getattr(sub, "is_cdn", False)), addresses=addresses)
+
+
+def vendor_front_of(name="", cname="", webserver="", cdn_name="", is_cdn=False, addresses=()):
+    """``vendor_front`` on plain values, so a page of hosts is judged from rows it already loaded (no query per host). The same rule: the
+    name's CNAME, name, Server header or CDN flag names a SaaS, PaaS or storage platform (``classify``), or every given address lies inside
+    a vendor's published service range (``vendor_range``). A name's label alone is never enough, and a CDN in front of the company's own
+    server is not a vendor front: the origin is still theirs."""
+    info = classify(name=name, cname=cname, webserver=webserver, cdn_name=cdn_name, is_cdn=is_cdn)
     if info["kind"] in VENDOR_KINDS and info["provider"]:
         return info["provider"], "; ".join(info["evidence"][:2]) or info["provider"]
-    addresses = [ip.address for ip in sub.ip_addresses.all() if ip.address] if getattr(sub, "pk", None) else []
+    addresses = [a for a in addresses if a]
     found = [hit for hit in (vendor_range(a) for a in addresses) if hit]
     if addresses and len(found) == len(addresses):
         vendors = sorted({hit[0] for hit in found})
