@@ -23,6 +23,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 from django.utils import timezone
 
+from cveFeed.finding_key import cve_key
+
 SLUG = 'scale-fixture'
 TARGETS = 12
 SERVICES = ('nmap-fast', 'nuclei', 'bbot', 'hygiene', 'probe', 'wafw00f')
@@ -233,10 +235,12 @@ class Command(BaseCommand):
                 if (cve.id, s.id, product) in seen:
                     continue
                 seen.add((cve.id, s.id, product))
-                match_rows.append(CVEMatch(cve_entry=cve, subdomain=s, scan_history=s.scan_history, matched_product=product, matched_version='2.4',
-                                           confidence=round(rng.random(), 2), source=rng.choice(('tech', 'port', 'cpe')),
-                                           ai_verdict=pick(rng, (('', .35), ('affected', .30), ('uncertain', .15), ('not_affected', .20))),
-                                           remediation_status=pick(rng, rem_mix), version_in_range=rng.random() < .7))
+                row = CVEMatch(cve_entry=cve, subdomain=s, scan_history=s.scan_history, matched_product=product, matched_version='2.4',
+                               confidence=round(rng.random(), 2), source=rng.choice(('tech', 'port', 'cpe')),
+                               ai_verdict=pick(rng, (('', .35), ('affected', .30), ('uncertain', .15), ('not_affected', .20))),
+                               remediation_status=pick(rng, rem_mix), version_in_range=rng.random() < .7)
+                row.finding_key = cve_key(project.pk, s.name, cve.cve_id, row.source, product)  # the stable key, as correlation writes it
+                match_rows.append(row)
         matches = CVEMatch.objects.bulk_create(match_rows, batch_size=2000)
         out['cve_matches'] = len(matches)
 

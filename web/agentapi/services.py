@@ -4317,7 +4317,7 @@ def _match(m):
     cve['tier'] = match_heat(m)  # rated as it applies to this host (the heat policy: a KEV match is fire only when its version is proven)
     cve['validation_tier'] = validation_heat(m)  # the heat once proven: what orders validation
     cve['heat_capped'] = cve['tier'] != cve['validation_tier']
-    return {'id': m.id, 'cve': cve, 'host': sub.name if sub else None,
+    return {'id': m.id, 'key': m.finding_key or None, 'cve': cve, 'host': sub.name if sub else None,
             'host_label': _host_label(sub.target_domain.project_id if sub and sub.target_domain_id else None, sub.name if sub else None),
             'version_only': match_policy.is_version_only(m),
             'version_proven': match_policy.version_proven(m), 'heat_reason': heat_reason(m, cve['tier']),
@@ -4530,6 +4530,15 @@ def _kev_only(params):
     return str(params.get('kev') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def _finding_key_param(params):
+    """The ``key`` facet of a findings list (cveFeed.finding_key): '' when absent, else the key, checked to be 64 lower-case hex digits."""
+    from cveFeed.finding_key import is_key
+    value = str(params.get('key') or '').strip().lower()
+    if value and not is_key(value):
+        raise ApiError(400, 'key must be the 64-character key of a CVE match (the key field of a finding row)')
+    return value
+
+
 def _finding_sources(project, params, current_ids=None, counting=False, keep_dismissed=False):
     """The querysets the facets allow, keyed by type, each annotated with ``heat_rank`` (3 fire, 2 smoke, 1 ice, 0 none: the
     host card's rules, threat.match_temperature and SEVERITY_HEAT) and ``sev`` (0 info .. 4 critical; a CVE by its CVSS band,
@@ -4556,6 +4565,9 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     kev = _kev_only(params)
     if kev:
         wanted = 'cve' if wanted in ('all', 'cve') else None  # a scanner or hygiene finding has no KEV listing: none of them is KEV
+    key = _finding_key_param(params)
+    if key:
+        wanted = 'cve'  # a finding key names a CVE match (the scanner and hygiene findings have no key yet)
     from cveFeed import counts as counts_lib
     from cveFeed.closure import CLOSED
     status = params.get('status') or 'actionable'
@@ -4579,6 +4591,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         qs = _matches_qs(project, named, counting).annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at')}))
         if kev:
             qs = qs.filter(cve_entry__kev=True)
+        if key:
+            qs = qs.filter(finding_key=key)
         if status == 'actionable':
             qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('match'))
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
@@ -4699,7 +4713,7 @@ def _finding_row(kind, obj):
         status = 'ruled out' if obj.ai_verdict == 'not_affected' else obj.remediation_status
         # KEV is shown on the row whatever the heat: a known-exploited match whose version is not proven shows smoke, not fire
         from cveFeed.threat import heat_reason, validation_heat
-        extra = {'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
+        extra = {'key': obj.finding_key or None, 'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
                  'version_only': match_policy.is_version_only(obj), 'version_proven': match_policy.version_proven(obj),
                  'heat_capped': heat != validation_heat(obj),  # held below the heat it would have once proven
                  'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
@@ -4868,7 +4882,7 @@ def _next_page(total, page, size):
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids')  # every parameter the sources are built from
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):
@@ -5117,7 +5131,7 @@ def update_match(ctx, slug, match_id, status=None, note=None, assignee=UNSET):
     if status is not None:
         _check_status(status)
     note = _clean_note(note)
-    m = _matches_qs(project).filter(id=match_id).first()
+    m = _matches_qs(project).filter(id=match_id).first() or _current_copy(project, match_id)
     if not m:
         raise ApiError(404, 'match not found')
     new_user = _resolve_assignee(project, assignee) if assignee is not UNSET else None  # before the first write
@@ -5129,7 +5143,36 @@ def update_match(ctx, slug, match_id, status=None, note=None, assignee=UNSET):
                     before, status, note, finding_kind='match', finding_id=m.id)
     if assignee is not UNSET:
         _apply_assignee(project, 'match', m, new_user, ctx.user)
+    if status is not None or assignee is not UNSET:
+        _mirror_to_newer_copies(m)
     return _match(m)
+
+
+def _current_copy(project, match_id):
+    """The current copy of the finding that ``match_id`` names, when that id is an earlier scan's copy (cveFeed.finding_key): a rescan
+    stores the same finding again under a new id, and a client that still holds the old id writes to the finding, not to a row no list
+    shows. None when the id names no match of the project, the match has no key yet, or its finding is not in the current inventory."""
+    from cveFeed.finding_key import is_key
+    from cveFeed.models import CVEMatch
+    old = _scoped(CVEMatch.objects.all(), project, 'subdomain__target_domain__project').filter(pk=match_id).only('finding_key').first()
+    if old is None or not is_key(old.finding_key):
+        return None
+    return _matches_qs(project).filter(finding_key=old.finding_key).order_by('-subdomain__scan_history_id', '-id').first()
+
+
+def _mirror_to_newer_copies(m):
+    """Copy the remediation status, note and assignee of the current copy ``m`` onto the copies of the same finding on scans newer than
+    its own (a scan still running, which has not become current yet). A scan writes its copies while a person may be deciding on the
+    older one; a copy written from the older one before the decision would otherwise start open when the scan finishes."""
+    from cveFeed.models import CVEMatch
+    if not m.finding_key or not m.subdomain_id:
+        return
+    scan = m.subdomain.scan_history_id
+    if scan is None:
+        return
+    CVEMatch.objects.filter(finding_key=m.finding_key, subdomain__scan_history_id__gt=scan).update(
+        remediation_status=m.remediation_status, remediation_note=m.remediation_note, remediation_updated_at=m.remediation_updated_at,
+        remediation_by_id=m.remediation_by_id, assignee_id=m.assignee_id)
 
 
 STATUS_KINDS = ('match', 'vulnerability', 'hygiene')  # finding kinds with a remediation workflow; a web route has none
@@ -6203,7 +6246,7 @@ def finding_detail(ctx, slug, kind, finding_id):
                          'error': 'Validation failed; see scoped activity and worker diagnostics.' if job.error else ''}
     heat = _shown_heat(kind, obj) if kind in HEAT_KINDS else None
     return {
-        'kind': kind, 'id': obj.pk, 'title': title, 'host': host, 'target': target,
+        'kind': kind, 'id': obj.pk, 'key': getattr(obj, 'finding_key', None) or None, 'title': title, 'host': host, 'target': target,
         # the heat it shows on its host, why, and a heat a person set by hand (null: cvENGINE derives it); a hygiene finding or a route has none
         'heat': heat, 'heat_reason': _shown_heat_reason(kind, obj, heat) if heat else '',
         'heat_override': _heat_override(t) if kind in HEAT_KINDS else None,
@@ -6546,7 +6589,8 @@ def _triage_item(t):
             'route_auth': 'route', 'hygiene': 'hygiene'}[t.kind]
     title = (finding.cve_entry.cve_id if kind == 'match' else finding.name if kind == 'vulnerability'
              else finding.url if kind == 'route' else finding.title) if finding else ''
-    return {'id': t.id, 'kind': t.kind, 'finding': {'type': kind, 'id': finding.pk if finding else None}, 'host': t.host, 'title': title,
+    return {'id': t.id, 'kind': t.kind, 'finding': {'type': kind, 'id': finding.pk if finding else None,
+                                                    'key': getattr(finding, 'finding_key', None) or None}, 'host': t.host, 'title': title,
             **_triage_brief(t)}
 
 
