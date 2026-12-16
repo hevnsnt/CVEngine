@@ -10,6 +10,8 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 ## Upgrading from 1.5.3.4 to 1.5.4
 
+**Open-ended version ranges that name a fix (issue 1120).** Where an advisory gives only a start version for a release branch and names the fix for that branch, a version above the fix on that branch, or on a later release line, now shows as needs validation with the reason in plain words, not as inside the affected range. The only host this reading clears is one on the fix itself. The one-time pass `open_range_fix_1120` judges the matches it changes once, from the first correlation after the update. It adds no table and no migration, and it never reopens a match a person worked. A rollback does not restore the earlier verdicts, and the previous release does not show the new reason.
+
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
 
 - rebuilds the application (now on CPython 3.14.11) and the AI reviewer and restarts them;

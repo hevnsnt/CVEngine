@@ -6036,7 +6036,11 @@ def _how_found_match(m):
     if rng:
         steps.append(_kv('Advisory range', ', '.join(f'{k} {v}' for k, v in rng.items() if v) or 'no usable bound'))
     inside = {True: 'inside the affected range', False: 'outside the affected range', None: 'unknown (no version, or no usable bound to compare)'}
-    steps.append(_kv('Version check', inside[m.version_in_range]))
+    if ev.get('open_fix'):
+        from cveFeed.match_policy import open_fix_reason
+        steps.append(_kv('Version check', 'needs validation: ' + open_fix_reason(ev)))
+    else:
+        steps.append(_kv('Version check', inside[m.version_in_range]))
     if m.distro_status in ('patched', 'vulnerable', 'backport') or ev.get('distro'):
         steps.append(_kv('Distribution', label_for(m.distro_status, m.distro_fixed_version, ev.get('distro_fix'))
                          or ', '.join(f'{k} {v}' for k, v in (ev.get('distro') or {}).items() if v)))
