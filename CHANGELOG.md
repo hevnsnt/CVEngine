@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **Each host says how sure cvENGINE is that it is the organization's own.** The host list, the host search and the MCP host tools give every host an `attribution` block: a confidence (high, medium or low), the signals behind it (DNS, the TLS certificate, a CDN or SaaS platform, a published address range, how the host was found) and flags for a shared CDN, a third-party service, an address that may have been reassigned, and a name that no longer resolves. A host with one weak signal stays listed as low. The host page shows the same line. The rule is in ATTRIBUTION.md, and it reads only what cvENGINE already stores.
+
 ### Changed
 
 - **A threat card lists at most five hosts, then a +N more note.** On the Overview a card with ten affected hosts ran most of the page. Now it shows five hosts inline and folds the rest behind a "+N more hosts" note. The See the N hosts button still names the full total and opens the full list on the Hosts page.
