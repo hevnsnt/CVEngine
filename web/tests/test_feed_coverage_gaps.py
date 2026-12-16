@@ -371,7 +371,8 @@ class RenamedCursorTests(FeedSim):
 
 	def test_the_update_step_never_moves_the_watermark_forward(self):
 		from django.core.management import call_command
-		early = timezone.now() - D(days=40)
+		# A fixed time before the command's recovery point: a time relative to now passed that point on 2026-12-16 and the test then failed.
+		early = datetime.datetime(2026, 10, 1, tzinfo=datetime.timezone.utc)
 		FeedWatermark.objects.create(source=feed_watermark.SOURCE, covered_through=early)
 		with mock.patch('cveFeed.tasks.recover_cve_feed_window.delay'):
 			call_command('recover_feed_gap', apply=True, stdout=open(os.devnull, 'w'))
