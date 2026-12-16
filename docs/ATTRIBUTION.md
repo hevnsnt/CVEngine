@@ -24,7 +24,7 @@ the Attribution line of the host page. The block is built from what cvENGINE alr
 Each signal is `{type, detail}`. The types:
 
 | Type | Source | What it says |
-|------|--------|--------------|
+|-|-|-|
 | `dns` | the host's stored addresses | the name resolves under its target domain, with the date an address was last seen |
 | `cname` | the stored CNAME | the name points at a platform (`classify`, the same platform table the shared-address checks use) |
 | `platform` | the stored Server header, CDN flag or vendor front rule | a platform serves the name (`hosting.vendor_front_of`) |
@@ -39,7 +39,7 @@ At most ten signals are listed, in that order. A signal is evidence: a reader ca
 ## Flags
 
 | Flag | Set when | Shown as |
-|------|----------|----------|
+|-|-|-|
 | `shared_cdn` | the name's CNAME or Server header names a CDN, the CDN flag is set, or an address is in a CDN's published edge range | the name's address is shared with other customers of a CDN |
 | `third_party_saas` | the name's CNAME, name or Server header names a SaaS, PaaS or storage platform, the vendor front rule holds, or an address is in a SaaS vendor's published service range | the service is run by a third party |
 | `ip_reassigned` | the address answers with a certificate that does not name the host, and no CDN or platform explains it | the address may now belong to someone else |
