@@ -181,10 +181,16 @@ from django.test import TestCase
 from django.utils import timezone
 
 from cveFeed import templategen
-from cveFeed.models import CVEEntry, CVEMatch, GeneratedTemplate
+from cveFeed.models import CVEDetection, CVEEntry, CVEMatch, GeneratedTemplate
 from dashboard.models import Org, Project
 from startScan.models import EngineType, ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
+
+
+def decidable(cve):
+	"""A detection record that says a check from outside decides ``cve``: only then is a draft asked (templategen.skip_draft_reason)."""
+	CVEDetection.objects.create(cve_entry=cve, source='rules', strategy={'remote_checks': [], 'validation': {'remote_determinable': 'yes'}})
+	return CVEEntry.objects.get(pk=cve.pk)
 
 
 def _hit(host='www.t.test', **extra):
@@ -207,7 +213,7 @@ class RecordOutcomesTests(TestCase):
 		self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=engine, start_scan_date=timezone.now(), scan_status=2)
 		self.sub = Subdomain.objects.create(scan_history=self.scan, target_domain=self.domain, name='www.t.test')
 		self.quiet = Subdomain.objects.create(scan_history=self.scan, target_domain=self.domain, name='quiet.t.test')
-		self.cve = CVEEntry.objects.create(cve_id='CVE-2099-5', kev=True, cvss=9.8, published_at=timezone.now())
+		self.cve = decidable(CVEEntry.objects.create(cve_id='CVE-2099-5', kev=True, cvss=9.8, published_at=timezone.now()))
 		for sub in (self.sub, self.quiet):
 			CVEMatch.objects.create(cve_entry=self.cve, subdomain=sub, matched_product='nginx', confidence=0.9)
 
@@ -288,7 +294,7 @@ class GenerationBudgetTests(TestCase):
 		self.addCleanup(ready.stop)
 		self.provider = mock.Mock(model='m')
 		self.provider.name = 'test'
-		self.cve = CVEEntry.objects.create(cve_id='CVE-2099-0101', cvss=9.8, title='t', published_at=timezone.now())
+		self.cve = decidable(CVEEntry.objects.create(cve_id='CVE-2099-0101', cvss=9.8, title='t', published_at=timezone.now()))
 
 	def generate(self, cve=None):
 		"""Queue one draft; 'written' when the question was queued."""
@@ -345,7 +351,7 @@ class ProviderFailureLedgerTests(TestCase):
 		from cvengine.ai_providers import AIProviderError
 		from tests import ai_queue
 		provider.complete.side_effect = AIProviderError('provider down', category='provider_network')
-		cve = CVEEntry.objects.create(cve_id='CVE-2099-0303', cvss=9.8, title='t', published_at=timezone.now())
+		cve = decidable(CVEEntry.objects.create(cve_id='CVE-2099-0303', cvss=9.8, title='t', published_at=timezone.now()))
 		ai_queue.asking(templategen.generate_template, provider, cve)
 		row = GeneratedTemplate.objects.get(cve_entry=cve)
 		self.assertEqual(row.status, GeneratedTemplate.STATUS_INVALID)
@@ -382,8 +388,8 @@ class ValidateBeforeSaveTests(TestCase):
 		ready = mock.patch('agentapi.sentinel_dispatch.nuclei_validate_ready')
 		ready.start()
 		self.addCleanup(ready.stop)
-		self.cve = CVEEntry.objects.create(cve_id='CVE-2024-1234', title='t', original_description='d', summary='', cvss=9.8,
-										   affected=[], references=[], published_at=timezone.now())
+		self.cve = decidable(CVEEntry.objects.create(cve_id='CVE-2024-1234', title='t', original_description='d', summary='', cvss=9.8,
+													 affected=[], references=[], published_at=timezone.now()))
 
 	def provider(self, text):
 		provider = mock.Mock(model='m')

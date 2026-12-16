@@ -201,10 +201,22 @@ def _draft_targets(ctx):
     days = datetime.timedelta(days=templategen.generation_limit('TEMPLATE_GEN_CVE_DAYS'))
     tried = set(GeneratedTemplate.objects.filter(cve_entry_id__in=cve_ids, created_at__gte=ctx.now - days).values_list('cve_entry_id', flat=True))
     asking = set(AIJob.objects.filter(kind='template_generation', status__in=AIJob.OPEN).values_list('dedupe', flat=True))
+    from cveFeed.detection import draft_decidable
+    from cveFeed.models import CVEDetection
+    # one read for every CVE on the host: only a CVE whose record says a check from outside decides it gets a draft (templategen.skip_draft_reason);
+    # a version or script read only, or no record yet, ends as a version match
+    decidable = {pk for pk, strategy in CVEDetection.objects.filter(cve_entry_id__in=cve_ids).values_list('cve_entry_id', 'strategy')
+                 if draft_decidable(strategy)}
+    refused = set(GeneratedTemplate.objects.filter(cve_entry_id__in=cve_ids, status=GeneratedTemplate.STATUS_INVALID,
+                                                   validation_reason=templategen.FIXTURE_UNKNOWN_REASON).exclude(input_hash='')
+                  .values_list('cve_entry_id', flat=True))
     out, seen = [], set()
     for ref, row in rows:
         entry = row.match.cve_entry
-        if entry.pk in seen or entry.pk in tried or f'template:{entry.pk}' in asking:
+        if (entry.pk in seen or entry.pk in tried or f'template:{entry.pk}' in asking or entry.pk not in decidable
+                or getattr(entry, 'local_only', False)):
+            continue
+        if entry.pk in refused and templategen.fixture_hold_reason(entry):  # refused at its fixture and its CVE data has not changed
             continue
         seen.add(entry.pk)
         if validation.resolve_template(entry.cve_id)[0]:

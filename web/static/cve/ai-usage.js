@@ -24,6 +24,25 @@ if (mount) {
   const count = (n) => n == null ? "Unknown" : Number(n).toLocaleString();
   const money = (n) => n == null ? "Unknown" : `$${Number(n).toFixed(4)}`;
   const latency = (ms) => ms == null ? "Unknown" : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+  // the AI pipeline panel (cveFeed/pipeline_health.py): one plain line per AI job kind, a word before each so the state never rests on color alone
+  const STATE_WORD = { red: "Stalled", amber: "Slow", green: "OK" };
+  const pipelinePanel = (p) => {
+    const box = el("section", `card ai-pipeline ${p.state || "green"}`, null, { "data-keep-key": "pipeline", id: "ai-pipeline" });
+    box.append(el("h3", "", "AI pipeline"));
+    const list = el("ul", "ai-pipeline-rows");
+    (p.kinds || []).forEach((k) => list.append(el("li", `ai-pipeline-row ${k.state}`, `${STATE_WORD[k.state] || ""}: ${k.line}`)));
+    (p.paused_for_refusals || []).forEach((x) => list.append(el("li", "ai-pipeline-row red",
+      `Stalled: ${x.label} is paused on ${x.sentinel} after ${count(x.refusals)} refusals; the pause ends by itself`)));
+    if (!list.childNodes.length) list.append(el("li", "ai-pipeline-row green", "OK: no AI work is waiting and none was answered in the last 24 hours"));
+    box.append(list);
+    const kev = p.kev || {};
+    if (p.kev_line) box.append(el("p", `ai-pipeline-row ${kev.matched_without_check_count ? "red" : "green"}`, `${kev.matched_without_check_count ? "Stalled" : "OK"}: ${p.kev_line}`));
+    const st = p.stages || {};
+    box.append(el("p", "note", `Waiting by stage: CVE guidance ${count(st.cve_guidance_waiting)}, check drafts ${count(st.check_drafts_waiting)}, `
+      + `check reviews ${count(st.check_reviews_waiting)}, template checks for a Sentinel ${count(st.template_checks_waiting)}. `
+      + `These numbers are read again every ${Math.round((p.cache_seconds || 120) / 60)} minutes.`));
+    return box;
+  };
   const wrap = (columns, rows) => {
     const box = el("div", "ai-usage-scroll");
     box.append(table(columns, rows));
@@ -123,6 +142,11 @@ if (mount) {
         const level = data.budget.reached ? "bad" : data.budget.warn ? "warn" : "ok";
         built.append(el("p", `card ai-usage-budget ${level}`, data.budget.line, { "data-keep-key": "budget", role: data.budget.reached ? "alert" : "status" }));
       }
+      if (data.budget && data.budget.check_line) {
+        // how much of the day is reserved for writing checks (ai_budget.check_share), and how much of it was used today
+        built.append(el("p", "card ai-usage-check-share", data.budget.check_line, { "data-keep-key": "check-share" }));
+      }
+      if (data.pipeline && !data.pipeline.error) built.append(pipelinePanel(data.pipeline));
       const cards = el("div", "ai-usage-grid", null, { "data-keep-key": "metrics" });
       const successRate = data.attempts ? `${Math.round(data.successes / data.attempts * 100)}%` : "-";
       const inputTokens = data.models.reduce((sum, row) => sum + (row.input_sum || 0), 0);

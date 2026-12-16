@@ -14,6 +14,7 @@ a scanner runs templates with code templates disabled, a timeout, and a rate lim
 against hosts already in the inventory.
 """
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -904,6 +905,9 @@ def _run_on_scanner(path, hosts, project):
         entry, problem = installed_approval(relative)
         if problem:
             return _not_tested(hosts, problem)
+        from cveFeed import refused_templates
+        if refused_templates.refused(entry.get("sha256")):  # the Sentinels refuse this file for its content: another host is refused the same way
+            return _not_tested(hosts, "not tested: " + refused_templates.SKIP_REASON)
         outcomes, text = sentinel_dispatch.try_installed_template_test(relative, entry["sha256"], hosts, project)
         if not text:  # a hit cannot be read without the text that ran (a version check is not a confirmation): not tested, it stays due
             outcomes = [{"host": o.get("host"), "vulnerable": False, "output": "",
@@ -1036,6 +1040,9 @@ def _generation_lease(cve):
     last = recent.order_by('-created_at').first()
     if last is not None:
         raise TemplateBudgetExceeded(f'an AI check for {cve.cve_id} was already attempted on {last.created_at:%Y-%m-%d} ({last.status})')
+    held = fixture_hold_reason(cve)
+    if held:
+        raise TemplateBudgetExceeded(held)
     from cveFeed.models import AIJob
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), status__in=AIJob.OPEN).count()
     # a person's or agent's revision (``supersedes`` set) asked the AI to write nothing: it is not part of the generation budget
@@ -1063,13 +1070,17 @@ def generate_template(cve, project=None, candidate_only=True):
     from django.core.cache import cache
     from agentapi import sentinel_dispatch
     from cveFeed import activity, ai_jobs
+    skip = skip_draft_reason(cve)  # every caller (auto fire, a validation request, a host action) is held to the same rule
+    if skip:
+        raise TemplateBudgetExceeded(skip)
     key = _generation_lease(cve)
     try:
         sentinel_dispatch.nuclei_validate_ready(project, cve=cve)  # raises ScannerUnavailable before the AI is asked for a template nothing could check
         # the reply is a template, whose literal values (a JWT in a header, a Basic credential, a PEM header matcher) must survive: only the
         # prompt is masked
         job = ai_jobs.enqueue('template_generation', 'template_generation', system=SYSTEM_PROMPT, parts=prompt_parts(cve_info_for(cve)),
-                              options={'redact_reply': False}, context={'cve': cve.pk, 'project': project}, project=project,
+                              options={'redact_reply': False}, context={'cve': cve.pk, 'project': project, 'input_hash': draft_input_hash(cve)},
+                              project=project,
                               dedupe=f'template:{cve.pk}', priority=7)
         activity.log('write_check', f'Asked the AI reviewer container to write a nuclei check for {cve.cve_id}', project=project,
                      cve_id=cve.cve_id)
@@ -1248,7 +1259,7 @@ def job_answer(job, text):
                      'it was sent back to the AI once to fix it', project=project, cve_id=cve.cve_id)
         return ai_jobs.Retry('template_generation', repair_parts(job.packet.get('parts') or [], text, problem))
     ok, reason = static_check(text, expected_cve_id=cve.cve_id)
-    tmpl = GeneratedTemplate(cve_entry=cve, yaml=text, ai_model=_job_model(job)[:128],
+    tmpl = GeneratedTemplate(cve_entry=cve, yaml=text, ai_model=_job_model(job)[:128], input_hash=str(job.context.get('input_hash') or '')[:16],
                              template_id=(load_template(text) or {}).get("id", "") if ok else "")
     if not ok:
         tmpl.status, tmpl.validation_output = GeneratedTemplate.STATUS_INVALID, f"static check: {reason}"
@@ -1293,6 +1304,7 @@ def job_failure(job, category, detail):
     if cve is not None:
         why = f'the AI provider call failed ({category}); no template was written'
         GeneratedTemplate.objects.create(cve_entry=cve, yaml='', status=GeneratedTemplate.STATUS_INVALID, ai_model=_job_model(job)[:128],
+                                         input_hash=str(job.context.get('input_hash') or '')[:16],
                                          validation_output=why, validation_reason=why, validated_at=timezone.now())
 
 
@@ -1541,6 +1553,88 @@ def stored_hit(project_id, host, cve_id, template_ids, match_ids):
     return None
 
 
+NOT_REMOTE_REASON = ("no check from outside can decide it: the flaw is reached on the host itself, so its patch level there decides, and no AI "
+                     "check is written")
+
+
+def not_remote_reason(cve):
+    """Why no AI scan template is worth writing for ``cve``, or ''. A CVE marked local only, or whose detection record says no check from outside
+    decides it and whose attack vector is local or physical (``detection.validation_profile``), has nothing a template could read over the
+    network: every such draft ended at its fixture (the CVE data does not say what an affected host shows) after spending the day's budget."""
+    if getattr(cve, 'local_only', False):
+        return NOT_REMOTE_REASON
+    row = getattr(cve, 'detection', None)
+    strategy = (row.strategy if row is not None else None) or {}
+    profile = strategy.get('validation') if isinstance(strategy, dict) else None
+    if isinstance(profile, dict) and profile.get('remote_determinable') == 'no' and profile.get('attack_vector') in ('local', 'physical'):
+        return NOT_REMOTE_REASON
+    return ''
+
+
+BANNER_ONLY_REASON = ('no template needed: a version match is the check, because its detection record reads only a version a banner shows '
+                      'and no request whose answer an affected host changes')
+
+
+def banner_only_reason(cve):
+    """Why no AI scan template is drafted for ``cve`` because a version match is its check (``detection.banner_only``), or ''. Drafts for
+    such CVEs never passed their fixture, so the small daily draft budget goes to CVEs a template can test."""
+    from cveFeed.detection import banner_only
+    row = getattr(cve, 'detection', None)
+    return BANNER_ONLY_REASON if row is not None and banner_only(row.strategy) else ''
+
+
+NO_RECORD_REASON = ('no template drafted yet: the CVE has no detection record, and a draft is asked only once its record says a check from '
+                    'outside can decide it')
+UNDECIDED_REASON = ('no template needed: a version match is the check, because its detection record names no request or template whose '
+                    'answer an affected host changes, so the CVE data does not say what an affected host shows')
+
+
+def undecided_reason(cve):
+    """Why no AI scan template is drafted for ``cve`` because its detection record does not say a check from outside can decide it
+    (``detection.draft_decidable``), or ''. Of the drafts measured for such CVEs none passed: each ended at its fixture."""
+    from cveFeed.detection import draft_decidable
+    row = getattr(cve, 'detection', None)
+    if row is None:
+        return NO_RECORD_REASON
+    return '' if draft_decidable(row.strategy) else UNDECIDED_REASON
+
+
+def skip_draft_reason(cve):
+    """Why no AI draft is worth asking for ``cve`` (no check from outside, a version match is the check, or no record says a check from outside
+    decides it), or ''."""
+    return not_remote_reason(cve) or banner_only_reason(cve) or undecided_reason(cve)
+
+
+# The reason ``templatevalidate`` gives a draft whose fixture the AI could not write from the CVE data. Asking again for the same CVE data gets
+# the same answer, so such a CVE is not asked again until its detection record or its CVE data (text, ranges, references) changes.
+FIXTURE_UNKNOWN_REASON = 'the CVE data does not say what an affected host shows, so the check cannot be tested'
+# parts of a detection record that change with no change in what it says about a host
+_HASH_SKIP = ('revision_note',)
+
+
+def draft_input_hash(cve):
+    """A short hash of what a draft and its fixture are written from: the CVE data the AI sees (``cve_info_for``: title, text, CVSS, affected
+    ranges, references) and the CVE's detection record. Stored on each draft (``GeneratedTemplate.input_hash``)."""
+    row = getattr(cve, 'detection', None)
+    strategy = row.strategy if row is not None and isinstance(row.strategy, dict) else {}
+    record = {k: v for k, v in strategy.items() if k not in _HASH_SKIP}
+    blob = json.dumps({'cve': cve_info_for(cve), 'record': record}, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def fixture_hold_reason(cve, input_hash=None):
+    """Why ``cve`` is not asked for a draft again, or '': an earlier draft was refused because the CVE data does not say what an affected host
+    shows (``FIXTURE_UNKNOWN_REASON``) and the CVE data and record are the same as then (``draft_input_hash``). A draft stored before the hash was
+    kept has none and holds nothing beyond the usual ``TEMPLATE_GEN_CVE_DAYS``."""
+    from cveFeed.models import GeneratedTemplate
+    refused = (GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_INVALID, validation_reason=FIXTURE_UNKNOWN_REASON)
+               .exclude(input_hash='').order_by('-created_at', '-id').values_list('input_hash', 'created_at').first())
+    if refused is None or refused[0] != (input_hash or draft_input_hash(cve)):
+        return ''
+    return (f'the AI check drafted for {cve.cve_id} on {refused[1]:%Y-%m-%d} was refused because the CVE data does not say what an affected '
+            'host shows; it is asked again when the CVE data, its references or its detection record change')
+
+
 def run_cve_tests(cve, hosts, ai=False, project=None):
     """Stage 7: test with a policy-approved installed template, or (``ai``) ask for an unrun draft.
 
@@ -1558,6 +1652,18 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
     else:
         if not ai:
             return {"source": "none", "template": "", "results": [], "reason": reason or "no AI provider configured"}
+        local = not_remote_reason(cve)
+        if local:  # a draft could only be refused at its fixture: the CVE data cannot say what an affected host shows from outside
+            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {local}', project=project, cve_id=cve.cve_id)
+            return {"source": "none", "template": "", "results": [], "reason": local, "not_remote": True}
+        banner = banner_only_reason(cve)
+        if banner:  # a version read is all the record names: a draft would be refused at its fixture the same way
+            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {banner}', project=project, cve_id=cve.cve_id)
+            return {"source": "none", "template": "", "results": [], "reason": banner, "banner_only": True}
+        undecided = undecided_reason(cve)
+        if undecided:  # no record yet, or it names nothing a template can be tested on: a later pass asks once the record says so
+            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {undecided}', project=project, cve_id=cve.cve_id)
+            return {"source": "none", "template": "", "results": [], "reason": undecided, "undecided": True}
         try:
             job = generate_template(cve, project=project, candidate_only=True)
         except (TemplateBudgetExceeded, ScannerUnavailable) as exc:

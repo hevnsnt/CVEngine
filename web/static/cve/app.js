@@ -110,9 +110,9 @@ const printerBadge = (evidence, short = false) => {
 // a CVE listed as exploited in the wild, shown on its row whatever the heat: under the KEV heat policy a KEV match is fire only when its
 // version is proven on the host (otherwise smoke until a check proves it), and KEV must still be visible at a glance
 const kevBadge = (heatCapped) => {
-  const b = badge("KEV", "critical");
+  const b = badge("Known exploited", "critical");
   b.title = heatCapped
-    ? "Listed as exploited in the wild. On the KEV; version not proven on this host, so it shows smoke until a check proves it; it is validated first."
+    ? "Listed as exploited in the wild. Known exploited; version not proven on this host, so it shows smoke until a check proves it; it is validated first."
     : "Listed as exploited in the wild";
   return b;
 };
@@ -1123,6 +1123,16 @@ const coverageLine = (c) => {
   const noCheck = none.length ? `; no check exists for the service on port${none.length > 1 ? "s" : ""} ${none.slice(0, 6).join(", ")}${none.length > 6 ? ` and ${none.length - 6} more` : ""}` : "";
   return `${c.done} of ${c.applicable} applicable checks done` + (due.length ? `; due: ${shown}` : "") + noCheck;
 };
+// "Attribution" (cveFeed.attribution): how sure cvENGINE is the name is the organization's own, the flags, and the first signals behind it.
+const ATTRIBUTION_FLAGS = { shared_cdn: "shared CDN", third_party_saas: "third-party service", ip_reassigned: "address may have been reassigned",
+  dns_no_longer_resolves: "name no longer resolves" };
+const attributionLine = (a) => {
+  if (!a || !a.confidence) return "";
+  const level = a.confidence.charAt(0).toUpperCase() + a.confidence.slice(1);
+  const flags = (a.flags || []).map((f) => ATTRIBUTION_FLAGS[f] || f);
+  const why = (a.signals || []).slice(0, 3).map((s) => s.detail);
+  return `${level}${flags.length ? ` (${flags.join(", ")})` : ""}${why.length ? `: ${why.join("; ")}` : ""}`;
+};
 const hostOverview = (h) => {
   const http = h.http || {};
   const hosting = h.hosting || {};
@@ -1132,6 +1142,8 @@ const hostOverview = (h) => {
   if (h.scan_blocked) rows.push({ label: "Not scanned", value: h.scan_blocked });
   const coverage = coverageLine(h.check_coverage);
   if (coverage) rows.push({ label: "Checks", value: coverage });
+  const attribution = attributionLine(h.attribution);
+  if (attribution) rows.push({ label: "Attribution", value: attribution });
   if (hosting.provider) {
     const note = [hosting.kind, hosting.shared_ip ? "shared address" : "", hosting.infrastructure].filter(Boolean).join(", ");
     rows.push({ label: "Hosting", value: note ? `${hosting.provider} (${note})` : hosting.provider });
@@ -1717,7 +1729,7 @@ function renderFinding(d, cfg, row) {
     const exploits = Object.entries(exploitation.public_exploits || {}).map(([source, n]) => `${source} (${n})`);
     const epss = exploitation.epss ? `${(exploitation.epss.score * 100).toFixed(1)}% chance of exploitation in 30 days${exploitation.epss.percentile != null ? ` (${Math.round(exploitation.epss.percentile * 100)}th percentile)` : ""}` : "";
     advisory.append(kvBox([
-      { label: "Exploited in the wild", value: by.length ? `Listed: ${by.join("; ")}` : signal(exploitation.cisa_kev, "Listed in CISA KEV", "Not listed in the current feed") },
+      { label: "Exploited in the wild", value: by.length ? `Listed: ${by.join("; ")}` : signal(exploitation.cisa_kev, "Listed in CISA's catalog", "Not listed in CISA's catalog") },
       { label: "Public exploit", value: exploits.length ? exploits.join(", ") : signal(exploitation.exploit_db, "Reported by feed", "No entry reported by feed") },
       { label: "EPSS", value: epss || signal(exploitation.epss_elevated, "Elevated (reported by feed)", "Not reported by feed") },
     ]));

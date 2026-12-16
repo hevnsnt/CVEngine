@@ -58,9 +58,9 @@ class SeverityTests(SimpleTestCase):
         issue = {'kind': 'cve', 'level': 'critical', 'basis': 'Confirmed', 'members': [member]}
         text = report_data._rating_reason(issue)
         self.assertNotIn('Critical on its own', text)
-        self.assertIn('CVSS 5.7 (Medium by score, Critical because CISA lists it as exploited in the wild)', text)
+        self.assertIn('CVSS 5.7 (Medium by score, Critical because it is known to be exploited in the wild)', text)
         member.update(cvss=9.8)
-        self.assertIn('CVSS 9.8 (Critical on its own); listed by CISA as exploited in the wild', report_data._rating_reason(issue))
+        self.assertIn('CVSS 9.8 (Critical on its own); known to be exploited in the wild', report_data._rating_reason(issue))
 
     def test_the_fixed_release_that_applies_is_on_the_hosts_branch(self):
         fixed = ['8.1.29', '8.2.20', '8.3.8']
@@ -247,7 +247,7 @@ class EmptyScopeTests(TestCase):
         self.assertEqual(data['executive']['posture'], 'No open issues.')
         self.assertEqual(data['executive']['paragraphs'],
                          ['No open security issues were found on 1 host in scope. No CVE match, scanner finding or configuration finding is open at the time of this report.'])
-        self.assertIn('No CVE listed in CISA\'s Known Exploited Vulnerabilities catalog was matched to these hosts.', data['executive']['positives'])
+        self.assertIn('No CVE known to be exploited in the wild was matched to these hosts.', data['executive']['positives'])
         self.assertEqual(data['actions'], [])
         html = report_pdf.build_html(data)
         self.assertIn('No critical, high or medium issues are open.', html)
@@ -264,7 +264,7 @@ class PositiveNotesTests(IssueBase):
         HygieneFinding.objects.all().delete()
         notes = self.org_report()['executive']['positives']
         self.assertIn('No issue was reproduced by an active check; the issues rest on version information, scanner detections and configuration checks.', notes)
-        self.assertIn('No CVE listed in CISA\'s Known Exploited Vulnerabilities catalog was matched to these hosts.', notes)
+        self.assertIn('No CVE known to be exploited in the wild was matched to these hosts.', notes)
         self.assertIn('No expired TLS certificates were found.', notes)  # the TLS checks ran and found none
         self.assertIn('No cleartext login services (Telnet, FTP, rlogin or rsh) were found.', notes)
         self.assertIn('No critical issues were found.', notes)

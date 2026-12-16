@@ -56,6 +56,9 @@ TASKS = {
     'cve_detection': (
         'Your task: write the detection record for ONE CVE: how the operator tells, from outside the host and from on the host, '
         'whether a product is affected, and what shows a match is wrong.'),
+    'alias_mapping': (
+        'Your task: say which names a network scan reports for ONE product named in CVE records, so the operator\'s scan results can be '
+        'matched to that product\'s CVEs.'),
     'template_generation': (
         'Your task: write one read-only detection template with which the operator can check whether their own hosts are '
         'affected by one CVE.'),
@@ -84,6 +87,7 @@ STAGES = {
     'host_review_repair': 'The same host review asked once more after a rejected reply (AI job)',
     'local_check_suggestion': 'Local read-only checks for a CVE match (AI job)',
     'cve_detection': 'Detection record and guidance for one CVE (AI job)',
+    'alias_mapping': 'The names a scan reports for one CVE product name, checked by rules before use (AI job)',
     'template_generation': 'Template draft for a CVE with no installed template (AI job)',
     'template_validation': 'Test fixture and second-pass review of an AI-written template draft (AI job)',
     'autotune_advisor': 'The auto-tuner\'s advisor (AI job)',

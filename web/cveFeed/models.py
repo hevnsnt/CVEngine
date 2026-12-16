@@ -61,7 +61,7 @@ class CVEEntry(models.Model):
     stated_severity = models.CharField(max_length=128, blank=True, default="")
 
     # Exploitation signals (cve.now merges CISA KEV, FIRST EPSS, Exploit-DB).
-    kev = models.BooleanField(null=True, blank=True)  # listed in CISA KEV
+    kev = models.BooleanField(null=True, blank=True)  # the combined flag: listed by CISA's KEV, VulnCheck KEV or ENISA EUVD (or cve.now); the lists are in intel['kev']
     epss_reached = models.BooleanField(null=True, blank=True)  # EPSS probability >= 0.1
     exploit_db = models.BooleanField(null=True, blank=True)  # has an Exploit-DB entry
 
@@ -292,6 +292,15 @@ class CVEMatch(models.Model):
     # Who owns triaging this finding. Independent of remediation_by; set through the same API/MCP surface. Same field
     # on startScan.models.Vulnerability and HygieneFinding below.
     assignee = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # The stable key of the finding this row is a copy of (cveFeed.finding_key): one key for every scan's copy of the same CVE on the
+    # same host, so a decision, a note or a count follows the finding across rescans. '' only on a row written before migration 0212
+    # has run for it. db_default: old code still inserting rows during an update.
+    finding_key = models.CharField(max_length=64, blank=True, default="", db_default="")
+    # The diff state of this copy against the newest earlier scan of its host that holds the finding (cveFeed.finding_diff): new, changed or
+    # unchanged, '' on a copy written before the state existed. resolved_in_host: on the copy an earlier scan held and this host's current
+    # scan does not, the host row of the scan that found it gone (cleared when the finding is back). db_default: as finding_key.
+    diff_state = models.CharField(max_length=12, blank=True, default="", db_default="")
+    resolved_in_host = models.PositiveBigIntegerField(null=True, blank=True, db_index=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -300,7 +309,9 @@ class CVEMatch(models.Model):
         verbose_name = "CVE match"
         verbose_name_plural = "CVE matches"
         ordering = ["-confidence", "-created_at"]
-        indexes = [models.Index(fields=["subdomain", "ai_verdict"], name="cvematch_sub_verdict_idx")]
+        indexes = [models.Index(fields=["subdomain", "ai_verdict"], name="cvematch_sub_verdict_idx"),
+                   models.Index(fields=["finding_key"], name="cvematch_finding_key_idx"),
+                   models.Index(fields=["resolved_in_host"], name="cvematch_resolved_host_idx")]
         constraints = [
             models.UniqueConstraint(
                 fields=["cve_entry", "subdomain", "source", "matched_product"],
@@ -492,6 +503,9 @@ class GeneratedTemplate(models.Model):
     revised_by = models.ForeignKey("auth.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     revision_reason = models.TextField(blank=True, db_default='', default='')
     submitted_fixture = models.JSONField(null=True, blank=True)  # {vulnerable, not_affected} the reviser gave: an extra offline gate
+    # the hash of the CVE data and detection record it was written from (templategen.draft_input_hash): a draft refused because the CVE data does
+    # not say what an affected host shows holds its CVE until that hash changes (templategen.fixture_hold_reason)
+    input_hash = models.CharField(max_length=16, blank=True, db_default='', default='')
 
     class Meta:
         ordering = ["-created_at"]
@@ -3327,3 +3341,52 @@ class WatchdogState(models.Model):
 
     def __str__(self):
         return f"watchdog {self.rule}: {self.status}"
+
+
+class ProductAlias(models.Model):
+    """A product name mapping written by the AI model and checked by rules (``cveFeed.alias_author``, docs/ALIAS-AUTHOR.md): the names a scan
+    reports (``aliases``) for one CVE product name (``vendor``, ``product``) that no hand rule reaches. Only an ``accepted`` and ``enabled`` row is
+    read by the matcher (``correlation.load_ai_aliases``), beside ``data/product_aliases.json``, which wins on any conflict. A held row waits for an
+    administrator; a rejected one keeps its reasons. Public product names only: no host, address or project is ever stored here."""
+
+    STATUSES = ('accepted', 'held', 'rejected', 'redundant', 'no_alias', 'windows_path', 'queued', 'failed')
+    SOURCES = ('ai', 'bank', 'admin')
+
+    vendor = models.CharField(max_length=200, blank=True, default='')
+    product = models.CharField(max_length=255)
+    product_hash = models.CharField(max_length=64, unique=True)  # alias_author.product_hash(vendor, product)
+    status = models.CharField(max_length=16, default='queued', db_index=True)
+    reasons = models.JSONField(default=list, blank=True)  # why it was refused or held, in plain words
+    aliases = models.JSONField(default=list, blank=True)  # [{'name', 'token', 'kind', 'match', 'why'}]
+    dropped = models.JSONField(default=list, blank=True)  # [{'name', 'reason'}]: names left out of the answer
+    confidence = models.FloatField(default=0.0)
+    hosts = models.IntegerField(default=0)  # hosts of this server's inventory the names reached when decided
+    source = models.CharField(max_length=8, default='ai')
+    model = models.CharField(max_length=200, blank=True, default='')
+    prompt_version = models.CharField(max_length=32, blank=True, default='')
+    enabled = models.BooleanField(default=True)  # an administrator's switch: a disabled row is never read by the matcher
+    edited_by = models.CharField(max_length=150, blank=True, default='')  # the administrator who last approved, edited or disabled it
+    cves = models.IntegerField(default=0)  # CVEs naming the product when it was asked (KEV and last 30 days below)
+    kev = models.IntegerField(default=0)
+    recent = models.IntegerField(default=0)
+    attempts = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = 'product name mapping'
+        indexes = [models.Index(fields=['status', 'enabled'], name='productalias_status_idx')]
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from cveFeed import correlation
+        correlation.ai_aliases_changed()
+
+    def __str__(self):
+        return f"{self.vendor} {self.product}: {self.status}"
+
+
+@receiver(post_delete, sender=ProductAlias)
+def _product_alias_deleted(sender, instance, **kwargs):
+    from cveFeed import correlation
+    correlation.ai_aliases_changed()

@@ -114,3 +114,26 @@ test('the shared link helper is used where hosts are printed, not a hand-built t
   assert.doesNotMatch(read('threat-card.js'), /innerHTML|insertAdjacentHTML/);
   void versionGroupsCard;
 });
+
+test('a threat card lists at most five hosts inline and folds the rest behind +N more hosts', () => {
+  const hosts = Array.from({length: 10}, (_, i) => ({host: `host${i + 1}.example.test`, project: 'Example Org', slug: 'example-org', href: `/cve/example-org/hosts/?host=host${i + 1}.example.test`, status: 'likely', match_ids: [i + 1]}));
+  const card = threatCard({...GROUP, affected: 10, matched: 10, cves: [{...GROUP.cves[0], host_total: 10, hosts}]}, 'example-org');
+  // only the first five hosts are listed inline, in order
+  const rows = find(card, (n) => n.tag === 'a' && /ov-host-name/.test(n.className));
+  assert.equal(rows.length, 5);
+  assert.deepEqual(rows.map((a) => a.textContent), ['host1.example.test', 'host2.example.test', 'host3.example.test', 'host4.example.test', 'host5.example.test']);
+  // the rest fold behind "+5 more hosts"
+  assert.match(card.textContent, /\+5 more hosts/);
+  // the primary button still names the full total
+  const btn = find(card, (n) => n.tag === 'a' && /\bbtn\b/.test(n.className));
+  assert.equal(btn.length, 1);
+  assert.match(btn[0].textContent, /See the 10 hosts/);
+});
+
+test('a briefing card lists at most five hosts inline and folds the rest behind +N more hosts', () => {
+  const rows = Array.from({length: 10}, (_, i) => ({host: `host${i + 1}.example.test`, href: `/cve/example-org/hosts/?host=host${i + 1}.example.test`}));
+  const card = threatCard({...GROUP, cves: [], summary: '', product: 'nginx', affected: 10, matched: 10, host_rows: rows}, 'example-org');
+  const links = find(card, (n) => n.tag === 'a' && /ov-host-name/.test(n.className));
+  assert.equal(links.length, 5);
+  assert.match(card.textContent, /\+5 more hosts/);
+});

@@ -377,9 +377,12 @@ class NucleiValidateTests(StageBase):
             dispatch.nuclei_validate_ready(self.project)
 
     def _cve(self):
-        from cveFeed.models import CVEEntry
-        return CVEEntry.objects.create(cve_id='CVE-2099-8802', kev=True, cvss=9.8, published_at=timezone.now(), title='Heap overflow',
-                                       affected=[{'product': 'nginx', 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}])
+        from cveFeed.models import CVEDetection, CVEEntry
+        cve = CVEEntry.objects.create(cve_id='CVE-2099-8802', kev=True, cvss=9.8, published_at=timezone.now(), title='Heap overflow',
+                                      affected=[{'product': 'nginx', 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}])
+        # a record that says a check from outside decides it: only then is a draft asked (templategen.skip_draft_reason)
+        CVEDetection.objects.create(cve_entry=cve, source='rules', strategy={'remote_checks': [], 'validation': {'remote_determinable': 'yes'}})
+        return CVEEntry.objects.get(pk=cve.pk)
 
     def test_no_ai_job_is_queued_when_nothing_could_check_the_template(self):
         from cveFeed.models import AIJob

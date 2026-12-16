@@ -136,6 +136,19 @@ JOBS = [
         'switch': 'Set "CVE guidance written by the model per day" to 0 in Settings. Rules-written records are kept either way.',
     },
     {
+        'id': 'alias_mapping', 'stages': ('alias_mapping',), 'group': 'improve',
+        'title': 'Product name mappings',
+        'purpose': 'Says which names a scan reports for a CVE product name that no rule connects yet ("Microsoft Exchange smtpd" for an Exchange '
+                   'Server release), so those CVEs reach the hosts that run the product. Fixed rules check every name before it is used.',
+        'when': 'With the CVE guidance runs, most valuable names first (vendors seen on your hosts, KEV CVEs). 300 names a day by default.',
+        'sends': ['Public product names only: the vendor and product as CVE records spell them, how many CVEs name it, and up to 40 product '
+                  'names your scans reported for that vendor'],
+        'never': ['Host names, IP addresses, domains, projects, findings or versions'],
+        'changes': 'An accepted name makes hosts that show it likely matches of the product\'s KEV and critical CVEs, patch level unknown, '
+                   'never confirmed. A name that fails a rule is refused or held for an administrator.',
+        'switch': 'Set "Product name mappings asked per day" to 0 in Settings.',
+    },
+    {
         'id': 'template_generation', 'stages': ('template_generation',), 'group': 'improve',
         'title': 'Writing detection templates',
         'purpose': 'Drafts a nuclei template for a CVE that has no installed one.',
@@ -297,6 +310,7 @@ def state(include_counts=False):
         'nuclei_targeting': (on, ''),
         'cve_detection': (on and bool(getattr(row, 'cve_guidance_daily', 0)), 'its daily limit is 0'),
         'template_generation': (on, ''),
+        'alias_mapping': (on and bool(getattr(row, 'alias_names_per_day', None) is None or getattr(row, 'alias_names_per_day', 0)), 'its daily limit is 0'),
         'template_validation': (on and bool(rs and rs.template_validation_enabled), 'off in Settings'),
         'autotune_advisor': (on and bool(at and at.advisor and at.mode != 'off') and _flag('CVENGINE_AUTOTUNE'), 'off in Settings'),
         'connection_test': (row is not None, ''),

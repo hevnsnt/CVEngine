@@ -280,9 +280,9 @@ class ReportContentTests(ReportBase):
         self.assertIn('1. CVE-2099-1001 in nginx', details)
         self.assertIn('SEVERITY: CRITICAL', details)
         self.assertIn('CVSS 9.8', details)
-        self.assertIn('Listed as exploited (CISA KEV)', details)
+        self.assertIn('Known to be exploited in the wild', details)  # no list records this CVE: the feed alone says so
         self.assertIn('Basis Confirmed', details)
-        self.assertIn('CVSS 9.8 (Critical on its own); listed by CISA as exploited in the wild; a check reproduced it on 1 host.', details)
+        self.assertIn('CVSS 9.8 (Critical on its own); known to be exploited in the wild; a check reproduced it on 1 host.', details)
         self.assertIn(self.proof_cmd, details)  # the exact command that proved it
         self.assertIn('Template nginx-smuggle', details)
         self.assertIn('Upgrade nginx to 1.20.0 or later and reload the service.', details)

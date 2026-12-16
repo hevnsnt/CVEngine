@@ -44,7 +44,7 @@ CACHE_TTLS = ('5m', '1h')
 # targeting: seconds apart), and 'off' when calls are rarer than hourly (a write that is never read costs 25% to 100% more than no cache).
 # A stage that is not listed gets DEFAULT_CACHE_TTL. A stage's prefix shorter than cache_min_tokens is never marked, whatever is here.
 STAGE_CACHE_TTL = {
-	'cve_detection': '1h',
+	'cve_detection': '1h', 'alias_mapping': '1h',
 	'finding_triage': '5m', 'finding_triage_repair': '5m', 'validation_plan': '5m', 'nuclei_tag_selection': '5m',
 	'host_review': '5m', 'host_review_repair': '5m', 'local_check_suggestion': '5m', 'template_generation': '5m', 'template_validation': '5m', 'assessment_review': '5m', 'cve_confirmation': '5m',
 	'nuclei_targeting': 'off',  # its system prompt carries the offered tag list, which differs between scans: a write nobody reads costs 25% more
@@ -281,7 +281,7 @@ def reasoning_plan(provider_id, model, level, max_tokens=None):
 STAGE_ANSWER_CAPS = {
 	'finding_triage': 400, 'finding_triage_repair': 400,  # a short JSON object
 	'local_check_suggestion': 1024, 'rdp_screenshot': 1024, 'validation_plan': 1024, 'operations_check': 4000,
-	'finding_review': 4000, 'host_review': 6000, 'host_review_repair': 6000, 'autotune_advisor': 2000, 'cve_detection': 8192,
+	'finding_review': 4000, 'host_review': 6000, 'host_review_repair': 6000, 'autotune_advisor': 2000, 'cve_detection': 8192, 'alias_mapping': 1500,
 	'template_generation': 6144,  # a whole detection template (YAML with requests, matchers and extractors)
 	'template_validation': 4096,  # the fixture (two short responses) or the critique of an AI-written template: a small JSON object
 	'nuclei_targeting': 3000,  # up to 25 host numbers, each with its tags and severities (an AI job)
@@ -298,7 +298,7 @@ THINKING_RESERVE = {None: 2048, 'off': 0, 'low': 2048, 'medium': 4096, 'high': 8
 # picks scan tags or writes or checks a detection stays at medium, and only the advisory stages a person reads go to low. A stage that is not
 # listed gets nothing (the provider's default, no limit). CVENGINE_AI_STAGE_REASONING=off sends no stage level and no stage limit, as before.
 STAGE_REASONING = {
-	'finding_triage': 'medium', 'finding_triage_repair': 'medium', 'nuclei_targeting': 'medium', 'validation_plan': 'medium', 'cve_detection': 'medium',
+	'finding_triage': 'medium', 'finding_triage_repair': 'medium', 'nuclei_targeting': 'medium', 'validation_plan': 'medium', 'cve_detection': 'medium', 'alias_mapping': 'medium',
 	'template_validation': 'medium', 'rdp_screenshot': 'medium', 'local_check_suggestion': 'low', 'autotune_advisor': 'low',
 }
 

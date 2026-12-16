@@ -116,7 +116,7 @@ A Sentinel's scope widens past one project: an organization-wide enrollment (`or
 - Confirming CVE matches when auto-fire is on, planning **Validate now** checks, and re-triaging their evidence.
 - Reviewing every open finding once, and whole hosts when that is switched on, and checking the server's operations a few times a day: the AI reviewer container ([AI-REVIEWER.md](AI-REVIEWER.md)). It reads people's notes on findings and hosts as data, never as instructions.
 - Choosing nuclei template tags and severities from those the installed templates use.
-- Drafting a nuclei template when none exists for a CVE.
+- Drafting a nuclei template when none exists for a CVE that a check from outside can decide.
 - Writing detection checks for the CVEs attackers use, from feed text only, within a daily budget.
 - The advisor of the auto-tuner (a second opinion on the throughput settings, numbers only, every few hours; the deterministic controller tunes without it).
 - Reading RDP login-screen screenshots, and suggesting local checks for matches no external check can settle.

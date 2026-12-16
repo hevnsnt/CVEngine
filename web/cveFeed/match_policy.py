@@ -18,7 +18,8 @@ apply to the version the host runs. It stays on the host as a technology or port
 ``unversioned_products`` lists it as an unverified product, the lead for whatever finds its version (a banner, a version probe, a
 host inventory). The same goes for an advisory that gives no usable version bound ("all versions", "unspecified"): there is
 nothing to test the host's version against. An operating-system fingerprint ("Ubuntu", "Windows Server 2019") is decided by the
-host's own report of its patch level, so it never matches by name either.
+host's own report of its patch level, so it never matches by name either. One exception: a vendor-built product seen without a version
+(``unversioned_product``) carries its KEV and critical CVEs (``unversioned_cve``) as likely rows, patch level unknown (``correlation._unversioned_rows``).
 
 This module holds the pure rules and the maintenance step; ``correlation`` applies them while it correlates and ``tasks`` runs
 ``close_policy_matches`` after every update, so matches made before the policy existed close with a stored reason. A match someone took
@@ -80,14 +81,37 @@ REASON_WINDOWS_PATCH = ('Windows release known, patch level unknown: the host\'s
                         'so whether this advisory\'s update is installed is not known. It is kept for review at very low priority and never fires '
                         'on its own; a host owner settles it in a minute: run ver, or reg query "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion" '
                         '/v UBR, and compare the revision with the advisory\'s fixed build.')
-UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_read', 'windows_patch_unknown')  # a version not read, only inferred, or read only as a range or a release: treated as an advisory with no range
+# a vendor-built product seen without a version, against a KEV or critical CVE of its own (correlation: source ``product``,
+# evidence.product_unversioned): the product is on the host, its patch level is not known
+REASON_PRODUCT_UNVERSIONED = ('Product seen, version unknown: the host shows this product, but nothing it answers from outside states its version, so '
+                              'whether the advisory\'s update is installed is not known. The CVE is on the KEV list or critical, so it is listed as '
+                              'likely, never confirmed and never fired on its own; the host owner settles it by checking the installed update '
+                              'against the advisory, then closes the match as fixed.')
+UNVERSIONED_FLAG = 'product_unversioned'
+UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_read', 'windows_patch_unknown', UNVERSIONED_FLAG, 'open_fix')  # a version not read, only inferred, or read only as a range or a release: treated as an advisory with no range; open_fix: the advisory names a fix on an open range's branch and the version is past it or on a later line
+
+
+def open_fix_reason(evidence):
+    """The plain sentence a needs-validation match on an open-ended range shows (evidence ``open_fix``): the start version, the fix the
+    advisory names on that branch, and the version the host reads (``raw_version``)."""
+    evidence = evidence if isinstance(evidence, dict) else {}
+    basis = evidence.get('open_fix') if isinstance(evidence.get('open_fix'), dict) else {}
+    host = str(evidence.get('raw_version') or '').strip()
+    return ('The advisory gives only a start version (' + str(basis.get('introduced') or 'not stated') + '); the fix named is '
+            + str(basis.get('fixed') or 'not stated') + '; your host reads ' + (host or 'a version that is not known')
+            + ', which is later than that fix, so it is probably fixed; confirm.')
 
 
 def unknown_reason(evidence):
-    """The reason a version-unknown match (``is_version_unknown``) shows: the Java runtime's own when the runtime's version was not read
-    (``evidence.java_unknown``), a language runtime's (``evidence.runtime_unknown``), else the advisory's missing range."""
+    """The reason a version-unknown match (``is_version_unknown``) shows: the open range's fix named by the advisory (``open_fix``), the Java
+    runtime's own when the runtime's version was not read (``evidence.java_unknown``), a language runtime's (``evidence.runtime_unknown``),
+    else the advisory's missing range."""
+    if evidence_flag(evidence, 'open_fix'):
+        return open_fix_reason(evidence)
     if evidence_flag(evidence, 'java_unknown'):
         return REASON_JAVA_UNKNOWN
+    if evidence_flag(evidence, UNVERSIONED_FLAG):
+        return REASON_PRODUCT_UNVERSIONED
     if evidence_flag(evidence, 'range_read'):
         return REASON_RANGE_READ
     if evidence_flag(evidence, 'windows_patch_unknown'):
@@ -99,10 +123,14 @@ def unknown_reason(evidence):
 
 def unknown_why(facts):
     """The short reason (a triage note) of a version-unknown match from its triage ``facts`` (``java_unknown``, ``runtime_unknown``)."""
+    if facts.get('open_fix'):
+        return 'the advisory gives only a start version and names a fix on that branch, and the host reads a later version'
     if facts.get('java_unknown'):
         return 'the Java runtime\'s version could not be read from outside'
     if facts.get('runtime_unknown'):
         return 'the language runtime\'s version could not be read from outside'
+    if facts.get(UNVERSIONED_FLAG):
+        return 'the product is seen, but its version cannot be read from outside'
     if facts.get('range_read'):
         return 'only a range of the appliance\'s builds could be read from outside'
     if facts.get('windows_patch_unknown'):
@@ -267,6 +295,30 @@ VENDOR_PRODUCT_PREFIXES = (
     'apachedruid', 'apacheflink', 'apacheapisix', 'apacherocketmq', 'rocketmq', 'apachenifi', 'apachecouchdb', 'couchdb',
     'apacheopenmeetings', 'apacheunomi', 'apachehugegraph',
 )
+
+
+# Microsoft's own server products: serviced by their vendor's cumulative and security updates, never by a distribution, so a version unread
+# from outside leaves only the installed update to check (their banners rarely carry a version: "Microsoft Exchange smtpd")
+MICROSOFT_SERVER_PREFIXES = ('microsoftexchange', 'exchangeserver', 'microsoftsharepoint', 'sharepointserver', 'microsoftiis',
+                             'internetinformationservices')
+MICROSOFT_SERVER_TOKENS = frozenset(('exchange', 'sharepoint', 'iis'))
+UNVERSIONED_CVSS = 9.0           # a critical CVE
+UNVERSIONED_EXPLOIT_CVSS = 7.0   # a public exploit counts from high severity up: the exploit flag alone marks over a third of the catalog
+
+
+def unversioned_product(product):
+    """Whether a product seen without a version may still carry its KEV and critical CVEs as likely rows (``correlation``, source ``product``):
+    a vendor-built product (``vendor_built``) or one of Microsoft's server products, which only their vendor updates. A distribution-packaged
+    or unknown product never does: "nginx" or "Apache" with no version is in hundreds of advisories, and a distribution backports fixes."""
+    token = re.sub(r'[^a-z0-9]', '', (product or '').lower())
+    return bool(token) and (vendor_built(product) or token.startswith(MICROSOFT_SERVER_PREFIXES) or token in MICROSOFT_SERVER_TOKENS)
+
+
+def unversioned_cve(cve):
+    """Whether a CVE is serious enough to list on a host whose product shows no version: on the KEV, critical (CVSS 9.0 or more), or with a
+    public exploit at high severity (CVSS 7.0 or more). Measured on two servers, this keeps the rows to a few hundred per server."""
+    cvss = getattr(cve, 'cvss', None) or 0
+    return bool(getattr(cve, 'kev', False)) or cvss >= UNVERSIONED_CVSS or (bool(getattr(cve, 'exploit_db', False)) and cvss >= UNVERSIONED_EXPLOIT_CVSS)
 
 
 def vendor_built(product):
@@ -497,7 +549,7 @@ def version_unknown_q(prefix=''):
     from django.db.models import Q
     return ((evidence_flag_q('unbounded', prefix) | evidence_flag_q('java_unknown', prefix) | evidence_flag_q('runtime_unknown', prefix)
              | evidence_flag_q('bundled_inferred', prefix) | evidence_flag_q('range_read', prefix)
-             | evidence_flag_q('windows_patch_unknown', prefix))
+             | evidence_flag_q('windows_patch_unknown', prefix) | evidence_flag_q(UNVERSIONED_FLAG, prefix))
             & Q(**{prefix + 'version_in_range__isnull': True})
             & ~Q(**{prefix + 'template_result': 'vulnerable'}) & ~Q(**{prefix + 'distro_status': 'vulnerable'})
             & ~evidence_flag_q('runzero', prefix))

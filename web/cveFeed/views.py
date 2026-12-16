@@ -841,7 +841,7 @@ def account_page(request):
 
 # The version this page's claims were last checked against. Bump it, after rereading cveFeed/how.html, whenever web/.version moves
 # (tests/test_how_it_works.py fails until it matches, so a release cannot ship a stale page).
-HOW_REVIEWED_VERSION = '1.5.4'
+HOW_REVIEWED_VERSION = '1.5.4.1'
 
 
 def how_page(request):
@@ -1379,6 +1379,20 @@ def api_graph_live(request):
     return snapshot_cache.respond(request, snap['etag'], lambda: snap['payload'])
 
 
+@require_GET
+@project_scoped
+def api_soc_top(request):
+    """SOC mode's Top 10 to fix (``cveFeed.soc_top``): the first ten Needs you findings of the projects in view, in the order the weekly email and the
+    Overview rank them. A snapshot kept ``soc_top.SECONDS`` per scope, so every wall display of the same projects shares one build, with an ETag of the
+    list, so an unchanged answer is a 304."""
+    from cveFeed import soc_top
+    from dashboard.models import Project
+    params = (request.GET.get('project', ''), _live_org(request))
+    snap = snapshot_cache.snapshot('soc-top', snapshot_cache.scope_hash(*params),
+                                   lambda: soc_top.top(Project.objects.values_list('id', flat=True)), soc_top.SECONDS)  # scoped to the caller
+    return snapshot_cache.respond(request, snap['etag'], lambda: snap['payload'])
+
+
 def _graph_live_token(payload):
     """What the running scans are doing, without the clock (``at``, and each scan's ``elapsed``), as an ETag."""
     return snapshot_cache.token_of({**{k: v for k, v in payload.items() if k != 'at'},
@@ -1513,7 +1527,7 @@ def node_detail(node_id):
         return {'kind': 'cve', 'title': c.cve_id, 'link': f'/cve/{quote(where)}/matches/?cve={quote(c.cve_id)}' if where else '',
                 'link_label': 'Open the matches', 'rows': _kv(
             ('Tier', _tier(c)), ('CVSS', c.cvss), ('Summary', (c.title or c.original_description or '')[:300]),
-            ('KEV', 'yes' if c.kev else ''), ('Exploit-DB', 'yes' if c.exploit_db else ''),
+            ('Known exploited', 'yes' if c.kev else ''), ('Exploit-DB', 'yes' if c.exploit_db else ''),
             ('Matched hosts', [(m.subdomain.name, _host_href(m.subdomain.target_domain.project.slug, m.subdomain.name)
                                 if m.subdomain.target_domain_id and m.subdomain.target_domain.project_id else '')
                                for m in hosts if m.subdomain]),

@@ -383,7 +383,7 @@ def _runtime_assessment(match):
             why += (f'Not confirmed. Microsoft lists no update for {release}, so no installed update clears this host: it stays exposed while '
                     'legacy path handling is on, and the release is the thing to change.')
         elif ev.get('patch_level_unknown'):
-            why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE on the KEV list or with a public exploit shows '
+            why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE known to be exploited or with a public exploit shows '
                     'as likely on this host until its update history shows the fix: compare the installed updates (Get-HotFix) with the update '
                     'Microsoft\'s Security Update Guide names for its Windows release, then close the match as fixed, quoting it.')
         else:
@@ -502,6 +502,22 @@ def _windows_assessment(match):
     return 'windows_patch_unknown', NOT_CONFIRMED, why
 
 
+def _unversioned_assessment(match):
+    """A KEV or critical CVE of a vendor-built product the host shows without a version (correlation._unversioned_rows): likely at most."""
+    ev = _ev(match)
+    cve_id = _cve_id(match) or 'this CVE'
+    seen = _plain(ev.get('seen_as'), 120) or _plain(getattr(match, 'matched_product', ''), 120) or 'the product'
+    mapped = ''
+    if ev.get('name_mapping') == 'ai':
+        product = _plain(getattr(match, 'matched_product', ''), 120) or 'the product the CVE names'
+        mapped = (f' The CVE names {product}; a name mapping written by AI and checked by rules reads {seen} as that product, so the match '
+                  'stands on the name alone.')
+    return ('product_unversioned', NOT_CONFIRMED,
+            f'The host shows {seen}, but nothing it answers from outside states the version, so whether the update that fixes {cve_id} is '
+            'installed is not known.' + mapped + ' It is listed as likely because the CVE is known to be exploited or critical; check the installed '
+            'update against the advisory, then close the match as fixed. Not confirmed, and never an emergency on its own.')
+
+
 def _bundled_assessment(match):
     ev = _ev(match)
     cve_id = _cve_id(match) or 'this CVE'
@@ -610,6 +626,8 @@ def _assessment(match, family, key, package):
         return _windows_assessment(match)
     if match.source == 'bundled':
         return _bundled_assessment(match)
+    if match.source == 'product':
+        return _unversioned_assessment(match)
     if match.source == 'openvas':
         qod = _qod(ev)
         quality = f' (quality of detection {qod}%)' if qod is not None else ''
@@ -695,6 +713,8 @@ def _found(match, family, key, label, version):
                 else f'The Java runtime on this host stated {_plain(ev.get("reading"), 120) or named}.')
     elif match.source == 'build_range':
         head = f'This appliance\'s build was read only as a range: {_plain(ev.get("reading"), 160) or named}.'
+    elif match.source == 'product':
+        head = _plain(ev.get('note'), 300) or f'Seen as {named}; the version cannot be read from outside.'
     elif match.source == 'windows' and isinstance(ev.get('httpsys'), dict):
         head = (f'This host answers through Windows HTTP.sys ({_plain(ev.get("said"), 120)}), on {_plain(ev.get("release"), 160) or label}; its '
                 'update revision (the patch level) was not read.')

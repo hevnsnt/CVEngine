@@ -67,7 +67,10 @@ ADVISOR_SYSTEM = ai_prompts.compose('autotune_advisor',
     'the highest allowed number unless the measurements show trouble (memory kills or little memory free, timeouts, the database near its '
     'connection limit, a worker or the broker not answering, Sentinel tasks that time out or expire unclaimed); then choose a lower allowed number. '
     'Settings sentinel:<id>:max_concurrent and sentinel:<id>:kind:<kind> are one Sentinel\'s tasks at once; measurements.sentinels.<id> is its '
-    'machine: choose lower when memory_available_share < 0.2, load_per_cpu_1m > 1.5 or a run was killed for memory. Never name a setting you '
+    'machine: choose lower when memory_available_share < 0.2, load_per_cpu_1m > 1.5 or a run was killed for memory. '
+    'ai:bulk_share is the percent of each AI job hand out kept for bulk kinds (measurements.ai_pipeline.kinds, bulk true): higher when one is '
+    'stalled, lower when urgent kinds wait for hours. ai:cap:<limit> is one AI stage\'s daily limit: lower it for a stage that answers plenty '
+    'while bulk kinds stall, else the highest allowed. Never name a setting you '
     'were not given. Reply with ONLY {"recommendations": [{"setting": "<name>", "value": <whole number>, "reason": "<one short sentence citing the '
     'numbers>"}]}.')
 
@@ -221,6 +224,11 @@ def publish(row=None):
         return False
     finally:
         resources.invalidate_auto()
+        try:  # a mode change (and the 30 second tick) drops the AI pipeline levers' shared copy too: they apply in mode Auto only
+            from cveFeed import ai_levers
+            ai_levers.forget()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def recover(publish_again=True):
@@ -401,6 +409,10 @@ def apply_decision(user, decision_id):
         raise TuningError(409, 'this recommendation was already applied or replaced')
     if autotune_sentinels.is_key(decision.setting):  # one Sentinel's concurrency or per-kind slots
         return serialize(autotune_sentinels.apply_decision(user, decision))
+    from cveFeed import ai_levers
+    if ai_levers.is_key(decision.setting):  # an AI pipeline lever (the bulk share, a stage's daily limit)
+        ai_levers.apply_decision(user, decision)
+        return serialize(_latest_applied(decision.setting) or decision)
     m = by_key().get(decision.setting)
     if m is None:
         raise TuningError(409, 'this setting is no longer auto-tuned')
@@ -441,6 +453,9 @@ def revert(user, decision_id):
         raise TuningError(409, 'handing a setting to auto-tuning cannot be reverted: save a value for it to pin it again')
     if autotune_sentinels.is_key(decision.setting):
         return serialize(autotune_sentinels.revert(user, decision))
+    from cveFeed import ai_levers
+    if ai_levers.is_key(decision.setting):
+        return serialize(ai_levers.revert(user, decision))
     latest = _latest_applied(decision.setting)
     if latest is None or latest.pk != decision.pk:
         raise TuningError(409, 'a later change of this setting exists: revert that one first')
@@ -491,6 +506,9 @@ def release(user, key):
     _need_admin(user)
     if autotune_sentinels.is_key(key):
         return serialize(autotune_sentinels.release(user, key))
+    from cveFeed import ai_levers
+    if ai_levers.is_key(key):
+        raise TuningError(400, 'an AI pipeline lever is moved only by the advisor; its limit is set on Settings, configMaxxing')
     m = by_key().get(key)
     if m is None:
         raise TuningError(400, 'this setting is not auto-tuned')
@@ -1307,18 +1325,51 @@ def _kind_alert(stuck):
         AdminAlert.objects.filter(pk=open_.pk).update(detail=detail + '. Auto-tuning did not pause it, because that would leave the work nowhere to go. Look at that Sentinel, or bring another one online.', last_seen=now)
 
 
+def _refused_on_several(since):
+    """``{(kind, error)}`` of the refusals (an error starting ``refused:``) that more than one Sentinel gave for the same kind since ``since``. A
+    Sentinel refuses a task whose content its own rules do not allow (a template with a key its allowlist does not know); when the others
+    refuse the same task the same way, the refusal is about the task, and pausing the kind on one Sentinel after another only stops the
+    kind's other work (the template checks AI drafts need) while the same task keeps coming back."""
+    from agentapi.models import SentinelTask
+    from django.db.models import Count
+    rows = (SentinelTask.objects.filter(finished_at__gte=since, status='failed', error__startswith='refused:').values('kind', 'error')
+            .annotate(sentinels=Count('agent', distinct=True)).filter(sentinels__gt=1).values_list('kind', 'error'))
+    return set(rows)
+
+
+def _refused_repeatedly(since):
+    """``{(kind, error, template hash)}`` of the content refusals (``refused_templates.CONTENT_PREFIX``) of one template that came back more than once
+    since ``since``, from any Sentinel. The Sentinel refused the template's bytes, not the host, so the same template sent again is refused again:
+    the repeated task is the cause, and the kind's other work must keep running (with a single Sentinel, ``_refused_on_several`` never sees it)."""
+    from agentapi.models import SentinelTask
+    from django.db.models import Count
+    from django.db.models.fields.json import KT
+
+    from cveFeed import refused_templates
+    rows = (SentinelTask.objects.filter(finished_at__gte=since, status='failed', error__startswith=refused_templates.CONTENT_PREFIX)
+            .annotate(sha=KT('target__template_sha256')).values('kind', 'error', 'sha').annotate(n=Count('id')).filter(n__gt=1)
+            .values_list('kind', 'error', 'sha'))
+    return {(kind, error, sha) for kind, error, sha in rows if sha}
+
+
 def pause_failing_kinds(mode, now_dt):
     """The knob for ``Sentinel kind pause``: a task kind that failed ``PAUSE_FAILURES`` times on one Sentinel and finished none there in the last
-    ``PAUSE_WINDOW_HOURS`` (counted from the end of that Sentinel's last pause of the kind, so a pause is never repeated on the failures that caused it) is paused
+    ``PAUSE_WINDOW_HOURS`` (counted from the end of that Sentinel's last pause of the kind, so a pause is never repeated on the failures that caused it; a refusal
+    other Sentinels gave too, or a content refusal of one template that came back more than once, is the task's, not the Sentinel's, and is not
+    counted: ``_refused_on_several``, ``_refused_repeatedly``) is paused
     on that Sentinel for 2 hours, 4 on the second pause within a day, then 6: ``sentinel_policy.pause`` records an expiry, so the pause always ends by itself, and
     refuses when two other kinds are paused already or when this is the last Sentinel that can run the kind. Only in mode Auto (in Suggest nothing is paused: a
     pause is not a number a person can apply with a click). Each pause is a ``TuningDecision`` (setting ``sentinel_pause:<kind>``, ``phase='pause'``, the new
     value is the hours) and an audit entry. It is not verified afterwards: it expires on its own, which is the bound. Returns the pauses made."""
+    from django.db.models.fields.json import KT
+
     from agentapi import sentinel_policy
     from agentapi.models import Agent, SentinelTask
     if mode != 'auto':
         return []
     made, stuck = [], []
+    refused_everywhere = _refused_on_several(now_dt - timedelta(hours=PAUSE_WINDOW_HOURS))
+    refused_again = _refused_repeatedly(now_dt - timedelta(hours=PAUSE_WINDOW_HOURS))
     for agent in Agent.objects.filter(kind='scanner', status='active'):
         stored = ((agent.managed_settings or {}).get('pauses') or {}).get('value') or {}
         active = sentinel_policy.active_pauses(agent, now_dt)
@@ -1326,8 +1377,12 @@ def pause_failing_kinds(mode, now_dt):
         # the tasks this Sentinel finished in the window, read once (each kind's own start is never earlier than the window), where every kind
         # took two or three queries of its own
         finished = {}
-        for kind, status, at in (SentinelTask.objects.filter(agent=agent, finished_at__gte=window, status__in=('done', 'failed'))
-                                 .values_list('kind', 'status', 'finished_at')):
+        for kind, status, at, error, sha in (SentinelTask.objects.filter(agent=agent, finished_at__gte=window, status__in=('done', 'failed'))
+                                             .annotate(sha=KT('target__template_sha256')).values_list('kind', 'status', 'finished_at', 'error', 'sha')):
+            if status == 'failed' and (kind, error) in refused_everywhere:
+                continue  # the task's own content was refused, as every other Sentinel refuses it: no fault of this Sentinel
+            if status == 'failed' and (kind, error, sha) in refused_again:
+                continue  # the same template was refused for its content again: the repeated task is the cause, not this Sentinel
             finished.setdefault(kind, []).append((status, at))
         for kind in SentinelTask.KINDS:
             if kind in active:
@@ -1416,6 +1471,15 @@ def open_alert_codes():
         return sorted(set(AdminAlert.objects.filter(resolved_at__isnull=True, code__in=ALERT_CODES).values_list('code', flat=True)))
     except Exception:  # noqa: BLE001 - the record is a convenience: a change is never held back for want of it
         return []
+
+
+def _pipeline_numbers():
+    """The AI pipeline's numbers for the advisor (``pipeline_health.advisor_numbers``: per AI kind, the loop stages, the KEV times)."""
+    try:
+        from cveFeed import pipeline_health
+        return pipeline_health.advisor_numbers()
+    except Exception:  # noqa: BLE001
+        return {'unknown': 'the AI pipeline numbers could not be read'}
 
 
 def signals_summary(samples):
@@ -1516,6 +1580,13 @@ def run(now_dt=None):
     except Exception:  # noqa: BLE001 - the per-Sentinel tuning never stops the round
         logger.warning('auto-tune: the per-Sentinel plans could not be made', exc_info=True)
         sentinel_plans, summary['sentinels'] = [], {}
+    lever_offered = {}
+    try:  # the AI pipeline levers (cveFeed.ai_levers): offered to the advisor only, inside their hard bounds
+        from cveFeed import ai_levers
+        lever_offered, summary['ai_levers_not_offered'] = ai_levers.offer(now_dt)
+        offered.update(lever_offered)
+    except Exception:  # noqa: BLE001 - the levers never stop the round
+        logger.warning('auto-tune: the AI pipeline levers could not be offered', exc_info=True)
     advice = {}
     state = advisor_state(row)
     reply = take_advice(now) if offered else None
@@ -1527,7 +1598,8 @@ def run(now_dt=None):
         summary['advisor'] = {'answered': True, 'accepted': len(accepted), 'refused': [f'{k}: {why}' for k, why in refused][:20],
                               'error': error or None}
     elif offered and _advisor_due(state, now):
-        error = ask_advisor(offered, {**signals.summarise(in_window), 'sentinels': autotune_sentinels.advisor_numbers(samples)}, now)
+        error = ask_advisor(offered, {**signals.summarise(in_window), 'sentinels': autotune_sentinels.advisor_numbers(samples),
+                                      'ai_pipeline': _pipeline_numbers()}, now)
         summary['advisor'] = {'asked': True, 'queued': not error, 'error': error or None}
     compact = signals.summarise(in_window[-6:])
     gate_closed = mode == 'auto' and calm_change_unverified()
@@ -1535,6 +1607,11 @@ def run(now_dt=None):
         summary['changes'] += autotune_sentinels.act(mode, sentinel_plans, advice, now_dt, summary['sentinels'])
     except Exception:  # noqa: BLE001
         logger.warning('auto-tune: the per-Sentinel changes could not be made', exc_info=True)
+    if lever_offered and advice:
+        try:
+            summary['changes'] += ai_levers.act(mode, lever_offered, advice, now_dt)
+        except Exception:  # noqa: BLE001
+            logger.warning('auto-tune: the AI pipeline lever changes could not be made', exc_info=True)
     for key, (m, value, baseline, plan) in plans.items():
         source, new, reason, pressured, phase = 'controller', plan['new'], plan['reason'], plan['pressure'], plan['phase']
         if not pressured and key in advice:
@@ -1714,6 +1791,9 @@ def record_emergency(now_dt):
 def serialize(d):
     marks = d.signals if isinstance(d.signals, dict) else {}
     label = getattr(by_key().get(d.setting), 'label', None) or (f"{marks.get('kind')} on {marks.get('sentinel')}" if d.action == 'pause' else None)
+    if label is None and d.setting.startswith('ai:'):
+        from cveFeed import ai_levers
+        label = ai_levers.label(d.setting) if ai_levers.is_key(d.setting) else None
     if label is None and autotune_sentinels.is_key(d.setting) and isinstance(marks.get('label'), str):
         label = marks['label']  # one Sentinel's number: "Tasks at once on <name>"
     return {'id': d.pk, 'at': _iso(d.created_at), 'setting': d.setting, 'label': label or d.setting,
@@ -1806,7 +1886,17 @@ def status():
         'last_run': last or None, 'sized_for': last.get('sized_for'), 'facts': last.get('facts'), 'recent_decisions': recent,
         'run_every_minutes': 10, 'retention_days': RETENTION_DAYS,
         'sentinels': _sentinel_status(),
+        'ai_levers': _lever_status(),
     }
+
+
+def _lever_status():
+    try:
+        from cveFeed import ai_levers
+        return ai_levers.status()
+    except Exception:  # noqa: BLE001 - the levers' status never fails the whole status
+        logger.warning('auto-tune: the AI pipeline levers status could not be read', exc_info=True)
+        return {}
 
 
 def _sentinel_status():

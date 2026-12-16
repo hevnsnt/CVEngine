@@ -17,6 +17,10 @@ Every other line is one record:
 * `strategy`: the record itself, validated. The rendered commands and the validation profile are not carried (the importing server
   computes them), and neither is the model's revision note.
 
+A line with `"type": "alias"` is a product name mapping instead (see [Name mappings in the bank](#name-mappings-in-the-bank)). A line
+with no `type` is a detection record, as in every file written before name mappings. Detection lines come first. A line of a type a
+server's release does not know is counted and skipped, never an error.
+
 `detection-bank.jsonl.gz.manifest.json` beside it carries the count, the size, the sha256, the records per model, and how many records were
 left out and why (never the text).
 
@@ -76,15 +80,61 @@ docker compose exec web python3 manage.py import_check_bank --file bank.jsonl.gz
   about how much they saved: the cost of this server's own detection answers of the last 30 days divided by their number, times the bank
   records. Without a price, no figure is shown.
 
+## Name mappings in the bank
+
+The bank also carries the product name mappings the AI model wrote and the rules accepted (docs/ALIAS-AUTHOR.md), so one server's answer
+saves every other server the question. One line per CVE product name:
+
+* `type` (`alias`), `vendor` and `product` exactly as the CVE records spell them, `product_hash` (the sha256 of the two, which must match);
+* `aliases`: the names a scan reports, each with its `kind` and `match`. The model's reasons are never carried;
+* `confidence`, `model`, `prompt_version` and `written_at`.
+
+The export (`export_check_bank`, alias lines after the detection records; `--no-aliases` leaves them out) only reads, and writes a mapping
+only when all of these hold:
+
+* this server's own model wrote it and the rules accepted it (`accepted`), so held, refused, unanswered and bank mappings never leave;
+* it is enabled and no administrator approved or edited it (a disabled or edited mapping stays home);
+* every name is a public product name: a name of the shipped fingerprints or the hand table, or a name that carries a word of the CVE's
+  vendor or product ("Microsoft Exchange smtpd" for Exchange Server). Any other stored name may be something a customer named, so the
+  mapping is left out (`private_name`);
+* the strict scrub finds nothing of this server in it (`scrub:<reason>` otherwise).
+
+The manifest counts the mappings (`aliases`, `alias_models`) and the ones left out by reason (`alias_skipped`).
+
+On import nothing in an alias line is trusted. Every field is checked (`alias_invalid` otherwise), the line is scanned with this server's
+own scrub, and the mapping is decided again by the same acceptor that decides a model answer (`alias_author.accept`), against this server's
+own scanner vocabulary, its own inventory and its own CVE catalog:
+
+* a product no CVE on this server names is skipped (`alias_unknown_product`);
+* a name this server's scanner cannot report, a generic name, another vendor's name or another product's name refuses the mapping, and it
+  is not stored (`alias_refused`): this server's own model may still be asked, and a later bank may fit once the inventory grows;
+* a mapping that would reach more hosts of this server's inventory than the cap (50), or below the confidence floor, is stored as held for
+  a person and never read by the matcher until an administrator approves it;
+* an accepted mapping is stored with source `bank` and model `bank:<the model that wrote it>`, and the CVEs that name the product are marked
+  for re-correlation.
+
+A mapping a person approved, edited or disabled, and one this server's own model already answered, always win (`alias_local_wins`); the
+hand table always wins inside the acceptor and the matcher. A bank mapping fills only a name with no row, a question still queued or failed,
+or an earlier bank mapping. The author does not ask about a name the bank decided, and a question already queued for it is expired before
+it is sent. Running another file with the same mapping writes nothing (`alias_already`). Alias lines are read in the same time boxed run
+and from the same cursor as detection lines.
+
+Settings, AI model says how many name mappings in use came from the shared bank.
+
+A server on a release from before name mappings (1.5.4) reads only detection lines: an alias line has no `cve_id` and no `source`, so
+that release counts it as invalid and goes on, and imports the detection records of the same file as before.
+
 ## Building the published bank
 
 `manage.py build_detection_bank --out detection-bank.jsonl.gz EXPORT [EXPORT ...]` merges exports from several servers (each with its
 manifest beside it) without a database: every line is validated again and scanned for secrets, internal paths and private addresses, and
-one record is kept per CVE (the higher schema, then the newer write). The manifest says how many lines were read, invalid, scrubbed,
-duplicated and in conflict.
+one record is kept per CVE (the higher schema, then the newer write). Alias lines are checked and scanned the same way and one mapping is
+kept per product (the higher confidence, then the lower model name, so the result does not depend on the order of the inputs). The manifest
+says how many lines of each type were read, invalid, scrubbed, duplicated and in conflict, and how many name mappings the bank holds.
 
 The `Detection bank` workflow (`.github/workflows/detection-bank.yml`) runs the same build on GitHub, started by hand only. It reads the
-exports attached to a release (`inputs_tag`) and keeps the result as a run artifact for review. Only with `publish` set does it write a
+exports attached to a release (`inputs_tag`), writes the count of detection records and name mappings to the run summary, and keeps the
+result as a run artifact for review. Only with `publish` set does it write a
 signed build provenance attestation for the file and upload the file and its manifest to the `detection-bank` release that servers fetch.
 Anyone can check where a published file came from:
 

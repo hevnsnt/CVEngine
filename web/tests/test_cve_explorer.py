@@ -254,7 +254,9 @@ class CoverageTests(ExplorerBase):
 		self.assertIn('No safe check from outside can decide this CVE', c['why'])
 		self.assertIn('patch level', c['why'])
 		self.assertIn('No host in your projects matches', c['hosts_note'])
-		self.assertIn('no host matches it', c['draft_note'])
+		# the record names no request or template a check could be tested on, so no draft is asked: the page says why
+		self.assertIn('names no request or template', c['no_template'])
+		self.assertNotIn('draft_note', c)
 		self.assertEqual(c['needs'], ['only the reported Microsoft .NET Framework 4.8 version is in an affected range'])
 
 	def test_the_newest_ai_written_check_and_its_reason_are_shown(self):
@@ -279,3 +281,31 @@ class CoverageTests(ExplorerBase):
 		c = self.detail('CVE-2024-6387', user=self.solo)
 		self.assertEqual((c['host_count'], c['patch_unknown']), (2, 1))  # only the projects solo can see
 		self.assertIn('1 of your 2 matched hosts run a release whose patch level cannot be read from outside', c['hosts_note'])
+
+	def test_a_version_only_record_says_no_template_is_needed_instead_of_silence(self):
+		from cveFeed.models import CVEDetection
+		CVEDetection.objects.create(cve_entry=self.unrelated, strategy={
+			'remote_checks': [{'kind': 'version_banner', 'confidence': 'low', 'params': {'product': 'Exchange Server'}}],
+			'validation': {'remote_determinable': 'partial', 'max_remote_state': 'likely'}})
+		c = self.detail('CVE-2024-63870')
+		self.assertTrue(c['no_template'].startswith('No template needed: a version match is the check'))
+		self.assertNotIn('draft_note', c)
+
+	def test_a_draft_refused_at_its_fixture_says_when_it_is_asked_again(self):
+		from cveFeed import templategen
+		from cveFeed.models import CVEDetection, GeneratedTemplate
+		CVEDetection.objects.create(cve_entry=self.unrelated, strategy={'remote_checks': [], 'validation': {'remote_determinable': 'yes'}})
+		GeneratedTemplate.objects.create(cve_entry=self.unrelated, yaml='', status=GeneratedTemplate.STATUS_INVALID,
+										 validation_reason=templategen.FIXTURE_UNKNOWN_REASON, input_hash='0123456789abcdef')
+		c = self.detail('CVE-2024-63870')
+		self.assertNotIn('no_template', c)
+		self.assertIn('asked again only when the CVE data, its references or its detection record change', c['drafted']['reason'])
+
+	def test_a_record_with_a_request_check_keeps_the_draft_note(self):
+		from cveFeed.models import CVEDetection
+		CVEDetection.objects.create(cve_entry=self.unrelated, strategy={
+			'remote_checks': [{'kind': 'version_banner', 'confidence': 'low', 'params': {}}, {'kind': 'http_probe', 'confidence': 'low', 'params': {}}],
+			'validation': {'remote_determinable': 'partial', 'max_remote_state': 'likely'}})
+		c = self.detail('CVE-2024-63870')
+		self.assertNotIn('no_template', c)
+		self.assertIn('draft_note', c)

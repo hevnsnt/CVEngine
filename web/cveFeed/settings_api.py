@@ -154,6 +154,15 @@ def _nuclei_in_force(cfg):
         return ''
 
 
+def _name_mappings():
+    """The product name mappings written by AI (``cveFeed.alias_author.settings_summary``); None when the table cannot be read."""
+    from cveFeed import alias_author
+    try:
+        return alias_author.settings_summary()
+    except Exception:  # noqa: BLE001 - the page still loads
+        return None
+
+
 def _bulk_and_budget(cfg):
     """The bulk model and the AI money budget as the AI section shows them: what is saved, what is in force and where it comes from, and the
     spend of this month and today (``cveFeed.ai_budget.state``)."""
@@ -169,7 +178,7 @@ def _bulk_and_budget(cfg):
             'main_stages': sorted(stage for stage, kind in ai_routing.STAGE_MODEL.items() if kind == ai_routing.MAIN),
             'monthly_budget_usd': str(cfg.monthly_budget_usd) if cfg.monthly_budget_usd is not None else None,
             'daily_budget_usd': str(cfg.daily_budget_usd) if cfg.daily_budget_usd is not None else None,
-            'budget': budget}
+            'check_writing_share': cfg.check_writing_share, 'budget': budget}
 
 
 def _budget_value(data, key):
@@ -193,7 +202,8 @@ def ai_get(request):
            'has_key': bool(cfg.api_key), 'auto_fire': cfg.auto_fire,
            'auto_fire_max_scans': cfg.auto_fire_max_scans, 'plan_daily_total': cfg.plan_daily_total,
            'plan_daily_per_project': cfg.plan_daily_per_project, 'cve_guidance_daily': cfg.cve_guidance_daily,
-           'cve_guidance': _guidance_progress(), 'default_models': DEFAULT_MODELS, 'nuclei_model': cfg.nuclei_model,
+           'alias_names_per_day': cfg.alias_names_per_day,
+           'cve_guidance': _guidance_progress(), 'name_mappings': _name_mappings(), 'default_models': DEFAULT_MODELS, 'nuclei_model': cfg.nuclei_model,
            'nuclei_model_in_force': _nuclei_in_force(cfg),
            'providers': [p for p, _ in AIProviderSettings.PROVIDER_CHOICES]}
     out.update(_bulk_and_budget(cfg))
@@ -303,7 +313,7 @@ def ai_put(request):
             cfg.auto_fire_max_scans = max(1, min(int(data['auto_fire_max_scans']), 5000))
         except (TypeError, ValueError):
             raise SettingsError(400, 'auto_fire_max_scans must be a number')
-    old_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd)
+    old_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd, cfg.check_writing_share)
     if 'bulk_model' in data:
         raw = '' if data['bulk_model'] is None else data['bulk_model']
         if not isinstance(raw, str) or (raw.strip() and not MODEL_NAME.match(raw.strip())):
@@ -316,6 +326,22 @@ def ai_put(request):
     for key in ('monthly_budget_usd', 'daily_budget_usd'):
         if key in data:
             setattr(cfg, key, _budget_value(data, key))
+    if 'check_writing_share' in data:
+        from cveFeed import ai_budget
+        raw = data['check_writing_share']
+        share = ai_budget.clean_share(raw)
+        if share is None and not (raw is None or (isinstance(raw, str) and not raw.strip())):
+            raise SettingsError(400, f'check_writing_share must be a whole percent from 0 to {ai_budget.CHECK_SHARE_MAX}, or empty for the default')
+        cfg.check_writing_share = share
+    if 'alias_names_per_day' in data:
+        from cveFeed import alias_author
+        try:
+            value = int(data['alias_names_per_day'])
+        except (TypeError, ValueError):
+            raise SettingsError(400, 'alias_names_per_day must be a number')
+        if not 0 <= value <= alias_author.DAILY_MAX:
+            raise SettingsError(400, f'alias_names_per_day must be between 0 and {alias_author.DAILY_MAX}')
+        cfg.alias_names_per_day = value
     for key in ('plan_daily_total', 'plan_daily_per_project', 'cve_guidance_daily'):
         if key in data:
             try:
@@ -331,13 +357,14 @@ def ai_put(request):
     connection = [label for label, was, now in (('provider', old_connection[0], cfg.provider), ('model', old_connection[1], cfg.model),
                   ('base_url', old_connection[2], cfg.base_url), ('api_key', old_connection[3], cfg.api_key)) if was != now]
     nuclei = ['nuclei_model'] if cfg.nuclei_model != old_nuclei else []
-    new_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd)
+    new_bulk = (cfg.bulk_model, cfg.use_bulk_model, cfg.monthly_budget_usd, cfg.daily_budget_usd, cfg.check_writing_share)
     if new_bulk != old_bulk:
         from cveFeed import ai_budget
         ai_budget.clear_cache()
         audit(request.user, 'ai.budget', cfg.provider, bulk_model=cfg.bulk_model or 'default', use_bulk_model=cfg.use_bulk_model,
               monthly_budget_usd=str(cfg.monthly_budget_usd) if cfg.monthly_budget_usd is not None else 'none',
-              daily_budget_usd=str(cfg.daily_budget_usd) if cfg.daily_budget_usd is not None else 'none')
+              daily_budget_usd=str(cfg.daily_budget_usd) if cfg.daily_budget_usd is not None else 'none',
+              check_writing_share=cfg.check_writing_share if cfg.check_writing_share is not None else 'default')
     if nuclei:
         audit(request.user, 'ai.nuclei_model', cfg.provider, changed=nuclei, nuclei_model=cfg.nuclei_model or 'default')  # a model name, never a key
     if changed or connection:  # names of what changed, and the new value of a setting that is a number or a word; never a key or an address
@@ -664,7 +691,10 @@ def ai_usage_get(request):
     cost = request.GET.get('cost', '1')
     if cost not in ('0', '1'):
         raise SettingsError(400, 'cost must be 0 or 1')
-    return snapshot(int(days), with_cost=cost == '1')  # ?cost=0 (the usage page): without cost_by_stage_day, which the page does not show
+    out = snapshot(int(days), with_cost=cost == '1')  # ?cost=0 (the usage page): without cost_by_stage_day, which the page does not show
+    from cveFeed import pipeline_health
+    out['pipeline'] = pipeline_health.summary()  # the AI pipeline panel: one cached summary (two minutes), shared with the system status
+    return out
 
 
 def ai_usage_rate_put(request):

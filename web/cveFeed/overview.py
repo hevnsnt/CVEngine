@@ -35,7 +35,7 @@ from urllib.parse import quote, urlencode
 from django.utils import timezone
 from tenancy.roles import ALL_PROJECTS
 
-from cveFeed import report_threats, situations, snapshot_cache
+from cveFeed import kev_lists, report_threats, situations, snapshot_cache
 from cveFeed.report_data import clean
 
 logger = logging.getLogger(__name__)
@@ -360,10 +360,10 @@ def _short_title(entry):
 
 
 def _item_line(entry):
-    """"KEV Nov 20 · 0 hosts": what made it news and how many hosts it reaches."""
+    """"Known exploited Nov 20 · 0 hosts": what made it news and how many hosts it reaches."""
     n = entry['matched'] + entry['product_only']
     if entry.get('kev_added'):
-        why = f"KEV {day_text(date.fromisoformat(entry['kev_added'][:10]))}"
+        why = f"Known exploited {day_text(date.fromisoformat(entry['kev_added'][:10]))}"
     elif entry['source'] == 'zero_wire':
         why = 'Zero Wire'
     else:
@@ -416,7 +416,7 @@ def _group_title(product, entries):
             return f"{product}: {plural(len(ids), 'CVE', 'CVEs')}" if product else f"{_short_title(lead)} ({plural(len(ids), 'CVE', 'CVEs')})"
         return _entry_title(product, lead)
     cvss = [e['cvss'] for e in entries if e.get('cvss') is not None]
-    kev = sum(1 for e in entries if e.get('kev_added') or 'CISA KEV' in ' '.join(e.get('badges') or []))
+    kev = sum(1 for e in entries if e.get('kev_added') or any(kev_lists.is_badge(b) for b in e.get('badges') or []))
     if cvss and all(c >= 9.0 for c in cvss) and len(cvss) == n:
         text = f"{word(n)} critical flaws"
     else:
@@ -452,7 +452,7 @@ def _group(product_key, entries, names, many_projects):
             if b.startswith('CVSS') or b in seen or b == 'Cloudflare Zero Wire':
                 continue
             seen.add(b)
-            badges.append({'text': b, 'kind': 'kev' if 'KEV' in b else 'epss' if 'EPSS' in b else 'other'})
+            badges.append({'text': b, 'kind': 'kev' if kev_lists.is_badge(b) else 'epss' if 'EPSS' in b else 'other'})
     if all(e.get('remote_no_login') for e in entries):
         badges.append({'text': 'Remote, no login', 'kind': 'remote'})
     if any(e['source'] == 'zero_wire' for e in entries):
@@ -508,7 +508,7 @@ def _group(product_key, entries, names, many_projects):
         'affected': len(affected), 'tier': lead.get('tier') or '', 'action': action,
         'hosts': named, 'fixed_in': fixed[:6], 'by_project': {'matched': _project_breakdown(matched, names), 'product_only': _project_breakdown(unknown, names)} if many_projects else None,
         'hosts_query': hosts_query, 'links': None, 'link': zero['link'] if zero else None, 'link_label': 'Read the Zero Wire briefing' if zero else '',
-        'all_kev': all(e.get('kev_added') or 'CISA KEV' in ' '.join(e.get('badges') or []) for e in entries),
+        'all_kev': all(e.get('kev_added') or any(kev_lists.is_badge(b) for b in e.get('badges') or []) for e in entries),
         'all_critical': bool(cvss) and len(cvss) == len(entries) and all(c >= 9.0 for c in cvss),
         'lines': [{'product': e.get('product') or '', 'title': _short_title(e), 'detail': _item_line(e)} for e in entries],
         'cves': cves[:12], 'host_rows': [],

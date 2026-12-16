@@ -42,7 +42,7 @@ function remember(push) {
 
 const flags = (c) => {
   const out = [];
-  if (c.kev) out.push(el("span", "badge critical", "KEV", { title: "Listed in CISA's Known Exploited Vulnerabilities" }));
+  if (c.kev) out.push(el("span", "badge critical", "Known exploited", { title: "Listed as exploited in the wild by a known exploited list (CISA, VulnCheck KEV or ENISA EUVD)" }));
   if (c.exploit_db) out.push(el("span", "badge high", "Exploit", { title: "A public exploit is known" }));
   if (c.epss) out.push(el("span", "badge medium", epssText(c.epss_score), { title: "FIRST EPSS: likely to be exploited in the next 30 days" }));
   return out;
@@ -170,12 +170,14 @@ function coverageView(c) {
   const kids = [el("p", `cvx-cov ${c.state}`, null)];
   kids[0].append(el("b", "", COVERAGE_TITLE[c.state] || c.state), document.createTextNode(` ${c.why || ""}`));
   if (c.written_by) kids.push(el("p", "note", c.written_by));
+  if (c.name_mapping) kids.push(el("p", "note", c.name_mapping));
   if (c.hosts_note) kids.push(el("p", "note", c.hosts_note));
   if (c.needs && c.needs.length) {
     const ul = el("ul", "cvx-needs");
     c.needs.forEach((n) => ul.append(el("li", "", n)));
     kids.push(ul);
   }
+  if (c.no_template) kids.push(el("p", "note", c.no_template));
   if (c.drafted) {
     const when = c.drafted.at ? ` on ${fmtDay(c.drafted.at)}` : "";
     kids.push(el("p", "note", `Last AI-written check${when}: ${c.drafted.status}${c.drafted.reason ? ` (${c.drafted.reason})` : ""}.`));
@@ -205,7 +207,7 @@ function detailView(d) {
   fact("CVSS", d.cvss != null ? String(d.cvss) : "Not scored");
   if (d.cvss_vector) fact("Vector", d.cvss_vector);
   fact("EPSS", typeof d.epss_score === "number" ? `${(d.epss_score * 100).toFixed(1)}%${typeof d.epss_percentile === "number" ? ` (top ${Math.max(0.1, (1 - d.epss_percentile) * 100).toFixed(1)}%)` : ""}` : d.epss ? "Above 10%" : "Below 10% or unknown");
-  fact("KEV", d.kev ? "Known exploited" : "Not listed");
+  fact("Known exploited", d.kev ? "Yes" : "Not listed");
   fact("Published", d.published_at ? fmtDay(d.published_at) : "Not yet");
   box.append(section("Scores", facts));
   const affected = el("ul", "cvx-affected");

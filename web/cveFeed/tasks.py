@@ -1051,6 +1051,8 @@ def correlate_cves(scan_history_id=None, project_slug=None, min_confidence=0.4, 
     from cveFeed import module_line_recheck
     module_line_recheck.recheck_once()  # once after the upgrade: matches a package registry's entry put in range are judged again (#987)
     module_line_recheck.restore_once()  # once: matches of a product whose release is a package version (RELEASE_PACKAGES) open again
+    from cveFeed import open_range_recheck
+    open_range_recheck.recheck_once()  # once after the upgrade: open-ended ranges whose branch the advisory names a fix for are judged again (#1120)
     from cveFeed import locality
     locality.refresh()  # new or changed CVEs: which are only usable from the host itself
     locality.close_local_matches()  # ...never a finding, so any open match on one is closed
@@ -2621,6 +2623,8 @@ def author_cve_detections():
     out = detection_author.author_pending(ai_jobs.ai_on())  # the model's questions are queued for the AI reviewer container
     out['rules_first'] = rules_first
     out['check_bank'] = bank
+    if ai_jobs.ai_on():  # the product name mappings (cveFeed.alias_author) ride the same schedule, in their own time boxed task
+        author_product_aliases.apply_async()
     from cveFeed import locality
     locality.refresh(limit=100000)
     out['local_closed'] = locality.close_local_matches()  # a CVE the model just judged local-only is never a finding
@@ -2632,6 +2636,22 @@ def author_cve_detections():
     except Exception:  # noqa: BLE001 - the status falls back to a plain count
         logger.exception('could not cache the detection guidance progress')
     return out
+
+
+@app.task(name="author_product_aliases", bind=False, queue="cve_feed_queue", time_limit=600, soft_time_limit=540)
+def author_product_aliases():
+    """Queued by every CVE guidance run (``author_cve_detections``, every 30 minutes): ask the model about the most valuable CVE product names no
+    rule connects to a scanned name, within the day's cap, the check writing reserve and the dollar limits (cveFeed.alias_author.run). Time
+    boxed: the candidate walk stops after ``alias_author.RUN_SECONDS``."""
+    from django.core.cache import cache
+
+    from cveFeed import alias_author
+    if not cache.add('cvengine:alias-author-run', 1, 900):
+        return {'state': 'skipped', 'why': 'a run is already going'}
+    try:
+        return alias_author.run()
+    finally:
+        cache.delete('cvengine:alias-author-run')
 
 
 @app.task(name="build_cve_seed", bind=False, queue="cve_feed_queue", time_limit=3600, soft_time_limit=3300)
