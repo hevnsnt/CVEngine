@@ -292,6 +292,10 @@ class CVEMatch(models.Model):
     # Who owns triaging this finding. Independent of remediation_by; set through the same API/MCP surface. Same field
     # on startScan.models.Vulnerability and HygieneFinding below.
     assignee = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    # The stable key of the finding this row is a copy of (cveFeed.finding_key): one key for every scan's copy of the same CVE on the
+    # same host, so a decision, a note or a count follows the finding across rescans. '' only on a row written before migration 0212
+    # has run for it. db_default: old code still inserting rows during an update.
+    finding_key = models.CharField(max_length=64, blank=True, default="", db_default="")
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -300,7 +304,8 @@ class CVEMatch(models.Model):
         verbose_name = "CVE match"
         verbose_name_plural = "CVE matches"
         ordering = ["-confidence", "-created_at"]
-        indexes = [models.Index(fields=["subdomain", "ai_verdict"], name="cvematch_sub_verdict_idx")]
+        indexes = [models.Index(fields=["subdomain", "ai_verdict"], name="cvematch_sub_verdict_idx"),
+                   models.Index(fields=["finding_key"], name="cvematch_finding_key_idx")]
         constraints = [
             models.UniqueConstraint(
                 fields=["cve_entry", "subdomain", "source", "matched_product"],

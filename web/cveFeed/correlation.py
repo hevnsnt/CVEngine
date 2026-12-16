@@ -2216,6 +2216,11 @@ def _row_strength(row):
             confidence if isinstance(confidence, (int, float)) else 0.0)
 
 
+def _project_of(subdomain):
+    """The project a host row belongs to (None for a host with no target)."""
+    return subdomain.target_domain.project_id if subdomain.target_domain_id else None
+
+
 def _carry_remediation(fresh):
     """Give each new match the remediation state of the same finding on the host's earlier scan. Hosts are stored once per scan, so
     the next scan's host row starts with no matches of its own; without this, everything a person marked fixed, in progress or accepted
@@ -2228,16 +2233,53 @@ def _carry_remediation(fresh):
              Subdomain.objects.filter(pk__in={m.subdomain_id for m in fresh}).values_list("id", "target_domain_id", "name")}
     domains = {d for d, _n in hosts.values()}
     names = {n for _d, n in hosts.values()}
+    from cveFeed.finding_key import cve_key
+    from targetApp.models import Domain
     base = (CVEMatch.objects.filter(cve_entry_id__in={m.cve_entry_id for m in fresh}, subdomain__target_domain_id__in=domains,
                                     subdomain__name__in=names)
-            .exclude(subdomain_id__in=list(hosts)).select_related("subdomain"))
-    # A remediation decision applies to this CVE on this host, even when a feed
-    # changes the product label or evidence source. Use the newest host-level
-    # row: preferring an older exact-product row would undo a later reopening.
-    # Each scan keeps a copy, so let PostgreSQL return just one row per key.
-    by_host_fields = ("cve_entry_id", "subdomain__target_domain_id", "subdomain__name")
-    by_host = {(m.cve_entry_id, m.subdomain.target_domain_id, m.subdomain.name): m
-               for m in base.order_by(*by_host_fields, "-id").distinct(*by_host_fields)}
+            .exclude(subdomain_id__in=list(hosts)).select_related("subdomain", "subdomain__target_domain", "cve_entry"))
+    # Each earlier copy of a finding is one key (cveFeed.finding_key): PostgreSQL returns the newest copy of each key, a bounded set (a
+    # CVE on a host has a few findings, one per product and source), not every scan's copy. A row the previous release wrote during an
+    # update has no key yet: its key is worked out here, and only the newest such copy of each key is kept.
+    latest = list(base.exclude(finding_key="").order_by("finding_key", "-id").distinct("finding_key"))
+    unkeyed = {}
+    for m in base.filter(finding_key="").order_by("-id"):
+        m.finding_key = cve_key(_project_of(m.subdomain), m.subdomain.name, m.cve_entry.cve_id, m.source, m.matched_product)
+        unkeyed.setdefault(m.finding_key, m)
+    for k, m in unkeyed.items():  # one newest copy per key, whether or not the copy was written with its key
+        if k not in {x.finding_key for x in latest} or m.pk > max(x.pk for x in latest if x.finding_key == k):
+            latest = [x for x in latest if x.finding_key != k] + [m]
+    if any(not m.finding_key for m in fresh):  # a match built without its key (correlation always sets one): worked out from its host
+        project_of = dict(Domain.objects.filter(pk__in=domains).values_list("pk", "project_id"))
+        cves = {m.cve_entry_id: m.cve_entry for m in fresh if m.cve_entry_id and not m.finding_key}
+        for m in fresh:
+            if not m.finding_key:
+                domain_id, name = hosts.get(m.subdomain_id, (None, ""))
+                m.finding_key = cve_key(project_of.get(domain_id), name, cves[m.cve_entry_id].cve_id if m.cve_entry_id in cves else "",
+                                        m.source, m.matched_product)
+    if not latest:
+        return
+    # A finding keeps its own decision: a new copy takes the decision of the earlier copy with its own key. A CVE on the host that had
+    # another finding (another product or source) in the earlier scan and does not have it in this scan was renamed or dropped by the
+    # feed, so the newest decision on the host for that CVE applies, as before: preferring an older exact-product row would undo a later
+    # reopening (test_remediation_carry). Only the keys this scan holds count, so a sibling that is still there keeps its own decision.
+    held = {}  # (cve, target, name) -> the keys this scan holds for the host (the rows of this batch and any already written)
+    for cve_id, sub_id, key in CVEMatch.objects.filter(subdomain_id__in=list(hosts), cve_entry_id__in={m.cve_entry_id for m in fresh}) \
+            .order_by().values_list("cve_entry_id", "subdomain_id", "finding_key"):
+        domain_id, name = hosts[sub_id]
+        held.setdefault((cve_id, domain_id, name), set()).add(key)
+    for m in fresh:
+        domain_id, name = hosts.get(m.subdomain_id, (None, None))
+        held.setdefault((m.cve_entry_id, domain_id, name), set()).add(m.finding_key)
+    by_key = {m.finding_key: m for m in latest if m.finding_key}
+    newest, renamed = {}, set()  # (cve, target, name) -> the newest earlier copy of any key; the hosts with a dropped or renamed finding
+    for m in latest:
+        host = (m.cve_entry_id, m.subdomain.target_domain_id, m.subdomain.name)
+        if host not in newest or m.id > newest[host].id:
+            newest[host] = m
+        if m.finding_key not in held.get(host, ()):
+            renamed.add(host)
+    by_host = newest
     if not by_host:
         return
     archived = set()  # (target, name) of the hosts still archived: their archive closures are carried like any other status
@@ -2254,6 +2296,7 @@ def _carry_remediation(fresh):
 
     from cveFeed import threat
     rule = threat.heat_signature()
+    by_host_fields = ("cve_entry_id", "subdomain__target_domain_id", "subdomain__name")
     notified = {(c, d, n): at for c, d, n, at in base.filter(fire_notified_at__isnull=False, fire_notified_rule=rule).order_by()
                 .values_list(*by_host_fields).annotate(at=Max("fire_notified_at")).values_list(*by_host_fields, "at")}
     hot = None
@@ -2261,7 +2304,8 @@ def _carry_remediation(fresh):
     for match in fresh:
         domain_id, name = hosts.get(match.subdomain_id, (None, None))
         key = (match.cve_entry_id, domain_id, name)
-        before = by_host.get(key)
+        # the copy this finding carries from: its own key's copy, or (a sibling of the CVE on this host was renamed or dropped) the host's newest
+        before = by_host.get(key) if key in renamed else by_key.get(match.finding_key)
         if before is not None and archive_closure.is_archive_closed(before) and (domain_id, name) not in archived:
             match.assignee_id = before.assignee_id  # closed only because the host was archived: a scan that sees it again starts it open
         elif before is not None:
@@ -2282,6 +2326,21 @@ def _carry_remediation(fresh):
                 if (match.cve_entry_id in hot and match.distro_status != distro_lib.PATCHED and not match_policy.version_unknown(match)
                         and not threat.unproven(match, validation_status="")):
                     match.fire_notified_at, match.fire_notified_rule = now, rule
+
+
+def _assign_keys(unique):
+    """Give each computed row its stable finding key (cveFeed.finding_key.cve_key), in two reads for the whole batch: the host name and
+    project of each subdomain, and the CVE id of each CVE entry. Rows are changed in place (``finding_key``)."""
+    from cveFeed.finding_key import cve_key
+    from cveFeed.models import CVEEntry
+    from startScan.models import Subdomain
+    sub_ids = {r["subdomain_id"] for r in unique.values()}
+    hosts = {pk: (name, project_id) for pk, name, project_id in Subdomain.objects.filter(pk__in=sub_ids).order_by()
+             .values_list("pk", "name", "target_domain__project_id")}
+    cves = dict(CVEEntry.objects.filter(pk__in={r["cve_entry_id"] for r in unique.values()}).order_by().values_list("pk", "cve_id"))
+    for r in unique.values():
+        name, project_id = hosts.get(r["subdomain_id"], ("", None))
+        r["finding_key"] = cve_key(project_id, name, cves.get(r["cve_entry_id"], ""), r["source"], r["matched_product"])
 
 
 def save_matches(rows, covered=None, retriage=True):
@@ -2310,6 +2369,7 @@ def save_matches(rows, covered=None, retriage=True):
         key = (r["cve_entry_id"], r["subdomain_id"], r["source"], r["matched_product"])
         if key not in unique or _row_strength(r) >= _row_strength(unique[key]):
             unique[key] = r
+    _assign_keys(unique)  # the stable finding key of each row (cveFeed.finding_key), before anything is written
     touched = set()  # hosts whose verdict was reset or whose match was closed: their score must follow
     if covered:
         touched |= close_stale(unique, covered)
@@ -2322,7 +2382,7 @@ def save_matches(rows, covered=None, retriage=True):
         (m.cve_entry_id, m.subdomain_id, m.source, m.matched_product): m
         for m in CVEMatch.objects.filter(subdomain_id__in={k[1] for k in unique}).order_by().select_related("cve_entry", "triage").only(
             "id", "cve_entry_id", "subdomain_id", "source", "matched_product", "ai_verdict", "ai_reason", "ai_model", "template_result",
-            "cve_entry__kev", "cve_entry__exploit_db", "triage__validation_status", *_MATCH_FIELDS)}
+            "cve_entry__kev", "cve_entry__exploit_db", "triage__validation_status", "finding_key", *_MATCH_FIELDS)}
     # a NEW KEV match from a technology fingerprint older than a day is held until the version is read again (cveFeed.kev_freshness)
     from cveFeed import kev_freshness
     held = kev_freshness.hold([r for k, r in unique.items() if k not in existing])[1]
@@ -2394,6 +2454,14 @@ def save_matches(rows, covered=None, retriage=True):
         CVEMatch.objects.bulk_create(fresh, ignore_conflicts=True, batch_size=1000)
     if changed:
         CVEMatch.objects.bulk_update(changed, [*_MATCH_FIELDS, "ai_verdict", "ai_reason", "ai_model", "updated_at"], batch_size=1000)
+    # a row written before its key existed takes the key now (no triage: the evidence did not change)
+    rekeyed = []
+    for key, match in existing.items():
+        if key in unique and match.finding_key != unique[key]["finding_key"]:
+            match.finding_key = unique[key]["finding_key"]
+            rekeyed.append(match)
+    if rekeyed:
+        CVEMatch.objects.bulk_update(rekeyed, ["finding_key"], batch_size=1000)
     if retriage and (fresh or changed):
         retriage_after_commit([m.pk for m in changed],
                               [(m.cve_entry_id, m.subdomain_id, m.source, m.matched_product) for m in fresh])
