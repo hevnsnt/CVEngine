@@ -52,15 +52,18 @@ def match_rows(sub, found, cve_by_id, product_index, scan_history=None):
                 if not names & affected_product_tokens(item):
                     continue
                 result, hit, _no_lower_bound = range_verdict(version, item.get('ranges') or [])  # the same reading of the ranges as main correlation
-                if result is not True:
+                # a needs-validation answer (an open range whose branch the advisory names a fix for) is kept, never dropped (open_fix_verdict)
+                open_fix = result is None and isinstance(hit, dict) and bool(hit.get('open_fix'))
+                if result is not True and not open_fix:
                     continue
                 rows.append({
                     'cve_entry_id': cve.id, 'subdomain_id': sub.id, 'source': SOURCE,
                     'matched_product': str(item.get('product') or item.get('package') or sighting['slug'])[:255],
-                    'matched_version': sighting['version'][:100], 'version_in_range': True, 'confidence': confidence_for(version, True, cve.kev),
+                    'matched_version': sighting['version'][:100], 'version_in_range': result, 'confidence': confidence_for(version, result, cve.kev),
                     'scan_history_id': scan_history.id if scan_history else sub.scan_history_id, 'distro_status': 'no_data', 'distro_fixed_version': '',
                     'evidence': {'source': 'wpscan', 'plugin': sighting['slug'], 'kind': sighting['kind'], 'raw_version': sighting['version'][:100],
-                                 'affected_index': index, 'range': {k: str(v)[:60] for k, v in hit.items() if k in ('introduced', 'fixed', 'lastAffected')}}})
+                                 'affected_index': index, 'range': {k: str(v)[:60] for k, v in (hit or {}).items() if k in ('introduced', 'fixed', 'lastAffected')},
+                                 **({'open_fix': hit['open_fix']} if open_fix else {})}})
                 break
     return rows
 
