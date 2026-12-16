@@ -11,8 +11,8 @@ An emergency email is the loudest thing cvENGINE does, so it goes out only for a
 
 - ``secret``: a credential validation showed is live and has broad access (a key that validated as locked down, restricted or revoked is
   never one);
-- ``exploited_cve``: a CVE a check reproduced on the host (a validation hit, or a template that showed the flaw) that is on the CISA KEV list or
-  has a public exploit;
+- ``exploited_cve``: a CVE a check reproduced on the host (a validation hit, or a template that showed the flaw) that is known to be exploited in the
+  wild or has a public exploit;
 - ``open_database``: a database the check logged in to without any credentials.
 
 A dangling DNS record (``situations.DANGLING_NAMES``: dangling NS, dangling CNAME, whatever its rating or its confidence) is never one. cvENGINE's own
@@ -34,7 +34,7 @@ from datetime import timedelta
 
 KINDS = {
     'secret': 'A live credential with broad access: validation showed it works.',
-    'exploited_cve': 'A CVE a check reproduced on the host, on the CISA KEV list or with a public exploit.',
+    'exploited_cve': 'A CVE a check reproduced on the host, known to be exploited in the wild or with a public exploit.',
     'open_database': 'A database the check logged in to without any credentials.',
 }
 VERIFY_WAIT = timedelta(hours=1)  # one verification pass: how long an unconfirmed finding of an event may keep it waiting

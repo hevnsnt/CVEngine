@@ -98,7 +98,7 @@ class SendTests(Base):
         html = message.alternatives[0][0]
         self.assertIn('/cve/em-web/matches/?cve=CVE-2099-0001', html)
         self.assertIn('www.example.com', message.body)
-        self.assertIn('On the CISA KEV list', message.body)
+        self.assertIn('Listed as exploited in the wild', message.body)
         row = EmergencyAlert.objects.get()
         self.assertEqual((row.status, row.recipients), ('sent', 2))
         self.assertEqual(emergency_email.send_due()['sent'], 0)  # never twice

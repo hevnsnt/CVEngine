@@ -19,7 +19,7 @@
       <option value="">Any severity</option>
       {% for s in severities %}<option value="{{ s }}"{% if s == severity %} selected{% endif %}>{{ s|capfirst }}</option>{% endfor %}
     </select>
-    <label class="cvx-kev"><input type="checkbox" id="cve-kev" name="kev" value="1"{% if kev %} checked{% endif %}> KEV only</label>
+    <label class="cvx-kev"><input type="checkbox" id="cve-kev" name="kev" value="1"{% if kev %} checked{% endif %}> Known exploited only</label>
     <button class="btn sm" type="submit">Search</button>
   </div>
 </form>

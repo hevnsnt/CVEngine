@@ -110,9 +110,9 @@ const printerBadge = (evidence, short = false) => {
 // a CVE listed as exploited in the wild, shown on its row whatever the heat: under the KEV heat policy a KEV match is fire only when its
 // version is proven on the host (otherwise smoke until a check proves it), and KEV must still be visible at a glance
 const kevBadge = (heatCapped) => {
-  const b = badge("KEV", "critical");
+  const b = badge("Known exploited", "critical");
   b.title = heatCapped
-    ? "Listed as exploited in the wild. On the KEV; version not proven on this host, so it shows smoke until a check proves it; it is validated first."
+    ? "Listed as exploited in the wild. Known exploited; version not proven on this host, so it shows smoke until a check proves it; it is validated first."
     : "Listed as exploited in the wild";
   return b;
 };
@@ -1717,7 +1717,7 @@ function renderFinding(d, cfg, row) {
     const exploits = Object.entries(exploitation.public_exploits || {}).map(([source, n]) => `${source} (${n})`);
     const epss = exploitation.epss ? `${(exploitation.epss.score * 100).toFixed(1)}% chance of exploitation in 30 days${exploitation.epss.percentile != null ? ` (${Math.round(exploitation.epss.percentile * 100)}th percentile)` : ""}` : "";
     advisory.append(kvBox([
-      { label: "Exploited in the wild", value: by.length ? `Listed: ${by.join("; ")}` : signal(exploitation.cisa_kev, "Listed in CISA KEV", "Not listed in the current feed") },
+      { label: "Exploited in the wild", value: by.length ? `Listed: ${by.join("; ")}` : signal(exploitation.cisa_kev, "Listed in CISA's catalog", "Not listed in CISA's catalog") },
       { label: "Public exploit", value: exploits.length ? exploits.join(", ") : signal(exploitation.exploit_db, "Reported by feed", "No entry reported by feed") },
       { label: "EPSS", value: epss || signal(exploitation.epss_elevated, "Elevated (reported by feed)", "Not reported by feed") },
     ]));

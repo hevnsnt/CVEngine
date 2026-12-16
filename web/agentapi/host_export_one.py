@@ -334,7 +334,7 @@ class HostExport:
     def csv_files(self):
         r = self.record
         return {
-            'findings.csv': _csv(('Type', 'ID', 'Title', 'Host', 'Heat', 'Severity', 'Status', 'Assignee', 'Comments', 'Retest', 'Triage', 'CVSS', 'KEV',
+            'findings.csv': _csv(('Type', 'ID', 'Title', 'Host', 'Heat', 'Severity', 'Status', 'Assignee', 'Comments', 'Retest', 'Triage', 'CVSS', 'Known exploited',
                                   'First seen', 'Status changed', 'Note'),
                                  ([f.get('type'), f.get('id'), f.get('title'), f.get('host'), f.get('heat'), f.get('severity'), f.get('status'),
                                    (f.get('assignee') or {}).get('name') or (f.get('assignee') or {}).get('username') or '', f.get('comment_count'),

@@ -50,7 +50,7 @@ def list_my_reports(ctx, params=None):
 
 def get_threats(ctx, params):
     """This period's most important vulnerabilities for a project (``project``) or an organization (``org``), as the email reports show them (cveFeed.report_threats):
-    only the Zero Wire briefings, CISA KEV additions and new critical CVEs that affect a host of the scope, in the order of real risk, each with its hosts and what
+    only the Zero Wire briefings, known exploited additions (CISA or VulnCheck) and new critical CVEs that affect a host of the scope, in the order of real risk, each with its hosts and what
     to do. With none, ``empty`` is the one sentence every surface shows. ``days`` (1 to 31, default 7) is the period ending now; ``cadence`` weekly or monthly sets
     it instead. Read access to the scope is all it takes; it reads stored results only, and only the scope's own hosts are counted or named."""
     from datetime import timedelta
