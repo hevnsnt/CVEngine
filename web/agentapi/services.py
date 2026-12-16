@@ -4549,6 +4549,30 @@ def _kev_only(params):
     return str(params.get('kev') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+DIFF_FACETS = ('all', 'new', 'changed', 'unchanged', 'resolved')
+
+
+def _diff_param(params):
+    """The ``diff`` facet of a findings list (cveFeed.finding_diff): all (the default), new, changed, unchanged or resolved."""
+    value = str(params.get('diff') or 'all').strip().lower()
+    if value not in DIFF_FACETS:
+        raise ApiError(400, f'diff must be one of {", ".join(DIFF_FACETS)}')
+    return value
+
+
+def _resolved_matches(project):
+    """The earlier copies a scan of their host no longer held, marked with the host row of the current scan that found them gone
+    (cveFeed.finding_diff): the rows of the current inventory's resolved findings, each the earlier copy's own (its id, key and evidence)."""
+    from django.db.models import Subquery
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.models import CVEMatch
+    from startScan.models import Subdomain
+    current = Subdomain.objects.filter(latest_scan_q()).order_by().values('id')
+    return (_scoped(CVEMatch.objects.all(), project, 'subdomain__target_domain__project').filter(resolved_in_host__in=Subquery(current))
+            .select_related('cve_entry', 'subdomain__target_domain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee')
+            .annotate(comment_count=_comment_count_annotation('match'), **_agent_task_annotations()))
+
+
 def _finding_key_param(params):
     """The ``key`` facet of a findings list (cveFeed.finding_key): '' when absent, else the key, checked to be 64 lower-case hex digits."""
     from cveFeed.finding_key import is_key
@@ -4587,11 +4611,16 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     key = _finding_key_param(params)
     if key:
         wanted = 'cve'  # a finding key names a CVE match (the scanner and hygiene findings have no key yet)
+    diff = _diff_param(params)
+    if diff != 'all':
+        wanted = 'cve'  # the diff state is a CVE match's (cveFeed.finding_diff); a scanner or hygiene finding has none
     from cveFeed import counts as counts_lib
     from cveFeed.closure import CLOSED
     status = params.get('status') or 'actionable'
     if status not in FINDING_STATUS_FACETS:
         raise ApiError(400, f'status must be {", ".join(FINDING_STATUS_FACETS[:-1])} or {FINDING_STATUS_FACETS[-1]}')
+    if diff == 'resolved':
+        status = 'all'  # a resolved finding is listed whatever its remediation status (the copy's own decision still shows on it)
     # closed: any closing remediation status; fixed, accepted_risk or false_positive: exactly that one
     by_status = Q(remediation_status__in=CLOSED) if status == 'closed' else Q(remediation_status=status) if status in CLOSED else None
     heat, severity = params.get('heat') or 'all', params.get('severity') or 'all'
@@ -4607,7 +4636,10 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     if wanted in ('all', 'cve'):
         # the host filter reads the current hosts it names first (``_current_named_ids``): the same rows, without the per-row plan a name filter caused
         named = _current_named_ids(project, params['host']) if params.get('host') and current_ids is None else current_ids
-        qs = _matches_qs(project, named, counting).annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at')}))
+        qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting)) \
+            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at')}))
+        if diff in ('new', 'changed', 'unchanged'):
+            qs = qs.filter(diff_state=diff)
         if kev:
             qs = qs.filter(cve_entry__kev=True)
         if key:
@@ -4730,9 +4762,11 @@ def _finding_row(kind, obj):
         if obj.source == 'host':
             note += ' (reported by the host)'
         status = 'ruled out' if obj.ai_verdict == 'not_affected' else obj.remediation_status
+        if obj.resolved_in_host:  # an earlier scan's copy the current scan of its host no longer holds (cveFeed.finding_diff)
+            status = 'resolved'
         # KEV is shown on the row whatever the heat: a known-exploited match whose version is not proven shows smoke, not fire
         from cveFeed.threat import heat_reason, validation_heat
-        extra = {'key': obj.finding_key or None, 'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
+        extra = {'key': obj.finding_key or None, 'diff': 'resolved' if obj.resolved_in_host else (obj.diff_state or None), 'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
                  'version_only': match_policy.is_version_only(obj), 'version_proven': match_policy.version_proven(obj),
                  'heat_capped': heat != validation_heat(obj),  # held below the heat it would have once proven
                  'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
@@ -4901,7 +4935,7 @@ def _next_page(total, page, size):
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key')  # every parameter the sources are built from
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key', 'diff')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):

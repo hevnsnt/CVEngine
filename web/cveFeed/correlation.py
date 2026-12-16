@@ -2374,6 +2374,8 @@ def save_matches(rows, covered=None, retriage=True):
     if covered:
         touched |= close_stale(unique, covered)
     if not unique:
+        from cveFeed import finding_diff
+        finding_diff.apply([], covered)  # a host that lost every match of the pool is resolved here
         if touched:
             from cveFeed import scoring
             scoring.rescore_subdomain_ids(touched)
@@ -2449,6 +2451,8 @@ def save_matches(rows, covered=None, retriage=True):
                 match.ai_model = verdict.ai_model if verdict else ""
             match.updated_at = now
             changed.append(match)
+    from cveFeed import finding_diff
+    finding_diff.apply(fresh, covered)  # the diff state of each new copy, and the resolved copies of the covered hosts (cveFeed.finding_diff)
     if fresh:
         _carry_remediation(fresh)
         CVEMatch.objects.bulk_create(fresh, ignore_conflicts=True, batch_size=1000)
