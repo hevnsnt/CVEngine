@@ -1527,7 +1527,7 @@ def node_detail(node_id):
         return {'kind': 'cve', 'title': c.cve_id, 'link': f'/cve/{quote(where)}/matches/?cve={quote(c.cve_id)}' if where else '',
                 'link_label': 'Open the matches', 'rows': _kv(
             ('Tier', _tier(c)), ('CVSS', c.cvss), ('Summary', (c.title or c.original_description or '')[:300]),
-            ('KEV', 'yes' if c.kev else ''), ('Exploit-DB', 'yes' if c.exploit_db else ''),
+            ('Known exploited', 'yes' if c.kev else ''), ('Exploit-DB', 'yes' if c.exploit_db else ''),
             ('Matched hosts', [(m.subdomain.name, _host_href(m.subdomain.target_domain.project.slug, m.subdomain.name)
                                 if m.subdomain.target_domain_id and m.subdomain.target_domain.project_id else '')
                                for m in hosts if m.subdomain]),

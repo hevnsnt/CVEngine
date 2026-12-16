@@ -25,7 +25,7 @@ from datetime import timedelta
 from django.db.models import Count, Max, Min, Q
 from django.utils import timezone
 
-from cveFeed import closure, feed_notice
+from cveFeed import closure, feed_notice, kev_lists
 from targetApp.alias_note import ALIAS_MAX, NOTE_MAX
 
 HEAT_NAMES = {3: 'fire', 2: 'smoke', 1: 'ice'}
@@ -75,7 +75,7 @@ BASIS_TEXT = {
 
 
 def cve_base(cvss, kev):
-    """The severity a CVE carries on its own, before what cvENGINE knows about the host: Critical when it is on CISA's KEV list or rated
+    """The severity a CVE carries on its own, before what cvENGINE knows about the host: Critical when a known exploited list has it or it is rated
     CVSS 9.0 or higher, High from 7.0, Medium from 4.0, Low below; Medium when the advisory has no CVSS score."""
     if kev or (cvss is not None and cvss >= 9.0):
         return 'critical'
@@ -389,7 +389,7 @@ def _match_entry(m, heat):
     cve, t = m.cve_entry, svc._triage_of(m)
     text = verdict_text(t.verdict if t else None, t)  # the model's words only in the project the answer was reached in (task 256)
     basis, confirmed = match_basis(m)
-    flags = [text for on, text in ((cve.kev, 'listed as exploited (CISA KEV)'), (cve.exploit_db, 'public exploit'),
+    flags = [text for on, text in ((cve.kev, kev_lists.phrase(cve.intel)), (cve.exploit_db, 'public exploit'),
                                    (cve.epss_reached, 'high exploitation probability (EPSS)')) if on]
     product = ' '.join(x for x in (m.matched_product, m.matched_version) if x)
     fixed = svc._fixed_versions(cve, m.matched_product)
@@ -633,7 +633,7 @@ def _instance(kind, obj, everywhere):
     from cveFeed import match_policy
     heat = HEAT_NAMES.get(obj.heat_rank, '')
     host = clean(_host_of(kind, obj), 200)
-    detail, cvss, kev, exploit, cve_ids = '', None, False, False, []
+    detail, cvss, kev, exploit, cve_ids, kev_phrase = '', None, False, False, [], ''
     if kind == 'cve':
         cve = obj.cve_entry
         _, confirmed = match_basis(obj)
@@ -650,6 +650,7 @@ def _instance(kind, obj, everywhere):
         title = clean(f'{cve.cve_id} in {product}' if product else cve.cve_id, 200)
         cvss, kev, cve_ids = cve.cvss, bool(cve.kev), [clean(cve.cve_id, 40)]
         exploit = bool(cve.exploit_db)
+        kev_phrase = kev_lists.phrase(cve.intel, bool(cve.kev))  # the list that lists it, never CISA for another list
         first = svc._seen(obj, 'first_seen', obj.created_at)
         product_key = clean((obj.matched_product or '').strip(), 80)
     elif kind == 'scanner':
@@ -664,6 +665,7 @@ def _instance(kind, obj, everywhere):
         detail = clean(obj.http_url, 160)
         cvss = obj.cvss_score
         kev = bool(getattr(obj, 'kev_listed', False))
+        kev_phrase = 'known to be exploited in the wild' if kev else ''  # a scanner finding's CVE is not read here: no list is named
         first = svc._seen(obj, 'first_seen', obj.discovered_date)
         product_key = ''
         cve_ids = sorted({clean(c.name, 40).upper() for c in obj.cve_ids.all() if c.name})
@@ -682,7 +684,7 @@ def _instance(kind, obj, everywhere):
         cve_ids = sorted({clean(c, 40).upper() for c in (ev.get('cve') or []) if isinstance(c, str)}) if isinstance(ev.get('cve'), list) else []
     row = {'kind': kind, 'key': key, 'title': title, 'host': host, 'host_alias': '', 'level': level, 'base': base, 'heat': heat, 'basis': basis,
            'confirmed': confirmed, 'detail': detail, 'cvss': cvss, 'kev': kev, 'exploit': exploit, 'cves': cve_ids, 'product_key': product_key,
-           'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
+           'kev_phrase': kev_phrase, 'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
            # the risk the email and the Situations page give it (``_risk_tiers``), and what breaks ties there: heat, then the raw severity
            'tier': 0, 'urgency': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
            # a scanner or configuration finding about exactly one CVE joins that CVE's issue when there is one (``_issues``)
@@ -835,7 +837,7 @@ def _issues(rows):
         cvss = max((m['cvss'] for m in members if m['cvss'] is not None), default=None)
         issues.append({'kind': kind, 'key': key, 'title': title, 'level': level, 'level_label': LEVEL_LABELS[level],
                        'basis': basis, 'basis_note': basis_note, 'host_count': len(hosts), 'instances': len(members),
-                       'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members,
+                       'kev_list': next((m['kev_phrase'] for m in members if m['kev']), ''), 'cvss': cvss, 'kev': any(m['kev'] for m in members), 'members': members,
                        'tier': max(m['tier'] for m in members), 'urgency': max(m.get('urgency', 0) for m in members), 'heat_n': max(m['heat_n'] for m in members), 'sev': max(m['sev'] for m in members),
                        'confirmed_hosts': sorted({m['host'] for m in members if m['confirmed']}, key=str.lower)})
         _settle_risk(issues[-1])
@@ -867,7 +869,7 @@ def _cve_impact(cve, product, confirmed):
     if cve.cvss is not None:
         parts.append(f'The advisory rates it CVSS {cve.cvss:.1f}.')
     if cve.kev:
-        parts.append('CISA lists it as exploited in the wild, so working attacks exist.')
+        parts.append(f'It is {kev_lists.phrase(cve.intel)}, so working attacks exist.')
     elif cve.exploit_db:
         parts.append('A public exploit is available.')
     else:
@@ -888,14 +890,14 @@ def _rating_reason(issue):
     level, base = LEVEL_LABELS[issue['level']], LEVEL_LABELS[top['base']]
     if issue['kind'] == 'cve':
         cvss = f'CVSS {top["cvss"]:.1f}' if top['cvss'] is not None else 'no CVSS score'
-        exploited = ('listed by CISA as exploited in the wild' if top['kev'] else 'a public exploit exists' if top['exploit']
+        exploited = (top.get('kev_phrase') or 'known to be exploited in the wild' if top['kev'] else 'a public exploit exists' if top['exploit']
                      else 'not known to be exploited and no public exploit is recorded')
         proof = {'Confirmed': f'a check reproduced it on {_plural(len({_host_key(m) for m in issue["members"] if m["confirmed"]}), "host")}',
                  'Likely': 'the version is proven on the host but the flaw was not reproduced',
                  'Version match': 'it rests on the detected version only'}.get(issue['basis'], '')
         by_score = LEVEL_LABELS[cve_base(top['cvss'], False)] if top['cvss'] is not None else ''
         if top['kev'] and by_score and by_score != base:  # the KEV listing, not the score, makes it Critical: say so instead of "CVSS 5.7 (Critical)"
-            text = f'{cvss} ({by_score} by score, {base} because CISA lists it as exploited in the wild); {proof}.'
+            text = f'{cvss} ({by_score} by score, {base} because it is {top.get("kev_phrase") or "known to be exploited in the wild"}); {proof}.'
         else:
             text = f'{cvss} ({base} on its own); {exploited}; {proof}.'
         if level != base:
@@ -1141,7 +1143,7 @@ def _executive(issues, summary, scope, method, host):
     if issues and not any(i['basis'] == 'Confirmed' for i in issues):
         positives.append('No issue was reproduced by an active check; the issues rest on version information, scanner detections and configuration checks.')
     if not any(i['kind'] == 'cve' and i['kev'] for i in issues):
-        positives.append('No CVE listed in CISA\'s Known Exploited Vulnerabilities catalog was matched to these hosts.')
+        positives.append('No CVE known to be exploited in the wild was matched to these hosts.')
     if hygiene_ran and not open_checks & {'tls_expired', 'cert_expired'}:
         positives.append('No expired TLS certificates were found.')
     if hygiene_ran and not any(c.startswith('cleartext_') for c in open_checks):

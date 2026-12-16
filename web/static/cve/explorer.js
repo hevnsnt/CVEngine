@@ -42,7 +42,7 @@ function remember(push) {
 
 const flags = (c) => {
   const out = [];
-  if (c.kev) out.push(el("span", "badge critical", "KEV", { title: "Listed in CISA's Known Exploited Vulnerabilities" }));
+  if (c.kev) out.push(el("span", "badge critical", "Known exploited", { title: "Listed as exploited in the wild by a known exploited list (CISA, VulnCheck KEV or ENISA EUVD)" }));
   if (c.exploit_db) out.push(el("span", "badge high", "Exploit", { title: "A public exploit is known" }));
   if (c.epss) out.push(el("span", "badge medium", epssText(c.epss_score), { title: "FIRST EPSS: likely to be exploited in the next 30 days" }));
   return out;
@@ -207,7 +207,7 @@ function detailView(d) {
   fact("CVSS", d.cvss != null ? String(d.cvss) : "Not scored");
   if (d.cvss_vector) fact("Vector", d.cvss_vector);
   fact("EPSS", typeof d.epss_score === "number" ? `${(d.epss_score * 100).toFixed(1)}%${typeof d.epss_percentile === "number" ? ` (top ${Math.max(0.1, (1 - d.epss_percentile) * 100).toFixed(1)}%)` : ""}` : d.epss ? "Above 10%" : "Below 10% or unknown");
-  fact("KEV", d.kev ? "Known exploited" : "Not listed");
+  fact("Known exploited", d.kev ? "Yes" : "Not listed");
   fact("Published", d.published_at ? fmtDay(d.published_at) : "Not yet");
   box.append(section("Scores", facts));
   const affected = el("ul", "cvx-affected");

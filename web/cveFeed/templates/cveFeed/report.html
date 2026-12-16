@@ -266,7 +266,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     {% if i.confirm.affected %}<p class="small">{{ i.confirm.affected }} {{ i.confirm.not_affected }}</p>{% endif %}
     {% if i.confirm.needs %}<p class="small">{{ i.confirm.needs }}</p>{% endif %}{% endif %}
     {% if i.references or i.cves %}<h4>References</h4>
-    <ul class="tight small">{% for c in i.cves %}{% if not i.references %}<li>{{ c }}</li>{% endif %}{% endfor %}{% for u in i.references %}<li>{{ u }}</li>{% endfor %}{% if i.kev %}<li>CISA Known Exploited Vulnerabilities catalog</li>{% endif %}</ul>{% endif %}
+    <ul class="tight small">{% for c in i.cves %}{% if not i.references %}<li>{{ c }}</li>{% endif %}{% endfor %}{% for u in i.references %}<li>{{ u }}</li>{% endfor %}{% if i.kev %}<li>{{ i.kev_list|capfirst }}</li>{% endif %}</ul>{% endif %}
   </article>
   {% empty %}<p class="callout">No critical, high or medium issues are open, so there is nothing to write up in detail. Lower-rated issues are listed in Appendix {{ r.appendix.minor }}.</p>{% endfor %}
 </section>
@@ -294,7 +294,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <tbody>{% for s in r.method.services %}<tr><td>{{ s.name }}</td><td class="num">{{ s.assets }}</td><td>{{ s.last }}</td></tr>{% endfor %}</tbody>
   </table>{% else %}<p class="mute">No scanner runs are recorded for this scope.</p>{% endif %}
   <h3>Severity ratings</h3>
-  <p>Each finding gets one of five ratings. cvENGINE first takes the finding&rsquo;s own severity: for a CVE, Critical when it is on CISA&rsquo;s Known Exploited Vulnerabilities (KEV) list or rated CVSS 9.0 or higher, High from CVSS 7.0, Medium from 4.0 and Low below; for a scanner or configuration finding, the severity its check states. It then caps that by what is known about this host (cvENGINE&rsquo;s fire, smoke and ice heat), so the report agrees with the rest of cvENGINE:</p>
+  <p>Each finding gets one of five ratings. cvENGINE first takes the finding&rsquo;s own severity: for a CVE, Critical when it is known to be exploited in the wild (listed by CISA&rsquo;s catalog, VulnCheck KEV or ENISA EUVD) or rated CVSS 9.0 or higher, High from CVSS 7.0, Medium from 4.0 and Low below; for a scanner or configuration finding, the severity its check states. It then caps that by what is known about this host (cvENGINE&rsquo;s fire, smoke and ice heat), so the report agrees with the rest of cvENGINE:</p>
   <table class="grid">
     <thead><tr><th>Rating</th><th>When it is used</th></tr></thead>
     <tbody>

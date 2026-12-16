@@ -2,7 +2,7 @@
 (docs/NOTIFICATIONS.md).
 
 The events are the fire pages of ``cveFeed.notify``: a new fire-tier match, a match that evidence confirmed (``fire_confirmed``), a proven match whose
-CVE joined the KEV or gained a known exploit (``cves_turned_hot``), and a template test that confirmed a host vulnerable (``template_hits``). Each
+CVE joined a known exploited list or gained a known exploit (``cves_turned_hot``), and a template test that confirmed a host vulnerable (``template_hits``). Each
 page claims its matches once per heat rule before it sends, and ``record`` is called with what that page claimed, so a rescan, a heat policy switch
 or a backlog never makes a second email about the same match. A match a person re-rated by hand is not emailed: the person who raised it knows.
 Proven exposures that are not CVEs (an open database) come from ``cveFeed.exposure_alerts`` through ``record_exposures``, claimed once per finding the same way, and go through the same hold, limits and
@@ -64,7 +64,7 @@ TOKEN_PREFIX = 'em.'
 REASONS = {
     'new': 'A new match puts this on your hosts at fire: the CVE is exploited or has a known exploit, and the scan found evidence of the flaw.',
     'confirmed': 'New evidence confirmed the flaw on these hosts, so they are now fire.',
-    'turned_hot': 'The CVE just joined the CISA KEV list or gained a known exploit, and it was already proven on these hosts.',
+    'turned_hot': 'The CVE just joined a known exploited list or gained a known exploit, and it was already proven on these hosts.',
     'template': 'A template test confirmed these hosts are vulnerable.',
     'db_exposure': 'A check logged in to this database without any credentials: anyone who can reach it can read it.',
     'takeover': 'A DNS record or a storage reference points at a cloud resource nobody owns: anyone can claim it and serve content under your name.',
@@ -355,7 +355,7 @@ def content(project, events):
         subject = f'Emergency: {cve_total} fire-tier CVEs on {hosts_word} in {name}'
         headline = f'{cve_total} fire-tier CVEs on {hosts_word}'
         reasons = [REASONS.get(events[0].kind, '')]
-    flags = [text for on, text in ((any(e.kev for e in events), 'On the CISA KEV list'), (any(e.exploit for e in events), 'Known exploit')) if on]
+    flags = [text for on, text in ((any(e.kev for e in events), 'Listed as exploited in the wild'), (any(e.exploit for e in events), 'Known exploit')) if on]
     shown_cves, more_cves = _more([_label(_SECRET_ID.sub('', c).strip(), 100) if secret else _clean(c) for c in cves], cve_total)
     shown_hosts, more_hosts = _more([_clean(h, 200) for h in hosts], host_total)
     shown_labels, more_labels = _more(labels, label_total)

@@ -4158,9 +4158,10 @@ def _cve_context(c):
             refs.append(url)
     if re.fullmatch(r'CVE-\d{4}-\d{4,}', c.cve_id, re.I):
         refs = [f'https://www.cve.org/CVERecord?id={c.cve_id}', f'https://nvd.nist.gov/vuln/detail/{c.cve_id}', *refs]
-    listed = ((getattr(c, 'intel', None) or {}).get('kev') or {}) if isinstance(getattr(c, 'intel', None), dict) else {}
-    if c.kev is True and (not listed or 'cisa_kev' in listed):  # known exploited by CISA, not only by another catalogue
-        refs.insert(0, 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog')
+    from cveFeed import kev_lists
+    lists = kev_lists.flags(getattr(c, 'intel', None), c.kev)
+    if lists[kev_lists.CISA] is True:  # the CISA catalog link only when CISA's catalog lists the CVE, not another list
+        refs.insert(0, kev_lists.CISA_CATALOG_URL)
     from cveFeed.correlation import MAX_RANGES_PER_ITEM, prepared_ranges  # the ranges as matching reads them
     affected = []
     for item in (c.affected if isinstance(c.affected, list) else [])[:30]:
@@ -4182,7 +4183,8 @@ def _cve_context(c):
             'summary': (c.summary or '').strip()[:3000], 'affected': affected, 'references': list(dict.fromkeys(refs))[:40],
             'sources': [s for s in (c.sources if isinstance(c.sources, list) else [])[:20]
                         if isinstance(s, (str, dict))],
-            'exploitation': {'cisa_kev': c.kev, 'exploit_db': c.exploit_db, 'epss_elevated': c.epss_reached, **_intel_brief(c),
+            # kev is the combined flag (any list, or cve.now); cisa_kev, vulncheck_kev and euvd_exploited say which list lists it
+            'exploitation': {**lists, 'exploit_db': c.exploit_db, 'epss_elevated': c.epss_reached, **_intel_brief(c),
                              'note': 'Catalog and exploit references describe the CVE, not proof that this host is vulnerable.'}}
 
 

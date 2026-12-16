@@ -61,7 +61,7 @@ class CVEEntry(models.Model):
     stated_severity = models.CharField(max_length=128, blank=True, default="")
 
     # Exploitation signals (cve.now merges CISA KEV, FIRST EPSS, Exploit-DB).
-    kev = models.BooleanField(null=True, blank=True)  # listed in CISA KEV
+    kev = models.BooleanField(null=True, blank=True)  # the combined flag: listed by CISA's KEV, VulnCheck KEV or ENISA EUVD (or cve.now); the lists are in intel['kev']
     epss_reached = models.BooleanField(null=True, blank=True)  # EPSS probability >= 0.1
     exploit_db = models.BooleanField(null=True, blank=True)  # has an Exploit-DB entry
 

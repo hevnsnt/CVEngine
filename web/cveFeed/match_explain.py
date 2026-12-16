@@ -383,7 +383,7 @@ def _runtime_assessment(match):
             why += (f'Not confirmed. Microsoft lists no update for {release}, so no installed update clears this host: it stays exposed while '
                     'legacy path handling is on, and the release is the thing to change.')
         elif ev.get('patch_level_unknown'):
-            why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE on the KEV list or with a public exploit shows '
+            why += ('Not confirmed. Because the line is read and only the patch level is not, a CVE known to be exploited or with a public exploit shows '
                     'as likely on this host until its update history shows the fix: compare the installed updates (Get-HotFix) with the update '
                     'Microsoft\'s Security Update Guide names for its Windows release, then close the match as fixed, quoting it.')
         else:
@@ -514,7 +514,7 @@ def _unversioned_assessment(match):
                   'stands on the name alone.')
     return ('product_unversioned', NOT_CONFIRMED,
             f'The host shows {seen}, but nothing it answers from outside states the version, so whether the update that fixes {cve_id} is '
-            'installed is not known.' + mapped + ' It is listed as likely because the CVE is on the KEV list or critical; check the installed '
+            'installed is not known.' + mapped + ' It is listed as likely because the CVE is known to be exploited or critical; check the installed '
             'update against the advisory, then close the match as fixed. Not confirmed, and never an emergency on its own.')
 
 

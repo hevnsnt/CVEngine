@@ -3,7 +3,7 @@
 Each event is one message per call, and each call is made once per scan, per feed sync or per saved-search evaluation, never per host:
 - ``fire_matches``: new fire-tier CVE matches (``send_vuln_notif``);
 - ``fire_confirmed``: matches that were not proven (smoke) that evidence later turned fire (``send_vuln_notif``);
-- ``cves_turned_hot``: matches already proven whose CVE joined the KEV or gained a known exploit, so they turned fire (``send_vuln_notif``);
+- ``cves_turned_hot``: matches already proven whose CVE joined a known exploited list or gained a known exploit, so they turned fire (``send_vuln_notif``);
 - ``fire_set_by_hand``: matches a person re-rated so that they now show fire (``Triage.heat_override``) (``send_vuln_notif``);
 - ``template_hits``: hosts a template test confirmed vulnerable, for a CVE that can be fire under the heat policy (``send_vuln_notif``);
 - ``scan_finished``: a discovery scan ended, with a one-line summary (``send_scan_status_notif``);
@@ -270,7 +270,7 @@ TURNED_HOT_PENDING = 'cvengine:notify:turned-hot-pending'  # cache key: the CVEs
 
 
 def cves_turned_hot(cve_ids):
-    """One message for the CVE matches that turned fire because their CVE joined the KEV or gained a known exploit (``cve_ids``: the CVEs
+    """One message for the CVE matches that turned fire because their CVE joined a known exploited list or gained a known exploit (``cve_ids``: the CVEs
     whose signals just went from neither to either; ``intel.reconcile``, the cve.now refresh and the forced backfill report them). Under the
     KEV heat policy only: a match whose version is proven is fire now and is paged once (claimed like every page); one we only infer is smoke
     and is not paged (it is validated first, in the fire lane, and paged when proof turns it fire). A template hit on such a CVE is paged here
@@ -322,7 +322,7 @@ def cves_turned_hot(cve_ids):
         sample = list(claimed.order_by('-cve_entry__cvss', 'id').values_list('cve_entry__cve_id', 'subdomain__name')[:SAMPLE])
         hosts = claimed.values('subdomain__name').distinct().count()
         text = (f'CVEngine: {total} CVE match{"es" if total != 1 else ""} turned fire-tier on {hosts} host{"s" if hosts != 1 else ""}: the CVE '
-                f'is now on the KEV or has a known exploit: {_listing([(_name(c), _name(h)) for c, h in sample], total)}')
+                f'is now known to be exploited or has a known exploit: {_listing([(_name(c), _name(h)) for c, h in sample], total)}')
         return _send(with_link(text, link_for('turned_hot', claimed_ids), total), 'send_vuln_notif')
     except Exception as exc:  # noqa: BLE001
         logger.warning('turned-hot notification failed (%s)', type(exc).__name__)

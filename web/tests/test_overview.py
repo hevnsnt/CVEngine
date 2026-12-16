@@ -344,7 +344,7 @@ class ThreatGroupTests(SimpleTestCase):
         groups, folded = overview.threat_groups(entries, self.names, False)
         self.assertEqual([g['product'] for g in groups], ['PHP'])
         self.assertEqual([(f['product'], f['title'], f['detail']) for f in folded][:2],
-                         [('VMware vCenter', 'auth bypass', 'KEV Nov 20 · 0 hosts'), ('Apache Roller', 'code execution', 'KEV Nov 18 · 0 hosts')])
+                         [('VMware vCenter', 'auth bypass', 'Known exploited Nov 20 · 0 hosts'), ('Apache Roller', 'code execution', 'Known exploited Nov 18 · 0 hosts')])
         self.assertEqual(folded[2]['detail'], 'CVSS 9.8 · 0 hosts')
         self.assertTrue(folded[2]['title'].endswith('…') and len(folded[2]['title']) <= overview.FOLDED_TITLE + 1)
 
