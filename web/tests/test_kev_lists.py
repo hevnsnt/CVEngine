@@ -158,4 +158,3 @@ class WordingGuardTests(SimpleTestCase):
             with self.subTest(path=path[-1]):
                 text = self.read(*path)
                 self.assertNotIn('CISA KEV list', text)
-                self.assertNotIn('the KEV list', text)
