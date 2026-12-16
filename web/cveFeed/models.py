@@ -296,6 +296,11 @@ class CVEMatch(models.Model):
     # same host, so a decision, a note or a count follows the finding across rescans. '' only on a row written before migration 0212
     # has run for it. db_default: old code still inserting rows during an update.
     finding_key = models.CharField(max_length=64, blank=True, default="", db_default="")
+    # The diff state of this copy against the newest earlier scan of its host that holds the finding (cveFeed.finding_diff): new, changed or
+    # unchanged, '' on a copy written before the state existed. resolved_in_host: on the copy an earlier scan held and this host's current
+    # scan does not, the host row of the scan that found it gone (cleared when the finding is back). db_default: as finding_key.
+    diff_state = models.CharField(max_length=12, blank=True, default="", db_default="")
+    resolved_in_host = models.PositiveBigIntegerField(null=True, blank=True, db_index=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -305,7 +310,8 @@ class CVEMatch(models.Model):
         verbose_name_plural = "CVE matches"
         ordering = ["-confidence", "-created_at"]
         indexes = [models.Index(fields=["subdomain", "ai_verdict"], name="cvematch_sub_verdict_idx"),
-                   models.Index(fields=["finding_key"], name="cvematch_finding_key_idx")]
+                   models.Index(fields=["finding_key"], name="cvematch_finding_key_idx"),
+                   models.Index(fields=["resolved_in_host"], name="cvematch_resolved_host_idx")]
         constraints = [
             models.UniqueConstraint(
                 fields=["cve_entry", "subdomain", "source", "matched_product"],
