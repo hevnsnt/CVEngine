@@ -541,6 +541,10 @@ a.cell{cursor:pointer;transition:background .12s}@media (hover:hover) and (point
 .graph-empty form{width:100%;max-width:360px}
 .counts{display:flex;gap:var(--s-2) var(--s-4);flex-wrap:wrap;margin:var(--s-3) 0 var(--s-1);font:var(--fw-medium) var(--fs-2) var(--mono);color:var(--muted)}
 .counts b{color:var(--ink);font-weight:var(--fw-semi)}
+.d-foot{display:flex;align-items:baseline;justify-content:space-between;gap:var(--s-2) var(--s-4);flex-wrap:wrap}
+.d-foot>.counts{margin:var(--s-3) 0 var(--s-1)}
+.d-full{margin-left:auto;font:var(--fw-medium) var(--fs-2) var(--mono);color:var(--muted);text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
+.d-full:hover,.d-full:focus-visible{color:var(--ink)}
 .ticker{list-style:none;margin:var(--s-2) 0 0;padding:0 0 var(--s-6);height:130px;overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-width:none;font:var(--fw-medium) var(--fs-2) var(--mono);-webkit-mask-image:linear-gradient(#000 80%,transparent);mask-image:linear-gradient(#000 80%,transparent)}
 .ticker::-webkit-scrollbar{display:none}
 .ticker:empty{display:none} /* nothing found yet: no blank box under the graph */
@@ -2797,7 +2801,8 @@ a.score-label:hover{text-decoration-color:var(--ink)}
   .discovery>#d-target{grid-area:target}
   .discovery>#d-scanning{grid-area:scan}
   .discovery>.graph-box{grid-area:graph;flex:none;min-height:0;display:flex}
-  .discovery>.counts{grid-area:counts;margin-top:var(--s-2)}
+  .discovery>.d-foot{grid-area:counts;margin-top:var(--s-2)}
+  .discovery>.d-foot>.counts{margin:0}
   .discovery>.ticker{grid-area:ticker;height:auto;min-height:0;max-height:96px;padding-bottom:var(--s-4)}
   .hero #d-graph{flex:1;height:auto;min-height:clamp(180px,calc(100dvh - 520px),420px)}
 }
