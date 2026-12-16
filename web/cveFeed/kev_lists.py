@@ -80,7 +80,7 @@ BADGE_WORDS = tuple(LABELS.values()) + ('Known exploited',)
 
 
 def is_badge(text):
-    """Whether a badge word (from ``badge``) says the CVE is known exploited, so a surface can count or colour it."""
+    """Whether a badge word (from ``badge``) says the CVE is known exploited, so a surface can count or color it."""
     return str(text or '').startswith(BADGE_WORDS)
 
 

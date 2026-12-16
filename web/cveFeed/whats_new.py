@@ -15,6 +15,16 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.4.1': [
+        # CHANGELOG v1.5.4.1, Fixed: "**A finding keeps one identity across rescans.**"
+        {'text': 'A finding now keeps one identity across rescans, so your marks stay on it, and each says if it is new, changed or resolved.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.1, Fixed: "**An open-ended version range that names its fix is no longer read as affected on every later release.**"
+        {'text': 'A patched host no longer shows as affected when an advisory gives only a start version and names the fix for that branch.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.1, Fixed: "**KEV and critical CVEs show on hosts whose product has no version.**"
+        {'text': 'KEV and critical CVEs now show on hosts whose product has no version, as likely matches to check by hand.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.1, Fixed: "**The NemesIIS note on a threat card says what to do.**"
+        {'text': 'The NemesIIS threat card now says what to do, including how to check a patched server that may already be compromised.', 'link': ''},
+    ],
     '1.5.4': [
         # CHANGELOG v1.5.4, Added: "**Servers import the shared check bank instead of paying to write the same records again.**"
         {'text': 'Servers now share the detection records AI already wrote, so a new server starts with thousands of CVE checks in place.', 'link': ''},
