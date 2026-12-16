@@ -18,6 +18,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **Newest dependencies.** Python packages move to their newest releases: PyYAML 6.0.5, redis 8.2.1, pypdf 7.4.0 (the report PDFs) and the AI reviewer's Anthropic SDK 2.21.0.
 - **Newest dependencies.** The reverse proxy base image (nginx:alpine) is pinned to the digest its tag names now.
 - **Newest dependencies.** The optional Tailscale sidecar moves to 1.106.6, which fixes a MagicSock error report on IPv4-only networks.
+- **A host list costs the same attribution queries however many hosts it shows.** The host list, the host search and the MCP host tools now look up the TLS certificates and the lifecycle records behind each host's attribution in at most two queries for the whole page. Before, the lifecycle lookup ran for every name on a page; now it runs only for a name with no stored address, the only names whose lifecycle the block reads. A single host read still makes the same two lookups.
 
 ### Fixed
 
