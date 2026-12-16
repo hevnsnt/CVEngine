@@ -88,12 +88,26 @@ REASON_PRODUCT_UNVERSIONED = ('Product seen, version unknown: the host shows thi
                               'likely, never confirmed and never fired on its own; the host owner settles it by checking the installed update '
                               'against the advisory, then closes the match as fixed.')
 UNVERSIONED_FLAG = 'product_unversioned'
-UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_read', 'windows_patch_unknown', UNVERSIONED_FLAG)  # a version not read, only inferred, or read only as a range or a release: treated as an advisory with no range
+UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_read', 'windows_patch_unknown', UNVERSIONED_FLAG, 'open_fix')  # a version not read, only inferred, or read only as a range or a release: treated as an advisory with no range; open_fix: the advisory names a fix on an open range's branch and the version is past it or on a later line
+
+
+def open_fix_reason(evidence):
+    """The plain sentence a needs-validation match on an open-ended range shows (evidence ``open_fix``): the start version, the fix the
+    advisory names on that branch, and the version the host reads (``raw_version``)."""
+    evidence = evidence if isinstance(evidence, dict) else {}
+    basis = evidence.get('open_fix') if isinstance(evidence.get('open_fix'), dict) else {}
+    host = str(evidence.get('raw_version') or '').strip()
+    return ('The advisory gives only a start version (' + str(basis.get('introduced') or 'not stated') + '); the fix named is '
+            + str(basis.get('fixed') or 'not stated') + '; your host reads ' + (host or 'a version that is not known')
+            + ', which is later than that fix, so it is probably fixed; confirm.')
 
 
 def unknown_reason(evidence):
-    """The reason a version-unknown match (``is_version_unknown``) shows: the Java runtime's own when the runtime's version was not read
-    (``evidence.java_unknown``), a language runtime's (``evidence.runtime_unknown``), else the advisory's missing range."""
+    """The reason a version-unknown match (``is_version_unknown``) shows: the open range's fix named by the advisory (``open_fix``), the Java
+    runtime's own when the runtime's version was not read (``evidence.java_unknown``), a language runtime's (``evidence.runtime_unknown``),
+    else the advisory's missing range."""
+    if evidence_flag(evidence, 'open_fix'):
+        return open_fix_reason(evidence)
     if evidence_flag(evidence, 'java_unknown'):
         return REASON_JAVA_UNKNOWN
     if evidence_flag(evidence, UNVERSIONED_FLAG):
@@ -109,6 +123,8 @@ def unknown_reason(evidence):
 
 def unknown_why(facts):
     """The short reason (a triage note) of a version-unknown match from its triage ``facts`` (``java_unknown``, ``runtime_unknown``)."""
+    if facts.get('open_fix'):
+        return 'the advisory gives only a start version and names a fix on that branch, and the host reads a later version'
     if facts.get('java_unknown'):
         return 'the Java runtime\'s version could not be read from outside'
     if facts.get('runtime_unknown'):

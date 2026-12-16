@@ -1141,7 +1141,47 @@ def branch_fixed(ver, rng, fixes):
     return _runs_past(rng, line)
 
 
-def range_verdict(ver, ranges, branch_rule=True):
+def open_range_fix(rng, pool):
+    """``(parsed, text)`` of the fix the advisory names for the release line an open-ended range starts on, or None.
+
+    An open-ended range (``introduced`` and no upper bound) matches every later release. When a ``fixed`` bound of another range in
+    ``pool`` (the entry's own ranges, and the ranges of a sibling entry for the same product) sits on the line the range starts on and
+    is newer than its start, that bound is the advisory's own statement of the fix for this branch. Only structured bounds are read."""
+    if not _only(rng, "introduced") or not _semver_range(rng):
+        return None
+    start = parse_version(rng["introduced"], strict=True)
+    if start is None or isinstance(start, _Build):
+        return None
+    best = None
+    for other in pool:
+        if other is rng or not isinstance(other, dict) or not _semver_range(other) or not other.get("fixed"):
+            continue
+        fix = parse_version(other["fixed"], strict=True)
+        if fix is None or isinstance(fix, _Build) or _line(fix) != _line(start) or _vcmp(fix, start) <= 0:
+            continue
+        if best is None or _vcmp(fix, best[0]) < 0:
+            best = (fix, str(other["fixed"])[:60])
+    return best
+
+
+def open_fix_verdict(ver, rng, fix):
+    """True / False / None for ``ver`` against an open-ended range whose branch ``open_range_fix`` names a fix for.
+
+    Below the start the range does not hold the version (False, as before). On the start's own line from the start up to the fix it
+    holds it (True). The fix itself is not affected (False). Above the fix on that line, or on any later release line that the fix does
+    not reach, the answer is None: needs validation, never inside the range and never cleared."""
+    base = version_in_range(ver, rng)
+    if base is not True:
+        return base
+    if _line(ver) != _line(parse_version(rng["introduced"], strict=True)):
+        return None  # a later release line than the one the advisory names a fix for: the fix does not say whether it is fixed
+    order = _vcmp(ver, fix)
+    if order < 0:
+        return True
+    return False if order == 0 else None
+
+
+def range_verdict(ver, ranges, branch_rule=True, extra=()):
     """``(result, deciding range, no_lower_bound)`` for ``ver`` against the ranges of one affected entry: result True / False / None
     (unknown) as for ``version_in_range``. The deciding range is the one that put ``ver`` inside (None for any other result);
     ``no_lower_bound`` is True when the answer came from a fix-only branch list (``fix_only_branch_verdict``). One entry with no usable
@@ -1156,14 +1196,28 @@ def range_verdict(ver, ranges, branch_rule=True):
         result, fixed = fix_only_branch_verdict(ver, prepared)
         return result, ({"fixed": str(fixed)[:60]} if result is True else None), True
     fixes = branch_fixes(prepared) if branch_rule else {}
-    unknown = False
+    # ``extra``: the fixed bounds of sibling entries for the same product (structured, never free text), read beside this entry's own
+    pool = prepared + [r for r in extra or () if isinstance(r, dict)]
+    unknown, basis = False, None
     for rng in prepared:
+        named = open_range_fix(rng, pool) if branch_rule else None
+        if named is not None and (_line(ver) == _line(named[0]) or _line(ver) not in fixes):
+            # an open-ended range on a branch the advisory names a fix for: the fix bounds that branch (open_fix_verdict)
+            result = open_fix_verdict(ver, rng, named[0])
+            if result is True:
+                return True, {k: str(v)[:60] for k, v in rng.items() if k in ("introduced", "fixed", "lastAffected")}, False
+            unknown = unknown or result is None
+            if result is None and basis is None:
+                basis = {"introduced": str(rng["introduced"])[:60], "fixed": named[1]}
+            continue
         result = version_in_range(ver, rng)
         if result is True and branch_fixed(ver, rng, fixes):
             continue  # the entry states a fix on this version's own line, and the version is at or past it
         if result is True:
             return True, {k: str(v)[:60] for k, v in rng.items() if k in ("introduced", "fixed", "lastAffected")}, False
         unknown = unknown or result is None
+    if unknown and basis is not None:
+        return None, {"open_fix": basis}, False  # needs validation: the advisory's fix on this branch does not settle this version
     return (None if unknown else False), None, False
 
 
@@ -1181,7 +1235,7 @@ def _exact_single(rng):
     return isinstance(rng, dict) and bool(rng.get("introduced")) and rng.get("introduced") == rng.get("lastAffected") and not rng.get("fixed")
 
 
-def item_verdict(ver, item, raw=None, branch_rule=True):
+def item_verdict(ver, item, raw=None, branch_rule=True, extra=()):
     """``range_verdict`` for one affected entry, with the exact builds it lists (``builds``, see cveFeed.intel.convert_affected).
 
     ``raw`` is the version text as read (``ver`` parsed from it). A version that is one of the listed builds is in range. An entry that lists
@@ -1207,7 +1261,7 @@ def item_verdict(ver, item, raw=None, branch_rule=True):
                 return False, None, False  # a closed list of builds, and this version is not on it
     if isinstance(ver, _Build):
         return None, None, False
-    return range_verdict(ver, ranges, branch_rule=branch_rule)
+    return range_verdict(ver, ranges, branch_rule=branch_rule, extra=extra)
 
 
 def _is_branch_range(rng):
@@ -1499,9 +1553,12 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
                 continue
         in_range, matched_product = None, name
         if ver is not None:
-            in_range, unknown = False, False
+            in_range, unknown, open_basis = False, False, None
+            # the fixed bounds of the other entries that name this product: a fix on an open range's own branch may be written there
             for index, item in hit:
-                result, rng, no_lower_bound = item_verdict(ver, item, raw)
+                sibling_fixes = [r for _j, other in hit if other is not item for r in other.get("ranges") or []
+                                 if isinstance(r, dict) and r.get("fixed")]
+                result, rng, no_lower_bound = item_verdict(ver, item, raw, extra=sibling_fixes)
                 if result is True:
                     in_range = True
                     matched_product = item.get("product") or item.get("package") or name
@@ -1510,8 +1567,12 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
                     break
                 if result is None:
                     unknown = True  # no version bound to test against, or bounds that cannot be read with certainty
+                    if isinstance(rng, dict) and rng.get("open_fix") and open_basis is None:
+                        open_basis = (index, rng["open_fix"])  # the advisory names a fix on this open range's branch: needs validation
             if in_range is not True and unknown:
                 in_range = None
+            if in_range is None and open_basis is not None and details is not None:
+                details[cve.id] = {"affected_index": open_basis[0], "range": {}, "open_fix": open_basis[1]}
             if in_range is False and not _is_ice(cve):
                 for _i, item in hit:
                     prepared = prepared_ranges(item.get("ranges") or [])  # read as matching read them: a branch the feed split in two is one
@@ -1739,9 +1800,12 @@ def _record_matches(subdomain, name, version, token, source, product_index,
             # after the CVE gains a range replaces this row's evidence, so the flag lifts and the match is judged on its version.
             if leads is not None:
                 leads.setdefault(cve.id, set()).add((subdomain.target_domain_id, subdomain.name))
-            if not cve.kev:
+            if (details.get(cve.id) or {}).get("open_fix"):
+                pass  # the advisory names a fix on this open range's branch: kept as needs validation, never dropped (open_fix_verdict)
+            elif not cve.kev:
                 continue
-            unbounded = True
+            else:
+                unbounded = True
         status, fixed, fix = distro_lib.NO_DATA, "", None
         if distro and distro.get("distro") and in_range is True:
             # Upstream says in range; the distro may have backported the fix. Never dropped: a patched match is kept,
