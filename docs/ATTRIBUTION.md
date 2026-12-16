@@ -64,8 +64,9 @@ listed as `low`, with its signal shown. It is never dropped: a low host is a que
 
 ## Cost and tenancy
 
-* No network call and no per-host query. A page of hosts costs two lookups for all its names (the TLS certificates and the lifecycle
-  records of the page's projects); the rest comes from rows the page already loads.
+* No network call and no per-host query. A page of hosts costs at most two lookups for all its names: the TLS certificates of its names,
+  and the lifecycle records of the names with no stored address (the only ones the block reads a lifecycle for), in the page's projects.
+  The rest comes from rows the page already loads. A single host read on its own makes the same two lookups for itself.
 * Only the projects a token can read are looked up, so another organization's token gets none of the block, and none of its hosts.
 * The rules are pure functions of stored values, so the same host gives the same block on every read.
 

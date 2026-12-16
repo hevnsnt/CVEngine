@@ -1834,9 +1834,10 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
     return row
 
 
-def _attribution_for(pids, names):
+def _attribution_for(pids, names, lifecycle=None):
     """``{(project id, lowercase name): (certificates, lifecycle)}`` for the names of a page: the TLS certificates stored for each name and
-    what the host record says about its DNS lifecycle. Two queries however many hosts; only the projects in ``pids`` are read."""
+    what the host record says about its DNS lifecycle. Two queries however many hosts; only the projects in ``pids`` are read. ``lifecycle``
+    is the names whose lifecycle is read (the block reads it only for a name with no stored address); default: every name."""
     from cveFeed.archive_closure import WHY_UNRESOLVED
     from cveFeed.models import HostState, TlsCertificate
     certs, state = {}, {}
@@ -1845,7 +1846,9 @@ def _attribution_for(pids, names):
                 domain__project_id__in=pids, host__in=names).values_list('domain__project_id', 'host', 'port', 'sans', 'subject', 'chain_error', 'not_after'):
             certs.setdefault((pid, host.lower()), []).append({'port': port, 'sans': sans, 'subject': subject, 'chain_error': chain_error,
                                                               'not_after': not_after})
-        for pid, host, zombie_since, reason in HostState.objects.filter(project_id__in=pids, host__in=names).values_list(
+    lifecycle = names if lifecycle is None else lifecycle
+    if pids and lifecycle:
+        for pid, host, zombie_since, reason in HostState.objects.filter(project_id__in=pids, host__in=lifecycle).values_list(
                 'project_id', 'host', 'zombie_since', 'archive_reason'):
             state[(pid, host.lower())] = {'zombie': zombie_since is not None, 'unresolved': reason == WHY_UNRESOLVED}
     return {key: (certs.get(key, []), state.get(key, {})) for key in set(certs) | set(state)}
@@ -1853,15 +1856,15 @@ def _attribution_for(pids, names):
 
 def _attribution_block(sub, ips, shared, host_key):
     """The host's ``attribution``: ``{confidence, signals, flags}`` from what is stored (``cveFeed.attribution.evaluate``). A page passes
-    the lookups it made once (``shared['attribution']``); a host read on its own makes its two lookups here."""
+    the lookups it made once (``shared['attribution']``); a host read on its own makes its two lookups here, and no lookup is made per host
+    of a page. A page holds a key only for a host with a certificate or a lifecycle row the block reads: any other host reads as neither."""
     from cveFeed import attribution
     page = (shared or {}).get('attribution')
-    # a page looked the names up once and holds a key only for a host that has a certificate or a lifecycle row: any other host of the page has none
-    loaded = page.get(host_key, ([], {})) if isinstance(page, dict) else None
-    if loaded is None:
+    if isinstance(page, dict):
+        certs, lifecycle = page.get(host_key, ([], {}))
+    else:
         pid = host_key[0]
-        loaded = _attribution_for({pid} if pid else set(), {sub.name.lower()}).get(host_key, ([], {}))
-    certs, lifecycle = loaded
+        certs, lifecycle = _attribution_for({pid} if pid else set(), {sub.name.lower()}).get(host_key, ([], {}))
     addresses = [{'address': addr, 'is_cdn': bool(e['ip'].is_cdn), 'reverse_pointer': e['ip'].reverse_pointer or '',
                   'last_seen': e['ip'].last_seen} for addr, e in ips.items()]
     return attribution.evaluate({'name': sub.name, 'domain': sub.target_domain.name if sub.target_domain else '', 'cname': sub.cname or '',
@@ -2410,7 +2413,9 @@ def _hosts_page(project, qs, params, extra=None, coverage=True, load=None, page_
     shared['hot'] = _hot_names_for(subs, *others.values())  # the hot CVE ids among the page's findings, one query
     shared['other_links'] = _technology_links({o.pk for rows in others.values() for o in rows})  # the copies' technology links, one query
     shared['inventories'] = _inventories_for(project, subs, others)
-    shared['attribution'] = _attribution_for(set(_pids_of(project, subs)), {s.name.lower() for s in subs})  # two queries for the page
+    # the page's certificates and lifecycle rows, two queries however many hosts; a lifecycle is read only for a name with no stored address
+    bare = {s.name.lower() for s in subs if not any(row.ip_addresses.all() for row in (s, *others.get(s.id, ())))}
+    shared['attribution'] = _attribution_for(set(_pids_of(project, subs)), {s.name.lower() for s in subs}, bare)
     if coverage:  # which of the checks that apply to each host have run: a few queries for the whole page (cveFeed.check_coverage)
         shared['coverage'] = _coverage_for(subs, others, project)
     if page_extra:  # an ``extra`` that needs one lookup for the whole page: ``page_extra(subs, shared)`` returns the per-host function
