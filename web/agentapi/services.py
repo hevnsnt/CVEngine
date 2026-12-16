@@ -1838,7 +1838,9 @@ def _attribution_block(sub, ips, shared, host_key):
     """The host's ``attribution``: ``{confidence, signals, flags}`` from what is stored (``cveFeed.attribution.evaluate``). A page passes
     the lookups it made once (``shared['attribution']``); a host read on its own makes its two lookups here."""
     from cveFeed import attribution
-    loaded = ((shared or {}).get('attribution') or {}).get(host_key)
+    page = (shared or {}).get('attribution')
+    # a page looked the names up once and holds a key only for a host that has a certificate or a lifecycle row: any other host of the page has none
+    loaded = page.get(host_key, ([], {})) if isinstance(page, dict) else None
     if loaded is None:
         pid = host_key[0]
         loaded = _attribution_for({pid} if pid else set(), {sub.name.lower()}).get(host_key, ([], {}))
