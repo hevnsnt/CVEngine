@@ -132,3 +132,29 @@ class SurfaceWordingTests(SimpleTestCase):
 def report_threats_badges(cve):
     from cveFeed import report_threats
     return report_threats._cve_badges(cve)
+
+
+class WordingGuardTests(SimpleTestCase):
+    """The surfaces that print a list name print the list that lists the CVE: a combined flag never reads as CISA's catalog."""
+
+    def read(self, *parts):
+        import pathlib
+        return (pathlib.Path(__file__).resolve().parent.parent / Path(*parts)).read_text(encoding='utf-8')
+
+    def test_the_combined_flag_surfaces_do_not_say_cisa_kev(self):
+        # the only CISA KEV word a UI or report surface prints is for CISA's own listing (the signal line, the CISA chip, the source list)
+        for path in (('static', 'cve', 'threat-card.js'), ('static', 'cve', 'explorer.js'), ('static', 'cve', 'dashboard.js'),
+                     ('static', 'cve', 'overview.js'), ('static', 'cve', 'app.js'), ('cveFeed', 'templates', 'cveFeed', 'cve_explorer.html')):
+            with self.subTest(path=path[-1]):
+                text = self.read(*path)
+                self.assertNotIn('CISA KEV"', text)  # a badge or fact label alone
+                self.assertNotIn('"KEV"', text)
+                self.assertNotIn('> KEV only', text)
+
+    def test_python_surfaces_name_the_lists_or_say_known_exploited(self):
+        for path in (('cveFeed', 'report_threats.py'), ('cveFeed', 'report_data.py'), ('cveFeed', 'emergency_email.py'),
+                     ('cveFeed', 'overview.py'), ('cveFeed', 'emergency_rule.py'), ('cveFeed', 'notify.py')):
+            with self.subTest(path=path[-1]):
+                text = self.read(*path)
+                self.assertNotIn('CISA KEV list', text)
+                self.assertNotIn('the KEV list', text)
