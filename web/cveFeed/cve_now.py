@@ -22,6 +22,7 @@ API reference: https://cve.now/llms.txt (changelog: https://cve.now/changelog)
 """
 import datetime
 import logging
+import os
 import re
 import time
 from email.utils import parsedate_to_datetime
@@ -87,6 +88,29 @@ def _json(resp):
     except (TypeError, ValueError, AttributeError):
         return {}
     return body if isinstance(body, dict) else {}
+
+
+def environment_key():
+    """The cve.now API key the environment sets: ``CVENGINE_CVE_NOW_API_KEY``, or the file named by ``CVENGINE_CVE_NOW_API_KEY_FILE`` (a
+    Docker secret). '' when neither is set. The value is never logged."""
+    value = os.environ.get("CVENGINE_CVE_NOW_API_KEY", "").strip()
+    if not value and os.environ.get("CVENGINE_CVE_NOW_API_KEY_FILE"):
+        try:
+            with open(os.environ["CVENGINE_CVE_NOW_API_KEY_FILE"], encoding="utf-8") as handle:
+                value = handle.read().strip()
+        except OSError:
+            logger.warning("the cve.now API key file (CVENGINE_CVE_NOW_API_KEY_FILE) cannot be read")
+    return value
+
+
+def configured_key():
+    """The cve.now API key in force: the environment's when it sets one (it wins), else the one saved under Settings, Advanced, cve.now,
+    else ''. Read by the feed tasks at the start of each run."""
+    value = environment_key()
+    if value:
+        return value
+    from cveFeed.models import CveNowSettings
+    return CveNowSettings.current().api_key or ""
 
 
 def _error_code(resp):

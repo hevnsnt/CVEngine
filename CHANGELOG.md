@@ -8,6 +8,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 - **The cve.now change sync no longer fails for a day or more after an outage of 3 to 7 days.** cve.now's anonymous `since` reaches back 3 days now (it was 7, its changelog of 2026-12-08). A stored position older than that restarts at the oldest time the reach allows, in the same run; a 400 `since_too_old` answer restarts it at cve.now's `max_since` the same way. Neither leaves a failed run in the feed health. Changes to entries older than 3 days are not readable without an API key; the new CVEs among them still come through the coverage walk (issue 1153).
 - **The cve.now client stays under cve.now's request limit.** Requests from one client are paced to 100 a minute (cve.now allows 150 from one address without a key). The feed health says in plain words when a change position was restarted.
+- **An optional cve.now API key.** Set it under **Settings, Advanced, cve.now**, or with `CVENGINE_CVE_NOW_API_KEY` (or a Docker secret file, `CVENGINE_CVE_NOW_API_KEY_FILE`). With a key the change sync reaches back 90 days and the list pages read past their first 400 results. The key is encrypted, write-only and never logged. A key cve.now refuses is dropped for that run, which reads anonymously, and the feed health says so. Free keys are for non-commercial use (see the cve.now terms in the Settings help).
 
 ## v1.5.4.1 (2026-12-16)
 

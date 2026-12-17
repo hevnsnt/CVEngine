@@ -772,6 +772,50 @@ def _check_hook_url(name, url):
         raise SettingsError(400, f'{name} {reason}. A webhook must be a public http or https address.')
 
 
+# --- cve.now -------------------------------------------------------------------------
+
+def _cve_now_payload(cfg=None):
+    """What the Settings page shows of the cve.now key: whether one is in force, where it comes from, and the reach it gives. Never the key."""
+    from cveFeed import cve_now
+    from cveFeed.models import CveNowSettings
+    cfg = cfg or CveNowSettings.current()
+    environment = cve_now.environment_key()
+    if environment:
+        source, key_set = 'environment', True
+    else:
+        source, key_set = ('saved' if cfg.api_key else 'none'), bool(cfg.api_key)
+    if source == 'environment':
+        status = 'A key is set in the environment (CVENGINE_CVE_NOW_API_KEY), so the feed reaches back 90 days. A key saved here is not used.'
+    elif source == 'saved':
+        status = 'A key is saved here, so the feed reaches back 90 days.'
+    else:
+        status = 'No key: the feed reaches back 3 days. Without a key, a change older than 3 days is not read.'
+    return {'key_set': key_set, 'source': source, 'reach_days': 90 if key_set else 3, 'status': status,
+            'updated_at': cfg.updated_at.isoformat() if cfg.pk and cfg.updated_at else None}
+
+
+def cve_now_get(request):
+    return _cve_now_payload()
+
+
+def cve_now_put(request):
+    from cveFeed.admin_api import audit
+    from cveFeed.models import CveNowSettings
+    data = _body(request)
+    cfg = CveNowSettings.current()
+    if data.get('clear'):
+        value = ''
+    else:
+        value = _text(data, 'api_key', cfg.api_key, secret=True, max_len=200)
+    if value and (len(value) < 8 or any(ch.isspace() for ch in value)):
+        raise SettingsError(400, 'a cve.now key is one line with no spaces: copy the whole key from cve.now (Settings, API keys)')
+    cfg.api_key = value
+    cfg.updated_by = request.user
+    cfg.save()
+    audit(request.user, 'cve_now.key', 'cve.now', key_set=bool(value))  # the key itself is never written to the audit log
+    return _cve_now_payload(cfg)
+
+
 # --- email -------------------------------------------------------------------------
 
 def _email_payload(cfg):
@@ -1534,6 +1578,7 @@ ROUTES = [
     ('GET', r'notifications', lambda r, **k: notifications_get(r)),
     ('PUT', r'notifications', lambda r, **k: notifications_put(r)),
     ('GET', r'email', lambda r, **k: email_get(r)), ('PUT', r'email', lambda r, **k: email_put(r)),
+    ('GET', r'cve-now', lambda r, **k: cve_now_get(r)), ('PUT', r'cve-now', lambda r, **k: cve_now_put(r)),
     ('POST', r'email/test', lambda r, **k: email_test(r)),
     ('GET', r'proxy', lambda r, **k: proxy_get(r)), ('PUT', r'proxy', lambda r, **k: proxy_put(r)),
     ('GET', r'reports', lambda r, **k: report_get(r)), ('PUT', r'reports', lambda r, **k: report_put(r)),

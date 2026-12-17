@@ -1679,7 +1679,7 @@ view.append(tabs, panel);
 // Essentials are the few things most installs ever touch; everything else is under Advanced, collapsed. OpenVAS is not in Settings: its one
 // place is Administration > OpenVAS, which an organization admin can open too (the panel is the same).
 const essentials = ["ai", "email", "alerts", "reports", "updates", "sentinels"];
-const advanced = ["keys", "tailscale", "scan_policy", "ip_allowlist", "proxy", "resources", "reset"];
+const advanced = ["keys", "cve_now", "tailscale", "scan_policy", "ip_allowlist", "proxy", "resources", "reset"];
 const labels = {
   ai: "AI model",
   email: "Email",
@@ -1688,6 +1688,7 @@ const labels = {
   updates: "Updates",
   sentinels: "Sentinels",
   keys: "API keys",
+  cve_now: "cve.now",
   tailscale: "Tailscale",
   scan_policy: "Scan policy",
   ip_allowlist: "IP allowlist",
@@ -1698,6 +1699,54 @@ const labels = {
 // Alerts: where this server sends notices (chat webhooks). Outgoing mail has its own tab, Email, where every message that names it points.
 sections.alerts = async (m) => {
   await sections.notifications(m);
+};
+
+// cve.now (docs/CONFIGURATION.md): an optional free key. Without one the change sync reaches back 3 days; with one, 90 days, and the list
+// pages read past their first 400 results. The key is write-only: the page says whether one is in force and where it comes from.
+sections.cve_now = async (m) => {
+  const s = await api("GET", "cve-now");
+  const input = secret(s.key_set, "API key");
+  const again = async () => {
+    m.textContent = "";
+    await sections.cve_now(m);
+  };
+  const save = button("Save key", async () => {
+    await api("PUT", "cve-now", { api_key: input.value });
+    toast("cve.now key saved");
+    await again();
+  });
+  const clear = button(
+    "Remove the saved key",
+    async () => {
+      await api("PUT", "cve-now", { clear: true });
+      toast("The saved cve.now key was removed");
+      await again();
+    },
+    "btn ghost",
+  );
+  const link = Object.assign(
+    el("a", "", "Create a free key at cve.now", {
+      href: "https://cve.now/settings",
+      target: "_blank",
+      rel: "noopener",
+    }),
+  );
+  m.append(
+    card(
+      "cve.now API key",
+      el("p", "note", s.status),
+      el(
+        "p",
+        "note",
+        "A free key is optional. With one, the change sync reaches back 90 days instead of 3, the list pages read past their first 400 results, and the request limits are higher. It is free for personal, research, non-commercial and internal security use, with credit to cve.now. A product or service you sell that uses cve.now needs a paid plan from cve.now first.",
+      ),
+      field("API key", input, "Paste the key once. It is stored encrypted, is never shown again, and is sent only to cve.now."),
+      link,
+      el("div", "", null, { style: "margin-top:12px;display:flex;gap:8px" }),
+      save,
+      clear,
+    ),
+  );
 };
 
 // configMaxxing: the advanced tunables. A group of its own that is collapsed until opened; whether it is open is remembered per viewer.
