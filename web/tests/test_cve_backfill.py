@@ -365,6 +365,7 @@ class ClientRetryTests(unittest.TestCase):
 		session.get.side_effect = list(responses)
 		client = cve_now.CVENowClient(session=session)
 		client.sleep = mock.Mock()
+		client.min_interval = 0  # the request pace is tested apart (test_cve_now_reach): these tests count the retry waits only
 		return client, session
 
 	def _resp(self, status, headers=None, body=None):
