@@ -24,6 +24,8 @@ class FeedSyncBatchingTests(TestCase):
 		CVEMatch.objects.create(cve_entry=cve, subdomain=sub, source='tech')
 		CVEEntry.objects.filter(pk=cve.pk).update(synced_at=timezone.now() - datetime.timedelta(days=2))
 		client = mock.Mock()
+		from cveFeed import cve_now
+		client.reach.return_value, client.api_key, client.key_refused = cve_now.SINCE_REACH_ANONYMOUS, None, ''
 		client.iter_entries.return_value = iter([])
 		client.get_entry.return_value = {'id': cve.cve_id, 'affected': [{'product': 'nginx'}], 'originalDescription': 'old'}
 		with mock.patch('cveFeed.tasks.CVENowClient', return_value=client), mock.patch('cveFeed.tasks.correlate_refreshed_cves.delay') as queued:

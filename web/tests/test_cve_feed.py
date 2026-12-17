@@ -218,6 +218,8 @@ class ActivityCollapseTests(TestCase):
 		from cveFeed import tasks
 		from cveFeed.models import AgentActivity
 		client = mock.Mock()
+		from cveFeed import cve_now
+		client.reach.return_value, client.api_key, client.key_refused = cve_now.SINCE_REACH_ANONYMOUS, None, ''
 		client.iter_entries.return_value = iter([])
 		with mock.patch('cveFeed.tasks.CVENowClient', return_value=client), mock.patch('cveFeed.tasks.logger.debug') as debug:
 			out = tasks.sync_cve_now_feed()

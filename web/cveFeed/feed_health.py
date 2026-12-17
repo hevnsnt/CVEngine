@@ -20,13 +20,16 @@ PREFIX = 'feed:'
 STALE_AFTER = {
     'cve_now_sync': timedelta(hours=3),        # every 30 minutes
     'cve_now_changes': timedelta(hours=3),     # with every sync
+    'cve_now_key': timedelta(hours=3),         # with every sync: the key is set, unset, or refused
     'cve_now_backfill': timedelta(hours=30),   # hourly, a complete walk at least every 6 hours
     'inventory_import': timedelta(days=3),     # every 6 hours, while there is inventory
     'distro_sync': timedelta(hours=60),        # daily
     'threat_intel': timedelta(hours=6),        # hourly
 }
-LABELS = {'cve_now_sync': 'cve.now sync', 'cve_now_changes': 'cve.now changes', 'cve_now_backfill': 'cve.now coverage walk',
-          'inventory_import': 'inventory CVE history', 'distro_sync': 'distribution fixes', 'threat_intel': 'threat intelligence'}
+LABELS = {'cve_now_sync': 'cve.now sync', 'cve_now_changes': 'cve.now changes', 'cve_now_key': 'cve.now API key',
+          'cve_now_backfill': 'cve.now coverage walk', 'inventory_import': 'inventory CVE history', 'distro_sync': 'distribution fixes',
+          'threat_intel': 'threat intelligence'}
+NOTE_FOR = timedelta(hours=24)  # a restart note of the change listing stays in the status this long
 INTEL_STALE = timedelta(hours=48)  # a threat-intelligence source not read for this long (its own TTL is a day at most)
 CHANGES_BEHIND = timedelta(hours=6)  # the change listing this far behind the present: CVE updates are not being applied
 
@@ -91,6 +94,9 @@ def status(now=None):
                             f'{int((now - row.last_checked).total_seconds() // 3600)} hours')
     watermark = feed_watermark.status(now)
     notes, loading = [], None
+    reach_note = rows.get(PREFIX + 'cve_now_reach')
+    if reach_note and reach_note.last_checked and reach_note.last_modified and now - reach_note.last_checked < NOTE_FOR:
+        notes.append('feeds: ' + reach_note.last_modified + '. Changes to older entries were not read')
     if watermark.get('behind') and watermark.get('covered_through'):
         through = _parse(watermark['covered_through'])
         loading = first_load(watermark, rows.get(PREFIX + 'cve_now_backfill'), now)
