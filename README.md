@@ -24,6 +24,10 @@
 
 **cvENGINE watches the CVE feeds around the clock and shows you, with proof, which new CVEs actually reach your hosts.**
 
+### Hosted option
+
+Run it yourself for free with the [installer](#install-in-minutes), or let [cvengine.live](https://cvengine.live/?utm_source=github&utm_medium=readme&utm_campaign=oss) run it for you: the same engine on your own private server, updated for you. **Free for 15 days, no card needed.** After that, plans start at $49 a month.
+
 ### Every new CVE, checked against your hosts
 
 1. **Watch the feeds.** New CVEs and fresh exploitation news arrive all day from the sources that matter.
@@ -205,7 +209,7 @@ The installer adds what is missing, generates every secret, creates the HTTPS ce
 
 A public name with a trusted certificate, a Cloudflare Tunnel, Mac and Windows: see [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md).
 
-Prefer not to run it yourself? There is a hosted cvENGINE at [cvengine.live](https://cvengine.live). Same engine, no server to maintain.
+Prefer not to run it yourself? See [Hosted option](#hosted-option).
 
 ## Safe by design
 
