@@ -80,6 +80,7 @@ DISPATCH = {
     'settings/openvas': (200, 44), 'settings/openvas/projects/(?P<project_id>\\d+)/queue': (200, 288), 'settings/ip_allowlist': (200, 10), 'settings/ip_bans': (200, 10),
     'admin/users': (200, 14), 'admin/orgs': (200, 16), 'admin/orgs/(?P<org_id>\\d+)/api-keys': (200, 10),
     'admin/orgs/(?P<org_id>\\d+)/excluded-addresses': (200, 10), 'admin/projects': (200, 10), 'admin/timings': (200, 14),
+    'admin/orgs/(?P<org_id>\\d+)/review-policy': (200, 10), 'admin/projects/(?P<project_id>\\d+)/review-policy': (200, 10),  # the AI review policy (issue 1159)
     'admin/audit': (200, 9), 'admin/api-calls': (200, 9), 'admin/activity': (200, 10), 'admin/health': (200, 25),
     'admin/scan-control': (200, 10), 'admin/watchdog': (200, 10), 'admin/openvas': (200, 16),
     'bounty/status': (200, 11), 'bounty/programs': (200, 12), 'bounty/changes': (200, 11),

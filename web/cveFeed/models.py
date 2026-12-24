@@ -1326,7 +1326,7 @@ class TriageVerdict(models.Model):
     invalid_output = models.BooleanField(default=False)  # the reply failed validation: stored as needs_validation
     project = models.ForeignKey("dashboard.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")  # where it was reached
     host = models.CharField(max_length=500, blank=True, default="", db_default="")  # db_default: old code still inserting during an update
-    policy_hashes = models.JSONField(default=dict, blank=True)  # {layer: short hash} of the review policies the answer was reached under (issue 1159)
+    policy_hashes = models.JSONField(default=dict, db_default={}, blank=True)  # {layer: short hash} of the review policies the answer was reached under (issue 1159)
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = models.Manager()
@@ -3020,7 +3020,7 @@ class FindingReview(models.Model):
     input_tokens = models.PositiveIntegerField(default=0)
     output_tokens = models.PositiveIntegerField(default=0)
     host_review = models.ForeignKey("cveFeed.HostReview", on_delete=models.SET_NULL, null=True, blank=True, related_name="finding_reviews")  # set when the host review gave this verdict
-    policy_hashes = models.JSONField(default=dict, blank=True)  # {layer: short hash} of the review policies in force for this verdict (issue 1159)
+    policy_hashes = models.JSONField(default=dict, db_default={}, blank=True)  # {layer: short hash} of the review policies in force for this verdict (issue 1159)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -3060,7 +3060,7 @@ class HostReview(models.Model):
     step_detail = models.CharField(max_length=300, blank=True, default="", db_default="")
     host_note = models.TextField(blank=True, default="", db_default="")
     injection = models.JSONField(default=list, blank=True)
-    policy_hashes = models.JSONField(default=dict, blank=True)  # {layer: short hash} of the review policies the review was asked under (issue 1159)
+    policy_hashes = models.JSONField(default=dict, db_default={}, blank=True)  # {layer: short hash} of the review policies the review was asked under (issue 1159)
     model = models.CharField(max_length=100, blank=True, default="", db_default="")
     input_tokens = models.PositiveIntegerField(default=0, db_default=0)
     output_tokens = models.PositiveIntegerField(default=0, db_default=0)
