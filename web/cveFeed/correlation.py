@@ -26,6 +26,7 @@ from cveFeed import cms_evidence
 from cveFeed import distro as distro_lib
 from cveFeed import js_libraries
 from cveFeed import match_policy
+from cveFeed import platform_precond
 from cveFeed import runzero
 from cveFeed import service_features
 
@@ -1827,6 +1828,9 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         if service_features.index().get(cve.id):  # the CVE needs a service feature (HTTP/2): a reading that the host offers it raises the confidence
             confidence, preconditions = service_features.adjust(
                 confidence, service_features.preconditions_for(subdomain, cve), eligible=in_range is not False and status != distro_lib.PATCHED)
+        platform = platform_precond.evidence_for(cve, subdomain)  # the operating system the CVE names against the host's (a state, never a boost)
+        if platform:
+            preconditions = {**preconditions, **platform}
         rows.append({
             "cve_entry_id": cve.id, "subdomain_id": subdomain.id, "source": source,
             "matched_product": matched_product[:255], "matched_version": version[:100],
@@ -1979,8 +1983,10 @@ OPENVAS_SOURCE = 'openvas'
 # the first wording of the same closure ("invalid product correlation") is still on rows closed before it was reworded: it is read the same
 # a service feature the CVE needs is not offered by the host (cveFeed.service_features: HTTP/2 for the nginx HTTP/2 module flaws)
 PRECONDITION_CLOSED = 'Closed automatically: precondition not met'
+# an operating system the CVE names and the host confidently is not (cveFeed.platform_precond); reopened when the host's reading changes
+PLATFORM_CLOSED = platform_precond.CLOSED
 AUTO_CLOSED = (DIFFERENT_PRODUCT, 'Closed automatically: invalid product correlation', 'Closed automatically: local-only',
-               match_policy.NO_EVIDENCE, SCRIPT_READ, PRECONDITION_CLOSED)
+               match_policy.NO_EVIDENCE, SCRIPT_READ, PRECONDITION_CLOSED, PLATFORM_CLOSED)
 
 
 def closure_summary(reason):
@@ -2098,6 +2104,9 @@ def invalid_identity_reason(match):
         return reason_text()
     from cveFeed import service_features
     reason = service_features.closure_reason(match)  # the CVE needs a service feature (HTTP/2) that fresh, direct readings say the host lacks
+    if reason:
+        return reason
+    reason = platform_precond.closure_reason(match)  # the CVE names an operating system the host confidently is not (cveFeed.platform_precond)
     if reason:
         return reason
     reason = library_provenance_reason(match)

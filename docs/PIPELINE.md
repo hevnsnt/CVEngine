@@ -814,6 +814,15 @@ What they decide. The rules (`detection_classes.FEATURE_RULES`) read the advisor
 
 A match is closed ("Closed automatically: precondition not met") only when every relevant port of the host was read in the last 14 days and each reading rules it out; a later reading that exposes it reopens it. An exposing reading raises the confidence and never lifts a version-only match above the triage ceiling. The SMTP rules hold only for an advisory about a mail server, and the SMB compression rule reads SMBGhost's and SMBleed's exact wording or SMB compression named outright. Exim's CVE-2023-42115 needs the EXTERNAL authenticator by Exim's own advisory, but its CVE text does not say so: a person can record that on its detection strategy.
 
+### Operating system preconditions
+
+Some advisories say the flaw exists only on one operating system (a Windows-only flaw, a Linux-only one). The CVE List record names it in `platforms`, in an operating system CPE (`cpe:2.3:o:...`) or in an application CPE's `target_sw`, and `intel.convert_affected` keeps those fields with `modules` and `cpes` on each affected entry (`cveFeed/platform_precond.py`). Correlation reads them against the host's operating system, the OS guess its addresses carry, the same way it reads a service feature.
+
+- **What names a system.** Each platform string or CPE folds into one family: Windows, macOS, Linux (Android and the distributions included), FreeBSD, OpenBSD, NetBSD, Solaris, AIX and HP-UX. An architecture on its own (`x86_64`, `all`) names nothing. An advisory that names more than one family, or a string the module does not read (`Cisco IOS XE`, `iOS`, an appliance), restricts nothing.
+- **What the host is.** The guess of every address the host has, when the scanner's reading can be believed (`os_detection.guess_believed`), at an accuracy of 90 percent or more, and all of them name one family. A guess that disagrees with another address, or names no family, is unknown.
+- **What it does.** *Ruled out*: the advisory names one family and the host is confidently another. Every affected entry of the CVE must be ruled out, so an entry with no platform field keeps the match open. *Exposed*: the host runs the named family. *Unknown*: anything else, including a host with no guess and a record that names only modules (a module cannot be read from outside the host). Only *ruled out* closes a match, through the deterministic path (`correlation.invalid_identity_reason`, `close_invalid_correlation`), with the reason "Closed automatically: platform not affected: the host runs Linux (OS guess: ...), and the advisory says the flaw exists only on Windows."
+- **Reversible.** The state is stored in the match's `evidence.preconditions.platform`, with no change to its confidence. The periodic sweep (`reconcile_invalid_correlations`) reopens a platform closure that no longer holds: the match goes back unjudged, its triage pending, and its confidence is what correlation gives it.
+
 ### Validating a match
 
 Each detection record also says how to decide a match, so nobody has to rediscover it per CVE:
