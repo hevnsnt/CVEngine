@@ -673,7 +673,7 @@ def request(project, host, priority=5, now=None):
     except HostReviewError as exc:
         raise HostReviewRefused(str(exc), 409) from exc
     offered = {action: {'class': offer.get('class', ''), 'targets': list(offer.get('targets') or [])} for action, offer in built[2].items()}
-    from cveFeed import reviewer
+    from cveFeed import review_policy, reviewer
     from cveFeed.models import ReviewerSettings
     try:
         with transaction.atomic():
@@ -683,7 +683,7 @@ def request(project, host, priority=5, now=None):
             if not ok:
                 raise HostReviewRefused(why, 429 if 'limit' in why else 503)
             review = HostReview.objects.create(project=project, domain=built.domain, host=host, state_key=built.state_key, findings_key=built.findings_key, refs=built[1],
-                                               injection=built.injection)
+                                               injection=built.injection, policy_hashes=review_policy.hashes_for(project.pk))
     except IntegrityError as exc:  # another review of this host was queued at the same moment
         raise HostReviewRefused('a review of this host is already open', 409) from exc
     try:

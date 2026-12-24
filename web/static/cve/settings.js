@@ -132,6 +132,9 @@ function reviewerPanel(r, markDirty) {
   const hostOn = check("Review whole hosts with the AI (one AI call per changed host)", r.host_review_enabled);
   const hostClose = check("Let the host review close false positives by itself (off: a person closes them, with one click on the host page)", r.host_review_auto_close);
   const hostDaily = text(r.host_review_daily_max, { type: "number", min: "0", max: "20000" });
+  // the server's review policy (issue 1159): plain text appended to the prompts of the AI stages that judge findings, after the built-in guidance. Empty = none.
+  const policy = el("textarea", "", null, { rows: "5", maxlength: String(r.review_policy_max || 4000), "aria-label": "Review policy for the whole server" });
+  policy.value = r.review_policy || "";
   // what the AI may do on each project: recommend only (the default), start safe read-only steps by itself, or nothing. The same setting as on a host page.
   const HOST_MODES = [["recommend", "Recommend only"], ["auto", "Automatic"], ["off", "Off"]];
   const projectModes = el("div", "host-review-projects", null, { style: "display:grid;gap:8px;margin-top:8px" });
@@ -174,6 +177,9 @@ function reviewerPanel(r, markDirty) {
     field("Findings reviewed per day at most", daily),
     field("Operations check hours (UTC, comma separated)", hours),
     tmplOn.wrap,
+    el("h3", "sec", "Review policy"),
+    el("p", "note", "Optional plain text that tells the AI reviewer what counts as enough evidence here, for example what a false positive looks like on your hosts. It is added after the built-in rules, which still decide how scanned data is treated and the answer format. Organizations and projects can add their own policies in Administration; the most specific one wins. Only a person can change this text. Leave it empty for the built-in rules alone."),
+    field("Review policy for the whole server (4000 characters at most)", policy),
     el("h3", "sec", "AI review of whole hosts"),
     el("p", "note", "The AI reads every open finding of a host together, says which look real and which look like false positives, and picks one next step. It is off until you turn it on. Every review is an AI call that your AI provider bills you for (up to the daily limit below), so it stays off on a fresh install and after an update. Each project then chooses on the host page whether the AI only recommends a step (the default) or starts safe read-only steps by itself."),
     hostOn.wrap,
@@ -191,6 +197,7 @@ function reviewerPanel(r, markDirty) {
       const list = hours.value.split(",").map((h) => h.trim()).filter(Boolean).map(Number);
       return { enabled: on.box.checked, auto_close: close.box.checked, review_daily_max: Number(daily.value), ops_hours: list,
         template_validation_enabled: tmplOn.box.checked, host_review_enabled: hostOn.box.checked, host_review_auto_close: hostClose.box.checked, host_review_daily_max: Number(hostDaily.value),
+        review_policy: policy.value,
         ...(chosen.size ? { host_review_modes: Object.fromEntries(chosen) } : {}) };
     },
   };

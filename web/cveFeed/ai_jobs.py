@@ -200,9 +200,15 @@ def _clean_parts(parts):
 
 def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None, context=None, project=None, dedupe='', priority=5):
     """Queue one model call. Returns the job, or the open job already queued for the same ``(kind, dedupe)``."""
+    from cveFeed import review_policy
     from cveFeed.models import AIJob
     if kind not in HANDLERS:
         raise ValueError(f'unknown AI job kind {kind!r}')
+    project_id = getattr(project, 'pk', project)
+    if stage in review_policy.POLICY_STAGES:  # the review policies of the project (issue 1159): appended in their own sections, hashes kept on the job
+        from cvengine import ai_prompts
+        system = ai_prompts.with_policies(system, review_policy.layers_for(project_id))
+        context = {**dict(context or {}), 'policy': review_policy.hashes_for(project_id)}
     from cvengine.ai_profiles import STAGE_ANSWER_CAPS, stage_cache_ttl
     if stage not in STAGE_ANSWER_CAPS:  # tests/test_ai_truncation.py fails for a stage that is not in the table: a new stage must name its room
         logger.warning('AI job stage %r has no answer room in ai_profiles.STAGE_ANSWER_CAPS: it gets the default', stage)
@@ -220,7 +226,6 @@ def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None
         if image.get('media_type') not in MEDIA_TYPES or not isinstance(image.get('data'), str) or not 0 < len(image['data']) <= IMAGE_MAX:
             raise ValueError('the image is not one a job may carry')
         packet['image'] = {'media_type': image['media_type'], 'data': image['data']}
-    project_id = getattr(project, 'pk', project)
     try:
         with transaction.atomic():
             return AIJob.objects.create(kind=kind, stage=str(stage)[:40], project_id=project_id, dedupe=str(dedupe)[:80], priority=priority,

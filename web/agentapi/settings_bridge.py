@@ -90,6 +90,8 @@ NOT_EXPOSED = {
     ('settings', 'autotune/release'): 'release_tuning_pin.',
     ('settings', 'client_address/snippet'): 'the host nginx lines hold the install\'s upstream secret; a person reads them in the web interface.',
     ('settings', 'client_address/recheck'): 'the button of the client address notice; every update and the operations checks run the same check.',
+    ('admin', 'orgs/(?P<org_id>\\d+)/review-policy'): 'the AI review policy of an organization (issue 1159) is text that steers the AI on every finding of its projects: a person writes it in Administration; the API refuses an agent.',
+    ('admin', 'projects/(?P<project_id>\\d+)/review-policy'): 'the AI review policy of a project (issue 1159) is text that steers the AI on the project\'s findings: a person writes it in Administration; the API refuses an agent.',
 }
 # Entries an agent may read but not change. The allowlist is the perimeter: its handlers refuse a change that would lock the caller out by looking at the
 # caller's address, and an agent has no address of its own (the bridge's request is built here), so it must not be able to move the perimeter at all.

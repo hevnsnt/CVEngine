@@ -28,7 +28,7 @@ from django.core.cache import cache
 from django.db.models import Q
 from django.utils import timezone
 
-from cveFeed import maintainer_checks
+from cveFeed import maintainer_checks, review_policy
 
 logger = logging.getLogger(__name__)
 
@@ -214,11 +214,15 @@ def _fingerprints(pairs):
             for r in HostState.objects.filter(q).values('project_id', 'host', 'fingerprint', 'state')}
 
 
-def review_key(triage, fingerprint):
+def review_key(triage, fingerprint, policy=None):
     basis = f'{triage.kind}|{triage.evidence_key or triage.signature}|{fingerprint or ""}'
     mark = getattr(triage, 'notes_mark', 0)
     if mark:  # a new operator note queued it again (cveFeed.notes.queue_rereview); a finding with no note keeps the key it always had
         basis += f'|n{mark}'
+    # the organization and project review policies (issue 1159): projects with different policies never share a review; none set = the key it always had
+    policy = review_policy.basis_for(triage.project_id) if policy is None else policy
+    if policy:
+        basis += f'|policy|{policy}'
     return hashlib.sha1(basis.encode()).hexdigest()
 
 
@@ -516,7 +520,7 @@ def build_packet(triage, key):
     # instructions, so it travels apart from TRUSTED and the container fences it on its own (OPERATOR_NOTES)
     operator_notes = notes_lib.for_review(triage.project_id, AUDIT_KIND.get(kind, kind), [finding.pk] + _copies(kind, finding), triage.host)
     # the same secret masking every queued AI job gets (ai_jobs._clean_parts): this packet goes to the reviewer container without the queue
-    return _redact({
+    packet = _redact({
         'ref': f't{triage.pk}', 'review_key': key, 'kind': kind,
         'trusted': {
             'heat': heat, 'heat_reason': str(heat_reason or '')[:300],
@@ -538,6 +542,10 @@ def build_packet(triage, key):
         },
         'operator_notes': operator_notes,
     })
+    layers = review_policy.layers_for(triage.project_id)  # the review policies (issue 1159): sent only when one is set, so an older container is unaffected
+    if layers:
+        packet['review_policy'] = _redact(layers)
+    return packet
 
 
 def next_packets(limit=PACKET_LIMIT, now=None):
@@ -732,7 +740,8 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
         review = FindingReview.objects.create(
             triage=triage, project_id=triage.project_id, review_key=key, verdict=parsed['verdict'], confidence=parsed['confidence'],
             reason_code=parsed['reason_code'], note=note, model=model, outcome=outcome, held_reason=held[:200], injection=injection,
-            input_tokens=parsed['input_tokens'], output_tokens=parsed['output_tokens'], host_review=host_review)
+            input_tokens=parsed['input_tokens'], output_tokens=parsed['output_tokens'], host_review=host_review,
+            policy_hashes=review_policy.hashes_for(triage.project_id))
         if outcome == 'closed':
             text = f"{CLOSE_PREFIX} ({model or 'model not reported'}) found this is a false positive. {note}".strip()
             text = closure.clip_note(text)

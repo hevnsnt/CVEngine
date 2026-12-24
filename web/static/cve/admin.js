@@ -558,6 +558,37 @@ function openOrgApiKeys(o) {
 }
 
 // "Addresses we must never scan": a plain list of IPv4/IPv6 addresses and networks the server never sends work to, whatever name leads there.
+// The AI review policy of one organization or project (issue 1159): plain text the AI reviewer gets after the built-in rules. A person writes
+// it here; the API refuses an agent. Empty clears it.
+function openReviewPolicy(title, url) {
+  dialog(title, async (body, close) => {
+    body.append(
+      el(
+        "p",
+        "note",
+        "Optional plain text for the AI reviewer of this scope, added after the built-in rules (those still decide how scanned data is treated and the answer format). The most specific policy wins: project over organization over server. Leave it empty for none. A change asks the AI reviewer again about this scope's findings, within the daily limits.",
+      ),
+    );
+    const area = el("textarea", "", null, { rows: "8", maxlength: "4000", "aria-label": title });
+    body.append(field("Review policy (4000 characters at most)", area));
+    const current = await api("GET", url);
+    area.value = current.text || "";
+    const actions = el("div", "actions");
+    actions.append(
+      button(
+        "Save",
+        async () => {
+          const saved = await api("PUT", url, { text: area.value });
+          toast(saved.hash ? "Review policy saved" : "Review policy cleared");
+          close();
+        },
+        "btn sm",
+      ),
+    );
+    body.append(actions);
+  });
+}
+
 function openOrgExcludedAddresses(o) {
   dialog(`${o.name}: addresses we must never scan`, (body, close) => {
     body.append(
@@ -755,6 +786,7 @@ async function orgsTab(panel) {
         "btn ghost sm",
       ),
       button("API keys", () => openOrgApiKeys(o), "btn ghost sm"),
+      button("Review policy", () => openReviewPolicy(`${o.name}: review policy`, `${A}/orgs/${o.id}/review-policy`), "btn ghost sm"),
       button("Addresses we must never scan", () => openOrgExcludedAddresses(o), "btn ghost sm"),
     );
     if (me.is_superuser) {
@@ -877,6 +909,11 @@ async function projectsTab(panel) {
                 style:
                   "display:inline-flex;align-items:center;text-decoration:none",
               }),
+              button(
+                "Review policy",
+                () => openReviewPolicy(`${p.name}: review policy`, `${A}/projects/${p.id}/review-policy`),
+                "btn ghost sm",
+              ),
               button(
                 "Delete",
                 async () => {

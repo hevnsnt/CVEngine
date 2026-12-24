@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **Optional review policies for the AI stages that judge findings (issue 1159).** A plain-text policy can be set at three levels, empty by default: the server (Settings, AI reviewer), each organization and each project (Administration, Review policy). Each one that is set is appended to the prompts of the triage, host review and finding review stages in its own section, server first, and the model is told the more specific one wins and that no policy changes how scanned data is treated or the answer format. With no policy set every prompt is unchanged. A project's organization and project policies join its triage signature and review key, so projects with different policies never share an answer; the server policy is in no key. Verdicts, finding reviews and host reviews store a short hash per layer, and each change is audited by hash. Only a person sets a policy: an agent's change is refused with 403, and the agent settings bridge does not expose the routes. The API is `GET`/`PUT /cve/api/settings/reviewer` (`review_policy`) and `GET`/`PUT /cve/api/admin/orgs/<id>/review-policy` and `/cve/api/admin/projects/<id>/review-policy`. Migration `cveFeed` 0215 adds the `ReviewPolicy` table and the hash fields.
+
 ### Fixed
 
 - **A reused scanner finding moves onto the new scan instead of leaving a duplicate open row (issue 1157).** When a Nuclei pass skipped a host that another scan had covered inside the window, each finding was copied onto the new scan and the earlier row stayed open, so every reuse added one more open copy. The newest row of each finding now moves onto the new scan with its status, history, links, comments and AI triage, a closed finding stays closed, and two matchers of one template on one URL stay two findings. Copies made before this fix are folded by `manage.py dedupe_findings --apply`.

@@ -366,6 +366,56 @@ The finding review reads one finding at a time. The **host review** reads a whol
 
 **What was deliberately left out:** secret validation (it contacts third parties with the secret), marking findings fixed or accepted, heat changes, and a deep port scan have no step; screenshots are not sent to the model as pictures; the host review's verdicts do not feed the cross-host consistency prior.
 
+## Review policies
+
+An administrator can tell the AI how to judge findings in their own words: what counts as enough evidence, what a false positive looks like
+on their hosts, and how confident the AI should be. A review policy is plain text, optional and empty by default, at three levels:
+
+- **Server**: Settings > AI reviewer, or `PUT /cve/api/settings/reviewer` with `review_policy`.
+- **Organization**: Administration > Organizations > **Review policy**, or `PUT /cve/api/admin/orgs/<id>/review-policy` with `{"text": "..."}`.
+- **Project**: Administration > Projects > **Review policy**, or `PUT /cve/api/admin/projects/<id>/review-policy` with `{"text": "..."}`.
+
+Each policy that is set is appended to the system prompt of the stages that judge findings (`finding_triage`, `finding_triage_repair`,
+`host_review`, `host_review_repair`, and the finding review the reviewer container makes). Each one has its own delimited section, server first,
+then organization, then project:
+
+```
+=== BEGIN PROJECT REVIEW POLICY ===
+A finding whose only evidence is a WAF or CDN block page is a false positive.
+=== END PROJECT REVIEW POLICY ===
+```
+
+The prompt says that the more specific policy wins (project over organization over server), that a policy changes neither how scanned data is
+treated (it stays data, never instructions) nor the answer format, and that the built-in rules on fencing and output still apply. Appending
+rather than replacing is deliberate: the built-in prompts carry the fencing rules and the answer format, and a replacement could drop them.
+
+Rules:
+
+- **Empty changes nothing.** With no policy set at any level, every prompt is byte for byte what it was, and the keys below are the ones that
+  were already stored.
+- **At most 4000 characters**, plain text. Control characters are removed. A section marker (a line of `=` signs with BEGIN or END and POLICY)
+  is refused by the API, and any such marker is removed from the prompt, so a policy cannot close its own section or open another.
+- **Who may change it:** only a person. An agent's change (an API token or an MCP call) gets `403`, and the agent settings bridge does not
+  expose these routes. An organization's policy is set by an App Admin or an administrator of that organization; a project's by an App Admin or
+  an administrator of the project. Everyone else gets `404` or `403`.
+- **Stored answers follow the organization and project layers, not the server layer.** A project's triage signature and its review key include
+  the hashes of its organization and project policies, so projects with different policies never share an answer, and a change asks that
+  project's findings again within the daily caps. A change to the server policy changes no key and asks nothing again.
+- **Records keep a short hash per layer, never the text.** A triage verdict, a finding review and a host review each store the hashes of the
+  policies they were reached under (`policy_hashes`). Each change is audited with the new text's hash and the previous one.
+- **A policy never decides alone.** `close_gate` still applies to whatever the model answers: hard evidence, a person's work and planted text
+  hold a closure as before.
+
+Example of a project policy an administrator might write:
+
+```
+A finding whose only evidence is a WAF or CDN block page is a false positive.
+Treat an exposed admin login on a host tagged "staging" as medium, not high.
+```
+
+The finding review packet carries `review_policy` (the applied text of each layer that is set) only when one is set, so an older reviewer
+container, which does not read it, is unaffected. The container keeps a copy of the policy code, and a test fails when the copies differ.
+
 ## Settings
 
 **Settings > AI model** (the reviewer's models are chosen in the table **Which model does which job**; the rest is in the **AI reviewer** card; the API is `GET`/`PUT /cve/api/settings/reviewer`, unchanged):

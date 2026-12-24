@@ -92,7 +92,9 @@ def review_one(server, provider, packet):
     """Review one packet and send the verdict. Returns the server's answer, or None when the model gave no usable answer (reported to the
     server, which keeps the finding out of the queue for a day) or a call failed (the lease runs out and it is handed out again later)."""
     try:
-        text, usage, model = measured_call(server, 'finding_review', provider, prompts.REVIEW_SYSTEM, review_message(packet), prompts.REVIEW_SCHEMA,
+        # the operator's review policies the server sent with the packet (issue 1159), appended in their own sections; none = the prompt unchanged
+        system = prompts.with_policies(prompts.REVIEW_SYSTEM, packet.get('review_policy') or {})
+        text, usage, model = measured_call(server, 'finding_review', provider, system, review_message(packet), prompts.REVIEW_SCHEMA,
                                            REVIEW_MAX_TOKENS, effort='medium')
         answer = guard.parse_reply(text, prompts.REVIEW_REPLY_SCHEMA)
     except llm.ModelError as exc:
