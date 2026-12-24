@@ -1,6 +1,6 @@
 # The AI reviewer (docs/AI-REVIEWER.md): a small image with the reviewer package and its pinned dependencies, nothing else. No cvENGINE
 # source, no scanners, no shell tools beyond the base image's. It runs as an unprivileged user on a read-only filesystem (docker-compose.yml).
-FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
