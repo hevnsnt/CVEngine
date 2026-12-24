@@ -224,6 +224,75 @@ def apply_nvd(affected, record, source="NVD CPE applicability"):
     return out, changed
 
 
+def _still_widens(field, old, new):
+    """True when ``new`` is a readable bound wider than ``old`` on the side ``field`` widens (lower for introduced, higher for an upper key)."""
+    a, b = _exact(old), _exact(new)
+    if not (a and b):
+        return False
+    return _cmp(b, a) < 0 if field == "introduced" else _cmp(b, a) > 0
+
+
+def reapply(affected, stored):
+    """``affected`` (a feed's fresh ranges, read again after a re-ingest) with the NVD widenings that ``stored`` carries applied again.
+
+    Per product (only where the product names one stored block and one fresh block): a widening is applied again while the feed still
+    states the bound it replaced (its ``from``), and its note is kept. Where the feed already states the widened value, the note is kept
+    and nothing changes. Where the feed has moved that bound to any other value, or has no range on the release branch, the widening lapses:
+    its note is dropped and the feed's value stands. A branch NVD added is restored when the feed has no range on that branch, kept when the
+    feed states it as NVD did, and lapses when the feed has a different range there. Returns ``affected`` itself when no stored block
+    carries ``nvd_ranges``. A widening is never applied again as a confirmation: it changes a range and nothing else."""
+    if not isinstance(affected, list) or not isinstance(stored, list):
+        return affected
+    noted = [b for b in stored if isinstance(b, dict) and b.get("nvd_ranges")]
+    if not noted:
+        return affected
+    out = list(affected)
+    for block in noted:
+        key = _product(block)
+        if sum(1 for b in stored if isinstance(b, dict) and _product(b) == key) != 1:
+            continue
+        where = [i for i, b in enumerate(out) if isinstance(b, dict) and _product(b) == key]
+        if len(where) != 1 or _unfit(out[where[0]]) or not isinstance(block["nvd_ranges"], list):
+            continue
+        i = where[0]
+        ranges, kept = [dict(r) if isinstance(r, dict) else r for r in out[i]["ranges"]], []
+        for note in block["nvd_ranges"]:
+            if not isinstance(note, dict):
+                continue
+            if note.get("field") == "branch":
+                nr = note.get("range")
+                if not isinstance(nr, dict) or not _bounded(nr):
+                    continue
+                on_line = [r for r in ranges if isinstance(r, dict) and _line(r.get("introduced")) == _line(nr.get("introduced"))]
+                if not on_line:
+                    ranges.append(dict(nr))
+                    kept.append(note)
+                elif any(r == nr for r in on_line):
+                    kept.append(note)
+                continue
+            field, line = note.get("field"), note.get("line")
+            if field not in ("introduced",) + UPPER_KEYS or line is None:
+                continue
+            hits = [j for j, r in enumerate(ranges) if isinstance(r, dict) and _line(r.get("introduced")) == line]
+            if len(hits) != 1:
+                continue
+            j = hits[0]
+            current = ranges[j].get(field)
+            if current == note.get("to"):
+                kept.append(note)
+            elif current == note.get("from") and _still_widens(field, note.get("from"), note.get("to")):
+                ranges[j] = {**ranges[j], field: note["to"]}
+                kept.append(note)
+        new_block = dict(out[i])
+        new_block["ranges"] = ranges
+        if kept:
+            new_block["nvd_ranges"] = kept
+        else:
+            new_block.pop("nvd_ranges", None)
+        out[i] = new_block
+    return affected if out == affected else out
+
+
 def nvd_url(cve_id):
     return f"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={cve_id}"
 
@@ -266,10 +335,12 @@ def pause_seconds(api_key):
     return 0.6 if api_key else NVD_PAGE_PAUSE
 
 
-def backfill(apply=False, get=None, cache=None, api_key=None, sleep=None):
-    """Widen the stored CVEs that have a match, from their NVD records. ``{'cves': {cve id: notes}, 'failed': [cve id]}``. A CVE whose
-    ranges change is marked for re-correlation and its cached match verdicts are dropped, as range_corrections.backfill does. Without
-    ``apply`` nothing is written. The NVD record is read from the disk cache first; only a CVE ID is sent, one request at a time."""
+def backfill(apply=False, get=None, cache=None, api_key=None, sleep=None, deadline=None):
+    """Widen the stored CVEs that have a match, from their NVD records. ``{'cves': {cve id: notes}, 'failed': [cve id], 'done': bool}``. A CVE
+    whose ranges change is marked for re-correlation and its cached match verdicts are dropped, as range_corrections.backfill does. Without
+    ``apply`` nothing is written. The NVD record is read from the disk cache first; only a CVE ID is sent, one request at a time. Past
+    ``deadline`` (a ``time.monotonic()`` value) the walk stops with ``done`` False; the records already fetched stay cached, so the next run
+    carries on from them."""
     from django.db import transaction
     from django.utils import timezone
 
@@ -278,9 +349,12 @@ def backfill(apply=False, get=None, cache=None, api_key=None, sleep=None):
     api_key = os.environ.get("CVENGINE_NVD_API_KEY", "") if api_key is None else api_key
     cache = cache or os.path.join(intel.cache_dir(), "nvd")
     sleep = sleep or time.sleep
-    out = {"cves": {}, "failed": []}
+    out = {"cves": {}, "failed": [], "done": True}
     rows = CVEEntry.objects.filter(id__in=MatchVerdict.objects.values("cve_entry_id")).only("id", "cve_id", "affected").order_by("id")
     for cve in rows.iterator(chunk_size=500):
+        if deadline is not None and time.monotonic() >= deadline:
+            out["done"] = False
+            break
         if not intel.CVE_RE.match(cve.cve_id or ""):
             continue
         fresh = not os.path.exists(os.path.join(cache, f"{cve.cve_id}.json"))

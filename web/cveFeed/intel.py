@@ -1624,7 +1624,7 @@ def repair_ranges(limit=200, get=None, workers=8, scan=1000, now=None):
       * a block with no range of an entry whose record states its releases as the unaffected ranges of a default-affected product (Jenkins)
         takes the ranges the record gives
     An entry that changes is marked for re-correlation and its cached match verdicts are dropped, as a cve.now refresh does."""
-    from cveFeed import range_corrections
+    from cveFeed import range_corrections, range_crosscheck
     from cveFeed.models import CVEEntry, IntelSource, MatchVerdict
     from django.core.cache import cache
     now = now or timezone.now()
@@ -1682,6 +1682,7 @@ def repair_ranges(limit=200, get=None, workers=8, scan=1000, now=None):
                         new, bare = overlay_from_record(new, doc)
                         from_record = from_record or bare
         new, _corrected = range_corrections.apply(row.cve_id, new)  # a sourced correction of a too-narrow bound stays applied
+        new = range_crosscheck.reapply(new, row.affected)  # an NVD widening stays while the feed still states the bound it replaced (issue 1161)
         if new != row.affected:
             sources = list(row.sources or [])
             if from_record and "CVE List V5" not in sources:
@@ -1742,7 +1743,7 @@ def _reread_walk(lane, candidates, reread, limit=200, get=None, workers=4, mater
     past the ``lane`` cursor) are fetched, ``reread(row, doc)`` gives each its new ``affected`` (None: unchanged), and an entry that changes is
     stored with the "CVE List V5" label (what lets a cve.now refresh keep what the record gave, ``keep_published_ranges``), marked for
     re-correlation, and its cached match verdicts are dropped. Returns ``{scanned, updated, failed, failed_ids, done}``."""
-    from cveFeed import range_corrections
+    from cveFeed import range_corrections, range_crosscheck
     from cveFeed.models import BackgroundCursor, CVEEntry, MatchVerdict
     rows = list(candidates[:max(1, limit)])
     out = {"scanned": len(rows), "updated": 0, "failed": 0, "failed_ids": [], "skipped": 0, "skipped_ids": [], "done": not rows}
@@ -1771,6 +1772,7 @@ def _reread_walk(lane, candidates, reread, limit=200, get=None, workers=4, mater
         if new is None:
             continue
         new, _corrected = range_corrections.apply(row.cve_id, new)  # a sourced correction of a too-narrow bound stays applied
+        new = range_crosscheck.reapply(new, row.affected)  # an NVD widening stays while the feed still states the bound it replaced (issue 1161)
         if new != row.affected:
             sources = list(row.sources or [])
             if "CVE List V5" not in sources:
