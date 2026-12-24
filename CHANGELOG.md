@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Sentinel
+
+- **The built-in scanner and the server's scanner library pin Sentinel `c86d782`** (result contract 15, unchanged; was v1.5.1 at `39af8c4`). The image can now carry single upstream nuclei templates that were reviewed between releases, listed with their hash in the template index. The first is CVE-2026-142383 (Fortinet FortiWeb, on CISA KEV since 2026-12-16), which also runs under the read-only policy. It changes nothing on the device, but it sends the authentication bypass itself to read a status page, and it goes to every host the run selects. No tool version moved.
+
 ## v1.5.4.2 (2026-12-24)
 
 ### Highlights
