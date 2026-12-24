@@ -255,6 +255,8 @@ def reapply(affected, stored):
         if len(where) != 1 or _unfit(out[where[0]]) or not isinstance(block["nvd_ranges"], list):
             continue
         i = where[0]
+        if block.get("vendor") and out[i].get("vendor") and str(block["vendor"]).lower() != str(out[i]["vendor"]).lower():
+            continue  # the vendor rule of cross_check: a block of another vendor is not the product that was widened
         ranges, kept = [dict(r) if isinstance(r, dict) else r for r in out[i]["ranges"]], []
         for note in block["nvd_ranges"]:
             if not isinstance(note, dict):

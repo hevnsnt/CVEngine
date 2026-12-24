@@ -234,6 +234,10 @@ class ReapplyTests(SimpleTestCase):
         self.assertEqual(out[0]['ranges'][0]['fixed'], '8.1.31')  # the fixed bound the feed still states is re-widened, its own note kept
         self.assertEqual([n['field'] for n in out[0]['nvd_ranges']], ['fixed'])
 
+    def test_a_widening_is_not_applied_to_a_block_of_another_vendor(self):  # the vendor rule of cross_check, as the reapply's match
+        other = [block('Widget', rng('8.1.5', fixed='8.1.29'), vendor='Other')]
+        self.assertEqual(range_crosscheck.reapply(other, WIDENED_STORED), other)
+
     def test_a_widened_value_the_feed_already_states_is_kept_as_it_is(self):
         already = [block('Widget', rng('8.1', fixed='8.1.31'))]
         out = range_crosscheck.reapply(already, WIDENED_STORED)
