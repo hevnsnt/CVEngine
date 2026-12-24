@@ -73,8 +73,13 @@ class WeeklyDeepNucleiTests(TestCase):
         self.assertEqual(kind_arg, 'nuclei_deep')
         self.assertIs(run.call_args.kwargs['stream'], self.stream)
 
-    def test_reuse_reads_only_the_newest_copy_of_each_finding(self):
-        """S04-16: every scan stores its own copy of a finding; the reuse reads one per (name, URL), not the whole history."""
+    def _fresh_scan(self, status=1):
+        scan = ScanHistory.objects.create(domain=self.scan.domain, scan_type=self.scan.scan_type, scan_status=status, start_scan_date=timezone.now())
+        Subdomain.objects.create(name='a.weekly.test', target_domain=self.scan.domain, scan_history=scan)
+        return scan
+
+    def test_reuse_moves_only_the_newest_copy_of_each_finding(self):
+        """Older copies filed before the move existed are left alone (dedupe_findings folds them): only the newest row of each finding moves."""
         from cveFeed import nuclei_scan
         from startScan.models import Vulnerability
         engine = EngineType.objects.first()
@@ -85,16 +90,17 @@ class WeeklyDeepNucleiTests(TestCase):
             for name in ('Exposed panel', 'Old TLS'):
                 Vulnerability.objects.create(name=name, http_url='https://a.weekly.test/', target_domain=domain, scan_history=old,
                                              subdomain=sub, severity=2, description=f'copy {number}')
-        fresh = ScanHistory.objects.create(domain=domain, scan_type=engine, scan_status=1, start_scan_date=timezone.now())
-        Subdomain.objects.create(name='a.weekly.test', target_domain=domain, scan_history=fresh)
-        copied, hosts = nuclei_scan.reuse_findings(fresh, self.project.id, ['a.weekly.test'])
-        self.assertEqual((copied, hosts), (2, 1))
-        self.assertEqual(sorted(Vulnerability.objects.filter(scan_history=fresh).values_list('description', flat=True)), ['copy 3', 'copy 3'])
+        fresh = self._fresh_scan()
+        newest = set(Vulnerability.objects.filter(scan_history=scans[3]).values_list('pk', flat=True))
+        self.assertEqual(nuclei_scan.reuse_findings(fresh, self.project.id, ['a.weekly.test']), (2, 1))
+        self.assertEqual(set(Vulnerability.objects.filter(scan_history=fresh).values_list('pk', flat=True)), newest)
+        self.assertEqual(Vulnerability.objects.filter(scan_history=scans[3]).count(), 0)
+        self.assertEqual(Vulnerability.objects.count(), 8)  # nothing was copied or deleted
 
-    def _old_finding(self, scan, sub, name, links=True):
+    def _old_finding(self, scan, sub, name, links=True, **fields):
         from startScan.models import CveId, CweId, Vulnerability, VulnerabilityReference, VulnerabilityTags
         vuln = Vulnerability.objects.create(name=name, http_url=f'https://{sub.name}/', target_domain=scan.domain, scan_history=scan,
-                                            subdomain=sub, severity=2)
+                                            subdomain=sub, severity=2, **fields)
         if links:
             vuln.tags.set([VulnerabilityTags.objects.create(name=f'{name} tag {n}') for n in range(2)])
             vuln.references.add(VulnerabilityReference.objects.create(url=f'https://ref.test/{name}'))
@@ -106,37 +112,64 @@ class WeeklyDeepNucleiTests(TestCase):
         return (sorted(vuln.tags.values_list('pk', flat=True)), sorted(vuln.references.values_list('pk', flat=True)),
                 sorted(vuln.cve_ids.values_list('pk', flat=True)), sorted(vuln.cwe_ids.values_list('pk', flat=True)))
 
-    def test_reuse_copies_every_link_of_each_finding(self):
-        """A copied finding carries the tags, references, CVE and CWE ids of the copy it was made from, and a finding with none gets none."""
+    def test_reuse_moves_the_row_with_its_id_status_and_links(self):
+        """A reused finding is the same row on the new scan: id, links, status and note stay, and the old scan no longer holds a copy."""
         from cveFeed import nuclei_scan
         from startScan.models import Vulnerability
-        linked = self._old_finding(self.scan, self.first, 'Exposed panel')
+        linked = self._old_finding(self.scan, self.first, 'Exposed panel', open_status=False, description='kept note')
+        before = self._links(linked)
         bare = self._old_finding(self.scan, self.first, 'Old TLS', links=False)
-        fresh = ScanHistory.objects.create(domain=self.scan.domain, scan_type=self.scan.scan_type, scan_status=1, start_scan_date=timezone.now())
-        Subdomain.objects.create(name='a.weekly.test', target_domain=self.scan.domain, scan_history=fresh)
+        fresh = self._fresh_scan()
         self.assertEqual(nuclei_scan.reuse_findings(fresh, self.project.id, ['a.weekly.test']), (2, 1))
-        copies = {v.name: v for v in Vulnerability.objects.filter(scan_history=fresh)}
-        self.assertEqual(self._links(copies['Exposed panel']), self._links(linked))
-        self.assertEqual(self._links(copies['Old TLS']), ([], [], [], []))
-        self.assertEqual(self._links(linked)[0].__len__(), 2)
-        self.assertEqual(self._links(bare), ([], [], [], []))  # the source rows are untouched
+        moved = {v.name: v for v in Vulnerability.objects.filter(scan_history=fresh)}
+        self.assertEqual((moved['Exposed panel'].pk, moved['Old TLS'].pk), (linked.pk, bare.pk))
+        self.assertEqual(self._links(moved['Exposed panel']), before)
+        self.assertFalse(moved['Exposed panel'].open_status)  # a reuse is not a new sighting: a closed finding stays closed
+        self.assertEqual(moved['Exposed panel'].description, 'kept note')
+        self.assertEqual(moved['Old TLS'].subdomain.scan_history_id, fresh.pk)
+        self.assertEqual(Vulnerability.objects.filter(scan_history=self.scan).count(), 0)
+        self.assertEqual(Vulnerability.objects.count(), 2)
 
-    def test_reuse_reads_the_links_once_per_chunk_not_per_finding(self):
-        """Each extra copied finding costs its own INSERT only: the link reads and writes do not grow with the findings."""
+    def test_three_scans_inside_the_window_leave_one_open_row(self):
+        """The report in issue 1157: each reuse added another open copy. Now the one row follows the newest scan."""
+        from cveFeed import nuclei_scan
+        from startScan.models import Vulnerability
+        self._old_finding(self.scan, self.first, 'Exposed panel')
+        for _ in range(2):
+            fresh = self._fresh_scan()
+            self.assertEqual(nuclei_scan.reuse_findings(fresh, self.project.id, ['a.weekly.test']), (1, 1))
+            self.assertEqual(list(Vulnerability.objects.filter(open_status=True).values_list('scan_history_id', flat=True)), [fresh.pk])
+        self.assertEqual(Vulnerability.objects.filter(name='Exposed panel').count(), 1)
+
+    def test_two_matchers_of_one_template_on_one_url_stay_two_findings(self):
+        from cveFeed import nuclei_scan
+        from startScan.models import Vulnerability
+        for matcher in ('one', 'two'):
+            self._old_finding(self.scan, self.first, 'Exposed panel', links=False, source='nuclei', template_id='panel', matcher_name=matcher)
+        fresh = self._fresh_scan()
+        self.assertEqual(nuclei_scan.reuse_findings(fresh, self.project.id, ['a.weekly.test']), (2, 1))
+        self.assertEqual(sorted(Vulnerability.objects.filter(scan_history=fresh).values_list('matcher_name', flat=True)), ['one', 'two'])
+
+    def test_a_finding_this_scan_already_filed_is_not_moved_again(self):
+        from cveFeed import nuclei_scan
+        from startScan.models import Vulnerability
+        old = self._old_finding(self.scan, self.first, 'Exposed panel', links=False)
+        fresh = self._fresh_scan()
+        mine = Subdomain.objects.get(scan_history=fresh, name='a.weekly.test')
+        Vulnerability.objects.create(name='Exposed panel', http_url='https://a.weekly.test/', target_domain=fresh.domain, scan_history=fresh, subdomain=mine, severity=2)
+        self.assertEqual(nuclei_scan.reuse_findings(fresh, self.project.id, ['a.weekly.test']), (0, 0))
+        self.assertEqual(Vulnerability.objects.get(pk=old.pk).scan_history_id, self.scan.pk)
+
+    def test_reuse_does_not_cost_a_query_per_finding(self):
+        """Each extra moved finding costs its own UPDATE (and savepoint) only: the reads do not grow with the findings."""
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
         from cveFeed import nuclei_scan
-        domain = self.scan.domain
-
-        def fresh_scan():
-            scan = ScanHistory.objects.create(domain=domain, scan_type=self.scan.scan_type, scan_status=1, start_scan_date=timezone.now())
-            Subdomain.objects.create(name='a.weekly.test', target_domain=domain, scan_history=scan)
-            return scan
-        self._old_finding(self.scan, self.first, 'F0')
+        self._old_finding(self.scan, self.first, 'F0', links=False)
         with CaptureQueriesContext(connection) as one:
-            self.assertEqual(nuclei_scan.reuse_findings(fresh_scan(), self.project.id, ['a.weekly.test']), (1, 1))
+            self.assertEqual(nuclei_scan.reuse_findings(self._fresh_scan(), self.project.id, ['a.weekly.test']), (1, 1))
         for n in range(1, 4):
-            self._old_finding(self.scan, self.first, f'F{n}')
+            self._old_finding(self.scan, self.first, f'F{n}', links=False)
         with CaptureQueriesContext(connection) as four:
-            self.assertEqual(nuclei_scan.reuse_findings(fresh_scan(), self.project.id, ['a.weekly.test']), (4, 1))
-        self.assertEqual(len(four) - len(one), 3)
+            self.assertEqual(nuclei_scan.reuse_findings(self._fresh_scan(), self.project.id, ['a.weekly.test']), (4, 1))
+        self.assertEqual(len(four) - len(one), 3 * 3)  # per finding: savepoint, UPDATE, release

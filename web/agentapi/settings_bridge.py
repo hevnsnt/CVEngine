@@ -38,6 +38,7 @@ ENTRIES = {
     'updates_dismiss': ('settings', 'updates/dismiss', 'Dismiss the update notice. Action.', None),
     'scanner_plan': ('settings', 'scanner_plan', 'Where scanning runs: Sentinels of your own only, or also the built-in scanner. Change applies on the next update step.', None),
     'keys': ('settings', 'keys', 'The instance-wide service key saved (the Chaos discovery fallback): whether it is saved, never its value.', None),
+    'cve_now': ('settings', 'cve-now', 'The optional free cve.now key: whether one is in force, where it comes from and how far back the feed reaches (never the key).', None),
     'notifications': ('settings', 'notifications', 'Where notifications go (webhook and chat targets) and which events.', None),
     'email': ('settings', 'email', 'Outgoing mail (SMTP): host, port, sender, whether a password is saved (never shown).', None),
     'email_test': ('settings', 'email/test', 'Send one test mail to the address given. Action.', None),
@@ -89,6 +90,8 @@ NOT_EXPOSED = {
     ('settings', 'autotune/release'): 'release_tuning_pin.',
     ('settings', 'client_address/snippet'): 'the host nginx lines hold the install\'s upstream secret; a person reads them in the web interface.',
     ('settings', 'client_address/recheck'): 'the button of the client address notice; every update and the operations checks run the same check.',
+    ('admin', 'orgs/(?P<org_id>\\d+)/review-policy'): 'the AI review policy of an organization (issue 1159) is text that steers the AI on every finding of its projects: a person writes it in Administration; the API refuses an agent.',
+    ('admin', 'projects/(?P<project_id>\\d+)/review-policy'): 'the AI review policy of a project (issue 1159) is text that steers the AI on the project\'s findings: a person writes it in Administration; the API refuses an agent.',
 }
 # Entries an agent may read but not change. The allowlist is the perimeter: its handlers refuse a change that would lock the caller out by looking at the
 # caller's address, and an agent has no address of its own (the bridge's request is built here), so it must not be able to move the perimeter at all.
@@ -140,6 +143,7 @@ AGENT_CANNOT_ENABLE = {'scan_policy': ('allow_credential_checks', 'nuclei_all_te
 AGENT_MAY_SWITCH_ON = {
     ('updates', 'wait_for_scans'): 'an update then waits for running scans: the cautious choice',
     ('scan_control', 'paused'): 'pausing scanning is the safe direction (an agent may also resume: that sends False)',
+    ('cve_now', 'clear'): 'clear:true removes the saved cve.now key, which cuts the feed reach back to 3 days (storing a key is refused: AGENT_CANNOT_STORE_KEYS)',
     ('keys', 'clear'): 'clear:true removes a saved service key, which switches an outside service off (storing a key is refused: AGENT_CANNOT_STORE_KEYS)',
     ('watchdog', 'enabled'): 'a watchdog switch on is the safety net coming back (the watchdog changes nothing that spends money or widens a scan)',
     ('ai', 'use_bulk_model'): 'the bulk work then runs on the cheaper bulk model: it lowers spend (switching it off is refused: AGENT_CANNOT_DISABLE)',
@@ -183,11 +187,13 @@ WRITE_METHODS = ('PUT', 'PATCH', 'POST')
 # ai_test and ai_models each make a paid call to the AI provider that no cap counts: a token may make this many of them an hour (all the two together), so a loop cannot spend.
 AI_PROBE_ENTRIES = ('ai_test', 'ai_models')
 # Entries that store a service key (instance and organization keys): an agent may clear one, never store one.
-AGENT_CANNOT_STORE_KEYS = ('keys', 'org_api_key')
+AGENT_CANNOT_STORE_KEYS = ('keys', 'org_api_key', 'cve_now')
 
 
 def _only_clears(values):
     """Whether a write to the keys only removes keys: ``{service: {"clear": true}}`` (nothing for ``org_api_key``, whose removal is a DELETE)."""
+    if isinstance(values, dict) and values == {'clear': True}:  # one flat key (cve_now), not a table of services
+        return True
     return isinstance(values, dict) and bool(values) and all(isinstance(v, dict) and set(v) == {'clear'} and v['clear'] is True for v in values.values())
 AI_PROBE_PER_HOUR = 6
 NOT_EXPOSED[('admin', 'openvas')] = 'the same add-on settings as the openvas entry (settings table).'

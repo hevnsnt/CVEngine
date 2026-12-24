@@ -1326,6 +1326,7 @@ class TriageVerdict(models.Model):
     invalid_output = models.BooleanField(default=False)  # the reply failed validation: stored as needs_validation
     project = models.ForeignKey("dashboard.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")  # where it was reached
     host = models.CharField(max_length=500, blank=True, default="", db_default="")  # db_default: old code still inserting during an update
+    policy_hashes = models.JSONField(default=dict, db_default={}, blank=True)  # {layer: short hash} of the review policies the answer was reached under (issue 1159)
     created_at = models.DateTimeField(auto_now_add=True)
 
     objects = models.Manager()
@@ -2722,6 +2723,23 @@ class SmtpSettings(models.Model):
         return f"Outgoing mail ({'on' if self.enabled else 'off'})"
 
 
+class CveNowSettings(models.Model):
+    """Single-row cve.now API key (Settings, Advanced, cve.now). Optional: with a free key the change sync reaches back 90 days instead of 3
+    and the list pages read past their first 400 results. Encrypted like every other stored secret and never returned: the settings page
+    says only whether a key is in force and where it comes from. The environment (CVENGINE_CVE_NOW_API_KEY) wins over a key saved here."""
+
+    api_key = EncryptedCharField(max_length=ENCRYPTED_COLUMN_LENGTH, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+
+    @classmethod
+    def current(cls):
+        return cls.objects.first() or cls()
+
+    def __str__(self):
+        return f"cve.now API key ({'set' if self.api_key else 'not set'})"
+
+
 class OpenvasProject(models.Model):
     """A project's opt-in to OpenVAS scanning. Off by default. The project's hosts that are Fire or Smoke are scanned by themselves; ``hosts`` (each
     one already a host of the project) adds hosts someone named, still gated by heat unless the host is also in ``forced_hosts``. ``target_id`` is the GVM target last made for this host set, kept
@@ -2928,6 +2946,8 @@ class ReviewerSettings(models.Model):
     # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft
     # waited for a maintainer and nothing ran it, so this is OFF until a person switches it on in Settings or answers the AI question (FA-5)
     template_validation_enabled = models.BooleanField(default=False, db_default=False)
+    # the server's optional review policy (issue 1159, cvengine.ai_prompts.with_policies): plain text appended to the finding-judging prompts; empty = none
+    review_policy = models.TextField(blank=True, default="", db_default="")
     updated_at = models.DateTimeField(auto_now=True)
     updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
 
@@ -2937,6 +2957,29 @@ class ReviewerSettings(models.Model):
 
     def __str__(self):
         return "AI reviewer settings"
+
+
+class ReviewPolicy(models.Model):
+    """The optional review policy of one organization or one project (issue 1159, cveFeed.review_policy): plain text that the AI finding
+    stages get after the server's own policy. One row per scope: exactly one of ``org`` and ``project`` is set. Empty text means no policy.
+    Only a person sets it (App Admin or an administrator of the organization or project), through the Administration API; an agent may not."""
+
+    org = models.ForeignKey("dashboard.Org", on_delete=models.CASCADE, null=True, blank=True, related_name="review_policies")
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, null=True, blank=True, related_name="review_policies")
+    text = models.TextField(blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["org"], condition=models.Q(org__isnull=False), name="uniq_reviewpolicy_org"),
+            models.UniqueConstraint(fields=["project"], condition=models.Q(project__isnull=False), name="uniq_reviewpolicy_project"),
+            models.CheckConstraint(condition=(models.Q(org__isnull=False, project__isnull=True) | models.Q(org__isnull=True, project__isnull=False)),
+                                   name="reviewpolicy_one_scope"),
+        ]
+
+    def __str__(self):
+        return f"review policy of {self.org or self.project}"
 
 
 class SetupAnswer(models.Model):
@@ -2977,6 +3020,7 @@ class FindingReview(models.Model):
     input_tokens = models.PositiveIntegerField(default=0)
     output_tokens = models.PositiveIntegerField(default=0)
     host_review = models.ForeignKey("cveFeed.HostReview", on_delete=models.SET_NULL, null=True, blank=True, related_name="finding_reviews")  # set when the host review gave this verdict
+    policy_hashes = models.JSONField(default=dict, db_default={}, blank=True)  # {layer: short hash} of the review policies in force for this verdict (issue 1159)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -3016,6 +3060,7 @@ class HostReview(models.Model):
     step_detail = models.CharField(max_length=300, blank=True, default="", db_default="")
     host_note = models.TextField(blank=True, default="", db_default="")
     injection = models.JSONField(default=list, blank=True)
+    policy_hashes = models.JSONField(default=dict, db_default={}, blank=True)  # {layer: short hash} of the review policies the review was asked under (issue 1159)
     model = models.CharField(max_length=100, blank=True, default="", db_default="")
     input_tokens = models.PositiveIntegerField(default=0, db_default=0)
     output_tokens = models.PositiveIntegerField(default=0, db_default=0)

@@ -21,7 +21,7 @@ OLD_COLUMNS = ('project_id', 'domain_id', 'host', 'source', 'requested_by_id', '
 
 # The last migration of each app in the newest release tag (v1.5.3.3): everything after them runs while that release's containers may still be
 # inserting. Move these to the new leaves when a release moves the base. OLD_COLUMNS above stays 1.4.2's: it is the insert 0193 was written for.
-RELEASED_LEAVES = {'cveFeed': '0213_cvematch_diff_state', 'dashboard': '0046_ai_alias_names_per_day',
+RELEASED_LEAVES = {'cveFeed': '0216_weekly_nvd_crosscheck', 'dashboard': '0046_ai_alias_names_per_day',
                    'startScan': '0038_vulnerability_nuclei_fields', 'agentapi': '0027_sentineltask_autovacuum',
                    'scanEngine': '0009_rename_show_banner', 'targetApp': '0009_domain_display_name_printer',
                    'recon_note': '0002_drop_todonote'}

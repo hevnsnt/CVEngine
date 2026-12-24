@@ -15,6 +15,16 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.4.2': [
+        # CHANGELOG v1.5.4.2, Added: "**An advisory's operating system now rules a host out when cvENGINE is sure of the host's system (issue 1160).**"
+        {'text': 'A flaw that exists on one operating system no longer shows on a host that clearly runs another.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.2, Fixed: "**MiCollab, Barracuda Email Security Gateway and Cisco ASA labels that leave the vendor out reach their CVEs.**"
+        {'text': 'More MiCollab, Barracuda Email Security Gateway and Cisco ASA hosts now show their exploited CVEs.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.2, Fixed: "**A reused scanner finding moves onto the new scan instead of leaving a duplicate open row (issue 1157).**"
+        {'text': 'A finding reused between scans stays as one open row instead of a new copy each time.', 'link': 'findings'},
+        # CHANGELOG v1.5.4.2, Added: "**Optional review policies for the AI stages that judge findings (issue 1159).**"
+        {'text': 'You can now tell the AI what counts as enough evidence, for the server, an organization or a project.', 'link': ''},
+    ],
     '1.5.4.1': [
         # CHANGELOG v1.5.4.1, Fixed: "**A finding keeps one identity across rescans.**"
         {'text': 'A finding now keeps one identity across rescans, so your marks stay on it, and each says if it is new, changed or resolved.', 'link': 'findings'},

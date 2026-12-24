@@ -266,9 +266,14 @@ def meaning(feature, value):
 
 # --- which CVEs need a feature ---------------------------------------------------------------------------------------------------------
 
-def _from_words(title, description, stated):
+def _from_words(title, description, stated, precond=None):
     from cveFeed.detection_classes import feature_preconditions, feature_rule
     found = feature_preconditions(title or '', description or '')
+    # a model's precondition rule (cveFeed.precond_author) adds the features its words name where the rules read none; its can_close says
+    # whether a reading may rule a match out (False: evidence only). A person's stated requirement below still decides.
+    from cveFeed import precond_author
+    for key, item in precond_author.features_of(precond).items():
+        found.setdefault(key, item)
     if isinstance(stated, dict):
         for key, needed in stated.items():
             if key not in FEATURES or not isinstance(needed, bool):
@@ -294,7 +299,7 @@ def requirements(cve):
     return index().get(cve.pk, {})
 
 
-_INDEX = {'checked': 0.0, 'stamp': None, 'value': {}, 'seen': None, 'stated': None}
+_INDEX = {'checked': 0.0, 'stamp': None, 'value': {}, 'seen': None, 'stated': None, 'precond': {}}
 INDEX_CHECK = 60  # seconds between two looks at whether the CVE table or a detection record changed
 # The last built index, shared by every process (web workers, Celery workers): {stamp, value, seen, stated}. It is only ever a starting point: a
 # process that takes it re-reads every CVE whose synced_at differs from the one it was built from (``_refresh``), so it is never staler than the
@@ -312,7 +317,7 @@ STAMP_SECONDS = 60  # how long every process shares one read of the stamp below
 def reset_index():
     """Forget the index, this process's copy and the shared one: the next ``index()`` builds it from the whole table."""
     from django.core.cache import cache
-    _INDEX.update(checked=0.0, stamp=None, value={}, seen=None, stated=None)
+    _INDEX.update(checked=0.0, stamp=None, value={}, seen=None, stated=None, precond={})
     try:
         cache.delete(INDEX_CACHE_KEY)
         cache.delete(STAMP_KEY)
@@ -357,8 +362,8 @@ def _seen():
     return dict(CVEEntry.objects.order_by().annotate(at=micros).values_list('pk', 'at').iterator(chunk_size=5000))
 
 
-def _refresh(base, stated):
-    """``(value, seen)``: the index for the CVE table as it is now, from ``base`` (an earlier build: value, seen, stated; or None).
+def _refresh(base, stated, precond):
+    """``(value, seen)``: the index for the CVE table as it is now, from ``base`` (an earlier build: value, seen, stated, precond; or None).
 
     The prefilter (``detection_classes.FEATURE_PREFILTER``, a PostgreSQL ``~*`` over title, description and summary) costs about 0.5 ms a row, about
     30 s over a table of 59,000 CVEs, and every process paid it on its first call and again each time any CVE was saved (``synced_at`` moves
@@ -375,8 +380,10 @@ def _refresh(base, stated):
         out = {}
     else:
         old_seen, old_stated = base['seen'], base['stated']
+        old_precond = base.get('precond') or {}
         changed = {pk for pk, at in seen.items() if old_seen.get(pk) != at}
         changed |= {pk for pk in set(stated) | set(old_stated) if stated.get(pk) != old_stated.get(pk)}
+        changed |= {pk for pk in set(precond) | set(old_precond) if precond.get(pk) != old_precond.get(pk)}
         changed &= seen.keys()
         out = {pk: v for pk, v in base['value'].items() if pk in seen and pk not in changed}
         if not changed:
@@ -384,16 +391,33 @@ def _refresh(base, stated):
         if len(changed) > INDEX_FULL_SCAN:
             changed, out = None, {}
     if changed is None:
-        rows = _worded(stated)  # the whole table: the prefilter tested in Python over id ranges (about 2 s), not the database regex (about 27 s)
+        rows = _worded({**stated, **precond})  # the whole table: the prefilter tested in Python over id ranges (about 2 s), not the database regex (about 27 s)
     else:
         words = Q(title__iregex=FEATURE_PREFILTER) | Q(original_description__iregex=FEATURE_PREFILTER) | Q(summary__iregex=FEATURE_PREFILTER)
-        qs = CVEEntry.objects.filter(pk__in=list(changed)).filter(words | Q(pk__in=[pk for pk in stated if pk in changed]))
+        qs = CVEEntry.objects.filter(pk__in=list(changed)).filter(words | Q(pk__in=[pk for pk in {**stated, **precond} if pk in changed]))
         rows = qs.order_by().values_list('pk', 'title', 'original_description', 'summary').iterator(chunk_size=500)
     for pk, title, description, summary in rows:
-        found = _from_words(title, description or summary, _stated(stated.get(pk)))
+        found = _from_words(title, description or summary, _stated(stated.get(pk)), precond.get(pk))
         if found:
             out[pk] = found
     return out, seen
+
+
+def _precond_blocks():
+    """``{CVEEntry id: precond block}``: the model's precondition rule (cveFeed.precond_author) of every CVE that has one, on a record that is
+    not a person's (a person's record is never given one)."""
+    from cveFeed.models import CVEDetection
+    out = {}
+    for pk, strategy in CVEDetection.objects.exclude(source='manual').filter(strategy__has_key='precond').values_list('cve_entry_id', 'strategy'):
+        if isinstance(strategy, dict) and isinstance(strategy.get('precond'), dict):
+            out[pk] = strategy['precond']
+    return out
+
+
+def precond_block(pk):
+    """The precondition block of CVE ``pk`` as the shared index holds it, or None."""
+    index()
+    return _INDEX['precond'].get(pk)
 
 
 def index():
@@ -421,17 +445,19 @@ def index():
             shared = None
         if isinstance(shared, dict) and {'stamp', 'value', 'seen', 'stated'} <= shared.keys():
             if shared['stamp'] == stamp:
-                _INDEX.update(checked=time.monotonic(), stamp=stamp, value=shared['value'], seen=shared['seen'], stated=shared['stated'])
+                _INDEX.update(checked=time.monotonic(), stamp=stamp, value=shared['value'], seen=shared['seen'], stated=shared['stated'],
+                              precond=shared.get('precond') or {})
                 return shared['value']
             base = shared
     # a person's record only (source manual): the rules' own value is the rule below, and a model's answer never sets one (detection.merge_strategies).
     # Such a record is never empty, so the partial index of filled records (cvedetection_source_filled_idx) finds them: 1.3 s to 2 ms on the live table.
     stated = dict(CVEDetection.objects.filter(source='manual', strategy__has_key='requires_features').exclude(strategy={})
                   .values_list('cve_entry_id', 'strategy'))
-    out, seen = _refresh(base, stated)
-    _INDEX.update(checked=time.monotonic(), stamp=stamp, value=out, seen=seen, stated=stated)
+    precond = _precond_blocks()
+    out, seen = _refresh(base, stated, precond)
+    _INDEX.update(checked=time.monotonic(), stamp=stamp, value=out, seen=seen, stated=stated, precond=precond)
     try:
-        cache.set(INDEX_CACHE_KEY, {'stamp': stamp, 'value': out, 'seen': seen, 'stated': stated}, INDEX_CACHE_TTL)
+        cache.set(INDEX_CACHE_KEY, {'stamp': stamp, 'value': out, 'seen': seen, 'stated': stated, 'precond': precond}, INDEX_CACHE_TTL)
     except Exception:
         logger.warning('could not share the service feature index', exc_info=True)
     return out
@@ -703,6 +729,15 @@ def _base_confidence(match):
     return value
 
 
+def _keep_platform(match, evidence):
+    """``evidence`` with the match's platform state (cveFeed.platform_precond) carried over: it shares ``evidence['preconditions']`` with the
+    service features, and this module writes that field whole."""
+    prior = (match.evidence or {}).get('preconditions') if isinstance(match.evidence, dict) else None
+    if isinstance(prior, dict) and 'platform' in prior:
+        return {**evidence, 'platform': prior['platform']}
+    return evidence
+
+
 def reevaluate(project_id, hosts, now=None):
     """Apply the current readings to the current matches of ``hosts`` (names) in the project whose CVE needs a feature: close the ones a reading
     rules out, reopen the ones a precondition closure holds that no reading rules out any more, and move the confidence of the rest with the
@@ -731,7 +766,7 @@ def reevaluate(project_id, hosts, now=None):
             if closure_reason(match, now=now):
                 continue
             confidence, evidence = adjust(_base_confidence(match), items, _eligible(match))
-            evidence = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': evidence}
+            evidence = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': _keep_platform(match, evidence)}
             with transaction.atomic():
                 CVEMatch.objects.filter(pk=match.pk, ai_verdict='not_affected').update(
                     ai_verdict='', ai_reason='', ai_model='', confidence=confidence, evidence=evidence, updated_at=now)
@@ -748,7 +783,7 @@ def reevaluate(project_id, hosts, now=None):
                 counts['closed'] += 1
             continue
         confidence, evidence = adjust(round(match.confidence - stored_boost(match.evidence), 2), items, _eligible(match))
-        merged = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': evidence}
+        merged = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': _keep_platform(match, evidence)}
         if confidence != match.confidence or merged != match.evidence:
             CVEMatch.objects.filter(pk=match.pk).update(confidence=confidence, evidence=merged, updated_at=now)
             if confidence > match.confidence:

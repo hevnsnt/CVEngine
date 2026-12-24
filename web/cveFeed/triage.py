@@ -36,7 +36,7 @@ from urllib.parse import urlparse
 
 from django.utils import timezone
 
-from cveFeed import match_policy
+from cveFeed import match_policy, review_policy
 from cveFeed.secret_redaction import mask_extracted, redact_text
 from cvengine.ai_providers import clean_text
 
@@ -388,10 +388,19 @@ def revalidation_key(description):
     return hashlib.sha1(blob.encode()).hexdigest()
 
 
+def policy_salted(signature, basis):
+    """The triage signature with the project's organization and project review policies in it (issue 1159), so projects with different
+    policies never share an answer. ``basis`` is '' when neither is set: the signature is then the one it always was."""
+    if not basis:
+        return signature
+    return hashlib.sha256(f'{signature}|policy|{basis}'.encode()).hexdigest()[:40]  # a cache key, the length of the plain one
+
+
 def effective_signature(description, review_nonce=''):
     """Evidence signature, with a persisted nonce only for an explicit fresh review."""
-    return (signature_for(description['kind'], [description['signature_fields'], review_nonce])
-            if review_nonce else description['signature'])
+    if review_nonce:
+        return policy_salted(signature_for(description['kind'], [description['signature_fields'], review_nonce]), description.get('review_basis', ''))
+    return description['signature']
 
 
 # ----------------------------------------------------------------------------- evidence builders (pure, duck-typed)
@@ -1262,7 +1271,8 @@ def describe(finding):
     d.update(base)
     if d['kind'] != 'cve_match':
         d['signature_fields']['shown'] = shown_digest(d)
-    d['signature'] = signature_for(d['kind'], d['signature_fields'])
+    d['review_basis'] = review_policy.basis_for(d.get('project_id'))  # the project's organization and project review policies (issue 1159)
+    d['signature'] = policy_salted(signature_for(d['kind'], d['signature_fields']), d['review_basis'])
     d['evidence_key'] = evidence_key_for(d['kind'], d['signature_fields'])
     d['first_seen'] = d['first_seen'] or timezone.now()
     return d
@@ -1761,14 +1771,14 @@ def _finish_call(call, status):
     return TriageCall.objects.filter(pk=call.pk, status='running').update(status=status, finished_at=timezone.now())
 
 
-def _save_answer(call, kind, signature, outcome, model, origin=None):
+def _save_answer(call, kind, signature, outcome, model, origin=None, policy=None):
     from django.db import transaction
     from cveFeed.models import TriageCall
     with transaction.atomic():
         current = TriageCall.objects.select_for_update().get(pk=call.pk)
         if current.status != 'running' or current.expires_at <= timezone.now():
             return None
-        verdict = _store_verdict(kind, signature, outcome, model, origin)
+        verdict = _store_verdict(kind, signature, outcome, model, origin, policy)
         current.status, current.finished_at = 'succeeded', timezone.now()
         current.save(update_fields=['status', 'finished_at'])
         return verdict
@@ -1897,16 +1907,16 @@ def _local_checks_answer(job, text):
     return None
 
 
-def _store_verdict(kind, signature, outcome, model, origin=None):
+def _store_verdict(kind, signature, outcome, model, origin=None, policy=None):
     """Store the answer for one signature. ``origin`` is ``(project id, host)`` of the finding the model was asked about: a closing answer
-    is reused only there (``closure_reusable``)."""
+    is reused only there (``closure_reusable``). ``policy`` is the review policies' short hashes the model was asked under (issue 1159)."""
     from django.db import IntegrityError
 
     from cveFeed.models import TriageVerdict
     fields = {k: outcome[k] for k in ('classification', 'reason', 'model_classification', 'model_reason', 'overridden', 'impact',
                                       'severity_adjust', 'severity_reason', 'remediation', 'validation_notes', 'invalid_output')}
     project_id, host = origin or (None, '')
-    fields.update(project_id=project_id, host=(host or '')[:500])
+    fields.update(project_id=project_id, host=(host or '')[:500], policy_hashes=dict(policy or {}))
     try:
         verdict, _ = TriageVerdict.objects.get_or_create(kind=kind, signature=signature, defaults={**fields, 'model': model[:128]})
     except IntegrityError:
@@ -2496,7 +2506,8 @@ def _triage_answer(job, text):
         settle_validations(job, 'failed')
         return None
     outcome = apply_rules(ctx['finding_kind'], ctx['facts'], parsed)
-    verdict = _save_answer(claim, ctx['kind'], ctx['signature'], outcome, _job_model(job), tuple(ctx['origin'])) if claim else None
+    verdict = _save_answer(claim, ctx['kind'], ctx['signature'], outcome, _job_model(job), tuple(ctx['origin']),
+                           policy=ctx.get('policy')) if claim else None
     if verdict is None:
         return None  # the claim was given up meanwhile: the rows stay pending and the sweep asks again
     released = []

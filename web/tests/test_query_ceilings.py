@@ -75,11 +75,12 @@ DISPATCH = {
     'settings/factory_reset': (200, 15), 'settings/resources': (200, 8), 'settings/config_maxxing': (200, 8),
     'settings/scan_concurrency': (200, 12), 'settings/tunables': (200, 18), 'settings/autotune': (200, 18),
     'settings/autotune/decisions': (200, 9), 'settings/updates': (200, 22), 'settings/scanner_plan': (200, 17),
-    'settings/keys': (200, 9), 'settings/notifications': (200, 9), 'settings/email': (200, 9),
+    'settings/keys': (200, 9), 'settings/cve-now': (200, 9), 'settings/notifications': (200, 9), 'settings/email': (200, 9),
     'settings/proxy': (200, 9), 'settings/reports': (200, 9), 'settings/tailscale': (200, 10),
     'settings/openvas': (200, 44), 'settings/openvas/projects/(?P<project_id>\\d+)/queue': (200, 288), 'settings/ip_allowlist': (200, 10), 'settings/ip_bans': (200, 10),
     'admin/users': (200, 14), 'admin/orgs': (200, 16), 'admin/orgs/(?P<org_id>\\d+)/api-keys': (200, 10),
     'admin/orgs/(?P<org_id>\\d+)/excluded-addresses': (200, 10), 'admin/projects': (200, 10), 'admin/timings': (200, 14),
+    'admin/orgs/(?P<org_id>\\d+)/review-policy': (200, 10), 'admin/projects/(?P<project_id>\\d+)/review-policy': (200, 10),  # the AI review policy (issue 1159)
     'admin/audit': (200, 9), 'admin/api-calls': (200, 9), 'admin/activity': (200, 10), 'admin/health': (200, 25),
     'admin/scan-control': (200, 10), 'admin/watchdog': (200, 10), 'admin/openvas': (200, 16),
     'bounty/status': (200, 11), 'bounty/programs': (200, 12), 'bounty/changes': (200, 11),
@@ -374,9 +375,14 @@ class QueryCeilings(TestCase):
 
     def count(self, call):
         from cvengine.celery import app
+        from cveFeed import snapshot_cache
         cache.clear()
         # no worker answers in a test: the status pages would wait out each ping's timeout; they count the same statements with none answering
-        with steady_caches(), mock.patch.object(app.control, 'inspect', return_value=_NoWorkers()):
+        # The snapshots' clock is pinned at the start of the measure: a snapshot the warm-up stored (the graph's version token lives 5 s) must
+        # still be fresh when the measured call reads it, however long the warm-up took on a slow runner. Otherwise the measured call recomputes
+        # the token (eight aggregates, 18 statements for the graph on CI) for a payload that did not change.
+        with steady_caches(), mock.patch.object(app.control, 'inspect', return_value=_NoWorkers()), \
+                mock.patch.object(snapshot_cache, '_now', return_value=time.time()):
             self.read(call())  # warm: the snapshots, the per-process lists and the first-use lookups are not what is measured
             # A token's last_used_at is stamped at most once a minute (agentapi.auth.stamp_last_used): when that minute ran out between the warm call
             # and the measured one, the measured call counted the stamp's UPDATE too, a statement that depends on the clock and not on the route
@@ -498,3 +504,89 @@ class QueryCeilings(TestCase):
         tools = {name for name, _schema in read_only_tools()}
         self.assertEqual([k for k in MCP if k not in tools], [])
         self.assertTrue(all(reason and len(reason.split()) > 3 for reason in UNMEASURED.values()), 'every unmeasured entry says why')
+
+
+class HostAttributionCostTests(TestCase):
+    """The host reads carry their attribution (cveFeed.attribution) from lookups the page makes once. The statements of a host list, a
+    host search and the MCP host tools, and of one host's export, do not grow with the hosts a project holds: each read is measured with
+    N hosts and again with 2N hosts of the same four shapes (a certificate; a plain address; a bare name with a lifecycle row; a bare name
+    with an archive reason). A lookup made per host would add N statements to the second reading."""
+
+    SLUG = 'attr-cost'
+    EXAMPLE = 4  # a host with a certificate: the one the single-host export reads
+
+    @classmethod
+    def setUpTestData(cls):
+        from agentapi.auth import create_token
+        from dashboard.models import Org, Project
+        from scanEngine.models import EngineType
+        from startScan.models import ScanHistory
+        from targetApp.models import Domain
+        now = timezone.now()
+        org = Org.objects.create(name='Attribution cost', slug='attr-cost-org')
+        cls.project = Project.objects.create(name='Attribution cost', slug=cls.SLUG, insert_date=now, org=org)
+        cls.domain = Domain.objects.create(name='attr-cost.example.test', project=cls.project, insert_date=now)
+        cls.scan = ScanHistory.objects.create(domain=cls.domain, scan_type=EngineType.objects.create(engine_name='attr-cost'), start_scan_date=now,
+                                              scan_status=2)
+        cls.user = User.objects.create_user('attr-cost-root', password='x', is_superuser=True)
+        _, cls.token = create_token(cls.user, 'attr-cost')
+
+    def add_hosts(self, n, start):
+        from datetime import timedelta
+
+        from cveFeed.archive_closure import WHY_UNRESOLVED
+        from cveFeed.models import HostState, TlsCertificate
+        from startScan.models import IpAddress, Subdomain
+        now = timezone.now()
+        for i in range(start, start + n):
+            name = f'h{i}.attr-cost.example.test'
+            shape = i % 4
+            sub = Subdomain.objects.create(name=name, target_domain=self.domain, scan_history=self.scan, discovered_date=now, http_status=200)
+            if shape in (0, 1):
+                sub.ip_addresses.add(IpAddress.objects.create(address=f'203.0.113.{i}'))
+            if shape == 0:
+                TlsCertificate.objects.create(domain=self.domain, host=name, port=443, sans=[name], not_after=now + timedelta(days=60))
+            if shape == 2:
+                HostState.objects.create(project=self.project, domain=self.domain, host=name, zombie_since=now)
+            if shape == 3:
+                HostState.objects.create(project=self.project, domain=self.domain, host=name, archive_reason=WHY_UNRESOLVED)
+
+    def statements(self, read):
+        """(statements of one read, its answer): warm first, as QueryCeilings does, so the first-use lookups are not what is measured."""
+        from dashboard.models import ApiToken
+        from tests.test_live_cache import steady_caches
+        cache.clear()
+        with steady_caches():
+            read()
+            ApiToken.objects.update(last_used_at=timezone.now())  # a token's stamp is written at most once a minute: none in the measured read
+            with CaptureQueriesContext(connection) as captured:
+                status, data = read()
+        self.assertEqual(status, 200, data)
+        return len(captured), data
+
+    def test_the_reads_cost_the_same_statements_with_n_hosts_and_with_2n(self):
+        from tests.test_agentapi import call, tool_call
+
+        def mcp(name, args):
+            error, data = tool_call(self.token, name, args)
+            return (500 if error else 200), data
+
+        from startScan.models import Subdomain
+        self.add_hosts(8, start=1)
+        example = Subdomain.objects.get(name=f'h{self.EXAMPLE}.attr-cost.example.test').pk
+        reads = {
+            'REST host list': lambda: call(self.token, 'GET', f'/api/v1/projects/{self.SLUG}/hosts?page_size=50'),
+            'REST host search': lambda: call(self.token, 'GET', f'/api/v1/projects/{self.SLUG}/search?q=&page_size=50'),
+            'MCP list_hosts': lambda: mcp('list_hosts', {'project': self.SLUG, 'page_size': 50}),
+            'MCP search_hosts': lambda: mcp('search_hosts', {'project': self.SLUG, 'q': '', 'page_size': 50}),
+            'MCP export_host (one host)': lambda: mcp('export_host', {'project': self.SLUG, 'host_id': example}),
+        }
+        small = {label: self.statements(read) for label, read in reads.items()}
+        self.add_hosts(8, start=9)
+        large = {label: self.statements(read) for label, read in reads.items()}
+        for label in ('REST host list', 'REST host search', 'MCP list_hosts', 'MCP search_hosts'):
+            rows = large[label][1].get('results', [])
+            self.assertEqual(len(rows), 16, label)
+            self.assertTrue(all((row.get('attribution') or {}).get('confidence') in ('high', 'medium', 'low') for row in rows), label)
+        self.assertEqual({label: n for label, (n, _) in small.items()}, {label: n for label, (n, _) in large.items()},
+                         'a read whose statements grew with the hosts: a lookup per host (the N+1 of the attribution block)')

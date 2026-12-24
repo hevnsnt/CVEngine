@@ -132,6 +132,9 @@ function reviewerPanel(r, markDirty) {
   const hostOn = check("Review whole hosts with the AI (one AI call per changed host)", r.host_review_enabled);
   const hostClose = check("Let the host review close false positives by itself (off: a person closes them, with one click on the host page)", r.host_review_auto_close);
   const hostDaily = text(r.host_review_daily_max, { type: "number", min: "0", max: "20000" });
+  // the server's review policy (issue 1159): plain text appended to the prompts of the AI stages that judge findings, after the built-in guidance. Empty = none.
+  const policy = el("textarea", "", null, { rows: "5", maxlength: String(r.review_policy_max || 4000), "aria-label": "Review policy for the whole server" });
+  policy.value = r.review_policy || "";
   // what the AI may do on each project: recommend only (the default), start safe read-only steps by itself, or nothing. The same setting as on a host page.
   const HOST_MODES = [["recommend", "Recommend only"], ["auto", "Automatic"], ["off", "Off"]];
   const projectModes = el("div", "host-review-projects", null, { style: "display:grid;gap:8px;margin-top:8px" });
@@ -174,6 +177,9 @@ function reviewerPanel(r, markDirty) {
     field("Findings reviewed per day at most", daily),
     field("Operations check hours (UTC, comma separated)", hours),
     tmplOn.wrap,
+    el("h3", "sec", "Review policy"),
+    el("p", "note", "Optional plain text that tells the AI reviewer what counts as enough evidence here, for example what a false positive looks like on your hosts. It is added after the built-in rules, which still decide how scanned data is treated and the answer format. Organizations and projects can add their own policies in Administration; the most specific one wins. Only a person can change this text. Leave it empty for the built-in rules alone."),
+    field("Review policy for the whole server (4000 characters at most)", policy),
     el("h3", "sec", "AI review of whole hosts"),
     el("p", "note", "The AI reads every open finding of a host together, says which look real and which look like false positives, and picks one next step. It is off until you turn it on. Every review is an AI call that your AI provider bills you for (up to the daily limit below), so it stays off on a fresh install and after an update. Each project then chooses on the host page whether the AI only recommends a step (the default) or starts safe read-only steps by itself."),
     hostOn.wrap,
@@ -191,6 +197,7 @@ function reviewerPanel(r, markDirty) {
       const list = hours.value.split(",").map((h) => h.trim()).filter(Boolean).map(Number);
       return { enabled: on.box.checked, auto_close: close.box.checked, review_daily_max: Number(daily.value), ops_hours: list,
         template_validation_enabled: tmplOn.box.checked, host_review_enabled: hostOn.box.checked, host_review_auto_close: hostClose.box.checked, host_review_daily_max: Number(hostDaily.value),
+        review_policy: policy.value,
         ...(chosen.size ? { host_review_modes: Object.fromEntries(chosen) } : {}) };
     },
   };
@@ -1679,7 +1686,7 @@ view.append(tabs, panel);
 // Essentials are the few things most installs ever touch; everything else is under Advanced, collapsed. OpenVAS is not in Settings: its one
 // place is Administration > OpenVAS, which an organization admin can open too (the panel is the same).
 const essentials = ["ai", "email", "alerts", "reports", "updates", "sentinels"];
-const advanced = ["keys", "tailscale", "scan_policy", "ip_allowlist", "proxy", "resources", "reset"];
+const advanced = ["keys", "cve_now", "tailscale", "scan_policy", "ip_allowlist", "proxy", "resources", "reset"];
 const labels = {
   ai: "AI model",
   email: "Email",
@@ -1688,6 +1695,7 @@ const labels = {
   updates: "Updates",
   sentinels: "Sentinels",
   keys: "API keys",
+  cve_now: "cve.now",
   tailscale: "Tailscale",
   scan_policy: "Scan policy",
   ip_allowlist: "IP allowlist",
@@ -1698,6 +1706,54 @@ const labels = {
 // Alerts: where this server sends notices (chat webhooks). Outgoing mail has its own tab, Email, where every message that names it points.
 sections.alerts = async (m) => {
   await sections.notifications(m);
+};
+
+// cve.now (docs/CONFIGURATION.md): an optional free key. Without one the change sync reaches back 3 days; with one, 90 days, and the list
+// pages read past their first 400 results. The key is write-only: the page says whether one is in force and where it comes from.
+sections.cve_now = async (m) => {
+  const s = await api("GET", "cve-now");
+  const input = secret(s.key_set, "API key");
+  const again = async () => {
+    m.textContent = "";
+    await sections.cve_now(m);
+  };
+  const save = button("Save key", async () => {
+    await api("PUT", "cve-now", { api_key: input.value });
+    toast("cve.now key saved");
+    await again();
+  });
+  const clear = button(
+    "Remove the saved key",
+    async () => {
+      await api("PUT", "cve-now", { clear: true });
+      toast("The saved cve.now key was removed");
+      await again();
+    },
+    "btn ghost",
+  );
+  const link = Object.assign(
+    el("a", "", "Create a free key at cve.now", {
+      href: "https://cve.now/settings",
+      target: "_blank",
+      rel: "noopener",
+    }),
+  );
+  m.append(
+    card(
+      "cve.now API key",
+      el("p", "note", s.status),
+      el(
+        "p",
+        "note",
+        "A free key is optional. With one, the change sync reaches back 90 days instead of 3, the list pages read past their first 400 results, and the request limits are higher. It is free for personal, research, non-commercial and internal security use, with credit to cve.now. A product or service you sell that uses cve.now needs a paid plan from cve.now first.",
+      ),
+      field("API key", input, "Paste the key once. It is stored encrypted, is never shown again, and is sent only to cve.now."),
+      link,
+      el("div", "", null, { style: "margin-top:12px;display:flex;gap:8px" }),
+      save,
+      clear,
+    ),
+  );
 };
 
 // configMaxxing: the advanced tunables. A group of its own that is collapsed until opened; whether it is open is remembered per viewer.

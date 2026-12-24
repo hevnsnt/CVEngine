@@ -772,6 +772,50 @@ def _check_hook_url(name, url):
         raise SettingsError(400, f'{name} {reason}. A webhook must be a public http or https address.')
 
 
+# --- cve.now -------------------------------------------------------------------------
+
+def _cve_now_payload(cfg=None):
+    """What the Settings page shows of the cve.now key: whether one is in force, where it comes from, and the reach it gives. Never the key."""
+    from cveFeed import cve_now
+    from cveFeed.models import CveNowSettings
+    cfg = cfg or CveNowSettings.current()
+    environment = cve_now.environment_key()
+    if environment:
+        source, key_set = 'environment', True
+    else:
+        source, key_set = ('saved' if cfg.api_key else 'none'), bool(cfg.api_key)
+    if source == 'environment':
+        status = 'A key is set in the environment (CVENGINE_CVE_NOW_API_KEY), so the feed reaches back 90 days. A key saved here is not used.'
+    elif source == 'saved':
+        status = 'A key is saved here, so the feed reaches back 90 days.'
+    else:
+        status = 'No key: the feed reaches back 3 days. Without a key, a change older than 3 days is not read.'
+    return {'key_set': key_set, 'source': source, 'reach_days': 90 if key_set else 3, 'status': status,
+            'updated_at': cfg.updated_at.isoformat() if cfg.pk and cfg.updated_at else None}
+
+
+def cve_now_get(request):
+    return _cve_now_payload()
+
+
+def cve_now_put(request):
+    from cveFeed.admin_api import audit
+    from cveFeed.models import CveNowSettings
+    data = _body(request)
+    cfg = CveNowSettings.current()
+    if data.get('clear'):
+        value = ''
+    else:
+        value = _text(data, 'api_key', cfg.api_key, secret=True, max_len=200)
+    if value and (len(value) < 8 or any(ch.isspace() for ch in value)):
+        raise SettingsError(400, 'a cve.now key is one line with no spaces: copy the whole key from cve.now (Settings, API keys)')
+    cfg.api_key = value
+    cfg.updated_by = request.user
+    cfg.save()
+    audit(request.user, 'cve_now.key', 'cve.now', key_set=bool(value))  # the key itself is never written to the audit log
+    return _cve_now_payload(cfg)
+
+
 # --- email -------------------------------------------------------------------------
 
 def _email_payload(cfg):
@@ -1318,12 +1362,13 @@ MODEL_NAME = re.compile(r'^[A-Za-z0-9._:/@+-]{0,100}$')
 
 def reviewer_get(request):
     from agentapi import builtin_reviewer
-    from cveFeed import ai_jobs, host_review, reviewer
+    from cveFeed import ai_jobs, host_review, review_policy, reviewer
     from dashboard.models import Project
     row, provider = reviewer.settings_row(), reviewer.provider_row()
     out = {'enabled': row.enabled, 'env_enabled': reviewer.env_enabled(), 'review_model': row.review_model, 'ops_model': row.ops_model,
            'auto_close': row.auto_close, 'review_daily_max': row.review_daily_max, 'ops_hours': reviewer.ops_hours(row),
            'template_validation_enabled': row.template_validation_enabled,
+           'review_policy': row.review_policy, 'review_policy_hash': review_policy.text_hash(row.review_policy), 'review_policy_max': ai_prompts.POLICY_MAX,
            'host_review_enabled': row.host_review_enabled, 'host_review_auto_close': row.host_review_auto_close, 'host_review_daily_max': row.host_review_daily_max,
            'host_review_auto_per_project_day': row.host_review_auto_per_project_day, 'host_reviews_today': host_review.reviews_today(),
            'host_review_projects': [{'slug': p.slug, 'name': p.name, 'mode': mode} for p, mode in host_review.modes_of(Project.objects.order_by('name')[:500])],
@@ -1385,6 +1430,19 @@ def reviewer_put(request):
             raise SettingsError(403, 'AI-written checks are validated with AI calls the provider bills, and then run on hosts: only a person switches that on, in Settings in the web interface')
         row.template_validation_enabled = data['template_validation_enabled']
         fields.append('template_validation_enabled')
+    if 'review_policy' in data:  # the server's review policy (issue 1159): a person writes it; an agent is refused, whatever the text
+        if via_agent:
+            raise SettingsError(403, 'the AI review policy is written by a person, in Settings > AI reviewer in the web interface; an agent may not change it')
+        from cveFeed import review_policy
+        try:
+            text = review_policy.validate(data['review_policy'])
+        except ValueError as exc:
+            raise SettingsError(400, str(exc)) from exc
+        if via_agent and text != row.review_policy:
+            raise SettingsError(403, 'the AI review policy is written by a person, in Settings > AI reviewer in the web interface; an agent may not change it')
+        previous = review_policy.text_hash(row.review_policy)
+        row.review_policy = text
+        fields.append('review_policy')
     if 'host_review_auto_close' in data:
         if not isinstance(data['host_review_auto_close'], bool):
             raise SettingsError(400, 'host_review_auto_close must be true or false')
@@ -1431,7 +1489,11 @@ def reviewer_put(request):
             row.updated_by = request.user
         row.save(update_fields=fields + (['updated_by'] if by_person else []) + ['updated_at'])
         from cveFeed.admin_api import audit
-        audit(request.user, 'settings.reviewer', 'AI reviewer settings', fields=fields)
+        audit(request.user, 'settings.reviewer', 'AI reviewer settings', fields=[f for f in fields if f != 'review_policy'])
+        if 'review_policy' in fields:  # the new text's hash, never the text: the record says which policy a verdict was reached under
+            from cveFeed import review_policy
+            audit(request.user, 'settings.review_policy', 'server review policy', layer='server', policy_hash=review_policy.text_hash(row.review_policy),
+                  previous_hash=previous, length=len(row.review_policy))
     return reviewer_get(request)
 
 
@@ -1534,6 +1596,7 @@ ROUTES = [
     ('GET', r'notifications', lambda r, **k: notifications_get(r)),
     ('PUT', r'notifications', lambda r, **k: notifications_put(r)),
     ('GET', r'email', lambda r, **k: email_get(r)), ('PUT', r'email', lambda r, **k: email_put(r)),
+    ('GET', r'cve-now', lambda r, **k: cve_now_get(r)), ('PUT', r'cve-now', lambda r, **k: cve_now_put(r)),
     ('POST', r'email/test', lambda r, **k: email_test(r)),
     ('GET', r'proxy', lambda r, **k: proxy_get(r)), ('PUT', r'proxy', lambda r, **k: proxy_put(r)),
     ('GET', r'reports', lambda r, **k: report_get(r)), ('PUT', r'reports', lambda r, **k: report_put(r)),

@@ -265,7 +265,7 @@ def _sync_cve_now(max_new, catch_up_after, max_scan, refresh_max, changes_max):
     from cveFeed import activity, feed_health
     from cveFeed.threat import FIRE, SMOKE
     from django.utils import timezone
-    client = CVENowClient()
+    client = CVENowClient(api_key=cve_now.configured_key())
     reading = activity.log('feed', 'Reading the cve.now feed', status='running')
     new_entries = []
     seen = created = skipped = failed = 0
@@ -359,7 +359,7 @@ def import_inventory_cve_history(reads=None):
     """Read the older CVEs of the products the inventory runs that the catalog lacks (cveFeed.catalog_import), then match them against the
     inventory, whatever their tier. Bounded per run; a product already read is not asked again for a week."""
     from cveFeed import activity, catalog_import, feed_health
-    client = CVENowClient()
+    client = CVENowClient(api_key=cve_now.configured_key())
     try:
         out = catalog_import.run(client, reads=reads)
     except Exception as exc:  # noqa: BLE001
@@ -400,6 +400,27 @@ def _rewrite(client, cve_id, old, signals, first_seen=None):
     return obj, changed
 
 
+_KEY_REFUSAL_WORDS = {'invalid_api_key': 'invalid', 'key_revoked': 'revoked', 'key_expired': 'expired'}
+
+
+def _record_reach(client, now, restart_from):
+    """The feed health rows of the reach. ``cve_now_key`` says in plain words whether a key is set (90 day reach), not set (3 day
+    reach), or refused (cve.now answered 401: this run read without one, and the key has to be replaced). ``cve_now_reach`` is a note,
+    not a failure: the position was restarted at the oldest time the reach allows, and changes older than that were not read."""
+    from cveFeed import feed_health
+    days = 90 if client.api_key else 3
+    if client.key_refused:
+        word = _KEY_REFUSAL_WORDS.get(client.key_refused, 'not accepted')
+        feed_health.record('cve_now_key', False, error=f'cve.now refused the API key ({word}): this run read without a key, with a 3 day '
+                           'reach. Replace the key in Settings or remove it.', detail='no key (3 day reach)')
+    elif client.api_key:
+        feed_health.record('cve_now_key', True, detail=f'key set ({days} day reach)')
+    else:
+        feed_health.record('cve_now_key', True, detail=f'no key ({days} day reach)')
+    if restart_from is not None:
+        feed_health.record('cve_now_reach', True, detail=f'Restarted from {feed_health.when(restart_from)}: older than the {days} day reach')
+
+
 def _apply_changes(client, now, max_reads, new_entries, signals):
     """Apply cve.now's delta listing since the stored position (see ``sync_cve_now_feed``). Returns the counts."""
     from datetime import timedelta
@@ -410,16 +431,34 @@ def _apply_changes(client, now, max_reads, new_entries, signals):
     state, _ = IntelSource.objects.get_or_create(name=feed_health.PREFIX + 'cve_now_changes')
     since_text = state.last_modified or ''
     since = _parse_feed_time(since_text)
-    if since is None or since < now - cve_now.SINCE_REACH:
-        # never read, or the position fell past what since reaches (7 days without a key): start a few hours back; the targeted refresh and
-        # the coverage walk cover what lies between
-        out['restarted'] = since is not None
-        since = now - timedelta(seconds=CHANGES_FIRST)
+    reach = client.reach()
+    restart_from = None
+    if since is None:
+        since = now - timedelta(seconds=CHANGES_FIRST)  # never read: start a few hours back
+        since_text, state.etag = '', ''
+    elif since < now - reach:
+        # the position fell past what since reaches (3 days without a key, 90 with one): restart at the oldest time it still reaches, in this
+        # run, not after a failed one. What lies before it is not readable: the coverage walk reads the entries published in the gap (their
+        # archive days) and the targeted refresh the open ones; a change to an older entry is not, without a key
+        out['restarted'] = True
+        restart_from = since = now - reach
         since_text, state.etag = '', ''
     position, etag, cursor, pages, stop, error = since_text or since, state.etag or None, None, 0, False, ''
+    restarts = 0
     try:
         while not stop:
-            page = client.changes(since_text or since, cursor=cursor, etag=etag if cursor is None else None)
+            try:
+                page = client.changes(since_text or since, cursor=cursor, etag=etag if cursor is None else None)
+            except cve_now.SinceTooOld as exc:
+                # cve.now answered its oldest accepted time (the reach it actually has): restart there now, so this run reads and succeeds
+                if restarts or exc.max_since is None:
+                    raise
+                restarts += 1
+                restart_from = exc.max_since
+                since = min(now, exc.max_since + cve_now.SINCE_RESTART_MARGIN)
+                since_text, cursor, etag, position = '', None, None, since
+                out['restarted'] = True
+                continue
             if page['not_modified']:
                 out['complete'] = True
                 break
@@ -485,6 +524,7 @@ def _apply_changes(client, now, max_reads, new_entries, signals):
         etag = ''  # an answer cut short is not what the next read will ask for
     IntelSource.objects.filter(pk=state.pk).update(etag=(etag or '')[:200])
     feed_health.record('cve_now_changes', not error, error, detail=moved)
+    _record_reach(client, now, restart_from)
     out['position'] = moved
     if out['dead'] or out['changed']:
         close_rejected()  # a withdrawn, merged or rejected CVE stops being a finding now, not at the next scan
@@ -617,7 +657,7 @@ def backfill_cve_now_feed(days=None, max_new=400, max_scan=6000, ids=None, techs
         max_scan = feed_watermark.scan_budget(cutoff, now, max_scan)
         if now - cutoff > timedelta(days=2):
             max_new = max(max_new, GAP_MAX_NEW)
-    client = CVENowClient()
+    client = CVENowClient(api_key=cve_now.configured_key())
     result = {'status': 'ok', 'listed': 0, 'wanted': 0, 'created': 0, 'failed': 0, 'blocked': False, 'invalid': []}
     wanted, first_seen = [], {}
     # how the walk ended: it read back to the floor or to the end of the listing ("reached"), or stopped at a cap with entries left
@@ -923,6 +963,21 @@ def correlate_refreshed_cves(seconds=RECORRELATE_SECONDS, batch=RECORRELATE_BATC
     if left:
         correlate_refreshed_cves.delay()
     return {'correlated': done, 'left': left, 'asked': asked}
+
+
+NVD_CROSSCHECK_SECONDS = 3000  # one weekly run stops asking NVD after this long; the cached records let the next week carry on
+
+
+@app.task(name='crosscheck_nvd_ranges', bind=False, queue='cve_feed_queue', time_limit=3600, soft_time_limit=3300)
+def crosscheck_nvd_ranges(seconds=NVD_CROSSCHECK_SECONDS):
+    """Weekly: widen the stored CVE ranges that have a match from NVD's CPE applicability (``manage.py crosscheck_nvd --apply``,
+    cveFeed.range_crosscheck, issue 1161). Each changed CVE is marked for re-correlation and the re-correlation run is queued. The walk stops
+    at ``seconds`` (``done`` False), so a run never reaches the time limit; the next week reads the records already cached."""
+    from cveFeed import range_crosscheck
+    result = range_crosscheck.backfill(apply=True, deadline=time.monotonic() + max(1, int(seconds)))
+    if result['cves']:
+        correlate_refreshed_cves.delay()
+    return {'widened': len(result['cves']), 'failed': len(result['failed']), 'done': result['done']}
 
 
 NEW_CORRELATE_MAX = 2000  # new CVEs one run matches against the inventory (a run of the coverage walk creates up to 1,500)
@@ -1552,8 +1607,8 @@ def reconcile_invalid_correlations(limit=50):
         if not batch:
             cursor.last_pk = 0
             batch = list(base[:batch_size])
-        closed, by_reason = 0, {}
-        from cveFeed import match_policy
+        closed, reopened, by_reason = 0, 0, {}
+        from cveFeed import match_policy, platform_precond, precond_author
         match_policy.prime_standing(batch)  # what invalid_identity_reason asks of each match, read for the batch at once
         match_policy.prime_sightings(batch)
         try:
@@ -1563,6 +1618,10 @@ def reconcile_invalid_correlations(limit=50):
                     closed += 1
                     kind = js_libraries.closure_kind(reason) or 'identity'
                     by_reason[kind] = by_reason.get(kind, 0) + 1
+                elif not reason and platform_precond.reopen(match):  # a platform closure the host's reading no longer supports (cveFeed.platform_precond)
+                    reopened += 1
+                elif not reason and precond_author.reopen(match):  # a model's precondition closure its rule no longer supports (cveFeed.precond_author)
+                    reopened += 1
         finally:
             match_policy.forget_primed(batch)
         if batch:
@@ -1571,8 +1630,11 @@ def reconcile_invalid_correlations(limit=50):
     if closed:
         logger.info('reconcile_invalid_correlations closed %d of %d matches: %s', closed, len(batch),
                     ', '.join(f'{kind} {count}' for kind, count in sorted(by_reason.items())))
+    if reopened:
+        logger.info('reconcile_invalid_correlations reopened %d of %d matches: an operating system closure no longer holds', reopened, len(batch))
     library = reconcile_library_provenance()
-    return {'reviewed': len(batch), 'closed': closed, 'closed_by_reason': by_reason, 'last_match_id': cursor.last_pk, 'library': library}
+    return {'reviewed': len(batch), 'closed': closed, 'reopened': reopened, 'closed_by_reason': by_reason, 'last_match_id': cursor.last_pk,
+            'library': library}
 
 
 SETTLE_LANE = 'library_body_settle'           # BackgroundCursor: where settle_library_proven_task resumes

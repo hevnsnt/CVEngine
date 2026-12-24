@@ -124,6 +124,22 @@ class NamedAliasTests(unittest.TestCase):
                      'Cisco Adaptive Security Appliance (ASA) Software'):
             self.assertEqual(pool.matches(name, '9.16.4.18'), {1: True, 2: True, 3: True}, name)
 
+    def test_the_asa_panels_label_reaches_ciscos_records_without_the_vendor(self):
+        pool = Pool(item('cisco', 'adaptive_security_appliance_software'), item('Cisco', 'Cisco Adaptive Security Appliance (ASA) Software'),
+                    item('Cisco', 'Cisco Secure Firewall Adaptive Security Appliance (ASA) Software'),  # CVE-2026-131524
+                    item('Cisco', 'Cisco Secure Firewall Threat Defense (FTD) Software'))
+        for name in ('Adaptive Security Appliance Software', 'Adaptive Security Appliance (ASA) Software', 'Adaptive Security Appliance'):
+            self.assertEqual(pool.reach(name), {1, 2, 3}, name)
+
+    def test_barracudas_email_security_gateway_reaches_every_spelling_of_its_records(self):
+        pool = Pool(item('Barracuda Networks', 'Email Security Gateway (ESG)'),            # CVE-2026-151754
+                    item('Barracuda', 'Barracuda Email Security Gateway'),                 # CVE-2023-2868
+                    item('Barracuda Networks', 'Barracuda Email Security Gateway (ESG)'),  # CVE-2026-116606
+                    item('Barracuda Networks Inc.', 'Barracuda ESG Appliance'),            # CVE-2023-7102
+                    item('Barracuda Networks', 'Barracuda Web Security Gateway (WSG)'))
+        for name in ('Email Security Gateway', 'Barracuda Email Security Gateway'):  # the first is Recog's name for its SMTP banner
+            self.assertEqual(pool.reach(name), {1, 2, 3, 4}, name)
+
     def test_ivanti_and_pulse_connect_secure_are_one_product(self):
         pool = Pool(item('Ivanti', 'Connect Secure', '22.0', '22.7.4'), item(None, 'Pulse Connect Secure', '9.0', '9.1.11'),
                     item('Acme', 'Connect Secure'))
@@ -231,6 +247,13 @@ class CollisionTests(unittest.TestCase):
                     item('expressjs', 'express'))
         self.assertEqual(pool.reach('Express'), {4, 5})
         self.assertEqual(pool.reach('Node.js Express framework'), {4, 5})
+
+    def test_barracudas_email_security_gateway_never_reaches_libraesvas(self):
+        pool = Pool(item('Libraesva', 'Email Security Gateway'), item('Barracuda Networks', 'Email Security Gateway (ESG)'),  # CVE-2025-59689
+                    item(None, 'Email Security Gateway'))
+        self.assertEqual(pool.reach('Email Security Gateway'), {2})
+        self.assertEqual(pool.reach('Barracuda Email Security Gateway'), {2})
+        self.assertIn(1, pool.reach('Libraesva Email Security Gateway'))
 
     def test_dotnet_never_reaches_gos_net_packages(self):
         pool = Pool(item('Go standard library', 'net/http'), {'package': 'golang.org/x/net', 'ranges': [{'introduced': '0', 'fixed': '0.23.0'}]},

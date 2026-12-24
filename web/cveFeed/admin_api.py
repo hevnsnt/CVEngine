@@ -601,6 +601,81 @@ TIMING_LIMITS = {'cve_sync_minutes': (5, 1440), 'hygiene_hour_utc': (0, 23), 'ct
 TIMING_SWITCHES = ('ct_fallback_source',)  # on or off: a lookup crt.sh cannot answer asks Cert Spotter (cveFeed.ctmonitor)
 
 
+# --- review policies (issue 1159): plain text appended to the AI finding stages' prompts, per organization and per project. A person writes
+# them here; an agent is refused. The server's own policy is in Settings > AI reviewer (settings_api).
+
+def _policy_writer(request):
+    """Refuses a policy change from an agent or an API token, whatever the text: the change is a person's."""
+    if getattr(request, 'api_token', None) or getattr(request, 'via_agent', False):
+        raise AdminError(403, 'a review policy is written by a person, in Administration in the web interface; an agent may not change it')
+
+
+def _policy_text(data):
+    from cveFeed import review_policy
+    if 'text' not in data:
+        raise AdminError(400, 'text is the review policy (plain text, empty to clear it)')
+    try:
+        return review_policy.validate(data['text'])
+    except ValueError as exc:
+        raise AdminError(400, str(exc))
+
+
+def _policy_out(text, layer):
+    from cveFeed import review_policy
+    from cvengine import ai_prompts
+    return {'layer': layer, 'text': text or '', 'hash': review_policy.text_hash(text or ''), 'length': len(text or ''), 'max': ai_prompts.POLICY_MAX}
+
+
+def _stored_policy(**scope):
+    from cveFeed.models import ReviewPolicy
+    return ReviewPolicy.objects.filter(**scope).values_list('text', flat=True).first() or ''
+
+
+def org_review_policy_get(request, actor, org_id):
+    org = _need_org(actor, org_id)
+    return _policy_out(_stored_policy(org=org), 'organization')
+
+
+def org_review_policy_set(request, actor, org_id):
+    """Save this organization's review policy (body {text}). Only an organization administrator or an App Admin, and only a person."""
+    from cveFeed import review_policy
+    org = _need_org(actor, org_id)
+    _policy_writer(request)
+    text = _policy_text(_body(request))
+    previous = review_policy.text_hash(_stored_policy(org=org))
+    review_policy.set_organization(org, text, actor)
+    audit(actor, 'org.review_policy', org.name, org=org, layer='organization', policy_hash=review_policy.text_hash(text), previous_hash=previous,
+          length=len(text))
+    return _policy_out(text, 'organization')
+
+
+def _need_project(actor, project_id):
+    """The project if the actor may administer it (an App Admin, or an administrator of its organization or of the project). A missing project
+    and one the actor may not administer give the same answer."""
+    project = Project.objects.filter(pk=project_id).first() if str(project_id).isdigit() else None
+    if project is None or (not actor.is_superuser and roles.effective_role(actor, project) != roles.ADMIN):
+        raise AdminError(404, 'project not found')
+    return project
+
+
+def project_review_policy_get(request, actor, project_id):
+    project = _need_project(actor, project_id)
+    return _policy_out(_stored_policy(project=project), 'project')
+
+
+def project_review_policy_set(request, actor, project_id):
+    """Save this project's review policy (body {text}). Only a person who administers the project."""
+    from cveFeed import review_policy
+    project = _need_project(actor, project_id)
+    _policy_writer(request)
+    text = _policy_text(_body(request))
+    previous = review_policy.text_hash(_stored_policy(project=project))
+    review_policy.set_project(project, text, actor)
+    audit(actor, 'project.review_policy', project.name, org=project.org, layer='project', policy_hash=review_policy.text_hash(text),
+          previous_hash=previous, length=len(text))
+    return _policy_out(text, 'project')
+
+
 def timings_get(request, actor):
     t = SystemTimings.current()
     from cveFeed import ctmonitor
@@ -1080,7 +1155,9 @@ ROUTES = [
     ('GET', r'orgs/(?P<org_id>\d+)/excluded-addresses', org_excluded_addresses_list),
     ('POST', r'orgs/(?P<org_id>\d+)/excluded-addresses', org_excluded_addresses_add),
     ('DELETE', r'orgs/(?P<org_id>\d+)/excluded-addresses/(?P<entry_id>\d+)', org_excluded_addresses_remove),
+    ('GET', r'orgs/(?P<org_id>\d+)/review-policy', org_review_policy_get), ('PUT', r'orgs/(?P<org_id>\d+)/review-policy', org_review_policy_set),
     ('GET', r'projects', projects_list), ('POST', r'projects', projects_create),
+    ('GET', r'projects/(?P<project_id>\d+)/review-policy', project_review_policy_get), ('PUT', r'projects/(?P<project_id>\d+)/review-policy', project_review_policy_set),
     ('DELETE', r'projects/(?P<project_id>\d+)', projects_delete),
     ('POST', r'projects/(?P<project_id>\d+)/move', projects_move),
     ('GET', r'timings', timings_get), ('PUT', r'timings', timings_put),

@@ -249,6 +249,7 @@ def clean_line(raw):
     if strategy is None:
         return None, 'invalid'
     strategy.pop('revision_note', None)
+    strategy.pop('precond', None)  # a rule from another install was never checked against this server's advisory text or second model
     try:
         schema = min(detection.SCHEMA_VERSION, max(1, int(raw.get('schema_version') or 1)))
     except (TypeError, ValueError):

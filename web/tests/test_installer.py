@@ -46,7 +46,8 @@ class InstallScriptTests(unittest.TestCase):
             (self.stub / name).write_text(body)
             (self.stub / name).chmod(0o755)
         self.env = {**os.environ, 'PATH': f'{self.stub}:{os.environ["PATH"]}', 'STUB_DIR': str(self.stub),
-                    'CVENGINE_DETECT_IP': '10.1.2.3'}
+                    'CVENGINE_DETECT_IP': '10.1.2.3',
+                    'CVENGINE_INSTALL_PORTS': ''}  # the stubs need no ports, and the real `ss` would read the CI runner's own listeners: a busy 443 there failed seven of these (test_scanner_env_optin sets the same)
 
     def run_install(self, *args, **env):
         proc = subprocess.run(['bash', 'install.sh', *args], cwd=self.repo, capture_output=True, text=True,

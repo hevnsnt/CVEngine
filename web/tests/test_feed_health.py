@@ -40,6 +40,10 @@ class FakeClient:
 		self.entries = dict(entries or {})
 		self.change_calls, self.reads, self.depth_limited = [], [], False
 		self.sleep = lambda s: None
+		self.api_key, self.key_refused = None, ''
+
+	def reach(self):
+		return cve_now.SINCE_REACH_ANONYMOUS
 
 	def iter_entries(self, max_entries=500, page_size=100, page_pause=0):
 		return iter([])
@@ -155,13 +159,15 @@ class ChangesTests(_SyncBase):
 		self.assertEqual(out['created'], 1)
 		tasks.correlate_new_cves.delay.assert_called_once()
 
-	def test_a_position_older_than_since_reaches_restarts_a_few_hours_back(self):
+	def test_a_position_older_than_the_reach_restarts_at_the_reach_in_the_same_run(self):
 		IntelSource.objects.create(name='feed:cve_now_changes', last_modified=iso(timezone.now() - D(days=9)))
 		client = FakeClient()
 		out = self.sync(client)
 		self.assertTrue(out['changes']['restarted'])
 		since = client.change_calls[0]['since']
-		self.assertLess(abs((since - (timezone.now() - D(seconds=tasks.CHANGES_FIRST))).total_seconds()), 60)
+		self.assertLess(abs((since - (timezone.now() - cve_now.SINCE_REACH_ANONYMOUS)).total_seconds()), 60)
+		self.assertEqual(IntelSource.objects.get(name='feed:cve_now_changes').last_error, '')  # a restart is not a failed run
+		self.assertIn('Restarted from', IntelSource.objects.get(name='feed:cve_now_reach').last_modified)
 
 
 class RefreshAndLockTests(_SyncBase):

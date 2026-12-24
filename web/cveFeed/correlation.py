@@ -26,6 +26,7 @@ from cveFeed import cms_evidence
 from cveFeed import distro as distro_lib
 from cveFeed import js_libraries
 from cveFeed import match_policy
+from cveFeed import platform_precond
 from cveFeed import runzero
 from cveFeed import service_features
 
@@ -188,6 +189,22 @@ def _patched(release, parts):
     return out
 
 
+# A release followed by the exact build it is, in parentheses: Mitel's "10.3 HF1 (10.3.0.105)", "9.8 SP3 FP2 (9.8.3.203)", "10.3 (10.3.0.18)"
+# (CVE-2026-146888, CVE-2026-158912, CVE-2026-133275). Only short release words (SP3, FP2, HF1) may stand between the two, and nothing after.
+_NAMED_BUILD_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)(?:\s+[A-Za-z]{1,8}\d{0,4}){0,4}\s+\((\d+(?:\.\d+)+)\)$")
+
+
+def named_build(value):
+    """The build a version text names in parentheses after its release ("10.3 HF1 (10.3.0.105)" -> "10.3.0.105"), or None. The build must be one
+    of that release (it starts with the release's numbers and goes on), so a date, another product's version or a repeat of the release is not
+    read as one."""
+    found = _NAMED_BUILD_RE.match(str(value or "").strip()[:200])
+    if not found:
+        return None
+    release, build = ([int(part) for part in text.split(".")] for text in found.groups())
+    return found.group(2) if len(build) > len(release) and build[:len(release)] == release else None
+
+
 def parse_version(value, strict=False):
     """Best-effort dotted version -> tuple of ints, else None.
 
@@ -199,6 +216,7 @@ def parse_version(value, strict=False):
     text = _EPOCH_RE.sub("", str(value)).strip().replace("\\", "")  # a CPE escapes "15.2\\(4\\)m7"
     if text[:1] in ("v", "V") and text[1:2].isdigit():
         text = text[1:]
+    text = named_build(text) or text  # "10.3 HF1 (10.3.0.105)" is build 10.3.0.105, not 10.3
     text = _MARIADB_PREFIX_RE.sub("", text)  # MariaDB's handshake says "5.5.5-10.6.12-MariaDB": the real version follows the prefix
     if _HASH_RE.match(text) and not text.isdigit():
         return None
@@ -1827,6 +1845,9 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         if service_features.index().get(cve.id):  # the CVE needs a service feature (HTTP/2): a reading that the host offers it raises the confidence
             confidence, preconditions = service_features.adjust(
                 confidence, service_features.preconditions_for(subdomain, cve), eligible=in_range is not False and status != distro_lib.PATCHED)
+        platform = platform_precond.evidence_for(cve, subdomain)  # the operating system the CVE names against the host's (a state, never a boost)
+        if platform:
+            preconditions = {**preconditions, **platform}
         rows.append({
             "cve_entry_id": cve.id, "subdomain_id": subdomain.id, "source": source,
             "matched_product": matched_product[:255], "matched_version": version[:100],
@@ -1979,8 +2000,11 @@ OPENVAS_SOURCE = 'openvas'
 # the first wording of the same closure ("invalid product correlation") is still on rows closed before it was reworded: it is read the same
 # a service feature the CVE needs is not offered by the host (cveFeed.service_features: HTTP/2 for the nginx HTTP/2 module flaws)
 PRECONDITION_CLOSED = 'Closed automatically: precondition not met'
+# an operating system the CVE names and the host confidently is not (cveFeed.platform_precond); reopened when the host's reading changes
+PLATFORM_CLOSED = platform_precond.CLOSED
+PRECOND_RULE_CLOSED = 'Closed automatically: precondition rule not met'  # a model's precondition rule (cveFeed.precond_author.PRECOND_CLOSED)
 AUTO_CLOSED = (DIFFERENT_PRODUCT, 'Closed automatically: invalid product correlation', 'Closed automatically: local-only',
-               match_policy.NO_EVIDENCE, SCRIPT_READ, PRECONDITION_CLOSED)
+               match_policy.NO_EVIDENCE, SCRIPT_READ, PRECONDITION_CLOSED, PLATFORM_CLOSED, PRECOND_RULE_CLOSED)
 
 
 def closure_summary(reason):
@@ -2098,6 +2122,13 @@ def invalid_identity_reason(match):
         return reason_text()
     from cveFeed import service_features
     reason = service_features.closure_reason(match)  # the CVE needs a service feature (HTTP/2) that fresh, direct readings say the host lacks
+    if reason:
+        return reason
+    reason = platform_precond.closure_reason(match)  # the CVE names an operating system the host confidently is not (cveFeed.platform_precond)
+    if reason:
+        return reason
+    from cveFeed import precond_author
+    reason = precond_author.closure_reason(match)  # a model's precondition rule the host's facts rule out (cveFeed.precond_author)
     if reason:
         return reason
     reason = library_provenance_reason(match)
@@ -2791,9 +2822,11 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     # freshness rule: never when a first-party reading names the product, never older than REPORTED_MAX_AGE_DAYS; CPE first, confidence capped.
     source_versions.collect_reported(subdomain, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence,
                                      fix_lookup=fix_lookup)
-    # The products a source names with no version (cveFeed.identities: a FortiGate's OS guess or factory certificate, a Recog identity): leads only
+    # The products a source names with no version (cveFeed.identities: a FortiGate's OS guess or factory certificate, a Recog identity): leads, and for a
+    # vendor-built product Recog names a likely row (``_unversioned_rows``)
     from cveFeed import identities
-    identities.collect_leads(subdomain, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence, leads=leads)
+    identities.collect_leads(subdomain, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence, leads=leads,
+                             unversioned=unversioned)
 
     # The Java runtime the host was read to run (cveFeed.java_runtime): a CVE in the JDK itself names the runtime, not a technology or a port
     # product, so it is tested against the host's Java runtime readings, and a host where Java is clear but its version unknown is a candidate.
@@ -3183,6 +3216,9 @@ def candidate_subdomains(product_index, base=None):
         # a host a third party reported a version for (cveFeed.source_versions): a candidate, the freshness rule decides at correlation
         from cveFeed import source_versions
         wanted |= Q(id__in=source_versions.reported_host_ids(Subdomain.objects if base is None else base))
+        # a host whose vendor-built product only Recog names, from a banner (cveFeed.identities): it may have no technology and no port product
+        from cveFeed import identities
+        wanted |= Q(id__in=identities.likely_host_ids(Subdomain.objects if base is None else base, product_index))
     from cveFeed import edge_builds
     if product_index:
         # an edge appliance's build range (cveFeed.edge_builds): matched by the CVE's vendor and product, not by a technology token
