@@ -703,6 +703,15 @@ def _base_confidence(match):
     return value
 
 
+def _keep_platform(match, evidence):
+    """``evidence`` with the match's platform state (cveFeed.platform_precond) carried over: it shares ``evidence['preconditions']`` with the
+    service features, and this module writes that field whole."""
+    prior = (match.evidence or {}).get('preconditions') if isinstance(match.evidence, dict) else None
+    if isinstance(prior, dict) and 'platform' in prior:
+        return {**evidence, 'platform': prior['platform']}
+    return evidence
+
+
 def reevaluate(project_id, hosts, now=None):
     """Apply the current readings to the current matches of ``hosts`` (names) in the project whose CVE needs a feature: close the ones a reading
     rules out, reopen the ones a precondition closure holds that no reading rules out any more, and move the confidence of the rest with the
@@ -731,7 +740,7 @@ def reevaluate(project_id, hosts, now=None):
             if closure_reason(match, now=now):
                 continue
             confidence, evidence = adjust(_base_confidence(match), items, _eligible(match))
-            evidence = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': evidence}
+            evidence = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': _keep_platform(match, evidence)}
             with transaction.atomic():
                 CVEMatch.objects.filter(pk=match.pk, ai_verdict='not_affected').update(
                     ai_verdict='', ai_reason='', ai_model='', confidence=confidence, evidence=evidence, updated_at=now)
@@ -748,7 +757,7 @@ def reevaluate(project_id, hosts, now=None):
                 counts['closed'] += 1
             continue
         confidence, evidence = adjust(round(match.confidence - stored_boost(match.evidence), 2), items, _eligible(match))
-        merged = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': evidence}
+        merged = {**(match.evidence if isinstance(match.evidence, dict) else {}), 'preconditions': _keep_platform(match, evidence)}
         if confidence != match.confidence or merged != match.evidence:
             CVEMatch.objects.filter(pk=match.pk).update(confidence=confidence, evidence=merged, updated_at=now)
             if confidence > match.confidence:

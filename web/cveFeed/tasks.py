@@ -1592,8 +1592,8 @@ def reconcile_invalid_correlations(limit=50):
         if not batch:
             cursor.last_pk = 0
             batch = list(base[:batch_size])
-        closed, by_reason = 0, {}
-        from cveFeed import match_policy
+        closed, reopened, by_reason = 0, 0, {}
+        from cveFeed import match_policy, platform_precond
         match_policy.prime_standing(batch)  # what invalid_identity_reason asks of each match, read for the batch at once
         match_policy.prime_sightings(batch)
         try:
@@ -1603,16 +1603,19 @@ def reconcile_invalid_correlations(limit=50):
                     closed += 1
                     kind = js_libraries.closure_kind(reason) or 'identity'
                     by_reason[kind] = by_reason.get(kind, 0) + 1
+                elif not reason and platform_precond.reopen(match):  # a platform closure the host's reading no longer supports (cveFeed.platform_precond)
+                    reopened += 1
         finally:
             match_policy.forget_primed(batch)
         if batch:
             cursor.last_pk = batch[-1].pk
         cursor.save(update_fields=['last_pk', 'updated_at'])
-    if closed:
-        logger.info('reconcile_invalid_correlations closed %d of %d matches: %s', closed, len(batch),
+    if closed or reopened:
+        logger.info('reconcile_invalid_correlations closed %d and reopened %d of %d matches: %s', closed, reopened, len(batch),
                     ', '.join(f'{kind} {count}' for kind, count in sorted(by_reason.items())))
     library = reconcile_library_provenance()
-    return {'reviewed': len(batch), 'closed': closed, 'closed_by_reason': by_reason, 'last_match_id': cursor.last_pk, 'library': library}
+    return {'reviewed': len(batch), 'closed': closed, 'reopened': reopened, 'closed_by_reason': by_reason, 'last_match_id': cursor.last_pk,
+            'library': library}
 
 
 SETTLE_LANE = 'library_body_settle'           # BackgroundCursor: where settle_library_proven_task resumes

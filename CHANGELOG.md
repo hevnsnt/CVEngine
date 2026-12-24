@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **An advisory's operating system now rules a host out when cvENGINE is sure of the host's system (issue 1160).** A CVE List record says where its flaw exists: `platforms`, operating system CPEs and an application CPE's `target_sw`. cvENGINE keeps those fields (with `modules` and `cpes`) and reads them against the host's nmap OS guess. A flaw that names only Windows no longer matches a Linux host on its version alone: the match is closed as not applicable, with the reason written out, only when the guess is believed and at 90 percent accuracy or more. A host with no guess, a low-confidence guess, an advisory that names two systems or only modules, or an operating system cvENGINE does not read never closes a match. The closure reopens by itself when the host's reading no longer rules the system out, and it never changes a match's confidence. The rule is in the Pipeline documentation, "Operating system preconditions".
+
 ### Fixed
 
 - **A reused scanner finding moves onto the new scan instead of leaving a duplicate open row (issue 1157).** When a Nuclei pass skipped a host that another scan had covered inside the window, each finding was copied onto the new scan and the earlier row stayed open, so every reuse added one more open copy. The newest row of each finding now moves onto the new scan with its status, history, links, comments and AI triage, a closed finding stays closed, and two matchers of one template on one URL stay two findings. Copies made before this fix are folded by `manage.py dedupe_findings --apply`.
