@@ -393,7 +393,7 @@ def policy_salted(signature, basis):
     policies never share an answer. ``basis`` is '' when neither is set: the signature is then the one it always was."""
     if not basis:
         return signature
-    return hashlib.sha1(f'{signature}|policy|{basis}'.encode()).hexdigest()
+    return hashlib.sha256(f'{signature}|policy|{basis}'.encode()).hexdigest()[:40]  # a cache key, the length of the plain one
 
 
 def effective_signature(description, review_nonce=''):

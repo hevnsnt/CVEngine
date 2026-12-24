@@ -9,7 +9,7 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.4.1" src="https://img.shields.io/badge/release-1.5.4.1-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.4.2" src="https://img.shields.io/badge/release-1.5.4.2-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
@@ -23,6 +23,10 @@
 ---
 
 **cvENGINE watches the CVE feeds around the clock and shows you, with proof, which new CVEs actually reach your hosts.**
+
+### Hosted option
+
+Run it yourself for free with the [installer](#install-in-minutes), or let [cvengine.live](https://cvengine.live/?utm_source=github&utm_medium=readme&utm_campaign=oss) run it for you: the same engine on your own private server, updated for you. **Free for 15 days, no card needed.** After that, plans start at $49 a month.
 
 ### Every new CVE, checked against your hosts
 
@@ -66,6 +70,15 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **Exposed secrets and SSH** | A project secrets inventory fed by Kingfisher and TruffleHog. Every exposed key is checked live with its provider (read-only) and mapped to what it can reach: broad access is Fire, a locked-down or dead key closes as a false positive, and the full key is on the finding with a Copy button. Export the list as SARIF or JSON. SSH inspection with sshamble checks host keys against a known-bad list and tries the pre-login bypasses, never with a credential of yours. |
 | **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
+
+### New in 1.5.4.2
+
+- **Name a review policy for the AI.** A server, organization or project can tell the AI stages what counts as enough evidence.
+- **The operating system rules a CVE out.** A Windows-only flaw no longer matches a host that cvENGINE is sure runs Linux, and reopens if that changes.
+- **A model names a CVE's precondition once.** The engine then applies it to every host, and closes nothing until a second model agrees.
+- **Narrow version ranges are widened.** The CISA ADP container and NVD widen a range that was too narrow, checked again weekly.
+- **Fewer missed appliances.** MiCollab builds, Barracuda Email Security Gateway and Cisco ASA labels reach their CVEs.
+- **One open row per finding.** A reused scanner finding moves to the new scan instead of leaving a duplicate.
 
 ### New in 1.5.4.1
 
@@ -205,7 +218,7 @@ The installer adds what is missing, generates every secret, creates the HTTPS ce
 
 A public name with a trusted certificate, a Cloudflare Tunnel, Mac and Windows: see [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md).
 
-Prefer not to run it yourself? There is a hosted cvENGINE at [cvengine.live](https://cvengine.live). Same engine, no server to maintain.
+Prefer not to run it yourself? See [Hosted option](#hosted-option).
 
 ## Safe by design
 
@@ -221,7 +234,7 @@ Only scan systems you own or are authorized to test.
 | Doc | What it covers |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md) | Install, HTTPS, Cloudflare, backups, small hosts |
-| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1, 1.5.3.2, 1.5.3.3, 1.5.3.4, 1.5.4 and 1.5.4.1 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
+| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1, 1.5.3.2, 1.5.3.3, 1.5.3.4, 1.5.4, 1.5.4.1 and 1.5.4.2 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
 | [Sentinels](docs/SENTINELS.md) and [Built-in scanner](docs/BUILTIN-SCANNER.md) | Where every scan runs, scaling out and scanning private networks |
 | [Pipeline](docs/PIPELINE.md) and [Architecture](docs/ARCHITECTURE.md) | How it works, stage by stage |
 | [Search](docs/SEARCH.md), [Situations](docs/SITUATIONS.md) and [Fire, smoke, and ice](docs/FIRE-SMOKE-ICE.md) | Finding what matters, and how CVEs are rated |

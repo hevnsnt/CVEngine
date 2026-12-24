@@ -2,7 +2,18 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.4.2 (2026-12-24)
+
+### Highlights
+
+- **Name a review policy for the AI.** A server, organization or project can tell the AI stages what counts as enough evidence.
+- **The operating system rules a CVE out.** A Windows-only flaw no longer matches a host that cvENGINE is sure runs Linux, and reopens if that changes.
+- **A model names a CVE's precondition once.** The engine then applies it to every host, and closes nothing until a second model agrees.
+- **Narrow version ranges are widened.** The CISA ADP container and NVD widen a range that was too narrow, checked again weekly.
+- **Fewer missed appliances.** MiCollab builds, Barracuda Email Security Gateway and Cisco ASA labels reach their CVEs.
+- **One open row per finding.** A reused scanner finding moves to the new scan instead of leaving a duplicate.
+- **cve.now keeps working after its API change.** Outages no longer stall the change sync, and an optional API key reaches back 90 days.
+- **The agent API lists carry the evidence.** Each list row has the facts its triage floor came from.
 
 ### Added
 
