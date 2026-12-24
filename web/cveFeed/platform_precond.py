@@ -7,7 +7,8 @@ as a service feature (``cveFeed.service_features``):
 
 - ``exposed``: the host's operating system is the one the advisory names.
 - ``ruled_out``: the advisory names one operating system family, and the host is confidently known to run another one.
-- ``unknown``: anything else. A host whose operating system is not known, or known with low confidence, is unknown. An advisory that names
+- ``unknown``: anything else. A host whose operating system is not known, or known with low confidence, is unknown. A host that a CDN, WAF or
+  shared edge fronts (``host_context.edge_for``) is unknown too: its guess describes the edge, not the origin. An advisory that names
   only modules is unknown too: a module cannot be read from outside the host.
 
 Only ``ruled_out`` closes a match, and only through the path every deterministic rule-out uses (``correlation.invalid_identity_reason``
@@ -26,8 +27,10 @@ The closure is reversible. ``reopen`` clears it when the host's operating system
 a guess that is no longer believed), and the periodic sweep (``tasks.reconcile_invalid_correlations``) calls it. A platform closure
 never changes the confidence of a match, so a closed or reopened match keeps its own evidence.
 """
+import logging
 import re
 
+logger = logging.getLogger(__name__)
 CONFIDENT = 90  # the lowest OS guess accuracy (percent) that rules a host out: a guess at 96 does, a guess at 70 does not
 CLOSED = 'Closed automatically: platform not affected'  # the lead of a platform closure (correlation.PLATFORM_CLOSED)
 AUTOMATIC_MODEL = 'deterministic-correlation'  # what correlation.close_invalid_correlation writes
@@ -150,9 +153,22 @@ def assess(required, modules, host_family, host_detail, confident):
             'required': []}
 
 
+def _fronted(sub):
+    """True when a CDN, WAF or shared edge answers for the host, so its operating system guess describes the edge, not the origin
+    (``host_context.edge_for``, as ``service_features`` reads it). A host whose edge cannot be read counts as fronted."""
+    from cveFeed import host_context
+    project_id = getattr(getattr(sub, 'target_domain', None), 'project_id', None)
+    try:
+        return bool(host_context.edge_for(sub, project_id)['fronted'])
+    except Exception:  # noqa: BLE001 - an unreadable edge is unknown, never a closure
+        logger.warning('could not read the edge of host %s', getattr(sub, 'pk', None), exc_info=True)
+        return True
+
+
 def host_os(sub):
     """``(family, detail, confident)`` of the host's operating system from the OS guesses its addresses carry: ``('', '', False)`` when
-    no guess can be believed, when the guesses name more than one family, or when one of them names none. Memoized on the Subdomain."""
+    no guess can be believed, when the guesses name more than one family, when one of them names none, or when the host is fronted by an
+    edge (the guess is the edge's). Memoized on the Subdomain."""
     from cveFeed import os_detection
     memo = getattr(sub, '__dict__', {}).get('_platform_os') if sub is not None else None
     if memo is not None:
@@ -165,7 +181,7 @@ def host_os(sub):
                 continue
             guesses.append((fold(ip.os_guess), ip.os_guess, ip.os_accuracy))
         families = {family for family, _text, _acc in guesses}
-        if guesses and len(families) == 1 and None not in families:
+        if guesses and len(families) == 1 and None not in families and not _fronted(sub):
             family = families.pop()
             detail = '; '.join(sorted({str(text)[:80] for _f, text, _a in guesses}))[:200]
             confident = all(acc is not None and acc >= CONFIDENT for _f, _t, acc in guesses)
@@ -235,9 +251,23 @@ def is_closure(match):
             and (getattr(match, 'ai_model', '') or '') == AUTOMATIC_MODEL)
 
 
+def _with_platform(evidence, platform):
+    """``evidence`` with ``preconditions.platform`` replaced by ``platform`` (the ``evidence_for`` answer, {} when the CVE names none). Other
+    preconditions (the service features) stay as they are."""
+    out = dict(evidence) if isinstance(evidence, dict) else {}
+    pre = {k: v for k, v in (out.get('preconditions') or {}).items() if k != 'platform'} if isinstance(out.get('preconditions'), dict) else {}
+    pre.update(platform or {})
+    if pre:
+        out['preconditions'] = pre
+    else:
+        out.pop('preconditions', None)
+    return out
+
+
 def reopen(match, now=None):
     """Reopen a platform closure that no longer holds (the host is not ruled out any more): the match goes back unjudged, its triage
-    pending, and its confidence is what correlation gives it. Returns True when it reopened the match."""
+    pending, its confidence is what correlation gives it, and its stored platform state is read again. Returns True when it reopened the
+    match."""
     from django.utils import timezone
 
     from cveFeed import activity, scoring, service_features
@@ -246,14 +276,15 @@ def reopen(match, now=None):
         return False
     now = now or timezone.now()
     confidence = service_features._base_confidence(match)  # the figure correlation gives a version-only match (service features use the same)
+    evidence = _with_platform(match.evidence, evidence_for(match.cve_entry, match.subdomain))
     changed = CVEMatch.objects.filter(pk=match.pk, ai_verdict='not_affected', ai_reason__startswith=CLOSED).update(
-        ai_verdict='', ai_reason='', ai_model='', confidence=confidence, updated_at=now)
+        ai_verdict='', ai_reason='', ai_model='', confidence=confidence, evidence=evidence, updated_at=now)
     if not changed:
         return False
     row = Triage.objects.filter(match_id=match.pk, classification='not_applicable').first()
     if row is not None:
         Triage.objects.filter(pk=row.pk).update(verdict=None, status='pending', classification='', reason='', updated_at=now)
-    match.ai_verdict, match.ai_reason, match.ai_model, match.confidence = '', '', '', confidence
+    match.ai_verdict, match.ai_reason, match.ai_model, match.confidence, match.evidence = '', '', '', confidence, evidence
     activity.log('confirm', f'{match.cve_entry.cve_id}: reopened for this asset (the host\'s operating system no longer rules it out)',
                  project=row.project_id if row is not None else None, cve_id=match.cve_entry.cve_id, match_id=match.pk,
                  decision='platform_reopened')
