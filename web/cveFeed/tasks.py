@@ -1593,7 +1593,7 @@ def reconcile_invalid_correlations(limit=50):
             cursor.last_pk = 0
             batch = list(base[:batch_size])
         closed, reopened, by_reason = 0, 0, {}
-        from cveFeed import match_policy, platform_precond
+        from cveFeed import match_policy, platform_precond, precond_author
         match_policy.prime_standing(batch)  # what invalid_identity_reason asks of each match, read for the batch at once
         match_policy.prime_sightings(batch)
         try:
@@ -1604,6 +1604,8 @@ def reconcile_invalid_correlations(limit=50):
                     kind = js_libraries.closure_kind(reason) or 'identity'
                     by_reason[kind] = by_reason.get(kind, 0) + 1
                 elif not reason and platform_precond.reopen(match):  # a platform closure the host's reading no longer supports (cveFeed.platform_precond)
+                    reopened += 1
+                elif not reason and precond_author.reopen(match):  # a model's precondition closure its rule no longer supports (cveFeed.precond_author)
                     reopened += 1
         finally:
             match_policy.forget_primed(batch)

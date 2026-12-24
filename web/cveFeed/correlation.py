@@ -1985,8 +1985,9 @@ OPENVAS_SOURCE = 'openvas'
 PRECONDITION_CLOSED = 'Closed automatically: precondition not met'
 # an operating system the CVE names and the host confidently is not (cveFeed.platform_precond); reopened when the host's reading changes
 PLATFORM_CLOSED = platform_precond.CLOSED
+PRECOND_RULE_CLOSED = 'Closed automatically: precondition rule not met'  # a model's precondition rule (cveFeed.precond_author.PRECOND_CLOSED)
 AUTO_CLOSED = (DIFFERENT_PRODUCT, 'Closed automatically: invalid product correlation', 'Closed automatically: local-only',
-               match_policy.NO_EVIDENCE, SCRIPT_READ, PRECONDITION_CLOSED, PLATFORM_CLOSED)
+               match_policy.NO_EVIDENCE, SCRIPT_READ, PRECONDITION_CLOSED, PLATFORM_CLOSED, PRECOND_RULE_CLOSED)
 
 
 def closure_summary(reason):
@@ -2107,6 +2108,10 @@ def invalid_identity_reason(match):
     if reason:
         return reason
     reason = platform_precond.closure_reason(match)  # the CVE names an operating system the host confidently is not (cveFeed.platform_precond)
+    if reason:
+        return reason
+    from cveFeed import precond_author
+    reason = precond_author.closure_reason(match)  # a model's precondition rule the host's facts rule out (cveFeed.precond_author)
     if reason:
         return reason
     reason = library_provenance_reason(match)
