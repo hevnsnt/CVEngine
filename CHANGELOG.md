@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **A too-narrow CNA version range is widened from the ADP container and from NVD's CPE ranges, per release branch (issue 1161).** A CNA that gives a narrow range no longer hides a wider single range the CVE List record's ADP container gives for the same product: the lower bound (or the upper bound of the same key) is widened at ingest, and the change is recorded on the block as `adp_ranges` with its field, from, to, release branch and source. `manage.py crosscheck_nvd` does the same from NVD's CPE applicability, branch by branch, and adds a fully bounded branch the CNA leaves out; it is a dry run unless `--apply` is given, caches each NVD record on disk and sends only the CVE ID. A widening only ever widens: it never narrows a range, never adopts an absent, `*`, zero or unreadable bound, and never confirms or closes a finding by itself. `CVENGINE_NVD_API_KEY` is optional. See [CVE-INTAKE.md](docs/CVE-INTAKE.md).
+
 ### Fixed
 
 - **A reused scanner finding moves onto the new scan instead of leaving a duplicate open row (issue 1157).** When a Nuclei pass skipped a host that another scan had covered inside the window, each finding was copied onto the new scan and the earlier row stayed open, so every reuse added one more open copy. The newest row of each finding now moves onto the new scan with its status, history, links, comments and AI triage, a closed finding stays closed, and two matchers of one template on one URL stay two findings. Copies made before this fix are folded by `manage.py dedupe_findings --apply`.
