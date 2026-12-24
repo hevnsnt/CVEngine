@@ -285,6 +285,9 @@ VENDOR_PRODUCT_PREFIXES = (
     'citrix', 'netscaler', 'ivanti', 'pulsesecure', 'pulseconnectsecure', 'paloalto', 'panos', 'globalprotect', 'sonicwall', 'f5bigip', 'bigip',
     'ciscoasa', 'ciscoadaptivesecurity', 'ciscoise', 'barracuda', 'zyxel', 'sophos', 'watchguard', 'checkpoint', 'mikrotik', 'ubiquiti',
     'qnap', 'synology', 'hikvision', 'dahua', 'mitel',
+    # the same products under a label that leaves the vendor out: the mitel-micollab-panel and cisco-asa-panel templates' product, Recog's name for
+    # Barracuda's SMTP banner (product_aliases.json holds that name to Barracuda: Libraesva sells a product of the same name)
+    'micollab', 'adaptivesecurityappliance', 'emailsecuritygateway',
     # vendor servers shipped as one build
     'jenkins', 'atlassian', 'confluence', 'jira', 'bitbucket', 'bamboo', 'gitlab', 'teamcity', 'jetbrainsteamcity', 'zimbra', 'progressmoveit',
     'moveit', 'goanywhere', 'fortragoanywhere', 'crushftp', 'wingftp', 'servu', 'solarwinds', 'manageengine', 'zohomanageengine', 'veeam',
