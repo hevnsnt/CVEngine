@@ -265,7 +265,7 @@ def _sync_cve_now(max_new, catch_up_after, max_scan, refresh_max, changes_max):
     from cveFeed import activity, feed_health
     from cveFeed.threat import FIRE, SMOKE
     from django.utils import timezone
-    client = CVENowClient()
+    client = CVENowClient(api_key=cve_now.configured_key())
     reading = activity.log('feed', 'Reading the cve.now feed', status='running')
     new_entries = []
     seen = created = skipped = failed = 0
@@ -359,7 +359,7 @@ def import_inventory_cve_history(reads=None):
     """Read the older CVEs of the products the inventory runs that the catalog lacks (cveFeed.catalog_import), then match them against the
     inventory, whatever their tier. Bounded per run; a product already read is not asked again for a week."""
     from cveFeed import activity, catalog_import, feed_health
-    client = CVENowClient()
+    client = CVENowClient(api_key=cve_now.configured_key())
     try:
         out = catalog_import.run(client, reads=reads)
     except Exception as exc:  # noqa: BLE001
@@ -657,7 +657,7 @@ def backfill_cve_now_feed(days=None, max_new=400, max_scan=6000, ids=None, techs
         max_scan = feed_watermark.scan_budget(cutoff, now, max_scan)
         if now - cutoff > timedelta(days=2):
             max_new = max(max_new, GAP_MAX_NEW)
-    client = CVENowClient()
+    client = CVENowClient(api_key=cve_now.configured_key())
     result = {'status': 'ok', 'listed': 0, 'wanted': 0, 'created': 0, 'failed': 0, 'blocked': False, 'invalid': []}
     wanted, first_seen = [], {}
     # how the walk ended: it read back to the floor or to the end of the listing ("reached"), or stopped at a cap with entries left

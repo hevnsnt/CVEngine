@@ -2722,6 +2722,23 @@ class SmtpSettings(models.Model):
         return f"Outgoing mail ({'on' if self.enabled else 'off'})"
 
 
+class CveNowSettings(models.Model):
+    """Single-row cve.now API key (Settings, Advanced, cve.now). Optional: with a free key the change sync reaches back 90 days instead of 3
+    and the list pages read past their first 400 results. Encrypted like every other stored secret and never returned: the settings page
+    says only whether a key is in force and where it comes from. The environment (CVENGINE_CVE_NOW_API_KEY) wins over a key saved here."""
+
+    api_key = EncryptedCharField(max_length=ENCRYPTED_COLUMN_LENGTH, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey("auth.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+
+    @classmethod
+    def current(cls):
+        return cls.objects.first() or cls()
+
+    def __str__(self):
+        return f"cve.now API key ({'set' if self.api_key else 'not set'})"
+
+
 class OpenvasProject(models.Model):
     """A project's opt-in to OpenVAS scanning. Off by default. The project's hosts that are Fire or Smoke are scanned by themselves; ``hosts`` (each
     one already a host of the project) adds hosts someone named, still gated by heat unless the host is also in ``forced_hosts``. ``target_id`` is the GVM target last made for this host set, kept

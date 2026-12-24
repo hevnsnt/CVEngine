@@ -378,6 +378,7 @@ Spend is the AI usage ledger priced at the rates entered on the AI usage page, c
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `CVENGINE_CVE_NOW_API_KEY`, `CVENGINE_CVE_NOW_API_KEY_FILE` | unset | An optional free cve.now API key. Set here, it wins over a key saved under **Settings, Advanced, cve.now** and is read at the start of every run; the `_FILE` form reads it from a Docker secret file. With a key the change sync reaches back 90 days instead of 3 and the list pages read past their first 400 results; the feed health says "key set" or "no key (3 day reach)". A key cve.now refuses (invalid, revoked or expired) is not used: that run reads without one and the feed health says so. The key is encrypted at rest when saved in Settings, and is never logged, shown, exported or sent anywhere but cve.now. A free key is for personal, research, non-commercial and internal security use with credit; a product or service you sell that uses cve.now needs a paid plan from cve.now. [Create a free key](https://cve.now/settings). |
 | `CVENGINE_CVE_COVERAGE_DAYS` | `14` | Days of the cve.now feed the hourly coverage task reads back. `0` turns it off. |
 | `CVENGINE_CVE_WATCH_TECHS` | `php` | Technology slugs whose cve.now feed the coverage task also reads. |
 | `CVENGINE_INTEL_IMPORT_PER_RUN` | `2000` | Most exploited CVEs the hourly threat-intel run imports from the CVE List when the feed does not carry them (0 to 20000; `0` turns the import off). |
