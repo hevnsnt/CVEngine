@@ -2135,6 +2135,27 @@ class TriageApiTests(TestCase):
 		self.assertEqual(self.get('routes')[1]['results'][0]['triage']['classification'], 'confirmed')
 		self.assertEqual(self.get('hygiene')[1]['results'][0]['triage']['classification'], 'confirmed')
 
+	def test_list_rows_carry_the_hard_evidence_of_the_detail(self):
+		self.triaged('likely_false_positive')
+		status, detail = self.get(f'findings/match/{self.match.id}')
+		self.assertEqual(status, 200)
+		self.assertTrue(detail['ai']['hard_evidence'])  # the floor came from facts the rules read
+		status, data = self.get('matches')
+		rows = {m['id']: m for m in data['results']}
+		self.assertEqual(rows[self.match.id]['triage']['hard_evidence'], detail['ai']['hard_evidence'])  # the list row: no extra request
+		self.assertEqual(rows[self.fp_match.id]['triage']['hard_evidence'], self.get(f'findings/match/{self.fp_match.id}')[1]['ai']['hard_evidence'])
+
+	def test_untriaged_rows_carry_an_empty_list_and_every_list_returns_lists(self):
+		for path in ('vulnerabilities', 'matches', 'routes', 'hygiene', 'work', 'triage'):
+			status, data = self.get(path)
+			self.assertEqual(status, 200, path)
+			self.assertIsInstance(data['results'], list, path)
+			for row in data['results']:
+				self.assertEqual(row['triage']['status'], 'untracked', path)
+				self.assertEqual(row['triage']['hard_evidence'], [], path)  # never null
+		self.assertGreater(len(self.get('vulnerabilities')[1]['results']), 0)
+		self.assertGreater(len(self.get('matches')[1]['results']), 0)
+
 	def test_work_items_exclude_closed_candidates(self):
 		self.triaged('likely_false_positive')
 		ids = {i['id'] for i in self.get('work')[1]['results']}

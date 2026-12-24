@@ -86,6 +86,23 @@ def _clean(value, limit):
     return re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).strip()[:limit]
 
 
+def _str_list(value, limit, count):
+    """The non-empty text items of a list (a CVE List affected entry's ``platforms``, ``modules``, ``cpes``): cleaned to ``limit``
+    characters, the first ``count`` distinct ones. Anything else (a string, a number, a dict) is dropped; an empty list returns []."""
+    if not isinstance(value, list):
+        return []
+    out = []
+    for text in value:
+        if not isinstance(text, str):
+            continue
+        cleaned = _clean(text, limit)
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+        if len(out) >= count:
+            break
+    return out
+
+
 def _date(value):
     return _clean(value, 40)
 
@@ -1206,6 +1223,10 @@ def convert_affected(entries, assigner=""):
             package = next((p[1] for p in (parse_cpe(c) for c in entry.get("cpes") or []) if p and p[1] and p[1] != "*"), "")
         if package:
             item["package"] = _clean(package, 200)
+        for field, limit, count in (("platforms", 60, 12), ("modules", 80, 12), ("cpes", 200, 24)):  # where the advisory says the flaw is (cveFeed.platform_precond)
+            values = _str_list(entry.get(field), limit, count)
+            if values:
+                item[field] = values
         oracle = _oracle_line_ranges(entry) if _is_oracle(entry, assigner) else None
         if oracle:
             item["ranges"] = oracle
@@ -1512,8 +1533,12 @@ def entry_from_cve5(doc, intel):
     cvss, vector, severity = _metric([cna, *adps])
     assigner = meta.get("assignerShortName") or ""
     affected = convert_affected(cna.get("affected"), assigner)
+    adp_entries = [a for adp in adps for a in adp.get("affected") or []]
     if not any(item["ranges"] or item.get("builds") for item in affected):  # CISA's ADP enrichment often carries the CPE ranges the CNA left out
-        affected += convert_affected([a for adp in adps for a in adp.get("affected") or []], assigner)
+        affected += convert_affected(adp_entries, assigner)
+    else:  # a wider single range in the ADP widens a narrow CNA range (cveFeed.range_crosscheck, issue 1161)
+        from cveFeed import range_crosscheck
+        affected, _notes = range_crosscheck.cross_check(affected, convert_affected(adp_entries, assigner))
     from cveFeed import range_corrections
     affected, _corrected = range_corrections.apply(meta.get("cveId"), affected)  # a sourced correction of a too-narrow bound
     from cveFeed.models import _feed_time
