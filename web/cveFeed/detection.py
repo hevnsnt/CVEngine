@@ -437,7 +437,7 @@ def validate_strategy(obj):
         if isinstance(obj.get(key), list):
             obj[key] = [{k: v for k, v in c.items() if k not in ('how', 'commands')} if isinstance(c, dict) else c for c in obj[key]]
     allowed = {'summary', 'remote_checks', 'local_checks', 'prerequisites', 'false_positive_notes', 'remediation', 'safety',
-               *GUIDANCE_TEXT, *GUIDANCE_LISTS, 'scope', 'components', 'requires_features'}
+               *GUIDANCE_TEXT, *GUIDANCE_LISTS, 'scope', 'components', 'requires_features', 'precond'}
     for key in set(obj) - allowed:
         problems.append(f'unknown key {str(key)[:40]!r} dropped')
     if obj.get('safety', 'read_only') != 'read_only':
@@ -469,7 +469,12 @@ def validate_strategy(obj):
     features = _requires_features(obj.get('requires_features'), problems)
     if features:
         out['requires_features'] = features
-    written = out['identify'] or out['scope'] or any(out[key] for key in GUIDANCE_LISTS)
+    if obj.get('precond') is not None:  # a model's precondition rule, shape-checked here (cveFeed.precond_author); a model's answer never sets it (merge_strategies)
+        from cveFeed import precond_author
+        block = precond_author.clean_block(obj.get('precond'), problems)
+        if block is not None:
+            out['precond'] = block
+    written = out['identify'] or out['scope'] or any(out[key] for key in GUIDANCE_LISTS) or out.get('precond')
     if not out['remote_checks'] and not out['local_checks'] and not written:
         return None, problems + ['no usable check or guidance']
     return out, problems
@@ -932,7 +937,8 @@ def merge_strategies(base, extra):
     """``base`` with the checks of ``extra`` whose ids it lacks, keeping each list within MAX_CHECKS. For the written guidance, ``extra``
     wins where it has something and ``base`` fills the rest."""
     if not base:
-        return extra
+        # a model's answer never brings a precondition rule into a record (the rule store alone writes one)
+        return {k: v for k, v in extra.items() if k != 'precond'} if isinstance(extra, dict) else extra
     if not extra:
         return base
     merged = dict(base)
@@ -949,7 +955,18 @@ def merge_strategies(base, extra):
     merged.pop('requires_features', None)
     if base.get('requires_features'):
         merged['requires_features'] = base['requires_features']
+    # the precondition rule (cveFeed.precond_author) is the record's own, set once by the rule store: kept from ``base`` only
+    merged.pop('precond', None)
+    if base.get('precond'):
+        merged['precond'] = base['precond']
     return merged
+
+
+def keep_precond(strategy, old):
+    """``strategy`` with the precondition rule of the record it replaces (``old``): a rewrite from the rules keeps a model's rule."""
+    if isinstance(old, dict) and old.get('precond') and isinstance(strategy, dict):
+        return {**strategy, 'precond': old['precond']}
+    return strategy
 
 
 # --- what the strategy means: rendering and the validation profile -----------------------------------------------------------

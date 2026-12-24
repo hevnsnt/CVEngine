@@ -93,7 +93,7 @@ def refresh_rules(batch=None):
                 'local_checks': [c for c in old.get('local_checks', []) if c['id'].startswith(AI_ID_PREFIX)]} if old else None
         # the model's words are kept even when it wrote no check of its own (guidance and scope only)
         merged = detection.merge_strategies(fresh, kept) if kept and (row.source == 'ai' or kept['remote_checks'] or kept['local_checks']) else fresh
-        merged = detection.finalize(merged, row.cve_entry.cvss_vector)
+        merged = detection.finalize(detection.keep_precond(merged, old), row.cve_entry.cvss_vector)
         fields = {'strategy': merged or {}, 'rules_at': now, 'updated_at': now}
         if row.source == 'rules':
             fields['schema_version'] = detection.SCHEMA_VERSION  # the rules' part was just written by the current rules
@@ -134,7 +134,7 @@ def regenerate_rules_records(batch=RULES_BATCH, seconds=60):
                                                                             'local_checks': [c for c in old.get('local_checks', [])
                                                                                              if c['id'].startswith(AI_ID_PREFIX)]}),
                                            row.cve_entry.cvss_vector)
-            strategy = {**fresh, 'revision_note': RULES_NOTE} if fresh else {}
+            strategy = detection.keep_precond({**fresh, 'revision_note': RULES_NOTE} if fresh else {}, old)
             # a record a person or the model took over meanwhile is left alone (and not counted)
             done += CVEDetection.objects.filter(pk=row.pk, source='rules').update(strategy=strategy, rules_at=now, updated_at=now,
                                                                                  schema_version=detection.SCHEMA_VERSION)
@@ -208,7 +208,7 @@ def _refresh_library_record(row):
         merged = detection.merge_strategies(fresh, kept)  # the model's words and checks stand; the rules' checks are the rules'
     else:
         merged = {**fresh, 'revision_note': LIBRARY_NOTE}
-    merged = detection.finalize(merged, cve.cvss_vector)
+    merged = detection.finalize(detection.keep_precond(merged, old), cve.cvss_vector)
     same_checks = rules_ids(old) == rules_ids(fresh) and [c.get('how') for c in old.get('remote_checks', [])] == \
         [c.get('how') for c in merged.get('remote_checks', [])]
     if same_checks and (model_wrote or old.get('confirm_steps') == merged.get('confirm_steps')):
@@ -309,7 +309,7 @@ def user_parts(cve, current=None, guidance=''):
             'public_exploit': bool(cve.exploit_db), 'affected': affected, 'references': [r for r in refs if r]}
     if not current and not guidance:
         return [{'text': 'Write the detection record for this CVE.'}, {'fence': 'CVE', 'data': info}]
-    held = {k: v for k, v in (current or {}).items() if k not in ('validation', 'safety')}
+    held = {k: v for k, v in (current or {}).items() if k not in ('validation', 'safety', 'precond')}
     for key in ('remote_checks', 'local_checks'):  # the rendered commands are the app's, not part of what the model revises
         held[key] = [{k: v for k, v in c.items() if k not in detection.RENDERED_KEYS} for c in held.get(key, [])]
     parts = [{'text': 'Revise the detection record for this CVE.'}, {'fence': 'CVE', 'data': info}, {'fence': 'CURRENT_RECORD', 'data': held}]
@@ -434,7 +434,8 @@ def _apply_answer(row, strategy, problems, model, hash_):
     before = triage.strategy_key(row.strategy, row.source)
     base = _without_ai_checks(row.strategy or None)
     merged = detection.finalize(detection.merge_strategies(base if base and (base['remote_checks'] or base['local_checks']
-                                                                             or base.get('summary')) else None, _prefix_ids(strategy)), cve.cvss_vector)
+                                                                             or base.get('summary') or base.get('precond')) else None,
+                                                           _prefix_ids(strategy)), cve.cvss_vector)
     written = CVEDetection.objects.filter(pk=row.pk).exclude(source='manual').update(
         strategy=merged, source='ai', ai_model=model[:128], ai_problems=problems[:10], ai_failures=0, ai_retry_at=None,
         ai_input_hash=hash_, schema_version=detection.SCHEMA_VERSION, updated_at=timezone.now())
@@ -476,7 +477,11 @@ def _job_model(job):
 
 
 def job_answer(job, text):
-    """The model's detection record arrived: validated with ``detection.parse_ai_strategy`` and stored as before."""
+    """The model's detection record arrived: validated with ``detection.parse_ai_strategy`` and stored as before. A precondition question
+    (``context.precond``) is answered by cveFeed.precond_author."""
+    if job.context.get('precond'):
+        from cveFeed import precond_author
+        return precond_author.job_answer(job, text)
     row = CVEDetection.objects.select_related('cve_entry').filter(pk=job.context.get('record')).first()
     if row is None or row.source == 'manual':
         return None
@@ -501,6 +506,9 @@ def job_answer(job, text):
 def job_failure(job, category, detail):
     """A failed ask (the container already made its one retry of a cut-off reply): counted on the record, which is asked again only after a
     growing wait and gives up after ``AI_MAX_FAILURES``, so a CVE the model cannot write stops costing calls. The record says when."""
+    if job.context.get('precond'):
+        from cveFeed import precond_author
+        return precond_author.job_failure(job, category, detail)
     row = CVEDetection.objects.filter(pk=job.context.get('record')).first()
     if row is None:
         return
@@ -585,9 +593,11 @@ def mark_changed_for_revision(limit=200):
 def author_pending(ai=False):
     """The periodic authoring pass: the rules' records first, then (``ai``) the day's share of model questions, queued."""
     out = {'rules': author_rules(), 'refreshed': refresh_rules(), 'regenerated': regenerate_rules_records(),
-           'libraries': refresh_client_library_records(), 'ai': 0, 'revisions_queued': 0}
+           'libraries': refresh_client_library_records(), 'ai': 0, 'precond': 0, 'revisions_queued': 0}
     if ai:
         out['revisions_queued'] = mark_changed_for_revision()
+        from cveFeed import precond_author
+        out['precond'] = precond_author.author_precond()  # its own quarter of the day's questions, before the rest of the budget is spent
         out['ai'] = author_with_ai()
     return out
 
