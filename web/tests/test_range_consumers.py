@@ -158,6 +158,14 @@ class ConsumerTests(SimpleTestCase):
         self.assertJoined(check['params']['ranges'])
         self.assertIn({'fixed': '7.4.17'}, check['params']['ranges'])
 
+    def test_the_rules_detection_strategy_reads_a_build_named_in_parentheses(self):
+        # CVE-2026-158912 (Mitel): with its bound dropped the second branch read as "10 and every later release"
+        from cveFeed import detection
+        strategy = detection.rules_strategy(FakeCVE([{'vendor': 'Mitel', 'product': 'MiCollab', 'ranges': [
+            {'introduced': '0', 'fixed': '9.8 SP3 FP2 (9.8.3.203)'}, {'introduced': '10', 'fixed': '10.2 SP1 FP2 (10.2.1.205)'}]}]), [])
+        check = next(c for c in strategy['remote_checks'] if c['kind'] == 'version_banner')
+        self.assertEqual(check['params']['ranges'], [{'fixed': '9.8.3.203'}, {'introduced': '10', 'fixed': '10.2.1.205'}])
+
     def test_the_agent_api_cve_context(self):
         from agentapi import services
         from cveFeed.models import CVEEntry

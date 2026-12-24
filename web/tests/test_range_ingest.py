@@ -873,6 +873,14 @@ class BareVersionShapeTests(SimpleTestCase):
         self.assertEqual(self.ranges('tokio', aff('= 1.54.0')), [('1.54.0', '1.54.0')])  # GitHub's "=" (cve.now drops it)
         self.assertEqual(self.ranges('Slurm', [{'version': '25.05.0', 'lessThan': '25.05.9', 'status': 'affected'}]), [('25.05.0', '25.05.9')])
 
+    def test_a_bound_that_names_its_build_in_parentheses_is_that_build(self):
+        # the CVE List record of CVE-2026-146888 (Mitel): read as "through 10.3", the affected 10.3.0.18 was left out
+        converted = intel.convert_affected([{'vendor': 'Mitel', 'product': 'MiCollab', 'versions': [
+            {'version': '0', 'lessThan': '10.3 HF1 (10.3.0.105)', 'status': 'affected', 'versionType': 'custom'}]}])
+        self.assertEqual([(r.get('introduced'), r.get('fixed'), r.get('lastAffected')) for r in converted[0]['ranges']], [(None, '10.3.0.105', None)])
+        self.assertEqual(self.ranges('MiCollab', [{'version': '10.0', 'lessThanOrEqual': '10.3 (10.3.0.18)', 'status': 'affected'}]),
+                         [('10.0', '10.3.0.18')])
+
     def test_what_is_not_sound_is_left_unbounded(self):
         aff = lambda *texts: [{'version': t, 'status': 'affected'} for t in texts]  # noqa: E731
         self.assertIsNone(self.ranges('Restaurant_IMS', aff('922ff6d208278282e7c8e36d70d9ae356adec9fe')))  # a commit

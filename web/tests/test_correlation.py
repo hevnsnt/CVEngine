@@ -316,6 +316,34 @@ class TestParseVersion(unittest.TestCase):
         cve = FakeCVE(40, [{"vendor": "apache", "product": "log4j", "ranges": [log4j]}], kev=True)
         self.assertEqual(_hits([cve], "log4j", "2.0-beta9"), [(40, True, 0.95)])
 
+    def test_a_release_with_its_build_in_parentheses_is_read_as_the_build(self):
+        # Mitel names a release and then the build it is: "10.3 HF1 (10.3.0.105)". Read as 10.3 the bound left 10.3.0.18 out of the range
+        for text, build in (("10.3 HF1 (10.3.0.105)", (10, 3, 0, 105)), ("10.3 (10.3.0.18)", (10, 3, 0, 18)),
+                            ("9.8 SP3 FP2 (9.8.3.203)", (9, 8, 3, 203)), ("v10.2 SP1 FP2 (10.2.1.205)", (10, 2, 1, 205))):
+            self.assertEqual(parse_version(text, strict=True), build, text)
+            self.assertEqual(parse_version(text), build, text)
+
+    def test_parentheses_that_do_not_hold_a_build_of_that_release_change_nothing(self):
+        for text, version in (("10.3 HF1", (10, 3)), ("10.3 HF1 (4.5.6)", (10, 3)), ("10.3 (2024.10.3)", (10, 3)), ("10.3 (10.3)", (10, 3)),
+                              ("10.3 (10.30.1)", (10, 3)), ("1.2 (Ubuntu 1.2.3)", (1, 2)), ("10.3 (10.3.0.18) and later", (10, 3))):
+            self.assertEqual(parse_version(text, strict=True), version, text)
+        self.assertIsNone(parse_version("15.2(4)M7", strict=True))  # a Cisco build is still never a bound
+        self.assertEqual(parse_version("9.16(4)18").text, "9.16(4)18")
+
+    def test_the_micollab_records_hold_the_builds_their_advisories_list(self):
+        def in_range(version, *ranges):
+            cve = FakeCVE(44, [{"vendor": "Mitel", "product": "MiCollab", "ranges": list(ranges)}])
+            return _hits([cve], "Micollab", version)[0][1]
+        hotfix = {"introduced": "0", "fixed": "10.3 HF1 (10.3.0.105)"}  # CVE-2026-146888, MISA-2026-0015
+        for version, expected in (("10.2.0.27", True), ("10.3.0.18", True), ("10.3.0.104", True), ("10.3.0.105", False), ("10.4.0.1", False)):
+            self.assertIs(in_range(version, hotfix), expected, version)
+        through = {"introduced": "0", "lastAffected": "10.3 (10.3.0.18)"}  # CVE-2026-133275
+        for version, expected in (("10.3.0.18", True), ("10.3.0.105", False)):
+            self.assertIs(in_range(version, through), expected, version)
+        lines = ({"introduced": "0", "fixed": "9.8 SP3 FP2 (9.8.3.203)"}, {"introduced": "10", "fixed": "10.2 SP1 FP2 (10.2.1.205)"})  # CVE-2026-158912
+        for version, expected in (("9.8.3.202", True), ("9.8.3.203", False), ("10.2.1.204", True), ("10.2.1.205", False)):
+            self.assertIs(in_range(version, *lines), expected, version)
+
     def test_git_ranges_and_hash_bounds_are_unknown_not_in_range(self):
         self.assertIsNone(version_in_range((3, 1), {"type": "GIT", "introduced": "0", "fixed": "3f2a1b9c0d4e5f60718293a4b5c6d7e8f9012345"}))
         self.assertIsNone(version_in_range((3, 1), {"introduced": "0", "fixed": "3f2a1b9c0d4e5f60718293a4b5c6d7e8f9012345"}))

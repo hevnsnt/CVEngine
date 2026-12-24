@@ -7,7 +7,8 @@ runners-up and the certificate are read here against ``data/network_identities.j
 for one of them is read the same way. Each is an identity reading (``cveFeed.identity_readings``: no version, outcome ``hidden``, never a
 technology) under ``vsrc:nmap`` (``source_versions.nmap_readings``): shown, searched (``tech:fortios``, ``component:fortios``, ``os:fortios``),
 a lead for the version source reads (``version_sources.host_products``: the edge build reads of FortiOS and PAN-OS) and for correlation
-(``collect_leads``: a product seen without a version is a lead for the targeted checks, never a match).
+(``collect_leads``: a product seen without a version is a lead for the targeted checks, never a match). A vendor-built product Recog names from a
+banner the host sent also carries its KEV and critical CVEs as likely rows, version unknown (``likely_product``); an OS guess or a certificate never does.
 
 An OS guess counts only where it can be believed (``os_detection.guess_believed``) and, for a runner-up, at 85% accuracy or more.
 """
@@ -124,20 +125,44 @@ def products(sub):
     return [(row.product, '') for row in products_rows(sub)]
 
 
-def collect_leads(subdomain, product_index, cve_by_id, rows, scan_history=None, min_confidence=0.0, leads=None):
+def collect_leads(subdomain, product_index, cve_by_id, rows, scan_history=None, min_confidence=0.0, leads=None, unversioned=None):
     """The identity readings of ``subdomain`` as correlation's unversioned products: each a lead (``correlation._record_matches`` with no version:
-    the CVEs it could be about), never a match. Returns 0 (no match is made)."""
-    if leads is None:
-        return 0
+    the CVEs it could be about), never a match. A product Recog names (``likely_product``) is also given to ``unversioned``, for the likely rows
+    ``correlation._unversioned_rows`` makes. Returns 0 (no match is made)."""
     from cveFeed.correlation import _MIN_TOKEN, _norm, _record_matches
     for row in products_rows(subdomain):
+        likely = unversioned if likely_product(row) else None
+        if leads is None and likely is None:
+            continue
         token = _norm(row.product)
         if len(token) < _MIN_TOKEN:
             continue
         ev = row.evidence if isinstance(row.evidence, dict) else {}
         _record_matches(subdomain, row.product, '', token, 'tech', product_index, cve_by_id, min_confidence, scan_history, rows,
-                        cpe=(ev.get('cpe') or '')[:255], leads=leads)
+                        cpe=(ev.get('cpe') or '')[:255], leads=leads, unversioned=likely,
+                        evidence={'source': 'recog', 'port': row.port, 'said': str(ev.get('said') or '')[:300]} if likely is not None else None)
     return 0
+
+
+def likely_product(row):
+    """Whether an identity reading may give likely rows: Recog read it in a banner the host itself sent, and it is a vendor-built product
+    (``match_policy.unversioned_product``). An OS guess, a certificate or a template's identity stays a lead."""
+    from cveFeed import match_policy, source_versions
+    return row.probe == source_versions.RECOG_PROBE and match_policy.unversioned_product(row.product)
+
+
+def likely_host_ids(base_qs, product_index):
+    """The ids of the Subdomain rows of ``base_qs`` with a ``likely_product`` reading that ``product_index`` knows
+    (``correlation.candidate_subdomains``): such a host may carry no technology and no port product at all."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed import match_policy, source_versions
+    from cveFeed.correlation import _MIN_TOKEN, _index_hit, _norm
+    from cveFeed.models import ProbeObservation
+    readings = ProbeObservation.objects.filter(probe=source_versions.RECOG_PROBE, kind='version', outcome='hidden', version='')
+    products = [name for name in readings.values_list('product', flat=True).distinct()
+                if match_policy.unversioned_product(name) and len(_norm(name)) >= _MIN_TOKEN and _index_hit(_norm(name), product_index)]
+    return base_qs.filter(Exists(readings.filter(project_id=OuterRef('target_domain__project_id'), host=OuterRef('name'), product__in=products))).values('id')
 
 
 def products_rows(sub):
