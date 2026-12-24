@@ -375,9 +375,14 @@ class QueryCeilings(TestCase):
 
     def count(self, call):
         from cvengine.celery import app
+        from cveFeed import snapshot_cache
         cache.clear()
         # no worker answers in a test: the status pages would wait out each ping's timeout; they count the same statements with none answering
-        with steady_caches(), mock.patch.object(app.control, 'inspect', return_value=_NoWorkers()):
+        # The snapshots' clock is pinned at the start of the measure: a snapshot the warm-up stored (the graph's version token lives 5 s) must
+        # still be fresh when the measured call reads it, however long the warm-up took on a slow runner. Otherwise the measured call recomputes
+        # the token (eight aggregates, 18 statements for the graph on CI) for a payload that did not change.
+        with steady_caches(), mock.patch.object(app.control, 'inspect', return_value=_NoWorkers()), \
+                mock.patch.object(snapshot_cache, '_now', return_value=time.time()):
             self.read(call())  # warm: the snapshots, the per-process lists and the first-use lookups are not what is measured
             # A token's last_used_at is stamped at most once a minute (agentapi.auth.stamp_last_used): when that minute ran out between the warm call
             # and the measured one, the measured call counted the stamp's UPDATE too, a statement that depends on the clock and not on the route

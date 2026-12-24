@@ -965,6 +965,21 @@ def correlate_refreshed_cves(seconds=RECORRELATE_SECONDS, batch=RECORRELATE_BATC
     return {'correlated': done, 'left': left, 'asked': asked}
 
 
+NVD_CROSSCHECK_SECONDS = 3000  # one weekly run stops asking NVD after this long; the cached records let the next week carry on
+
+
+@app.task(name='crosscheck_nvd_ranges', bind=False, queue='cve_feed_queue', time_limit=3600, soft_time_limit=3300)
+def crosscheck_nvd_ranges(seconds=NVD_CROSSCHECK_SECONDS):
+    """Weekly: widen the stored CVE ranges that have a match from NVD's CPE applicability (``manage.py crosscheck_nvd --apply``,
+    cveFeed.range_crosscheck, issue 1161). Each changed CVE is marked for re-correlation and the re-correlation run is queued. The walk stops
+    at ``seconds`` (``done`` False), so a run never reaches the time limit; the next week reads the records already cached."""
+    from cveFeed import range_crosscheck
+    result = range_crosscheck.backfill(apply=True, deadline=time.monotonic() + max(1, int(seconds)))
+    if result['cves']:
+        correlate_refreshed_cves.delay()
+    return {'widened': len(result['cves']), 'failed': len(result['failed']), 'done': result['done']}
+
+
 NEW_CORRELATE_MAX = 2000  # new CVEs one run matches against the inventory (a run of the coverage walk creates up to 1,500)
 NEW_CORRELATE_CHUNK = 200
 
