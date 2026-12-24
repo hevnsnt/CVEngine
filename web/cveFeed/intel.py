@@ -1533,8 +1533,12 @@ def entry_from_cve5(doc, intel):
     cvss, vector, severity = _metric([cna, *adps])
     assigner = meta.get("assignerShortName") or ""
     affected = convert_affected(cna.get("affected"), assigner)
+    adp_entries = [a for adp in adps for a in adp.get("affected") or []]
     if not any(item["ranges"] or item.get("builds") for item in affected):  # CISA's ADP enrichment often carries the CPE ranges the CNA left out
-        affected += convert_affected([a for adp in adps for a in adp.get("affected") or []], assigner)
+        affected += convert_affected(adp_entries, assigner)
+    else:  # a wider single range in the ADP widens a narrow CNA range (cveFeed.range_crosscheck, issue 1161)
+        from cveFeed import range_crosscheck
+        affected, _notes = range_crosscheck.cross_check(affected, convert_affected(adp_entries, assigner))
     from cveFeed import range_corrections
     affected, _corrected = range_corrections.apply(meta.get("cveId"), affected)  # a sourced correction of a too-narrow bound
     from cveFeed.models import _feed_time

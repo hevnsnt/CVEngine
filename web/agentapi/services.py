@@ -6015,7 +6015,7 @@ def _triage_brief(t):
     from cveFeed import triage as triage_lib
     if t is None:
         return {'classification': '', 'status': 'untracked', 'validation_status': 'none', 'overridden': False, 'severity_adjust': 0,
-                'first_seen': None, 'last_seen': None}
+                'hard_evidence': [], 'first_seen': None, 'last_seen': None}
     v = t.verdict
     validation_status = ('observed' if t.validation_status == 'clean' and t.validation_steps and
                          all(step.get('result') in ('observed', 'reaffirmed') for step in t.validation_steps)
@@ -6025,6 +6025,7 @@ def _triage_brief(t):
     return {'classification': t.classification, 'status': t.status, 'validation_status': validation_status,
             'overridden': triage_lib.overridden(v, t),
             'severity_adjust': triage_lib.shown_severity_adjust(v, t),
+            'hard_evidence': list(t.hard_evidence or []),  # the same facts as the detail's ai.hard_evidence, read from the row the list already holds
             'first_seen': _iso(t.first_seen), 'last_seen': _iso(t.last_seen)}
 
 
