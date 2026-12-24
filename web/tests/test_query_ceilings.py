@@ -75,7 +75,7 @@ DISPATCH = {
     'settings/factory_reset': (200, 15), 'settings/resources': (200, 8), 'settings/config_maxxing': (200, 8),
     'settings/scan_concurrency': (200, 12), 'settings/tunables': (200, 18), 'settings/autotune': (200, 18),
     'settings/autotune/decisions': (200, 9), 'settings/updates': (200, 22), 'settings/scanner_plan': (200, 17),
-    'settings/keys': (200, 9), 'settings/notifications': (200, 9), 'settings/email': (200, 9),
+    'settings/keys': (200, 9), 'settings/cve-now': (200, 9), 'settings/notifications': (200, 9), 'settings/email': (200, 9),
     'settings/proxy': (200, 9), 'settings/reports': (200, 9), 'settings/tailscale': (200, 10),
     'settings/openvas': (200, 44), 'settings/openvas/projects/(?P<project_id>\\d+)/queue': (200, 288), 'settings/ip_allowlist': (200, 10), 'settings/ip_bans': (200, 10),
     'admin/users': (200, 14), 'admin/orgs': (200, 16), 'admin/orgs/(?P<org_id>\\d+)/api-keys': (200, 10),

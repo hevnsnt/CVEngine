@@ -88,3 +88,14 @@ class CveNowKeyTests(TestCase):
 		self.assertEqual(self.client.get(URL).status_code, 403)
 		self.assertEqual(self.put({'api_key': KEY}).status_code, 403)
 		self.assertFalse(CveNowSettings.objects.exists())
+
+
+class CveNowAgentTests(TestCase):
+	def test_an_agent_may_remove_the_key_but_never_store_one(self):
+		from agentapi import settings_bridge as bridge
+		self.assertIn('cve_now', bridge.ENTRIES)
+		self.assertIn('cve_now', bridge.AGENT_CANNOT_STORE_KEYS)
+		self.assertTrue(bridge._only_clears({'clear': True}))
+		self.assertFalse(bridge._only_clears({'api_key': KEY}))
+		self.assertFalse(bridge._only_clears({'clear': True, 'api_key': KEY}))
+		self.assertIn(('cve_now', 'clear'), bridge.AGENT_MAY_SWITCH_ON)
