@@ -25,7 +25,9 @@ def cve(cve_id='CVE-2099-71001', affected=None, kev=True, cvss=9.8, exploit=Fals
 
 class GateTests(SimpleTestCase):
     def test_products(self):
-        for name in ('BIG-IP', 'F5 BIG-IP', 'FortiGate', 'Microsoft Exchange smtpd', 'Exchange', 'Atlassian Confluence', 'IIS'):
+        for name in ('BIG-IP', 'F5 BIG-IP', 'FortiGate', 'Microsoft Exchange smtpd', 'Exchange', 'Atlassian Confluence', 'IIS',
+                     # labels the panel templates and Recog store without the vendor
+                     'Micollab', 'Email Security Gateway', 'Barracuda Email Security Gateway', 'Adaptive Security Appliance Software'):
             self.assertTrue(match_policy.unversioned_product(name), name)
         for name in ('nginx', 'Apache httpd', 'PHP', 'OpenSSH', '', 'jQuery'):
             self.assertFalse(match_policy.unversioned_product(name), name)
@@ -79,6 +81,22 @@ class RowTests(Fixture, TestCase):
         self.assertIn('check the installed update against the advisory', why)
         self.assertEqual(correlation.invalid_identity_reason(match), '')  # the name check never closes it
         self.assertEqual(match_policy.closable(CVEMatch.objects.filter(pk=match.pk)).count(), 0)  # nor does the no-version sweep
+
+    def test_a_label_stored_without_its_vendor_gives_the_vendors_likely_row(self):
+        libraesva = cve('CVE-2099-71010', affected=[{'vendor': 'Libraesva', 'product': 'Email Security Gateway', 'ranges': [{'introduced': '4.5', 'fixed': '5.0.31'}]}])
+        records = (
+            ('Micollab', {'vendor': 'Mitel', 'product': 'MiCollab', 'ranges': [{'introduced': '0', 'fixed': '10.3 HF1 (10.3.0.105)'}]}),
+            ('Email Security Gateway', {'vendor': 'Barracuda Networks', 'product': 'Email Security Gateway (ESG)', 'ranges': [{'introduced': '0', 'fixed': '9.4.0.033'}]}),
+            ('Adaptive Security Appliance Software', {'vendor': 'Cisco', 'product': 'Cisco Secure Firewall Adaptive Security Appliance (ASA) Software',
+                                                      'ranges': [], 'versions': ['9.16.1']}),
+        )
+        rows = [cve(f'CVE-2099-7101{n}', affected=[entry]) for n, (_label, entry) in enumerate(records, 1)]
+        for n, ((label, _entry), row) in enumerate(zip(records, rows)):
+            with self.subTest(label=label):
+                scan, _sub = self.edge(name=f'edge{n}.example.test', address=f'203.0.113.{70 + n}', techs=(label,))
+                got = self.correlate(scan)
+                self.assertEqual([(m.cve_entry_id, m.source, m.version_in_range, m.matched_version) for m in got], [(row.pk, 'product', None, '')])
+                self.assertNotIn(libraesva.pk, [m.cve_entry_id for m in got])
 
     def test_a_critical_cve_with_no_exploit_is_listed_but_stays_ice(self):
         row = cve(kev=False, cvss=9.8)

@@ -494,9 +494,11 @@ def parse_ai_strategy(text):
 # --- the rules author ------------------------------------------------------------------------------------------------------
 
 def _range_params(rng):
+    from cveFeed.correlation import named_build
     out = {}
     for src, dst in (('introduced', 'introduced'), ('fixed', 'fixed'), ('lastAffected', 'last_affected'), ('last_affected', 'last_affected')):
         value = rng.get(src)
+        value = named_build(value) or value  # "10.3 HF1 (10.3.0.105)" is build 10.3.0.105
         if isinstance(value, str) and _VERSION.match(value) and value not in ('0', '0.0', '0.0.0'):
             out[dst] = value
     return out

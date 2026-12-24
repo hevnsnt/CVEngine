@@ -665,8 +665,11 @@ _LEADING = re.compile(r"^([0-9][0-9A-Za-z._+~:-]*)\s+\S")
 
 def _bound(value):
     """``(version, exact)`` for a range bound, or ``(None, False)`` ("*", "unspecified", "n/a", a product name). "Ver2.20" is
-    2.20; "8.00 Update 5" is 8.00, not exact: the text after the number is a finer release than a version can say."""
+    2.20; "10.3 HF1 (10.3.0.105)" is the build it names; "8.00 Update 5" is 8.00, not exact: the text after the number is a finer release
+    than a version can say."""
+    from cveFeed.correlation import named_build
     value = _PREFIX.sub("", str(value or "").strip())
+    value = named_build(value) or value
     if _VERSIONISH.match(value):
         return value, True
     found = _LEADING.match(value)
