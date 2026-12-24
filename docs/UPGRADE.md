@@ -8,6 +8,24 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.4.1 to 1.5.4.2
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application and the AI reviewer and restarts them, and pulls the PostgreSQL image and rebuilds on the Python and Alpine base images whose pinned digests moved;
+- runs three migrations after a database dump, `cveFeed` 0214, 0215 and 0216. They add settings, a table and a weekly schedule, and rewrite no existing finding.
+- keeps the built-in scanner on Sentinel v1.5.1, the same pin as 1.5.4.1.
+
+**What changes for you after the update.**
+
+- **Some matches close on the operating system.** A CVE whose record names one operating system closes on a host cvENGINE is confident runs another. A host behind a CDN or WAF, or with a low-confidence guess, is left open.
+- **Review policies are empty.** Prompts are unchanged until you write one.
+- **Model-written preconditions close nothing by default.** Set `CVENGINE_PRECOND_SECOND_MODEL` to a second model to let an agreed rule close a match. The questions count in the daily AI budget.
+- **A weekly NVD range check runs.** It sends only CVE IDs to NVD. `CVENGINE_NVD_API_KEY` is optional.
+- **Duplicate findings made before this release** are folded by `manage.py dedupe_findings --apply`.
+
+A rollback to 1.5.4.1 needs no migration undone: it ignores the new tables and columns. Set **Settings, Updates** to Manual first, then build v1.5.4.1 from its tag. Matches closed by the new rules stay closed until reopened.
+
 ## Upgrading from 1.5.4 to 1.5.4.1
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
