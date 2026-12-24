@@ -7,7 +7,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from cveFeed import correlation, intel, os_detection, platform_precond, service_features, tasks
+from cveFeed import correlation, host_context, intel, os_detection, platform_precond, service_features, tasks
 from cveFeed.models import CVEEntry, CVEMatch, Triage
 from dashboard.models import Org, Project
 from startScan.models import IpAddress, Subdomain
@@ -79,6 +79,29 @@ class AssessTests(SimpleTestCase):
         self.assertIsNone(platform_precond.assess([], [], 'linux', 'OS guess: Linux', True))
 
 
+class EdgeTests(SimpleTestCase):
+    """A host behind a CDN, WAF or shared edge: its OS guess is the edge's, so it is unknown and never closes a match."""
+
+    def host(self, accuracy=96):
+        ip = SimpleNamespace(os_guess='Linux 5.x', os_accuracy=accuracy, fingerprint={}, reverse_pointer='')
+        return SimpleNamespace(pk=1, is_cdn=True, cname='d111111abcdef8.cloudfront.net', name='www.example.com',
+                               ip_addresses=SimpleNamespace(all=lambda: [ip]))
+
+    def test_a_cdn_fronted_host_is_not_closed_on_the_edge_linux_guess(self):
+        cve = SimpleNamespace(affected=[{'vendor': 'Microsoft', 'product': 'IIS', 'platforms': ['Windows'], 'versions': []}])
+        with mock.patch.object(os_detection, 'unreliable', return_value=False), \
+                mock.patch.object(host_context, 'edge_for', return_value={'fronted': True, 'verified': True, 'providers': ['cloudfront'], 'basis': []}):
+            state, _items = platform_precond.states(cve, self.host())
+        self.assertEqual(state, 'unknown')
+
+    def test_the_same_guess_on_an_unfronted_host_still_rules_the_host_out(self):
+        cve = SimpleNamespace(affected=[{'vendor': 'Microsoft', 'product': 'IIS', 'platforms': ['Windows'], 'versions': []}])
+        with mock.patch.object(os_detection, 'unreliable', return_value=False), \
+                mock.patch.object(host_context, 'edge_for', return_value={'fronted': False, 'verified': False, 'providers': [], 'basis': []}):
+            state, _items = platform_precond.states(cve, self.host())
+        self.assertEqual(state, 'ruled_out')
+
+
 class ConvertAffectedTests(SimpleTestCase):
     def test_the_three_fields_are_kept(self):
         item = intel.convert_affected([{'vendor': 'Example', 'product': 'example-server', 'platforms': ['Windows'],
@@ -101,6 +124,11 @@ class ConvertAffectedTests(SimpleTestCase):
 
 
 class HostTests(SimpleTestCase):
+    def setUp(self):  # these tests read the guesses; the edge reading is EdgeTests' (a bare host has no edge to read)
+        patcher = mock.patch.object(host_context, 'edge_for', return_value={'fronted': False, 'verified': False, 'providers': [], 'basis': []})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def ip(self, guess, accuracy, fingerprint=None):
         return SimpleNamespace(os_guess=guess, os_accuracy=accuracy, fingerprint=fingerprint or {})
 
@@ -239,3 +267,28 @@ class MatchTests(TestCase):
         kept = service_features._keep_platform(match, {'http2': {'state': 'unknown'}})
         self.assertEqual(kept['platform']['state'], 'ruled_out')
         self.assertIn('http2', kept)
+
+    def test_a_cdn_fronted_host_is_not_closed_on_the_edge_guess(self):
+        Subdomain.objects.filter(pk=self.sub.pk).update(cname='d111111abcdef8.cloudfront.net', is_cdn=True)
+        self.sub = Subdomain.objects.get(pk=self.sub.pk)
+        self.assertEqual(correlation.invalid_identity_reason(self.match()), '')
+
+    def test_a_closure_on_a_host_that_becomes_fronted_reopens_on_the_sweep(self):
+        match = self.match()
+        self.assertEqual(tasks.reconcile_invalid_correlations(limit=100)['closed'], 1)
+        Subdomain.objects.filter(pk=self.sub.pk).update(cname='d111111abcdef8.cloudfront.net', is_cdn=True)
+        self.assertEqual(tasks.reconcile_invalid_correlations(limit=100)['reopened'], 1)
+        self.assertEqual(self.fresh(match).ai_verdict, '')
+
+    def test_reopen_rewrites_the_stored_platform_state_and_keeps_the_other_preconditions(self):
+        match = self.match()
+        match.evidence = {'source': 'tech', 'preconditions': {
+            'platform': {'state': 'ruled_out', 'detail': 'OS guess: Linux 5.x', 'why': 'x', 'boost': 0.0},
+            'http2': {'state': 'exposed'}}}
+        match.save(update_fields=['evidence'])
+        self.assertTrue(correlation.close_invalid_correlation(self.fresh(match), correlation.invalid_identity_reason(self.fresh(match))))
+        self.set_accuracy(70)
+        self.assertTrue(platform_precond.reopen(self.fresh(match)))
+        pre = (self.fresh(match).evidence or {}).get('preconditions', {})
+        self.assertEqual(pre.get('platform', {}).get('state'), 'unknown')
+        self.assertEqual(pre.get('http2'), {'state': 'exposed'})

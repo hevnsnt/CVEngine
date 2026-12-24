@@ -369,6 +369,13 @@ class ClosureTests(TestCase):
         precond_author.store(self.cve, WINDOWS_RULE, require_second=False)
         self.assertEqual(self.fresh(match).ai_verdict, '')
 
+    def test_an_operating_system_rule_never_closes_an_edge_fronted_host_on_the_edge_guess(self):
+        match = self.match()
+        Subdomain.objects.filter(pk=self.sub.pk).update(cname='d111111abcdef8.cloudfront.net', is_cdn=True)  # the Linux guess is the edge's
+        self.sub = Subdomain.objects.get(pk=self.sub.pk)
+        precond_author.store(self.cve, WINDOWS_RULE, require_second=False)
+        self.assertEqual(self.fresh(match).ai_verdict, '')
+
     def test_an_operating_system_rule_that_cannot_close_never_closes(self):
         match = self.match()
         precond_author.store(self.cve, WINDOWS_RULE)

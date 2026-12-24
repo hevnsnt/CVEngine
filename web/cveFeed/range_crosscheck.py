@@ -139,9 +139,9 @@ def cross_check(affected, adp_affected, source="CVE List V5 ADP container"):
 
 # ----------------------------------------------------------------------------- NVD phase
 
-def nvd_ranges(record):
-    """``{product: [range]}`` from an NVD CVE 2.0 record: the vulnerable application CPE matches that carry a version range. A match
-    with versionStartExcluding is skipped (it has no exact bound), and an open-below match with no start is kept only as it is read."""
+def _nvd_index(record):
+    """``{product: [(vendor, range)]}`` from an NVD CVE 2.0 record, the vendor being the CPE's own (lower case). Same reading as
+    ``nvd_ranges``."""
     out = {}
     if not isinstance(record, dict):
         return out
@@ -168,8 +168,45 @@ def nvd_ranges(record):
                     continue
                 key = re.sub(r"[^a-z0-9]", "", parts[4].lower())
                 bucket = out.setdefault(key, [])
-                if rng not in bucket:
-                    bucket.append(rng)
+                if not any(v == parts[3].lower() and r == rng for v, r in bucket):
+                    bucket.append((parts[3].lower(), rng))
+    return out
+
+
+def nvd_ranges(record):
+    """``{product: [range]}`` from an NVD CVE 2.0 record: the vulnerable application CPE matches that carry a version range, whatever
+    their vendor (``apply_nvd`` checks the vendor itself). A match with versionStartExcluding is skipped (it has no exact bound), and an
+    open-below match with no start is kept only as it is read."""
+    return {product: [rng for _vendor, rng in found] for product, found in _nvd_index(record).items()}
+
+
+def _candidates(index, block):
+    """The NVD ranges that describe the block's product by the block's own vendor, as ``cross_check`` compares vendors: a CPE of another
+    vendor, whatever its product name, describes another product. A block that names no vendor takes the product's ranges of any vendor."""
+    bv = str(block.get("vendor") or "").strip().lower()
+    out = []
+    for vendor, rng in index.get(_product(block), []):
+        if bv and vendor != bv:
+            continue
+        if rng not in out:
+            out.append(rng)
+    return out
+
+
+def _unwiden(ranges, notes):
+    """The ranges as they were before the NVD phase widened them: each recorded change undone (newest first), a branch it added removed."""
+    out = [dict(r) for r in ranges]
+    for note in reversed(notes):
+        field = note.get("field")
+        if field == "branch":
+            added = note.get("range")
+            if isinstance(added, dict) and added in out:
+                out.remove(added)
+        elif field == "introduced" or field in UPPER_KEYS:
+            for r in out:
+                if r.get(field) == note.get("to"):
+                    r[field] = note.get("from")
+                    break
     return out
 
 
@@ -199,28 +236,29 @@ def widen_per_branch(cna_ranges, nvd_range_list, source="NVD CPE applicability")
 
 
 def apply_nvd(affected, record, source="NVD CPE applicability"):
-    """``(affected, changed)``: every block whose product NVD's record names widened per branch. Each changed block carries ``nvd_ranges``
-    (its notes, kept once). Blocks with no product match, and blocks with several ranges that NVD does not describe, are left as they were."""
-    by_product = nvd_ranges(record)
-    if not by_product or not isinstance(affected, list):
+    """``(affected, changed)``: every block whose product and vendor NVD's record names widened per branch. Each changed block carries
+    ``nvd_ranges`` (the notes of the widening that stands). A widening already stored is recomputed from the block's ranges before the NVD
+    phase: one that the record no longer supports by the block's vendor lapses (a foreign vendor's same-named product, stored before the
+    vendor check, is undone). Blocks with no NVD match, and blocks with several ranges that NVD does not describe, are left as they were."""
+    if not isinstance(affected, list):
         return affected, 0
+    index = _nvd_index(record)
     out, changed = [], 0
     for block in affected:
         if _unfit(block) or not block["ranges"]:
             out.append(block)
             continue
-        nvd = by_product.get(_product(block))
-        if not nvd:
+        had = [n for n in (block.get("nvd_ranges") or []) if isinstance(n, dict)]
+        base = _unwiden(block["ranges"], had) if had else [dict(r) for r in block["ranges"]]
+        candidates = _candidates(index, block)
+        ranges, notes = widen_per_branch(base, candidates, source) if candidates else (base, [])
+        if ranges == block["ranges"]:  # the widening that stands is the one already stored (its notes are provenance)
             out.append(block)
             continue
-        ranges, notes = widen_per_branch(block["ranges"], nvd, source)
-        if not notes:
-            out.append(block)
-            continue
-        kept = list(block.get("nvd_ranges") or [])
-        kept += [n for n in notes if n not in kept]
-        out.append({**block, "ranges": ranges, "nvd_ranges": kept})
-        changed += len(notes)
+        lapsed = [n for n in had if n not in notes]
+        changed += max(1, len([n for n in notes if n not in had]) + len(lapsed))
+        fixed = {k: v for k, v in block.items() if k != "nvd_ranges"}
+        out.append({**fixed, "ranges": ranges, **({"nvd_ranges": notes} if notes else {})})
     return out, changed
 
 

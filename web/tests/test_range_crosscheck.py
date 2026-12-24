@@ -147,6 +147,28 @@ class NvdCrossCheckTests(SimpleTestCase):
         self.assertEqual(again, out)  # idempotent
         self.assertEqual(more, 0)
 
+    def test_another_vendors_same_named_product_never_widens(self):
+        cna = [block('Widget', rng('8.1.5', fixed='8.1.29'))]  # vendor Acme
+        other = {'configurations': [{'nodes': [{'cpeMatch': [
+            {'vulnerable': True, 'criteria': 'cpe:2.3:a:otherco:widget:*:*:*:*:*:*:*:*', 'versionStartIncluding': '1.0', 'versionEndExcluding': '2.0'}]}]}]}
+        out, changed = range_crosscheck.apply_nvd(cna, other)
+        self.assertEqual(changed, 0)
+        self.assertEqual(out, cna)
+
+    def test_a_widening_stored_from_another_vendor_lapses(self):
+        stored = [{**block('Widget', rng('8.1', fixed='8.1.31')), 'nvd_ranges': [
+            {'field': 'introduced', 'from': '8.1.5', 'to': '8.1', 'line': '8.1', 'source': 'NVD CPE applicability'},
+            {'field': 'fixed', 'from': '8.1.29', 'to': '8.1.31', 'line': '8.1', 'source': 'NVD CPE applicability'}]}]
+        out, changed = range_crosscheck.apply_nvd(stored, {'configurations': [{'nodes': [{'cpeMatch': [
+            {'vulnerable': True, 'criteria': 'cpe:2.3:a:otherco:widget:*:*:*:*:*:*:*:*', 'versionStartIncluding': '8.1', 'versionEndExcluding': '8.1.31'}]}]}]})
+        self.assertGreater(changed, 0)
+        self.assertEqual(out, [block('Widget', rng('8.1.5', fixed='8.1.29'))])  # back to the CNA's own range, no provenance left
+
+    def test_the_stored_acme_widening_stands_and_is_not_applied_twice(self):
+        out, _changed = range_crosscheck.apply_nvd([block('Widget', rng('8.1.5', fixed='8.1.29'))], NVD)
+        again, changed = range_crosscheck.apply_nvd(out, NVD)
+        self.assertEqual((again, changed), (out, 0))
+
     def test_fetch_nvd_sends_only_the_id_and_caches_the_record(self):
         seen = []
 
