@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **The list rows carry the facts the triage floor came from (issue 1158).** The `triage` object on the list rows (`vulnerabilities`, `matches`, `routes`, `hygiene`, `work`, `triage`) now has `hard_evidence`, the same list as the finding detail's `ai.hard_evidence`, read from the row the list already holds (no extra query). A client can apply its own rules across a list, for example never act on a row whose floor came from a template match, without one request per finding. An untriaged row carries `[]`.
+
 ### Fixed
 
 - **A reused scanner finding moves onto the new scan instead of leaving a duplicate open row (issue 1157).** When a Nuclei pass skipped a host that another scan had covered inside the window, each finding was copied onto the new scan and the earlier row stayed open, so every reuse added one more open copy. The newest row of each finding now moves onto the new scan with its status, history, links, comments and AI triage, a closed finding stays closed, and two matchers of one template on one URL stay two findings. Copies made before this fix are folded by `manage.py dedupe_findings --apply`.
