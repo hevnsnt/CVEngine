@@ -9,9 +9,9 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from agentapi import services
-from cveFeed import correlation, emergency_rule, match_explain, match_policy, report_threats, threat, triage
-from cveFeed.models import CVEEntry, CVEMatch
-from startScan.models import Subdomain
+from cveFeed import correlation, emergency_rule, match_explain, match_policy, report_threats, source_versions, threat, triage, version_sources
+from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation
+from startScan.models import Port, Subdomain
 from tests.test_version_sources import VersionFixture
 
 BIGIP = [{'vendor': 'F5', 'product': 'BIG-IP', 'ranges': [{'type': 'SEMVER', 'introduced': '17.1.0', 'fixed': '17.1.2'}]}]
@@ -97,6 +97,53 @@ class RowTests(Fixture, TestCase):
                 got = self.correlate(scan)
                 self.assertEqual([(m.cve_entry_id, m.source, m.version_in_range, m.matched_version) for m in got], [(row.pk, 'product', None, '')])
                 self.assertNotIn(libraesva.pk, [m.cve_entry_id for m in got])
+
+    BARRACUDA = [{'vendor': 'Barracuda Networks', 'product': 'Email Security Gateway (ESG)', 'ranges': [{'introduced': '0', 'fixed': '9.4.0.033'}]}]
+    BARRACUDA_BANNER = '220 mail.example.test ESMTP (0a8d40ef45300cc1bd0f16ced5c9e6f1)'
+
+    def banner_host(self, banner, techs=()):
+        """A host whose only sign of the product is the SMTP banner its port row stores, read as a scan reads it."""
+        scan, sub = self.edge(name='mail.example.test', techs=techs, ports=((25, 'smtp', '', ''),))
+        Port.objects.filter(number=25, service_name='smtp').update(banner=banner)
+        sub = Subdomain.objects.get(pk=sub.pk)
+        version_sources.refresh_host(sub)
+        return scan, sub
+
+    def test_a_product_only_recog_names_from_a_banner_gives_a_likely_row(self):
+        row = cve(affected=self.BARRACUDA)  # CVE-2026-151754
+        scan, sub = self.banner_host(self.BARRACUDA_BANNER)
+        self.assertEqual(sub.technologies.count(), 0)  # an identity, never a technology
+        match, = self.correlate(scan)
+        self.assertEqual((match.cve_entry_id, match.source, match.version_in_range, match.matched_version), (row.pk, 'product', None, ''))
+        ev = match.evidence
+        self.assertTrue(ev['product_unversioned'] and ev['patch_level_unknown'])
+        self.assertEqual((ev['seen_as'], ev['source'], ev['port']), ('Email Security Gateway', 'recog', 25))
+        self.assertIn('SMTP banner: 220 mail.example.test ESMTP', ev['said'])
+        self.assertEqual(correlation.invalid_identity_reason(match), '')
+        self.assertTrue(match_policy.version_unknown(match))
+
+    def test_the_recog_likely_row_closes_when_the_banner_goes(self):
+        cve(affected=self.BARRACUDA)
+        scan, sub = self.banner_host(self.BARRACUDA_BANNER)
+        self.assertEqual(len(self.correlate(scan)), 1)
+        Port.objects.filter(number=25).update(banner='')
+        version_sources.refresh_host(Subdomain.objects.get(pk=sub.pk))
+        self.assertEqual(self.correlate(scan), [])
+
+    def test_a_version_read_on_the_host_decides_over_the_recog_name(self):
+        cve(affected=self.BARRACUDA)
+        scan, _sub = self.banner_host(self.BARRACUDA_BANNER, techs=('Email Security Gateway:9.5.0',))
+        self.assertEqual(self.correlate(scan), [])
+
+    def test_a_packaged_product_or_another_identity_source_gives_no_likely_row(self):
+        cve(affected=[{'vendor': 'Exim', 'product': 'Exim', 'ranges': [{'introduced': '0', 'fixed': '4.98'}]}])
+        cve('CVE-2099-71002', affected=[{'vendor': 'Fortinet', 'product': 'FortiGate', 'ranges': [{'introduced': '7.0', 'fixed': '7.2.6'}]}])
+        scan, sub = self.edge(name='mail.example.test', techs=('BIG-IP',))
+        for probe, product in ((source_versions.RECOG_PROBE, 'exim'), (source_versions.NMAP_PROBE, 'FortiGate')):  # nmap's: an OS guess or certificate
+            ProbeObservation.objects.create(project=self.project, domain=sub.target_domain, host=sub.name, probe=probe, port=25, kind='version',
+                                            product=product, outcome='hidden')
+        cve('CVE-2099-71003')  # BIG-IP: the host is correlated
+        self.assertEqual([m.cve_entry.cve_id for m in self.correlate(scan)], ['CVE-2099-71003'])
 
     def test_a_critical_cve_with_no_exploit_is_listed_but_stays_ice(self):
         row = cve(kev=False, cvss=9.8)
