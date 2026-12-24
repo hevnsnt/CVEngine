@@ -1,5 +1,5 @@
 """Platform preconditions (issue 1160): a CVE List record's platforms, modules and CPEs kept by ``intel.convert_affected``, folded into operating
-system families, and read against the host's nmap guess. Only a confident mismatch closes a match, and the closure reopens when the reading
+system families, and read against the host's OS guess. Only a confident mismatch closes a match, and the closure reopens when the reading
 changes."""
 from types import SimpleNamespace
 from unittest import mock
@@ -46,12 +46,12 @@ class StatementTests(SimpleTestCase):
     def test_a_record_naming_two_families_restricts_nothing(self):
         found = platform_precond.statement({'platforms': ['Windows', 'Linux']})
         self.assertEqual((found['families'], found['restricted']), ([], False))
-        self.assertIsNone(platform_precond.assess(found['families'], [], 'linux', 'nmap guess: Linux', True))
+        self.assertIsNone(platform_precond.assess(found['families'], [], 'linux', 'OS guess: Linux', True))
 
     def test_an_architecture_only_record_restricts_nothing(self):
         found = platform_precond.statement({'platforms': ['x86_64']})
         self.assertEqual((found['families'], found['restricted']), ([], False))
-        self.assertIsNone(platform_precond.assess([], [], 'linux', 'nmap guess: Linux', True))
+        self.assertIsNone(platform_precond.assess([], [], 'linux', 'OS guess: Linux', True))
 
     def test_an_unknown_platform_next_to_a_known_one_restricts_nothing(self):
         self.assertEqual(platform_precond.statement({'platforms': ['Windows', 'Appliance firmware']})['families'], [])
@@ -62,21 +62,21 @@ class StatementTests(SimpleTestCase):
 
 class AssessTests(SimpleTestCase):
     def test_a_confident_mismatch_rules_the_host_out(self):
-        item = platform_precond.assess(['windows'], [], 'linux', 'nmap guess: Linux 5.x', True)
+        item = platform_precond.assess(['windows'], [], 'linux', 'OS guess: Linux 5.x', True)
         self.assertEqual(item['state'], 'ruled_out')
 
     def test_the_named_family_exposes_the_host(self):
-        self.assertEqual(platform_precond.assess(['windows'], [], 'windows', 'nmap guess: Windows', True)['state'], 'exposed')
+        self.assertEqual(platform_precond.assess(['windows'], [], 'windows', 'OS guess: Windows', True)['state'], 'exposed')
 
     def test_an_unknown_or_low_confidence_host_is_unknown(self):
         self.assertEqual(platform_precond.assess(['windows'], [], '', '', False)['state'], 'unknown')
-        self.assertEqual(platform_precond.assess(['windows'], [], 'linux', 'nmap guess: Linux', False)['state'], 'unknown')
+        self.assertEqual(platform_precond.assess(['windows'], [], 'linux', 'OS guess: Linux', False)['state'], 'unknown')
 
     def test_a_modules_only_record_is_unknown_never_closed(self):
-        self.assertEqual(platform_precond.assess([], ['Auth'], 'linux', 'nmap guess: Linux', True)['state'], 'unknown')
+        self.assertEqual(platform_precond.assess([], ['Auth'], 'linux', 'OS guess: Linux', True)['state'], 'unknown')
 
     def test_no_platform_and_no_module_is_no_precondition(self):
-        self.assertIsNone(platform_precond.assess([], [], 'linux', 'nmap guess: Linux', True))
+        self.assertIsNone(platform_precond.assess([], [], 'linux', 'OS guess: Linux', True))
 
 
 class ConvertAffectedTests(SimpleTestCase):
@@ -200,7 +200,7 @@ class MatchTests(TestCase):
 
     def test_evidence_states_what_the_host_says_without_a_boost(self):
         self.assertEqual(platform_precond.evidence_for(self.cve, self.sub), {'platform': {
-            'state': 'ruled_out', 'detail': 'nmap guess: Linux 5.x',
+            'state': 'ruled_out', 'detail': 'OS guess: Linux 5.x',
             'why': 'the advisory names Windows only, and the host runs Linux', 'boost': 0.0}})
         self.set_accuracy(70)
         self.assertEqual(platform_precond.evidence_for(self.cve, self.sub)['platform']['state'], 'unknown')

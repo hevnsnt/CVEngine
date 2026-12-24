@@ -1610,9 +1610,11 @@ def reconcile_invalid_correlations(limit=50):
         if batch:
             cursor.last_pk = batch[-1].pk
         cursor.save(update_fields=['last_pk', 'updated_at'])
-    if closed or reopened:
-        logger.info('reconcile_invalid_correlations closed %d and reopened %d of %d matches: %s', closed, reopened, len(batch),
+    if closed:
+        logger.info('reconcile_invalid_correlations closed %d of %d matches: %s', closed, len(batch),
                     ', '.join(f'{kind} {count}' for kind, count in sorted(by_reason.items())))
+    if reopened:
+        logger.info('reconcile_invalid_correlations reopened %d of %d matches: an operating system closure no longer holds', reopened, len(batch))
     library = reconcile_library_provenance()
     return {'reviewed': len(batch), 'closed': closed, 'reopened': reopened, 'closed_by_reason': by_reason, 'last_match_id': cursor.last_pk,
             'library': library}

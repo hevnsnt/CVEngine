@@ -18,7 +18,7 @@ and ``close_invalid_correlation``). Closing is conservative by construction:
 - An architecture on its own (``x86_64``, ``all``) restricts nothing.
 - Every affected entry of the CVE must be ruled out for the closure to hold. An entry with no platform fields applies on every system.
 - Android folds into the Linux family (a Linux kernel), and macOS, iOS, iPadOS, tvOS and watchOS are not folded: an iOS host is unknown, since
-  nmap cannot always tell it from macOS and the scanner reads both as Darwin.
+  a guess cannot always tell it from macOS, and the scanner reads both as Darwin.
 - The host's guess must come from a reading that can be believed (``os_detection.guess_believed``), at an accuracy of ``CONFIDENT`` or
   more, on every address the host has, and all of them must name the same family.
 
@@ -28,7 +28,7 @@ never changes the confidence of a match, so a closed or reopened match keeps its
 """
 import re
 
-CONFIDENT = 90  # the lowest nmap OS accuracy (percent) that rules a host out: a guess at 96 does, a guess at 70 does not
+CONFIDENT = 90  # the lowest OS guess accuracy (percent) that rules a host out: a guess at 96 does, a guess at 70 does not
 CLOSED = 'Closed automatically: platform not affected'  # the lead of a platform closure (correlation.PLATFORM_CLOSED)
 AUTOMATIC_MODEL = 'deterministic-correlation'  # what correlation.close_invalid_correlation writes
 STATES = ('exposed', 'ruled_out', 'unknown')
@@ -151,7 +151,7 @@ def assess(required, modules, host_family, host_detail, confident):
 
 
 def host_os(sub):
-    """``(family, detail, confident)`` of the host's operating system from the nmap guesses its addresses carry: ``('', '', False)`` when
+    """``(family, detail, confident)`` of the host's operating system from the OS guesses its addresses carry: ``('', '', False)`` when
     no guess can be believed, when the guesses name more than one family, or when one of them names none. Memoized on the Subdomain."""
     from cveFeed import os_detection
     memo = getattr(sub, '__dict__', {}).get('_platform_os') if sub is not None else None
@@ -169,7 +169,7 @@ def host_os(sub):
             family = families.pop()
             detail = '; '.join(sorted({str(text)[:80] for _f, text, _a in guesses}))[:200]
             confident = all(acc is not None and acc >= CONFIDENT for _f, _t, acc in guesses)
-            out = (family, f'nmap guess: {detail}' if detail else '', confident)
+            out = (family, f'OS guess: {detail}' if detail else '', confident)
     if sub is not None:
         sub.__dict__['_platform_os'] = out
     return out
