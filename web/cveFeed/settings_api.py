@@ -1362,12 +1362,13 @@ MODEL_NAME = re.compile(r'^[A-Za-z0-9._:/@+-]{0,100}$')
 
 def reviewer_get(request):
     from agentapi import builtin_reviewer
-    from cveFeed import ai_jobs, host_review, reviewer
+    from cveFeed import ai_jobs, host_review, review_policy, reviewer
     from dashboard.models import Project
     row, provider = reviewer.settings_row(), reviewer.provider_row()
     out = {'enabled': row.enabled, 'env_enabled': reviewer.env_enabled(), 'review_model': row.review_model, 'ops_model': row.ops_model,
            'auto_close': row.auto_close, 'review_daily_max': row.review_daily_max, 'ops_hours': reviewer.ops_hours(row),
            'template_validation_enabled': row.template_validation_enabled,
+           'review_policy': row.review_policy, 'review_policy_hash': review_policy.text_hash(row.review_policy), 'review_policy_max': ai_prompts.POLICY_MAX,
            'host_review_enabled': row.host_review_enabled, 'host_review_auto_close': row.host_review_auto_close, 'host_review_daily_max': row.host_review_daily_max,
            'host_review_auto_per_project_day': row.host_review_auto_per_project_day, 'host_reviews_today': host_review.reviews_today(),
            'host_review_projects': [{'slug': p.slug, 'name': p.name, 'mode': mode} for p, mode in host_review.modes_of(Project.objects.order_by('name')[:500])],
@@ -1429,6 +1430,19 @@ def reviewer_put(request):
             raise SettingsError(403, 'AI-written checks are validated with AI calls the provider bills, and then run on hosts: only a person switches that on, in Settings in the web interface')
         row.template_validation_enabled = data['template_validation_enabled']
         fields.append('template_validation_enabled')
+    if 'review_policy' in data:  # the server's review policy (issue 1159): a person writes it; an agent is refused, whatever the text
+        if via_agent:
+            raise SettingsError(403, 'the AI review policy is written by a person, in Settings > AI reviewer in the web interface; an agent may not change it')
+        from cveFeed import review_policy
+        try:
+            text = review_policy.validate(data['review_policy'])
+        except ValueError as exc:
+            raise SettingsError(400, str(exc)) from exc
+        if via_agent and text != row.review_policy:
+            raise SettingsError(403, 'the AI review policy is written by a person, in Settings > AI reviewer in the web interface; an agent may not change it')
+        previous = review_policy.text_hash(row.review_policy)
+        row.review_policy = text
+        fields.append('review_policy')
     if 'host_review_auto_close' in data:
         if not isinstance(data['host_review_auto_close'], bool):
             raise SettingsError(400, 'host_review_auto_close must be true or false')
@@ -1475,7 +1489,11 @@ def reviewer_put(request):
             row.updated_by = request.user
         row.save(update_fields=fields + (['updated_by'] if by_person else []) + ['updated_at'])
         from cveFeed.admin_api import audit
-        audit(request.user, 'settings.reviewer', 'AI reviewer settings', fields=fields)
+        audit(request.user, 'settings.reviewer', 'AI reviewer settings', fields=[f for f in fields if f != 'review_policy'])
+        if 'review_policy' in fields:  # the new text's hash, never the text: the record says which policy a verdict was reached under
+            from cveFeed import review_policy
+            audit(request.user, 'settings.review_policy', 'server review policy', layer='server', policy_hash=review_policy.text_hash(row.review_policy),
+                  previous_hash=previous, length=len(row.review_policy))
     return reviewer_get(request)
 
 

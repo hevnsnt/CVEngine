@@ -189,7 +189,7 @@ class QueryCountTests(KeysetFixture):
         self.assertEqual(len(picked), 1)
         self.assertEqual(_heat_sorts(queries.captured_queries), 1)
         ours = [q for q in queries.captured_queries if 'cveFeed_tunablesettings' not in q['sql']]  # the heat thresholds, read once a process
-        self.assertEqual(len(ours), 3)  # the page, its host fingerprints, its reviews
+        self.assertEqual(len(ours), 4)  # the page, its host fingerprints, its reviews, and the project's review policy (one read, cached; issue 1159)
 
 
 class ProjectListTests(KeysetFixture):
