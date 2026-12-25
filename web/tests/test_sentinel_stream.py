@@ -265,7 +265,7 @@ class TargetTests(StreamBase):
         self.assertEqual((target['presets'], target['require_flags'], target['force']), (['subdomain-enum', 'web', 'web-screenshots'], [], True))
         self.assertEqual((target['exclude_modules'], target['api_keys'], target['timeout_seconds']), (['trufflehog', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']], False, 3600))
         # trufflehog not allowed: the module is out, the downloaders still feed the inventory
-        self.assertEqual(target['modules'], ['dnsbrute', 'waf_bypass', 'git_clone', 'gitdumper', 'docker_pull', 'dockerhub', 'fingerprintx'])
+        self.assertEqual(target['modules'], ['dnsbrute', 'waf_bypass', 'git_clone', 'docker_pull', 'dockerhub', 'fingerprintx'])
         self.assertIn('trufflehog', stream.bbot_target(self.da, 'standard', 3600, trufflehog=True)['modules'])
         self.assertEqual(target['scope']['exclusions'], [{'host': 'vpn.a.example', 'subtree': True}])
         self.assertEqual(target['scope']['deny_ranges'], ['10.9.0.0/16'])

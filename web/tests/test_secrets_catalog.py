@@ -7,7 +7,7 @@ from django.test import SimpleTestCase
 
 from cveFeed import secrets_catalog as catalog
 
-RULE_IDS = Path(__file__).with_name('fixtures') / 'kingfisher_rule_ids.txt'  # every rule ID of the pinned Kingfisher 2.19.1 rule bundle
+RULE_IDS = Path(__file__).with_name('fixtures') / 'kingfisher_rule_ids.txt'  # every rule ID of the rule bundle of every reviewed Kingfisher version
 
 
 def jwt(claims):
@@ -45,7 +45,7 @@ class MappingTests(SimpleTestCase):
         for odd in ('', None, '???', 'x' * 500):
             self.assertFalse(catalog.classify(odd).catalogued)
 
-    def test_every_rule_of_the_pinned_bundle_maps_without_a_crash(self):
+    def test_every_rule_of_the_reviewed_bundles_maps_without_a_crash(self):
         """docs/SECRETS-PLAN.md 8.1: a rule is known or uncatalogued, never an error. The uncatalogued ones are listed as a warning only."""
         ids = RULE_IDS.read_text().split()
         self.assertGreater(len(ids), 400)

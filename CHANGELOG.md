@@ -2,6 +2,26 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.5 (2026-12-25)
+
+### Highlights
+
+- **A check for the exploited FortiWeb flaw.** The built-in scanner can now carry single reviewed upstream templates between releases, and the first one finds CVE-2026-142383 (Fortinet FortiWeb), on CISA KEV since 2026-12-16.
+- **Newer secret scanning.** Kingfisher 2.25.0 is reviewed and accepted, so found credentials are still checked with their provider's read-only validator. Update the server before the Sentinels.
+- **Newer scan tools.** bbot 3.1.1, TruffleHog 3.101.0, sshamble 0.5.2, python-gvm 27.12.0, Chromium 161 for screenshots and Go 1.27.5.
+- **Current dependencies.** Markdown, pypdf, the AI reviewer's Anthropic SDK and the CI test tools are at their newest releases.
+
+### Changed
+
+- **Python packages and CI tools brought to their newest releases.** Markdown 3.11.5 and pypdf 7.4.2 in the server image; the AI reviewer's Anthropic SDK 2.25.0 with the packages it pulls in (httpx2 and httpcore2 2.18.2, jiter 0.21.0, opentelemetry-api 1.46.2); and the CI test pin Playwright 1.66.1. Django stays on 6.0.11, its newest 6.0 release: Django 6.1 cannot be installed beside django-celery-beat 2.9.0, the newest release of that package, which requires Django below 6.1.
+
+### Sentinel
+
+- **The built-in scanner and the server's scanner library pin Sentinel v1.5.2** (`a04c11d`, result contract 15, unchanged; was v1.5.1 at `39af8c4`). The image can now carry single upstream nuclei templates that were reviewed between releases, listed with their hash in the template index. The first is CVE-2026-142383 (Fortinet FortiWeb, on CISA KEV since 2026-12-16), which also runs under the read-only policy. It changes nothing on the device, but it sends the authentication bypass itself to read a status page, and it goes to every host the run selects.
+- **Newer tools in that image**: Kingfisher 2.25.0 (was 2.20.0), bbot 3.1.1, TruffleHog 3.101.0, sshamble 0.5.2, Playwright 1.66.1 with Chromium 161, python-gvm 27.12.0 and Go 1.27.5.
+- **Outcomes from Kingfisher 2.25.0 are accepted.** Its validation code and rules were reviewed, and the allow-list now holds a hash of each reviewed validator per Kingfisher version. 2.19.1 and 2.20.0 stay accepted, so a Sentinel that has not updated yet keeps validating. Update the server before the Sentinels: an older server drops the outcomes of 2.25.0.
+- **Discovery no longer asks for bbot's `gitdumper` module**, which bbot 3.1.1 removed. An exposed `.git` folder on a site is still reported, but it is no longer downloaded and searched for secrets. Public code repositories still are (`git_clone`).
+
 ## v1.5.4.2 (2026-12-24)
 
 ### Highlights

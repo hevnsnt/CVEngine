@@ -328,7 +328,7 @@ class TrufflehogBountyTests(TestCase):
 		target = self.run_with('')
 		self.assertTrue(target['trufflehog'])
 		self.assertNotIn('trufflehog', target['exclude_modules'])
-		for module in ('trufflehog', 'git_clone', 'gitdumper', 'docker_pull', 'dockerhub'):
+		for module in ('trufflehog', 'git_clone', 'docker_pull', 'dockerhub'):
 			self.assertIn(module, target['modules'], module)
 
 	def test_the_operator_can_turn_it_off(self):

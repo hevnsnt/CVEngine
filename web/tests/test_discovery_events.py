@@ -15,7 +15,7 @@ class ModesTests(unittest.TestCase):
         self.assertEqual(DEFAULT_MODE, 'standard')
         self.assertEqual(MODES['standard']['presets'], ('subdomain-enum', 'web', 'web-screenshots'))  # screenshots in the default mode
         self.assertEqual(MODES['standard']['args'], ['--force'])  # no required "safe" flag: it would drop dnsbrute
-        for module in ('dnsbrute', 'waf_bypass', 'trufflehog', 'git_clone', 'gitdumper', 'docker_pull', 'dockerhub', 'fingerprintx'):
+        for module in ('dnsbrute', 'waf_bypass', 'trufflehog', 'git_clone', 'docker_pull', 'dockerhub', 'fingerprintx'):
             self.assertIn(module, MODES['standard']['modules'], module)
         # the presets' modules that are not flagged safe stay out by name
         self.assertEqual(set(MODES['standard']['exclude']), {'dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker'})
