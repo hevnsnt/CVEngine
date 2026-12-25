@@ -6,7 +6,7 @@ amqp==5.4.2
 billiard==4.3.2
 vine==5.1.0
 discord-webhook==1.4.1
-Django==6.0.11
+Django==6.0.11  # 6.1 waits for django-celery-beat: its newest release (2.9.0) requires Django<6.1, so 6.1.x cannot be installed beside it
 django-ace==1.44.0
 django-celery-beat==2.9.0
 django-login-required-middleware==0.9.0
@@ -16,7 +16,7 @@ django-timezone-field==7.2.2
 djangorestframework==3.18.3
 gunicorn==27.0.1
 gevent==26.9.0
-Markdown==3.11.4
+Markdown==3.11.5
 Pillow>=13.0.0,<14
 PyYAML==6.0.5
 PySocks==1.7.1
@@ -28,7 +28,7 @@ validators==0.36.0
 watchdog==7.1.1
 whatportis==0.8  # 0.8.2 pins requests==2.25.1, which cannot be installed beside requests 2.34
 weasyprint==70.0
-pypdf==7.4.0  # stamps the page numbers on a long report rendered in parts (cveFeed/report_render.py) and reads report text back in the tests; pure Python, BSD-3-Clause
+pypdf==7.4.2  # stamps the page numbers on a long report rendered in parts (cveFeed/report_render.py) and reads report text back in the tests; pure Python, BSD-3-Clause
 xmltodict==1.1.1
 django-environ==0.14.0
 dnspython==2.9.2
