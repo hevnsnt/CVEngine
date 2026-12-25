@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 # standard (the default): subdomain enumeration, the quick web preset and front-page screenshots, plus by name (``modules``, the scanner's -m):
 #   dnsbrute (the subdomain brute force, at the Sentinel's capped DNS rate: hosts no passive source or certificate log knows);
 #   waf_bypass (an origin server that answers for a site behind a CDN or WAF; it tries only the addresses in-scope names resolve to);
-#   trufflehog and what feeds it (git_clone, gitdumper, docker_pull and dockerhub download the code repositories and container images discovery
+#   trufflehog and what feeds it (git_clone, docker_pull and dockerhub download the code repositories and container images discovery
 #   finds; trufflehog checks them, and every page fetched, for secrets and confirms each with its issuer);
 #   fingerprintx (names the service on a port that is not a web port).
 # The presets' modules that are not flagged safe are left out by name (``exclude``): dnsbrute_mutations, iis_shortnames, ipneighbor and
@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 # discovery, takeover checks...) plus waf_bypass and fingerprintx. It is active: it sends traffic to the target, so it is only for targets you are
 # authorized to test. There is no "allow deadly modules" flag; --force only skips the scanner's own precondition warnings.
 # Every mode runs every baddns check (the Sentinel sets that), and a keyed module runs in every mode once its key is stored.
-TRUFFLEHOG_FEEDERS = ('git_clone', 'gitdumper', 'docker_pull', 'dockerhub')
+TRUFFLEHOG_FEEDERS = ('git_clone', 'docker_pull', 'dockerhub')
 MODES = {
     'passive': {'presets': ('subdomain-enum',), 'args': ['-rf', 'passive']},
     'standard': {'presets': ('subdomain-enum', 'web', 'web-screenshots'), 'args': ['--force'],

@@ -26,9 +26,11 @@ class AllowListShapeTests(SimpleTestCase):
             self.assertRegex(bundle, r'^[0-9a-f]{64}$', version)
         self.assertEqual(set(data['reviewed_changes']) - set(data['kingfisher_versions']), set(), 'a change note names a reviewed version')
         self.assertEqual(set(data['rules']), set(data['reviewed']), 'every rule on the list says what its validator calls')
-        for rule_id, digest in data['rules'].items():
+        for rule_id, digests in data['rules'].items():
             self.assertTrue(secrets_catalog.rule_id_ok(rule_id), rule_id)
-            self.assertRegex(digest, r'^[0-9a-f]{64}$', rule_id)
+            self.assertEqual(set(digests), set(data['kingfisher_versions']), f'{rule_id}: one hash for each reviewed version')
+            for version, digest in digests.items():
+                self.assertRegex(digest, r'^[0-9a-f]{64}$', (version, rule_id))
             self.assertTrue(secrets_catalog.classify(rule_id).catalogued, rule_id)
         self.assertLessEqual(len(secrets_validation.rule_ids()), 20)  # the contract's validate_rules bound
 
@@ -51,7 +53,8 @@ class VersionTests(SimpleTestCase):
     def test_more_than_one_version_is_reviewed_oldest_first(self):
         self.assertGreaterEqual(len(self.versions), 2)
         self.assertIn('2.19.1', self.versions)  # Sentinels before the 2.20.0 bump keep validating
-        self.assertIn('2.20.0', self.versions)
+        self.assertIn('2.20.0', self.versions)  # and those before the 2.25.0 bump
+        self.assertIn(secrets_validation.pinned_version(), self.versions, 'the pinned Sentinel would detect only: review its Kingfisher first')
         self.assertEqual(self.versions, sorted(self.versions, key=lambda v: tuple(map(int, v.split('.')))))
 
     def test_the_version_the_built_in_scanner_reports_is_named_when_it_was_reviewed(self):
@@ -107,11 +110,11 @@ class PinnedBundleTests(SimpleTestCase):
             self.texts[version] = ''.join(p.read_text() for p in files)
 
     def test_every_allow_listed_validator_is_the_one_that_was_reviewed(self):
-        """A changed validator leaves the list until a person reads it again: update the hash only after reviewing the new block, in every
-        reviewed version's bundle (a version whose block differs is reviewed separately, or not listed)."""
+        """A changed validator leaves the list until a person reads it again. Each reviewed version has its own hash of the block: add one only after
+        reviewing the block in that version's bundle."""
         for version, text in self.texts.items():
-            for rule_id, digest in secrets_validation.allowlist()['rules'].items():
-                self.assertEqual(secrets_validation.validator_hash(text, rule_id), digest,
+            for rule_id, digests in secrets_validation.allowlist()['rules'].items():
+                self.assertEqual(secrets_validation.validator_hash(text, rule_id), digests[version],
                                  f'{rule_id}: its validator differs in the Kingfisher {version} bundle; review it before allowing it again')
 
     def test_the_reviewed_validators_only_read(self):

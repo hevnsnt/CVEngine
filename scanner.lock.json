@@ -2,10 +2,10 @@
   "image": "ghcr.io/hevnsnt/cvengine-sentinel",
   "tag": "main",
   "floor": {
-    "commit": "39af8c4ee19369dfeb7401935224adbd9855b5ef",
-    "version": "39af8c4ee193",
+    "commit": "a04c11d4f46affdccb58a7f3aa46cde1a6445db1",
+    "version": "a04c11d4f46a",
     "contract_version": 15,
-    "digest": "sha256:3068af90ae8661c0492f2723e177847c8b64b936b22dd254981b51f17f67d01c"
+    "digest": "sha256:b7c1e6be086010d8b1cfc7122cec4026446815ca49df5cf22960ac3d9ce246d6"
   },
   "source": {
     "repository": "https://github.com/hevnsnt/cvENGINE-sentinel.git"
