@@ -2,7 +2,14 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.5 (2026-12-25)
+
+### Highlights
+
+- **A check for the exploited FortiWeb flaw.** The built-in scanner can now carry single reviewed upstream templates between releases, and the first one finds CVE-2026-142383 (Fortinet FortiWeb), on CISA KEV since 2026-12-16.
+- **Newer secret scanning.** Kingfisher 2.25.0 is reviewed and accepted, so found credentials are still checked with their provider's read-only validator. Update the server before the Sentinels.
+- **Newer scan tools.** bbot 3.1.1, TruffleHog 3.101.0, sshamble 0.5.2, python-gvm 27.12.0, Chromium 161 for screenshots and Go 1.27.5.
+- **Current dependencies.** Markdown, pypdf, the AI reviewer's Anthropic SDK and the CI test tools are at their newest releases.
 
 ### Changed
 
