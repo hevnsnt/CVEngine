@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Changed
+
+- **Python packages and CI tools brought to their newest releases.** Markdown 3.11.5 and pypdf 7.4.2 in the server image; the AI reviewer's Anthropic SDK 2.25.0 with the packages it pulls in (httpx2 and httpcore2 2.18.2, jiter 0.21.0, opentelemetry-api 1.46.2); and the CI test pin Playwright 1.66.1. Django stays on 6.0.11, its newest 6.0 release: Django 6.1 cannot be installed beside django-celery-beat 2.9.0, the newest release of that package, which requires Django below 6.1.
+
 ### Sentinel
 
 - **The built-in scanner and the server's scanner library pin Sentinel v1.5.2** (`a04c11d`, result contract 15, unchanged; was v1.5.1 at `39af8c4`). The image can now carry single upstream nuclei templates that were reviewed between releases, listed with their hash in the template index. The first is CVE-2026-142383 (Fortinet FortiWeb, on CISA KEV since 2026-12-16), which also runs under the read-only policy. It changes nothing on the device, but it sends the authentication bypass itself to read a status page, and it goes to every host the run selects.

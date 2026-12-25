@@ -247,7 +247,7 @@ jobs:
       - name: Install application dependencies and the browser
         run: |
           sed '/^psycopg2==/d' web/requirements.txt > "$RUNNER_TEMP/cvengine-ci-requirements.txt"
-          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.13 tblib==3.2.2 jsonschema==4.26.0 playwright==1.65.3
+          python -m pip install -r "$RUNNER_TEMP/cvengine-ci-requirements.txt" psycopg2-binary==2.9.13 tblib==3.2.2 jsonschema==4.26.0 playwright==1.66.1
           python -m playwright install --with-deps chromium
       - name: Migrate
         working-directory: web
