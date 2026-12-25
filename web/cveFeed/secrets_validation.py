@@ -29,7 +29,8 @@ LEDGER = 'secrets-validate'
 
 @lru_cache(maxsize=1)
 def allowlist():
-    """The reviewed allow-list: ``{'kingfisher_versions': {version: rule_bundle_sha256}, 'rules': {rule_id: sha256}, 'helpers': [rule_id]}``."""
+    """The reviewed allow-list: ``{'kingfisher_versions': {version: rule_bundle_sha256}, 'rules': {rule_id: {version: sha256}},
+    'helpers': [rule_id]}``."""
     return json.loads(ALLOWLIST_PATH.read_text())
 
 

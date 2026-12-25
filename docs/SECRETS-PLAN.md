@@ -218,10 +218,10 @@ Existing safety machinery this plan reuses:
 2. **Gates.** A project in a bug-bounty engagement **never** validates, whatever its confirmation. Program rules almost always forbid using found
    credentials, and cvENGINE cannot read a program's exceptions reliably. `Gate.refusal(project, host)` must also pass for the host where the secret was found.
 3. **Per-rule allow-list.** Only Kingfisher rule IDs whose validator is a read-only identity or metadata call are listed in
-   `web/cveFeed/data/secrets_validation_allowlist.json` as `{rule_id: sha256(validator block)}`. The same file lists each reviewed Kingfisher version
+   `web/cveFeed/data/secrets_validation_allowlist.json` as `{rule_id: {kingfisher_version: sha256(validator block)}}`. The same file lists each reviewed Kingfisher version
    with the sha256 of its rule bundle (`kingfisher_versions`) and what changed in validation from the version before (`reviewed_changes`). A CI test
    extracts the validator blocks from every reviewed version's rule bundle (`kingfisher-rule-bundle.tgz`, attested like the binary). If a hash
-   changes in any of them, the rule leaves the allow-list until a person re-reviews it. A new Kingfisher version is added here after a review of its
+   differs from the one listed for that version, the rule leaves the allow-list until a person re-reviews it. A new Kingfisher version is added here after a review of its
    release notes and its validation source diff, before the Sentinel pin moves to it; until then a Sentinel on that version detects only.
 
    Rules for the list: no POST except named identity endpoints (for example Slack `auth.test`), no billable method, no write. The first list covers AWS

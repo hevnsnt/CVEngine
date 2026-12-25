@@ -6,7 +6,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Sentinel
 
-- **The built-in scanner and the server's scanner library pin Sentinel `c86d782`** (result contract 15, unchanged; was v1.5.1 at `39af8c4`). The image can now carry single upstream nuclei templates that were reviewed between releases, listed with their hash in the template index. The first is CVE-2026-142383 (Fortinet FortiWeb, on CISA KEV since 2026-12-16), which also runs under the read-only policy. It changes nothing on the device, but it sends the authentication bypass itself to read a status page, and it goes to every host the run selects. No tool version moved.
+- **The built-in scanner and the server's scanner library pin Sentinel v1.5.2** (`a04c11d`, result contract 15, unchanged; was v1.5.1 at `39af8c4`). The image can now carry single upstream nuclei templates that were reviewed between releases, listed with their hash in the template index. The first is CVE-2026-142383 (Fortinet FortiWeb, on CISA KEV since 2026-12-16), which also runs under the read-only policy. It changes nothing on the device, but it sends the authentication bypass itself to read a status page, and it goes to every host the run selects.
+- **Newer tools in that image**: Kingfisher 2.25.0 (was 2.20.0), bbot 3.1.1, TruffleHog 3.101.0, sshamble 0.5.2, Playwright 1.66.1 with Chromium 161, python-gvm 27.12.0 and Go 1.27.5.
+- **Outcomes from Kingfisher 2.25.0 are accepted.** Its validation code and rules were reviewed, and the allow-list now holds a hash of each reviewed validator per Kingfisher version. 2.19.1 and 2.20.0 stay accepted, so a Sentinel that has not updated yet keeps validating. Update the server before the Sentinels: an older server drops the outcomes of 2.25.0.
+- **Discovery no longer asks for bbot's `gitdumper` module**, which bbot 3.1.1 removed. An exposed `.git` folder on a site is still reported, but it is no longer downloaded and searched for secrets. Public code repositories still are (`git_clone`).
 
 ## v1.5.4.2 (2026-12-24)
 

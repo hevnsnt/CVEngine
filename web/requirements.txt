@@ -38,4 +38,4 @@ packaging==26.4
 # readers this server shares with every Sentinel. Pinned to a full commit sha of the Sentinel main branch (the release tag v1.4.0 predates most kinds; a sha pin is not a version change). The
 # result contract (cvengine_scanner/contract/sentinel_contract.json) is read from this install: a contract change is a Sentinel pull request first,
 # then a pull request here that bumps this sha (docs/SENTINELS.md, "The result contract"). Bumping it is a pull request of its own.
-cvengine-scanner @ git+https://github.com/hevnsnt/cvENGINE-sentinel@c86d782d8c20ccce8b73870a07e291af5818b1c1
+cvengine-scanner @ git+https://github.com/hevnsnt/cvENGINE-sentinel@a04c11d4f46affdccb58a7f3aa46cde1a6445db1

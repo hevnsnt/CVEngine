@@ -82,7 +82,7 @@ class ModuleTests(KeysBase):
         mapped = {path.split('.')[1] for _label, _fields, mapping in creds.SERVICES.values() for path, _ in mapping}
         self.assertEqual(mapped, set(stream.KEYED_MODULE_FLAGS))
         for mode in stream.MODES:
-            self.assertEqual(stream.modules_for(stream.bbot_target(self.da, mode, 3600)), mapped, mode)  # bbot 3.1.0: all are subdomain-enum, passive, safe
+            self.assertEqual(stream.modules_for(stream.bbot_target(self.da, mode, 3600)), mapped, mode)  # bbot 3.1.1: all are subdomain-enum, passive, safe
 
     def test_a_module_the_task_does_not_run_is_sent_no_key(self):
         target = stream.bbot_target(self.da, 'standard', 3600)
