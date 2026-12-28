@@ -34,6 +34,8 @@ import os
 import sys
 import time
 
+from cvengine import memory_return
+
 logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 30
@@ -104,9 +106,11 @@ def freeze_after_load():
 
 
 def tick():
-    """One timer tick: young generations only, except every ``FULL_EVERY``th, which is a full collection of what is not frozen."""
+    """One timer tick: young generations only, except every ``FULL_EVERY``th, which is a full collection of what is not frozen. Then the free
+    pages a finished task left in the heap go back to the operating system (cvengine/memory_return.py)."""
     _state['ticks'] += 1
     took = collect_once(2 if _state['ticks'] % FULL_EVERY == 0 else YOUNG_GENERATION)
+    memory_return.release()
     publish()
     return took
 
