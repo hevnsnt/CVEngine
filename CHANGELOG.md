@@ -2,6 +2,13 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.6 (2026-12-28)
+
+### Highlights
+
+- **An idle CVE feed worker gives its memory back.** A large feed parse no longer leaves the worker holding memory, which could keep the watchdog's scan pause in place until a restart.
+- **The health document says when scanning is paused.** It reports whether the safety watchdog paused scans, why and since when.
+
 ## v1.5.5 (2026-12-25)
 
 ### Highlights

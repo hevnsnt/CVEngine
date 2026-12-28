@@ -15,6 +15,10 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.6': [
+        # CHANGELOG v1.5.6, Fixed: "**An idle CVE feed worker gives its memory back.**"
+        {'text': 'Scans no longer stay paused because a background feed worker kept its memory.', 'link': 'findings'},
+    ],
     '1.5.5': [
         # CHANGELOG v1.5.5, Sentinel: "**The built-in scanner and the server's scanner library pin Sentinel v1.5.2**" (the FortiWeb check, CVE-2026-142383)
         {'text': 'A new check finds the exploited Fortinet FortiWeb authentication bypass, which CISA lists as exploited.', 'link': 'findings'},

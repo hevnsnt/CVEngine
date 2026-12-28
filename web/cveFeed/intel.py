@@ -275,9 +275,31 @@ def parse_exploit_db(raw):
     return out
 
 
+# A JSON object read one member at a time (parse_metasploit). json.loads builds the whole tree first, several times the size of the file in
+# Python objects, at the peak of a feed run. Decoding one member at a time keeps only the member in use, so the tree never exists.
+_MEMBER_FIRST = re.compile(r'\s*"((?:[^"\\]|\\.)*)"\s*:\s*')
+_MEMBER_NEXT = re.compile(r'\s*,\s*"((?:[^"\\]|\\.)*)"\s*:\s*')
+_OBJECT_END = re.compile(r'\s*\}\s*\Z')
+
+
+def iter_members(text):
+    """``(key, value)`` of each member of the JSON object ``text``, in order. ValueError when ``text`` is not one JSON object."""
+    if not text.lstrip().startswith("{"):
+        raise ValueError("not a JSON object")
+    decoder = json.JSONDecoder()
+    pos = text.index("{") + 1
+    match = _MEMBER_FIRST.match(text, pos)
+    while match is not None:
+        value, pos = decoder.raw_decode(text, match.end())
+        yield json.loads(f'"{match.group(1)}"'), value
+        match = _MEMBER_NEXT.match(text, pos)
+    if _OBJECT_END.match(text, pos) is None:
+        raise ValueError("not a JSON object")
+
+
 def parse_metasploit(raw):
     out = {}
-    for module in (json.loads(raw) or {}).values():
+    for _, module in iter_members(raw.decode("utf-8")):
         if not isinstance(module, dict):
             continue
         for ref in module.get("references") or []:
