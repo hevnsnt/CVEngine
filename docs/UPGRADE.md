@@ -8,6 +8,22 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.4.2 to 1.5.5
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- pulls the built-in scanner image of Sentinel v1.5.2 (pinned by digest; it was v1.5.1) and recreates the scanner;
+- rebuilds the application and the AI reviewer, which carry newer Python packages, and restarts them;
+- runs no migration: the database stays as 1.5.4.2 left it (`cveFeed` 0216 is still the last one).
+
+**What changes for you after the update.**
+
+- **The FortiWeb check runs.** It looks for CVE-2026-142383 on the hosts a run selects, also under the read-only policy. It changes nothing on the device, but it sends the authentication bypass itself to read a status page.
+- **Update the server before the Sentinels.** The server now accepts the outcomes of Kingfisher 2.25.0 as well as 2.19.1 and 2.20.0. An older server drops the outcomes of a Sentinel on 2.25.0.
+- **An exposed `.git` folder is reported but no longer downloaded and searched for secrets.** bbot 3.1.1 removed its `gitdumper` module. Public code repositories are still searched.
+
+A rollback to 1.5.4.2 needs no migration undone. Set **Settings, Updates** to Manual first, then build v1.5.4.2 from its tag. The built-in scanner returns to Sentinel v1.5.1 with it, and a Sentinel left on v1.5.2 with Kingfisher 2.25.0 has its secret outcomes dropped by that server until the Sentinel is rolled back too.
+
 ## Upgrading from 1.5.4.1 to 1.5.4.2
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:

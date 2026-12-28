@@ -15,6 +15,10 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.5': [
+        # CHANGELOG v1.5.5, Sentinel: "**The built-in scanner and the server's scanner library pin Sentinel v1.5.2**" (the FortiWeb check, CVE-2026-142383)
+        {'text': 'A new check finds the exploited Fortinet FortiWeb authentication bypass, which CISA lists as exploited.', 'link': 'findings'},
+    ],
     '1.5.4.2': [
         # CHANGELOG v1.5.4.2, Added: "**An advisory's operating system now rules a host out when cvENGINE is sure of the host's system (issue 1160).**"
         {'text': 'A flaw that exists on one operating system no longer shows on a host that clearly runs another.', 'link': 'findings'},
