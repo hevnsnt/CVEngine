@@ -85,6 +85,12 @@ python3 manage.py requeue_unacked || echo "Could not return the unacknowledged b
 
 echo "Starting Celery Workers..."
 
+# glibc raises its mmap threshold each time a large block is freed (up to 32 MB), so later large buffers (a feed body, a parsed file) are carved
+# from the heap, and the heap keeps their pages once they are freed. With the threshold pinned, each large block is unmapped when it is freed and
+# its memory goes back at once. Measured on a 17 MB feed parse: 15 MB kept per parse with glibc's default, none with the pin. 128 KiB is glibc's
+# default value, so the only cost is one mapping per large block; an operator can set another value.
+export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-131072}"
+
 # Three gevent workers instead of one process per queue: every worker process loads all of Django (150-250 MB), so
 # the old fleet of ~24 idled most of the container's memory. Auto-restart on .py edits is opt-in (CELERY_AUTORELOAD=1):
 # it kills any scan in flight.
