@@ -8,6 +8,20 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.5 to 1.5.6
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application and restarts it;
+- runs no migration: the database stays as 1.5.5 left it (`cveFeed` 0216 is still the last one).
+
+**What changes for you after the update.**
+
+- **A feed worker returns its memory when it is idle,** so the watchdog's memory pause can lift without a restart.
+- **`manage.py scan_state` reports the watchdog's scan pause** for a health document.
+
+A rollback to 1.5.5 needs no migration undone. Set **Settings, Updates** to Manual first, then build v1.5.5 from its tag.
+
 ## Upgrading from 1.5.4.2 to 1.5.5
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
