@@ -67,6 +67,10 @@ Every action is followed by a check. For a host action the clock starts when the
 - **Cleared**: a `fixed` line is recorded ("Verified: ...") and the notice becomes an information line that expires after a day.
 - **Not cleared**: **one** escalation notice with the evidence and the exact next step ("The workers still do not answer. Next step: run `docker compose restart celery`, then read `docker compose logs --tail 100 celery`"), and the rule stops acting **for an hour** (no restart loops). The row turns red until the symptom goes away.
 
+## The scan state for the hosted health document
+
+`python3 manage.py scan_state` prints one JSON line, the `scans` object of a hosted server's `GET /_cvl-health` document: `{"paused": true, "pause_reason": "memory", "paused_since": "2026-12-26T09:00:00Z"}`. It is read from the watchdog's own record (rule R7) and checked against the pause itself, so only the watchdog's memory or disk pause reports `paused: true`. An operator's pause and an update's pause report `paused: false`. `pause_reason` is `memory` or `disk` (null when not paused). `schedule_hours` is not reported: the product has no maximum gap between scan tasks, so the hosted side keeps its own default.
+
 ## What you see
 
 - **Administration, Watchdog** (App Admin; the Scanners page links to it): the **Watchdog** panel: the switch, whether it is ticking, each rule in plain words with a green, amber or red edge and a word (not color alone), **What the watchdog changed** (the settings it holds that are still in force, with how to undo each) and the **last 20 actions** (when, rule, what happened).
