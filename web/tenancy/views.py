@@ -260,7 +260,9 @@ INVITE_WINDOW = 600
 def _invite_page(request, template, context=None, status=200):
     response = render(request, template, context or {}, status=status)
     response['Cache-Control'] = 'no-store'
-    response['Referrer-Policy'] = 'no-referrer'  # the address of this page carries the token
+    # The address of this page carries the token, so no other page gets it: only the origin is named. Not no-referrer: with that, Firefox sends the form with
+    # "Origin: null" and the CSRF check refuses it, so nobody on Firefox could choose a password.
+    response['Referrer-Policy'] = 'strict-origin'
     return response
 
 
