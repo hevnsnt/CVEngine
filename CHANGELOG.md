@@ -2,6 +2,12 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## Unreleased
+
+### Fixed
+
+- **The invitation page works in Firefox.** Choosing a password from an invitation or reset email failed with "Could not verify this request" in Firefox, because the page told the browser to send no origin with its form.
+
 ## v1.5.6 (2026-12-28)
 
 ### Highlights

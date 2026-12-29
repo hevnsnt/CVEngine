@@ -361,7 +361,7 @@ class LinkTests(Base):
 
     def test_the_page_is_private_and_does_not_leak_the_token(self):
         response = self.anon.get(self.url)
-        self.assertEqual(response['Referrer-Policy'], 'no-referrer')
+        self.assertEqual(response['Referrer-Policy'], 'strict-origin')  # no-referrer makes Firefox send Origin: null, which the CSRF check refuses
         self.assertIn('no-store', response['Cache-Control'])
 
     def test_choosing_a_password_signs_them_in(self):
