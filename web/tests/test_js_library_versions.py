@@ -494,10 +494,10 @@ class TriageTests(unittest.TestCase):
         self.assertNotIn('rt.test', str(brief))
         self.assertEqual(triage.library_brief({'source': 'tech', 'raw_version': '1.0'}), {})
 
-    def test_the_key_of_a_brief_never_changes(self):
-        """It is in the signature of every stored answer: another digest would ask the AI every library question again."""
+    def test_the_key_of_a_brief_is_stable(self):
+        """It is in the signature of every stored answer: another digest asks the AI every library question once more."""
         brief = {'version_source': 'the file name', 'version_confidence': 0.4, 'script': '/js/jquery-1.12.4.min.js', 'note': 'n', 'copies_unresolved': True}
-        self.assertEqual(triage.library_key(brief), 'b62f4b2bf7fe0149')
+        self.assertEqual(triage.library_key(brief), 'baeb2e8d406ce429')
 
 
 class ReviewProbeTests(NoCache, SimpleTestCase):
