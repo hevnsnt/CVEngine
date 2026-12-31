@@ -164,6 +164,7 @@ ALLOWED = {
         'cveFeed/nuclei_templates.py',
         'cveFeed/panel_versions.py',  # reads the result lines and stored findings of panel templates for the version they extracted, runs nothing
         'cveFeed/performance_review.py',
+        'cveFeed/port_trim.py',  # the stored Vulnerability.source value that tells a template finding from other findings on an unproven port: data, runs nothing
         'cveFeed/reaper.py',
         'cveFeed/report_data.py',
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing

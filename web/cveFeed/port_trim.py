@@ -173,6 +173,7 @@ def _read_elsewhere(wanted):
     """``{(project, host, port): what}`` of the ports in ``wanted`` that a check read although the port row says nothing: a stored certificate, a service
     feature reading, or a scanner finding that keeps the answer it rests on."""
     from cveFeed.models import ServiceFeature, TlsCertificate
+    from cvengine.definitions import NUCLEI
     projects, names = {k[0] for k in wanted}, sorted({k[1] for k in wanted})
     numbers = {k[2] for k in wanted}
     out = {}
@@ -184,7 +185,7 @@ def _read_elsewhere(wanted):
             if (project, host.lower(), port) in wanted:
                 out[(project, host.lower(), port)] = what
     rows = _scanner_rows(projects, names).filter(~Q(response='') & Q(response__isnull=False) | Q(extracted_results__len__gt=0) | Q(oast_interaction__isnull=False)
-                                                 | ~Q(source='nuclei') & Q(source__isnull=False))
+                                                 | ~Q(source=NUCLEI) & Q(source__isnull=False))
     for row in rows.values('subdomain__name', 'subdomain__target_domain__project_id', 'port', 'http_url').iterator(chunk_size=2000):
         key = (row['subdomain__target_domain__project_id'], row['subdomain__name'].lower(), _port_of(row))
         if key in wanted:

@@ -3,10 +3,10 @@ edge that accepts everything).
 
 The rule (``sort_ports``) is the only place that decides whether an open TCP port is a service. Accepting a connection proves nothing: a cloud load
 balancer accepts one on every port. A port is **proven** when something was read from it (``proven``): a banner, a product, version or CPE, a TLS
-certificate or handshake, an HTTP answer, script output, or a service nmap named from an answer (method ``probed``; ``tcpwrapped`` and ``unknown`` name
+certificate or handshake, an HTTP answer, script output, or a service the port scan named from an answer (method ``probed``; ``tcpwrapped`` and ``unknown`` name
 nothing, and a name with method ``table`` is a guess from the port number). Any other open port is **silent**. An address **accepts everything**
 (``accepts_everything``) when its silent ports outnumber the proven ones by ``SILENT_PER_SERVICE`` to 1 and there are at least ``SILENT_PORTS`` of
-them, or at least ``WRAPPED_PORTS`` that nmap asked and found ``tcpwrapped``. Only there are the silent ports set aside: on any other address a
+them, or at least ``WRAPPED_PORTS`` that the port scan asked and found ``tcpwrapped``. Only there are the silent ports set aside: on any other address a
 quiet port stays an open port, is listed and is scanned. A set aside port keeps its row in state ``startScan.models.UNPROVEN``
 (``cveFeed.port_trim.settle`` writes it), so every reader of open ports, in Python or SQL, leaves it out and the raw count stays available.
 
@@ -31,11 +31,11 @@ FIX = ('Nothing to fix on your side if this is a CDN edge or a filtering device.
        'closed ports (a SYN-ACK for everything hides which services are really there) and a tarpit such as LaBrea or portspoof.')
 
 
-SILENT_PORTS = 50  # silent open TCP ports of one address from which it may be one that accepts everything (measured: 98 or more, against 2 services)
-WRAPPED_PORTS = 25  # the same, for ports nmap asked and that closed the connection without a word
+SILENT_PORTS = 50  # silent open TCP ports of one address from which it may be one that accepts everything (measured: every such front end had more than 50 open)
+WRAPPED_PORTS = 25  # the same, for ports the port scan asked and that closed the connection without a word
 SILENT_PER_SERVICE = 4  # and the silent ports are at least this many times the proven ones: 60 real services beside 100 quiet ports are a real server
 NAMELESS = ('', 'unknown', 'tcpwrapped')
-# what a check or a script read from the port, kept in Port.extra (``tunnel``: the TLS handshake nmap made; ``read_by``: see port_trim.settle)
+# what a check or a script read from the port, kept in Port.extra (``tunnel``: the TLS handshake the port scan made; ``read_by``: see port_trim.settle)
 _READ = ('tunnel', 'hostname', 'devicetype', 'version_scripts', 'servicefp', 'db', 'nuclei_detect', 'host_reported', 'read_by')
 
 
