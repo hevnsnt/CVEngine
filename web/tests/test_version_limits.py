@@ -82,8 +82,8 @@ class LimitTests(VersionFixture, TestCase):
         many = tuple((n, 'http', '', '', {'method': 'probed'}) for n in (80, 443, *range(3000, 3058)))
         sub = fresh(self.host_scan(ports=many, web=False).subdomain_set.get())
         asked = web_identity.bases(sub)
-        self.assertEqual((len(asked), len(set(asked))), (web_identity.MAX_BASES, web_identity.MAX_BASES))
-        self.assertTrue(asked[1].startswith('http://app.rt.test') and 'http://app.rt.test:3000' in asked, asked)
+        self.assertEqual((web_identity.MAX_BASES, len(asked)), (50, 50))
+        self.assertEqual(asked, ['https://app.rt.test', 'http://app.rt.test', *(f'http://app.rt.test:{n}' for n in range(3000, 3048))])  # 443, 80, then by number
         Port.objects.filter(number__gte=3000).update(service_name='tcpwrapped', extra={'method': 'probed', 'asked': 1})
         self.assertEqual(len(web_identity.bases(fresh(sub))), 2)  # asked and silent, on an address that accepts everything: set aside
 
