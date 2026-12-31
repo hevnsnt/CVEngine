@@ -1402,7 +1402,7 @@ const sections = {
       el(
         "p",
         "note",
-        "On by default. Scans run every template that only reads, and the templates that send more than a read and were judged to change nothing on a host. The build of this release judged them from their text with an AI model, not a person. Turn this off to run only the read-only ones (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
+        "On by default. Scans run the templates that send a plain read, and the ones that send more and were judged to change nothing on a host. The build of this release judged them from their text with an AI model, not a person. The plain reads were not judged one by one. The same rule holds for written checks. Turn this off to run only the read-only ones (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
       ),
       everything.wrap,
       el(

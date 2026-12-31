@@ -385,6 +385,23 @@ def _addresses(match):
     return {ip.address for ip in match.subdomain.ip_addresses.all() if ip.address} if match.subdomain_id else set()
 
 
+def shown_before(match):
+    """The newest earlier copy of ``match`` (an earlier scan of the same host, the same product and version) whose flaw a check showed at an address the host
+    still has, or None. Another version is another question, and a finding a person marked fixed or ruled out is not shown by what came before that."""
+    from cveFeed.models import CVEMatch
+    if not match.subdomain_id or 'not_affected' == match.ai_verdict or match.version_in_range is False or match.remediation_status not in ('', 'open', 'in_progress'):
+        return None
+    earlier = CVEMatch.objects.filter(cve_entry_id=match.cve_entry_id, subdomain__name=match.subdomain.name, subdomain__target_domain_id=match.subdomain.target_domain_id,
+                                      pk__lt=match.pk, source=match.source, matched_product=match.matched_product).order_by('-pk')
+    newest = earlier.first()  # only the copy just before this one: an older proof that did not last is not dug out again
+    if newest is None or newest.matched_version != match.matched_version or newest.remediation_status == 'fixed' or newest.template_result != 'vulnerable':
+        return None
+    if newest.template_id.startswith('openvas:') or newest.pk not in shown_among([newest.pk]):
+        return None
+    newest.template_address = newest.template_address or str((newest.evidence or {}).get('ip') or '')
+    return newest if newest.template_address and newest.template_address in _addresses(match) else None
+
+
 def _literal(text):
     """``text`` when it is an address (``[2001:db8::1]`` included), else ''."""
     import ipaddress

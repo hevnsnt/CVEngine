@@ -8,9 +8,11 @@ pinned release (``state``):
   text that was judged. ``changes`` and ``unsure`` are held. A verdict holds for that text only: a template whose text changed is not judged any more.
 * A template without a verdict was NOT READ. It runs when what it names can only read: the scanner library calls it read-only, or ``data/template_reads.json``
   lists it with its sha256 (made by ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or
-  it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict: a GET can change
-  something too, so the ones whose address or payload looks like a change were read and judged.
-* Every other template is NOT JUDGED YET and held: it sends another method, runs code, speaks a raw protocol, or is new in a release that was not looked at.
+  it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict, and a GET can change
+  something too. So one that sends a query, a body, a cookie or a header of its own waits until it is read (``data/template_unread.json``, made by the same
+  script), except in the folders that look for a page or a product (``DETECTION``).
+* Every other template is NOT JUDGED YET and held: it waits to be read, sends another method, runs code, speaks a raw protocol, or is new in a release that was
+  not looked at.
 
 ``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones not judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
 list of known changes has not accepted what is not known. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list.
@@ -36,6 +38,8 @@ from cveFeed import outside_checks
 DATA = Path(__file__).with_name('data')
 CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
+UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/', 'http/osint/', 'http/token-spray/')  # they look for a page or a product
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
 
@@ -51,6 +55,40 @@ _REQUESTS = (
     ('static_convert.php?blocks', 'http/vulnerabilities/topsec/topsec-topacm-rce.yaml'),
     ('spbc_remote_call_action=install_plugin', 'http/cves/2024/CVE-2024-10781.yaml'),
     ('action=createadministrator', 'http/cves/2022/CVE-2022-25369.yaml'),
+    # GETs that write, delete or create something, found by reading templates nobody had read
+    ('method=delpreviewfile', 'http/cves/2024/CVE-2024-11238.yaml'),
+    ('commerce/stripe/return', 'http/cves/2025/CVE-2025-12841.yaml'),
+    ('api/manager/submit', 'http/vulnerabilities/other/tamronos-user-creation.yaml'),
+    ('manager/db_mode', 'http/cves/2026/CVE-2026-22777.yaml'),
+    ('job-detail/tracer-behavior', 'http/cves/2026/CVE-2026-39808.yaml'),
+    ('wp-mobile-detector/resize.php', 'http/cves/2016/CVE-2016-15043.yaml'),
+    ('__document=', 'http/cves/2021/CVE-2021-34427.yaml'),
+    ('podlove_image_cache_url', 'http/cves/2026/CVE-2026-13001.yaml'),
+    ('group_xml.php', 'http/vulnerabilities/weaver/weaver-group-xml-sqli.yaml'),
+    ('option=com_splms&view=cart', 'javascript/cves/2026/CVE-2026-48909.yaml'),
+    ('phpsessid=../', 'http/vulnerabilities/thinkphp/thinkphp6-arbitrary-write.yaml'),
+    ('getimage.php?base64url', 'http/cves/2019/CVE-2019-5127.yaml'),
+    ('getimagemp4.php?base64url', 'http/cves/2019/CVE-2019-5128.yaml'),
+    ('getspiritsfromvideo.php?base64url', 'http/cves/2019/CVE-2019-5129.yaml'),
+    ('downloadflile.cgi', 'http/cves/2022/CVE-2022-25082.yaml'),
+    ('tools/unixlogin.php', 'http/cves/2020/CVE-2020-13167.yaml'),
+    ('flink.php', 'http/vulnerabilities/dedecms/dedecms-rce.yaml'),
+    ('/create_user', 'http/cves/2017/CVE-2017-12794.yaml'),
+    # the ones that open a signed-in session
+    ('_wplogin=', 'http/cves/2026/CVE-2026-18072.yaml'),
+    ('modular-connector/login', 'http/cves/2026/CVE-2026-23550.yaml'),
+    ('auto-login=1', 'http/cves/2025/CVE-2025-13390.yaml'),
+    ('service_finder_switch_back', 'http/cves/2025/CVE-2025-5947.yaml'),
+    ('loginas_return_admin', 'http/cves/2022/CVE-2022-4305.yaml'),
+    ('up_auto_log', 'http/cves/2017/CVE-2017-16562.yaml'),
+    ('api/v1/auto_login', 'http/cves/2026/CVE-2026-9198.yaml'),
+    ('guestlogin.html?guest', 'http/misconfiguration/teamcity/teamcity-guest-login-enabled.yaml'),
+    ('index_sso.php', 'http/cves/2022/CVE-2022-23131.yaml'),
+    ('saml/idpselection', 'http/cves/2020/CVE-2020-4427.yaml'),
+    # the ones that have the server write its memory to a file
+    ('/heapdump', 'http/misconfiguration/springboot/springboot-heapdump.yaml'),
+    ('com.sun.management:type=hotspotdiagnostic', 'http/misconfiguration/springboot/springboot-heapdump.yaml'),
+    ('pprof/heap?', 'http/cves/2025/CVE-2025-60021.yaml'),
 )
 # A written check only reads, so an address that names an action is not one it may send by itself: it was not judged what that action does.
 _LONG = ('reset', 'restore', 'delete', 'remove', 'create', 'update', 'insert', 'shutdown', 'restart', 'reboot', 'truncate', 'disable', 'enable', 'purge', 'subscribe',
@@ -60,6 +98,7 @@ _IN_QUERY = frozenset({'install', 'upload', 'register'})  # as the last part of 
 _WRITES_FILE = re.compile(r'\bwget\b|\bcertutil\b|file_put_contents|\btouch\s|(?:\becho\b|\bcat\b|\bprintf\b|\bid\b|\bls\b)[^\n<]{0,200}>\s*[\w./$]')
 _OVERRIDE = re.compile(r'x-(?:http-)?method(?:-override)?["\']?\s*:|__requestverb|[?&]_method=')
 _BUILT = re.compile(r'\{\{[^{}]*["\'][^{}]*\}\}')  # a placeholder that holds a literal text: the address is put together when it runs, so nobody can read it here
+MAX_FILLED = 500  # addresses made from the values of one list
 _TAG = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')  # a tag a Sentinel accepts in a task; it drops any other
 # tags never added to a pass: nuclei leaves templates with the first five out unless a run names the tag, and the rest are not for a pass nobody asked for
 _NEVER_ADDED = frozenset({'dos', 'fuzz', 'local', 'bruteforce', 'txt-service', 'default-login', 'intrusive'})
@@ -84,7 +123,7 @@ def _only_read():
 @lru_cache(maxsize=1)
 def revision():
     """A short name of what is judged now: part of what a sweep is remembered by, so hosts are due again when a verdict changes."""
-    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json'))).hexdigest()[:8]
+    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json', 'template_unread.json'))).hexdigest()[:8]
 
 
 def _entry(path):
@@ -101,6 +140,22 @@ def _reads(path, entry):
     return 'refuse' not in entry and ('ro' not in entry or (bool(_short(path)) and _only_read().get(path) == _short(path)))
 
 
+@lru_cache(maxsize=1)
+def _unread():
+    """``{nuclei_templates, templates: {path: [sha, severity]}}``: the templates that name only reads, send something of their own and were not read
+    (``data/template_unread.json``)."""
+    return json.loads((DATA / 'template_unread.json').read_text(encoding='utf-8'))
+
+
+def _waits_to_be_read(path):
+    """Whether the template at ``path`` only names reads and still waits to be read. The list is about one release: under another one nobody can say which
+    templates send something of their own, so each of them waits, except those in the folders that look for a page or a product."""
+    from cvengine_scanner import template_index
+    if template_index.release() != _unread()['nuclei_templates']:
+        return path.startswith(('http/', 'javascript/')) and not path.startswith(DETECTION)
+    return path in _unread()['templates']
+
+
 def _listed_for_services(entry):
     """Whether the scanner library's reviewed list for ports that are not web holds exactly this template."""
     from cvengine_scanner import nuclei_allowlist
@@ -114,8 +169,11 @@ def state(relative):
     entry, row = _entry(relative), judgments().get(relative)
     if row and row['sha256'] == entry.get('sha256'):
         return row['verdict'], row['why']
-    if entry and not (row and row['verdict'] != SAFE) and (_reads(relative, entry) or _listed_for_services(entry)):
-        return NOT_READ, ''
+    if entry and not (row and row['verdict'] != SAFE):
+        if _listed_for_services(entry):
+            return NOT_READ, ''
+        if _reads(relative, entry):
+            return (UNJUDGED, UNREAD_WHY) if _waits_to_be_read(relative) else (NOT_READ, '')
     return UNJUDGED, UNJUDGED_WHY  # also one that was held and whose new text was not read
 
 
@@ -136,12 +194,12 @@ def _held(owner, unjudged, _index):
     for path in template_index.load()['templates']:
         verdict = state(path)[0]
         if (verdict == UNJUDGED and not unjudged) or ((verdict in (CHANGES, UNSURE) or path in outside_checks.OWNER_HELD) and not owner):
-            out[path] = (judgments().get(path) or {}).get('severity', '')
+            out[path] = (judgments().get(path) or {}).get('severity') or (_unread()['templates'].get(path) or ('', ''))[1]
     return out
 
 
 def held_paths():
-    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one that was not judged."""
+    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one that can do more than read and was not judged."""
     from cvengine_scanner import template_index
     return _held(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
 
@@ -178,8 +236,10 @@ def _decoded(text):
 
 
 def _plain(text):
-    """``text`` as a server would read it: percent codes decoded until none is left, small letters, no doubled slash, no ``/./`` and no ``/x/../``."""
-    text = re.sub(r'/{2,}', '/', re.sub(r'/(?:\./)+', '/', re.sub(r'/{2,}', '/', _decoded(text).lower())))
+    """``text`` as a server would read it: percent codes decoded until none is left, small letters, forward slashes, no ``;x`` at the end of a part of a path, no
+    doubled slash, no ``/./`` and no ``/x/../``."""
+    text = re.sub(r';[^/?\s&=]*(?==?[^/?\s&]*/)', '', _decoded(text).lower().replace('\\', '/'))
+    text = re.sub(r'/{2,}', '/', re.sub(r'/(?:\./)+', '/', re.sub(r'/{2,}', '/', text)))
     for _round in range(8):
         text, before = re.sub(r'/(?!\.\.?/)[^/\s?]+/\.\./', '/', text), text
         if text == before:
@@ -206,10 +266,14 @@ def _addresses(text):
     out = []
     for block in [b for key in ('http', 'requests') if isinstance(doc.get(key), list) for b in doc[key] if isinstance(b, dict)]:
         paths, raws = block.get('path') or [], block.get('raw') or []
-        out += [filled(str(p)) for p in (paths if isinstance(paths, list) else [paths])]
+        own = [filled(str(p)) for p in (paths if isinstance(paths, list) else [paths])]
         for raw in raws if isinstance(raws, list) else [raws]:
             lines = [line for line in filled(str(raw)).strip().splitlines() if not line.startswith('@')]
-            out.append((lines or [''])[0].partition(' ')[2])
+            own.append((lines or [''])[0].partition(' ')[2])
+        for name, values in (block.get('payloads') if isinstance(block.get('payloads'), dict) else {}).items():  # an address made from a list of values
+            mark = '{{%s}}' % name
+            own += [address.replace(mark, str(value)) for address in own if mark in address for value in (values if isinstance(values, list) else [])][:MAX_FILLED]
+        out += own
     return out, filled(text)
 
 
@@ -235,7 +299,8 @@ def change_of(text):
         return ''
     addresses, whole = _addresses(text)
     plain, sent = _plain(whole), _plain('\n'.join(addresses))
-    found = next((judgments()[path]['why'] for part, path in _REQUESTS if part in plain), '')
+    # the addresses as they are sent (YAML escapes read, variables and values put in, ``/x/../`` resolved), and the whole text for what a header or a body holds
+    found = next((judgments()[path]['why'] for part, path in _REQUESTS if part in sent or part in plain), '')
     if found:
         return found
     if _WRITES_FILE.search(sent):
@@ -315,13 +380,17 @@ def _reviewed(_owner, _unjudged, _index):
     from cvengine_scanner import template_index
     index, stopped = template_index.load()['templates'], held_paths()
     writing = {_short(path) for path in judgments() if path in index and path not in stopped and state(path)[0] != UNJUDGED and not _reads(path, index[path])}
-    return tuple(sorted(writing)), tuple(sorted(path for path in stopped if _reads(path, index[path])))
+    reads = [path for path in stopped if _reads(path, index[path])]
+    # by path, and by the start of the sha256 too: in a newer release on the Sentinel the same text can have another path. A Sentinel that compares paths only
+    # finds no template under such a name, so it leaves out what it left out before
+    return tuple(sorted(writing)), tuple(sorted({*reads, *map(_short, reads)}))
 
 
 def reviewed(read_only):
     """What a Sentinel of contract ``REVIEWED_SINCE`` is told of the judged set (``template_policy.reviewed``): which set it starts from, the writing templates
     it may run (the first 16 characters of the sha256 of each: it runs no other template that can write, a new one of a later release included) and the
-    held templates that look like plain reads, which it leaves out by path."""
+    held templates that look like plain reads, which it leaves out by path. The list also names each of them by the first 16 characters of its sha256, for a
+    Sentinel that compares those too (the contract 16 Sentinel of today compares paths only)."""
     from cvengine_scanner import template_index
     writing, leave_out = _reviewed(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
     return {'set': 'read_only' if read_only else 'all', 'writing': [] if read_only else list(writing), 'leave_out': list(leave_out)}

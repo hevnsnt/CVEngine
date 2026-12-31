@@ -4,7 +4,7 @@
   python3 scripts/refresh_template_judgments.py --templates DIR [--write]     DIR holds the pinned nuclei-templates release
   python3 scripts/refresh_template_judgments.py --docs [--write]              only the table in docs/CHECK-BANK.md
 
-Two files:
+Three files:
 
 * web/cveFeed/data/template_judgments.json is not made by this script: one entry per template whose text was judged (by the build, an AI model, not by a person),
   with the sha256 of that text, the verdict
@@ -13,6 +13,8 @@ Two files:
 * web/cveFeed/data/template_reads.json is made here: the templates that the scanner library does not call read-only (they repeat a request with a list of
   values, wait for a callback and so on) and that still send nothing but GET and HEAD requests, DNS questions or TLS handshakes. Whatever is in neither file and
   is not read-only by the library's own rule is held as not yet judged, so a new release starts held, never running.
+* web/cveFeed/data/template_unread.json is made here: the templates that name only reads and still send a query, a body, a cookie or a header of their own, and
+  that nobody read. A GET can change a host, so they are held until their text was read and has a verdict. Run this after every new verdict, with --write.
 
 This only reads files. It runs no template and sends nothing. Needs PyYAML and the scanner library (web/requirements.txt).
 """
@@ -25,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / 'web' / 'cveFeed' / 'data'
-JUDGMENTS, READS, DOCS = DATA / 'template_judgments.json', DATA / 'template_reads.json', ROOT / 'docs' / 'CHECK-BANK.md'
+JUDGMENTS, READS, UNREAD, DOCS = DATA / 'template_judgments.json', DATA / 'template_reads.json', DATA / 'template_unread.json', ROOT / 'docs' / 'CHECK-BANK.md'
 VERDICTS = ('changes', 'does not change', 'unsure')
 START, END = '<!-- held templates: start (scripts/refresh_template_judgments.py --docs) -->', '<!-- held templates: end -->'
 
@@ -36,6 +38,10 @@ READING_KEYS = {'id', 'info', 'variables', 'constants', 'http', 'requests', 'dns
 _OVERRIDE = re.compile(r'(?i)x-(?:http-)?method(?:-override)?["\']?\s*:|__requestverb|[?&]_method=|[?&]x-http-method')
 # a second request inside the text of the first one (request smuggling, a pipeline)
 _INNER = re.compile(r'(?m)(?:^|\\r\\n|\\n)\s*([A-Z]{3,12})\s+\S+\s+HTTP/\d')
+# the folders whose templates look for a page, a product, a token or a name on another site: what they send of their own is not judged one by one
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/', 'http/osint/', 'http/token-spray/')
+_USUAL = {'host', 'connection', 'cache-control', 'pragma', 'upgrade-insecure-requests', 'dnt', 'te', 'priority', 'x-requested-with', 'content-type', 'content-length', ''}
+_PLAIN_VALUE = re.compile(r'[\w ./;:,()+-]*|\{\{(?:BaseURL|RootURL|Scheme|Hostname|Host|:|/)\}\}[\w/.{}:-]*')
 
 
 def _load(text):
@@ -81,6 +87,60 @@ def writes(text):
     return ''
 
 
+def _blocks(doc):
+    return [block for key in ('http', 'requests') if isinstance(doc.get(key), list) for block in doc[key] if isinstance(block, dict)]
+
+
+def _own_header(name, value):
+    """Whether a request header is the template's own: anything a browser would not send as it stands."""
+    name, value = str(name).strip().lower(), str(value).strip()
+    if name in _USUAL or name.startswith(('accept', 'sec-')):
+        return False
+    if name in ('user-agent', 'referer', 'origin'):  # the usual ones, unless the value is more than a browser's name or an address
+        return not (_PLAIN_VALUE.fullmatch(value) and '?' not in value)
+    return True
+
+
+def asks(path, text):
+    """What the template at ``path`` sends of its own with a request that only names a read: ``a query``, ``a body``, ``a cookie`` or ``a header``, or ''. The
+    folders of ``DETECTION`` are left out: they look for a page or a product. A GET with something of its own can change a host, so such a template is held
+    until it was read."""
+    doc = _load(text)
+    if path.startswith(DETECTION) or not isinstance(doc, dict):
+        return ''
+    for block in _blocks(doc):
+        headers = [(n, v) for n, v in (block.get('headers') or {}).items()] if isinstance(block.get('headers'), dict) else []
+        addresses, body = [str(p) for p in block.get('path') or []], bool(block.get('body'))
+        raws = block.get('raw') or []
+        for raw in [raws] if isinstance(raws, str) else raws:
+            head, _gap, rest = re.sub(r'(?m)^@.*\n', '', str(raw).replace('\r', '').strip() + '\n').partition('\n\n')
+            lines = head.strip().split('\n')
+            addresses.append(lines[0])
+            headers += [line.partition(':')[::2] for line in lines[1:]]
+            body = body or bool(rest.strip())
+        if any('?' in address for address in addresses):
+            return 'a query'
+        if body:
+            return 'a body'
+        own = next((str(n).strip().lower() for n, v in headers if _own_header(n, v)), '')
+        if own:
+            return 'a cookie' if own == 'cookie' else 'a header'
+    return ''
+
+
+def unread(texts, index, judged):
+    """``{path: [first 16 characters of the sha256, severity]}`` of the templates that only read, send something of their own and have no verdict: held until they
+    are read."""
+    return {path: [entry['sha256'][:16], severity(texts[path])] for path, entry in sorted(index['templates'].items())
+            if 'refuse' not in entry and path in texts and (judged.get(path) or {}).get('sha256') != entry['sha256'] and not writes(texts[path]) and asks(path, texts[path])}
+
+
+def severity(text):
+    """The severity a template states, as nuclei filters by it: ``unknown`` without one."""
+    found = str(((_load(text) or {}).get('info') or {}).get('severity') or 'unknown').strip().lower()
+    return found if found in ('info', 'low', 'medium', 'high', 'critical') else 'unknown'
+
+
 def reads(texts, index):
     """``{path: first 16 characters of the sha256}`` of the templates that only read and that the library's own rule does not already call read-only."""
     return {path: entry['sha256'][:16] for path, entry in sorted(index['templates'].items())
@@ -107,6 +167,18 @@ def dump(data, key):
     items = sorted(data[key].items())
     return '\n'.join(['{', *head, f'"{key}": {{', *(f'{json.dumps(path)}: {json.dumps(row, sort_keys=True)}{"," if n < len(items) - 1 else ""}'
                                                     for n, (path, row) in enumerate(items)), '}}']) + '\n'
+
+
+def write_lists(texts, index, judged):
+    """The two lists made from the texts."""
+    for file, about, rows in (
+            (READS, 'templates outside the read-only set of the scanner library that send only GET and HEAD requests, DNS questions or TLS handshakes. Not judged, and '
+                    'not read one by one.', reads(texts, index)),
+            (UNREAD, 'templates that send only GET and HEAD requests, DNS questions or TLS handshakes, but with a query, a body, a cookie or a header of their own, and '
+                     'that were not read yet. They are held until they are read. The folders that look for a page or a product are left out: ' + ', '.join(DETECTION) + '.',
+             unread(texts, index, judged))):
+        file.write_text(dump({'about': f'Made by scripts/refresh_template_judgments.py from the methods and protocols a template names: {about}',
+                              'nuclei_templates': index['nuclei_templates'], 'templates': rows}, 'templates'), encoding='utf-8')
 
 
 def main(argv=None):
@@ -142,10 +214,9 @@ def main(argv=None):
         if 'kev' in tags and path not in judged['templates'] and path.startswith('http/') and writes(texts[path]):
             print(f'known exploited, can write, not judged: {path}')
     print(f"{index['nuclei_templates']}: {len(texts):,} of {len(index['templates']):,} texts read, {len(found):,} only read beyond the library's read-only set")
+    print(f"{len(unread(texts, index, judged['templates'])):,} only read, send something of their own and were not read yet: held")
     if args.write:
-        READS.write_text(dump({'about': 'Made by scripts/refresh_template_judgments.py from the methods and protocols a template names: templates outside the read-only set '
-                                        'of the scanner library that send only GET and HEAD requests, DNS questions or TLS handshakes. Not judged, and not read one by one.',
-                               'nuclei_templates': index['nuclei_templates'], 'templates': found}, 'templates'), encoding='utf-8')
+        write_lists(texts, index, judged['templates'])
     return 0
 
 

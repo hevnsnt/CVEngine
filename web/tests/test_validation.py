@@ -43,7 +43,8 @@ def index_of(templates):
 			if problem:
 				entry[verdict] = number(problem)
 		entries[path] = entry
-	return {'nuclei_templates': 'test', 'rules': 1, 'reasons': reasons, 'templates': entries, 'sha256': hashlib.sha256(repr(sorted(entries.items())).encode()).hexdigest()}
+	from cveFeed import held_templates
+	return {'nuclei_templates': held_templates._unread()['nuclei_templates'], 'rules': 1, 'reasons': reasons, 'templates': entries, 'sha256': hashlib.sha256(repr(sorted(entries.items())).encode()).hexdigest()}
 
 
 def using_index(templates):

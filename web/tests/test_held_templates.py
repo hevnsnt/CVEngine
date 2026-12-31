@@ -379,10 +379,10 @@ class ByTagTests(Base):
         run = picked(self.sent('nuclei_deep', new=True)[0])
         for name in ('2024/CVE-2024-24919', '2019/CVE-2019-19781', '2022/CVE-2022-1388'):
             self.assertIn(C + name + '.yaml', run)
-        self.assertGreater(len(run), 9000)
+        self.assertGreater(len(run), 7000)
         old = picked(self.sent('nuclei_deep')[0])
         self.assertLess(old, run)
-        self.assertGreater(len(old), 6000)
+        self.assertGreater(len(old), 4000)
 
     def test_settings_off_keeps_the_judged_writing_templates_out(self):
         self.policy(False, False)
@@ -390,19 +390,22 @@ class ByTagTests(Base):
         self.assertEqual((target['template_policy']['reviewed']['set'], target['template_policy']['reviewed']['writing']), ('read_only', []))
         self.assertLessEqual(picked(target), set(template_index.approved(True, False)))
 
-    def test_the_weekly_pass_of_an_older_sentinel_loses_few_read_only_templates(self):
+    def test_the_read_only_templates_an_older_sentinel_loses_are_known(self):
+        """It is told tags, not templates, so it also loses the ones that share every tag with a held one. The more templates wait to be read, the more it loses."""
         self.policy(False, False)
         target, = self.sent('nuclei_deep')
         everything = picked({**target, 'tags': []}) - set(held_templates.held_paths())
         missed = everything - picked(target)
         self.assertEqual(missed, held_templates.lost([], SEVERITIES))
-        self.assertLessEqual(len(missed), 160)  # 152 with the verdicts of v10.5.4
-        self.assertGreater(len(everything), 6000)
-        self.assertLess(len(','.join(target['tags'])), 9000)
+        self.assertLessEqual(len(missed), 1100)
+        self.assertGreater(len(everything), 5000)
+        self.assertLess(len(','.join(target['tags'])), 25000)
 
     def test_a_pass_that_picks_no_held_template_is_sent_as_it_was_asked_for(self):
-        self.assertEqual(held_templates.selected(['jira'], SEVERITIES), frozenset())
-        self.assertEqual(self.sent('nuclei_targeted', tags=['jira'])[0]['tags'], ['jira'])
+        stopped = {t for path in held_templates.held_paths() for t in template_index.entry_for(path).get('tags') or ()}
+        free = next(t for path in sorted(template_index.approved(True, False)) for t in template_index.entry_for(path).get('tags') or () if t not in stopped and re.fullmatch('[a-z]{4,}', t))
+        self.assertEqual(held_templates.selected([free], SEVERITIES), frozenset())
+        self.assertEqual(self.sent('nuclei_targeted', tags=[free])[0]['tags'], [free])
         self.assertEqual(self.sent('nuclei_targeted', tags=['wordpress', 'cms'], new=True)[0]['tags'], ['cms', 'wordpress'])  # told what to leave out: the tags stay
 
     def test_a_pass_never_grows_beyond_what_was_asked_for(self):
@@ -500,6 +503,24 @@ class SentinelAgeTests(Base):
         self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
         Agent.objects.filter(pk=new.pk).update(last_seen=timezone.now() - timezone.timedelta(days=1))
         self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+
+    def test_a_current_sentinel_that_serves_some_hosts_only_does_not_count(self):
+        """It may never take the pass of another host of the project, which would wait for it instead of going to the older one."""
+        self.sentinel('old', 15)
+        some = self.sentinel('some', 16)
+        Agent.objects.filter(pk=some.pk).update(scope={**some.scope, 'hosts': ['www.example.com']})
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+        Agent.objects.filter(pk=some.pk).update(scope=some.scope)
+        self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+
+    def test_signed_in_work_counts_only_a_current_sentinel_that_reads_a_sign_in(self):
+        new = self.sentinel('new', 16)
+        self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))
+        Agent.objects.filter(pk=new.pk).update(info={**new.info, 'features': ['credential_filter', 'secret_read']})
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))  # only the built-in scanner is ever given a sign-in
+        with mock.patch.object(sentinel_broker.sentinel_policy, 'is_builtin', return_value=True):
+            self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))
 
     def test_a_task_the_release_before_queued_is_ended_and_never_handed_out(self):
         new = self.sentinel('new', 16)

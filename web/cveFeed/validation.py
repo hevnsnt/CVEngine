@@ -1677,6 +1677,47 @@ def _record_version_hit(row, check, result):
         logger.warning('version-class template hit not recorded on match %s (%s)', row.match_id, type(exc).__name__)
 
 
+def _no_check_steps(notes, row, now):
+    """The step that says why no check ran, from the first of the plan's notes."""
+    return [{'kind': 'none', 'label': n, 'display': '', 'target': row.host, 'ran_at': now.isoformat(), 'result': 'blocked', 'summary': n, 'output_excerpt': '', 'error': ''}
+            for n in notes[:1]]
+
+
+def _keep_shown(row, cve_id):
+    """The steps of the check that showed the flaw of this match, when that check is held now (``cveFeed.held_templates``) and so cannot show it again. A later
+    scan of an unchanged host makes a new match row without the hit: the earlier row's stored proof is put on it, dated when it was made
+    (``proof.shown_before``). [] when the check is not held or nothing showed the flaw."""
+    from cveFeed import held_templates, scoring
+    from cveFeed.models import CVEMatch, Triage
+    if not row.match_id or not held_templates.for_cve(cve_id):
+        return []
+
+    def hits(of):
+        return [s for s in (getattr(of, 'validation_steps', None) or []) if isinstance(s, dict) and s.get('kind') == 'nuclei_template' and s.get('result') == 'hit']
+    own = hits(row)
+    if own:
+        return own
+    match = CVEMatch.objects.select_related('cve_entry', 'subdomain').prefetch_related('subdomain__ip_addresses').get(pk=row.match_id)
+    before = None if match.template_result == 'vulnerable' else proof.shown_before(match)
+    if before is None:
+        return []
+    old = Triage.objects.filter(match_id=before.pk).first()
+    kept = {k: v for k, v in ((old.validation_evidence if old else None) or {}).items() if k in ('nuclei_template', 'last_hit')}
+    row.validation_evidence = {**(row.validation_evidence or {}), **kept}
+    row.validation_steps = [s for s in (row.validation_steps or []) if s.get('kind') != 'nuclei_template'] + hits(old)
+    if hits(old):
+        row.validation_status, row.validated_at = 'hit', old.validated_at
+    raise_class(row, 'confirmed', 'Shown on this host before by a check that is held now')
+    CVEMatch.objects.filter(pk=match.pk).update(
+        template_result='vulnerable', template_id=before.template_id, template_tested_at=before.template_tested_at, template_address=before.template_address,
+        fire_notified_at=match.fire_notified_at or before.fire_notified_at, ai_verdict=triage.verdict_for('confirmed'), ai_reason=row.reason[:2000], updated_at=timezone.now())
+    row.refresh_from_db(fields=['match'])
+    resync(row)
+    row.save()
+    scoring.rescore_for_matches([CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(pk=match.pk)])
+    return hits(old)
+
+
 def _record_template_hit(row, check, result):
     """A template hit on a CVE match: the finding is recorded (Vulnerability, source nuclei-cve), the match's template_result becomes
     vulnerable, its legacy verdict follows, and the row's signature moves to the new evidence so the hit is not tested again."""
@@ -2081,6 +2122,13 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                 stats['blocked'] += 1
                 continue
             template = template_for(subject['cve_id']) if row.kind == 'cve_match' else ('', '')
+            shown = []  # what a check that is held now showed on this host before it was held: it cannot be shown again, so it is kept
+            if row.kind == 'cve_match' and not template[0]:
+                shown = _keep_shown(row, subject['cve_id'])
+                if shown:
+                    finding, subject = _read_finding(row, unattended)
+                    if subject is None:
+                        continue
             checks, notes = plan_checks(subject, row.signature, template)
             checks = [c for c in checks if c]
             if selected_kinds is not None:
@@ -2089,11 +2137,11 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
             # run again here, and never part of the status or the schedule (rollup)
             library = library_step(finding, library_reading(finding)) if row.kind == 'cve_match' else None
             if not checks:
-                row.validation_status = 'no_check'
-                row.validation_steps = ([{'kind': 'none', 'label': n, 'display': '', 'target': row.host, 'ran_at': now.isoformat(),
-                                          'result': 'blocked', 'summary': n, 'output_excerpt': '', 'error': ''} for n in notes[:1]]
-                                        if notes else []) + ([library] if library else [])
-                row.save(update_fields=['validation_status', 'validation_steps', 'updated_at'])
+                row.validation_status = 'hit' if shown else 'no_check'
+                row.validation_steps = shown + _no_check_steps(notes, row, now) + ([library] if library else [])
+                if shown:
+                    row.validated_at = now  # settled for the usual window; the step keeps the day it ran
+                row.save(update_fields=['validation_status', 'validation_steps', 'validated_at', 'updated_at'])
                 stats['no_check'] += 1
                 try:
                     triage.suggest_local_checks(row)

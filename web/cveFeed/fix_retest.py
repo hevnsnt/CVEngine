@@ -396,7 +396,7 @@ def run(job_id):
         with recording_sentinels() as seen:
             subject, chosen, missing = _planned(row, finding, wanted)
             if missing or not chosen:
-                outcome, reason = NOT_VERIFIED, 'the check that proved it is no longer available'
+                outcome, reason = NOT_VERIFIED, _held_check(row, missing) or 'the check that proved it is no longer available'
             else:
                 project = _project_of(job.project_id)
                 for check in chosen:
@@ -426,6 +426,15 @@ def run(job_id):
         logger.warning('retest %s failed', job.pk, exc_info=True)
         outcome, reason = NOT_VERIFIED, f'the retest failed ({type(exc).__name__})'
     return _finish(job, row, finding, outcome, reason, results, _sentinel_names(sentinels), progress)
+
+
+def _held_check(row, missing):
+    """The sentence for a proof check that did not run because it is held (``cveFeed.held_templates``), with the reason, or ''."""
+    from cveFeed import held_templates
+    if row.kind != 'cve_match' or not any(w.get('kind') == 'nuclei_template' for w in missing) or not row.match_id:
+        return ''
+    held = held_templates.for_cve(row.match.cve_entry.cve_id)
+    return f'the check that proved it is held: {held}' if held else ''
 
 
 def _project_of(project_id):
