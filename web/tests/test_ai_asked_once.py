@@ -10,7 +10,7 @@ from django.utils import timezone
 from cveFeed import ai_jobs, detection_author, precond_author, reviewer, triage, validation_plan
 from cveFeed.finding_key import cve_key
 from cveFeed.models import AIJob, CVEDetection, CVEEntry, CVEMatch, FindingReview, HostState, Triage, TriageCall
-from startScan.models import ScanHistory
+from startScan.models import ScanHistory, Subdomain
 from tests import ai_queue
 from tests.test_proof_path import Base
 
@@ -63,7 +63,9 @@ class AskedOnceTests(Lab):
         fake = self.model(reply('likely'), 'never read')
         ai_queue.serve(fake)
         self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=timezone.now(), scan_status=2)
-        copy = self.match(self.host('www.example.com', '1.18.0', '192.0.2.10'))  # the next scan writes the host and its match again
+        again = Subdomain.objects.create(name='www.example.com', target_domain=self.domain, scan_history=self.scan, discovered_date=timezone.now())
+        again.ip_addresses.add(self.sub.ip_addresses.get())
+        copy = self.match(again)  # the next scan writes the host and its match again
         triage.run_triage(triage.track(triage.with_cves([CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(pk=copy.pk)])))
         triage.sweep(self.project.pk)
         ai_queue.serve(fake)
