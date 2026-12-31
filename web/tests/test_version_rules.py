@@ -178,6 +178,24 @@ class HiddenAcrossScansTests(Base):
         match.refresh_from_db()
         self.assertEqual((match.version_in_range, match.ai_verdict), (None, ''))
 
+    def test_a_technologys_hidden_version_reaches_the_next_scan_however_old_the_fingerprint(self):
+        """A new known exploited match from an old fingerprint waits until the version is read again: one that goes on from the last scan does not."""
+        sub = self.sub
+        CVEMatch.objects.all().delete()
+        Port.objects.filter(number=443).update(product='', version='')
+        found = [probes._observation('version', 'nginx', '1.18.0', confidence=0.95, source='x', port=443)]
+        probes.record(self.project.pk, self.domain.pk, sub.name, 'headers-root', found)
+        probes.apply_to_subdomain(fresh(sub), found)
+        self.correlate(sub)
+        self.assertEqual(CVEMatch.objects.get(subdomain=sub).source, 'tech')
+        self.age(15)
+        new = self.next_scan()
+        ScanHistory.objects.filter(pk=new.scan_history_id).update(start_scan_date=timezone.now() - timedelta(days=5))
+        Subdomain.objects.filter(pk=new.pk).update(discovered_date=timezone.now() - timedelta(days=5))
+        web_identity.store(fresh(new), 443, answers('nginx', error=NOT.format('nginx')))
+        self.correlate(new)
+        self.assertEqual([(m.source, m.version_in_range, m.evidence['version_hidden']['version']) for m in CVEMatch.objects.filter(subdomain=new)], [('tech', None, '1.18.0')])
+
     def test_the_port_notes_alone_do_not_judge_a_match_again(self):
         CVEMatch.objects.all().delete()
         Port.objects.filter(number=443).update(product='', version='')
@@ -249,6 +267,14 @@ class PlacedTests(Base):
         sub = self.host_scan(ports=((3000, 'http', 'Grafana', '', {'method': 'probed'}), (3001, 'http', 'Grafana', '', {'method': 'probed'}), (80, 'http', 'nginx', '', {'method': 'probed'}))).subdomain_set.get()
         self.assertFalse(web_answers.named_there(fresh(sub), f'http://{sub.name}:3000', 'Grafana'))
         self.assertFalse(web_answers.named_there(fresh(sub), f'http://{sub.name}', 'nginx'))
+
+    def test_a_probe_of_an_older_sentinel_is_believed_for_the_page_the_route_check_saw(self):
+        sub = self.host(80, 443)
+        found = [probes._observation('version', 'nginx', '1.27.5', confidence=0.95, source='body:nginx-error-page')]
+        plain, tls = f'http://{sub.name}', f'https://{sub.name}'
+        for probe, base, own, want in (('error-page', plain, False, []), ('error-page', plain, True, found), ('error-page', tls, False, found), ('headers-root', plain, False, found)):
+            with self.subTest(probe=probe, base=base, own_port=own):
+                self.assertEqual(probes.own_observations(sub, {'probe': probe, 'target': {'base': base}}, found, own_port=own), want)
 
     def test_a_version_entry_of_an_older_sentinel_is_not_believed(self):
         """Deliberate break: every answer placed. Grafana's API asked on port 80, which sends its paths to 443."""

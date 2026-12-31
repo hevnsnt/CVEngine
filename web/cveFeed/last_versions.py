@@ -38,15 +38,21 @@ def _key(name):
 
 def prefetch(subs):
     """Give each of ``subs`` its earlier matches on a version (``_last_matches``: its own, and those of its newest earlier copy that has any) and the version
-    rows of its ports (``_version_rows``). Three queries for a page of hosts."""
+    rows of its ports (``_version_rows``). Four queries for a page of hosts."""
     from cveFeed.models import CVEMatch, ProbeObservation
     from targetApp.models import Domain
     subs = [s for s in subs if getattr(s, 'target_domain_id', None) is not None and s.pk]
     if not subs:
         return
-    held = {}
-    for row in CVEMatch.objects.filter(subdomain__name__in={s.name for s in subs}, subdomain__target_domain_id__in={s.target_domain_id for s in subs},
-                                       source__in=_SOURCES).exclude(matched_version='').order_by('-subdomain_id', 'id').values(
+    held, copies = {}, {}
+    base = CVEMatch.objects.filter(source__in=_SOURCES).exclude(matched_version='')
+    # every scan leaves a copy of the host with its matches: only the ids of the copies are read of the older ones
+    for domain_id, name, sub_id in base.filter(subdomain__name__in={s.name for s in subs}, subdomain__target_domain_id__in={s.target_domain_id for s in subs}).order_by() \
+            .values_list('subdomain__target_domain_id', 'subdomain__name', 'subdomain_id').distinct():
+        copies.setdefault((domain_id, name), set()).add(sub_id)
+    before = {sub.pk: max((n for n in copies.get((sub.target_domain_id, sub.name), ()) if n < sub.pk), default=None) for sub in subs}
+    wanted = {n for n in {*before, *before.values()} if n is not None}
+    for row in base.filter(subdomain_id__in=wanted).order_by('-subdomain_id', 'id').values(
             'subdomain__target_domain_id', 'subdomain__name', 'subdomain_id', 'cve_entry_id', 'source', 'matched_product', 'matched_version', 'version_in_range',
             'distro_status', 'evidence', 'ai_verdict', 'ai_reason', 'updated_at'):
         held.setdefault((row['subdomain__target_domain_id'], row['subdomain__name']), []).append(row)
@@ -55,8 +61,7 @@ def prefetch(subs):
         rows.setdefault((row.project_id, row.host), []).append(row)
     for sub in subs:
         mine = held.get((sub.target_domain_id, sub.name), [])
-        before = max((r['subdomain_id'] for r in mine if r['subdomain_id'] < sub.pk), default=None)
-        sub._last_matches = [r for r in mine if r['subdomain_id'] in (sub.pk, before)]
+        sub._last_matches = [r for r in mine if r['subdomain_id'] in (sub.pk, before[sub.pk])]
         sub._version_rows = rows.get((project_of.get(sub.target_domain_id), _host(sub)), [])
 
 
@@ -197,11 +202,18 @@ def _note_ports(rows, seen, groups, sub):
 
 def collect(sub, product_index, cve_by_id, rows, scan_history=None, min_confidence=0.0):
     """Append the rows of the versions ``sub`` stated last and shows no more (see the module's words). Returns how many."""
-    from cveFeed import correlation, distro, match_policy
     if getattr(sub, 'target_domain_id', None) is None or not sub.pk:
         return 0
     if not hasattr(sub, '_last_matches'):
         prefetch([sub])
+    try:
+        return _collect(sub, product_index, cve_by_id, rows, scan_history, min_confidence)
+    finally:
+        del sub._last_matches, sub._version_rows  # read for this pass: the next one reads what this one stores
+
+
+def _collect(sub, product_index, cve_by_id, rows, scan_history, min_confidence):
+    from cveFeed import correlation, distro, match_policy
     own = [r for r in rows if r['subdomain_id'] == sub.pk]
     if not sub._last_matches and not any(r['source'] == 'tech' for r in own):
         return 0
