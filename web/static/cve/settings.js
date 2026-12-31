@@ -1387,8 +1387,10 @@ const sections = {
 
   async scan_policy(m) {
     const policy = await api("GET", "scan_policy");
+    const held = policy.templates || {};
+    const old = held.old_sentinels || [];
     const everything = check(
-      "Let scans run every Nuclei template that is installed (turn off to run only the read-only ones)",
+      "Let scans also run the Nuclei templates that were judged to change nothing (turn off to run only the read-only ones)",
       policy.nuclei_all_templates,
     );
     const credentials = check(
@@ -1400,13 +1402,27 @@ const sections = {
       el(
         "p",
         "note",
-        "By default scans run the whole template library Nuclei ships, including checks that send requests other than plain reads. Turn this off to run only templates that read (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
+        "On by default. Scans run every template that only reads, and the templates that send more than a read once their requests were read and judged to change nothing on a host. Turn this off to run only the read-only ones (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
       ),
       everything.wrap,
       el(
         "p",
         "note",
-        "On by default. Some templates try a product's vendor default username and password against its login form, so a panel, router or console still on its factory login is found. Turn this off and scans never run them, and the targeted pass never picks them.",
+        held.unjudged_on
+          ? "The owner of this server allowed every template, also the ones that change something on a host and the ones nobody has judged."
+          : `Whatever is set here, ${held.owner ? "" : `${held.changes || 0} templates that change something on a host, ${held.unsure || 0} that may, and `}${held.unjudged || 0} that nobody has judged yet do not run by themselves. Only the owner of the server can allow them, in the server's environment (see CHECK-BANK.md in the docs).`,
+      ),
+      old.length
+        ? el(
+            "p",
+            "msg err",
+            `${old.length === 1 ? "This Sentinel is" : "These Sentinels are"} too old for the full set and run${old.length === 1 ? "s" : ""} only the read-only templates until updated: ${old.slice(0, 10).join(", ")}${old.length > 10 ? ` and ${old.length - 10} more` : ""}.`,
+          )
+        : "",
+      el(
+        "p",
+        "note",
+        "On by default. Some templates try a product's vendor default username and password. Most of them sign in with a form, which opens a session on the host, and nobody has judged those yet, so they are held like the others above. The ones that only read a page with the password run. Turn this off and scans never run any of them, and the targeted pass never picks them.",
       ),
       credentials.wrap,
       button("Save", async () => {

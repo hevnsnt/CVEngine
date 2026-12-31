@@ -1,57 +1,63 @@
-"""Installed templates that never run by themselves, because their requests change something on the host, and how every pass leaves them out.
+"""Which installed templates may run by themselves: the ones that change nothing on a host, and how every pass leaves the rest out.
 
-cvENGINE never changes anything on a host by itself. ``CHANGES`` names the installed templates of the pinned release whose requests do: they reset a password,
-write or upload a file, change a setting or open a session. Every template ``cveFeed.template_proof`` calls proof was read for this, and one that could not be
-told for certain is held too (``unsure``). They run only when the owner of the server allows it (``outside_checks.owner_allows``), like the three that send the
-PAN-OS sign-in header (``outside_checks.OWNER_HELD``). docs/CHECK-BANK.md has the list for people; a test keeps the two equal.
+cvENGINE never changes anything on a host by itself. A template that only reads runs. A template that can do more runs only when a person read it and judged
+that it changes nothing. The rule, for each installed template of the pinned release (``state``):
+
+* ``data/template_judgments.json`` holds what was read: the verdict (``changes``, ``does not change``, ``unsure``), one sentence of why and the sha256 of the
+  text that was read. ``changes`` and ``unsure`` are held. A verdict holds for that text only: a template whose text changed is not judged any more.
+* A template without a verdict runs when it only reads: the scanner library calls it read-only, or ``data/template_reads.json`` lists it with its sha256 (made by
+  ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or it is on the library's own reviewed
+  list for ports that are not web (``nuclei_allowlist``).
+* Every other template is NOT JUDGED YET and held: it sends another method, runs code, speaks a raw protocol, or is new in a release nobody looked at.
+
+``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones nobody judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
+list of known changes has not accepted what nobody has read. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list for people.
 
 Two ways lead to a template:
 
 * **By path** (a CVE's check, validation, the AI host review, a person's re-test): ``validation.installed_approval`` refuses a held one, and the server, the
   dispatcher and the hand-out to a Sentinel all ask that function.
-* **By tag** (the light, targeted, weekly and signed-in passes): the task names tags and severities and the Sentinel picks the templates. A task has no field that
-  names a template to leave out, so ``sweep_tags`` sends tags no held template carries, which together pick as many of the wanted templates as possible. What
-  that loses is small for the weekly pass over everything and larger for a pass over one tag (``lost``). Only web targets are concerned: a held template is an
-  http template, and a Sentinel never sends one to a port that is not web (``reaches``).
+* **By tag** (the light, targeted, weekly and signed-in passes): the task names tags and severities and the Sentinel picks the templates (``policy_for``). A
+  Sentinel of contract ``REVIEWED_SINCE`` gets the judged set with the task: which writing templates it may run and which templates it leaves out. An older one
+  knows no such field, so it is only ever sent the read-only set, which holds no template that writes, with tags that none of the few held templates in it carries
+  (``sweep_tags``). On a port that is not web every Sentinel runs the library's reviewed list only, so those ports keep the policy of the Settings page.
 """
+import hashlib
+import json
 import re
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import unquote
 
 from cveFeed import outside_checks
 
-# path in the pinned release -> (severity in the template, what its requests do, whether that is certain)
-CHANGES = {
-    'http/cves/2015/CVE-2015-1427.yaml': ('high', 'it stores a new document in the search server', True),
-    'http/cves/2017/CVE-2017-15944.yaml': ('critical', 'it writes into the session store of the firewall, so that a session counts as signed in', True),
-    'http/cves/2017/CVE-2017-5638.yaml': ('critical', 'it empties a protection list of the application, which stays empty until the application restarts', True),
-    'http/cves/2018/CVE-2018-11776.yaml': ('high', 'it empties a protection list of the application, which stays empty until the application restarts', True),
-    'http/cves/2018/CVE-2018-1273.yaml': ('critical', 'it posts a form to the account page, and the application may store what it was sent', False),
-    'http/cves/2018/CVE-2018-14933.yaml': ('critical', 'it calls the command that writes the upload folder setting of the recorder', True),
-    'http/cves/2019/CVE-2019-15107.yaml': ('critical', 'it asks to change the password of an account, which should not exist on the server', False),
-    'http/cves/2019/CVE-2019-16920.yaml': ('critical', 'it posts to the page that applies settings of the router, which may store what it was sent', False),
-    'http/cves/2019/CVE-2019-7256.yaml': ('critical', 'it writes a copy of the account file into the web folder and leaves it there', True),
-    'http/cves/2020/CVE-2020-15415.yaml': ('critical', 'it uploads an empty configuration file to the router, which may store it', False),
-    'http/cves/2020/CVE-2020-8193.yaml': ('medium', 'it opens an administrator session on the appliance', True),
-    'http/cves/2021/CVE-2021-40870.yaml': ('critical', 'it writes a script into the web folder and runs it', True),
-    'http/cves/2022/CVE-2022-24086.yaml': ('critical', 'it puts a product into a cart and places an order in the shop', True),
-    'http/cves/2022/CVE-2022-29303.yaml': ('critical', 'it asks the device to send a mail from its mail settings page, which may store the address', False),
-    'http/cves/2022/CVE-2022-47986.yaml': ('critical', 'it hands the file transfer server a new package, which may be stored', False),
-    'http/cves/2023/CVE-2023-1389.yaml': ('critical', 'it writes the country setting of the router', True),
-    'http/cves/2023/CVE-2023-36844.yaml': ('medium', 'it uploads two files to the firewall', True),
-    'http/cves/2024/CVE-2024-5910.yaml': ('critical', 'it resets the administrator password of an affected server', True),
-    'http/cves/2026/CVE-2026-93616.yaml': ('critical', 'it asks the management server to open a session, which an affected server may do', False),
-}
-# the severities of the three that send the PAN-OS header (``outside_checks.OWNER_HELD``)
-_HEADER_SEVERITY = {'http/cves/2024/CVE-2024-0012.yaml': 'critical', 'http/cves/2024/CVE-2024-9474.yaml': 'high', 'http/cves/2025/CVE-2025-0108.yaml': 'critical'}
-# a written check that sends the same request is held for the same reason: what its text holds once percent codes are read and letters are small
+DATA = Path(__file__).with_name('data')
+CHANGES, SAFE, UNSURE, UNJUDGED = 'changes', 'does not change', 'unsure', 'unjudged'
+UNJUDGED_WHY = 'it can do more than read, and nobody has judged yet whether it changes something on the host'
+REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
+REVIEWED_REV = 'judged-1'
+
+# a written check that sends the same request as a held template is held for the same reason: what its text holds once it is put into its plain form
 _REQUESTS = (
     ('restore/restoreadmin.php', 'http/cves/2024/CVE-2024-5910.yaml'),
     ('cms_changedevicecontext.esp', 'http/cves/2017/CVE-2017-15944.yaml'),
     ('cmd=writeuploaddir', 'http/cves/2018/CVE-2018-14933.yaml'),
     ('getexcludedpackagenames().clear', 'http/cves/2017/CVE-2017-5638.yaml'),
     ('getexcludedclasses().clear', 'http/cves/2017/CVE-2017-5638.yaml'),
+    ('do_reset_wordpress', 'http/cves/2020/CVE-2020-36333.yaml'),
+    ('action=set_map_properties', 'http/vulnerabilities/other/cacti-weathermap-file-write.yaml'),
+    ('static_convert.php?blocks', 'http/vulnerabilities/topsec/topsec-topacm-rce.yaml'),
+    ('spbc_remote_call_action=install_plugin', 'http/cves/2024/CVE-2024-10781.yaml'),
+    ('action=createadministrator', 'http/cves/2022/CVE-2022-25369.yaml'),
 )
+# A written check only reads, so an address that names an action is not one it may send by itself: nobody has judged what that action does.
+_LONG = ('reset', 'restore', 'delete', 'remove', 'create', 'update', 'insert', 'shutdown', 'restart', 'reboot', 'truncate', 'disable', 'enable', 'purge', 'subscribe',
+         'unsubscribe', 'execute')  # also when more letters follow (deleteuser), but not as a past form (created_at)
+_SHORT = frozenset({'add', 'set', 'save', 'drop', 'write', 'exec', 'send', 'clear', 'kill', 'toggle', 'activate', 'deactivate'})
+_IN_QUERY = frozenset({'install', 'upload', 'register'})  # as the last part of a path these are pages people open
+_WRITES_FILE = re.compile(r'\bwget\b|\bcertutil\b|file_put_contents|\btouch\s|(?:\becho\b|\bcat\b|\bprintf\b|\bid\b|\bls\b)[^\n<]{0,200}>\s*[\w./$]')
+_OVERRIDE = re.compile(r'x-(?:http-)?method(?:-override)?["\']?\s*:|__requestverb|[?&]_method=')
+_BUILT = re.compile(r'\{\{[^{}]*["\'][^{}]*\}\}')  # a placeholder that holds a literal text: the address is put together when it runs, so nobody can read it here
 _TAG = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')  # a tag a Sentinel accepts in a task; it drops any other
 # tags never added to a pass: nuclei leaves templates with the first five out unless a run names the tag, and the rest are not for a pass nobody asked for
 _NEVER_ADDED = frozenset({'dos', 'fuzz', 'local', 'bruteforce', 'txt-service', 'default-login', 'intrusive'})
@@ -59,25 +65,185 @@ HELD_PASS = 'every template of this pass is held until the owner of the server a
 TASK_HELD = 'it would run a template only the owner of the server can allow'
 
 
-def change_of(relative='', text=''):
-    """What the installed template at ``relative``, or a written check with ``text``, changes on a host, or ''."""
-    if relative:
-        return CHANGES[relative][1] if relative in CHANGES else ''
-    plain = unquote(unquote(text or '')).lower()
-    return next((CHANGES[path][1] for part, path in _REQUESTS if part in plain), '') if plain else ''
+# --- what is known of one template -----------------------------------------------------------------------------------------------------------
+
+@lru_cache(maxsize=1)
+def judgments():
+    """``{path: {sha256, verdict, why, severity}}``: what was read (``data/template_judgments.json``)."""
+    return json.loads((DATA / 'template_judgments.json').read_text(encoding='utf-8'))['templates']
+
+
+@lru_cache(maxsize=1)
+def _only_read():
+    """``{path: the first 16 characters of the sha256}`` of the templates outside the library's read-only set that only read."""
+    return json.loads((DATA / 'template_reads.json').read_text(encoding='utf-8'))['templates']
+
+
+@lru_cache(maxsize=1)
+def revision():
+    """A short name of what is judged now: part of what a sweep is remembered by, so hosts are due again when a verdict changes."""
+    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json'))).hexdigest()[:8]
+
+
+def _entry(path):
+    from cvengine_scanner import template_index
+    return template_index.entry_for(path) or {}
+
+
+def _short(path):
+    return str(_entry(path).get('sha256') or '')[:16]
+
+
+def _reads(path, entry):
+    """Whether the template only reads, by the scanner library's own rule or by the list made from its text."""
+    return 'refuse' not in entry and ('ro' not in entry or (bool(_short(path)) and _only_read().get(path) == _short(path)))
+
+
+def _listed_for_services(entry):
+    """Whether the scanner library's reviewed list for ports that are not web holds exactly this template."""
+    from cvengine_scanner import nuclei_allowlist
+    row = nuclei_allowlist.load_allowlist()['templates'].get(entry.get('id'))
+    return isinstance(row, dict) and bool(row.get('sha256')) and row['sha256'] == entry.get('sha256')
+
+
+def state(relative):
+    """``(verdict, why)`` of the installed template at ``relative``: ``CHANGES``, ``UNSURE`` or ``SAFE`` as this very text was judged, ``('', '')`` for one
+    without a verdict that only reads, else ``UNJUDGED``. A path the release does not have is not judged."""
+    entry, row = _entry(relative), judgments().get(relative)
+    if row and row['sha256'] == entry.get('sha256'):
+        return row['verdict'], row['why']
+    if entry and not (row and row['verdict'] != SAFE) and (_reads(relative, entry) or _listed_for_services(entry)):
+        return '', ''
+    return UNJUDGED, UNJUDGED_WHY  # also one that was held and whose new text was not read
+
+
+def held(relative):
+    """Why the installed template at ``relative`` may not run by itself now, or ''. The PAN-OS header is ``outside_checks.owner_hold``'s own rule."""
+    verdict, why = state(relative)
+    if verdict == UNJUDGED:
+        return '' if outside_checks.unjudged_allowed() else f'{why}, and {outside_checks.UNJUDGED_TEXT}'
+    if verdict in (CHANGES, UNSURE) and not outside_checks.owner_allows():
+        return f'{why}, and {outside_checks.OWNER_TEXT}'
+    return ''
+
+
+@lru_cache(maxsize=8)
+def _held(owner, unjudged, _index):
+    from cvengine_scanner import template_index
+    out = {}
+    for path in template_index.load()['templates']:
+        verdict = state(path)[0]
+        if (verdict == UNJUDGED and not unjudged) or ((verdict in (CHANGES, UNSURE) or path in outside_checks.OWNER_HELD) and not owner):
+            out[path] = (judgments().get(path) or {}).get('severity', '')
+    return out
 
 
 def held_paths():
-    """``{path: severity}`` of every installed template that is held now: none once the owner allows them."""
-    if outside_checks.owner_allows():
-        return {}
-    return {**_HEADER_SEVERITY, **{path: row[0] for path, row in CHANGES.items()}}
+    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one nobody read."""
+    from cvengine_scanner import template_index
+    return _held(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
+
+
+def counts():
+    """``{changes, unsure, unjudged}``: how many installed templates are held now, by why, for the Settings page. ``owner`` and ``unjudged_on``: the two flags."""
+    found = [state(path)[0] for path in held_paths()]
+    return {'changes': found.count(CHANGES), 'unsure': found.count(UNSURE), 'unjudged': found.count(UNJUDGED),
+            'owner': outside_checks.owner_allows(), 'unjudged_on': outside_checks.unjudged_allowed()}
 
 
 def for_cve(cve_id):
-    """Why the installed template of a CVE is held now, or ''."""
-    name = f'/{str(cve_id or "").upper()}.yaml'
-    return next((outside_checks.owner_hold(relative=path) for path in held_paths() if path.endswith(name)), '')
+    """Why the installed template of a CVE is held now, or ''. An http template speaks for the CVE before one of another kind."""
+    from cvengine_scanner import template_index
+    paths = sorted((path for path, _row in template_index.for_cve(cve_id)), key=lambda path: (not path.startswith('http/'), path))
+    return next((why for why in (outside_checks.owner_hold(relative=path) for path in paths) if why), '')
+
+
+def installed_as(text):
+    """The path of the installed template whose text is exactly ``text``, or ''."""
+    from cvengine_scanner import template_index
+    same = template_index.by_sha256(hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()) if text else []
+    return same[0][0] if same else ''
+
+
+# --- a written check -------------------------------------------------------------------------------------------------------------------------
+
+def _decoded(text):
+    for _round in range(4):
+        text, before = unquote(text), text
+        if text == before:
+            break
+    return text
+
+
+def _plain(text):
+    """``text`` as a server would read it: percent codes decoded until none is left, small letters, no doubled slash, no ``/./`` and no ``/x/../``."""
+    text = re.sub(r'/{2,}', '/', re.sub(r'/(?:\./)+', '/', re.sub(r'/{2,}', '/', _decoded(text).lower())))
+    for _round in range(8):
+        text, before = re.sub(r'/(?!\.\.?/)[^/\s?]+/\.\./', '/', text), text
+        if text == before:
+            break
+    return text
+
+
+def _addresses(text):
+    """``(addresses, the whole text)`` of a written check, with its own variables put in. A text that cannot be read has no address: the gate refuses it."""
+    from cveFeed import templategen
+    try:
+        doc = templategen.load_template(text)
+    except Exception:  # noqa: BLE001 - not YAML, or nested too deeply
+        return [], text
+    if not isinstance(doc, dict):
+        return [], text
+    named = doc.get('variables') if isinstance(doc.get('variables'), dict) else {}
+
+    def filled(value):
+        for _round in range(4):
+            for name, literal in named.items():
+                value = value.replace('{{%s}}' % name, str(literal))
+        return value
+    out = []
+    for block in [b for key in ('http', 'requests') if isinstance(doc.get(key), list) for b in doc[key] if isinstance(b, dict)]:
+        paths, raws = block.get('path') or [], block.get('raw') or []
+        out += [filled(str(p)) for p in (paths if isinstance(paths, list) else [paths])]
+        for raw in raws if isinstance(raws, list) else [raws]:
+            lines = [line for line in filled(str(raw)).strip().splitlines() if not line.startswith('@')]
+            out.append((lines or [''])[0].partition(' ')[2])
+    return out, filled(text)
+
+
+def _words(part):
+    """The words of a part of an address: ``restoreAdmin.php`` is restore, admin, php."""
+    return [w for w in re.split(r'[^a-z0-9]+', re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '_', part).lower()) if w]
+
+
+def _acts(word):
+    return word in _SHORT or any(word.startswith(verb) and word[len(verb):] != 'd' for verb in _LONG)
+
+
+def _action(address):
+    """The word in an address that names an action (``?do_reset_wordpress=1``, ``/api/user/save``), or ''."""
+    path, _mark, query = re.sub(r'\{\{[^{}]*\}\}', '', _decoded(address)).split(' HTTP/')[0].partition('?')
+    last = _words(path.rstrip('/').rsplit('/', 1)[-1])[:1]
+    return next((w for w in _words(query) if _acts(w) or w in _IN_QUERY), '') or next((w for w in last if _acts(w)), '')
+
+
+def change_of(text):
+    """What a check somebody wrote (never an installed one: ``installed_as``) may change on a host, or ''."""
+    if not text:
+        return ''
+    addresses, whole = _addresses(text)
+    plain, sent = _plain(whole), _plain('\n'.join(addresses))
+    found = next((judgments()[path]['why'] for part, path in _REQUESTS if part in plain), '')
+    if found:
+        return found
+    if _WRITES_FILE.search(sent):
+        return 'its address holds a command that can write a file on the host'
+    if _OVERRIDE.search(plain):
+        return 'it asks the server to follow another method than the one it sends'
+    if any(_BUILT.search(address) for address in addresses):
+        return 'its address is put together only when it runs, so nobody can judge what it does'
+    word = next((w for w in map(_action, addresses) if w), '')
+    return f'its address names an action ({word}), and nobody has judged what that does on the host' if word else ''
 
 
 # --- the passes by tag -----------------------------------------------------------------------------------------------------------------------
@@ -94,14 +260,16 @@ def _approved(read_only, credentials):
 
 
 @lru_cache(maxsize=512)
-def _plan(tags, severities, read_only, credentials, held, _index):
-    """``(held paths the pass would run, tags to send instead, wanted templates those leave out)``. ``held``: the ``held_paths`` items."""
-    run = _approved(read_only, credentials)
-    hit = {path for path, severity in held if path in run and (not severities or severity in severities) and (not tags or run[path] & tags)}
+def _plan(tags, severities, read_only, credentials, _owner, _unjudged, _index):
+    """``(held paths the pass would run, tags to send instead, wanted templates those leave out)``. A held template nobody read has no severity here, so it counts
+    for every severity."""
+    run, stopped = _approved(read_only, credentials), held_paths()
+    asked = {path for path, severity in stopped.items() if path in run and (not severities or not severity or severity in severities)}
+    hit = {path for path in asked if not tags or run[path] & tags}
     if not hit:
         return frozenset(), tags, frozenset()
-    never = frozenset().union(*(run[path] for path, severity in held if path in run and (not severities or severity in severities)))
-    wanted = {path for path, own in run.items() if (not tags or own & tags)} - {path for path, _severity in held}
+    never = frozenset().union(*(run[path] for path in asked))
+    wanted = {path for path, own in run.items() if (not tags or own & tags)} - set(stopped)
     carried = {}
     for path, own in run.items():
         for tag in own:
@@ -120,7 +288,7 @@ def _plan(tags, severities, read_only, credentials, held, _index):
 def _planned(tags, severities, read_only, credentials):
     from cvengine_scanner import template_index
     return _plan(frozenset(str(t).lower() for t in tags or ()), frozenset(severities or ()), bool(read_only), bool(credentials),
-                 tuple(sorted(held_paths().items())), template_index.digest())
+                 outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
 
 
 def selected(tags, severities, read_only=True, credentials=False):
@@ -140,6 +308,34 @@ def lost(tags, severities, read_only=True, credentials=False):
     return _planned(tags, severities, read_only, credentials)[2]
 
 
+@lru_cache(maxsize=8)
+def _reviewed(_owner, _unjudged, _index):
+    from cvengine_scanner import template_index
+    index, stopped = template_index.load()['templates'], held_paths()
+    writing = {_short(path) for path in judgments() if path in index and path not in stopped and state(path)[0] != UNJUDGED and not _reads(path, index[path])}
+    return tuple(sorted(writing)), tuple(sorted(path for path in stopped if _reads(path, index[path])))
+
+
+def reviewed(read_only):
+    """What a Sentinel of contract ``REVIEWED_SINCE`` is told of the judged set (``template_policy.reviewed``): which set it starts from, the writing templates
+    it may run (the first 16 characters of the sha256 of each: it runs no other template that can write, a new one of a later release included) and the
+    held templates that look like plain reads, which it leaves out by path."""
+    from cvengine_scanner import template_index
+    writing, leave_out = _reviewed(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
+    return {'set': 'read_only' if read_only else 'all', 'writing': [] if read_only else list(writing), 'leave_out': list(leave_out)}
+
+
+def policy_for(new, read_only, rev, source):
+    """The ``template_policy`` of a pass on web targets. ``new``: the task goes only to a Sentinel that knows ``reviewed``. ``read_only`` is true in every policy
+    that holds something back, so a Sentinel that does not know ``reviewed`` could run nothing but the read-only set even if it were handed the task."""
+    if outside_checks.unjudged_allowed():  # the owner allowed everything
+        return {'rev': rev, 'read_only': read_only, 'source': source}
+    if new:
+        return {'rev': f'{REVIEWED_REV}-{revision()}-{rev}'[:80], 'read_only': True, 'source': source, 'reviewed': reviewed(read_only)}
+    from cveFeed import nuclei_scan
+    return {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': source}
+
+
 def reaches(target, label=None):
     """Whether a Sentinel sends http templates to ``target``: the rule it applies itself (a bare host, an address, a URL, a port that speaks web)."""
     from cvengine_scanner import flags
@@ -148,12 +344,17 @@ def reaches(target, label=None):
 
 
 def task_runs(target):
-    """The held templates a stored task of a template pass would run: read again when the task is handed out, so one made before the template was held, or
-    before the owner turned the flag off, is not sent."""
+    """The held templates a stored task of a template pass would run: read again when the task is handed out, so one made before the template was held, before
+    the update that holds the ones nobody judged, or before the owner turned a flag off, is not sent."""
     policy = target.get('template_policy') if isinstance(target, dict) else None
     if not isinstance(policy, dict) or not policy.get('source') or target.get('network_detection') is True:
         return frozenset()
     labels = target.get('services') if isinstance(target.get('services'), dict) else {}
     if not any(reaches(t, labels.get(t)) for t in target.get('targets') or () if isinstance(t, str)):
         return frozenset()
+    said = policy.get('reviewed')
+    if isinstance(said, dict):
+        now = reviewed(said.get('set') != 'all')
+        more = set(said.get('writing') or ()) - set(now['writing'])
+        return frozenset(set(now['leave_out']) - set(said.get('leave_out') or ())) | frozenset(path for path in (held_paths() if more else ()) if _short(path) in more)
     return selected(target.get('tags'), target.get('severities'), policy.get('read_only') is not False, target.get('allow_credential_checks') is True)

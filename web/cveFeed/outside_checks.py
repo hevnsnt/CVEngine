@@ -51,29 +51,44 @@ OWNER_HEADER = 'x-pan-authcheck'  # the PAN-OS header that switches the sign-in 
 OWNER_HELD = {  # installed templates of the pinned release that send it
     'http/cves/2024/CVE-2024-0012.yaml', 'http/cves/2024/CVE-2024-9474.yaml', 'http/cves/2025/CVE-2025-0108.yaml'}
 OWNER_TEXT = f'the owner of this server has not allowed it ({OWNER_FLAG} is off)'
+# the installed templates that can do more than read and that nobody has judged (cveFeed.held_templates): the first flag alone does not let them run
+UNJUDGED_FLAG = 'CVENGINE_ALLOW_UNJUDGED_CHECKS'
+UNJUDGED_TEXT = f'the owner of this server has not allowed it (it needs {OWNER_FLAG} and {UNJUDGED_FLAG})'
+
+
+def _on(flag):
+    return os.environ.get(flag, '0').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def owner_allows():
     """Whether the owner turned on the few checks that go further than a read: one reads a file of the device through the flaw itself, others send the
-    PAN-OS header that switches the sign-in check off, and some change something on the host (``cveFeed.held_templates``). Off unless set by hand, and
-    nothing here sets it."""
-    return os.environ.get(OWNER_FLAG, '0').strip().lower() in ('1', 'true', 'yes', 'on')
+    PAN-OS header that switches the sign-in check off, and some were judged to change something on the host, or perhaps to (``cveFeed.held_templates``). Off
+    unless set by hand, and nothing here sets it."""
+    return _on(OWNER_FLAG)
+
+
+def unjudged_allowed():
+    """Whether the owner also turned on the installed templates that can do more than read and that nobody has judged. Only together with ``owner_allows``."""
+    return _on(OWNER_FLAG) and _on(UNJUDGED_FLAG)
 
 
 def owner_hold(text='', relative='', cve_id=''):
-    """Why a check may not run by itself until the owner allows it, or ''. ``relative``: an installed template's path, ``text``: a written check's."""
+    """Why a check may not run by itself until the owner allows it, or ''. ``relative``: an installed template's path, ``text``: a written check's, or the text of
+    an installed template, which is judged as that template."""
+    from cveFeed import held_templates
+    relative = relative or held_templates.installed_as(text)
+    header = '' if owner_allows() else f'it sends the PAN-OS header that switches the sign-in check off, and {OWNER_TEXT}'
+    if relative:
+        return (relative in OWNER_HELD and header) or held_templates.held(relative)
     if owner_allows():
         return ''
-    from cveFeed import held_templates
-    change = held_templates.change_of(relative, text)
-    if change:
-        return f'{change}, and {OWNER_TEXT}'
-    if relative in OWNER_HELD or OWNER_HEADER in (text or '').lower():
-        return f'it sends the PAN-OS header that switches the sign-in check off, and {OWNER_TEXT}'
+    if OWNER_HEADER in (text or '').lower():
+        return header
     row = templates().get(str(cve_id or '').upper())
     if row and row.get('owner_decision') and (text or '') == row['yaml']:
         return f'it reads a file of the device through the flaw itself, and {OWNER_TEXT}'
-    return ''
+    change = held_templates.change_of(text)
+    return f'{change}, and {OWNER_TEXT}' if change else ''
 
 
 @lru_cache(maxsize=1)

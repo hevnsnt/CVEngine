@@ -1370,7 +1370,7 @@ def _finding_to_nuclei_line(finding):
     return line
 
 
-def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False):
+def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False, reviewed=False):
     """The target of a dispatched template task: the targets, the tags and severities the pass runs with, and the template policy it applies. The
     light pass is the technology fingerprint (tags ``tech``, severity ``info``), so the Sentinel is told that here, or it would run the whole
     template library at every severity and the stage would time out. ``etags`` are the tags every run leaves out (``cvengine_scanner.flags.NUCLEI_EXCLUDED_TAGS``, ``dos``) and
@@ -1381,7 +1381,8 @@ def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False
     the targets with what speaks there (``cveFeed.nuclei_services``: ``web``, ``unknown`` or a protocol class), so a Sentinel sends a port only the templates
     of its protocol: a bare host, an address or a URL has no label and is web. ``labels`` are the labels of the whole stream, read once
     (``nuclei_services.labels_for``); without them (and given ``scan``) they are read here for ``targets``. ``external`` (contract 11) is set unless the
-    work is ``internal``: the Sentinel then judges every target as one that is not internal does, whatever its own setting."""
+    work is ``internal``: the Sentinel then judges every target as one that is not internal does, whatever its own setting. ``reviewed``: the task goes only to
+    a Sentinel that knows the judged template set (``_knows_reviewed``); without it the task is safe for every Sentinel, and covers less."""
     from cvengine_scanner import flags as scan_flags
 
     from cveFeed import held_templates, nuclei_scan, nuclei_services, validation
@@ -1399,8 +1400,19 @@ def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False
     if not credentials:  # the Sentinel leaves these out of its own runs too (``flags.NUCLEI_CREDENTIAL_TAGS``): the task says so
         etags += list(scan_flags.NUCLEI_CREDENTIAL_TAGS)
     rev = nuclei_scan.TEMPLATE_POLICY_REV if printer else nuclei_scan.policy_rev()
-    target = {'targets': targets, 'tags': tags, 'severities': severities, 'etags': etags,
-              'template_policy': {'rev': rev, 'read_only': rev == nuclei_scan.TEMPLATE_POLICY_REV, 'source': scan_flags.TEMPLATE_INDEX_SOURCE},
+    read_only, source = rev == nuclei_scan.TEMPLATE_POLICY_REV, scan_flags.TEMPLATE_INDEX_SOURCE
+    if labels is None:
+        labels = nuclei_services.labels_for(scan, targets) if scan is not None and not printer else {}
+    web = not detection and any(held_templates.reaches(t, None if printer else labels.get(t)) for t in targets)
+    if web:  # no template that changes a host, and none nobody judged: what the Sentinel is told depends on whether it can be told (cveFeed.held_templates)
+        policy = held_templates.policy_for(reviewed, read_only, rev, source)
+        if not reviewed and held_templates.selected(tags, severities, policy['read_only'], credentials):
+            tags = held_templates.sweep_tags(tags, severities, policy['read_only'], credentials)
+            if not tags:
+                raise ValueError(held_templates.HELD_PASS)  # no tag at all would mean every template (``_sendable`` leaves such work out before)
+    else:
+        policy = {'rev': rev, 'read_only': read_only, 'source': source}
+    target = {'targets': targets, 'tags': tags, 'severities': severities, 'etags': etags, 'template_policy': policy,
               'budget': dict(scan_flags.NUCLEI_DETECTION_BUDGET if detection else scan_flags.NUCLEI_SERVICE_BUDGET)}
     if detection:  # contract 10: the network/detection templates on the non-web ports (cveFeed.network_detection); the broker hands it only to a Sentinel that runs it
         target['network_detection'] = True
@@ -1408,15 +1420,6 @@ def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False
         target['external'] = True
     if credentials:  # only when an App Admin turned it on: absent means off, and a Sentinel that does not know the field never runs them
         target['allow_credential_checks'] = True
-    if labels is None:
-        labels = nuclei_services.labels_for(scan, targets) if scan is not None and not printer else {}
-    if not detection and any(held_templates.reaches(t, None if printer else labels.get(t)) for t in targets):
-        # a template only the owner can allow is left out by the tags the task names: a Sentinel is told nothing else that could leave one out
-        policy = (tags, severities, rev == nuclei_scan.TEMPLATE_POLICY_REV, credentials)
-        if held_templates.selected(*policy):
-            target['tags'] = held_templates.sweep_tags(*policy)
-            if not target['tags']:
-                raise ValueError(held_templates.HELD_PASS)  # no tag at all would mean every template (``_sendable`` leaves such work out before)
     if printer:
         return target
     services = {t: labels[t] for t in targets if t in labels}
@@ -1450,48 +1453,42 @@ def _require_network_detection(project, kind, kwargs, internal=False):
         raise ScannerUnavailable(kind, NETWORK_DETECTION_WAIT.format(since=scan_flags.NUCLEI_DETECTION_SINCE))
 
 
-def _stream_chunks(kind, targets, labels, kwargs):
+def _stream_chunks(kind, targets, labels, kwargs, reviewed=False):
     """The chunk tasks of one stream call: at most ``MAX_ADDRESSES`` targets, and at most ``MAX_SERVICE_PORTS`` non-web ports a task, or
     ``NUCLEI_DETECTION_MAX_PORTS`` for the network detection pass (each port's whole budget must fit the light task's time)."""
     from cvengine_scanner import flags as scan_flags
 
-    from cveFeed import nuclei_services
+    from cveFeed import held_templates, nuclei_services, outside_checks
     if _network_detection(kind, kwargs):
         return nuclei_services.chunks(targets, labels, MAX_ADDRESSES, max_ports=scan_flags.NUCLEI_DETECTION_MAX_PORTS)
-    from cveFeed import held_templates
-    if not _held(kind, kwargs):
+    if reviewed or outside_checks.unjudged_allowed():
         return nuclei_services.chunks(targets, labels, MAX_ADDRESSES)
-    # the tags that leave the held templates out are for web targets only: the tags of a task also choose the templates of its other ports, so those go in
-    # tasks of their own, with the tags the pass asked for
+    # a Sentinel that cannot be told what to leave out gets the read-only set for web targets, with other tags. The policy and the tags of a task also choose the
+    # templates of its other ports, which run the scanner library's reviewed list only, so those go in tasks of their own, as the pass asked for them
     printer = kwargs.get('printer') is True
     web = [t for t in targets if held_templates.reaches(t, None if printer else labels.get(t))]
     rest = [t for t in targets if t not in set(web)]
     return nuclei_services.chunks(_sendable(kind, web, kwargs), labels, MAX_ADDRESSES) + nuclei_services.chunks(rest, labels, MAX_ADDRESSES)
 
 
-def _policy(kind, kwargs):
-    """``(tags, severities, read_only, credentials)`` of a template pass, as ``_nuclei_target`` sends them."""
+def _sendable(kind, web, kwargs, reviewed=False):
+    """``web`` (web targets), or [] when everything the pass asked for on them is held: nothing is left to check there, which is an answer."""
     from cvengine_scanner import flags as scan_flags
 
-    from cveFeed import nuclei_scan, validation
+    from cveFeed import held_templates, outside_checks, validation
+    if reviewed or outside_checks.unjudged_allowed():
+        return web
     printer = kwargs.get('printer') is True
-    if kind == 'nuclei_light':
-        tags, severities = ['tech'], ['info']
-    else:
-        tags, severities = sorted(kwargs.get('tags') or []), list(kwargs.get('severities') or scan_flags.NUCLEI_SEVERITIES.split(','))
-    return tags, severities, printer or nuclei_scan.policy_flags()[0], validation.credential_checks_allowed() and not printer
+    tags, severities = (['tech'], ['info']) if kind == 'nuclei_light' else (kwargs.get('tags') or [], kwargs.get('severities') or scan_flags.NUCLEI_SEVERITIES.split(','))
+    asked = (tags, severities, True, validation.credential_checks_allowed() and not printer)
+    return web if not held_templates.selected(*asked) or held_templates.sweep_tags(*asked) else []
 
 
-def _held(kind, kwargs):
-    """The templates only the owner can allow that a pass would run as it was asked for (``cveFeed.held_templates``)."""
-    from cveFeed import held_templates
-    return held_templates.selected(*_policy(kind, kwargs))
-
-
-def _sendable(kind, web, kwargs):
-    """``web`` (web targets), or [] when everything the pass asked for on them is held: nothing is left to check there, which is an answer."""
-    from cveFeed import held_templates
-    return web if not _held(kind, kwargs) or held_templates.sweep_tags(*_policy(kind, kwargs)) else []
+def _knows_reviewed(project, kind, internal=False, signed_in=False):
+    """Whether the pass can be sent with the judged template set: a live Sentinel that would take it knows the field (``sentinel_broker.reviewed_scanner``).
+    Without one the pass is sent in the form that is safe for every Sentinel."""
+    from agentapi import sentinel_broker
+    return sentinel_broker.reviewed_scanner(project, kind, internal=internal, signed_in=signed_in)
 
 
 def _targets_label(chunk):
@@ -1611,8 +1608,9 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
             _begin(internal_stream)
             _require_network_detection(project, kind, kwargs, internal=True)
             labels = nuclei_services.labels_for(scan, targets)  # once for the whole stream, not once per chunk
-            chunks = _stream_chunks(kind, targets, labels, kwargs)  # every target is sent: a stage that marks its whole list scanned must not have dropped the tail
-            with contextlib.closing(dispatch_many(project, kind, chunks, prepare=lambda chunk: (_nuclei_target(kind, chunk, kwargs, scan, labels, internal=True), []), scan=scan,
+            new = _knows_reviewed(project, kind, internal=True)
+            chunks = _stream_chunks(kind, targets, labels, kwargs, new)  # every target is sent: a stage that marks its whole list scanned must not have dropped the tail
+            with contextlib.closing(dispatch_many(project, kind, chunks, prepare=lambda chunk: (_nuclei_target(kind, chunk, kwargs, scan, labels, internal=True, reviewed=new), []), scan=scan,
                                                   internal=True, timeout=timeout, labeler=_targets_label)) as results:
                 for _index, result in results:
                     if result is None:
@@ -1637,10 +1635,11 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
         labels = nuclei_services.labels_for(scan, targets)  # what speaks on each host:port, read once for the whole stream
         # one task per chunk of MAX_ADDRESSES targets and at most MAX_SERVICE_PORTS ports that are not web, several at once: the caller marks the whole list
         # scanned, so none may be dropped
-        chunks = _stream_chunks(kind, targets, labels, kwargs)
+        new = _knows_reviewed(project, kind)
+        chunks = _stream_chunks(kind, targets, labels, kwargs, new)
 
         def prepare(chunk):
-            return _nuclei_target(kind, chunk, kwargs, scan, labels), []
+            return _nuclei_target(kind, chunk, kwargs, scan, labels, reviewed=new), []
         with contextlib.closing(dispatch_many(project, kind, chunks, prepare=prepare, scan=scan, timeout=timeout, labeler=_targets_label)) as results:
             for index, result in results:
                 if result is None:
@@ -1668,10 +1667,11 @@ def signed_in_stream(scan, kind, timeout=None):
         from cveFeed import auth_checks
         _begin(run)  # ``run.stored()``: the stage stored what this call yielded
         kwargs = {k: v for k, v in kwargs.items() if k != 'secret_file'}
+        new = _knows_reviewed(project, kind, signed_in=True)
         for credential, _domains in auth_checks.entries_for(items):
-            urls = _sendable(kind, [item.url for item in items if item.credential.pk == credential.pk], kwargs)
+            urls = _sendable(kind, [item.url for item in items if item.credential.pk == credential.pk], kwargs, new)
             for chunk in _chunks(urls):
-                result = dispatch_or_none(project, kind, _nuclei_target(kind, chunk, kwargs), scan=scan, timeout=timeout,
+                result = dispatch_or_none(project, kind, _nuclei_target(kind, chunk, kwargs, reviewed=new), scan=scan, timeout=timeout,
                                           secret_ref=sentinel_broker.secret_ref_for(credential.pk))
                 if result is None or waiting_of(result):  # dispatch_or_none raised ScannerUnavailable when no scanner took it: this is only a task that ended without a result, or one whose origins are partly under way elsewhere
                     from cvengine.resources import ScannerUnavailable
