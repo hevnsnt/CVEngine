@@ -20,6 +20,20 @@ engagement: its targets are a third party's, so found credentials are never used
   asked). An outcome is kept only from a Kingfisher version a person reviewed (`web/cveFeed/data/secrets_validation_allowlist.json`), and a
   custom rule never validates.
 
+This check with the provider is the secrets scan's own. The nuclei templates that did the same are held ([CHECK-BANK.md](CHECK-BANK.md)), and the leaked key is still
+reported, by these checks:
+
+| Key | Found without using it by |
+| --- | --- |
+| GitHub, GitLab, Mapbox, npm, RubyGems, Square, Telegram | Kingfisher in the secrets scan |
+| Google (Gemini) | Kingfisher, and the template `google-api-key` |
+| Stripe | Kingfisher, and the template `stripe-access-token` |
+| SonarQube Cloud | Kingfisher and the template `sonarqube-token`, only when the text beside the key names Sonar |
+| StackHawk, Zenscrape, Zenserp | Nothing. Kingfisher has no rule for them. A custom rule can find a StackHawk key, and a Zenscrape or Zenserp key beside its name |
+
+Kingfisher finds a key in quotes or alone on a line. For Google, npm, RubyGems, SonarQube, Square, Stripe and Telegram it can miss one that stands directly against a tag or
+inside an address.
+
 The result decides the priority (`cveFeed/secret_triage.py`):
 
 - **Active with broad access is Fire** (critical): admin or privilege escalation permissions, risky permissions (writes or reads of sensitive

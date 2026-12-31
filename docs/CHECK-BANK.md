@@ -153,12 +153,13 @@ template that changes something on a host, may change something, or was not judg
 * every check that sends the PAN-OS header `X-PAN-AUTHCHECK`: the installed ones for CVE-2024-0012, CVE-2024-9474 and CVE-2025-0108;
 * the installed templates in the table below, and any written check that sends the same request;
 * every installed template that can do more than read and was not judged yet;
-* every installed template that names only reads, sends a query, a body, a cookie or a header of its own, and was not read yet. The folders that look for a page or a
-  product (`http/technologies`, `http/exposed-panels`, `http/exposures`) are left out of this.
+* every installed template that names only reads, sends a query, a body, a cookie or a header of its own, and was not read yet;
+* every installed template that tries a key or a token with the company that issued it, whether it found the key on a page or was given a list. Nobody gave cvENGINE
+  that key. [SECRETS.md](SECRETS.md) says which check still reports the leaked key.
 
 The same behavior gets the same verdict: a template that opens a signed-in session, or that makes a server write its memory to a file, is held.
 
-`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows the first three. The last two need `CVENGINE_ALLOW_UNJUDGED_CHECKS=1` as well, which does nothing alone. A draft
+`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows the first three. The last three need `CVENGINE_ALLOW_UNJUDGED_CHECKS=1` as well, which does nothing alone. A draft
 still has to pass its gates, and an installed template still has to pass the template policy. While a check is held, the finding says so and says what the check
 would do, or that it was not judged yet. The finding stays undecided: a held check rules nothing out and proves nothing.
 
@@ -169,15 +170,15 @@ template, its verdict no longer counts. In nuclei-templates v10.5.4:
 
 | Verdict | Templates | Runs by itself |
 | --- | --- | --- |
-| Changes something, or can crash the service | 229 | No |
-| Unsure | 261 | No |
-| Changes nothing | 2,599 | Yes |
+| Changes something, or can crash the service | 230 | No |
+| Unsure | 260 | No |
+| Changes nothing | 2,696 | Yes |
 | Not judged yet, and can do more than read | 4,658 | No |
-| Not judged yet: names only reads, but sends something of its own | 465 | No |
-| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,422 | Yes |
+| No verdict: names only reads, but sends something of its own or tries a key | 482 | No |
+| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,308 | Yes |
 
-The last row is a rule about methods, not a verdict. A GET request can change something too. 111 of these 6,422 send a query or a header of their own and are in
-the folders that look for a page or a product. Their requests were read, not their whole text: they open sign-in pages, version pages and files. The others send a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
+The last row is a rule about methods, not a verdict. A GET request can change something too. None of the web templates among these 6,308 sends a
+query, a body, a cookie or an unusual header: they ask for a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
 yet, 2,639 are web templates that send another method. Most of the others
 (files, cloud, code, workflows) run in no pass anyway. All templates in the `http` folder that send another method and are for a known exploited CVE
 were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
@@ -635,6 +636,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | jeeplus-cms-resetpassword-sqli | It calls the page that resets a password. Not certain, so it is held. |
 | knr-widget-xss | It saves the sort order of the authors in a widget. |
 | magicflow-lfi | It calls a download with the mark that deletes the file once it is sent, with the list of accounts of the server as that file. |
+| monitorix-exposure | It has the server delete its graph pictures and draw new ones. |
 | newsletter-open-redirect | It calls the page that confirms a subscription. Not certain, so it is held. |
 | next-js-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | nextjs-middleware-cache | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
@@ -654,7 +656,6 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | springboot-actuators-jolokia-xxe | It resets the logging of the application by loading a configuration from an address that does not answer. |
 | springboot-heapdump | It has the server write its whole memory to a file, which stops the server meanwhile. |
 | sslvpn-client-rce | It writes a file into the web folder. |
-| stackhawk-api | It signs in to StackHawk with a key it finds in the page, which opens a session there. Not certain, so it is held. |
 | symfony-conflicting-misconfig | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
 | tamronos-user-creation | It creates a user account. |
 | teamcity-guest-login-enabled | It opens a session as the guest user. Not certain, so it is held. |
@@ -691,8 +692,8 @@ Web templates each pass selects in nuclei-templates v10.5.4 with the settings as
 
 | Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
 | --- | --- | --- | --- |
-| Weekly and signed in | 12,248 (543 known exploited) | 8,685 (354) | 6,077 (117) |
-| Targeted, high and critical | 4,724 (503) | 2,341 (324) | 1,401 (101) |
+| Weekly and signed in | 12,248 (543 known exploited) | 8,668 (354) | 5,971 (117) |
+| Targeted, high and critical | 4,724 (503) | 2,330 (324) | 1,398 (101) |
 | Check of one CVE, built-in scanner, known exploited | 544 | 355 | does not apply |
 
 This table counts web templates only. For 36 more known exploited CVEs the release has only a template that speaks another protocol (the `network` and `javascript`
