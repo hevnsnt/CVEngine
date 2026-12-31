@@ -1919,6 +1919,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
             row.validation_steps = [s for s in (row.validation_steps or [])
                                     if s.get('result') != 'failed' or (s.get('kind'), s.get('target')) in planned]
             put_library_step(row, library)
+            oldest = None  # when the oldest read behind this row was made, if the once-a-day guard answered a check from an earlier run
             for check in checks:
                 # a stopped scan or a global pause ends the run before its next check
                 if (scan_id is not None and resources.abort_requested(scan_id)) or resources.global_pause_requested(fail_closed=True):
@@ -1952,9 +1953,12 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                         row.validation_status = 'pending'
                         row.save(update_fields=['validation_status', 'updated_at'])
                     continue
+                read_at = None
                 try:
                     check['params'].setdefault('project_id', project_id)  # the runners that need a scanner say which project asks
-                    result = interpret(subject, check, runners[check['kind']](check))
+                    with ledger.answers() as earlier:
+                        result = interpret(subject, check, runners[check['kind']](check))
+                    read_at = earlier.read_at if result['status'] != 'failed' else None
                 except resources.ScanAborted:
                     stats['stopped'] = True
                     break
@@ -1964,8 +1968,13 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                     result = {'status': 'failed', 'summary': 'the check failed to run',
                               'error': activity.diagnostic(f'The {check["label"]}', f'{type(exc).__name__}: {exc}', type(exc).__name__)[:200]}
                 state['run'] += 1
-                ledger.record(check['service'], [check['asset']], project_id, scan_id, 'failed' if result['status'] == 'failed' else 'done')
-                apply_validation(row, check, result)
+                # an answer from an earlier run of today counts from that run: the evidence may have changed after it, so it is read again once its day is over
+                ledger.record(check['service'], [check['asset']], project_id, scan_id, 'failed' if result['status'] == 'failed' else 'done', at=read_at)
+                apply_validation(row, check, result, now=read_at)
+                oldest = min(filter(None, (oldest, read_at)), default=None)
+                if oldest and row.validated_at and row.validated_at > oldest:  # another check of the row ran now
+                    row.validated_at = oldest
+                    row.save(update_fields=['validated_at', 'updated_at'])
                 stats['ran'] += 1
                 if result['status'] == 'failed':
                     stats['failed'] += 1

@@ -312,15 +312,20 @@ def _start_revalidate(ctx, target):
         Project.objects.select_for_update().get(pk=ctx.project.pk)  # the project's cap and the duplicate check are one step
         row = Triage.objects.select_for_update().get(pk=row.pk, project=ctx.project)
         previous = AutomaticValidation.objects.filter(triage=row).order_by('-id').first()
-        if previous is not None and (previous.status in ('queued', 'running') or hot_validation._recently_handled(previous, row.signature, ctx.now)):
+        if previous is not None and previous.status == 'queued' and hot_validation._take_over(previous, 6, SOURCE, _person(ctx)):
+            job = previous  # the sweep had queued it: now this person asks for it
+        elif previous is not None and (previous.status in ('queued', 'running') or hot_validation._recently_handled(previous, row.signature, ctx.now)):
             raise Refused('it is already being validated, or was validated for this very evidence a short while ago')
-        if hot_validation._active_count(ctx.project.pk) >= hot_validation.PROJECT_ACTIVE_CAP:
+        elif hot_validation._active_count(ctx.project.pk) >= hot_validation.PROJECT_ACTIVE_CAP:
             raise Refused('this project already has too many validations in progress')
-        job = AutomaticValidation.objects.create(triage=row, project=ctx.project, signature=row.signature, priority=6, source=SOURCE, attempts=1,
-                                                 requested_by=_person(ctx))
+        else:
+            job = AutomaticValidation.objects.create(triage=row, project=ctx.project, signature=row.signature, priority=6, source=SOURCE, attempts=1,
+                                                     requested_by=_person(ctx))
     try:
         automatic_validate_finding.apply_async(args=[job.pk], priority=6)
     except Exception as exc:  # noqa: BLE001 - the broker is down: the row must not stay queued for ever
+        if job is previous:  # its first message is still out: it runs from that one
+            raise Refused('the validation queue is unavailable') from exc
         AutomaticValidation.objects.filter(pk=job.pk, status='queued').update(status='failed', error='validation broker rejected the request',
                                                                               finished_at=timezone.now())
         raise Refused('the validation queue is unavailable') from exc

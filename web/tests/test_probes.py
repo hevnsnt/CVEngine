@@ -442,7 +442,7 @@ class UnidentifiedPortStageTests(RouteFixture, TestCase):
         FakeScanner(kinds=['http_probe'], responders={'http_probe': lambda task: probe_scanner.result(
             task, answers({probes.PROBE_PATH: page(404, body=NGINX_404_HIDDEN)}))}).start_for(self)
 
-    def nmap(self, project_id, target):  # the scanner's report, in place of the Sentinel task (probes._sentinel_nmap_probe)
+    def nmap(self, project_id, target, scan=None):  # the scanner's report, in place of the Sentinel task (probes._sentinel_nmap_probe)
         self.nmap_asked.append(str(target['port']))
         return port_inventory.parse_xml(BIND_XML)
 

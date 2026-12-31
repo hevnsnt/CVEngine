@@ -291,6 +291,21 @@ def _changed_since(row, job):
     return bool(match is not None and match.updated_at and when and match.updated_at > when)
 
 
+def _take_over(job, priority, source, requested_by):
+    """Whether the queued ``job`` is sent once more for this request: it goes up in the queue, or a person now asks for what nobody had asked for, and the job
+    becomes that person's. A job that is running is left alone."""
+    from cveFeed.validation_authority import by_person
+    claims = requested_by is not None and not by_person(job)
+    if job.status != 'queued' or not (claims or job.priority > priority):
+        return False
+    fields = {'priority': min(job.priority, priority), **({'source': source, 'requested_by': requested_by} if claims else {})}
+    if not type(job).objects.filter(pk=job.pk, status='queued').update(**fields):
+        return False  # a worker started it in the meantime
+    for name, value in fields.items():
+        setattr(job, name, value)
+    return True
+
+
 def enqueue(row, lane, source='automatic', requested_by=None):
     """Idempotent dispatch of this persisted finding. No target argument reaches the broker. ``source`` is who asked: ``automatic`` (the sweep) or
     ``host_review`` (the AI host review's chosen step, ``cveFeed.host_actions``): neither is a person's work, and both run under the unattended gates,
@@ -313,9 +328,7 @@ def enqueue(row, lane, source='automatic', requested_by=None):
             previous = OnDemandValidation.objects.filter(match_id=row.match_id).order_by('-id').first()
             carried = _carried_job(row) if previous is None else None
             if previous and previous.status in ('queued', 'running'):
-                if previous.status == 'queued' and previous.priority > priority:
-                    previous.priority = priority
-                    previous.save(update_fields=['priority'])
+                if _take_over(previous, priority, source, requested_by):
                     job, task, promoted = previous, validate_match_on_demand, True
                 else:
                     return 'inflight'
@@ -345,9 +358,7 @@ def enqueue(row, lane, source='automatic', requested_by=None):
         else:
             previous = AutomaticValidation.objects.filter(triage=row).order_by('-id').first()
             if previous and previous.status in ('queued', 'running'):
-                if previous.status == 'queued' and previous.priority > priority:
-                    previous.priority = priority
-                    previous.save(update_fields=['priority'])
+                if _take_over(previous, priority, source, requested_by):
                     job, task, promoted = previous, automatic_validate_finding, True
                 else:
                     return 'inflight'

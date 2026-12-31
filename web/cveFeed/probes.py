@@ -27,7 +27,7 @@ from django.utils import timezone
 from cvengine_scanner import cms, fingerprint, versions
 from cvengine_scanner.flags import probe_nmap_flags
 
-from cveFeed import js_libraries, php_tells
+from cveFeed import js_libraries, ledger, php_tells
 
 logger = logging.getLogger(__name__)
 
@@ -468,13 +468,13 @@ def nmap_scripts(service=''):
     return flags[flags.index('--script') + 1].split(',')
 
 
-def _sentinel_nmap_probe(project_id, target):
+def _sentinel_nmap_probe(project_id, target, scan=None):
     """The version probe of ``target`` on a scanner (an ``nmap_verify`` task: ``--version-all`` with the same safe scripts as ``nmap_argv``): the host
     records cut to the probed address. Raises ``ScannerUnavailable`` when no scanner can take it: the probe never runs here."""
     from agentapi import sentinel_dispatch
     task = sentinel_dispatch.nmap_verify_target(target['ip'], [target['port']], version_all=True, scripts=nmap_scripts(target.get('service', '')),
                                                 host_timeout=90)
-    return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), task)
+    return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), task, scan=scan)  # ``scan``: a person's own is always run
 
 
 # ----------------------------------------------------------------------------- recording
@@ -705,7 +705,7 @@ def run_one(project_id, domain_id, sub, entry, scan=None):
             raise ValueError('probe destination is not allowed')
 
         from cveFeed import port_inventory
-        inventory = _sentinel_nmap_probe(project_id, target)
+        inventory = _sentinel_nmap_probe(project_id, target, scan)
         found = observations_from_nmap(inventory, int(target['port']))
         port_inventory.persist_inventory(inventory, source='nmap-probe', org_id=org_id_of_project(project_id))
         record(project_id, domain_id, sub.name, probe_id, found)
@@ -806,6 +806,7 @@ def feature_asset(host, entry):
     return f"{host.lower()}|features|{entry['target']['base']}"
 
 
+@ledger.reads
 def run_for_scan(scan_id, force=False):
     """The pipeline stage: for each host of the scan with unversioned products or unidentified ports, run the probes ``plan_for_host`` picks
     (at most MAX_PROBES_PER_HOST that are due; the http probes are a Sentinel's: ``http_probe``), inside the ledger TTL and ``max_hosts`` per scan, honouring exclusions, scan stop and pause. Returns ``{'hosts', 'probes', 'versions', 'reused', 'errors'}``."""

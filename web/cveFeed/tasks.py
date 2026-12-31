@@ -2285,8 +2285,10 @@ def assess_hosts(self, assessment_ids):
 
 @app.task(name="retest_hosts", bind=True, queue="discovery_queue")
 def retest_hosts(self, domain_id, names, source_scan_id=None, deferred_ids=None):
-    """Hosts that just changed, through the host pipeline again with the CVE checks forced (see cveFeed.retest)."""
+    """Hosts that just changed, through the host pipeline again with the CVE checks forced (see cveFeed.retest). Hosts that only waited for a scanner, or for
+    the once-a-day guard, go through it for what is still due and nothing else."""
     from django.utils import timezone
+    from cveFeed import retest as retest_rules
     from cveFeed.discovery import run_host_pipeline
     from cveFeed.models import DeferredRetest
     from cveFeed import scanner_wait
@@ -2303,9 +2305,13 @@ def retest_hosts(self, domain_id, names, source_scan_id=None, deferred_ids=None)
     if rows and DeferredRetest.objects.filter(pk__in=[r.pk for r in rows], status__in=['dispatching', 'queued']).update(
             status='running', updated_at=timezone.now()) != len(rows):
         return {'status': 'skipped', 'error': 'retest request was already claimed'}
+    changed = [r for r in rows if r.signature not in retest_rules.WITHOUT_CHANGE]  # none: the hosts only waited, for a scanner or for the guard's 24 hours
+    due_only = bool(rows) and (not changed or max(r.attempts for r in changed) > 1)  # a second try of a changed host does what the first left due
+    changed_at = min(r.created_at for r in changed).isoformat() if changed else None
     then = ('retest.finish', {'domain_id': domain_id, 'names': list(names), 'row_ids': [r.pk for r in rows], 'deferred_ids': list(deferred_ids or [])})
     try:
         outcome = run_host_pipeline(domain_id, names, celery_id=self.request.id, retest=True, source_scan_id=source_scan_id, then=then,
+                                    due_only=due_only, changed_at=changed_at,
                                     by_person=person is not None, initiated_by_id=person.initiated_by_id if person else None)
     except Exception as exc:
         logger.exception('retest host pipeline failed')

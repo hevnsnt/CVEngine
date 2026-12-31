@@ -125,7 +125,7 @@ def _naabu(task, result, agent):
 @adopter('nuclei_light', 'nuclei_targeted', 'nuclei_deep')
 def _nuclei(task, result, agent):
     from agentapi import sentinel_dispatch
-    from cveFeed import nuclei_fp
+    from cveFeed import nuclei_fp, template_gates
     from cvengine_scanner.flags import host_of
     from cvengine.tasks import parse_nuclei_result, save_vulnerability
     from startScan.models import Subdomain
@@ -161,6 +161,8 @@ def _nuclei(task, result, agent):
         data['tags'] = [*(data.get('tags') or []), nuclei_fp.UNSCREENED_TAG]
         host = host_of(line)
         sub = by_name.get(host) or by_ip.get(host)
+        if template_gates.held_back(line, sub):
+            continue  # as the stage does: a template that matches patched releases too, on a host whose release is patched
         save_vulnerability(target_domain=domain, scan_history=scan, subdomain=sub, http_url=line.get('matched-at') or line.get('host') or host, **data)
         panels.offer(line, sub)
         if techs is not None and techs.offer(line, sub):

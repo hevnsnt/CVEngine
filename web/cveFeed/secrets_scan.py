@@ -57,10 +57,10 @@ def _scannable(route):
     return (200 <= status < 300 or status == 404) and sensitive.is_text(route['content_type'])
 
 
-def plan(project, domain_id=None, hosts=None, force=False):
+def plan(project, domain_id=None, hosts=None, force=False, changed=()):
     """``{host: {'urls': [...], 'script_urls': [...], 'domain_id': id}}`` for the web hosts that are due (of one target, or the named ``hosts``):
     routes checked by the route check, hosts that pass the route check's own vetting, the organization's exclusions and the bug bounty gate, and
-    (unless ``force``) not read within the ledger's TTL."""
+    (unless ``force``, or the host is one of ``changed``) not read within the ledger's TTL."""
     from cveFeed import exclusions, ledger, route_auth
     from cveFeed.bounty_gate import Gate
     from cveFeed.models import RouteAuth
@@ -85,7 +85,7 @@ def plan(project, domain_id=None, hosts=None, force=False):
     gate = Gate()
     keep = {h: e for h, e in found.items() if e['urls'] and h not in banned and route_auth.host_allowed(h, project) and not gate.refusal(project, h)}
     if not force and keep:
-        fresh = ledger.fresh(SERVICE, list(keep), project)
+        fresh = ledger.fresh(SERVICE, list(keep), project) - set(changed)
         keep = {h: e for h, e in keep.items() if ledger._norm(h) not in fresh}
     return keep
 
@@ -111,12 +111,14 @@ def run_for_scan(scan_id, force=False, dispatch=None):
     ``dispatch(project, target, hosts, scan)`` replaces ``sentinel_dispatch.dispatch_or_none`` in tests. Raises ``ScannerUnavailable`` when no scanner
     can take the kind (the stage then waits; it never runs here)."""
     from agentapi import sentinel_dispatch
-    from cveFeed import activity
-    from startScan.models import ScanHistory
+    from cveFeed import activity, ledger
+    from startScan.models import ScanHistory, Subdomain
     scan = ScanHistory.objects.select_related('domain__project__org').get(pk=scan_id)
     project = scan.domain.project
     summary = {'hosts': 0, 'tasks': 0, 'findings': 0, 'secrets': 0, 'waiting': 0}
-    rows = plan(project.pk, domain_id=scan.domain_id, force=force)
+    # ``force`` is for the hosts of this scan (a re-test of the ones that changed); the other hosts of the target are read when they are due
+    changed = {ledger._norm(n) for n in Subdomain.objects.filter(scan_history=scan).values_list('name', flat=True)} if force else ()
+    rows = plan(project.pk, domain_id=scan.domain_id, changed=changed)
     if not rows:
         activity.log('run_check', f'Secrets scan skipped for {scan.domain.name}: no web host is due', project=project.pk, scan_id=scan.id)
         return summary

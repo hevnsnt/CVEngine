@@ -45,8 +45,8 @@ TCP = ('', 'tcp')
 HEAD_KINDS = ('probe', 'subapp', 'vhost')  # ledger kinds whose assets read "<host or address>|..."
 BOUNTY_REASON = 'the project\'s bug bounty engagement has not confirmed automated testing'
 
-# one fact of the evidence: when a check ran (or tried), how long that stays fresh, and whether it worked
-Run = namedtuple('Run', 'when ttl ok')
+# one fact of the evidence: when a check ran (or tried), how long that stays fresh, whether it worked, and whether the host changed after it (``ledger.DUE``)
+Run = namedtuple('Run', 'when ttl ok changed', defaults=(False,))
 
 
 class Unit:
@@ -218,7 +218,7 @@ class Evidence:
 
     def _runs(self, entries):
         from cveFeed import ledger
-        return [Run(when, ledger.ttl(service), status == 'done' and not service.split(':')[0].endswith('-failed'))
+        return [Run(when, ledger.ttl(service), status == 'done' and not service.split(':')[0].endswith('-failed'), status == ledger.DUE)
                 for service, status, when in entries]
 
     def ledger_runs(self, kinds, project_id, asset):
@@ -1061,6 +1061,8 @@ def _judge(check, units, now):
         return 'due', None, 'no run inside its window' if any(u.bounded for u in units) else 'never run'
     if fresh:
         return 'due', last, f'{len(fresh)} of {len(units)} covered'
+    if any(r.changed for u in units for r in u.runs):
+        return 'due', last, f'last run {_age(now - last)} ago, and the host changed after it'
     if all(u.failed_last() or not u.last() for u in units):
         return 'due', last, 'the last attempt failed'
     return 'due', last, f'last run {_age(now - last)} ago, repeats every {_ttl_label(check.ttl_hours())}'

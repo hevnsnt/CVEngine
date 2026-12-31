@@ -1301,11 +1301,12 @@ SCAN_DONE = 2
 def _method(project, names, addresses):
     """What was scanned and when: scan counts and dates, and the last run of each scanner (the service ledger) on this scope. ``names`` and
     ``addresses`` narrow it to one host's names and IPs; None is the whole project. ``keys`` are the ledger services that ran."""
+    from cveFeed import ledger
     from cveFeed.models import ServiceRun
     from startScan.models import IpAddress, ScanHistory
     scans = ScanHistory.objects.filter(_pq(project, 'domain__project'), scan_status=SCAN_DONE).aggregate(
         n=Count('id'), first=Min('start_scan_date'), last=Max('start_scan_date'))
-    runs = ServiceRun.objects.filter(status='done')
+    runs = ServiceRun.objects.filter(status__in=('done', ledger.DUE))  # due: it ran at that time, and the host changed since
     if names is None:  # the global nmap rows (no project) count when they are about one of this project's addresses
         mine = IpAddress.objects.filter(_pq(project, 'ip_addresses__target_domain__project')).values('address')
         runs = runs.filter(_pq(project, 'project') | Q(project__isnull=True, asset__in=mine))
