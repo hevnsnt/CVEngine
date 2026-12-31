@@ -18,26 +18,27 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 
 **What changes for you after the update.**
 
-- **Scans run only checks that read.** Up to 1.5.6 a scan could run every template Nuclei ships. About 2,750 of those send POST, PUT, PATCH or DELETE, and some of them set an administrator password, upload a file, create an account or delete data on an affected host. They no longer run, whatever **Settings, Scan policy** stores. 31 more that send a plain GET and still change something are held with them.
+- **Scans run only checks that read.** Up to 1.5.6 a scan could run every template Nuclei ships. About 2,750 of those send POST, PUT, PATCH or DELETE, and some of them set an administrator password, upload a file, create an account or delete data on an affected host. They no longer run, whatever **Settings, Scan policy** stores. 32 more that send a plain GET and still change something are held with them.
 - **Fewer flaws are proven by a check.** The read-only rule also leaves out checks that only read but use a payload list, a request body, a callback or a redirect to another host, because a Sentinel of this version can only be told "read-only" or "everything". Web templates each pass selects, with nuclei-templates v10.5.4 and the settings as shipped:
 
 | Pass | 1.5.6 | 1.5.6.1 | CVEs on CISA KEV with a check in the pass, before and after |
 | --- | --- | --- | --- |
 | Light (technologies) | 1,219 | 857 | 0, 0 |
-| Weekly, and the signed-in pass | 12,189 | 6,314 | 542, 132 |
-| Targeted at high and critical | 4,705 | 1,548 | 501, 113 |
-| Targeted at WordPress, for example | 2,012 | 432 | 8, 1 |
+| Weekly, and the signed-in pass | 12,189 | 6,306 | 542, 132 |
+| Targeted at high and critical | 4,705 | 1,544 | 501, 113 |
+| Targeted at WordPress, for example | 2,012 | 396 | 8, 1 |
 | Check of one CVE (CVEs with an installed check) | 4,983 | 1,586 | 601, 138 |
 
 - **Fewer technologies are named by the light pass.** 350 of the 362 templates it loses send no writing request, but the read-only rule refuses them for a payload list or a redirect. 237 of them read the version of one WordPress plugin each; the WordPress scan still reads plugins. The main technology template and the port scan are unchanged.
 - **An open finding stays open.** A CVE whose only check is held shows as not decided, with the reason. A proof from before the update is kept.
 - **A re-test you start yourself is held too.** It answers "not verified" and names the reason.
 - **Every host is due for one new pass,** because the set of templates changed. It is spread by the usual pacing.
-- **A check a Sentinel is already running when you update runs to its end.** To rule that out, pause scanning and let running work finish first.
+- **A check a Sentinel is already running when you update runs to its end.** One that is queued, or handed out and not started, is canceled and asked for again without the held checks. To rule out the rest, pause scanning and let running work finish first.
+- **A finding an earlier release closed as "not reproduced" may stay closed.** When the check that missed is now held, it can no longer reopen the finding after the host moves to another affected version. Reopen it by hand if in doubt.
 
 To run the held checks again, set `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` in `.env` and run `make up` ([CONFIGURATION.md](CONFIGURATION.md#checks-that-change-something-on-a-host)). Do this only when every host you scan may be changed.
 
-A rollback to 1.5.6 needs no migration undone, but scans then run the checks that change a host again. Turn off the first switch of **Settings, Scan policy** before you roll back; the 31 read requests are not held in 1.5.6 even then.
+A rollback to 1.5.6 needs no migration undone, but scans then run the checks that change a host again. Turn off the first switch of **Settings, Scan policy** before you roll back; the 32 read requests are not held in 1.5.6 even then.
 
 ## Upgrading from 1.5.5 to 1.5.6
 

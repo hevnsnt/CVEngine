@@ -2572,6 +2572,11 @@ def accept_task(ctx, task_id):
     _ensure_eligible(agent, task)
     if task.status == 'running':
         return {'task': task_payload(task), 'accepted': True}
+    if task.status == 'claimed' and task.kind in TEMPLATE_INDEX_KINDS:
+        from cveFeed import held_templates
+        if held_templates.task_held(task.target):  # handed out before the update and not started yet: the last call where it can be stopped
+            expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
+            raise ApiError(409, f'the task was canceled: {held_templates.TASK_HELD}')
     won = SentinelTask.objects.filter(pk=task.pk, agent=agent, status='claimed', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:

@@ -251,9 +251,9 @@ Windows are hours. Every window is `CVENGINE_TTL_<SERVICE>` and a scanner skips 
 | --- | --- | --- |
 | `CVENGINE_ALLOW_OWNER_HELD_CHECKS` | off | `1`, `true`, `yes` or `on` lets scans run Nuclei templates that may change something on a host. Only the owner of the server can set it, in `.env`; no page, API token or AI agent can. |
 
-While it is off, every pass and every single check uses the read-only templates (plain GET, HEAD or OPTIONS requests), whatever the first switch of **Settings, Scan policy** says. 31 read-only templates whose GET request changes something all the same are left out as well; `web/cveFeed/held_templates.py` names each with what it does. The passes leave them out by the tags they send, which also loses 130 harmless templates that share every tag with a held one. The check of a single CVE still runs those 130.
+While it is off, every pass and every single check uses the read-only templates (plain GET, HEAD or OPTIONS requests), whatever the first switch of **Settings, Scan policy** says. 32 read-only templates whose GET request changes something all the same are left out as well; `web/cveFeed/held_templates.py` names each with what it does. The passes leave them out by the tags they send, which also loses 138 harmless templates that share every tag with a held one. The check of a single CVE still runs those 138.
 
-While it is on, the first switch of **Settings, Scan policy** decides again: on, every template runs; off, only the read-only ones, the 31 included. Set it only when every host you scan may be changed: the templates it allows set passwords, upload files, create accounts and delete data on an affected host.
+While it is on, the first switch of **Settings, Scan policy** decides again: on, every template runs; off, only the read-only ones, the 32 included. Set it only when every host you scan may be changed: the templates it allows set passwords, upload files, create accounts and delete data on an affected host.
 
 ### Hosted license-safe mode
 

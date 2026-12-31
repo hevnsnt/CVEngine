@@ -51,6 +51,7 @@ CHANGES = {
     _CVES + '2026/CVE-2026-110706.yaml': ('high', 'it starts a mail fetch, which can publish posts', True),
     _CVES + '2026/CVE-2026-27176.yaml': ('medium', 'it sends the home automation server a command, which may be stored', False),
     'http/misconfiguration/aem/aem-cached-pages.yaml': ('low', 'it empties the page cache of the site', True),
+    _VULNS + 'dedecms/dedecms-rce.yaml': ('critical', 'it leaves a file with code in the template cache of the site', True),
     _VULNS + 'other/cacti-weathermap-file-write.yaml': ('medium', 'it writes a file on the server', True),
     _VULNS + 'other/hiboss-rce.yaml': ('critical', 'it copies the account file of the server into the web folder', True),
     _VULNS + 'springboot/springboot-actuators-jolokia-xxe.yaml': ('high', 'it resets the logging of the application', True),
@@ -67,7 +68,10 @@ _REQUESTS = (
     ('remote_help-cgi', 'type='), ('startup/restore/restoreadmin',), ('list_base_config.php', 'template='), ('ays_chatgpt_disconnect',), ('postie=get-mail',),
     ('command.php', 'qry='), ('dispatcher/invalidate.cache',), ('action=set_map_properties',), ('server_ping.php', '>'), ('jmxconfigurator/reloadby',),
     ('static_convert.php', '>'), ('knrauthorlistcustomsortsave',), ('alg_wc_ev_verify_email',),
+    ('/create_user/',), ('flink.php', 'dopost=save'),
 )
+_ESCAPE = re.compile(r'\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))')  # a letter written as its number in a quoted YAML text
+_PARENT = re.compile(r'/(?!\.\./)[^/\s"\'?#]+/\.\.(?=/)')  # a folder and the step back out of it
 _TAG = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')  # a tag a Sentinel accepts in a task; it drops any other
 _IGNORED = frozenset({'dos', 'local', 'fuzz', 'bruteforce', 'txt-service'})  # nuclei leaves templates with these out unless a run names the tag (.nuclei-ignore)
 _NEVER_ADDED = _IGNORED | {'default-login', 'intrusive'}  # never added to a pass that did not ask for them
@@ -110,13 +114,22 @@ def is_held(reason):
     return str(reason or '').startswith(HELD)
 
 
+def _letter(match):
+    number = int(next(filter(None, match.groups())), 16)
+    return chr(number) if number < 0x110000 else match.group(0)
+
+
 def text_problem(text):
     """Why a check the AI wrote is held, or '': it sends the request of a template in ``CHANGES``."""
     if owner_allows() or not text:
         return ''
-    plain = unquote(unquote(str(text))).lower()
+    plain = _ESCAPE.sub(_letter, str(text)).replace('\\/', '/')
+    plain = unquote(unquote(plain)).lower()
     plain = re.sub(r'(?<!:)/(?:\./|/)+', '/', plain)
-    if any(all(part in plain for part in row) for row in _REQUESTS):
+    resolved, before = plain, None
+    while resolved != before:  # /a/x/../b is /a/b
+        before, resolved = resolved, _PARENT.sub('', resolved)
+    if any(all(part in form for part in row) for form in (plain, resolved) for row in _REQUESTS):
         return f'template not validated: it sends a request that is known to change something on a host, and {OWNER_TEXT}'
     return ''
 

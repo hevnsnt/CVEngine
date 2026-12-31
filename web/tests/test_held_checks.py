@@ -38,7 +38,7 @@ GET_CHANGES = sorted([
                                '2021/CVE-2021-31250', '2022/CVE-2022-24900', '2022/CVE-2022-25369', '2022/CVE-2022-27593', '2023/CVE-2023-46574',
                                '2024/CVE-2024-1212', '2024/CVE-2024-29972', '2024/CVE-2024-5910', '2024/CVE-2024-7714', '2026/CVE-2026-110706',
                                '2026/CVE-2026-27176')),
-    *(V + p + '.yaml' for p in ('other/hiboss-rce', 'springboot/springboot-actuators-jolokia-xxe', 'wordpress/knr-widget-xss',
+    *(V + p + '.yaml' for p in ('dedecms/dedecms-rce', 'other/hiboss-rce', 'springboot/springboot-actuators-jolokia-xxe', 'wordpress/knr-widget-xss',
                                'wordpress/wp-woocommerce-email-verification'))])
 # known exploited, and they write: a new admin password, a web shell, an administrator, a deleted token, a session file
 WRITES = [C + p + '.yaml' for p in ('2026/CVE-2026-116606', '2026/CVE-2026-23760', '2024/CVE-2024-6670', '2026/CVE-2026-105134', '2023/CVE-2023-42793',
@@ -193,7 +193,7 @@ class PassTests(Base):
         missed = everything - set(GET_CHANGES) - picked(target)
         self.assertEqual(missed, {p for p in held_templates.lost([], SEVERITIES, True, True) if p.startswith('http/')})
         self.assertGreater(len(everything), 6000)
-        self.assertLessEqual(len(missed), 135)
+        self.assertLessEqual(len(missed), 140)
         self.assertLess(len(','.join(target['tags'])), 12000)
 
     def test_a_pass_never_grows_beyond_what_was_asked_for(self):
