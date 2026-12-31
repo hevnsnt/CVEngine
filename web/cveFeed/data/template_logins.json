@@ -18,6 +18,10 @@
    "sha256": "a3a4959cb2713e8c9699c5bfaffb744c0343ea13ccaee51e9342461ddaf535ca",
    "why": "it hands a wrong password for the account admin to the sign-in"
   },
+  "http/cves/2019/CVE-2019-5591.yaml": {
+   "sha256": "fd1687bf9705e84ba90a1a6ec41e1aa34f0c8edd71faa8f9c1ca89d6a1ef9f63",
+   "why": "it hands a made-up name to the sign-in"
+  },
   "http/cves/2020/CVE-2020-29390.yaml": {
    "sha256": "b6fd5affec9fef4a406d7ef060b01da47639afac681e39ac0edb88d34a46d5cc",
    "why": "it hands a made-up name to the sign-in"
@@ -41,6 +45,10 @@
   "http/cves/2021/CVE-2021-35336.yaml": {
    "sha256": "4e6e2fd359dad933f01ec7f23b1351d54e3e39616fe65d033435948b0e9e481a",
    "why": "it signs in with the password the vendor ships (admin)"
+  },
+  "http/cves/2021/CVE-2021-42258.yaml": {
+   "sha256": "4f0ba9dc89210a0f94c3ecb29c7234c4e528aa8a12f7a01e0154c0b00a38d92c",
+   "why": "it hands a made-up name and password to the sign-in"
   },
   "http/cves/2022/CVE-2022-1388.yaml": {
    "sha256": "b5660280da8efd569b1740ceae3669c3276bcceaf424e258637133797dc3a681",
@@ -66,6 +74,14 @@
    "sha256": "795008386388f248a96dfa4843e01cbe7d48b0385643399a5b14c8d415670e2a",
    "why": "it hands a password for the account admin to the sign-in"
   },
+  "http/cves/2023/CVE-2023-27524.yaml": {
+   "sha256": "8b4fea1cd388e2e5992fc9db97561cb96fc5fa44f04af7fa191f272f5282b18e",
+   "why": "it is signed in with a session cookie made from the default keys of the product"
+  },
+  "http/cves/2023/CVE-2023-27584.yaml": {
+   "sha256": "2a6434706fd7d0dba20e77c4d7de1bb1c6bd6c510bd8b229d0fe79042f0569f1",
+   "why": "it is signed in with a token made from the default key of the product"
+  },
   "http/cves/2024/CVE-2024-20439.yaml": {
    "sha256": "938db8700d7fc2d10a411adb169d48b14cd9c52c0ae56cae8247e267daae8a8b",
    "why": "it signs in with a password built into the product"
@@ -90,9 +106,21 @@
    "sha256": "3dcf3892d58bf1288c99640f1e33065aed9a2a20e9bb06c0750889ca61964611",
    "why": "it signs in with a password built into the product"
   },
+  "http/cves/2025/CVE-2025-61882.yaml": {
+   "sha256": "6b34a7666de9e89796ebbdec627b608b49db8836500cc1192f81caca80ac25a4",
+   "why": "it hands a wrong password for the account sysadmin to the sign-in"
+  },
   "http/cves/2026/CVE-2026-20253.yaml": {
    "sha256": "a95f0e1d1dcd950b8d9d5c324ddbef6f264157245c84fd5346bbadf562fae50b",
    "why": "it signs in with a made-up account name and no password"
+  },
+  "http/cves/2026/CVE-2026-26190.yaml": {
+   "sha256": "01907ebe8d0c14109d6f77a8edf1a9871c8bbebd75ab5e49e50959419aee8c0a",
+   "why": "it is let in with the default token of the product, and has the server work out a product of two numbers"
+  },
+  "http/cves/2026/CVE-2026-73969.yaml": {
+   "sha256": "eab52f5d571175784ed30639889e1185349e06a05736656d38fd834c305dfc38",
+   "why": "it is signed in with a token made from the default key of the product"
   },
   "http/cves/2026/CVE-2026-8037.yaml": {
    "sha256": "1852744bc976b2665cb1e88d57143ac0441055d224e9a4f917ac240b23db45cd",
@@ -101,6 +129,10 @@
   "http/cves/2026/CVE-2026-9082.yaml": {
    "sha256": "a19048999f45d6c4a57884d66e2999c510238ba288646ec887ad4462079f6015",
    "why": "it hands a made-up name and password to the sign-in"
+  },
+  "http/cves/2026/CVE-2026-9103.yaml": {
+   "sha256": "9f3dc812b771d38182d54415a7cf446c195ee76bec433cb6b50b4a5778312a99",
+   "why": "it asks for a signed-in session, which an affected server gives to anyone"
   },
   "http/default-logins/mantisbt/mantisbt-anonymous-login.yaml": {
    "sha256": "04199fd41144d0d658c7a7fad0c89e44e0462de78066fb9a285b40557bacd81e",
@@ -117,6 +149,18 @@
   "http/default-logins/wildfly/wildfly-default-login.yaml": {
    "sha256": "aa91a8ae63c09a98ed0b7d75075e8210872870809839bfd69fd6c50f390f024c",
    "why": "it signs in with the password the vendor ships (admin)"
+  },
+  "http/misconfiguration/genieacs-default-jwt.yaml": {
+   "sha256": "3fda8c89f474ff6322dda6cc6443444ba588f93d0913044dd5880c5e7e96c5ca",
+   "why": "it is signed in with a token made from the default key of the product"
+  },
+  "http/misconfiguration/kerberos-agent-default-jwt.yaml": {
+   "sha256": "c6c9af82d5461145d04fad58f2b42f47ecdeea134bef9491cf0c8e68231f4986",
+   "why": "it is signed in as root with a token made from the default key of the product"
+  },
+  "http/misconfiguration/nacos-authentication-bypass.yaml": {
+   "sha256": "36b2a70f1cdc0ca8cb44e22bd3d288635a8240aa32d79eae9a00c1e6322c057e",
+   "why": "it is signed in with a token made from the default key of the product"
   },
   "http/misconfiguration/webdav-enabled.yaml": {
    "sha256": "688f8e5095cb2239390b4a8a1fec7a847d016c532965b441d3fd6d0797b65524",
@@ -142,6 +186,10 @@
    "sha256": "b2c71035908b6e829b36c8ed0a0600f4016d4fb7ef9b7ae93750b78a6445f990",
    "why": "it hands a made-up name and password to the sign-in"
   },
+  "http/vulnerabilities/cisco/cisco-webex-log4j-rce.yaml": {
+   "sha256": "8c25f0b1e5326a29d5868d4f93f0c56455955bc04a78a76b9c0dd86944d6c0b9",
+   "why": "it hands a made-up name to the sign-in"
+  },
   "http/vulnerabilities/jamf/jamf-log4j-rce.yaml": {
    "sha256": "cf6c9eb54ff087e9580e0ef3d3d9ba6b9d332da04b99c2c9ec4f83dbf0366f73",
    "why": "it hands a made-up name to the sign-in"
@@ -164,6 +212,10 @@
   },
   "http/vulnerabilities/other/fortiportal-log4j-rce.yaml": {
    "sha256": "c9312c1e6cafe6810805a8a7f22c0a38bedf8a16beaba9b97d13a9a22b9ee4d4",
+   "why": "it hands a made-up name and password to the sign-in"
+  },
+  "http/vulnerabilities/other/goanywhere-mft-log4j-rce.yaml": {
+   "sha256": "df040116a951be1fc32dcde26a6c5aff831df4ab7e8042c0389e09bc1ceed94a",
    "why": "it hands a made-up name and password to the sign-in"
   },
   "http/vulnerabilities/other/graylog-log4j-rce.yaml": {
@@ -193,6 +245,10 @@
   "http/vulnerabilities/other/rundeck-log4j-rce.yaml": {
    "sha256": "9266f61580daa05b24f6bd614f38ecef6382cd912bd1f6cc11c7fdf4525be550",
    "why": "it hands a made-up name and password to the sign-in"
+  },
+  "http/vulnerabilities/other/seeyon-oa-log4j-rce.yaml": {
+   "sha256": "fc9da13cd61699e7f9d3318d17356feb8fa36ce6f0e2e3f37bc36ecc309241a4",
+   "why": "it hands a made-up name to the sign-in"
   },
   "http/vulnerabilities/other/sonicwall-nsm-log4j-rce.yaml": {
    "sha256": "308ade6238a36c697bcf5d77748a13377d2bccd6527b662c9fc2792530eab820",

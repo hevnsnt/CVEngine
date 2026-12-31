@@ -36,7 +36,8 @@ DOES = {
     NODE2SHELL: 'sends the input that triggers the flaw of CVE-2026-111497: a host that has the flaw can crash or hang',
     WPSCAN: 'lets WPScan call wp-cron.php, which starts the scheduled jobs of the site, and try one wrong password for every user name it finds',
     SSH: 'lets the SSH inspection try random passwords for root, core and operator, and run a command where a flaw lets it in',
-    BBOT_SERVICES: 'lets discovery send data of many protocols to every open port, which can make a printer print',
+    BBOT_SERVICES: 'lets discovery send data of many protocols to every open port, and web requests to every port that Shodan or Censys lists for a host, which '
+                   'can make a printer print or hang a controller',
     BBOT_PARAMETERS: 'lets discovery send made-up values to the forms, parameters, headers and cookies of a site, and a made-up secret to its sign-in service',
     BBOT_FOLDERS: 'lets the deep discovery ask every site for about 1,000 guessed folders, such as /cron, /update and /install, which can start a job',
     NMAP_INDUSTRIAL: 'lets nmap and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap run '
@@ -171,7 +172,7 @@ def no_longer_allowed(kind, target):
         if 'kitchen-sink' in presets:
             runs |= {*PARAMETER_MODULES, *FOLDER_MODULES}
         if presets and 'passive' not in (target.get('require_flags') or ()):
-            runs |= set(SIGN_IN_MODULES)
+            runs |= {*SIGN_IN_MODULES, *PORT_LIST_MODULES}
         if runs & set(bbot_left_out('deep')) - set(target.get('exclude_modules') or ()):
             return 'it would run a discovery module that is off'
     return ''
@@ -182,12 +183,16 @@ def bbot_left_out(mode):
     discovery has none of them."""
     if mode == 'passive':
         return []
-    out = [] if allowed(BBOT_SERVICES) else ['fingerprintx']
+    out = [] if allowed(BBOT_SERVICES) else ['fingerprintx', *PORT_LIST_MODULES]
     out += [] if allowed(BBOT_PARAMETERS) else [*SIGN_IN_MODULES, *(PARAMETER_MODULES if mode == 'deep' else ())]
     return out + (list(FOLDER_MODULES) if mode == 'deep' and not allowed(BBOT_FOLDERS) else [])
 
 
-# bbot 3.1.1, read in its source. reflected_parameters sends a random value for every parameter it learns of, and for the field of a form with method POST that is
+# bbot 3.1.1, read in its source. These three report every port that Shodan or Censys lists for an address as an open port, and bbot's own ``http`` module then asks
+# http:// and https:// on each (``http.py`` ``make_url_metadata``): a request and a TLS hello to a controller on 502 or a printer on 9100. No option of bbot keeps
+# a port from ``http``, so the modules are left out. A passive discovery sends nothing to a host, so it keeps them.
+PORT_LIST_MODULES = ('shodan_idb', 'shodan_enterprise', 'censys_ip')
+# reflected_parameters sends a random value for every parameter it learns of, and for the field of a form with method POST that is
 # a POST to the form's address. The three paramminer modules guess names (5,289 parameters, among them delete, reboot, reset and install; 435 headers, among
 # them the method overrides; 557 cookies) on every page.
 PARAMETER_MODULES = ('reflected_parameters', 'paramminer_getparams', 'paramminer_headers', 'paramminer_cookies')
