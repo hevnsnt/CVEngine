@@ -5025,7 +5025,7 @@ def list_findings(ctx, slug, params):
     _attach_reviews(results)
     out = {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
            'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results,
-           'checks_waiting': _checks_waiting(project)}
+           **({'checks_waiting': _checks_waiting(project)} if size else {})}  # a count-only poll shows no list to put it on
     if params.get('alert'):  # an old email's link: what closed since it was sent, and why (cveFeed.alert_links.closed_since)
         from cveFeed import alert_links
         out['alert_closed'] = alert_links.closed_since(params['alert'], sources)

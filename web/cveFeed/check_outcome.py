@@ -138,7 +138,7 @@ def _count(project_ids):
     if out['cves']:
         least = 'at least ' if out['partial'] else ''
         out['text'] = (f"Validation of AI-written checks is off. {out['drafts']} drafted check{'' if out['drafts'] == 1 else 's'} and {least}{out['cves']} "
-                       f"CVE{'' if out['cves'] == 1 else 's'} of this project wait for it. Only a person can turn it on: {SETTING}.")
+                       f"CVE{'' if out['cves'] == 1 else 's'} of {'this project' if len(project_ids) == 1 else 'these projects'} wait for it. Only a person can turn it on: {SETTING}.")
     return out
 
 
