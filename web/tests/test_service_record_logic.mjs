@@ -35,5 +35,7 @@ test('the measure counts every outcome, and is silent without services', () => {
   assert.equal(measureLine({ services: 0 }), null);
   const c = { services: 9, identified: 8, with_version: 3, version_range: 1, hidden_by_service: 2, edge_only: 1, version_not_read_yet: 1, not_identified: 1 };
   assert.equal(measureLine(c), '9 services · 8 identified · 3 with version · 1 with a version range · 2 hidden by the service · 1 edge only · 1 version not read yet · 1 not identified yet');
+  // what does not occur is left out, so the line stays short; what is still open is always said
+  assert.equal(measureLine({ ...c, version_range: 0, hidden_by_service: 0, edge_only: 0, version_not_read_yet: 0, not_identified: 0 }), '9 services · 8 identified · 3 with version · 0 not identified yet');
   assert.equal(productLine({ product: 'nginx', services: 3, version: 1, hidden: 2 }), 'nginx: 3 (1 with version, 2 hidden)');
 });

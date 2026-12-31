@@ -40,8 +40,8 @@ export function measureLine(c) {
     `${c.identified} identified`,
     `${c.with_version} with version`,
     c.version_range ? `${c.version_range} with a version range` : "",
-    `${c.hidden_by_service} hidden by the service`,
-    `${c.edge_only} edge only`,
+    c.hidden_by_service ? `${c.hidden_by_service} hidden by the service` : "",
+    c.edge_only ? `${c.edge_only} edge only` : "",
     c.version_not_read_yet ? `${c.version_not_read_yet} version not read yet` : "",
     `${c.not_identified} not identified yet`,
   ]
