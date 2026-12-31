@@ -183,9 +183,13 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CNVD-2022-86535 | It writes a log file onto the server. |
 | CNVD-2023-72138 | It creates an administrator account. |
 | CNVD-2024-33023 | It calls the function that marks a report as deleted. Not certain, so it is held. |
+| CVE-2012-3153 | It has the server make a report, which it keeps in its cache. |
 | CVE-2013-2287 | It calls the page that turns off a notice of a plugin. Not certain, so it is held. |
 | CVE-2013-4625 | It calls the page that deletes the installer files of the site. |
+| CVE-2013-4982 | It opens a signed-in session on an affected device. Not certain, so it is held. |
 | CVE-2014-3206 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2014-4513 | It hands in a message to the chat of the site, which may send a mail. Not certain, so it is held. |
+| CVE-2014-4536 | It calls the test page that stops a mailing for a contact. Not certain, so it is held. |
 | CVE-2015-1427 | It stores a new document in the search server. |
 | CVE-2015-1503 | It calls the page that packs style files, which may keep the packed copy. Not certain, so it is held. |
 | CVE-2015-3306 | It copies a file into the web folder. |
@@ -306,9 +310,11 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2021-22017 | It registers a collection agent on the server. |
 | CVE-2021-22053 | It downloads a file onto a Windows server. |
 | CVE-2021-22502 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-22873 | It calls the address that counts the views of an advertisement. Not certain, so it is held. |
 | CVE-2021-22986 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2021-23394 | It creates a file with PHP code on the server. |
 | CVE-2021-24288 | It subscribes an address to the mailing list. |
+| CVE-2021-24364 | It asks for the weather of a place, which the site may keep. Not certain, so it is held. |
 | CVE-2021-24827 | It calls the function that subscribes to a topic. Not certain, so it is held. |
 | CVE-2021-24987 | It asks for the share counts of an address of its own, which the site may keep. Not certain, so it is held. |
 | CVE-2021-25033 | It calls the address that counts a click in a mailing. Not certain, so it is held. |
@@ -337,6 +343,8 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2021-3577 | It sets the time zone of the camera and runs wget. |
 | CVE-2021-36260 | It writes a file into the web folder of the camera. |
 | CVE-2021-36380 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-37833 | It opens the page that makes page files for the site. Not certain, so it is held. |
+| CVE-2021-39165 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2021-40539 | It uploads two files, one of them a JSP file, and runs them. |
 | CVE-2021-40870 | It writes a script into the web folder and runs it. |
 | CVE-2021-41460 | It calls the page that deletes goods from a cart. Not certain, so it is held. |
@@ -387,6 +395,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2022-42149 | It has the server fetch a page from outside and keep it in the folder of its previews. |
 | CVE-2022-42475 | It overruns a buffer and takes the device to be affected when it stops answering. |
 | CVE-2022-4305 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2022-4320 | It marks a hint of a plugin as read, which the site may store. Not certain, so it is held. |
 | CVE-2022-47986 | It hands the file transfer server a new package, which may be stored. Not certain, so it is held. |
 | CVE-2023-0448 | It calls the function that takes the answers of a survey. Not certain, so it is held. |
 | CVE-2023-0600 | It adds a visit to the statistics of the site. |
@@ -599,7 +608,9 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | arcade-php-sqli | It calls the page that stores a comment on a score. Not certain, so it is held. |
 | cache-poisoning-fuzz | It can leave answers in a cache under addresses of its own. Not certain, so it is held. |
 | cache-poisoning-xss | It can leave an answer with a script in a cache under an address of its own. Not certain, so it is held. |
+| cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | cacti-weathermap-file-write | It writes a configuration file into the plugin folder. |
+| cdn-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | chanjet-tplus-unauth-passreset | It calls the function that sets a new password, without a password. Not certain, so it is held. |
 | dedecms-rce | It leaves a cache file on the server that runs the command it is sent. |
 | dify-ssrf-remote-upload | It has the server fetch a file and keep it. |
