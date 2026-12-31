@@ -744,9 +744,9 @@ LIBRARY_SOURCES = {'body': 'stated by the script file itself (its banner or its 
 
 
 def library_key(library):
-    """The short key of a ``library_brief`` in a question's signature: a changed brief asks again. A lookup key, not a protection. Another digest asks
-    every library question once more."""
-    return hashlib.sha256(json.dumps(library, sort_keys=True).encode()).hexdigest()[:16]
+    """The short key of a ``library_brief`` in a question's signature: a changed brief asks again. A lookup key, not a protection. Never another
+    digest: every stored record holds this one, and a new one clears its class, its validation result and the heat a person set."""
+    return hashlib.sha1(json.dumps(library, sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def library_brief(evidence, names=()):
