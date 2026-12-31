@@ -73,4 +73,6 @@ class SecondMeasureTests(Lab):
         # the six a read may ask for, and the site has no static file at /favicon.ico
         self.assertEqual([x.split(':')[0] for x in got['missed']], ['title-jenkins.example.com'])
         self.assertEqual([x.split(':')[0] for x in got['unnamed']], ['nginx-etag.example.com'])
-        self.assertEqual([x.split(':')[0] for x in got['outcome_wrong']], ['nginx-etag.example.com'])
+        # and a Cisco ASA that only a template named, without saying on which port: listed on the web port as a component, never as what answers there
+        self.assertEqual([x.split(':')[0] for x in got['outcome_wrong']], ['nginx-etag.example.com', 'cisco-asa.example.com'])
+        self.assertEqual([c['product'] for c in self.found[('cisco-asa.example.com', 443)]['components']], ['Cisco Adaptive Security Appliance Software'])

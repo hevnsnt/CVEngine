@@ -84,7 +84,7 @@ SERVICES = (
     svc('salesforce', 443, seen('https', http_server_header='sfdcedge'), (EDGE, 'salesforce', ''), web(page('', 301, server='sfdcedge'))),
     svc('gcs', 443, seen('https', http_server_header='UploadServer'), (EDGE, 'google', ''), web(page('<Error/>', 403, server='UploadServer', x_guploader_uploadid='x'))),
     svc('google-frontend', 443, http('Google Frontend', **TLS), (EDGE, 'google', ''), web(page('ok', server='Google Frontend'))),
-    svc('istio', 443, seen('https', http_server_header='istio-envoy'), (EDGE, 'envoy', ''), web(page('', 404, server='istio-envoy', x_envoy_upstream_service_time='3'))),
+    svc('istio', 443, seen('https', http_server_header='istio-envoy'), (HIDDEN, 'envoy', ''), web(page('', 404, server='istio-envoy', x_envoy_upstream_service_time='3'))),
     svc('akamai', 443, http('AkamaiGHost', **TLS), (EDGE, 'akamai', ''), web(page(AKAMAI, 400, server='AkamaiGHost'))),
     svc('alb', 80, http('awselb/2.0'), (EDGE, 'elastic load balancing', ''), web(page('<center><h1>503 Service Temporarily Unavailable</h1></center>', 503, server='awselb/2.0'))),
     svc('haproxy-later', 80, http('HAProxy http proxy', version='2.0.0 or later'), (RANGE, 'haproxy', ''),
@@ -158,7 +158,7 @@ SERVICES = (
         web(page('<title>Ivanti Connect Secure</title>'), GONE,
             **{'/dana-na/nc/nc_gina_ver.txt': (200, {'content-type': 'text/plain'}, '<PARAM NAME="ProductVersion"  VALUE="9.1.14.18105">')})),
     svc('sonicwall', 443, seen('https', http_server_header='SonicWALL'), (HIDDEN, 'sonicwall', ''), web(page('<title>SonicWall - Authentication</title>', server='SonicWALL'))),
-    svc('bigip-title', 443, seen('https', http_title='BIG-IP&reg;- Redirect'), (EDGE, 'big-ip', ''), web(page('<title>BIG-IP&reg;- Redirect</title>'))),
+    svc('bigip-title', 443, seen('https', http_title='BIG-IP&reg;- Redirect'), (HIDDEN, 'big-ip', ''), web(page('<title>BIG-IP&reg;- Redirect</title>'))),
     svc('pfsense', 443, seen('https', http_title='pfSense - Login'), (HIDDEN, 'pfsense', ''),
         web(page('<title>pfSense - Login</title>', server='nginx'), page(NGINX.format('nginx'), 404, server='nginx'))),
     # --- applications known by their own page title

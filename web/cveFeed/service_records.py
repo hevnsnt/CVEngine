@@ -10,6 +10,10 @@ rows when it is read, never stored itself, so no stage can forget to feed it and
 
 * the best evidence wins: a version the service stated before one inferred, then the newest read. Every other version read for the same product is
   a **conflict**, kept and shown with its source and date;
+* the newest answer decides what is there: a version not read again for ``UNSAID_AFTER`` while newer answers name the same product without it is
+  ``earlier``, not the version, and a server not read again for so long while newer answers name another one was replaced and is left out;
+* a reading belongs to the port it was read from. One that names no port, or that was read by a name which several of its addresses answer on that
+  port, is **unplaced**: it never leads a record and never gives its version, and ``reason`` says that it exists;
 * a version is never guessed: a range stays a range, a release line stays a line, a protocol's number is no version;
 * a third party's report (Shodan, runZero) is never evidence here (``cveFeed.source_versions``);
 * what a proxy passes on is told apart from the proxy: the software in front and the software behind it are both listed (``components``).
@@ -25,6 +29,7 @@ from django.utils import timezone
 
 STALE_DAYS = 90   # a reading not seen again for this long is history (version_sources.STALE_DAYS)
 FLOOD = 50        # an address with more open TCP ports than this answers on every port (cveFeed.web_identity.FLOOD)
+UNSAID_AFTER = timedelta(days=14)  # two weekly rounds (web_identity.UNSAID_AFTER)
 
 OUTCOMES = {
     'version': 'Version known',
@@ -134,14 +139,21 @@ def _cpe_of(prefix, version, stated):
 
 # ----------------------------------------------------------------------------- facts
 
-def fact(product, version='', source='', read_at=None, confidence=0.5, said='', cpe='', where='', line_only=False, reading_range=None, port_bound=True):
-    """One thing one source read about a port. ``port_bound`` False: a host-wide reading that names no port, taken for the host's first web port."""
+def fact(product, version='', source='', read_at=None, confidence=0.5, said='', cpe='', where='', line_only=False, reading_range=None, port_bound=True,
+         since=None):
+    """One thing one source read about a port. ``port_bound`` False: a reading that does not say which port it came from (``_unplaced``). ``since``: when the
+    source first read it."""
     key, name, vendor, prefix, role = identify(product)
     version, is_range = ('', False) if _versionless(role, key) else _stated(product, version)
     line_only = line_only or is_range
     return {'key': key, 'product': name, 'vendor': vendor, 'cpe_prefix': prefix, 'role': role, 'version': version, 'source': source,
             'read_at': read_at, 'confidence': round(float(confidence), 2), 'said': str(said or '')[:300], 'cpe': str(cpe or '')[:255], 'where': where,
-            'line_only': bool(line_only), 'range': reading_range, 'port_bound': bool(port_bound)}
+            'line_only': bool(line_only), 'range': reading_range, 'port_bound': bool(port_bound), 'since': since}
+
+
+def _unplaced(f):
+    """``f`` as a reading of no known port: it names a product, and its version is only told in words (``merge``'s reason)."""
+    return {**f, 'version': '', 'cpe': '', 'range': None, 'port_bound': False, 'elsewhere': f['version']}
 
 
 SOURCE_LABELS = {'nmap': 'port scan', 'nmap-probe': 'full port version scan', 'nmap_verify': 'port version scan', 'sentinel': 'port scan'}
@@ -205,7 +217,7 @@ def _row_facts(row):
         return []
     out = fact(row.product, row.version, _probe_label(row.probe), row.observed_at, max(row.confidence, 0.5) if row.kind == 'hint' else row.confidence or 0.7,
                ev.get('said') or '', ev.get('cpe') or '', where=row.url, line_only=ev.get('line_only'),
-               reading_range=ev['range'] if isinstance(ev.get('range'), dict) else None)
+               reading_range=ev['range'] if isinstance(ev.get('range'), dict) else None, since=row.first_seen)
     earlier = ev.get('earlier')
     if isinstance(earlier, dict) and earlier.get('version') and not row.version:
         out['earlier'] = {'version': str(earlier['version']), 'read_at': str(earlier.get('read_at') or ''), 'omitted_at': str(earlier.get('omitted_at') or '')}
@@ -271,6 +283,11 @@ def _product(facts):
     """One product's facts merged: its version, what else was read for it, and where."""
     facts = sorted(facts, key=_strength)
     exact = [f for f in facts if f['version'] and not f['line_only']]
+    # a newer answer that names the product and states no version takes back what nothing repeated for two weekly rounds
+    unsaid = max((_when(f['read_at']) for f in facts if not f['version'] and not f['range'] and f['port_bound'] and f['confidence'] >= 0.8), default=0.0)
+    old = [f for f in exact if f['read_at'] and _when(f['read_at']) < unsaid - UNSAID_AFTER.total_seconds()]
+    exact = [f for f in exact if f not in old]
+    facts = [f for f in facts if f not in old] + old
     best = exact[0] if exact else None
     version, conflicts = '', []
     if best:
@@ -285,16 +302,21 @@ def _product(facts):
     ranged = next((f for f in facts if f['range']), None)
     lead = best or ranged or line or facts[0]
     earlier = next((f['earlier'] for f in facts if f.get('earlier')), None)
+    if old and not earlier:
+        earlier = {'version': old[0]['version'], 'read_at': _iso(old[0]['read_at']),
+                   'omitted_at': _iso(max((f['read_at'] for f in facts if f['read_at'] and not f['version']), key=_when))}
     return {'key': lead['key'], 'product': lead['product'], 'vendor': lead['vendor'], 'role': lead['role'], 'version': version, 'line': line['version'] if line else '',
             'range': ranged['range'] if ranged and not version else None, 'conflicts': conflicts, 'lead': lead, 'facts': facts,
             'earlier': None if version else earlier, 'port_bound': any(f['port_bound'] for f in facts),
+            'seen': max((_when(f['read_at']) for f in facts if f['port_bound']), default=0.0),
+            'unplaced': next((f for f in facts if f.get('elsewhere')), None),
             'cpe': _cpe_of(lead['cpe_prefix'], version, next((f['cpe'] for f in facts if f['cpe'] and version and _compatible(f['version'] or version, version)), ''))}
 
 
 def _order(p):
     known = bool(p['version'] or p['range'] or p['line'])
     listens = p['role'] in ('server', 'app', 'service')
-    return (not listens, not p['port_bound'], not (known and listens), _ROLE_ORDER.get(p['role'], 9), _strength(p['lead']))
+    return (not p['port_bound'], not listens, not (known and listens), _ROLE_ORDER.get(p['role'], 9), _strength(p['lead']))
 
 
 def _iso(value):
@@ -314,23 +336,28 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
     for f in facts:
         products.setdefault(f['key'], []).append(f)
     merged = sorted((_product(group) for group in products.values()), key=_order)
+    # a server nothing read again for two weekly rounds, while newer answers name another one on the port, was replaced: history, not what is there now
+    newest = max((p['seen'] for p in merged if p['role'] in ('server', 'edge')), default=0.0)
+    replaced = [p for p in merged if p['role'] == 'server' and p['port_bound'] and 0 < p['seen'] < newest - UNSAID_AFTER.total_seconds()]
+    merged = [p for p in merged if p not in replaced]
     # HTTP.sys is the API under IIS, and an error page's shape is shared by the servers built from Apache: the more specific name speaks
     if len(merged) > 1 and merged[0]['key'] == 'httpsys' and merged[1]['role'] == 'server':
         merged.append(merged.pop(0))
-    main = merged[0] if merged else None
+    main = merged[0] if merged and merged[0]['port_bound'] else None  # a reading of no known port never leads
     record = {'outcome': 'unidentified', 'product': '', 'version': '', 'range': None, 'range_text': '', 'line': '', 'vendor': '', 'cpe': '', 'edge': '', 'os': (distribution or {}).get('os', ''),
               'package': (distribution or {}).get('package', ''), 'confidence': 0.0, 'read_at': None, 'read_by': '', 'components': [], 'conflicts': [], 'evidence': [],
               'earlier': None, 'raw': raw}
     edges = [p for p in merged if p['role'] == 'edge']
     record['edge'] = edges[0]['product'] if edges else fronted
+    others = merged[1:] if main else merged
+    record['components'] = [{'product': p['product'], 'version': p['version'], 'role': p['role'], 'source': p['lead']['source'],
+                             'read_at': _iso(p['lead']['read_at'])} for p in others[:11]]
+    record['evidence'] = [_public(f) for p in (*merged, *replaced) for f in p['facts']][:20]
     if main:
         lead = main['lead']
         record.update(product=main['product'], version=main['version'], range=main['range'], line='' if main['version'] else main['line'], vendor=main['vendor'],
                       cpe=main['cpe'], confidence=lead['confidence'], read_at=_iso(lead['read_at']), read_by=lead['source'], earlier=main['earlier'],
-                      conflicts=[_public(f) for f in main['conflicts']],
-                      components=[{'product': p['product'], 'version': p['version'], 'role': p['role'], 'source': p['lead']['source'],
-                                   'read_at': _iso(p['lead']['read_at'])} for p in merged[1:12]],
-                      evidence=[_public(f) for p in merged for f in p['facts']][:20])
+                      conflicts=[_public(f) for f in main['conflicts']])
         if lead.get('omitted_at'):
             record['omitted_at'] = lead['omitted_at']
         if main['version']:
@@ -338,14 +365,19 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
         elif main['range'] or main['line']:
             record['outcome'] = 'range'
             record['range_text'] = _range_words(main['range']) or main['line']
-        elif main['role'] == 'edge':
-            record['outcome'] = 'edge'
+        elif main['role'] == 'edge' and (fronted or _versionless(main['role'], main['key'])):
+            record['outcome'] = 'edge'  # someone else's; a BIG-IP or HAProxy on the host's own address is its owner's to patch, like any server
         else:
-            record['outcome'] = 'hidden' if asked.get('complete') or main['key'] == 'httpsys' else 'pending'
+            record['outcome'] = 'hidden' if (asked.get('complete') and not asked.get('own_read')) or main['key'] == 'httpsys' else 'pending'
     elif fronted:
         record['outcome'] = 'edge'
     record['label'] = OUTCOMES[record['outcome']]
     record['reason'], record['next_check'] = _why(record, asked)
+    elsewhere = next((p['unplaced'] for p in ([main] if main else []) + others if p['unplaced']), None)
+    if elsewhere and not record['version'] and record['outcome'] != 'range':
+        where = 'the name has several addresses with this port, and the answer does not say which one gave it' if asked.get('addresses', 1) > 1 \
+            else 'the reading does not say which port it came from'
+        record['reason'] = f'{record["reason"]} {elsewhere["product"]} {elsewhere["elsewhere"]} was read ({elsewhere["source"]}), but {where}.'.strip()
     return record
 
 
@@ -376,6 +408,11 @@ def _why(record, asked):
         why = 'HTTP.sys states the version of its API (2.0), the same on every Windows release.' if product == 'Microsoft HTTP.sys' else \
             f'{product} answered every read of this port and states no version.'
         return why, {'id': 'inventory-reporter', 'text': 'Only the host itself can tell: install the host inventory reporter.'}
+    if asked.get('unplaced'):
+        return ('The scanner that read this port follows a redirect and does not say which port answered in the end, so no version is taken from it.',
+                {'id': 'web-identity', 'text': 'Update the Sentinel, or wait for the web route check: it sees whether the port answers for itself.'})
+    if asked.get('own_read'):
+        return f'The product was seen, and the read that states its version ({asked["own_read"]}) was not made yet.', again
     if asked.get('web') and not asked.get('web_answered'):
         if not asked.get('web_asked'):
             text = 'Ask the port who it is by the host\'s own name: front page and error page.'
@@ -406,7 +443,27 @@ def services_of(ip):
     return [p for p in ports if p.protocol not in TCP_PROTOCOLS or p.product or p.banner or p.tls or p.http]
 
 
+_COOKIE = re.compile(r'(?i)(set-cookie\s*:(?:\\x20|[ \t])*)([^=;\s\\]{0,200}=)?(?:[^;\n\\]|\\(?![rn]))*')  # also as nmap's fingerprint escapes it
+_INTERNAL = re.compile(r'(?<![\d.])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2}|'
+                       r'127(?:\.\d{1,3}){3})(?![\d.])')
+
+
+def without_cookies(text):
+    """``text`` a port sent without the values of the cookies it set: one may open someone's session. The name and what the header says of it stay."""
+    return _COOKIE.sub(lambda m: f'{m.group(1)}{m.group(2) or ""}[hidden]', str(text or ''))
+
+
+def masked(text):
+    """``without_cookies``, and without the internal addresses a header gives away."""
+    return _INTERNAL.sub('[internal address]', without_cookies(text))
+
+
 def _raw(port, answer, route):
+    """``_raw_text``, ``masked``."""
+    return masked(_raw_text(port, answer, route))
+
+
+def _raw_text(port, answer, route):
     """What the port itself said, as text: the web identity read's answer, else the banner, else a decoded service fingerprint, else the stored headers."""
     ev = answer.evidence if answer is not None and isinstance(answer.evidence, dict) else {}
     if ev.get('raw') and answer.outcome == 'found':
@@ -432,6 +489,8 @@ def _distribution(port, facts):
     if port.distro:
         return {'os': ' '.join(x for x in (NAMES.get(port.distro, port.distro), port.distro_release) if x), 'package': port.package_release or ''}
     for f in facts:
+        if f.get('distribution'):
+            return {'os': NAMES.get(f['distribution'], f['distribution'].capitalize()), 'package': ''}
         comment = re.search(r'\(([^()]{2,60})\)', f['said'])
         name = versions.distro_of(comment.group(1)) if comment and f['port_bound'] else ''
         if name:
@@ -453,7 +512,8 @@ def _asked(port, web, rows, answer):
     full = port.source == 'nmap-probe' or any(r.probe == 'nmap-version-all' for r in rows)
     answered = (answer is not None and answer.outcome == 'found') or any(r.probe in _WEB_FULL_READS for r in rows)
     out = {'web': web, 'web_asked': answer is not None or answered, 'web_answered': answered, 'full_scan': full,
-           'wrapped': (port.service_name or '').lower() == 'tcpwrapped'}
+           'wrapped': (port.service_name or '').lower() == 'tcpwrapped',
+           'unplaced': answer is not None and isinstance(answer.evidence, dict) and bool(answer.evidence.get('unplaced'))}
     if web:  # a port that answers no one by the host's name but gave its page to the port scan was read there
         out['complete'] = answered or (answer is not None and extra.get('method') == 'probed' and bool(
             scripts.get('http-title') or scripts.get('http-server-header') or port.banner.startswith('SF-Port')))
@@ -463,9 +523,36 @@ def _asked(port, web, rows, answer):
     return out
 
 
-def for_host(sub, ips, rows=(), routes=(), links=(), fronted='', now=None):
+@functools.lru_cache(maxsize=1024)
+def _own_read(product, number, web):
+    """The label of the version source entry that asks ``product`` for its version (``version_catalogue``) on a port ``number``, or '': an entry asks web pages,
+    so for a port that serves none (``web``) only one that names the port itself."""
+    from cveFeed import version_catalogue
+    for source in version_catalogue.SOURCES:
+        lead = None if source.discovered or not source.leads else source.lead_re()
+        if lead is not None and (web or number in source.ports) and lead.search(product):
+            return source.label
+    return ''
+
+
+def _own_text_facts(port):
+    """What the text the port scan stored on this very port says (``source_versions.port_readings``): for a name with several addresses, whose stored rows
+    are kept by port number and do not say which address they came from."""
+    from cveFeed import source_versions, version_sources
+    out = []
+    for r in source_versions.port_readings(port):
+        if r['kind'] == 'java' or r.get('bundled') or r.get('release_only') or _is_library(r['label']):
+            continue
+        out.append(fact(r['label'], r['version'], PROBE_LABELS['vsrc:nmap'], r.get('read_at') or port.last_seen,
+                        version_sources.CONFIDENCE_SCORE.get(r['confidence'], 0.3), r['evidence'], r.get('cpe') or '', where=r['url'], line_only=r['line_only'],
+                        reading_range=r['range'] if isinstance(r.get('range'), dict) else None))
+    return out
+
+
+def for_host(sub, ips, rows=(), routes=(), links=(), fronted='', now=None, read_at=None):
     """``{(address, port number, protocol): record}`` of one host. ``ips``: its stored addresses (``ports`` prefetched), ``rows`` its ``ProbeObservation`` rows,
-    ``routes`` its front page ``RouteAuth`` rows, ``links`` ``[{'name', 'cpe', 'source', 'observed_at'}]`` of its technologies, ``fronted`` the provider its DNS names."""
+    ``routes`` its front page ``RouteAuth`` rows, ``links`` ``[{'name', 'cpe', 'source', 'observed_at'}]`` of its technologies, ``fronted`` the provider its DNS
+    names, ``read_at`` when its version source entries were last asked."""
     from cveFeed import route_auth, web_identity
     from cveFeed.probes import _port_of_base
     from startScan.models import TCP_PROTOCOLS
@@ -477,41 +564,53 @@ def for_host(sub, ips, rows=(), routes=(), links=(), fronted='', now=None):
     by_port, by_route = {}, {}
     for r in rows:
         if r.probe != web_identity.ANSWER_PROBE:
-            by_port.setdefault(r.port or first, []).append(r)
+            by_port.setdefault(r.port or first, []).append(r)  # of no port: a component of the first web port, never what leads its record
     for route in routes:
         number = _port_of_base(route.url)
         if route.checked_at and route.checked_at >= cutoff and (number not in by_route or route.checked_at > by_route[number].checked_at):
             by_route[number] = route
     host_wide = _technology_facts(link for link in links if not link.get('observed_at') or link['observed_at'] >= cutoff) if first else []
-    if len(set(web)) > 1:  # which of the ports a reading without one came from is not known: it names a product there, and no version of it
-        host_wide = [{**f, 'version': '', 'cpe': ''} for f in host_wide]
-    unplaced = {r.pk for r in rows if not r.port and len(set(web)) > 1}
+    host_wide = [_unplaced(f) for f in host_wide]
+    unplaced = {r.pk for r in rows if not r.port}
+    services = [(ip, port) for ip in ips for port in services_of(ip)]
+    addresses = {}
+    for ip, port in services:
+        if port.protocol in TCP_PROTOCOLS:
+            addresses.setdefault(port.number, set()).add(ip.address)
     out = {}
-    for ip in ips:
-        for port in services_of(ip):
-            tcp = port.protocol in TCP_PROTOCOLS
-            mine = by_port.get(port.number, []) if tcp else [r for r in by_port.get(port.number, []) if r.probe == 'vsrc:snmp']
-            answer, route = (answers.get(port.number), by_route.get(port.number)) if tcp else (None, None)
-            placed = [f if r.pk not in unplaced else {**f, 'version': '', 'cpe': '', 'port_bound': False} for r in mine for f in _row_facts(r)]
-            facts = _port_facts(port) + placed + (_route_facts(route) if route is not None else [])
-            if tcp and port.number == first:
-                held = {f['key'] for f in facts}
-                facts += [f for f in host_wide if f['key'] in held or f['role'] != 'runtime' or not held]
-            is_web = tcp and port.number in web
-            record = merge(facts, _asked(port, is_web, mine, answer), fronted if is_web else '', _distribution(port, facts), _raw(port, answer, route))
-            earlier = (port.extra or {}).get('earlier_version') if isinstance(port.extra, dict) else None
-            if not record['version'] and not record['earlier'] and isinstance(earlier, dict) and earlier.get('version'):
-                record['earlier'] = {k: str(earlier.get(k) or '') for k in ('version', 'read_at', 'omitted_at')}
-                if record['outcome'] == 'hidden':
-                    record['reason'], record['next_check'] = _why(record, {})
-            record['seen_at'] = _iso(port.last_seen)
-            out[(ip.address, port.number, port.protocol or 'tcp')] = record
+    for ip, port in services:
+        tcp = port.protocol in TCP_PROTOCOLS
+        mine = by_port.get(port.number, []) if tcp else [r for r in by_port.get(port.number, []) if r.probe == 'vsrc:snmp']
+        answer, route = (answers.get(port.number), by_route.get(port.number)) if tcp else (None, None)
+        shared = len(addresses.get(port.number, ())) if tcp else 1  # how many addresses of the name answer on this port: a read by name reached one of them
+        by_name = [(r.pk in unplaced or shared > 1, f) for r in mine for f in _row_facts(r)] + [(shared > 1, f) for f in (_route_facts(route) if route else [])]
+        facts = _port_facts(port) + [_unplaced(f) if away else f for away, f in by_name] + (_own_text_facts(port) if shared > 1 else [])
+        if tcp and port.number == first:
+            held = {f['key'] for f in facts}
+            facts += [f for f in host_wide if f['key'] in held or f['role'] != 'runtime' or not held]
+        is_web = tcp and port.number in web
+        asked = {**_asked(port, is_web, mine, answer), 'addresses': shared}
+        rest = (fronted if is_web else '', _distribution(port, facts), _raw(port, answer if shared == 1 else None, route if shared == 1 else None))
+        record = merge(facts, asked, *rest)
+        if record['outcome'] == 'hidden':  # the product has a read of its own that states its version, and it was not made since the product was seen
+            key = identify(record['product'])[0]
+            seen = min((f['since'] for f in facts if f['key'] == key and f['since']), default=None)
+            own = _own_read(record['product'], port.number, is_web) if read_at is None or (seen is not None and read_at < seen) else ''
+            if own:
+                record = merge(facts, {**asked, 'own_read': own}, *rest)
+        earlier = (port.extra or {}).get('earlier_version') if isinstance(port.extra, dict) else None
+        if not record['version'] and not record['earlier'] and isinstance(earlier, dict) and earlier.get('version'):
+            record['earlier'] = {k: str(earlier.get(k) or '') for k in ('version', 'read_at', 'omitted_at')}
+            if record['outcome'] == 'hidden':
+                record['reason'], record['next_check'] = _why(record, {})
+        record['seen_at'] = _iso(port.last_seen)
+        out[(ip.address, port.number, port.protocol or 'tcp')] = record
     return out
 
 
 # ----------------------------------------------------------------------------- a project's coverage
 
-CHUNK = 200  # hosts read at a time
+CHUNK = 1000  # hosts read at a time
 
 
 def _fronted(sub):
@@ -527,6 +626,14 @@ def _fronted(sub):
     return ''
 
 
+def last_asked(projects, names):
+    """``{(project id, host): when its version source entries were last asked and answered}``, one query."""
+    from cveFeed import version_sources
+    from cveFeed.models import ServiceRun
+    return {(project_id, host): at for project_id, host, at in ServiceRun.objects.filter(
+        service=version_sources.SERVICE, status='done', project_id__in=projects, asset__in={n[:255] for n in names}).values_list('project_id', 'asset', 'finished_at')}
+
+
 def load(subs):
     """``{Subdomain id: record map}`` (``for_host``) of ``subs`` (rows with ``ip_addresses__ports`` prefetched), three queries for all of them."""
     from cveFeed.models import ProbeObservation, RouteAuth
@@ -535,6 +642,7 @@ def load(subs):
     names = {s.name.lower().rstrip('.') for s in subs}
     projects = {s.target_domain.project_id for s in subs}
     rows, routes, links = {}, {}, {}
+    asked = last_asked(projects, names)
     for r in ProbeObservation.objects.filter(project_id__in=projects, host__in=names,
                                              kind__in=('version', 'runtime', 'hint', 'edge', 'wordpress', 'banner')):
         rows.setdefault((r.project_id, r.host), []).append(r)
@@ -547,7 +655,8 @@ def load(subs):
     out = {}
     for sub in subs:
         key = (sub.target_domain.project_id, sub.name.lower().rstrip('.'))
-        out[sub.pk] = for_host(sub, list(sub.ip_addresses.all()), rows.get(key, ()), routes.get(key, ()), links.get(sub.pk, ()), _fronted(sub))
+        out[sub.pk] = for_host(sub, list(sub.ip_addresses.all()), rows.get(key, ()), routes.get(key, ()), links.get(sub.pk, ()), _fronted(sub),
+                               read_at=asked.get(key))
     return out
 
 
@@ -559,8 +668,9 @@ def project_services(host_ids):
     ids = list(host_ids)
     for start in range(0, len(ids), CHUNK):
         subs = list(Subdomain.objects.filter(pk__in=ids[start:start + CHUNK]).select_related('target_domain').prefetch_related('ip_addresses__ports'))
+        by_id = {s.pk: s for s in subs}
         for sub_id, records in load(subs).items():
-            sub = next(s for s in subs if s.pk == sub_id)
+            sub = by_id[sub_id]
             for (address, number, protocol), record in records.items():
                 key = (sub.target_domain.project_id, address, number, protocol)
                 held = best.get(key)

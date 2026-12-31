@@ -135,10 +135,10 @@ SERVICES = (
     svc('cloudfront', 443, UNNAMED_TLS, (EDGE, 'cloudfront', ''),
         web(page('ok', server='CloudFront', via='1.1 abc.cloudfront.net (CloudFront)', x_amz_cf_id='x'), page('<TITLE>ERROR: The request could not be satisfied</TITLE>', 403, server='CloudFront', x_amz_cf_id='x'))),
     svc('elb', 443, http('awselb/2.0', tls=True), (EDGE, 'elastic load balancing', ''), web(page('<center><h1>503</h1></center>', 503, server='awselb/2.0'))),
-    svc('haproxy', 443, http('HAProxy http proxy', extrainfo='1.3.1 or later', tls=True), (EDGE, 'haproxy', ''),
+    svc('haproxy', 443, http('HAProxy http proxy', extrainfo='1.3.1 or later', tls=True), (HIDDEN, 'haproxy', ''),
         web(page('<html><body><h1>503 Service Unavailable</h1>\nNo server is available to handle this request.\n</body></html>', 503))),
     svc('appgateway', 443, UNNAMED_TLS, (EDGE, 'application gateway', ''), web(page('<center><h1>404</h1></center>', 404, server='Microsoft-Azure-Application-Gateway/v2'))),
-    svc('bigip', 443, UNNAMED_TLS, (EDGE, 'big-ip', ''), web(page('', 302, server='BigIP', location='/my.policy'), page('', 302, server='BigIP', location='/my.policy'))),
+    svc('bigip', 443, UNNAMED_TLS, (HIDDEN, 'big-ip', ''), web(page('', 302, server='BigIP', location='/my.policy'), page('', 302, server='BigIP', location='/my.policy'))),
     svc('fortigate', 443, UNNAMED_TLS, (HIDDEN, 'fortigate', ''), web(page('<html><script>window.location="/ng"</script></html>', server='xxxxxxxx-xxxxx'))),
     svc('fortios', 443, UNNAMED_TLS, (RANGE, 'fortios', ''), web((200, {**HTML, 'etag': '"3a8-64a7b2c1"'}, '<html><script type="text/javascript">top.location="/remote/login";</script></html>'),
                                                                page('', 404)), techs=('FortiGate',)),
@@ -224,11 +224,13 @@ def wire(url, policy=None, max_bytes=65536, **_kw):
             'raw_headers': dict(headers)}
 
 
-def sentinel(asked=None):
-    """A fake Sentinel whose web kinds are the scanner library's own code over ``wire``. ``asked`` (a list) receives every URL requested."""
+def sentinel(asked=None, own_port=True):
+    """A fake Sentinel whose web kinds are the scanner library's own code over ``wire``. ``asked`` (a list) receives every URL requested. ``own_port``: it says
+    that it stayed on the port it asked, as a Sentinel with the fix does (no page of the lab redirects to another port, so the installed library's answers
+    are the same)."""
     from cvengine_scanner.probes import routes, version_probes, version_read
     from tests.fake_scanner import FakeScanner
-    quiet = {'sleep': lambda _s: None, 'workers': 1}
+    quiet, stayed = {'sleep': lambda _s: None, 'workers': 1}, {'own_port': True} if own_port else {}
 
     def get(url, policy, **kw):
         if asked is not None:
@@ -236,9 +238,9 @@ def sentinel(asked=None):
         return wire(url, policy, **kw)
 
     def reads(kind):
-        return lambda task: {'outcome': 'done', **version_read.run_batch(task['target'], probe=get, kind=kind, **quiet)}
+        return lambda task: {'outcome': 'done', **version_read.run_batch(task['target'], probe=get, kind=kind, **quiet), **stayed}
     responders = {'route_probe': lambda task: {'outcome': 'done', **routes.run_batch(task['target'], probe=get, **quiet)},
-                  'http_probe': lambda task: {'outcome': 'done', **version_probes.run_batch(task['target'], probe=get, **quiet)},
+                  'http_probe': lambda task: {'outcome': 'done', **version_probes.run_batch(task['target'], probe=get, **quiet), **stayed},
                   **{kind: reads(kind) for kind in ('version_read', 'version_digest', 'version_rows')}}
     return FakeScanner(kinds=list(responders), responders=responders)
 

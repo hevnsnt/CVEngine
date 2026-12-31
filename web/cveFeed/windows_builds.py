@@ -44,6 +44,8 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
+from cveFeed import whole_text
+
 logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).with_name('data') / 'windows_builds.json'
@@ -201,9 +203,7 @@ def host_sources(sub, ports=None):
             continue
         if port.number == 445:
             smb_port[address] = 445
-        scripts = ((port.extra or {}).get('scripts') or {}) if isinstance(port.extra, dict) else {}
-        if not isinstance(scripts, dict):
-            continue
+        scripts = whole_text.port_scripts(port)
         for script in NTLM_SCRIPTS:
             if isinstance(scripts.get(script), str):
                 parsed = parse_ntlm(scripts[script])

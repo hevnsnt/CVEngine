@@ -102,6 +102,28 @@ def forget(*subs):
             cache.pop('technologies', None)
 
 
+def drop_unstated(sub, stated):
+    """Take back the technologies ``stated`` (pairs of product and version) that a version read gave the host ``sub`` and no stored reading of it states any
+    more: a release that was replaced must not stay on the host and be matched. A link another pass wrote (a template, the discovery) is not ours to
+    take. Returns how many links went."""
+    from django.db.models.functions import Lower
+
+    from cveFeed.models import ProbeObservation
+    from startScan.models import SubdomainTechnology
+    names = {f'{product}:{version}'.lower() for product, version in stated if version}
+    if not names or sub.pk is None or sub.target_domain_id is None:
+        return 0
+    held = ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), outcome='found').exclude(version='')
+    names -= {f'{product}:{version}'.lower() for product, version in held.values_list('product', 'version')}
+    if not names:
+        return 0
+    ids = list(SubdomainTechnology.objects.filter(subdomain_id=sub.pk, source__in=(PROBE, VERSION_SOURCE)).annotate(said=Lower('technology__name'))
+               .filter(said__in=names).values_list('pk', flat=True))
+    gone = SubdomainTechnology.objects.filter(pk__in=ids).delete()[0] if ids else 0
+    forget(sub)
+    return gone
+
+
 # ----------------------------------------------------------------------------- a CPE derived from a name
 
 def _cpe_prefix(text):

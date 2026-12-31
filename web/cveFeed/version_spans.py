@@ -115,6 +115,27 @@ def verdict(span, item, extra=()):
     return (False if range_verdict(tuple(span), ranges, extra=extra)[0] is False else None), None, False
 
 
+def exact_on_port(subdomain, name, number, span, read_at=None):
+    """Whether an exact version of ``name`` inside ``span`` was read on the host's port ``number`` (a database's own greeting beside nmap's "9.6.0 or later"):
+    it decides, and the range has nothing left to say. Not when the exact read is two weekly rounds older than the range (``read_at``), nor when several of the
+    host's addresses answer on the port: which of them gave it is not known."""
+    from cveFeed import correlation, service_records, source_versions
+    from startScan.models import open_services
+    if not number or sum(any(p.number == number for p in open_services(ip)) for ip in subdomain.ip_addresses.all()) > 1:
+        return False
+    key = service_records.identify(name)[0]
+    for row in source_versions._rows(subdomain):
+        if row.port != number or row.kind != 'version' or row.outcome != 'found' or not row.version or service_records.identify(row.product)[0] != key:
+            continue
+        ev = row.evidence if isinstance(row.evidence, dict) else {}
+        exact = None if ev.get('line_only') or ev.get('reported') or parse(row.version) else correlation.parse_version(row.version)
+        if exact is None or (read_at and row.observed_at < read_at - service_records.UNSAID_AFTER):
+            continue
+        if correlation._vcmp(exact, span) >= 0 and (span.end is None or correlation._vcmp(exact, span.end) < 0):
+            return True
+    return False
+
+
 def collect(subdomain, product_index, cve_by_id, rows, scan_history=None, min_confidence=0.0, leads=None, unversioned=None):
     """Match the release lines the host's version readings state and no exact version (``edge_builds.RANGE_OUTCOME`` rows whose range names no edge
     appliance: ``version_catalogue.read_apache_manual``), as a port's range is matched. Returns how many rows."""
@@ -124,7 +145,7 @@ def collect(subdomain, product_index, cve_by_id, rows, scan_history=None, min_co
         ev = row.evidence if isinstance(row.evidence, dict) else {}
         rng = ev.get('range') if isinstance(ev.get('range'), dict) else {}
         span = parse(rng.get('line') or '')
-        if span is None:
+        if span is None or exact_on_port(subdomain, row.product, row.port, span, row.observed_at):
             continue
         found += correlation._record_matches(
             subdomain, row.product, '', correlation._norm(row.product), 'tech', product_index, cve_by_id, min_confidence, scan_history, rows, span=span,

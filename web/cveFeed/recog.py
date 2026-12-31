@@ -37,6 +37,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from cveFeed import whole_text
+
 logger = logging.getLogger(__name__)
 
 DATA = Path(__file__).with_name('data') / 'recog'
@@ -357,7 +359,7 @@ def banner_texts(port):
             out.append(('http_header.server', server, f'service fingerprint Server: {server}'))
         out += [('http_header.cookie', f'{name}=', f'service fingerprint cookie {name}') for name in servicefp.http_cookies(replies)]
         return out
-    return _banner_lines(_lines(getattr(port, 'banner', '') or ''), port)
+    return _banner_lines(_lines(whole_text.whole(getattr(port, 'banner', ''), whole_text.BANNER)), port)
 
 
 def _banner_lines(lines, port):
@@ -419,8 +421,7 @@ def sysdescr(text):
 
 def script_texts(port):
     """``[(database, text, said)]`` of one port's stored NSE output (``Port.extra['scripts']``)."""
-    extra = port.extra if isinstance(getattr(port, 'extra', None), dict) else {}
-    scripts = extra.get('scripts') if isinstance(extra.get('scripts'), dict) else {}
+    scripts = whole_text.port_scripts(port) if isinstance(getattr(port, 'extra', None), dict) else {}
     out = []
     for line in _lines(scripts.get('http-server-header'))[:4]:
         out.append(('http_header.server', line, f'http-server-header: {line}'))
@@ -450,7 +451,7 @@ def route_texts(routes):
         if not isinstance(evidence, dict):
             continue
         headers = evidence.get('headers') if isinstance(evidence.get('headers'), dict) else {}
-        for value in (evidence.get('server'), headers.get('server')):
+        for value in (whole_text.whole(evidence.get('server'), whole_text.ROUTE_FIELD), whole_text.whole(headers.get('server'), whole_text.HEADER)):
             if isinstance(value, str) and value.strip() and ('s', value) not in seen:
                 seen.add(('s', value))
                 out.append(('http_header.server', value.strip(), f'route Server: {value.strip()}'))

@@ -236,8 +236,16 @@ class ErrorPageMirrorTests(SimpleTestCase):
         got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': '<h3>JBoss Web/7.0.13.Final</h3>', 'title': '', 'headers': {}}])]
         self.assertEqual(got, [('JBoss Web', '7.0.13')])
 
+    # the rules the server reads more strictly than a Sentinel built before the same anchors: an article with the words gave a version. What such a Sentinel
+    # reports by its old rule is dropped where nothing else names the product (probes.own_observations)
+    ANCHORED = {'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:spring-whitelabel', 'body:next-404'}
+
     def test_the_server_and_sentinel_tables_agree(self):
         from cvengine_scanner.probes import version_probes
         strip = lambda rules: [{k: v for k, v in r.items() if k != '_re'} for r in rules]  # noqa: E731
-        self.assertEqual(strip(probes.BY_ID['error-page']['rules']), strip(version_probes.BY_ID['error-page']['rules']))
+        ours, theirs = (strip(table.BY_ID['error-page']['rules']) for table in (probes, version_probes))
+        self.assertEqual(len(ours), len(theirs))
+        for mine, other in zip(ours, theirs):
+            differs = {k for k in {*mine, *other} if mine.get(k) != other.get(k)}
+            self.assertLessEqual(differs, {'regex'} if mine.get('source') in self.ANCHORED else set(), mine)
         self.assertEqual(probes.BY_ID['error-page']['leads'], version_probes.BY_ID['error-page']['leads'])

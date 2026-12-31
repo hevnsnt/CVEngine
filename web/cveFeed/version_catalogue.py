@@ -134,7 +134,8 @@ class Source:
 # ----------------------------------------------------------------------------- reading helpers
 
 def reading(component, label, version, kind='product', confidence='exact', line_only=False, evidence='', url='', source=''):
-    return {'component': component, 'label': label, 'kind': kind, 'version': clip(version, 60), 'confidence': confidence,
+    version = clip(version, 61)  # one longer than the column keeps is not stored cut: no version
+    return {'component': component, 'label': label, 'kind': kind, 'version': version if len(version) <= 60 else '', 'confidence': confidence,
             'line_only': bool(line_only), 'evidence': clip(evidence), 'url': clip(url, 300), 'source': source}
 
 
@@ -715,8 +716,8 @@ def read_apache_files(answers):
     listing, manual = [a if isinstance(a, dict) and not a.get('error') and a.get('status') == 200 else {} for a in (list(answers) + [None, None])[:2]]
     found = _APACHE_FOOTER.search(str(listing.get('text') or ''))
     if found:
-        return [reading('apache-http-server', 'Apache HTTP Server', found.group(1), evidence=f'/icons/ listing: Apache/{found.group(1)}', url='/icons/',
-                        source='apache-files')]
+        said = found.group(0).partition('<address>')[2].rpartition(' Server at ')[0]  # with its comment: "Apache/2.4.41 (Ubuntu)" names who built it
+        return [reading('apache-http-server', 'Apache HTTP Server', found.group(1), evidence=f'/icons/ listing: {said}', url='/icons/', source='apache-files')]
     found = _APACHE_MANUAL.search(str(manual.get('text') or ''))
     if found:
         line = f'{found.group(1)}.x'

@@ -166,7 +166,9 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             # a different product answers on this port now: the version, CPE and banner belonged to the old one, and a scan that
             # reports none for the new one must not leave them behind to be matched against its CVEs
             port.version = port.service_extra = port.cpe = port.banner = ''
-            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY)}
+            # its page title, headers and service fingerprint are the old one's words too: read again they named it on this port for good. The Java
+            # runtime, the certificate and what else the row holds are dated and checked where they are read
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY, *PRODUCT_TEXTS)}
         elif seen(port) and rec.get('product') and rec.get('method') == 'probed' and not rec.get('version') and not _cpe_version(rec):
             # the same product answered and no longer states a version (server_tokens off, an upgrade): the old version, and the CPE
             # that carried it, are not what runs there now, unless a fresh first-party reading of the same product on this port states it
@@ -179,6 +181,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
                 setattr(port, field, rec[field])
         if rec.get('version') or _cpe_version(rec):  # stated again: nothing is missing any more
             port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY)}
+        text_at = dict((port.extra or {}).get('text_at') or {})  # when each text of the port was read (source_versions.text_date): a later scan may print none
+        text_at.update({kind: now.isoformat() for kind in ('product', 'banner', 'version_scripts') if rec.get(kind)})
         info = distro_lib.parse_distro(rec.get('product', ''), rec.get('version', ''), rec.get('service_extra', ''),
                                        rec.get('cpes') or [rec.get('cpe', '')], rec.get('banner') or port.banner or '')
         # everything the scanner said, not just the first CPE: the OS CPE carries the distro release, and "table" means the service
@@ -196,6 +200,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
         if kept_scripts:
             port.extra['scripts'] = kept_scripts  # this run's reviewed NSE output; a run with none kept leaves the last in place
             port.extra['script_text'] = '\n'.join(kept_scripts.values())  # flat text for search, without the script ids
+            text_at['scripts'] = now.isoformat()
         if rec.get('banner'):
             port.banner = rec['banner']
             store_servicefp(port)
@@ -203,6 +208,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             # what nmap's version category scripts printed on their own (never reviewed output): kept as text for banner: and tech: search
             port.extra['version_scripts'] = {k: v for k, v in rec['version_scripts'].items() if isinstance(v, str)}
             port.extra['version_script_text'] = '\n'.join(port.extra['version_scripts'].values())[:8000]
+        if text_at:
+            port.extra['text_at'] = text_at
         # the distro reading: the four columns, and the rest of it (source package, codename, how the release was read, another publisher's build)
         # for the host page and search
         store_distro(port, info)
@@ -311,6 +318,8 @@ def store_distro(port, info):
 
 OMITTED_KEY = 'version_omitted'   # Port.extra: the version stands although the newest answer left it out ({'version', 'read_at', 'at'})
 EARLIER_KEY = 'earlier_version'   # Port.extra: a version two answers left out: no longer the port's, kept with its date ({'version', 'read_at', 'omitted_at'})
+# Port.extra: text the scan read from the product that answered, and when: dropped with the product
+PRODUCT_TEXTS = ('scripts', 'script_text', 'version_scripts', 'version_script_text', 'servicefp', 'text_at')
 OMITTED_AGAIN = 20 * 3600         # seconds between the two answers: two probes of one night are one answer
 
 

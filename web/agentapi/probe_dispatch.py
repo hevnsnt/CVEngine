@@ -39,7 +39,7 @@ def try_http_probes(project, scan, planned, unattended=True):
     ``plan_for_host`` entry of the http family). A probe the Sentinel reports with an error is in the answer as that error (an ``Exception``), so the
     caller treats it as a failed probe: retried later, never recorded as clean. The kind has no local path (``sentinel_dispatch.NEVER_LOCAL``):
     ``ScannerUnavailable`` when no Sentinel can take the work or a task ended without a result."""
-    from cveFeed import probe_scope
+    from cveFeed import probe_scope, probes
     if not planned or not _offered(project, 'http_probe'):
         return {}
     answered = {}
@@ -61,7 +61,7 @@ def try_http_probes(project, scan, planned, unattended=True):
             elif row.get('error'):
                 answered[asset] = RuntimeError(row['error'])
             else:
-                answered[asset] = row['observations']
+                answered[asset] = probes.own_observations(sub, entry, row['observations'], own_port=bool(result.get('own_port')))
         if result.get('refused'):
             logger.info('http_probe task for %s: the scanner refused hops to %s host(s) outside the scope policy', project.pk, len(result['refused']))
         _http_features(project, chunk, result)

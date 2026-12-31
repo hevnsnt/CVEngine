@@ -15,14 +15,19 @@ day is not asked again: its answer is used (``cveFeed.web_answers``).
 What is kept. ``web-answer`` rows (``ProbeObservation``, kind ``banner``): the status, the headers and the start of the error page as they
 were sent, so the host page shows what the port said even when nothing in it names a product. ``vsrc:web-identity`` rows: the readings
 ``read`` makes of them. A version is read only where the answer states one. A page's shape (Apache's error page with no footer) names a
-product and never a version.
+product and never a version. An error page's words are read from an error answer only: a site that answers every path with its own page may write about any
+server. A page the read limit cut loses its last word (``cveFeed.whole_text``).
+
+An answer that cannot be placed is not read. A port that sends everyone to another port is not asked (``web_answers.leads_away``), and where a Sentinel does
+not say that it stayed on the port, only the web route check can vouch for it (``web_answers.placed``): else the row says ``unplaced`` and keeps no reading.
 """
 import re
 from dataclasses import replace
+from datetime import timedelta
 
 from django.utils import timezone
 
-from cveFeed import service_signatures, version_catalogue as catalogue, web_answers
+from cveFeed import service_signatures, version_catalogue as catalogue, web_answers, whole_text
 
 ID = 'web-identity'
 SERVICE = 'web-identity'         # the ledger service: one row per host and web base, a week
@@ -40,8 +45,11 @@ SOURCE = catalogue.Source(
     (catalogue.Request('/', read='text', headers=FRONT_HEADERS), catalogue.Request(ERROR_PATH, read='text', headers=ERROR_HEADERS)),
     lambda answers: read(answers),
     verified='https://www.rfc-editor.org/rfc/rfc9110#name-server (the Server header); each error page signature names its origin beside its pattern')
-ERROR_ONLY = replace(SOURCE, requests=SOURCE.requests[1:])  # the web route check read the front page today
-# a web port that answered and named nothing: the ETag of a static file has the shape its server gives it (service_signatures.etag_readings)
+ERROR_ONLY = replace(SOURCE, requests=SOURCE.requests[1:])  # another check asked the front page today
+NOTHING = replace(SOURCE, requests=())  # the port sends everyone to another one: its own answer is the redirect the route check saw
+# a web port that answered and named nothing: the ETag of a static file has the shape its server gives it (service_signatures.etag_readings). It has a ledger
+# row of its own per port: on the host's weekly row it held back the reads of a service found the next day
+STATIC_SERVICE = 'web-static'
 STATIC = catalogue.Source(
     'static-file', 'A static file of a web port that names no server (the shape of its ETag)', 'product',
     (catalogue.Request('/favicon.ico', read='headers', headers=('server', 'etag', 'last-modified', 'content-type', 'x-powered-by', 'via')),),
@@ -50,12 +58,12 @@ STATIC = catalogue.Source(
              'https://httpd.apache.org/docs/2.4/mod/core.html#fileetag')
 
 # (pattern, product, version group or None): what an answer's first 1,024 characters name. Whitespace is collapsed by the Sentinel. A
-# signature with no version group names the product and says that the page states no version. The first match of a product wins.
+# signature with no version group names the product and says that the page states no version. The first match of a product wins. ``SIGNATURES`` are the
+# servers' own error pages, read from an answer that is no success; ``PAGE_SIGNATURES`` a default page or an application's own markup, read from any.
 _V = r'(\d{1,4}(?:\.\d{1,6}){1,3}[0-9A-Za-z.+~_-]{0,40})'
 SIGNATURES = tuple((re.compile(pattern), product, group) for pattern, product, group in (
     # nginx src/http/ngx_http_special_response.c: the tail names the release unless server_tokens is off
     (rf'<hr><center>nginx/{_V}(?: \([^<>()]{{1,60}}\))?</center>', 'nginx', 1), (r'<hr><center>nginx</center>', 'nginx', None),
-    (r'<title>Welcome to nginx!</title>', 'nginx', None),
     (rf'<hr><center>openresty/{_V}</center>', 'OpenResty', 1), (r'<hr><center>openresty</center>', 'OpenResty', None),
     (rf'<hr><center>tengine/{_V}</center>', 'Tengine', 1), (r'<center>tengine</center>', 'Tengine', None),
     # Apache server/core.c ap_psignature (ServerSignature On), then the page without it (modules/http/http_protocol.c)
@@ -67,8 +75,7 @@ SIGNATURES = tuple((re.compile(pattern), product, group) for pattern, product, g
     (rf'<h3>Apache Tomcat/{_V}</h3>', 'Apache Tomcat', 1),
     (r'<title>HTTP Status 404 [^<>]{1,40}</title><style type="text/css">', 'Apache Tomcat', None),
     (rf'<h3>JBoss ?Web/{_V}</h3>', 'JBoss Web', 1),
-    (rf'Powered by Jetty:// {_V}', 'Jetty', 1), (r'Powered by Jetty://', 'Jetty', None),
-    (r'<title>IIS (?:7|8|8\.5|Windows(?: Server)?)</title>', 'Microsoft IIS', None),
+    (rf'>Powered by Jetty:// {_V}(?=[\s<])', 'Jetty', 1), (r'>Powered by Jetty://', 'Jetty', None),
     (r'<title>404 - File or directory not found\.</title>', 'Microsoft IIS', None),
     # HTTP.sys answers itself when no site takes the name: the server API, not IIS
     (r'<h2>(?:Not Found|Bad Request - Invalid Hostname|Service Unavailable)</h2> ?<hr><p>HTTP Error \d{3}\.', 'Microsoft HTTP.sys', None),
@@ -76,19 +83,27 @@ SIGNATURES = tuple((re.compile(pattern), product, group) for pattern, product, g
     (r'<p>XID: \d+</p> ?<hr> ?<p>Varnish cache server</p>', 'Varnish', None),
     (r'<h1>503 Service Unavailable</h1> ?No server is available to handle this request\.', 'HAProxy', None),
     (r'<h1>400 Bad request</h1> ?Your browser sent an invalid request\.', 'HAProxy', None),  # haproxy src/http.c http_err_msgs
-    (r'The requested URL was rejected\. Please consult with your administrator\..{0,80}support ID is', 'F5 BIG-IP', None),
     (r'<h1>Whitelabel Error Page</h1>', 'Spring Boot', None),
     (r'<pre>Cannot GET /', 'Express', None),
-    (r'(?:id="__NEXT_DATA__"|/_next/static/)', 'Next.js', None),
     (r'<title>404 Not Found</title> ?<h1>Not Found</h1> ?<p>The requested URL was not found on the server\. If you entered the URL manually',
      'Werkzeug', None),
-    (r'<meta name="application-name" content="JIRA" data-name="jira" data-version="(\d{1,2}\.\d{1,3}\.\d{1,3})"', 'Jira', 1),
-    (r'content="GitLab"', 'GitLab', None),
     # edges: what answers is the provider's own page
     (r'<TITLE>ERROR: The request could not be satisfied</TITLE>', 'Amazon CloudFront', None),
     (r'Fastly error: unknown domain', 'Fastly', None),
     (r'<TITLE>(?:Access Denied|Invalid URL)</TITLE>.{0,300}Reference&#32;&#35;', 'Akamai', None),
 ))
+PAGE_SIGNATURES = tuple((re.compile(pattern), product, group) for pattern, product, group in (
+    (r'<title>Welcome to nginx!</title>', 'nginx', None), (r'<title>IIS (?:7|8|8\.5|Windows(?: Server)?)</title>', 'Microsoft IIS', None),
+    (r'The requested URL was rejected\. Please consult with your administrator\..{0,80}support ID is', 'F5 BIG-IP', None),  # answered 200
+    (r'(?:id="__NEXT_DATA__"|/_next/static/)', 'Next.js', None),
+    # the web VPN of an ASA sends a visitor to its own logon page from a script
+    (r'location(?:\.replace\(|\.href ?= ?|=)["\']/\+CSCOE\+/', 'Cisco Adaptive Security Appliance Software', None),
+    (r'<meta name="application-name" content="JIRA" data-name="jira" data-version="(\d{1,2}\.\d{1,3}\.\d{1,3})"', 'Jira', 1),
+    (r'content="GitLab"', 'GitLab', None),
+))
+# a directory listing is a success that ends in the server's own signature: Apache's mod_autoindex, Tomcat's DefaultServlet
+_LISTING = re.compile(r'<title>(?:Index of /|Directory Listing For )')
+_LISTING_SIGNED = ('Apache HTTP Server', 'Apache Tomcat')
 # Server header names the shared parser (cvengine_scanner.versions.SERVER_PRODUCTS) does not hold, with the product each is and whether the
 # header states the product's own version: a gateway's "v2" is its SKU, HTTPAPI's 2.0 is the API's.
 SERVER_NAMES = (
@@ -157,13 +172,14 @@ def _server_readings(server, url, source):
     return known
 
 
-def header_statements(headers, url, source=ID):
+def header_statements(headers, url, source=ID, limit=whole_text.HEADER):
     """Everything one answer's headers state: versions, runtimes and names with no version. ``source`` says who read them: the header text the port scan's
-    scripts stored is read by the same rules (``source_versions.script_readings``)."""
+    scripts stored is read by the same rules (``source_versions.script_readings``). ``limit``: a value this long was cut where it was read, and its last word
+    is not (``cveFeed.whole_text``)."""
     from cvengine_scanner import versions
 
     from cveFeed import identity_readings, source_versions
-    headers = {str(k).lower(): catalogue.clip(v, 300) for k, v in (headers or {}).items() if v}
+    headers = {str(k).lower(): whole_text.whole(catalogue.clip(v, limit), limit) for k, v in (headers or {}).items() if v}
     out = source_versions.header_readings(headers, source, url=url)
     named = {source_versions._component(r['label']) for r in out}
     parsed = versions.parse_headers(headers)
@@ -180,19 +196,24 @@ def header_statements(headers, url, source=ID):
     return [r for r in out if r]
 
 
-def page_statements(text, url, source=ID):
-    """What the markup of an answer names: a server's own page (``SIGNATURES``), then its title or a bare refusal (``cveFeed.service_signatures``)."""
+def page_statements(text, url, source=ID, status=0):
+    """What the markup of an answer names: a server's own page (``SIGNATURES``, never in an answer whose ``status`` is a success, a signed directory listing
+    apart; ``PAGE_SIGNATURES``), then its title or a bare refusal (``cveFeed.service_signatures``)."""
     from cveFeed import identity_readings, source_versions
-    out, seen = [], set()
-    for pattern, product, group in SIGNATURES:
-        found = None if product in seen else pattern.search(text or '')
+    out, seen, text = [], set(), text or ''
+    signatures = SIGNATURES
+    if 200 <= (status or 0) < 300:
+        signatures = [s for s in SIGNATURES if s[1] in _LISTING_SIGNED and s[2]] if _LISTING.search(text) else []
+    for pattern, product, group in (*signatures, *PAGE_SIGNATURES):
+        found = None if product in seen else pattern.search(text)
         if not found:
             continue
         seen.add(product)
         said = 'page: ' + (catalogue.clip(re.sub(r'<[^<>]{0,200}>', ' ', found.group(0)), 160) or product)
         out.append(source_versions.product_reading(product, found.group(group), source, evidence=said, url=url) if group
                    else identity_readings.reading(product, source, evidence=said, url=url))
-    out += service_signatures.title_readings(service_signatures.title_of(text), source, url) + service_signatures.body_readings(text, source, url)
+    out += service_signatures.title_readings(service_signatures.title_of(text), source, url, page=text)
+    out += service_signatures.body_readings(text, source, url)
     return [r for r in out if r]
 
 
@@ -200,9 +221,9 @@ def read(answers):
     """The readings of one port's answers (front page, error page), a stated version before a bare name. When the two answers state different
     versions of one product, the first stays: the front page is the site's own answer."""
     found = []
-    for answer, request in zip(answers, SOURCE.requests):
+    for answer, request in zip(map(whole_text.answer, answers), SOURCE.requests):
         if _usable(answer):
-            found += header_statements(answer.get('headers'), request.path) + page_statements(answer.get('text'), request.path)
+            found += header_statements(answer.get('headers'), request.path) + page_statements(answer.get('text'), request.path, status=answer.get('status'))
     versioned = {r['component'] for r in found if r['version']}
     out, seen = [], set()
     for r in found:
@@ -236,9 +257,10 @@ def asset(host, base):
 
 
 def reads(sub):
-    """``[(source, base)]`` of the host's web ports for its version source plan (``version_sources.plan``): ``SOURCE``, without the front page where the web
-    route check read it in the last day (``web_answers.front_page``)."""
-    return [(ERROR_ONLY if web_answers.front_page(sub, base) else SOURCE, base.rstrip('/')) for base in bases(sub)]
+    """``[(source, base)]`` of the host's web ports for its version source plan (``version_sources.plan``): ``SOURCE``, without the front page where another
+    check asked it in the last day (``web_answers.front_page``, ``front_asked``), and ``NOTHING`` to ask of a port that sends everyone to another one."""
+    return [(NOTHING if web_answers.leads_away(sub, base) else ERROR_ONLY if web_answers.front_page(sub, base) or web_answers.front_asked(sub, base) else SOURCE,
+             base.rstrip('/')) for base in bases(sub)]
 
 
 def follow_ups(sub):
@@ -274,26 +296,44 @@ def raw_text(answers):
 
 
 def settled(sub, port):
-    """Whether the last read of ``port`` stands for a week: it was answered, or the port stayed silent twice."""
+    """Whether the last read of ``port`` stands for a week: it was answered, the port stayed silent twice, or no scanner in service can say which port answered."""
     row = web_answers.stored(sub).get(port)
-    return row is not None and (row.outcome != 'absent' or bool((row.evidence or {}).get('silent')))
+    return row is not None and (row.outcome != 'absent' or bool((row.evidence or {}).get('silent') or (row.evidence or {}).get('unplaced')))
 
 
-def store(sub, port, answers, now=None, source=SOURCE):
-    """Store one port's answers: the raw row, then the readings (``read``). ``source``: the entry as it was planned (``reads``), whose front page the web
-    route check may have read (``web_answers.front_page``). Readings are replaced only by an answer: when no page got one, what an earlier read found stays and keeps its own
+def _wanted_fronts():
+    """The port numbers on which an entry of the version source catalogue asks the front page too: only there is the page kept for it (``held_answer``)."""
+    return {number for source in catalogue.SOURCES for number in source.ports if any(r.path == '/' for r in source.requests)}
+
+
+def _kept(answer):
+    return {'status': answer['status'], 'headers': answer.get('headers') or {}, 'text': str(answer.get('text') or ''), **({'cut': True} if answer.get('cut') else {})}
+
+
+def store(sub, port, answers, now=None, source=SOURCE, own_port=True):
+    """Store one port's answers: the raw row, then the readings (``read``). ``source``: the entry as it was planned (``reads``), whose front page another
+    check may have read (``web_answers.front_page``). ``own_port`` False: nothing says that the port asked is the one that answered, so no answer is read
+    and the row says ``unplaced``. Readings are replaced only by an answer: when no page got one, what an earlier read found stays and keeps its own
     date. Returns ``(readings stored, whether a reading moved)``."""
     from cveFeed import probes, source_versions
     now = now or timezone.now()
+    answers = [whole_text.answer(a) for a in answers]
     given = {r.path: a for r, a in zip(source.requests, answers)}
     given.update({a['path']: a for a in answers if isinstance(a, dict) and a.get('path') in ('/', ERROR_PATH)})  # the answer's own word for its page
+    unplaced = not own_port and any(_usable(a) for a in given.values())
+    if unplaced:
+        given = {path: {'path': path, 'status': 0, 'error': 'which port answered is not known'} for path in given}
     before = web_answers.stored(sub).get(port)
     base = next((b for b in bases(sub) if probes._port_of_base(b) == port), '')
-    front = web_answers.front_page(sub, base) if base and len(source.requests) < len(SOURCE.requests) else None
+    front = web_answers.front_page(sub, base) if base and '/' not in given else None
     answers = [given.get('/', front), given.get(ERROR_PATH)]
     answered = any(_usable(a) for a in answers)
     found = read(answers)
     evidence = {'raw': raw_text(answers), 'status': [a.get('status') or 0 for a in answers if isinstance(a, dict)]}
+    if unplaced:
+        evidence['unplaced'] = True
+    if base and web_answers.leads_away(sub, base):
+        evidence['leads_away'] = True  # what every page of the port says is another port's
     if not answered and before is not None and before.outcome == 'absent':
         evidence['silent'] = True  # no answer this time and none the last
     if any(isinstance(a, dict) and a.get('error') == 'challenged' for a in answers):
@@ -302,16 +342,58 @@ def store(sub, port, answers, now=None, source=SOURCE):
         evidence['unnamed'] = True
     server = next((a['headers']['server'] for a in answers if _usable(a) and (a.get('headers') or {}).get('server')), '')
     if server:
-        evidence['server'] = catalogue.clip(server, 300)
+        evidence['server'] = whole_text.whole(server, whole_text.HEADER)
     if _usable(given.get(ERROR_PATH)):  # kept for the error page probe, which does not ask the page again today
-        page = given[ERROR_PATH]
-        evidence['error_page'] = {'status': page['status'], 'headers': page.get('headers') or {}, 'text': str(page.get('text') or '')[:1024]}
+        evidence['error_page'] = _kept(given[ERROR_PATH])
+    if _usable(given.get('/')):  # and the front page for an entry or a probe that wants it today
+        kept = _kept(given['/'])
+        evidence['front'] = kept if port in _wanted_fronts() else {**kept, 'text': '', 'cut': True}
+    elif '/' in given:
+        evidence['front'] = {'status': 0}  # asked today, and nothing to read in the answer
     rows = probes.record(sub.target_domain.project_id, sub.target_domain_id, sub.name.rstrip('.'), ANSWER_PROBE,
                          [probes._observation(ANSWER_KIND, 'http', outcome='found' if answered else 'absent', source=ID, port=port, url='/', evidence=evidence)], now=now)
     web_answers.stored(sub)[port] = rows[0]
     if not answered:
         return 0, False
     moved = source_versions.store_port(sub, PROBE, port, found, now=now)
+    moved = retire_older(sub, port, found, now) or moved
     if base and _usable(given.get(ERROR_PATH)):
         probes.read_error_page(sub, base, given[ERROR_PATH], sub.scan_history)  # the error page probe's rules, on the same answer
     return len(found), moved
+
+
+RETIRE_AFTER = timedelta(days=1)   # a server read on the port before that, and not since the one that answers today was first seen there, was replaced
+UNSAID_AFTER = timedelta(days=14)  # a version no read of two weekly rounds repeated, on a port that names the same product without it
+
+
+def retire_older(sub, port, found, now):
+    """What an earlier read of ``port`` said and today's answer takes back. The answer names the port's server (``found``): another server read there before
+    is gone, and so is a version of the same server that nothing repeated for two weeks. Each such row keeps its version and dates as ``earlier`` (as
+    ``probes.record`` does for a row's own next read), and the technology it gave the host goes with it. Rows worked out from the port scan's stored text
+    are left alone: they follow the port row (``version_sources._store_derived``). Returns whether a row moved."""
+    from cveFeed import service_records, tech_links, version_sources
+    from cveFeed.models import ProbeObservation
+    said = {}
+    for r in found:
+        key, _name, _vendor, _cpe, role = service_records.identify(r['label'])
+        if role == 'server' and r['kind'] == 'product':
+            said[key] = said.get(key) or r['version']
+    if not said:
+        return False
+    rows = list(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), port=port, kind='version'))
+    known = [(row, service_records.identify(row.product)) for row in rows]
+    since = min((row.first_seen for row, names in known if names[0] in said), default=now)  # the server that answers today was first read here then
+    gone = []
+    for row, (key, _name, _vendor, _cpe, role) in known:
+        if (not row.version or row.outcome != 'found' or role != 'server' or row.probe == PROBE or row.probe in version_sources.derived_probes()
+                or row.observed_at >= now - RETIRE_AFTER):
+            continue
+        if row.observed_at >= now - UNSAID_AFTER and (key in said or since <= row.observed_at):
+            continue  # read lately, and either the same server or one that answered beside today's: Tomcat behind the nginx that speaks for it
+        gone.append((row.product, row.version))
+        row.evidence = {**(row.evidence if isinstance(row.evidence, dict) else {}),
+                        'earlier': {'version': row.version, 'read_at': row.observed_at.isoformat(), 'omitted_at': now.isoformat()}, 'replaced': key not in said}
+        row.version, row.outcome = '', 'hidden'
+        row.save(update_fields=['version', 'outcome', 'evidence'])
+    tech_links.drop_unstated(sub, gone)
+    return bool(gone)
