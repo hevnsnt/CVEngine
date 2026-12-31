@@ -1,6 +1,6 @@
 """An idle install does not re-read the whole inventory every minute to learn that nothing is due.
 
-``coverage_topup.host_coverage_due`` (first-pass coverage) and ``stalest_hosts`` (the refresh) read a project's current inventory with six correlated checks
+``coverage_topup.host_coverage_due`` (first-pass coverage) and ``due_hosts`` (the repeat assessments) read a project's current inventory with six correlated checks
 per host. When nothing is due the database evaluates every host to say so, and four callers ask once a minute each (the Sentinel feed, the watchdog
 snapshot, the full-port and UDP gates): on the production instance the statement (shape 2 of the slow list) was running in 94 of 120 samples. An empty answer
 that took long to compute is now remembered for ten times that (at most five minutes), so the four callers share one reading; an answer that is not empty,
@@ -81,8 +81,8 @@ class IdleMemoTests(TestCase):
         from cveFeed.models import HostAssessment
         HostAssessment.objects.create(project=self.project, domain=self.domain, host=host.name.lower(), status='completed')
         with self.slow(3.0):
-            self.assertEqual(coverage_topup.stalest_hosts(self.project, self.now, 5, timedelta(hours=6)), [])
-            due = coverage_topup.stalest_hosts(self.project, self.now + timedelta(hours=2), 5, timedelta(minutes=30))
+            self.assertEqual(coverage_topup.due_hosts(self.project, self.now, 5, timedelta(hours=6)), [])
+            due = coverage_topup.due_hosts(self.project, self.now + timedelta(hours=2), 5, timedelta(minutes=30))
         self.assertEqual([h.pk for h in due], [host.pk])  # a shorter gap finds the host the longer one left out
 
     def test_a_quick_answer_is_never_remembered(self):
@@ -120,7 +120,7 @@ class IdleMemoTests(TestCase):
         HostAssessment.objects.create(project=self.project, domain=self.domain, host=host.name.lower(), status='completed')
         gap = timedelta(hours=6)
         with self.slow(3.0):
-            self.assertEqual(coverage_topup.stalest_hosts(self.project, self.now, 5, gap), [])
+            self.assertEqual(coverage_topup.due_hosts(self.project, self.now, 5, gap), [])
             with CaptureQueriesContext(connection) as asked:
-                self.assertEqual(coverage_topup.stalest_hosts(self.project, self.now, 5, gap), [])
+                self.assertEqual(coverage_topup.due_hosts(self.project, self.now, 5, gap), [])
         self.only_the_cheap_check(asked)

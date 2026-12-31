@@ -19,7 +19,7 @@ from agentapi import sentinel_broker as sb
 from agentapi import sentinel_dispatch as dispatch
 from cvengine.resources import ScannerUnavailable
 from agentapi.auth import create_token
-from agentapi.models import Agent, SentinelEnrollment, SentinelTask
+from agentapi.models import Agent, ScannerWork, SentinelEnrollment, SentinelTask
 from cveFeed import nuclei_scan
 from cveFeed import openvas_scan as ov
 from cveFeed.models import HostAssessment, HostState, OpenvasRun, ServiceRun
@@ -575,7 +575,9 @@ class OpenvasQueuedTaskTests(Fixture, TestCase):
         self.assertEqual(run.status, 'failed')
         self.assertEqual(SentinelTask.objects.get(pk=run.sentinel_task_id).status, 'expired')
         self.assertFalse(ServiceRun.objects.filter(service=ov.FAILED_SERVICE).exists())
-        self.assertEqual(self.tick()['status'], 'running')  # the slot is free: the next batch is handed out again
+        self.assertIn('skipped', self.tick())  # nobody took it: the same hosts rest a quarter of an hour
+        ScannerWork.objects.update(retry_at=timezone.now())
+        self.assertEqual(self.tick()['status'], 'running')  # the slot is free: the batch is handed out again
 
     def test_when_every_sentinel_is_gone_the_task_is_given_up_after_the_grace(self):
         run = self.dispatched()

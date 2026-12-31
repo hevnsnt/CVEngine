@@ -165,7 +165,7 @@ class FeedTests(Base):
 
 
 class RefreshTests(Base):
-    """With every host covered nothing is due, so nothing would reach a Sentinel: the refresh gives it the stalest hosts again."""
+    """With every host covered, a host is assessed again when one of its checks is due, at most once a day; an idle Sentinel is not a reason."""
 
     def setUp(self):
         super().setUp()
@@ -182,11 +182,11 @@ class RefreshTests(Base):
 
     def test_the_stalest_hosts_are_queued_first_and_one_assessed_inside_the_gap_is_left_alone(self):
         never, old, older, fresh = self.host('never'), self.host('old'), self.host('older'), self.host('fresh')
-        self.assessed(old, 20)
+        self.assessed(old, 30)
         self.assessed(older, 70)
-        self.assessed(fresh, 1)
+        self.assessed(fresh, 23)
         self.sentinel(slots=3)
-        out = coverage_topup.refresh_for_sentinels(self.now)
+        out = coverage_topup.assess_due(self.now)
         self.assertEqual(out['refreshed'], 3)
         self.assertEqual(self.queued_hosts(), [never.name, older.name, old.name])  # never assessed, then longest ago; 'fresh' rests
         self.assertEqual(set(HostAssessment.objects.filter(status='queued').values_list('source', flat=True)), {'refresh'})
@@ -199,11 +199,11 @@ class RefreshTests(Base):
             sub = self.host(f'gone{i}')
             HostState.objects.create(project=self.project, domain=self.domain, host=sub.name.lower(), archived_at=tz.now())
         live = [self.host('live-a'), self.host('live-b')]
-        self.assessed(live[0], 20)
-        self.assessed(live[1], 30)
+        self.assessed(live[0], 30)
+        self.assessed(live[1], 40)
         self.sentinel(slots=1)
-        self.assertEqual([s.pk for s in coverage_topup.stalest_hosts(self.project, self.now, 10, timedelta(hours=1))], [live[1].pk, live[0].pk])
-        out = coverage_topup.refresh_for_sentinels(self.now)
+        self.assertEqual([pk for _at, pk, _name in coverage_topup.rested_hosts(self.project, self.now, timedelta(hours=24))], [live[1].pk, live[0].pk])
+        out = coverage_topup.assess_due(self.now)
         self.assertEqual(self.queued_hosts(), [live[1].name, live[0].name])
         self.assertEqual(out['refreshed'], 2)
 
@@ -211,34 +211,35 @@ class RefreshTests(Base):
         for i in range(20):
             self.host(f'h{i}')
         self.sentinel(slots=3)  # project cap 9
-        self.assertEqual(coverage_topup.refresh_for_sentinels(self.now)['refreshed'], 9)
-        self.assertEqual(coverage_topup.refresh_for_sentinels(self.now)['refreshed'], 0)  # the pool is full
+        self.assertEqual(coverage_topup.assess_due(self.now)['refreshed'], 9)
+        self.assertEqual(coverage_topup.assess_due(self.now)['refreshed'], 0)  # the pool is full
 
     def test_a_project_no_sentinel_covers_is_not_refreshed(self):
         self.host('a')
         self.sentinel(slots=3, scope={'orgs': [], 'projects': ['elsewhere'], 'hosts': []})
-        self.assertEqual(coverage_topup.refresh_for_sentinels(self.now)['refreshed'], 0)
+        self.assertEqual(coverage_topup.assess_due(self.now)['refreshed'], 0)
         self.assertEqual(self.queued_hosts(), [])
 
     def test_the_gap_is_configurable_and_zero_turns_the_refresh_off(self):
         self.host('a')
         self.sentinel(slots=3)
         with mock.patch.dict('os.environ', {'CVENGINE_SENTINEL_REFRESH_GAP_HOURS': '0'}):
-            self.assertEqual(coverage_topup.refresh_for_sentinels(self.now), {'refreshed': 0, 'skipped': 'refresh is off'})
-        self.assertEqual(coverage_topup.refresh_gap(), timedelta(hours=6))
-        with mock.patch.dict('os.environ', {'CVENGINE_SENTINEL_REFRESH_GAP_HOURS': '24'}):
-            self.assertEqual(coverage_topup.refresh_gap(), timedelta(hours=24))
+            self.assertEqual(coverage_topup.assess_due(self.now), {'refreshed': 0, 'skipped': 'refresh is off'})
+        self.assertEqual(coverage_topup.refresh_gap(), timedelta(hours=24))
+        for said, hours in (('6', 24), ('0.5', 24), ('24', 24), ('48', 48)):  # an old install that says 6 follows the floor
+            with mock.patch.dict('os.environ', {'CVENGINE_SENTINEL_REFRESH_GAP_HOURS': said}):
+                self.assertEqual(coverage_topup.refresh_gap(), timedelta(hours=hours), said)
 
     def test_a_pause_stops_it_and_an_excluded_or_archived_host_is_skipped_not_fatal(self):
         archived, ok = self.host('archived'), self.host('ok')
         HostState.objects.create(project=self.project, domain=self.domain, host=archived.name, archived_at=self.now)
         self.sentinel(slots=3)
-        self.assertEqual(coverage_topup.refresh_for_sentinels(self.now)['refreshed'], 1)
+        self.assertEqual(coverage_topup.assess_due(self.now)['refreshed'], 1)
         self.assertEqual(self.queued_hosts(), [ok.name])
         with mock.patch('cveFeed.scan_control.pause_requested', return_value=True):
-            self.assertEqual(coverage_topup.refresh_for_sentinels(self.now)['skipped'], 'paused')
+            self.assertEqual(coverage_topup.assess_due(self.now)['skipped'], 'paused')
 
-    def test_the_feed_gives_an_idle_sentinel_work_once_nothing_is_due(self):
+    def test_the_feed_hands_an_idle_sentinel_the_hosts_with_a_check_that_is_due(self):
         for name in ('a', 'b'):
             self.host(name)
         self.sentinel(slots=3)
@@ -246,11 +247,20 @@ class RefreshTests(Base):
         self.assertEqual((out['hosts_queued'], out['refresh']['refreshed']), (0, 2))
         self.assertEqual(len(self.queued_hosts()), 2)
 
+    def test_an_idle_sentinel_stays_idle_when_no_check_is_due(self):
+        self.assessed(self.host('a'), 90)
+        self.sentinel(slots=3)
+        with mock.patch('cveFeed.coverage_topup.why_due', return_value={}) as asked:
+            self.assertEqual(coverage_topup.feed_sentinels(self.now)['refresh']['refreshed'], 0)
+            coverage_topup.feed_sentinels(self.now + timedelta(minutes=1))
+        self.assertEqual(asked.call_count, 1)  # looked at once an hour, not every minute
+        self.assertEqual(self.queued_hosts(), [])
+
     def test_the_refresh_only_ever_queues_a_host_once_at_a_time(self):
         self.host('a')
         self.sentinel(slots=3)
-        coverage_topup.refresh_for_sentinels(self.now)
-        coverage_topup.refresh_for_sentinels(self.now)
+        coverage_topup.assess_due(self.now)
+        coverage_topup.assess_due(self.now)
         self.assertEqual(HostAssessment.objects.filter(status='queued').count(), 1)
 
 

@@ -43,6 +43,7 @@ ALLOWED = {
     'nmap': [
         'agentapi/mcp.py',
         'agentapi/models.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_adopt.py',  # the kind name as a data key of the adopter registry and in its docstring: files a Sentinel's result, runs nothing
         'agentapi/sentinel_broker.py',
@@ -66,6 +67,7 @@ ALLOWED = {
         'cveFeed/distro.py',
         'cveFeed/distro_releases.py',  # distro release inference: mentions nmap's stored OS CPE in a docstring, runs nothing
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
+        'cveFeed/fullscan.py',  # the ledger service name 'nmap-full' (a stored data value), runs nothing
         'cveFeed/host_assessment.py',  # 1.3.2 assessment batches (develop): comments about the dispatched stages, runs nothing
         'cveFeed/host_context.py',
         'cveFeed/host_inventory.py',
@@ -122,12 +124,14 @@ ALLOWED = {
         'agentapi/ai_checks.py',  # 1.4.0 AI-written checks on Sentinels: the rules a nuclei_validate task must keep, runs nothing (the Sentinel runs the tool)
         'agentapi/mcp.py',
         'agentapi/models.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_broker.py',
         'agentapi/sentinel_settings.py',  # FA-2b: a comment on the ``credential_filter`` feature a Sentinel declares; runs nothing
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'agentapi/services.py',
         'agentapi/system_status.py',
+        'cveFeed/activity.py',  # the text of activity lines that are folded, runs nothing
         'cveFeed/ai_disclosure.py',  # AI and your data page: says in words which AI job picks nuclei templates and what it is sent; runs nothing
         'cveFeed/apps.py',
         'cveFeed/auth_checks.py',
@@ -204,6 +208,7 @@ ALLOWED = {
     'naabu': [
         'agentapi/mcp.py',
         'agentapi/models.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_adopt.py',  # the kind name as a data key of the adopter registry and in its docstring: files a Sentinel's result, runs nothing
         'agentapi/sentinel_broker.py',
@@ -223,6 +228,7 @@ ALLOWED = {
     ],
     'wpscan': [
         'agentapi/mcp.py',  # capability list in a tool description names the kind, runs nothing
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',  # capability and task kind lists in the route help name the kind, runs nothing
         'agentapi/sentinel_broker.py',  # the kind name as a data value: result cleaner and token scrub, runs nothing
         'agentapi/sentinel_dispatch.py',  # the kind name as a data value (NEVER_LOCAL, ceilings, dispatch of the task), runs nothing
@@ -230,6 +236,7 @@ ALLOWED = {
         'cveFeed/api_credentials.py',  # the stored credential service key is the kind name, a data value
         'cveFeed/check_coverage.py',  # ledger kinds and the check id are data values, runs nothing
         'cveFeed/confirm_guide.py',  # matches the finding source stored in the database, runs nothing
+        'cveFeed/coverage_topup.py',  # check ids of the coverage account (data values), runs nothing
         'cveFeed/discovery.py',  # the pipeline stage name and its result key are data values, runs nothing
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
         'cveFeed/finding_lifecycle.py',  # finding source and template id prefix stored in the database, runs nothing
@@ -250,6 +257,7 @@ ALLOWED = {
     ],
     'testssl': [
         'agentapi/mcp.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_broker.py',
         'agentapi/sentinel_dispatch.py',

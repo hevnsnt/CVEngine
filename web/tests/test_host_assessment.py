@@ -240,10 +240,10 @@ class HostAssessmentTests(TestCase):
         nmap, kwargs = _stages(resolver=lambda names: {(name, '8.8.8.8') for name in names})
         with mock.patch('cveFeed.hygiene.run_hygiene', return_value={'tls_hosts': 1}) as hygiene:
             first_job = self._running_job()
-            first = discovery.run_host_pipeline(self.domain.pk, [self.host.name], force=True,
+            first = discovery.run_host_pipeline(self.domain.pk, [self.host.name], force=True, by_person=True,
                                                 hygiene=True, assessment_id=first_job, **kwargs)
             HostAssessment.objects.filter(pk=first_job).update(status='completed')
-            second = discovery.run_host_pipeline(self.domain.pk, [self.host.name], force=True,
+            second = discovery.run_host_pipeline(self.domain.pk, [self.host.name], force=True, by_person=True,
                                                  hygiene=True, assessment_id=self._running_job(), **kwargs)
         self.assertEqual(len(nmap), 2)
         self.assertEqual(first['status'], discovery.SUCCESS)

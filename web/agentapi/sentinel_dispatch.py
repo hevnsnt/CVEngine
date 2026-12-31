@@ -343,20 +343,30 @@ class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
 
+    plan, answered, reused = None, False, {}  # what the once-a-day guard said (``agentapi.once_a_day``); a task that is waited for: nothing
+
     def __init__(self, project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, label=None, siblings=None,
                  secret_ref=None):
         from agentapi.models import SentinelTask
         from cveFeed import activity
         _refuse(project, kind, target, host, ips, scan)  # every task is made here: nothing is created for an address on the do-not-scan list
         priority = person_priority(scan, priority)
+        from agentapi import once_a_day
+        self.plan = once_a_day.plan(project, kind, target, ips, scan=scan, created_by=created_by, internal=internal, secret_ref=secret_ref)
+        target, ips, self.reused = self.plan.target, self.plan.ips, self.plan.reused
+        self.answered = self.plan.nothing_to_send  # no task is made: a stored result answers it, or it must wait
         self.project, self.kind, self.scan, self.internal = project, kind, scan, internal
         self.capacity_flags = capacity_flags(secret_ref)  # signed-in work: only the built-in scanner's slots count, and only it may take the task; a discovery's keys: the ones that may be sent them
         self.siblings = siblings  # a callable for a fanned-out chunk: the other chunk tasks of the same stage, which a slot of this one's waits on
         targets = len(ips or []) or len((target or {}).get('targets') or (target or {}).get('hosts') or []) if isinstance(target, dict) else len(ips or [])
         self.timeout = _dispatch_timeout(kind, targets) if timeout is None else timeout
+        if self.answered:
+            self._answer(project, scan, kind, host, label, ips)
+            return
         self.task = SentinelTask.objects.create(project=project, scan=scan, kind=kind, target=target, host=(host or '')[:500],
                                                 ips=list(ips or [])[:MAX_ADDRESSES], priority=priority, created_by=created_by,
                                                 secret_ref=secret_ref)  # set at creation: a task that names a secret is offered only to a Sentinel that may read it
+        once_a_day.opened(self.task, self.plan)
         self.label = label or _label(host, ips)
         self.busy = capacity['state'] == 'busy'
         what = work_words(kind)
@@ -375,6 +385,16 @@ class _Dispatch:
         self.vanished = False  # the last live Sentinel went away while the task waited
         self.stop_check = False  # a fanned-out chunk: a stop of its scan (or a pause) cancels it while it waits
 
+    def _answer(self, project, scan, kind, host, label, ips):
+        """The once-a-day guard (``agentapi.once_a_day``) made no task: this wait is over before it starts. Its result is the stored one, or, for work that must
+        rest or is under way, none (``no_local`` then says the targets stay due). ``self.task`` is never saved and there is no activity line."""
+        from agentapi.models import SentinelTask
+        self.task = SentinelTask(project=project, scan=scan, kind=kind, status='expired' if self.plan.held else 'done')
+        self.label, self.busy, self.entry = label or _label(host, ips), False, None
+        self.started = self.claim_deadline = time.monotonic()
+        self.queue_budget, self.run_deadline = _queue_timeout(kind), None
+        self.never_claimed = self.vanished = self.stop_check = False
+
     @property
     def finished(self):
         return self.task.status in TERMINAL
@@ -392,7 +412,8 @@ class _Dispatch:
                 'label': self.label, 'entry': getattr(self.entry, 'pk', None), 'started': at(self.started), 'queue_budget': self.queue_budget,
                 'claim_deadline': at(self.claim_deadline), 'run_deadline': at(self.run_deadline), 'never_claimed': self.never_claimed,
                 'vanished': self.vanished, 'stop_check': bool(getattr(self, 'stop_check', False)),
-                'outage_credit': round(getattr(self, 'outage_credit', 0.0), 3)}
+                'outage_credit': round(getattr(self, 'outage_credit', 0.0), 3),
+                **({'reused': [[pk, items] for pk, items in self.reused.items()]} if self.reused else {})}
 
     @classmethod
     def restore(cls, state, siblings=None):
@@ -433,6 +454,7 @@ class _Dispatch:
             self.outage_credit += extra
         self.never_claimed, self.vanished = bool(state.get('never_claimed')), bool(state.get('vanished'))
         self.siblings, self.stop_check = siblings, bool(state.get('stop_check'))
+        self.plan, self.answered, self.reused = None, False, {pk: items for pk, items in state.get('reused') or ()}
         return self
 
     def step(self, now, no_sentinel_left=False):
@@ -518,6 +540,8 @@ class _Dispatch:
         task = self.task
         if task.status == 'done' or self.internal:
             return
+        if self.answered:  # the same work is under way, or rests after nobody finished it: back-pressure, asked again later
+            _no_local(self.kind, self.plan.held, waiting=True)
         released = released_reason(task)
         if task.status == 'failed':
             why = f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}'
@@ -536,12 +560,23 @@ class _Dispatch:
         from cveFeed import activity
         if self.task.status in TERMINAL:
             return
+        from agentapi import once_a_day
+        once_a_day.dropped(self.task.pk)  # its own stage stopped: the work is not at fault and does not rest
         sentinel_broker.expire(self.task, reason)
         activity.settle(self.entry, 'expired', message=f'{_cap(work_words(self.kind))} for {self.label} was canceled: {reason}', trace_id=self.task.trace_id)
 
     @property
     def result(self):
-        return Result(self.task.result, agent_id=self.task.agent_id, task_id=self.task.pk) if self.task.status == 'done' else None
+        if self.task.status != 'done':
+            return None
+        reused = []
+        if self.reused:
+            from agentapi import once_a_day
+            reused = once_a_day.stored(self.reused)
+        if self.answered and len(reused) == 1:  # one earlier task did all of it: that task's result
+            _items, data, agent_id, task_id = reused[0]
+            return Result(data, agent_id=agent_id, task_id=task_id, reused=reused, fresh=False)
+        return Result(self.task.result, agent_id=self.task.agent_id, task_id=self.task.pk, reused=reused, fresh=not self.answered)
 
 
 RECORDER = contextvars.ContextVar('sentinel_result_recorder', default=None)  # a list that collects the agent id of every Result made while it is set
@@ -551,8 +586,9 @@ class Result(dict):
     """A dispatched task's typed result, as the plain dict every caller reads, plus ``agent_id``: which Sentinel ran it. The built-in scanner scans from
     this server's own host (its own network next to the server's, and the host's network or LAN address with the overlays), so a stage treats what it measured as measured here (``ran_here``)."""
 
-    def __init__(self, data, agent_id=None, task_id=None):
+    def __init__(self, data, agent_id=None, task_id=None, reused=(), fresh=True):
         super().__init__(data or {})
+        self.reused, self.fresh = list(reused), fresh  # what the once-a-day guard answered from earlier tasks; ``fresh``: a Sentinel ran something for this one
         self.agent_id = agent_id
         recorder = RECORDER.get()
         if recorder is not None and agent_id is not None:
@@ -563,6 +599,14 @@ class Result(dict):
     def ran_here(self):
         from agentapi import sentinel_broker
         return self.agent_id is not None and self.agent_id == sentinel_broker.builtin_pk()
+
+
+def parts_of(result, chunk):
+    """``[(items, result, fresh)]``: the entries of ``chunk`` a task's own run answers, and those a run of the last day already did (``once_a_day``)."""
+    old = [(list(items), data, False) for items, data, _agent, _task in getattr(result, 'reused', ())]
+    taken = {item for items, _data, _fresh in old for item in items}
+    new = [item for item in chunk if item not in taken]
+    return ([(new, result, True)] if new or not old else []) + old
 
 
 def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeout=None, created_by=None, priority=1, redact_target=None,
@@ -610,7 +654,7 @@ def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeou
         return None
     work = _Dispatch(project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, secret_ref=secret_ref)
     last_reap = work.started
-    while True:
+    while not work.answered:
         work.task.refresh_from_db()
         if work.finished:
             break
@@ -626,7 +670,7 @@ def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeou
     work.settle()
     if outcome is not None:
         outcome['no_scanner'] = work.vanished
-    if redact_target is not None:
+    if redact_target is not None and not work.answered:
         SentinelTask.objects.filter(pk=work.task.pk).update(target=redact_target(target))
     work.no_local()
     return work.result
@@ -763,8 +807,10 @@ def dispatch_many(project, kind, chunks, prepare=None, scan=None, timeout=None, 
                 last_stop = now
                 if _stopped(scan):
                     raise resources.ScanAborted(f'{kind} dispatch was stopped with its scan')
-            rows = SentinelTask._base_manager.in_bulk([d.task.pk for d in flying.values()])  # one read for every chunk in flight
+            rows = SentinelTask._base_manager.in_bulk([d.task.pk for d in flying.values() if not d.answered])  # one read for every chunk in flight
             for d in flying.values():
+                if d.answered:  # the once-a-day guard made no task for it: it is over already
+                    continue
                 if d.task.pk in rows:
                     d.task = rows[d.task.pk]
                 else:
@@ -827,14 +873,15 @@ def _dispatch_async(run, project, kind, target, host, ips, scan, timeout, create
                 _no_scanner(kind, project, capacity=capacity)
             return None
         work = _Dispatch(project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, secret_ref=secret_ref)
-        run.add(key, work)
-        run.suspend()
+        if not work.answered:
+            run.add(key, work)
+            run.suspend()
     if not work.finished:
         run.suspend()  # a pass that started before this task was over (a stage with another wait that ended first)
     run.settled(work)
     if outcome is not None:
         outcome['no_scanner'] = work.vanished
-    if redact_target is not None:
+    if redact_target is not None and not work.answered:
         stored = work.task.target if isinstance(work.task.target, dict) else {}
         if stored.get('token') not in (None, '', '***'):
             SentinelTask.objects.filter(pk=work.task.pk).update(target=redact_target(stored))
@@ -911,6 +958,9 @@ def _many_async(run, project, kind, chunks, prepare, scan, timeout, created_by, 
                 d = _Dispatch(project, kind, target, '', ips, scan, timeout, created_by, priority, internal, state,
                               label=f'{label} (part {index + 1} of {len(chunks)})')
                 d.stop_check = True
+                if d.answered:  # nothing to wait for; not written down, so a later pass asks the guard again
+                    works[index] = d
+                    continue
                 key = stage_runs_key(kind, target, ips, internal)
                 run.add(key, d, group=gid, index=index)
                 group['prepared'][str(index)] = {'key': key}
@@ -978,6 +1028,8 @@ def prefetch(project, kind, items, scan=None, timeout=None, internal=False):
                     d = _Dispatch(project, kind, target, host, ips, scan, timeout, None, 1, internal, {**capacity, 'state': 'free' if free_left else 'busy'})
                 except AddressExcluded:
                     continue  # on the do-not-scan list: no task; the loop's own dispatch_or_none call for it raises
+                if d.answered:  # the loop's own call is answered the same way
+                    continue
                 run.add(keys[index], d, group=gid, index=index)
                 flying.append(index)
                 free_left = max(0, free_left - 1)
@@ -1082,14 +1134,20 @@ def try_nmap(project, scan, targets, org_id=None, timeout=None):
     targets = list(targets)
     if not any_scanner_for(project, 'nmap'):
         _no_scanner('nmap', project)  # raises: this kind never runs here
-    totals, reported = {'ports': 0, 'hosts_with_os': 0}, set()
+    totals, reported, answered = {'ports': 0, 'hosts_with_os': 0}, set(), set()
     chunks = _chunks(targets)
     try:
         with contextlib.closing(dispatch_many(project, 'nmap', chunks, scan=scan, timeout=timeout, stop_on_none=True)) as results:
             for index, result in results:
                 if result is None:
                     continue
-                chunk = chunks[index]
+                for chunk, data, fresh in parts_of(result, chunks[index]):
+                    if not fresh:  # fingerprinted inside the last day: it is in the inventory already, and writing it again could undo a newer reading
+                        reported.update(host['ip'] for host in nmap_inventory(data, chunk))
+                        answered.update(chunk)
+                chunk = [ip for ip in chunks[index] if ip not in answered]
+                if not chunk:
+                    continue
                 inventory = nmap_inventory(result, chunk)
                 # a host nmap gave up on (``timed_out``) was not fingerprinted: it is stored as nothing and stays due (it is "missing" below)
                 # the Sentinel's own network, unless it says it sits behind Docker Desktop's; the built-in scanner's is this server's own (os_reliable None:
@@ -1105,7 +1163,8 @@ def try_nmap(project, scan, targets, org_id=None, timeout=None):
     missing = [ip for ip in targets if ip not in reported]
     if missing:  # a Sentinel finished the chunk but did not report the host: it stays due
         try:
-            _no_local('nmap', f'a Sentinel finished {len(missing)} address(es) without reporting the host')
+            # an address today's run already gave up on is not queued again as waiting for a scanner: it is due again tomorrow
+            _no_local('nmap', f'a Sentinel finished {len(missing)} address(es) without reporting the host', note=not set(missing) <= answered)
         except ScannerUnavailable as exc:
             exc.done = [ip for ip in targets if ip in reported]
             raise
@@ -1183,6 +1242,8 @@ def wrap_naabu_runner(project, scan, timeout=None):
     """A ``runner(ips) -> {ip: [open ports]}`` for ``port_stage.discover``. Every address is dispatched to a Sentinel in chunks (several at once when
     slots are free); an address a Sentinel attempted has an entry only when it had an open port. Nothing runs here: with no Sentinel able to take
     it, ``ScannerUnavailable`` is raised and the addresses stay due."""
+    from cvengine_scanner.flags import MAX_OPEN_PER_IP
+
     from cvengine.resources import ScannerUnavailable
     if not any_scanner_for(project, 'naabu'):
         _no_scanner('naabu', project)  # raises: this kind never runs here
@@ -1195,9 +1256,13 @@ def wrap_naabu_runner(project, scan, timeout=None):
             for index, result in results:
                 if result is None:
                     raise ScannerUnavailable('naabu', 'no scanner finished the work')
-                found.update(dict(result.get('ports') or {}))
-                if result.get('incomplete'):
-                    runner.unfinished.update(result.get('unfinished') or [])
+                for items, data, fresh in parts_of(result, chunks[index]):
+                    ports = dict(data.get('ports') or {})
+                    if not fresh:  # looked at inside the last day: its ports are in the inventory; only a refused answer (a tarpit) is said again
+                        ports = {ip: ports[ip] for ip in items if ip in ports and (ports[ip] is None or len(ports[ip]) > MAX_OPEN_PER_IP)}
+                    found.update(ports)
+                    if data.get('incomplete'):
+                        runner.unfinished.update(ip for ip in data.get('unfinished') or [] if fresh or ip in items)
         return found
     runner.unfinished = set()
     return runner
@@ -1378,6 +1443,20 @@ def _no_check_of(result, chunk, labels, kind, kwargs, named=()):
     return [{'target': t, 'reason': NO_CHECK_REASON} for t in chunk if labels.get(t, nuclei_services.WEB) != nuclei_services.WEB and t.strip().lower() not in taken]
 
 
+def _read_pass(stream, result, chunk, labels, kind, kwargs):
+    """The findings of one chunk's result as result lines, with what was not reached or not fully checked noted on ``stream``. A target the once-a-day guard
+    answered from an earlier run keeps that run's coverage (reached or not, checked or not), and its findings are not reported a second time: the run that
+    made them stored them, and one that was fixed since must not come back."""
+    for items, data, fresh in parts_of(result, chunk):
+        stream.unreached.update(_unreachable_of(data, items))
+        mine = {t.strip().lower() for t in items}
+        named = [row for row in _not_checked_of(data) if fresh or str(row.get('target')).strip().lower() in mine]
+        stream.refused.update(_refused_of(named, items))
+        stream.not_checked += named + _no_check_of(data, items, labels, kind, kwargs, named) + _cut_check_of(data, items, named)
+        for finding in data.get('findings', []) if fresh else ():
+            yield _finding_to_nuclei_line(finding)
+
+
 def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
     """A ``stream(targets_file, **kwargs) -> iterable of result-line dicts`` for ``run_light_nuclei``/``run_targeted_nuclei``/``run_nuclei``'s
     ``stream`` parameter: it hands the targets to a Sentinel in chunk tasks and yields the findings they report. The kind never runs on this
@@ -1404,12 +1483,7 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
                 for _index, result in results:
                     if result is None:
                         raise RuntimeError('no Sentinel inside the network answered (one must declare network:internal and cover this project)')
-                    internal_stream.unreached.update(_unreachable_of(result, chunks[_index]))
-                    named = _not_checked_of(result)
-                    internal_stream.refused.update(_refused_of(named, chunks[_index]))
-                    internal_stream.not_checked += named + _no_check_of(result, chunks[_index], labels, kind, kwargs, named) + _cut_check_of(result, chunks[_index], named)
-                    for finding in result.get('findings', []):
-                        yield _finding_to_nuclei_line(finding)
+                    yield from _read_pass(internal_stream, result, chunks[_index], labels, kind, kwargs)
         internal_stream.unreached = set()
         internal_stream.not_checked = []
         internal_stream.refused = set()
@@ -1443,12 +1517,7 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
                     # the dispatcher raises ScannerUnavailable for a chunk no Sentinel finished; one that comes back empty anyway is never read as scanned
                     from cvengine.resources import ScannerUnavailable
                     raise ScannerUnavailable(kind, 'no scanner returned a result for a chunk')
-                stream.unreached.update(_unreachable_of(result, chunks[index]))
-                named = _not_checked_of(result)
-                stream.refused.update(_refused_of(named, chunks[index]))
-                stream.not_checked += named + _no_check_of(result, chunks[index], labels, kind, kwargs, named) + _cut_check_of(result, chunks[index], named)
-                for finding in result.get('findings', []):
-                    yield _finding_to_nuclei_line(finding)
+                yield from _read_pass(stream, result, chunks[index], labels, kind, kwargs)
     stream.unreached = set()
     stream.not_checked = []
     stream.refused = set()
@@ -1478,7 +1547,7 @@ def signed_in_stream(scan, kind, timeout=None):
                 if result is None:  # dispatch_or_none raised ScannerUnavailable when no scanner took it: this is only a task that ended without a result
                     from cvengine.resources import ScannerUnavailable
                     raise ScannerUnavailable(kind, 'the built-in scanner returned no result for a signed-in pass')
-                for finding in result.get('findings', []):
+                for finding in result.get('findings', []) if getattr(result, 'fresh', True) else ():
                     yield _finding_to_nuclei_line(finding)
     return run
 
@@ -1675,7 +1744,17 @@ def _hosts_of_task(project, kind, target, address, scan=None):
     result = dispatch_or_none(project, kind, target, ips=[address], scan=scan)
     if result is None:
         raise ScannerUnavailable(kind, 'no scanner finished the work')
-    return nmap_hosts(result.get('xml'), address)
+    if kind != 'nmap_verify' or not getattr(result, 'reused', None):
+        return nmap_hosts(result.get('xml'), address)
+    merged = None  # ports read by an earlier run of the last day, and the rest by this one: one record
+    for ports, data, _fresh in parts_of(result, target.get('ports') or ()):
+        for host in nmap_hosts(data.get('xml'), address):
+            host['ports'] = [p for p in host.get('ports') or [] if p['number'] in set(ports)]
+            if merged is None:
+                merged = host
+            else:
+                merged['ports'] = merged['ports'] + host['ports']
+    return [merged] if merged is not None else []
 
 
 def nmap_verify_target(address, ports, version_all=False, intensity=None, scripts=(), host_timeout=None):
@@ -1853,6 +1932,15 @@ TEMPLATE_INDEX_WAIT = ('no live Sentinel runs installed templates from the templ
                        'that covers this project')
 
 
+def _outcomes_of(result, items, fresh, known):
+    """``{host: outcome}`` a template test result adds to ``known``; of an earlier run (``fresh`` False) only the hosts it answers for this one."""
+    out = {}
+    for outcome in result.get('outcomes') or []:
+        if outcome['host'] not in known and (fresh or outcome['host'] in items):
+            out.setdefault(outcome['host'], outcome)
+    return out
+
+
 def try_installed_template_test(relative, sha256, hosts, project):
     """``(outcomes, text)`` of the installed template at ``relative`` (its path in the pinned release, with the ``sha256`` the template index records) run on
     a scanner against ``hosts`` of ``project``, as ``try_template_test`` does for a text. The task names the path and hash, never the text (contract 11:
@@ -1885,11 +1973,11 @@ def try_installed_template_test(relative, sha256, hosts, project):
             for _index, result in results:
                 if result is None:
                     continue
-                ran = result.get('template')
-                if isinstance(ran, str) and ai_checks.same_hash(ai_checks.digest(ran), sha256):
-                    text = ran
-                for outcome in result.get('outcomes') or []:
-                    by_host.setdefault(outcome['host'], outcome)
+                for items, data, fresh in parts_of(result, chunks[_index]):
+                    ran = data.get('template')
+                    if isinstance(ran, str) and ai_checks.same_hash(ai_checks.digest(ran), sha256):
+                        text = ran
+                    by_host.update(_outcomes_of(data, items, fresh, by_host))
     except ScannerUnavailable as exc:
         waiting = exc
     out = []
@@ -1929,8 +2017,8 @@ def try_template_test(text, hosts, project):
             for _index, result in results:
                 if result is None:
                     continue
-                for outcome in result.get('outcomes') or []:
-                    by_host.setdefault(outcome['host'], outcome)
+                for items, data, fresh in parts_of(result, chunks[_index]):
+                    by_host.update(_outcomes_of(data, items, fresh, by_host))
     except ScannerUnavailable as exc:
         waiting = exc
     out = []

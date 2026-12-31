@@ -16,7 +16,7 @@ from unittest import mock
 
 from django.test import TestCase
 
-from agentapi import scanner_state, sentinel_broker
+from agentapi import once_a_day, scanner_state, sentinel_broker
 from agentapi import sentinel_dispatch as dispatch
 from agentapi.models import SentinelTask
 from cveFeed import discovery, ledger, nuclei_scan, port_stage, tls_audit, udp_scan, wpscan_scan
@@ -217,7 +217,8 @@ class HarnessModeTests(NoRealSleep, DispatchBase):
                 self.go()
             self.assertIn('nmap', scanner_state.waiting_kinds())
             fake.go_online()
-            self.assertEqual(self.go()['outcome'], 'done')
+            with once_a_day.person():  # the same work again on the same day: only a person's request is sent
+                self.assertEqual(self.go()['outcome'], 'done')
             self.assertNotIn('nmap', scanner_state.waiting_kinds())
         self.assertEqual(list(SentinelTask.objects.order_by('id').values_list('status', flat=True)), ['done', 'done'])
 

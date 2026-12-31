@@ -43,7 +43,10 @@ class WaitsMixin:
         lines = self.waiting_lines() if lines is None else lines
         self.assertTrue(lines, 'the stage left no activity line saying it waits')
         for message, status in lines:
-            if status == 'waiting':  # the dispatch's own line for work nobody claimed in time (one per scan, amber)
+            if ' in the last hour; last: ' in message:  # several waiting lines of the hour in one, which quotes the last
+                self.assertIn('steps waited for a scanner', message)
+                self.assertTrue(kind in message or sentinel_policy.label(kind) in message, message)
+            elif status == 'waiting':  # the dispatch's own line for work nobody claimed in time (one per scan, amber)
                 self.assertRegex(message, r'is waiting for a (free )?Sentinel')
                 self.assertIn(sentinel_policy.label(kind), message)  # named in plain words, never by its code
             else:
@@ -230,8 +233,8 @@ class PipelineStageTests(NoScannerBase):
             self.assertEqual(rows[name], discovery.SUCCESS, f'{name}: {rows}')
         self.assertEqual(out['failed_stages'], [])
         self.assertNothingRecorded('nmap-fast', 'naabu', 'nuclei', 'wpscan')
-        self.assertTrue(any('nuclei' in m.lower() and 'no scanner could take this work' in m for m, _s in self.waiting_lines()))
-        self.assertTrue(any(m.startswith('WordPress scan') for m, _s in self.waiting_lines()))
+        self.assertEqual(len(self.waiting_lines()), 1)  # every waiting stage is counted on one line of the hour
+        self.assertRegex(self.waiting_lines()[0][0], r'^\d+ steps waited for a scanner in the last hour; last: ')
         for message, _status in self.waiting_lines():
             self.assertNotIn('memory', message.lower())
 

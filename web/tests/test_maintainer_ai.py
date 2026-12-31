@@ -565,22 +565,23 @@ class GapAndHoursTests(Base):
     def test_ws5_an_agents_request_for_a_shorter_gap_is_judged_against_the_real_ceiling(self):
         m = autotune.by_key()['work_min_gap_hours']
         self.assertEqual(m.setting.sense, 'gap')
-        limit, why = autotune._agent_limit(m, 6, 4, [], [], self.now)
+        limit, why = autotune._agent_limit(m, 40, 30, [], [], self.now)
         self.assertEqual(limit, m.setting.low)  # the shortest wait auto-tuning allows: the ceiling for more work
         self.assertIn('shortest wait', why)
         self.assertNotIn('maximum', why)
         pool = autotune.by_key()[KEY]
         self.assertEqual(autotune._agent_limit(pool, 8, 12, [], [], self.now)[0], pool.setting.high)  # a "more" setting still starts from its maximum
-        with mock.patch.object(policy, 'size_for', return_value=(5, 'sized', True)):
-            limit, why = autotune._agent_limit(m, 8, 3, history(3, end=self.now.timestamp()), [], self.now)
-        self.assertEqual(limit, 5)  # the target for this machine caps how short it may go
-        self.assertIn('target for this machine is 5', why)
+        with mock.patch.object(policy, 'size_for', return_value=(30, 'sized', True)):
+            limit, why = autotune._agent_limit(m, 40, 25, history(3, end=self.now.timestamp()), [], self.now)
+        self.assertEqual(limit, 30)  # the target for this machine caps how short it may go
+        self.assertIn('target for this machine is 30', why)
 
     def test_ws5_the_request_is_applied_inside_the_ceiling_and_held_at_it_beyond(self):
         self.policy('auto')
+        AutoTuneSettings.objects.update(values={'work_min_gap_hours': 40})
         out = autotune.agent_change(self.root, {'work_min_gap_hours': 1}, 'bot')['work_min_gap_hours']
         self.assertEqual(out['status'], 'applied', out)
-        self.assertEqual(out['value'], 1)
+        self.assertEqual(out['value'], 24)  # never more than one automatic scan of a target a day
 
     def test_ws6_an_agent_may_shorten_but_never_lengthen_the_ops_hours_over_the_settings_api_and_mcp(self):
         import json as _json

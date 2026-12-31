@@ -207,7 +207,7 @@ def prune_sessions(now):
 
 def prune_host_assessments(now):
     """Finished host assessments past the retention, except the ones something still reads: the newest of each host in its project (the top-up
-    orders hosts by their latest assessment, ``coverage_topup.stalest_hosts``, and ``latest_host_assessment`` shows it) and the ones a HostState
+    orders hosts by their latest assessment, ``coverage_topup.rested_hosts``, and ``latest_host_assessment`` shows it) and the ones a HostState
     names as the check behind its archive decision (``archive_assessment``). A queued or running one is never touched."""
     from django.db.models import Max, Q
 

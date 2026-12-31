@@ -1948,7 +1948,8 @@ def expire(task, reason=None, actor=None):
 def _ended(task, agent_id=None):
     """A task ended (reported, failed, expired, cancelled, released): wake the stage waiting for it (a blocking wait through Redis, a StageRun
     through its callback) and the long poll of the Sentinel whose slot it held. Never raises."""
-    from agentapi import sentinel_notify, stage_runs
+    from agentapi import once_a_day, sentinel_notify, stage_runs
+    once_a_day.ended([task.pk])
     sentinel_notify.task_changed(task, agent_id)
     stage_runs.task_ended(task)
 
@@ -2012,7 +2013,8 @@ def _ended_many(tasks):
     """``_ended`` for tasks nobody held: one wake-up push for all of them and one look for the stage runs that wait on any of them."""
     if not tasks:
         return
-    from agentapi import sentinel_notify, stage_runs
+    from agentapi import once_a_day, sentinel_notify, stage_runs
+    once_a_day.ended([t.pk for t in tasks])
     sentinel_notify.wake_tasks([t.pk for t in tasks])
     stage_runs.tasks_ended(tasks)
 
@@ -2188,6 +2190,8 @@ def prune_tasks(now=None, days=None):
     now = now or timezone.now()
     days = days or max(1, int(tunables.value('sentinel_task_retention_days', RETENTION_DAYS)))  # Settings, else CVENGINE_AGENT_TASK_RETENTION_DAYS, else 30
     old = SentinelTask._base_manager.filter(status__in=('done', 'failed', 'expired'), finished_at__lt=now - timedelta(days=days))
+    from agentapi import once_a_day
+    once_a_day.prune(now)
     deleted = 0
     while True:
         ids = list(old.values_list('pk', flat=True)[:5000])

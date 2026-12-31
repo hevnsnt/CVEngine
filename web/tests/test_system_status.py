@@ -348,13 +348,13 @@ class WorkConductorStatusTests(TestCase):
 		return out, [p for p in problems if p.startswith('work:')]
 
 	def test_nothing_due_and_idle_is_no_problem(self):
-		self.scanned(timedelta(minutes=20))  # scanned inside the two hour minimum gap: the conductor rightly starts nothing
+		self.scanned(timedelta(minutes=20))  # scanned inside the 24 hour minimum gap: the conductor rightly starts nothing
 		out, problems = self.with_round(self.round_at(timedelta(seconds=30), skipped='nothing is due'))
 		self.assertEqual((out['work']['running'], out['work']['queued'], out['work']['targets'], out['work']['due']), (0, 0, True, False))
 		self.assertEqual(problems, [])
 
 	def test_a_due_target_and_nothing_queued_is_a_problem_in_plain_words_without_a_timestamp(self):
-		self.scanned(timedelta(hours=5))
+		self.scanned(timedelta(hours=25))
 		out, problems = self.with_round(self.round_at(timedelta(minutes=2)))
 		self.assertTrue(out['work']['due'])
 		self.assertEqual(len(problems), 1)

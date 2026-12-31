@@ -154,13 +154,38 @@ When you add an external Sentinel, the built-in scanner steps back for the work 
 
 ## When no Sentinel is live
 
-Before a stage hands work over, it asks for a live, eligible Sentinel with the right capability. With none, the stage waits: it records nothing, is not marked failed, and its targets stay due until a scanner is back (a strip on every page says so). With one, the work is queued and the stage waits: 8 seconds for a Sentinel with a free slot to claim it, 5 minutes for a slot when every Sentinel is at its limit, then a per-kind ceiling for the run itself (counted from the claim). On a timeout or failure the targets stay due and are tried again; nothing runs on the server.
+Before a stage hands work over, it asks for a live, eligible Sentinel with the right capability. With none, the stage waits: it records nothing, is not marked failed, and its targets stay due until a scanner is back (a strip on every page says so). With one, the work is queued and the stage waits: 8 seconds for a Sentinel with a free slot to claim it, 5 minutes for a slot when every Sentinel is at its limit, then a per-kind ceiling for the run itself (counted from the claim). On a timeout or failure the targets stay due and are tried again after a rest ([Once a day](#once-a-day)); nothing runs on the server.
 
 Targets inside an internal network need a Sentinel that holds `network:internal`; OpenVAS needs one that declares `openvas`. Each dispatch shows as a line in the AI activity feed. Timings are in [CONFIGURATION.md](CONFIGURATION.md).
 
 The message says why a kind has nowhere to go: **disabled** (a live Sentinel has it and the capability policy keeps it off), **offline** (a Sentinel that has it is not heard from), **withheld** (it keeps failing the kind, or its client is too old), **inactive** (pending or suspended) or **never** (no Sentinel declares it), for example "OpenVAS is not enabled on any live Sentinel (off on CVEngine Scanner; Remote-1 has it but is offline); the targets stay due". A kind turned off on every Sentinel that has it also shows on the page strip as "OpenVAS is turned off on every Sentinel that has it", not as an offline scanner.
 
 No scan kind runs on the server (see [SCANNER-ARCHITECTURE.md](SCANNER-ARCHITECTURE.md): a stage with no Sentinel able to take its work waits and its targets stay due). What the server's own code still connects to is governed: on a cloud server, connections to port 25 are counted and paced (`CVENGINE_LOCAL_PORT_BUDGETS`, never more than 400 charged in any 60 minutes by default, never skipped; [Cloud hosts and port 25](CONFIGURATION.md#cloud-hosts-and-port-25)). Sentinels themselves are never paced: they run on other networks. For SMTP checks on a provider that blocks or throttles port 25, put a Sentinel on a network that allows it.
+
+## Once a day
+
+An automatic scanner run never repeats work a scanner finished in the last 24 hours. The guard (`agentapi/once_a_day.py`) sits at the one place a task is made for a Sentinel, so it holds for every scan stage, sweep, probe and validation, whatever asked for the run. It covers `nmap`, `naabu`, `nmap_full`, `nmap_udp`, `nmap_verify`, `nuclei_light`, `nuclei_targeted`, `nuclei_deep`, `nuclei_validate` (a template tested on a host), `openvas`, `wpscan`, `wpscan_thorough`, `testssl`, `waf` and `node2shell`. The other kinds are held by their ledger windows alone.
+
+**What is the same work.** The same kind, on the same unit, in the same way:
+
+| Kind | Unit | The same way means |
+|---|---|---|
+| `nmap`, `naabu`, `nmap_full`, `nmap_udp`, `openvas` | one address | nothing more |
+| `nmap_verify` | one address and port | the same intensity and scripts |
+| `nuclei_light`, `nuclei_targeted`, `nuclei_deep` | one target and the service class of its port | the same tags, severities, excluded tags, template policy and credential setting |
+| `nuclei_validate` | one host | the same template (its SHA-256) |
+| `wpscan`, `wpscan_thorough` | one site | with or without an API token |
+| `testssl`, `waf`, `node2shell` | one endpoint | nothing more |
+
+Time limits, budgets and the size of a chunk are not part of it: a task of ten addresses of which seven were scanned today is sent with the other three. An address scanned for one project counts for the other projects of its organization, which share one port inventory; everything else, and all work inside internal networks, counts per project.
+
+**What still runs on a host scanned today.** The different stages of one assessment, other ports, and a check for another CVE: a CVE published or added to CISA KEV since the last run has a template or tag of its own, so it is other work, and it runs once per CVE and host in 24 hours. Everything a person asks for runs: **Rescan host**, a scan a person starts, **Validate now** and **Retest**. What it finds counts for the automatic runs after it.
+
+**What the caller gets.** The stored result of the run that did the work. A stage treats those targets as covered, with the same gaps the run had (a port it could not check is not read as clean). Ports and findings of the earlier run are not written a second time, so something fixed since does not come back. Nothing is marked failed.
+
+**Work nobody finished.** When no Sentinel took a task, or it failed, the same work rests for 15 minutes before it is sent again, then 30, up to 12 hours; the stage says it is waiting and its targets stay due. The same single check already under way is not started twice.
+
+The state is the table `ScannerWork`, one row per unit, read by its unique key; rows untouched for a week are deleted by the weekly cleanup. When the table cannot be read the work is sent.
 
 ### Future: Sentinel egress capabilities
 

@@ -62,6 +62,18 @@ def scanner_wait_max_age():
     return timedelta(hours=_env_int('CVENGINE_SCANNER_REQUEUE_MAX_HOURS', DEFAULT_SCANNER_WAIT_MAX_HOURS))
 
 
+MAX_WAIT_STEP = timedelta(hours=4)
+
+
+def next_wait(rows, now=None):
+    """When hosts whose scanner was missing again are tried next: after half the time they have waited so far (at least ``scanner_wait.delay()``, at most
+    ``MAX_WAIT_STEP``), so a long outage costs a few tries, not one every ten minutes."""
+    from cveFeed import scanner_wait
+    now = now or timezone.now()
+    oldest = min((row.created_at for row in rows), default=now)
+    return now + max(scanner_wait.delay(), min(MAX_WAIT_STEP, (now - oldest) / 2))
+
+
 def _worth_it(row):
     """Whether one change row is a reason to test again."""
     before, after = row['before'] or {}, row['after'] or {}
