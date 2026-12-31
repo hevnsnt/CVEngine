@@ -1879,13 +1879,15 @@ def _attribution_block(sub, ips, shared, host_key):
 
 
 def _unproven_ports(ip):
-    """``{'open_ports_total', 'unproven_ports', 'ports_note'}`` of an address: every TCP port that accepts a connection, how many of them nothing was ever
-    read from (0 for an ordinary address: a quiet port there is listed like any other), and the line that stands for those."""
+    """``{'open_ports_total', 'unproven_ports', 'unasked_ports', 'ports_note'}`` of an address: every TCP port that accepts a connection; how many were set
+    aside, because a service probe asked them and heard nothing on an address that accepts everything (0 for an ordinary address: a quiet port there is
+    listed like any other); how many of the listed ones no service probe asked yet; and the line that stands for those set aside."""
     from cveFeed import port_flood
     from startScan.models import TCP_PROTOCOLS
     rows = ip.ports.all()
     services, unproven = port_flood.sort_ports(rows)
-    return {'open_ports_total': sum(p.protocol in TCP_PROTOCOLS for p in services) + len(unproven), 'unproven_ports': len(unproven),
+    tcp = [p for p in services if p.protocol in TCP_PROTOCOLS]
+    return {'open_ports_total': len(tcp) + len(unproven), 'unproven_ports': len(unproven), 'unasked_ports': sum(map(port_flood.unasked, tcp)),
             'ports_note': port_flood.note_for(rows)}
 
 

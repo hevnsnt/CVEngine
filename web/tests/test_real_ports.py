@@ -1,4 +1,5 @@
-"""An open port is a service only when something was read from it (cveFeed.port_flood.sort_ports): what is scanned, counted, shown and closed."""
+"""A port that was asked and said nothing, on an address that accepts everything, is no service (cveFeed.port_flood.sort_ports): what is scanned, counted,
+shown and closed. What must never be hidden or closed is in test_real_ports_evidence, the asking in test_port_ask."""
 from io import StringIO
 from types import SimpleNamespace
 from unittest import mock
@@ -55,11 +56,11 @@ def wrapped(number):
     return quiet(number, service_name='tcpwrapped', extra={'method': 'probed'})
 
 
-def front_end():
-    """The measured shape: 564 open ports, 2 with a service, 498 tcpwrapped and 64 with no name."""
+def front_end(asked=False):
+    """The measured shape: 564 open ports, 2 with a service, 498 tcpwrapped and 64 with no name. ``asked``: a service probe asked those 64 too."""
     numbers = [n for n in (*TEMPTING, *range(10000, 11000)) if n not in (80, 443)][:562]
     return [quiet(80, service_name='http', product='gws', extra={'method': 'probed'}), quiet(443, service_name='https', tls={'subject': 'example.com'}),
-            *[wrapped(n) for n in numbers[:498]], *[quiet(n) for n in numbers[498:]]]
+            *[wrapped(n) for n in numbers[:498]], *[quiet(n, extra={'asked': 1} if asked else {}) for n in numbers[498:]]]
 
 
 def busy_server(silent=0):
@@ -81,13 +82,16 @@ class RuleTests(SimpleTestCase):
             self.assertFalse(port_flood.proven(quiet(1, **kw)), kw)
 
     def test_the_shape_decides_not_the_count(self):
-        self.assertEqual(self.sizes(front_end()), (2, 562))
+        self.assertEqual(self.sizes(front_end(asked=True)), (2, 562))
+        self.assertEqual(self.sizes(front_end()), (66, 498))  # the 64 nobody asked are services until they are asked
         self.assertEqual(self.sizes(busy_server()), (60, 0))
         self.assertEqual(self.sizes(busy_server(silent=100)), (160, 0))  # quiet ports of a real server stay
         self.assertEqual(self.sizes([wrapped(n) for n in range(1, 25)]), (24, 0))
         self.assertEqual(self.sizes([wrapped(n) for n in range(1, 26)]), (0, 25))
-        self.assertEqual(self.sizes([quiet(n) for n in range(1, 50)]), (49, 0))  # nothing says nmap asked these: more of them are needed
-        self.assertEqual(self.sizes([quiet(n) for n in range(1, 51)]), (0, 50))
+        self.assertEqual(self.sizes([quiet(n) for n in range(1, 1001)]), (1000, 0))  # nobody asked these: their number says nothing
+        self.assertEqual(self.sizes([quiet(n, extra={'asked': 1}) for n in range(1, 1001)]), (1000, 0))  # silent, but none closed the line: not that shape
+        for real, sizes in ((26, (126, 0)), (25, (25, 100))):  # four silent ports for each real one
+            self.assertEqual(self.sizes([wrapped(n) for n in range(1, 101)] + [quiet(n, product='x') for n in range(200, 200 + real)]), sizes)
         self.assertEqual(self.sizes([quiet(9999)]), (1, 0))
 
     def test_udp_and_closed_ports_take_no_part(self):
@@ -96,12 +100,15 @@ class RuleTests(SimpleTestCase):
         self.assertEqual(self.sizes([Port(number=n, state='closed', protocol='tcp') for n in range(1, 101)]), (0, 0))
 
     def test_the_line(self):
-        self.assertEqual(port_flood.note_for(front_end()), NOTE)
+        self.assertEqual(port_flood.note_for(front_end(asked=True)), NOTE)
+        self.assertEqual(port_flood.note_for(front_end()), NOTE + ' 64 more ports are not asked yet and count as open until then.')
         self.assertEqual(port_flood.note_for([wrapped(n) for n in range(60)]), 'This address accepts connections on every port, no real services found.')
         self.assertEqual(port_flood.note_for(busy_server(100)), '')
 
 
 class Fixture(TestCase):
+    ASKED = False  # whether a service probe asked the 64 nameless ports of the front end
+
     def setUp(self):
         now = timezone.now()
         self.org = Org.objects.create(name='RP', slug='rp')
@@ -109,7 +116,7 @@ class Fixture(TestCase):
         self.domain = Domain.objects.create(name='example.com', project=self.project, insert_date=now)
         engine = EngineType.objects.create(engine_name='rp', yaml_configuration='x', default_engine=True)
         self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=engine, start_scan_date=now, scan_status=2, tasks=[], results_dir='x')
-        self.flooded, self.edge = self.host('edge.example.com', '192.0.2.10', front_end())
+        self.flooded, self.edge = self.host('edge.example.com', '192.0.2.10', front_end(self.ASKED))
         self.busy, _ = self.host('busy.example.com', '192.0.2.20', busy_server())
         self.normal, _ = self.host('one.example.com', '192.0.2.30', [quiet(22, service_name='ssh', product='OpenSSH'), quiet(9999)])
 
@@ -131,6 +138,8 @@ class Fixture(TestCase):
 
 
 class TargetTests(Fixture):
+    ASKED = True
+
     def check_targets(self):
         got = self.targets()
         edge = [t for t in got if t.startswith(('edge.', '192.0.2.10'))]
@@ -174,7 +183,7 @@ class TargetTests(Fixture):
 
     def test_an_inventory_of_the_measured_shape_loses_its_port_targets(self):
         for n in range(1, 6):
-            self.host(f'edge{n}.example.com', f'192.0.2.{100 + n}', front_end())
+            self.host(f'edge{n}.example.com', f'192.0.2.{100 + n}', front_end(asked=True))
         every = {(s.name, p.number) for s in Subdomain.objects.all() for ip in s.ip_addresses.all() for p in ip.ports.all()}
         names, ips, ports = nuclei_scan.scan_targets(self.scan)
         before, after = len(nuclei_scan.build_targets(names, ips, every)), len(nuclei_scan.build_targets(names, ips, ports))
@@ -182,6 +191,8 @@ class TargetTests(Fixture):
 
 
 class SettleTests(Fixture):
+    ASKED = True
+
     def states(self, ip):
         return dict(ip.ports.values_list('number', 'state'))
 
@@ -199,31 +210,39 @@ class SettleTests(Fixture):
         self.assertEqual((again['set_aside'], again['restored'], again['closed'], again['unproven']), (0, 0, 0, 562))
         self.assertIn('settle_unproven_ports', upgrade_backfills.BACKFILLS)
 
-    def test_findings_that_rest_on_an_unproven_port_alone_close_with_a_reason(self):
+    def test_only_a_low_finding_with_no_evidence_of_its_own_closes(self):
         def vuln(port, **kw):
             return Vulnerability.objects.create(target_domain=self.domain, scan_history=self.scan, subdomain=self.edge, source='nuclei', severity=1, open_status=True,
                                                 name=f'on {port}', http_url=f'edge.example.com:{port}', **kw)
-        gone, read, web = vuln(3306), vuln(9200, response='HTTP/1.1 200 OK'), vuln(443)
-        cve = CVEEntry.objects.create(cve_id='CVE-2026-0002')
+        hit, read, web = vuln(3306), vuln(9200, response='HTTP/1.1 200 OK'), vuln(443)
+        cve = CVEEntry.objects.create(cve_id='CVE-2026-0002', cvss=3.1)
+
+        def on_port(port, **kw):
+            entry = CVEEntry.objects.create(cve_id=f'CVE-2026-1{port}', **kw)
+            return CVEMatch.objects.create(cve_entry=entry, subdomain=self.edge, source='port', evidence={'port': port})
+        medium, unscored, exploited = on_port(6379, cvss=5.0), on_port(27017), on_port(1433, cvss=3.1, kev=True)
         match = CVEMatch.objects.create(cve_entry=cve, subdomain=self.edge, source='port', evidence={'port': 5432})
         kept = CVEMatch.objects.create(cve_entry=cve, subdomain=self.edge, source='tech')
         telnet = HygieneFinding.objects.create(domain=self.domain, host='edge.example.com', check_name='cleartext_telnet', title='t', evidence={'port': 23, 'ports': [23]})
         tls = HygieneFinding.objects.create(domain=self.domain, host='edge.example.com:993', check_name=tls_audit.NO_HANDSHAKE, title='t')
+        ftp = HygieneFinding.objects.create(domain=self.domain, host='edge.example.com', check_name='cleartext_ftp', title='t', severity=2, evidence={'port': 21})
         spf = HygieneFinding.objects.create(domain=self.domain, host='edge.example.com', check_name='spf_missing', title='t')
         TlsCertificate.objects.create(domain=self.domain, host='edge.example.com', port=8443)
         out = port_trim.settle()
-        self.assertEqual(out['closed'], 4)
-        for row, port in ((gone, 3306), (match, 5432), (telnet, 23), (tls, 993)):
+        self.assertEqual((out['closed'], out['kept']), (3, 7))
+        for row, port in ((match, 5432), (telnet, 23), (tls, 993)):
             row.refresh_from_db()
             self.assertEqual(row.remediation_status, 'fixed')
             self.assertEqual(row.remediation_note, 'Closed automatically: this address accepts connections on every port and nothing was ever read from '
                                                    f'port {port}, so no service is known to be there.')
-        for row in (read, web, kept, spf):
+        for row in (hit, read, web, kept, spf, medium, unscored, exploited, ftp):
             row.refresh_from_db()
             self.assertEqual(row.remediation_status, 'open')
-        # a stored answer and a stored certificate are something read: those two ports are services
-        self.assertEqual(sorted(n for n, s in self.states(self.flooded).items() if s == 'open'), [80, 443, 8443, 9200])
-        self.assertEqual(FindingAuditEvent.objects.filter(after__by=port_trim.BY).count(), 4)
+        # a scanner's hit, with or without its response, and a certificate were read from the port. The others are open findings this step does not close:
+        # their ports stay services, so the scans go on testing them
+        self.assertEqual(sorted(n for n, s in self.states(self.flooded).items() if s == 'open'), [21, 80, 443, 1433, 3306, 6379, 8443, 9200, 27017])
+        self.assertLessEqual({f'edge.example.com:{n}' for n in (21, 1433, 3306, 6379, 9200, 27017)}, set(self.targets()))
+        self.assertEqual(FindingAuditEvent.objects.filter(after__by=port_trim.BY).count(), 3)
         self.assertEqual(port_trim.settle()['closed'], 0)
 
     def test_no_port_is_reported_closed(self):
@@ -275,14 +294,18 @@ class ScanTests(Fixture):
 
 
 class DiscoveryTests(Fixture):
-    """The discovery writers (cvengine.tasks): a port with no answer is set aside at once, an HTTP answer proves one."""
+    """The discovery writers (cvengine.tasks): a new port is a service until it is asked, and an HTTP answer proves one."""
 
-    def test_new_ports_of_an_address_that_accepts_everything_are_set_aside(self):
+    def test_a_new_port_of_an_address_that_accepts_everything_is_a_service_until_it_is_asked(self):
         ctx = {'scan_history_id': self.scan.id, 'domain_id': self.domain.id}
         port_trim.settle()
         added = Port(number=20000, service_name='http')
         tasks.create_ports([(self.flooded.pk, added)])
-        tasks._settle_ports({self.flooded.pk})
+        port_trim.settle()
+        added.refresh_from_db()
+        self.assertEqual(added.state, 'open')
+        Port.objects.filter(pk=added.pk).update(extra={'asked': 1})
+        port_trim.settle()
         added.refresh_from_db()
         self.assertEqual(added.state, 'unproven')
         rec = {'host': 'edge.example.com', 'port': 20000, 'url': 'http://edge.example.com:20000/', 'status': 200, 'title': 't', 'webserver': 'nginx',
@@ -293,6 +316,8 @@ class DiscoveryTests(Fixture):
 
 
 class CountTests(Fixture):
+    ASKED = True
+
     def setUp(self):
         super().setUp()
         port_trim.settle()
@@ -309,7 +334,7 @@ class CountTests(Fixture):
         (host,) = self.search('host:edge.example.com')['results']
         (ip,) = host['ips']
         self.assertEqual(sorted(p['number'] for p in ip['ports']), [80, 443])
-        self.assertEqual((ip['open_ports_total'], ip['unproven_ports'], ip['ports_note']), (564, 562, NOTE))
+        self.assertEqual((ip['open_ports_total'], ip['unproven_ports'], ip['unasked_ports'], ip['ports_note']), (564, 562, 0, NOTE))
         (host,) = self.search('host:one.example.com')['results']
         self.assertEqual((host['ips'][0]['open_ports_total'], host['ips'][0]['unproven_ports'], host['ips'][0]['ports_note']), (2, 0, ''))
 

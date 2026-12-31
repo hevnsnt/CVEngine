@@ -520,7 +520,7 @@ class IpAddress(models.Model):
 
 	@property
 	def services(self):
-		"""The address's proven services (``open_services``), for templates."""
+		"""The address's services (``open_services``), for templates."""
 		return open_services(self)
 
 	def __str__(self):
@@ -530,8 +530,8 @@ class IpAddress(models.Model):
 OPEN_PORT_STATES = ('', 'open')
 TCP_PROTOCOLS = ('', 'tcp')  # a row written before the protocol column was filled in is TCP
 OPEN_FILTERED = 'open|filtered'  # a UDP port nothing answered on: open, or dropped by a firewall. Not open, so never in OPEN_PORT_STATES
-# A TCP port that accepted a connection and gave no sign of a service, on an address that accepts connections on every port (the rule:
-# cveFeed.port_flood.sort_ports). Not a service, so never in OPEN_PORT_STATES: not scanned, counted or listed. The row stays, so the raw count does too.
+# A TCP port that a service probe asked and that gave no sign of a service, on an address that accepts connections on every port (the rule:
+# cveFeed.port_flood.sort_ports). A port nobody asked yet is never in this state. Not a service, so never in OPEN_PORT_STATES: not scanned, counted or listed. The row stays, so the raw count does too.
 UNPROVEN = 'unproven'
 LISTENING_STATES = (*OPEN_PORT_STATES, UNPROVEN)  # every port that accepts a connection, a proven service or not
 
@@ -540,8 +540,8 @@ def open_services(ip):
 	"""The ports of an IpAddress that answered, over any protocol: nmap also reports filtered and closed ones, a UDP port that did
 	not answer is ``open|filtered`` (it may be open or dropped), and a port that closed since the last scan keeps its row (state
 	'closed'). What the host runs and exposes (evidence, CVE matching, the host page, counts) reads this. Reads through
-	``ip.ports.all()`` so a prefetch is used. On an address that accepts connections on every port only the proven services are given
-	(``cveFeed.port_flood.sort_ports``); the rest is ``port_flood.sort_ports(ip.ports.all())[1]``."""
+	``ip.ports.all()`` so a prefetch is used. On an address that accepts connections on every port the ports that were asked and said
+	nothing are left out (``cveFeed.port_flood.sort_ports``); they are ``port_flood.sort_ports(ip.ports.all())[1]``."""
 	from cveFeed.port_flood import sort_ports
 	return sort_ports(ip.ports.all())[0]
 

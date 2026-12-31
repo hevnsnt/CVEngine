@@ -24,7 +24,8 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
     Ports are kept per IP: update_or_create_port matches by number alone, which would write the product and version
     seen on one IP's 443 onto every IP's 443. ``os_reliable`` says whether the operating system guesses in ``inventory`` were measured
     from a network that can be believed: None for a scan this server ran itself (see cveFeed.os_detection: behind Docker Desktop's
-    network the guess describes the network, so it is not stored), True for a Sentinel's result.
+    network the guess describes the network, so it is not stored), True for a Sentinel's result. A host record says ``service_probe`` when the run
+    asked every open port it lists what runs there (nmap ``-sV``): only such a run can find a port silent (cveFeed.port_flood).
 
     One transaction for the chunk, and a handful of statements per host whatever its port count: the IP rows of the chunk are read at once, a
     host's ports once, the ports it shares with another IP in one look, then one save of the address, one insert of the new ports and their links,
@@ -131,7 +132,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     from django.db import transaction
 
     from cveFeed.port_flood import proven
-    from startScan.models import UNPROVEN, IpAddress, Port
+    from cvengine_scanner.printers import is_print_port
+    from startScan.models import LISTENING_STATES, UNPROVEN, IpAddress, Port
     from startScan.port_rows import create_port, create_ports, release_ports
     through = IpAddress.ports.through
     linked = [] if getattr(ip_obj, '_created_now', False) else list(ip_obj.ports.order_by('id'))  # the IP's own ports, oldest first, as a lookup by number then id finds them
@@ -141,6 +143,13 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     conflict = {}  # {id(new port): the columns its record writes onto a port of the same key another writer stored meanwhile}
     known = set(before)  # existing rows, and (by id()) the rows this run created: what a lookup in the database would have found by now
     seen = lambda port: (port.pk in known) if port.pk else (id(port) in known)  # noqa: E731
+    probed = bool(host.get('service_probe')) and not host.get('timedout')  # this run asked each open port what runs there (nmap -sV), not only whether it is open
+
+    def note_asked(port, rec, protocol):
+        """Keep when a service probe asked an open TCP port, answered or not: only such a port can be silent (cveFeed.port_flood). A raw print port is
+        never sent data, so it was not asked."""
+        if protocol == 'tcp' and rec.get('state', 'open') == 'open' and (probed or rec.get('method') == 'probed') and not is_print_port(rec['number']):
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k != 'ask'} | {'asked': int(now.timestamp())}
     for rec in host.get('ports', []):
         if not rec.get('number'):
             continue
@@ -153,6 +162,11 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             unlink.append(port.pk)  # a row shared with other IPs by older code: give this IP its own
             linked.remove(port)
             port = None
+        if port is not None and not probed and _unprobed(rec) and rec.get('state') == 'open' and port.pk in before \
+                and before[port.pk]['state'] not in LISTENING_STATES and not proven(port):
+            # it was closed and is open again: what the last service probe did not hear says nothing about what listens there now
+            port.service_name = None
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in ('asked', 'ask', 'method')}
         if port is not None and _unprobed(rec) and (port.product or (port.extra or {}).get('method') == 'probed' or port.service_extra):
             # a run with no -sV (the -p- sweep, a port discovery pass) knows only that the port is open: what a fingerprinting pass found (distro,
             # package release, CPEs, TLS tunnel, the service name) is not what this run says, and must not be overwritten by a port-table guess.
@@ -162,6 +176,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
                 if rec.get(field):
                     setattr(port, field, rec[field])
             port.last_seen = now
+            note_asked(port, rec, protocol)
             stored.append(port)
             continue
         if port is None:
@@ -214,6 +229,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
         # the distro reading: the four columns, and the rest of it (source package, codename, how the release was read, another publisher's build)
         # for the host page and search
         store_distro(port, info)
+        note_asked(port, rec, protocol)
         port.source = source
         port.last_seen = now
         fit_columns(port)
@@ -226,7 +242,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     for port in linked:
         if port.pk in before:
             if before[port.pk]['state'] == UNPROVEN and port.state == 'open' and not proven(port):
-                port.state = UNPROVEN  # still open and still silent: nothing was learned, so nothing is written
+                port.state = UNPROVEN  # still open and still silent: it stays set aside, and only the time it was asked is new
             diff = {f for f in _PORT_FIELDS if getattr(port, f) != before[port.pk][f]}
             if diff:
                 changed.append(port)

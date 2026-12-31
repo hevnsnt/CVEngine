@@ -2507,10 +2507,19 @@ _register_weekly()
 def background_full_scan():
     """Every few minutes: sweep all 65,535 TCP ports of the one in-scope IP that was swept longest ago (never-swept first), under
     the lowest-priority heavy job, and let only one such sweep run at a time (see cveFeed.fullscan). CVENGINE_FULLSCAN=0 turns it off."""
-    from cveFeed import fullscan, udp_scan
+    from cveFeed import fullscan, port_ask, udp_scan
     result = fullscan.run()
     udp_scan.kick()  # the UDP sweep rides this firing, on a queue and a switch of its own
+    port_ask.kick()  # and so does the run that asks open ports what runs there
     return result
+
+
+@app.task(name='ask_open_ports', bind=False, queue='vhost_queue')
+def ask_open_ports():
+    """Queued by the background full scan's firing: ask the open ports nobody asked yet, and the ones set aside a week ago, what runs there, in small
+    batches (see ``cveFeed.port_ask``). It waits on scanners, so it runs beside the other slow sweeps and never holds up the feed workers."""
+    from cveFeed import port_ask
+    return port_ask.run()
 
 
 @app.task(name='udp_scan_sweep', bind=False, queue='udp_queue')

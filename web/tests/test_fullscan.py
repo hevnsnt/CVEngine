@@ -372,6 +372,7 @@ class InvestigationTests(FullScanBase):
 
 	def test_no_new_port_means_no_investigation(self):
 		pipeline = mock.Mock()
+		Port.objects.filter(number=22).update(extra={'asked': 1})  # a service probe asked it before; one nobody asked is asked now (tests/test_port_ask.py)
 		out = self.sweep([(22, 'ssh')], pipeline=pipeline)
 		self.assertNotIn('investigation', out['swept'][0])
 		self.assertEqual(self.fp, [])

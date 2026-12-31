@@ -91,13 +91,12 @@ def services_digest(sub):
     (a CDN rotates them), the page title, the HTTP status, the screenshot hash, timestamps or counters: they change without the host changing, and a
     review is a billed AI call."""
     from cveFeed.correlation import split_name_version
+    from startScan.models import open_services
     if sub is None:
         return ''
-    ports = set()
-    for ip in sub.ip_addresses.all():
-        for port in ip.ports.all():
-            if (port.state or '') in ('', 'open'):
-                ports.add((port.number, port.protocol or 'tcp', port.service_name or '', port.product or '', port.version or ''))
+    # the shared rule (cveFeed.port_flood): a port set aside is no fact of the host, so the step that sets it aside asks for no new review
+    ports = {(port.number, port.protocol or 'tcp', port.service_name or '', port.product or '', port.version or '')
+             for ip in sub.ip_addresses.all() for port in open_services(ip)}
     techs = {}
     for tech in sub.technologies.all():
         name, version = split_name_version(tech.name or '')
