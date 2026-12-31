@@ -353,6 +353,14 @@ PRODUCT_TEXTS = ('scripts', 'script_text', 'version_scripts', 'version_script_te
 OMITTED_AGAIN = 20 * 3600         # seconds between the two answers: two probes of one night are one answer
 
 
+def forget_product(port, was):
+    """Take the product off ``port``: another one answers there now (``web_identity.retire_older``). ``was`` stays as history (``extra.replaced``)."""
+    for field in ('product', 'version', 'service_extra', 'cpe', 'banner', 'distro', 'distro_release', 'package_release', 'upstream_version'):
+        setattr(port, field, '')
+    port.extra = {**{k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY, 'distro', 'cpes', *PRODUCT_TEXTS)}, 'replaced': was}
+    port.save(update_fields=['product', 'version', 'service_extra', 'cpe', 'banner', 'distro', 'distro_release', 'package_release', 'upstream_version', 'extra'])
+
+
 def _tolerated(port, now):
     """Whether ``port``'s version stands although this fingerprint of the same product states none. One answer that leaves it out is often the probe's
     doing (a lower intensity, a proxy's own error, a cut connection), so the first is noted and the version kept, marked and dated
@@ -368,7 +376,9 @@ def _tolerated(port, now):
         return False
     held = extra.get(OMITTED_KEY)
     if not isinstance(held, dict) or held.get('version') != version:
-        port.extra = {**extra, OMITTED_KEY: {'version': version, 'read_at': port.last_seen.isoformat() if port.last_seen else '', 'at': now.isoformat()}}
+        from cveFeed.source_versions import text_date
+        read_at = text_date(port)  # not when the port was last seen open: a scan without a service probe moves that alone
+        port.extra = {**extra, OMITTED_KEY: {'version': version, 'read_at': read_at.isoformat() if read_at else '', 'at': now.isoformat()}}
         return True
     since = parse_datetime(str(held.get('at') or ''))
     if since is not None and (now - since).total_seconds() < OMITTED_AGAIN:

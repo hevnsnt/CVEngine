@@ -3823,6 +3823,8 @@ def report_result(ctx, task_id, body):
             audit.record(ctx.user, 'sentinel.task.complete', _target(task), org=task.project.org_id, task_id=task.pk, trace_id=task.trace_id,
                          agent_id=agent.pk, agent=agent.name, outcome=result['outcome'])
             _note_cuts(task, agent, result)
+            if status == 'done':
+                note_own_port(agent, task.kind, body)
             _file_dns_answers(task, agent, result, status)
             _file_source_scan(task, result, status)
             if status == 'done' and sentinel_adopt.orphaned(task, now):  # nothing waits for it (the update that ran while it was held ended its stage): filed here
@@ -3890,6 +3892,26 @@ def _note_left_out_on_purpose(task, agent, result):
             pass
         activity.log('run_check', f'{sentence[0].upper()}{sentence[1:]} (nuclei, {agent.name}).', project=task.project, status='done', scan_id=task.scan_id,
                      sentinel_task_id=task.pk)
+
+
+OWN_PORT_KINDS = ('http_probe', 'version_read', 'version_digest', 'version_rows')  # the kinds whose result says that no other port answered
+OWN_PORT_NOTE = ('This Sentinel is too old to say which port answered a version read, so on some ports the server stores no version from it. '
+                 'Update it for full version coverage.')
+
+
+def note_own_port(agent, kind, body):
+    """Keep on the Sentinel whether its last result of ``OWN_PORT_KINDS`` said that every answer was the asked port's own (``info.own_port``, written by the
+    server only): without that word the server takes a version only where it can place it itself (``cveFeed.web_answers``)."""
+    said = isinstance(body, dict) and body.get('own_port') is True
+    if kind not in OWN_PORT_KINDS or (agent.info or {}).get('own_port') is said:
+        return
+    agent.info = {**(agent.info or {}), 'own_port': said}
+    Agent.objects.filter(pk=agent.pk).update(info=agent.info)
+
+
+def own_port_note(agent):
+    """The sentence the Sentinels page shows for a Sentinel whose last version read did not say which port answered, or ''."""
+    return OWN_PORT_NOTE if (agent.info or {}).get('own_port') is False else ''
 
 
 def _note_cuts(task, agent, result):
@@ -4349,7 +4371,7 @@ def _live_overview(ctx):
             'withheld_kinds': {k: {'failures': v['failures'], 'retry_at': svc._iso(v['retry_at'])} for k, v in eff.withheld.items()},
             'problem': eff.problem or '', **_coverage(agent, orgs, org_of),
             'contract_version': (agent.info or {}).get('contract_version'), 'contract_state': sentinel_contract.state((agent.info or {}).get('contract_version')),
-            'contract_note': sentinel_contract.note((agent.info or {}).get('contract_version')), 'version_since': (agent.info or {}).get('version_since'),
+            'contract_note': sentinel_contract.note((agent.info or {}).get('contract_version')), 'own_port_note': own_port_note(agent), 'version_since': (agent.info or {}).get('version_since'),
             'version': (agent.info or {}).get('version'), 'version_label': (agent.info or {}).get('version') or 'unknown (built without the updater)',
             'release': (agent.info or {}).get('release'), 'release_label': (agent.info or {}).get('release') or 'not reported',  # the release number beside the commit, display only
             'version_state': sentinel_version.state(agent, sentinel_settings.explicit(agent).get('self_update') or instance_update),

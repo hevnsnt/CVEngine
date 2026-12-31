@@ -689,7 +689,8 @@ def _instance(kind, obj, everywhere):
            'confirmed': confirmed, 'detail': detail, 'cvss': cvss, 'kev': kev, 'exploit': exploit, 'cves': cve_ids, 'product_key': product_key,
            'kev_phrase': kev_phrase, 'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
            # the risk the email and the Situations page give it (``_risk_tiers``), and what breaks ties there: heat, then the raw severity
-           'tier': 0, 'urgency': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
+           'tier': 0, 'urgency': 0, 'heat_n': 0 if kind == 'cve' and match_policy.range_only(obj) else obj.heat_rank or 0,  # a range of releases after every version
+            'sev': getattr(obj, 'sev', None) or 0,
            # a scanner or configuration finding about exactly one CVE joins that CVE's issue when there is one (``_issues``)
            'fold': ('cve', cve_ids[0]) if kind != 'cve' and len(cve_ids) == 1 else None}
     if kind == 'scanner' and not obj.open_status and obj.remediation_status == 'open':

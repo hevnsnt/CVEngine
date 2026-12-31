@@ -5938,7 +5938,8 @@ def work_items(ctx, slug, params):
     if tier:  # the tier is a filter of the query (the database form of the heat every list shows), not of the 2,000 rows that happened to rank first
         from cveFeed.threat import HEAT_RANK, match_heat_rank_expr
         qs = qs.annotate(_heat_rank=match_heat_rank_expr()).filter(_heat_rank=HEAT_RANK[tier]) if tier in HEAT_RANK else qs.none()
-    rows = list(qs.select_related('cve_entry', 'subdomain', 'triage').order_by('-confidence', '-id')[:WORK_ITEMS_WINDOW + 1])
+    from cveFeed import proof
+    rows = list(qs.annotate(lead=proof.after_versions_expr()).select_related('cve_entry', 'subdomain', 'triage').order_by('lead', '-confidence', '-id')[:WORK_ITEMS_WINDOW + 1])
     truncated = len(rows) > WORK_ITEMS_WINDOW  # more matches than the window: the list below is the best-ranked part of them, and says so
     rows = rows[:WORK_ITEMS_WINDOW]
     # a host's addresses matter to the asset test only when an asset is a network (``AssetFilter.matches``): read them for the window in one query then

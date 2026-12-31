@@ -439,8 +439,10 @@ def _ask_identity(project, found, scan_for, send, many, summary, asked, force=Fa
             name, source, base = owner[ident]
             settled, answers = True, row['answers'] if isinstance(row.get('answers'), list) else []
             for sub in found[name]['subs']:
-                own = web_answers.placed(sub, base, bool(row.get('own_port')), source.requests, answers)
-                count, changed = web_identity.store(sub, _port_of(base), answers, source=source, own_port=own)
+                each = web_answers.placed_each(sub, base, bool(row.get('own_port')), source.requests, answers)
+                own = all(each) or any(ok and isinstance(a, dict) and a.get('status') for ok, a in zip(each, answers))
+                mine = answers if not own else [a if ok else {'path': a.get('path'), 'status': 0, 'error': web_identity.NOT_PLACED} for ok, a in zip(each, answers)]
+                count, changed = web_identity.store(sub, _port_of(base), mine, source=source, own_port=own)
                 summary['readings'] += count
                 settled = settled and web_identity.settled(sub, _port_of(base))
                 if changed:
@@ -710,6 +712,7 @@ def _observation(r, port):
     evidence = {'confidence': r['confidence'], 'line_only': r['line_only'], 'component': r['component'], 'source': r['source'],
                 'said': r['evidence'], 'version_source': True, **({'cpe': r['cpe']} if r.get('cpe') else {}),
                 **({'bundled': r['bundled']} if isinstance(r.get('bundled'), dict) else {}), **({'on_port': True} if r.get('on_port') else {}),
+                **({'also': [str(v)[:60] for v in r['also']][:4]} if r.get('also') else {}),
                 **({'build': r['build']} if r.get('build') else {})}  # a build the version carries (vmware-version's ESXi build)
     distribution = r.get('distribution') or source_versions.distribution_of(r['evidence']) if r['version'] else ''
     if distribution:  # "Apache/2.4.41 (Ubuntu)": the version goes with who built it (correlation judges it by that distribution's own fixes)
@@ -769,6 +772,29 @@ def store_readings(sub, probe_id, readings, port=0, now=None):
     return stored, changed
 
 
+def own_gone(sub, source, port, verdict):
+    """Take back the version an earlier read of ``source`` stored for ``port`` when the same read is answered in full now and the product does not answer it
+    (``verdict['gone']``): it is not what the port says any more. The rows keep it as ``earlier``. An answer that refuses (401, 403, 429, a server error) says
+    nothing of the kind. Returns whether a version went."""
+    from cveFeed import tech_links
+    from cveFeed.models import ProbeObservation
+    if not verdict.get('gone'):
+        return False
+    now, gone = timezone.now(), []
+    for row in ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), port=port, kind='version',
+                                               probe=f'{PROBE_PREFIX}{source.id}'[:48], outcome='found').exclude(version=''):
+        if row.product in verdict['gone']['heard']:
+            continue
+        row.evidence = {**(row.evidence if isinstance(row.evidence, dict) else {}),
+                        'earlier': {'version': row.version, 'read_at': row.observed_at.isoformat(), 'omitted_at': now.isoformat()}}
+        gone.append((row.product, row.version))
+        row.version, row.outcome = '', 'hidden'
+        row.save(update_fields=['version', 'outcome', 'evidence'])
+    if gone:
+        tech_links.drop_unstated(sub, gone)
+    return bool(gone)
+
+
 def store_answers(project_id, scan, item, answered):
     """Store what one host's answered read entries say, for every name in ``item['subs']``; file or close the exposures; correlate the host
     again when a reading is new or changed. Returns ``(readings stored, exposures filed, complete)``: ``complete`` is False when an entry's
@@ -785,9 +811,13 @@ def store_answers(project_id, scan, item, answered):
         for answer in answers[:len(source.requests)]:  # the headers of the entry's own answers: what the passive readers read anyway
             if isinstance(answer, dict) and isinstance(answer.get('headers'), dict) and not answer.get('error'):
                 heard += catalogue.from_headers(answer['headers'], url=answer.get('path') or '/')
-        if not web_answers.placed(item['subs'][0], base, bool(row.get('own_port')), source.requests, answers):
-            # nothing says that this port is the one that answered: 80 that sends everyone to 443 is not the server 443 runs. No version is stored from it
-            verdict, heard = {**verdict, 'readings': []}, []
+        own = web_answers.placed(item['subs'][0], base, bool(row.get('own_port')), source.requests, answers)
+        if not own:
+            # nothing says that this port is the one that answered: 80 that sends everyone to 443 is not the server 443 runs. No version is stored from it, but
+            # one of the application the port scan itself read there
+            verdict, heard = {**verdict, 'readings': [r for r in verdict['readings'] if web_answers.named_there(item['subs'][0], base, r['label'])]}, []
+        elif verdict['state'] == 'absent' and all(a['status'] < 400 or a['status'] in (404, 410) for a in answers[:len(source.requests)]):
+            verdict = {**verdict, 'gone': {'heard': {r['label'] for r in heard}}}
         verdicts.append((source, base, verdict, heard))
     for sub in item['subs']:
         changed = False
@@ -797,6 +827,8 @@ def store_answers(project_id, scan, item, answered):
                 count, moved = store_readings(sub, f'{PROBE_PREFIX}{source.id}'[:48], verdict['readings'] + heard, port=port)
                 stored += count
                 changed = changed or moved
+            if own_gone(sub, source, port, verdict):
+                changed = True
             if source.exposure and scan is not None:
                 path = source.requests[0].path
                 if verdict['exposed'] is True:
@@ -1345,8 +1377,7 @@ def prefetch_readings(subs, cve_by_id):
     hosts = {s.name.lower().rstrip('.') for s in subs}
     projects = {s.target_domain.project_id for s in subs}
     tables = {'runtime': ('_runtime_rows', lambda: ProbeObservation.objects.filter(project_id__in=projects, host__in=hosts, kind=RUNTIME_KIND)),
-              'range': ('_range_rows', lambda: ProbeObservation.objects.filter(project_id__in=projects, host__in=hosts, probe__startswith=PROBE_PREFIX,
-                                                                              outcome=edge_builds.RANGE_OUTCOME)),
+              'range': ('_range_rows', lambda: ProbeObservation.objects.filter(project_id__in=projects, host__in=hosts, outcome=edge_builds.RANGE_OUTCOME)),
               'java': ('_java_runtimes', lambda: JavaRuntime.objects.filter(project_id__in=projects, host__in=hosts))}
     for name, (attr, read) in tables.items():
         if not wanted[name]:

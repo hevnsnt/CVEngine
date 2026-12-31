@@ -51,9 +51,9 @@ PROBES = (
     {'id': 'error-page', 'label': 'Server error page signature (nginx, Apache, Tomcat, JBoss Web, Jetty, IIS footers)', 'family': 'http',
      'leads': r'nginx|openresty|apache|httpd|tomcat|jboss|jetty|iis|internetinformation|express|nextjs|springboot|ingress', 'requests': (('GET', PROBE_PATH),),
      'safety': 'one GET of a path no site serves', 'errors_only': True, 'rules': (
-         {'request': 0, 'where': 'body', 'regex': r'<center>nginx/(\d+\.\d+\.\d+)</center>', 'product': 'nginx', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'<hr><center>nginx/(\d+\.\d+\.\d+)(?: \([^<>()]{1,60}\))?</center>', 'product': 'nginx', 'version': 1,
           'kind': 'version', 'confidence': 0.95, 'source': 'body:nginx-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'<center>openresty/(\d+\.\d+\.\d+(?:\.\d+)?)</center>', 'product': 'OpenResty', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'<hr><center>openresty/(\d+\.\d+\.\d+(?:\.\d+)?)</center>', 'product': 'OpenResty', 'version': 1,
           'kind': 'version', 'confidence': 0.95, 'source': 'body:openresty-error-page'},
          {'request': 0, 'where': 'body', 'regex': r'<hr><center>nginx</center>', 'product': 'nginx', 'kind': 'version', 'outcome': 'hidden',
           'confidence': 0.8, 'source': 'body:nginx-error-page'},
@@ -62,23 +62,23 @@ PROBES = (
          # Apache's footer (ServerSignature On) is the whole server banner, modules included when ServerTokens allows them:
          # "<address>Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips PHP/7.4.33 Server at example.com Port 80</address>" (server/core.c
          # ap_psignature): the web server, and the OpenSSL, PHP and Python releases it lists
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/(\d+\.\d+\.\d+) (?:[^<>]{1,300}? )?Server at ', 'product': 'Apache HTTP Server',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/(\d+\.\d+\.\d+) (?:[^<>]{1,300}? )?Server at [^<>]{1,255} Port \d', 'product': 'Apache HTTP Server',
           'version': 1, 'kind': 'version', 'confidence': 0.9, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bOpenSSL/(\d+\.\d+\.\d+[a-z]{0,2})(?:-[A-Za-z0-9]{1,12})? [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bOpenSSL/(\d+\.\d+\.\d+[a-z]{0,2})(?:-[A-Za-z0-9]{1,12})? [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'OpenSSL', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPHP/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPHP/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'PHP', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPython/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPython/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'Python', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'<h3>Apache Tomcat/(\d+\.\d+\.\d+[\w.-]*)</h3>', 'product': 'Apache Tomcat', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>Apache Tomcat/(\d+\.\d+\.\d+[\w.-]*)</h3>', 'product': 'Apache Tomcat', 'version': 1,
           'kind': 'version', 'confidence': 0.9, 'source': 'body:tomcat-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'>Powered by Jetty:// (\d+\.\d+\.\d+[\w.-]*)(?=[\s<])', 'product': 'Jetty', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'<a href="https?://(?:www\.)?(?:eclipse\.(?:org|dev)/jetty|jetty\.(?:org|eclipse\.org|mortbay\.org))/?">Powered by Jetty:// (\d+\.\d+\.\d+[\w.-]*)</a>', 'product': 'Jetty', 'version': 1,
           'kind': 'version', 'confidence': 0.9, 'source': 'body:jetty-error-page'},
          # JBoss AS 4 to 7 and EAP 5 and 6 serve Tomcat's error template with their own servlet container's name: "<h3>JBoss Web/7.0.13.Final</h3>"
          # (AS 7.1), "<h3>JBossWeb/2.0.1.GA</h3>" (AS 4.2); WildFly's Undertow page states no version and is not read
-         {'request': 0, 'where': 'body', 'regex': r'<h3>JBoss ?Web/(\d+\.\d+\.\d+)(?:\.(?:GA|Final|CR\d{1,2}|Beta\d{1,2}|SP\d{1,2}))?</h3>',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>JBoss ?Web/(\d+\.\d+\.\d+)(?:\.(?:GA|Final|CR\d{1,2}|Beta\d{1,2}|SP\d{1,2}))?</h3>',
           'product': 'JBoss Web', 'version': 1, 'kind': 'version', 'confidence': 0.9, 'source': 'body:jbossweb-error-page'},
-         {'request': 0, 'where': 'title', 'regex': r'IIS (\d+\.\d+) Detailed Error', 'product': 'Microsoft IIS', 'version': 1,
+         {'request': 0, 'where': 'title', 'regex': r'^IIS (\d+\.\d+) Detailed Error - \d{3}', 'product': 'Microsoft IIS', 'version': 1,
           'kind': 'version', 'confidence': 0.85, 'source': 'title:iis-detailed-error'},
          {'request': 0, 'where': 'body', 'regex': r'^[ \t]{0,8}default backend - 404[ \t]{0,8}$', 'product': 'nginx', 'variant': 'kubernetes-ingress',
           'kind': 'identity', 'confidence': 0.8, 'source': 'body:default-backend'},
@@ -105,9 +105,9 @@ PROBES = (
      'handler': 'libraries', 'safety': 'the front page and up to six of the scripts it loads (its own site or a public library CDN, 300 KB each)'},
     {'id': 'drupal-changelog', 'label': 'Drupal version from its change log', 'family': 'http', 'leads': r'drupal',
      'requests': (('GET', '/core/CHANGELOG.txt'), ('GET', '/CHANGELOG.txt')), 'safety': 'two GETs', 'rules': (
-         {'request': 0, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?)', 'product': 'Drupal', 'version': 1, 'kind': 'version',
+         {'request': 0, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?), \d{4}-\d{2}-\d{2}', 'product': 'Drupal', 'version': 1, 'kind': 'version',
           'confidence': 0.9, 'source': 'body:drupal-changelog'},
-         {'request': 1, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?)', 'product': 'Drupal', 'version': 1, 'kind': 'version',
+         {'request': 1, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?), \d{4}-\d{2}-\d{2}', 'product': 'Drupal', 'version': 1, 'kind': 'version',
           'confidence': 0.9, 'source': 'body:drupal-changelog'},
      )},
     {'id': 'joomla-manifest', 'label': 'Joomla version from its manifest', 'family': 'http', 'leads': r'joomla',
@@ -123,7 +123,7 @@ PROBES = (
     {'id': 'magento-version', 'label': 'Magento version from its admin login page and release notes', 'family': 'http', 'leads': r'magento',
      'requests': (('GET', '/magento_version'), ('GET', '/admin'), ('GET', '/RELEASE_NOTES.txt')), 'safety': 'three GETs, no login attempt', 'rules': (
          # /magento_version answers "Magento/2.4 (Community)": the branch, never the patch release, so it names the product and no version
-         {'request': 0, 'where': 'body', 'regex': r'^Magento/\d+\.\d+ \((?:Community|Enterprise)\)', 'product': 'Magento', 'kind': 'version',
+         {'request': 0, 'where': 'body', 'regex': r'\AMagento/\d+\.\d+ \((?:Community|Enterprise)\)', 'product': 'Magento', 'kind': 'version',
           'outcome': 'hidden', 'confidence': 0.7, 'source': 'body:magento_version'},
          {'request': 1, 'where': 'body', 'regex': r'Magento ver\. (\d+\.\d+\.\d+(?:-p\d+)?)', 'product': 'Magento', 'version': 1, 'kind': 'version',
           'confidence': 0.85, 'source': 'body:magento-admin'},
@@ -357,6 +357,14 @@ def _permitted(host, project):
 
 
 # ----------------------------------------------------------------------------- reading answers (pure)
+
+def as_line(o):
+    """Observation ``o``, or, when the version it states names a release line of the product ("Apache/2.4"), the same as the range it is: no version, outcome
+    ``range`` (``version_spans.line_of``)."""
+    from cveFeed import edge_builds, version_spans
+    line = version_spans.line_evidence(o['product'], o['version']) if o['kind'] == 'version' and o['version'] and o['outcome'] == 'found' else None
+    return {**o, 'version': '', 'outcome': edge_builds.RANGE_OUTCOME, 'evidence': {**(o['evidence'] or {}), 'range': line}} if line else o
+
 
 def _observation(kind, product, version='', variant='', outcome='found', confidence=0.0, source='', port=0, url='', evidence=None):
     return {'kind': kind, 'product': str(product)[:120], 'version': str(version)[:100], 'variant': str(variant)[:60], 'outcome': outcome,
@@ -623,7 +631,7 @@ def best_of(observations):
     for o in observations:
         key = (int(o['port'] or 0), o['kind'], o['product'])
         held = out.get(key)
-        if held is None or (bool(o['version']), o['confidence']) > (bool(held['version']), held['confidence']):
+        if held is None or (bool(o['version']), o.get('outcome') == 'range', o['confidence']) > (bool(held['version']), held.get('outcome') == 'range', held['confidence']):
             out[key] = o
     return list(out.values())
 
@@ -653,7 +661,7 @@ def record(project_id, domain_id, host, probe_id, observations, now=None, existi
     (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved."""
     now = now or timezone.now()
     host = host.lower()
-    observations = _with_earlier(project_id, host, probe_id, best_of(observations), now, existing)
+    observations = _with_earlier(project_id, host, probe_id, best_of([as_line(o) for o in observations]), now, existing)
     return upsert_many([({'project_id': project_id, 'host': host, 'probe': probe_id, 'port': o['port'], 'kind': o['kind'], 'product': o['product']},
                          {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'],
                           'confidence': o['confidence'], 'source': o['source'], 'evidence': o['evidence'], 'observed_at': o.get('observed_at') or now})
@@ -1130,19 +1138,21 @@ def _on_port(project_id, host, entry, found):
 
 
 # what an error page rule of the Sentinel library read before it was anchored to the product's own page: an article could say the same words
-_LOOSE_RULES = frozenset({'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page'})
+_LOOSE_RULES = frozenset({'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:jbossweb-error-page', 'title:iis-detailed-error'})
 
 
 def own_observations(sub, entry, found, own_port=False):
     """``found`` (a Sentinel's observations of one http probe) less what cannot be the asked port's own. ``own_port``: the Sentinel says that it stayed on the
     port and read error pages only. Without that word a probe that names a port's software is believed where the web route check saw the port answer for
-    itself (``web_answers.placed``), and a version the old error page rules took from any words on a page only where another read of that port names the
-    same product. What belongs to the site of the name (WordPress, its script libraries) is kept."""
-    if own_port or entry['probe'] in web_answers.SITE_PROBES or not found:
+    itself (``web_answers.placed``). A version the library's error page rules took from words any page can hold is believed, whatever the Sentinel, only where
+    another read of that port names the same product: this server's own rules (``PROBES``) want the product's markup, the library's do not yet. What belongs to the site of the name (WordPress, its script libraries) is kept."""
+    if entry['probe'] in web_answers.SITE_PROBES or not found:
         return found
     base = entry['target'].get('base') or ''
-    if not web_answers.placed(sub, base):
+    if not own_port and not web_answers.placed(sub, base):
         return []
+    if not own_port and any(path != '/' for _method, path in BY_ID[entry['probe']].get('requests', ())) and not web_answers.stays(sub, base):
+        return []  # the route check saw "/" answered here, not the path this probe asked: port 80 may send it to 443
     if not any(o.get('source') in _LOOSE_RULES and o.get('version') for o in found):
         return found
     from cveFeed import service_records
@@ -1167,7 +1177,7 @@ def apply_remote(project_id, domain_id, sub, entry, found):
     """Store and apply what a Sentinel's run of one planned probe found (``run_one``'s second half: the observations are the scanner's). A page
     that stated the Java runtime (``Java runtime`` observations of the headers and error-page probes) becomes a Java runtime reading of the host.
     A page's ``.php`` link (``page:.php link``) is stored as a lead, or as PHP when the host's routes confirm it (``cveFeed.php_tells``)."""
-    found = _judge_php_link(project_id, sub.name, entry['probe'], found)
+    found = [as_line(o) for o in _judge_php_link(project_id, sub.name, entry['probe'], found)]
     found = _on_port(project_id, sub.name, entry, found)
     before = _versions_held(project_id, sub.name, entry['probe']) if any(o.get('kind') == 'version' for o in found) else {}
     record(project_id, domain_id, sub.name, entry['probe'], found)

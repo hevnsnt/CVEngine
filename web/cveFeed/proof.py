@@ -392,6 +392,10 @@ def _missing_version(match):
         return 'java_version', 'the version of the Java runtime', True
     if evidence.get('runtime_unknown'):
         return 'runtime_version', f'the version of {evidence.get("runtime") or product}', True
+    if evidence.get('version_hidden'):
+        from cveFeed import last_versions
+        version, when = last_versions.last_known(match)
+        return 'version', f'the {product} version now: it stated {version}' + (f' on {when}' if when else '') + ' and states none any more', True
     if evidence.get('range_read'):
         return 'exact_build', f'the exact {product} build: only a range of builds could be read', True
     if evidence.get('bundled_inferred'):
@@ -628,11 +632,21 @@ CRITICAL_SEVERITY = 4  # of a scanner finding
 
 def lead_rank_expr(prefix='', known=None):
     """The first key of the default order of every finding list over CVEMatch rows: 2 for what a check proved, 1 for a known exploited CVE nothing has
-    decided yet (it needs one fact, or someone on the host), 0 for the rest. A critical scanner finding has rank 1 too (``scanner_rank_expr``), so the page
+    decided yet (it needs one fact, or someone on the host), 0 for the rest, and -1 for a match on a range of releases only (``match_policy.range_only_q``):
+    whatever its severity it never lists above a match on a version that was read. A critical scanner finding has rank 1 too (``scanner_rank_expr``), so the page
     opens on Proven, and what is critical or known exploited and still needs a decision follows at once, the hottest first."""
     from django.db.models import Case, IntegerField, Value, When
-    return Case(When(shown_q(prefix, known), then=Value(2)), When(Q(**{prefix + 'cve_entry__kev': True}) & ~ruled_q(prefix, known), then=Value(1)),
+    from cveFeed.match_policy import range_only_q
+    return Case(When(shown_q(prefix, known), then=Value(2)), When(range_only_q(prefix), then=Value(-1)), When(Q(**{prefix + 'cve_entry__kev': True}) & ~ruled_q(prefix, known), then=Value(1)),
                 default=Value(0), output_field=IntegerField())
+
+
+def after_versions_expr(prefix=''):
+    """1 for a match on a range of releases only, 0 for any other: the first key of a list that orders matches by their confidence."""
+    from django.db.models import Case, IntegerField, Value, When
+
+    from cveFeed.match_policy import range_only_q
+    return Case(When(range_only_q(prefix), then=Value(1)), default=Value(0), output_field=IntegerField())
 
 
 def scanner_rank_expr():

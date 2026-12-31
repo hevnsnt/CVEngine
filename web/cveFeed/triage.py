@@ -304,15 +304,15 @@ def overridden(verdict, row):
 
 
 def version_unknown_outcome(java_unknown=False, runtime_unknown=False, bundled_inferred=False, range_read=False, windows_patch_unknown=False,
-                            product_unversioned=False):
+                            product_unversioned=False, version_hidden=False):
     """The stored answer for a CVE match whose advisory gives no usable version range, whose Java runtime's (``java_unknown``) or language
     runtime's (``runtime_unknown``) version was not read, whose bundled component's version is only inferred (``bundled_inferred``), or whose
     edge appliance build was read only as a range (``range_read``), or whose Windows release is known with its patch level unknown
-    (``windows_patch_unknown``): needs validation, with the reason shown to the reader. Not a model answer,
+    (``windows_patch_unknown``), or whose service stated an affected version before and states none now (``version_hidden``): needs validation, with the reason shown to the reader. Not a model answer,
     so nothing of the model is recorded."""
     reason = match_policy.unknown_reason({'java_unknown': java_unknown, 'runtime_unknown': runtime_unknown, 'bundled_inferred': bundled_inferred,
                                            'range_read': range_read, 'windows_patch_unknown': windows_patch_unknown,
-                                           match_policy.UNVERSIONED_FLAG: product_unversioned})
+                                           match_policy.UNVERSIONED_FLAG: product_unversioned, 'version_hidden': version_hidden})
     return {'classification': 'needs_validation', 'reason': reason, 'model_classification': '',
             'model_reason': '', 'overridden': False, 'impact': '', 'severity_adjust': 0, 'severity_reason': '', 'remediation': '',
             'validation_notes': [], 'invalid_output': False}
@@ -580,6 +580,8 @@ def describe_cve_match(m):
         facts['runtime_unknown'] = True  # a language runtime's version was not read from outside (cveFeed.version_sources)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'range_read'):
         facts['range_read'] = True  # only a range of releases was read from outside (cveFeed.version_spans, cveFeed.edge_builds)
+    if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'version_hidden'):
+        facts['version_hidden'] = True  # the service stated an affected version before and states none now (cveFeed.last_versions)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'windows_patch_unknown'):
         facts['windows_patch_unknown'] = True  # the Windows release is known, its update revision is not (cveFeed.windows_builds)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, match_policy.UNVERSIONED_FLAG):
@@ -2794,7 +2796,8 @@ def run_triage(pairs, provider=False, scan_id=None):
                                                                                     bool(group[0][1]['facts'].get('bundled_inferred')),
                                                                                     bool(group[0][1]['facts'].get('range_read')),
                                                                                     bool(group[0][1]['facts'].get('windows_patch_unknown')),
-                                                                                    bool(group[0][1]['facts'].get(match_policy.UNVERSIONED_FLAG))),
+                                                                                    bool(group[0][1]['facts'].get(match_policy.UNVERSIONED_FLAG)),
+                                                                                    bool(group[0][1]['facts'].get('version_hidden'))),
                                                   'deterministic-policy',
                                                   (group[0][0].project_id, group[0][0].host))
         if verdict is None and info_template(group[0][1]):

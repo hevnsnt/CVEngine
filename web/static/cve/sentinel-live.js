@@ -177,6 +177,7 @@ function card(s, reload, detail, group) {
   const version = versionBlock(detail, { onChange: reload, builtin: s.builtin });
   if (version) body.append(version);
   if (s.contract_note) body.append(el("p", s.contract_state === "unsupported" ? "sl-note msg err" : "sl-note", s.contract_note));
+  if (s.own_port_note) body.append(el("p", "sl-note", s.own_port_note));
   if (s.problem) body.append(el("p", "sl-note", s.problem));
   else if (s.status_note && s.state !== "suspended") body.append(el("p", "sl-note", s.status_note)); // a suspension's reason is on the state line
 
