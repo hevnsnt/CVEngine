@@ -494,6 +494,14 @@ def _repeat_request(vuln, matched):
     return cg._step('Repeat the request the scan sent', detail, command), True, ''
 
 
+def repeat_command(request, matched_at):
+    """The one command a person runs to repeat a check's request (``_repeat_request``: a plain GET or HEAD to the matched host only, credentials left
+    out, every value checked and quoted), or '' when it cannot be built safely."""
+    from types import SimpleNamespace
+    step = _repeat_request(SimpleNamespace(request=str(request or '')), cg._url(str(matched_at or '')))[0]
+    return str((step or {}).get('command') or '')
+
+
 def _nuclei(vuln, loc, advice):
     template_id = str(vuln.template_id or '')
     template_id = template_id if cg._TEMPLATE.match(template_id) else ''

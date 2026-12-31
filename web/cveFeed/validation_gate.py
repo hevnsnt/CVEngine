@@ -1,0 +1,79 @@
+"""What must hold BEFORE a validation is queued, and which address and scanner it would use.
+
+A validation used to be queued first and judged later: the worker then found the host out of scope, and the sweep queued it again half an hour
+after (``hot_validation._job_current``), day and night. The same rules are asked here, in one place, before a job exists:
+
+* ``refusals``: scope (``scannable_hosts``: exclusions, archives, blocked addresses, the bug bounty scope), a target narrowed to one host, and a bug
+  bounty project that has not confirmed automated testing. The worker asks them again when it starts, because a queue takes time.
+* ``scanner_ready``: whether a live Sentinel of the project can run any validation check at all.
+* ``current_ips``: the addresses a host's name points at now, from its newest inventory row and the newest answer a Sentinel gave for the name. A
+  finding records the address it was made on; a host that moved must be checked where it is, never where it was.
+
+Nothing here sends anything, and nothing here widens what may be scanned.
+"""
+from datetime import timedelta
+
+SAME_ANSWER = timedelta(hours=1)  # the readings of one lookup are written within moments of each other
+OUT_OF_SCOPE, HOST_ONLY, BOUNTY = 'out_of_scope', 'host_only_scope', 'bounty_not_confirmed'
+VALIDATION_WORK = ('http_probe', 'nmap_verify', 'nuclei_validate', 'page_read', 'db_probe')  # the task kinds the validation checks are made of
+
+
+def _norm(host):
+    return str(host or '').strip().lower().rstrip('.')
+
+
+def refusals(project_id, hosts, unattended=True):
+    """``{host: reason}`` for the ``hosts`` of one project no validation may be queued for. A host that is not in it may be queued."""
+    from targetApp.models import narrowed_names
+    from targetApp.target_types import scannable_hosts
+    hosts = [h for h in dict.fromkeys(hosts) if h]
+    if not hosts:
+        return {}
+    if unattended:
+        from cveFeed.conductor import bounty_blocked_projects
+        if project_id in bounty_blocked_projects():
+            return dict.fromkeys(hosts, BOUNTY)
+    allowed = set(scannable_hosts(hosts, project=project_id))
+    narrowed = narrowed_names(project_id, hosts)
+    return {h: OUT_OF_SCOPE if h not in allowed else HOST_ONLY for h in hosts if h not in allowed or _norm(h) in narrowed}
+
+
+def held_rows(rows, unattended=True):
+    """The pks of the Triage ``rows`` whose host ``refusals`` holds: one scope read per project for a whole page of candidates."""
+    by_project = {}
+    for row in rows:
+        by_project.setdefault(row.project_id, set()).add(row.host)
+    refused = {pid: refusals(pid, sorted(h for h in hosts if h), unattended) for pid, hosts in by_project.items()}
+    return {row.pk for row in rows if row.host in refused[row.project_id]}
+
+
+def scanner_ready(project_id):
+    """Whether a live Sentinel of this project can run at least one validation check. A busy one counts: that is a wait, not a gap."""
+    from agentapi import sentinel_dispatch
+    project = sentinel_dispatch._project_of(project_id)
+    return project is not None and any(sentinel_dispatch.any_scanner_for(project, kind) for kind in VALIDATION_WORK)
+
+
+def current_ips(project_id, host, sub=None):
+    """``(addresses, moved)``: the addresses ``host`` has now. The inventory's newest row decides, narrowed to the newest answer a Sentinel gave
+    for the name when there is one. ``moved`` is True when that answer names none of the inventory's addresses: the host left them, and the new
+    address is not confirmed yet (``agentapi.dns_crosscheck`` holds it), so there is no address a check may use. ``sub``: the host's row the
+    caller loaded with its addresses, used as it is when it is the newest."""
+    from agentapi.dns_crosscheck import current_addresses
+    from agentapi.models import DnsReading
+    from startScan.models import Subdomain
+    name = _norm(host)
+    newest_row = Subdomain.objects.filter(target_domain__project_id=project_id, name=host).order_by('-id').values_list('id', flat=True).first()
+    if sub is not None and sub.pk == newest_row:
+        stored = {ip.address for ip in sub.ip_addresses.all() if ip.address}
+    else:
+        stored = current_addresses(project_id, [host]).get(name, set())
+    readings = list(DnsReading.objects.filter(project_id=project_id, name=name).values_list('address', 'last_seen', 'status'))
+    if not readings:
+        return stored, False
+    newest = max(seen for _a, seen, _s in readings)
+    answered = {a for a, seen, _s in readings if newest - seen <= SAME_ANSWER}
+    if not stored:
+        return {a for a, _seen, status in readings if a in answered and status != 'held'}, False
+    here = stored & answered
+    return (here, False) if here else (set(), True)

@@ -298,9 +298,9 @@ class ReadOnlyTemplateTests(unittest.TestCase):
 							  (('max-redirects: true',), 'max-redirects'), (('host-redirects: yes please',), 'true or false'),
 							  (('redirects: true', 'host-redirects: true'), 'other hosts')):
 			self.assertIn(reason, validation.readonly_problem(self.with_redirects(*lines)), lines)
-		# the AI-written template gate still allows no redirect at all
+		# an AI-written template states its bound: without one it is refused
 		doc = yaml.safe_load(self.with_redirects('host-redirects: true'))
-		self.assertIn('host-redirects', templategen.destination_check(doc))
+		self.assertIn('needs max-redirects', templategen.draft_redirect_problem(doc))
 
 	def test_detecting_an_interactsh_server_is_in_band_but_fetching_one_is_not(self):
 		tech = GET_TEMPLATE.replace('words: ["nginx/1.18.0"]', 'part: header\n        words: ["X-Interactsh-Version"]')
@@ -492,11 +492,11 @@ class ValidationBase(TestCase):
 			patched.start()
 			self.addCleanup(patched.stop)
 
-	def match(self, name='www.v.test', version='1.18.0', in_range=True, port=443, source='port', cve=None, **kw):
+	def match(self, name='www.v.test', version='1.18.0', in_range=True, port=443, source='port', cve=None, ip='203.0.113.7', **kw):
 		sub = Subdomain.objects.create(name=name, target_domain=self.domain)
 		return CVEMatch.objects.create(
 			cve_entry=cve or self.cve, subdomain=sub, matched_product='nginx', matched_version=version, version_in_range=in_range, source=source,
-			evidence={'ip': '203.0.113.7', 'port': port, 'range': {'introduced': '1.0.0', 'fixed': '1.20.0'}}, **kw)
+			evidence={'ip': ip, 'port': port, 'range': {'introduced': '1.0.0', 'fixed': '1.20.0'}}, **kw)
 
 	def rows(self, **kw):
 		findings = triage.with_cves(CVEMatch.objects.select_related('subdomain__target_domain'))
@@ -862,7 +862,7 @@ class RunValidationTests(ValidationBase):
 
 	def test_per_run_per_project_and_per_day_caps(self):
 		for n in range(4):
-			self.match(name=f'h{n}.v.test')
+			self.match(name=f'h{n}.v.test', ip=f'203.0.113.{n + 10}')  # an address each: hosts on one address share its port read
 		self.rows()
 		runners, calls = self.runners('no_match')
 		with mock.patch.dict('os.environ', {'CVENGINE_VALIDATE_MAX_PER_RUN': '3'}):

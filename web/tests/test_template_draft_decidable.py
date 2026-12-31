@@ -126,7 +126,7 @@ class LeaseTests(TestCase):
             templategen.generate_template(cve, project=None)
         context = enqueue.call_args.kwargs['context']
         self.assertEqual(context['input_hash'], templategen.draft_input_hash(cve))
-        job = mock.Mock(context=context, attempt=2, provider='', model='m', packet={})
+        job = mock.Mock(context=context, attempt=templategen.MAX_GATE_REPAIRS + 1, provider='', model='m', packet={})
         templategen.job_answer(job, 'not a template')  # fails the static check: stored invalid at once
         self.assertEqual(GeneratedTemplate.objects.get(cve_entry=cve).input_hash, context['input_hash'])
 

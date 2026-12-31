@@ -4401,8 +4401,41 @@ def _match(m):
             **_closure_fields('match', m),
             'first_seen': _iso(_seen(m, 'first_seen', m.created_at)), 'last_seen': _iso(_seen(m, 'last_seen', m.updated_at)),
             'triage': _triage_brief(_triage_of(m)),
+            'proof': _proof_state(m),
             'retest': _retest_of(m),
             'explain': _explain(m)}
+
+
+def _proof_state(m, whole=False):
+    """Where a match stands (cveFeed.proof): proven, ruled out, or might be affected with the one fact that is missing. ``whole`` adds the proof record
+    and the check that would settle it (the finding's own page). None when it cannot be worked out: it never fails the row."""
+    from cveFeed import proof
+    try:
+        return proof.decide(m, _triage_of(m)) if whole else proof.row_state(m, _triage_of(m))
+    except Exception:  # noqa: BLE001 - a gap here must not cost the match its row
+        import logging
+        logging.getLogger(__name__).warning('could not decide match %s', m.pk, exc_info=True)
+        return None
+
+
+def _proof_param(params):
+    from cveFeed import proof
+    wanted = str(params.get('proof') or 'all').strip().lower()
+    if wanted != 'all' and wanted not in proof.FACETS:
+        raise ApiError(400, f'proof must be all, {", ".join(proof.FACETS[:-1])} or {proof.FACETS[-1]}')
+    return None if wanted == 'all' else proof.facet_q(wanted)
+
+
+def get_cve_path(ctx, slug, cve_id):
+    """The path of one CVE in one project (cveFeed.proof.cve_path): published, listed, matched, the hosts considered, and each host proven, ruled out
+    (and why) or undecided (and the exact missing fact)."""
+    from cveFeed import proof
+    from cveFeed.models import CVEEntry
+    project, _ = get_one_project(ctx, slug)
+    cve = CVEEntry.objects.filter(cve_id=str(cve_id).upper()).first()
+    if not cve:
+        raise ApiError(404, 'CVE not found')
+    return proof.cve_path(cve, project.pk)
 
 
 def _explain(m, hint=None):
@@ -4432,6 +4465,14 @@ def _agent_task_annotations():
     active = AgentTask.objects.filter(match=OuterRef('pk'), status__in=ACTIVE_TASK_STATUSES).order_by('-id')
     return {'agent_task_status': Subquery(active.values('status')[:1]), 'agent_task_kind': Subquery(active.values('kind')[:1]),
             'agent_task_agent': Subquery(active.values('agent__name')[:1])}
+
+
+def _proven_rank():
+    """1 for a CVE match a check proved (``cveFeed.proof.shown``), else 0: the first key of the default order of every finding list."""
+    from django.db.models import Case, IntegerField, Value, When
+
+    from cveFeed import proof
+    return Case(When(proof.shown_q(), then=Value(1)), default=Value(0), output_field=IntegerField())
 
 
 def _matches_qs(project, current_ids=None, counting=False):
@@ -4499,10 +4540,14 @@ def list_matches(ctx, slug, params):
         qs = qs.filter(cve_entry__cve_id__iexact=params['cve'].strip()[:40])
     if _kev_only(params):
         qs = qs.filter(cve_entry__kev=True)
+    proven = _proof_param(params)
+    if proven is not None:
+        qs = qs.filter(proven)
     if group_by == 'product':
         return _grouped_matches(project, qs, params)
     # what each row's explanation reads about its host's distribution (match_explain.host_hint): a few queries for the page, none per row
-    qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')
+    qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports').annotate(proven=_proven_rank()) \
+        .order_by('-proven', '-confidence', '-id')  # what a check proved leads the list
     return paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
 
 
@@ -4654,6 +4699,9 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     key = _finding_key_param(params)
     if key:
         wanted = 'cve'  # a finding key names a CVE match (the scanner and hygiene findings have no key yet)
+    proof_q = _proof_param(params)
+    if proof_q is not None:
+        wanted = 'cve'  # proven, might be affected and ruled out are states of a CVE match (cveFeed.proof)
     diff = _diff_param(params)
     if diff != 'all':
         wanted = 'cve'  # the diff state is a CVE match's (cveFeed.finding_diff); a scanner or hygiene finding has none
@@ -4680,7 +4728,9 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         # the host filter reads the current hosts it names first (``_current_named_ids``): the same rows, without the per-row plan a name filter caused
         named = _current_named_ids(project, params['host']) if params.get('host') and current_ids is None else current_ids
         qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting)) \
-            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at')}))
+            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at'), 'proven': _proven_rank()}))
+        if proof_q is not None:
+            qs = qs.filter(proof_q)
         if diff in ('new', 'changed', 'unchanged'):
             qs = qs.filter(diff_state=diff)
         if kev:
@@ -4706,7 +4756,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         else:
             qs = qs.select_related('subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee',
                                    'target_domain__project' if everywhere else 'target_domain') \
-                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'),
+                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'), proven=Value(0, output_field=IntegerField()),
                           comment_count=_comment_count_annotation('vulnerability'))
         if status == 'actionable':
             qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('vulnerability'))
@@ -4727,7 +4777,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
             qs = qs.annotate(sev=F('severity'), **({'heat_rank': severity_heat_rank_expr()} if heat != 'all' else {}))
         else:
             qs = qs.select_related('domain__project' if everywhere else 'domain', 'triage__verdict', 'remediation_by', 'assignee') \
-                .annotate(heat_rank=severity_heat_rank_expr(), sev=F('severity'), when=F('first_seen'),
+                .annotate(heat_rank=severity_heat_rank_expr(), sev=F('severity'), when=F('first_seen'), proven=Value(0, output_field=IntegerField()),
                           comment_count=_comment_count_annotation('hygiene'))
         if status == 'actionable':
             # a planning item (counts.PLANNING_CHECKS: a key exchange that is not post-quantum) is listed under status=all and on Crypto readiness
@@ -4758,7 +4808,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if severity != 'all':
             qs = qs.filter(sev=inverse[severity])
         from cveFeed import reviewer
-        sources[key] = qs if counting else qs.annotate(**reviewer.newest_review_row_q('triage__')).order_by('-heat_rank', '-sev', F('when').desc(nulls_last=True), '-id')
+        sources[key] = qs if counting else qs.annotate(**reviewer.newest_review_row_q('triage__')).order_by('-proven', '-heat_rank', '-sev', F('when').desc(nulls_last=True), '-id')
     return sources
 
 
@@ -4812,7 +4862,7 @@ def _finding_row(kind, obj):
         extra = {'key': obj.finding_key or None, 'diff': 'resolved' if obj.resolved_in_host else (obj.diff_state or None), 'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
                  'version_only': match_policy.is_version_only(obj), 'version_proven': match_policy.version_proven(obj),
                  'heat_capped': heat != validation_heat(obj),  # held below the heat it would have once proven
-                 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
+                 'proof': _proof_state(obj), 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
     elif kind == 'scanner':
         title, host, note = obj.name, obj.subdomain.name if obj.subdomain else None, obj.source or ''
         port, url = scanner_location(obj)
@@ -4906,7 +4956,7 @@ def _with_priority(key, qs):
         project = 'subdomain__target_domain__project_id' if key == 'cve' else 'target_domain__project_id'
         profile = HostProfile.objects.filter(project_id=OuterRef(project), host=Lower(OuterRef('subdomain__name')))
     crit = Coalesce(Subquery(profile.annotate(n=rank).values('n')[:1]), Value(2), output_field=IntegerField())
-    return qs.annotate(reach=reach, crit=crit).order_by('-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
+    return qs.annotate(reach=reach, crit=crit).order_by('-proven', '-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
 
 
 GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on sibling hosts is one row (cveFeed.finding_groups); group=product: the CVE
@@ -4946,9 +4996,9 @@ def list_findings(ctx, slug, params):
     for key, qs in sources.items():  # the top ``stop`` of each source holds the top ``stop`` of the merged order
         # the order is cut on the ordering columns alone, and only the page's rows are loaded whole (``page_slice``): the wide related rows of the top
         # ``stop`` of every source were joined and sorted before
-        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
+        merged += [(key, *row) for row in (qs.values_list('pk', 'proven', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)  # not now().replace(year=1970): that raises on 29 February
-    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6] or epoch, row[1]), reverse=True)
+    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6], row[7] or epoch, row[1]), reverse=True)  # proven first, then the heat
     wanted = merged[start:stop]
     loaded = {key: {obj.pk: obj for obj in sources[key].filter(pk__in=[row[1] for row in wanted if row[0] == key])} for key in {row[0] for row in wanted}}
     everywhere = _is_all(project)
@@ -4978,7 +5028,7 @@ def _next_page(total, page, size):
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key', 'diff')  # every parameter the sources are built from
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key', 'diff', 'proof')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):
@@ -5040,7 +5090,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
     start, stop = (page - 1) * size, page * size  # every row is reachable: the rows above this page are read by their ordering columns only
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
     merged = []
-    keys = ('pk', 'heat_rank', 'sev', 'when')
+    keys = ('pk', 'proven', 'heat_rank', 'sev', 'when')
     if stop > start:
         merged += [('cve', g) for g in built[:stop]]
         if overflow and len(built) < stop:  # past the pass's cap: the remaining matches, one row each, in the list's order
@@ -5053,7 +5103,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
         key, item = pair
         if key == 'cve':
             return finding_groups.sort_key({**item['rep'], 'when': item['rep'].get('when') or item['rep'].get('created_at')} if by == 'product' else item['rep'])
-        return (item[1], item[2], item[3] or epoch, item[0])
+        return (item[1], item[2], item[3], item[4] or epoch, item[0])
     merged.sort(key=order, reverse=True)
     page_items = merged[start:stop]
     # only this page's rows are loaded whole
@@ -6386,6 +6436,7 @@ def finding_detail(ctx, slug, kind, finding_id):
         # how to confirm it by hand, for every kind (a CVE match, a TLS audit result, a scanner, hygiene or route finding): never empty
         'confirm': _confirm_for(kind, obj, tls_guide, title, host, text['validation_notes']),
         'explain': _explain(obj) if kind == 'match' else None,
+        'proof': _proof_state(obj, whole=True) if kind == 'match' else None,  # proven (with its record), ruled out, or the one missing fact
         'validation': {'status': _triage_brief(t)['validation_status'] if t else 'none', 'steps': steps, 'evidence': evidence,
                        'validated': _iso(t.validated_at) if t else None, 'next_attempt': _iso(t.next_attempt_at) if t else None,
                        'confidence_adjust': t.confidence_adjust if t else 0.0, 'automatic': _automatic_plan(kind, obj, t)},

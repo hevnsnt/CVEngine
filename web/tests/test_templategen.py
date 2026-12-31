@@ -494,12 +494,12 @@ class ValidateBeforeSaveTests(TestCase):
 		tmpl = GeneratedTemplate.objects.get(cve_entry=self.cve)  # one row: the attempt of this CVE
 		self.assertEqual(tmpl.status, 'draft')
 
-	def test_a_second_refusal_is_final_and_named(self):
+	def test_the_last_refusal_is_final_and_named(self):
 		from tests import ai_queue
 		redirecting = GOOD.replace('    matchers:', '    redirects: true\n    matchers:')
 		provider = self.provider(redirecting)
 		ai_queue.asking(templategen.generate_template, provider, self.cve)
-		self.assertEqual(provider.complete.call_count, 2)  # one repair, never a third request
+		self.assertEqual(provider.complete.call_count, 1 + templategen.MAX_GATE_REPAIRS)  # the repairs, never one more
 		tmpl = GeneratedTemplate.objects.get(cve_entry=self.cve)
 		self.assertEqual(tmpl.status, 'invalid')
 		self.assertTrue(tmpl.validation_reason.startswith('static check:'))

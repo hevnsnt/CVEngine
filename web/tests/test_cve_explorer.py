@@ -272,7 +272,9 @@ class CoverageTests(ExplorerBase):
 		self.assertEqual(self.detail('CVE-2024-63870')['state'], 'unknown')
 		self.record(self.ssh_title, 'yes', 'confirmed')
 		self.assertEqual(self.detail('CVE-2025-1111')['state'], 'decidable')
-		self.assertEqual(self.detail('CVE-2024-4577')['state'], 'check')  # an installed template in the pinned release covers it
+		with mock.patch('agentapi.ai_checks.builtin_in_use', return_value=True):
+			self.assertEqual(self.detail('CVE-2024-4577')['state'], 'check')  # an installed template in the pinned release covers it
+		self.assertNotEqual(self.detail('CVE-2024-4577')['state'], 'check')  # it is not read-only: with only Sentinels nothing may run it
 
 	def test_hosts_whose_patch_level_is_unknown_are_counted_from_the_callers_own_hosts(self):
 		self.record(self.regresshion, 'partial')

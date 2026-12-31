@@ -558,6 +558,11 @@ class ValidationScopeTests(ValidationBase):
 		triage.track(triage.with_cves([narrowed]) + [vuln])
 		with mock.patch('cveFeed.tasks.validate_match_on_demand.apply_async'), mock.patch('cveFeed.tasks.automatic_validate_finding.apply_async'):
 			for row in Triage.objects.all():
+				self.assertEqual(hot_validation.enqueue(row, 'fire'), 'held')  # narrowed already: no job is made
+			self.assertFalse(OnDemandValidation.objects.exists() or AutomaticValidation.objects.exists())
+		with mock.patch('cveFeed.tasks.validate_match_on_demand.apply_async'), mock.patch('cveFeed.tasks.automatic_validate_finding.apply_async'), \
+				mock.patch('cveFeed.validation_gate.refusals', return_value={}):
+			for row in Triage.objects.all():
 				self.assertEqual(hot_validation.enqueue(row, 'fire'), 'queued')  # queued before the target was narrowed, or by a person
 		ondemand = OnDemandValidation.objects.get()
 		self.assertEqual(tasks.validate_match_on_demand(ondemand.pk)['reason'], 'host_only_scope')

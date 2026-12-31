@@ -79,7 +79,7 @@ def rows_of(qs):
     from cveFeed.match_policy import hard_evidence_q
     return qs.annotate(own_range=KeyTransform('range', 'evidence'), affected_index=KeyTransform('affected_index', 'evidence'),
                        hard=Case(When(hard_evidence_q(), then=Value(True)), default=Value(False), output_field=BooleanField())) \
-        .values(*BASE_FIELDS, 'own_range', 'affected_index', 'hard')
+        .values(*BASE_FIELDS, 'own_range', 'affected_index', 'hard', *(('proven',) if 'proven' in qs.query.annotations else ()))
 
 
 def with_list_annotations(qs):
