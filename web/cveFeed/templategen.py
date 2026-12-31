@@ -872,16 +872,42 @@ def hit_evidence(template_text, outcome, static=None):
 
 
 def outcome_evidence(template_text, outcome, static):
-    """What one test outcome of a template shows: ``static`` (its ``template_evidence``) for a miss or an error, ``hit_evidence`` for a hit."""
-    if static == VERSION_EVIDENCE or not template_text or not outcome.get("vulnerable") or outcome.get("error"):
+    """What one test outcome of a template shows: ``static`` (its ``template_evidence``) for a miss or an error, ``hit_evidence`` for a hit. An answer that
+    only the flaw gives (``template_proof.answer_shows``) shows it, whatever is known of the template."""
+    if not template_text or not outcome.get("vulnerable") or outcome.get("error"):
+        return static
+    from cveFeed import template_proof
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    if hit_shows(hit, template_proof.known_no(template_text)):
+        return BEHAVIOR_EVIDENCE
+    if static == VERSION_EVIDENCE:
         return static
     if static == PRESENCE_EVIDENCE:  # the answer may still say more exactly what was read: the version string alone
         return VERSION_EVIDENCE if hit_evidence(template_text, outcome, BEHAVIOR_EVIDENCE) == VERSION_EVIDENCE else static
-    from cveFeed import template_proof
-    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
     if not template_proof.response_shows(template_proof.judge(template_text), hit.get("response")):
         return PRESENCE_EVIDENCE  # no answer was kept, or it lacks the mark that makes a loose match proof
     return hit_evidence(template_text, outcome, static)
+
+
+def hit_shows(hit, known_no=False):
+    """``template_proof.answer_shows`` of a result line. A callback says nothing for a template a review called no proof (``known_no``)."""
+    from cveFeed import template_proof
+    interaction = hit.get("interaction") if isinstance(hit.get("interaction"), dict) and not known_no else None
+    return template_proof.answer_shows(hit.get("request"), hit.get("response"), interaction)
+
+
+def is_unjudged(outcome):
+    """Whether a test outcome matched and it is not known whether only the flaw gives that answer (``template_proof.unjudged``). It is no proof, it lowers no
+    earlier confirmation, and it closes nothing."""
+    return is_presence_hit(outcome) and bool(outcome.get("unjudged"))
+
+
+def _mark_unjudged(text, outcome, installed):
+    """Put ``unjudged`` on a presence hit that is not known to be no proof: ``installed`` for a template of the release, ``written`` for an AI-written one."""
+    from cveFeed import template_proof
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    if is_presence_hit(outcome) and template_proof.unjudged(text, hit.get("response")):
+        outcome["unjudged"] = "installed" if installed else "written"
 
 
 def is_confirmed(outcome):
@@ -1041,6 +1067,7 @@ def _run_on_scanner(path, hosts, project):
     for outcome in outcomes:
         outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
         outcome["template_static"] = static
+        _mark_unjudged(text, outcome, relative is not None)
     return outcomes
 
 
@@ -1058,6 +1085,7 @@ def with_evidence(path, outcomes):
         if 'template_evidence' not in outcome:
             outcome['template_evidence'] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
             outcome.setdefault('template_static', static)
+            _mark_unjudged(text, outcome, False)
     return outcomes
 
 
@@ -1451,7 +1479,8 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
     evidence), and every tested host's CVEMatch records the result ("vulnerable", "no_match", or "error" when it could not be
     tested). A hit that only read a version string (``template_evidence``, or the hit itself: ``hit_evidence``) is recorded as
     VERSION_ONLY_RESULT and makes no finding: it read the version again, it did not show the flaw. A hit nothing shows to be the flaw's own answer
-    (``template_proof``) is recorded as PRESENCE_RESULT, with no finding either. Only a "vulnerable" result replaces a
+    (``template_proof``) is recorded as PRESENCE_RESULT, with no finding either, except the hit of an installed template nobody has judged
+    (``is_unjudged``): it files its finding, which keeps the answer and is not called proven, and lowers nothing. Only a "vulnerable" result replaces a
     "vulnerable" one (from nuclei, OpenVAS or the TLS audit): a miss, an error or another template's version hit of a later run never lowers
     a confirmation. The one exception is the same check read correctly: a version hit of the template that recorded the confirmation
     (``template_id`` the same) replaces it, the nuclei-cve finding that template filed for the CVE on the host is closed automatically as a
@@ -1498,7 +1527,7 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
             if result == "no_match":  # but a confirmation made on an address the host left is about another machine: the miss answers for this one
                 from cveFeed import proof
                 standing &= ~Q(pk__in=list(rows.filter(proof.left_q()).values_list("pk", flat=True)))
-            if result in (VERSION_ONLY_RESULT, PRESENCE_RESULT) and template_id:
+            if result in (VERSION_ONLY_RESULT, PRESENCE_RESULT) and template_id and not is_unjudged(outcome):  # not known is no reason to lower one
                 same = list(rows.filter(template_result="vulnerable", template_id=template_id).values_list("pk", flat=True))
                 if same:
                     corrected.append((name, same, outcome))
@@ -1516,8 +1545,8 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
     for (name, _domain_id), sub in latest.items():
         outcome = by_host[name]
         hit = outcome.get("hit")
-        if not (is_confirmed(outcome) and hit) or name in gated:
-            continue  # only a hit that shows the flaw is a confirmed finding
+        if not ((is_confirmed(outcome) or (is_unjudged(outcome) and outcome["unjudged"] == "installed")) and hit) or name in gated:
+            continue  # a hit that shows the flaw, or one of an installed template nobody has judged: filed with its answer, never called proven
         try:
             data = parse_nuclei_result(hit)
         except (KeyError, TypeError, AttributeError):
@@ -1714,14 +1743,17 @@ def retired_check_corrected(cve, host, project, template_ids, match_ids):
 
 def stored_hit(project_id, host, cve_id, template_ids, match_ids):
     """The response (and request) a confirmed hit of one of ``template_ids`` on ``host`` recorded, or None: the nuclei-cve finding's copy (8
-    KiB), else the validation step's (4 KiB). Read by ``recheck_template_hits`` and by the template review (``cveFeed.template_review``)."""
+    KiB; with its callback, ``interaction``, when it has one), else the validation step's (4 KiB). Read by ``recheck_template_hits`` and by the
+    template review (``cveFeed.template_review``)."""
+    from django.db.models import Q
+
     from cveFeed.models import Triage
     from startScan.models import Vulnerability
     row = (Vulnerability._base_manager.filter(source='nuclei-cve', subdomain__name=host, target_domain__project_id=project_id,
                                               template_id__in=[t for t in template_ids if t], cve_ids__name__iexact=cve_id)
-           .exclude(response__isnull=True).exclude(response='').order_by('-id').values('request', 'response').first())
+           .filter(Q(response__gt='') | Q(oast_interaction__has_key='protocol')).order_by('-id').values('request', 'response', 'oast_interaction').first())
     if row:
-        return {'request': row['request'] or '', 'response': row['response']}
+        return {'request': row['request'] or '', 'response': row['response'] or '', **({'interaction': row['oast_interaction']} if row['oast_interaction'] else {})}
     for evidence in Triage.objects.filter(match_id__in=match_ids).order_by('-id').values_list('validation_evidence', flat=True):
         step = evidence.get('nuclei_template') if isinstance(evidence, dict) else None
         if isinstance(step, dict) and isinstance(step.get('response'), str) and step['response'].strip():

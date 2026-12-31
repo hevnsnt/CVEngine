@@ -187,18 +187,18 @@ def shown_q(prefix='', known=None):
     def judged(alias, kept):
         """The check by that id is known to show the flaw. One that is not on the list counts only when its text was judged as it ran, which keeps the address"""
         written = Exists(GeneratedTemplate.objects.filter(template_id=OuterRef(alias)).exclude(shows_flaw=True))  # an AI-written one that is not known to
-        return ~written & ~Q(**{alias + '__in_array': unread}) & (~Q(**{alias + '__startswith': 'CVE-'}) | Q(**{alias + '__in_array': proving}) | ~Q(**{kept: ''}))
+        return ~written & ~Q(**{alias + '__in_array': unfit}) & ~Q(**{alias + '__in_array': unread}) & (~Q(**{alias + '__startswith': 'CVE-'}) | Q(**{alias + '__in_array': proving}) | ~Q(**{kept: ''}))
 
     def answered(alias):
-        """The answer the finding of that check keeps shows the flaw by itself."""
-        return Exists(Vulnerability._base_manager.filter(Q(oast_interaction__has_key='protocol') | template_proof.answer_q('request', 'response'),
-                                                         source='nuclei-cve', template_id=OuterRef(alias), subdomain__name=OuterRef('subdomain__name'),
-                                                         target_domain_id=OuterRef('subdomain__target_domain_id'), cve_ids__name__iexact=OuterRef('cve_entry__cve_id')))
+        """The answer the finding of that check keeps shows the flaw by itself. A callback says nothing for a check a review called no proof."""
+        kept = Vulnerability._base_manager.filter(source='nuclei-cve', template_id=OuterRef(alias), subdomain__name=OuterRef('subdomain__name'),
+                                                  target_domain_id=OuterRef('subdomain__target_domain_id'), cve_ids__name__iexact=OuterRef('cve_entry__cve_id'))
+        return Exists(kept.filter((Q(oast_interaction__has_key='protocol') & ~Q(template_id__in_array=unfit)) | template_proof.answer_q('request', 'response')))
     once = template_proof.answer_q('once_sent', 'once_answer')
     tested = ~Q(template_id__startswith='openvas:') | Q(qod_type__in=PROVING_QOD) | Q(qod_type='', evidence__qod__gte=PROVING_QOD_LEAST)
-    by_check = Q(template_result='vulnerable') & ~Q(template_id__in_array=unfit) & tested & _present('made_on') \
-        & ((judged('template_id', 'template_address') & (~Q(result='') | ~Q(once_answer='') | Q(filed))) | answered('template_id') | (Q(once_by=F('template_id')) & once))
-    by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in_array=unfit) & _present('hit_on') \
+    by_check = Q(template_result='vulnerable') & tested & _present('made_on') \
+        & ((judged('template_id', 'template_address') & (~Q(result='') | ~Q(once_answer='') | Q(filed))) | (Q(once_by=F('template_id')) & once) | answered('template_id'))
+    by_validation = Q(triage__validation_status='hit') & _present('hit_on') \
         & ((judged('hit_by', 'kept_by') & (Q(kept_answer='true') | ~Q(once_answer=''))) | (Q(once_by=F('hit_by')) & once) | answered('hit_by'))
     return flagged_q(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
 
@@ -274,8 +274,14 @@ def _exchange(match, row):
     found = [str(x)[:200] for x in (seen.get('extracted_results') or [])[:5]]
     what = ', '.join(filter(None, [str(seen.get('matcher_name') or '')[:120], *[_clip(x, 200) for x in found]]))
     sent, back = _clip(seen.get('request'), REQUEST_CAP), _clip(seen.get('response') or seen.get('reply') or (match.evidence or {}).get('result'), RESPONSE_CAP)
-    reason = template_proof.reason_of(check_id)
-    if kind == 'db_probe':
+    called = seen.get('interaction') if template_proof.called_back(seen.get('interaction')) else None
+    if called:  # what came back is the callback itself: the page the host answered with beside it shows nothing
+        back = _clip(f"{called['protocol']} call from {called.get('remote_address') or 'an address that was not kept'} at {called.get('timestamp') or 'an unknown time'}\n"
+                     f"{called.get('raw_request') or ''}", RESPONSE_CAP)
+    reason, shows = template_proof.reason_of(check_id), template_proof.answer_shows(seen.get('request'), seen.get('response'), called)
+    if shows and not reason:
+        why = f'What came back is {shows}. Only a host with the flaw gives it.'
+    elif kind == 'db_probe':
         why = 'The database answered a request that carried no credentials.'
     elif reason:
         why = f'{reason} The check {check_id} matched' + (f' ({what}).' if what else '.')

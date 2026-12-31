@@ -144,6 +144,12 @@ def response_shows(verdict, response):
     return not verdict.get('must') or bool(re.search(verdict['must'], response))
 
 
+def known_no(text):
+    """Whether a review called the installed template ``text`` no proof."""
+    verdict = judge(text)
+    return not verdict['proof'] and verdict['basis'] != UNREAD
+
+
 def unjudged(text, response):
     """Whether it is not known what a hit of the template ``text`` with the stored ``response`` shows: nobody judged the template, or it is proof and the answer
     was not kept, or was cut before the mark that makes it proof. False when the template is known to be no proof."""
