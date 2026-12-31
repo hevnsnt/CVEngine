@@ -14,6 +14,7 @@ import os
 import time
 from unittest import mock
 
+from cvengine_scanner import template_index
 from django.test import TestCase
 
 from agentapi import scanner_state, sentinel_broker
@@ -458,7 +459,11 @@ class NucleiTargetedServedTests(StageBase, NoScannerBase):
         vuln = Vulnerability.objects.get(scan_history=self.scan)
         self.assertEqual((vuln.name, vuln.severity), ('Tech detect', 0))
         self.assertTrue(ServiceRun.objects.filter(service__startswith='nuclei', status='done').exists())
-        self.assertIn('wordpress', {tag.lower() for tag in fake.served[0]['target']['tags']})
+        # aimed at WordPress: the tag itself is not sent, since templates that change a site carry it (tests.test_held_checks), but tags of its other templates are
+        sent = {tag.lower() for tag in fake.served[0]['target']['tags']}
+        carried = [set(entry.get('tags') or ()) for entry in template_index.approved(True, False).values()]
+        aimed = [tags for tags in carried if 'wordpress' in tags and sent & tags]
+        self.assertGreater(len(aimed), 100)
 
     def test_with_the_scanner_offline_the_pass_waits_and_the_targets_stay_due(self):
         self.arm('nuclei_targeted')
