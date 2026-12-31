@@ -905,10 +905,10 @@ def wp_token_nudge_post(request):
         wp_token_nudge.seen(request.user)
         return HttpResponse(status=204)
     wp_token_nudge.dismiss(request.user)
-    target = request.POST.get('next') or '/cve/'
-    if not url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
-        target = '/cve/'
-    return redirect(target)
+    target = request.POST.get('next', '')
+    if url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(target)
+    return redirect('/cve/')
 
 
 def _public_host_context(request):

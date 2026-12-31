@@ -309,6 +309,16 @@ def matcher_check(doc):
     return ""
 
 
+def yaml_problem(error):
+    """Why a template is not YAML, for the CVE page and for the AI's repair: the place and the parser's short phrase for it. The text of the exception is
+    left out: it also quotes the lines of the document."""
+    if not isinstance(error, yaml.MarkedYAMLError):
+        return "invalid YAML: it holds a character YAML does not allow"
+    mark = error.problem_mark
+    place = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    return f"invalid YAML{place}: {error.problem or 'it cannot be read'}"
+
+
 def static_check(yaml_text, expected_cve_id=None):
     """Return (ok, reason). Pure: no I/O, so the safety gate is unit-testable."""
     if not yaml_text or len(yaml_text.encode()) > MAX_TEMPLATE_BYTES:
@@ -316,7 +326,7 @@ def static_check(yaml_text, expected_cve_id=None):
     try:
         doc = load_template(yaml_text)
     except yaml.YAMLError as e:
-        return False, f"invalid YAML: {e}"
+        return False, yaml_problem(e)
     except RecursionError:  # a document nested thousands deep is no template
         return False, "invalid YAML: nested too deeply"
     if not isinstance(doc, dict):

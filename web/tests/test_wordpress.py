@@ -372,8 +372,11 @@ class ThoroughPassTests(WordPressFixture, TestCase):
         def runner(url, token):
             if 'www.' in url:
                 raise wpscan_scan.Blocked('403 forbidden')
-            raise RuntimeError('boom ' + (token or ''))
+            raise RuntimeError('boom /srv/cvengine/private ' + (token or ''))
         result = self.thorough(runner=runner)
+        rows = list(ProbeObservation.objects.filter(project=self.project, host='rt.test'))
+        self.assertIn('failed (RuntimeError); diagnostic', wpscan_scan.thorough_of(rows)['reason'])  # the text itself is in the worker log only
+        self.assertNotIn('/srv/cvengine/private', wpscan_scan.thorough_of(rows)['reason'])
         self.assertEqual((result['blocked'], result['failed']), (1, self.sites - 1))  # each host once: nothing is retried in a loop
         self.assertEqual(self.thorough_state(), 'blocked')
         self.assertEqual(self.thorough_state('rt.test'), 'failed')

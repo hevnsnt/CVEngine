@@ -246,9 +246,9 @@ def nag_snooze_view(request):
         return HttpResponseNotAllowed(['POST'])
     request.session[mfa_nag.SNOOZE_KEY] = True
     target = request.POST.get('next', '')
-    if not url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
-        target = reverse('cve_dashboard')
-    return redirect(target)
+    if url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}, require_https=request.is_secure()):
+        return redirect(target)
+    return redirect(reverse('cve_dashboard'))
 
 
 # --- onboarding link ---------------------------------------------------------------------------------

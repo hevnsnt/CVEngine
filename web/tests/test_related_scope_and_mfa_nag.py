@@ -313,8 +313,11 @@ class MfaNagTests(Tenants):
         client = client_for(self.root)
         self.assertEqual(client.get('/mfa/remind-later/').status_code, 405)
         self.assertIn(self.MARK, self.page(self.root, client=client))
-        response = client.post('/mfa/remind-later/', {'next': 'https://evil.example/'})
-        self.assertRedirects(response, '/cve/', fetch_redirect_response=False)
+        for target in ('https://evil.example/', '//evil.example/', '/\\evil.example/', 'javascript:alert(1)', ''):
+            response = client.post('/mfa/remind-later/', {'next': target})
+            self.assertRedirects(response, '/cve/', fetch_redirect_response=False, msg_prefix=target)
+        response = client.post('/mfa/remind-later/', {'next': '/cve/about/?a=1'})
+        self.assertRedirects(response, '/cve/about/?a=1', fetch_redirect_response=False)
 
     def test_it_never_blocks_anything(self):
         self.assertEqual(client_for(self.root).get('/cve/api/admin/orgs').status_code, 200)

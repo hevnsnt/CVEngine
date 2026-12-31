@@ -1723,7 +1723,7 @@ def wrap_wpscan_runner(project, scan=None, timeout=None, internal=False):
     The project's vulnerability API token travels with the dispatched task for this one run only: ``dispatch_or_none``'s ``redact_target`` scrubs it
     from the stored task once the task is done, failed or expired, so it never sits in the database beyond that. A Sentinel's reported outcome is
     classified by ``cveFeed.wpscan_scan._classify``, so a dispatched site ends up ``NotWordPress``/``Blocked``/a normal report."""
-    from cveFeed.wpscan_scan import _classify
+    from cveFeed.wpscan_scan import Unfinished, _classify
 
     def redact(target):
         return {**target, 'token': '***'} if target.get('token') else target
@@ -1735,7 +1735,7 @@ def wrap_wpscan_runner(project, scan=None, timeout=None, internal=False):
             result = dispatch_or_none(project, 'wpscan', {'url': url, 'token': token}, host=host, ips=[host], scan=scan, timeout=timeout,
                                       internal=True, redact_target=redact)
             if result is None:
-                raise RuntimeError('no Sentinel inside the network ran the WordPress scan (one must declare network:internal and wpscan and cover this project)')
+                raise Unfinished('no Sentinel inside the network ran the WordPress scan (one must declare network:internal and wpscan and cover this project)')
             return _classify(result.get('report'), result.get('returncode', 1), result.get('stderr_tail', ''), token)
         return internal_runner
     if not any_scanner_for(project, 'wpscan'):
@@ -1744,7 +1744,7 @@ def wrap_wpscan_runner(project, scan=None, timeout=None, internal=False):
     def runner(url, token):
         result = dispatch_or_none(project, 'wpscan', {'url': url, 'token': token}, scan=scan, timeout=timeout, redact_target=redact)
         if result is None:  # the task was not finished and the kind may not run here (dispatch_or_none raised already): nothing was read
-            raise RuntimeError('no Sentinel finished the WordPress scan')
+            raise Unfinished('no Sentinel finished the WordPress scan')
         runner.last_sentinel = _sentinel_name(result.agent_id)  # a stage whose every site reads as down names the Sentinel that said so
         return _classify(result.get('report'), result.get('returncode', 1), result.get('stderr_tail', ''), token)
     runner.last_sentinel = ''
@@ -1774,7 +1774,7 @@ def wrap_wpscan_thorough_runner(project, scan=None, timeout_seconds=None):
         result = dispatch_or_none(project, 'wpscan_thorough', target, scan=scan, timeout=seconds + _report_grace(),
                                   redact_target=lambda t: {**t, 'token': '***'} if t.get('token') else t)
         if result is None:  # the task was not finished and the kind may not run here (dispatch_or_none raised already): nothing was read
-            raise RuntimeError('no Sentinel finished the thorough WordPress scan')
+            raise wpscan_scan.Unfinished('no Sentinel finished the thorough WordPress scan')
         return wpscan_scan._classify(result.get('report'), result.get('returncode', 1), result.get('stderr_tail', ''), token)
     return runner
 

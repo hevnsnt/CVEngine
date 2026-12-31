@@ -151,6 +151,13 @@ class ParsingTests(SimpleTestCase):
 		self.assertEqual(set(states.values()), {'open|filtered'})
 		self.assertFalse(answered)
 
+class AddressKeyTests(SimpleTestCase):
+    def test_the_key_of_an_address_never_changes(self):
+        """It is in the name of every stored IPv6 flag: another digest would lose them all."""
+        for spelling in ('2001:db8::1', '2001:DB8:0:0::1', '[2001:db8::1]'):
+            self.assertEqual(udp_scan._addr_digest(spelling), '1eec14053d99b7ebec4e')
+
+
 class FlagTests(SimpleTestCase):
 	def test_the_command_is_slow_and_low_is_the_scanners_business(self):
 		self.assertEqual(udp_scan.ports(), list(udp_scan.DEFAULT_PORTS))  # the sweep's flags (rate, retries, scripts) are the scanner library's
