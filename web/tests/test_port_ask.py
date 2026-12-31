@@ -18,7 +18,6 @@ from tests.test_fullscan import xml
 from tests.test_port_ask_limits import HELD, VERIFY_LIMIT, AskBase, report
 from tests.test_real_ports import Fixture, front_end, quiet, wrapped
 
-DAY = 24 * 3600
 
 
 class LifeBase(AskBase):
@@ -107,15 +106,16 @@ class WholeLifeTests(LifeBase):
         self.assertEqual(ip.ports.filter(state='unproven').count(), 497)
 
     def test_a_service_that_appears_behind_a_set_aside_port_is_found_within_a_week(self):
+        Port.objects.all().delete()  # not the shared hosts: a week passes for them too
         ip, _ = self.discover('front.example.com', '192.0.2.72', {443: 'https', **dict.fromkeys(range(20101, 20201))})
         self.ask_all()
         self.assertEqual(self.open(ip), {443})
         self.net['192.0.2.72'][20150] = 'redis'
         self.asked.clear()
         self.assertEqual(self.ask_all(), 0)  # asked a moment ago
-        for port in ip.ports.all():
-            Port.objects.filter(pk=port.pk).update(extra={**port.extra, 'asked': port.extra['asked'] - port_ask.ASK_AGAIN_DAYS * DAY})
-        self.ask_all()
+        later = timezone.now() + timedelta(days=port_ask.ASK_AGAIN_DAYS, minutes=1)
+        with mock.patch('django.utils.timezone.now', side_effect=lambda: later), self.scanner(self.respond):
+            self.ask_all()
         self.assertEqual((self.open(ip), self.aimed('front.example.com')), ({443, 20150}, {20150}))
         self.assertEqual(sorted(n for _address, ports in self.asked for n in ports), list(range(20101, 20201)))  # each once
 
