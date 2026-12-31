@@ -119,10 +119,14 @@ def stored_technology_name(name):
     return f"{slash[0]}:{slash[1]}" if slash[1] else slash[0]
 
 
+OPEN_VERSION_RE = re.compile(r"\bor (?:later|newer|earlier|older)\b|\d\s+-\s+\d|\d\.X\b", re.IGNORECASE)
+
+
 def stated_version(name, version):
     """``version``, or "" when the name's "/x.y" is the version of a protocol or an API, never of the product
-    (``protocol_versions`` in data/product_aliases.json: Microsoft-HTTPAPI/2.0 is the HTTP Server API's version, not a Windows build)."""
-    return "" if version and _norm(name) in PROTOCOL_VERSION_NAMES else version
+    (``protocol_versions`` in data/product_aliases.json: Microsoft-HTTPAPI/2.0 is the HTTP Server API's version, not a Windows build), or when it is a
+    range nmap could not narrow ("9.6.0 or later", "8.3.0 - 8.3.7", "3.X - 4.X"): read as its first number, a PostgreSQL 16 was matched as 9.6.0."""
+    return "" if version and (OPEN_VERSION_RE.search(version) or _norm(name) in PROTOCOL_VERSION_NAMES) else version
 
 
 # a technology template named for the product ("Nginx version", "Microsoft IIS Detect"): the technology pass drops the word now, rows an

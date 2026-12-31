@@ -1,6 +1,7 @@
 """How the AI investigates a lead: the host's metadata goes into the prompts, version and identity probes are planned and run without an AI, an AI
 closure needs concrete grounds, and nothing a scanned host says is trusted."""
 import json
+from datetime import timedelta
 from unittest import mock
 
 from django.test import SimpleTestCase, TestCase
@@ -376,9 +377,14 @@ class NmapPersistTests(TestCase):
         self.assertEqual(port.tls['subject'], 'commonName=a.example.test')
         self.assertEqual(port.version, '1.24.0')
 
-    def test_a_version_that_stops_being_stated_is_cleared_not_kept(self):
+    def test_a_version_that_stops_being_stated_is_cleared_by_the_second_answer(self):
         self.persist()
-        port = self.persist(version='')  # server_tokens off: same product, no version, no versioned CPE
+        port = self.persist(version='')  # server_tokens off, or one poor answer: the version stands, marked
+        self.assertEqual((port.version, port.extra[port_inventory.OMITTED_KEY]['version']), ('1.24.0', '1.24.0'))
+        port.extra[port_inventory.OMITTED_KEY]['at'] = (timezone.now() - timedelta(hours=21)).isoformat()
+        port.save(update_fields=['extra'])
+        port = self.persist(version='')  # a day later the same: no version, no versioned CPE
+        self.assertEqual(port.extra[port_inventory.EARLIER_KEY]['version'], '1.24.0')
         self.assertEqual((port.product, port.version, port.cpe), ('nginx', '', 'cpe:/a:igor_sysoev:nginx'))  # the old versioned CPE is gone, the new bare one stays
 
     def test_a_flaky_run_with_no_product_keeps_the_last_good_version(self):

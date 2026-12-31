@@ -103,7 +103,9 @@ The probe catalog (`cveFeed/probes.py`) is data: an id, the products it helps wi
 
 **No AI needed.** `plan_for_host` picks the probes for each lead by rule (at most five per host, one web base URL, no nmap probe where a CDN answers). In a validation request the AI may choose among the checks offered and reasons over their results, but a probe is always part of the plan when one applies, and a request ends with "no executable check" only when none does. The plan then says why: a kernel, driver or hardware advisory needs the host inventory reporter, since no network probe can read it. `CVENGINE_PROBE_MAX_HOSTS` (default 60) bounds the hosts probed per scan.
 
-**Parsing.** Versions are read from what a service states and nothing else: `Apache-Coyote/1.1` is a connector's protocol version, not Tomcat's; `Jetty(9.4.51.v20230217)` and every `Name/version` token of an Apache `Server` header are read; a CPE technology (`cpe:/a:apache:http_server:2.4.41`, what Shodan's InternetDB gives bbot) and `Bootstrap:v3.3.7` are normalized to name and version; nmap's `tunnel="ssl"` marks a TLS web service on any port (so port 8444 is asked over HTTPS), its `ssl-cert` output fills the port's TLS facts, and a version that stops being stated (`server_tokens off`) is cleared from the port instead of kept.
+**Which port, and how often.** A web probe asks the web port its lead was seen on, and its reading is stored for that port. When one report names a product twice, the line that states a version is kept. A full nmap version scan that read a product with no version is not repeated for 14 days (`HIDDEN_RETRY_DAYS`), so the five places of a host go to reads that were never made. Where only a header names an edge, the mail and SSH ports of the host are still probed.
+
+**Parsing.** Versions are read from what a service states and nothing else: `Apache-Coyote/1.1` is a connector's protocol version, not Tomcat's; `Jetty(9.4.51.v20230217)` and every `Name/version` token of an Apache `Server` header are read; a CPE technology (`cpe:/a:apache:http_server:2.4.41`, what Shodan's InternetDB gives bbot) and `Bootstrap:v3.3.7` are normalized to name and version; nmap's `tunnel="ssl"` marks a TLS web service on any port (so port 8444 is asked over HTTPS), its `ssl-cert` output fills the port's TLS facts, and a version that stops being stated (`server_tokens off`) is cleared from the port once two answers at least 20 hours apart leave it out. After the first it stands, marked with the date it was read; after the second it stays as history (`earlier`). nmap's own ranges (`9.6.0 or later`, `3.X - 4.X`) are no version to CVE matching and are shown as ranges.
 
 #### Service features of web services
 
@@ -241,6 +243,25 @@ Correlation. A CVE whose affected products name the Java runtime (`java_runtime.
 A runtime CVE is correlated the moment it is ingested, whatever its heat (`tasks.auto_fire_new_cves`), and a CVE update that changes its ranges is correlated again as any CVE is: no manual step. Search hosts by Java with `tech:java` (every host that runs Java: a product that runs on a JVM, from the same list as above, or a runtime read; `java:any` is the same search) and `tech:java@unknown` (one whose runtime version nothing has read: the hosts to ask, or to run the host inventory reporter on; also `java:unknown`), or by the runtime read with `java:` (a line, release, vendor or source: `java:17`, `java:17.0.9`, `java:8u392`, `java:temurin`, `java:jdwp`). `tech:` asks the same of any product ([SEARCH.md](SEARCH.md#what-a-host-runs)); the host payload carries `java_runtimes` (REST and MCP) and the host page lists them under its technologies.
 
 Not read: a TLS fingerprint of Java's own TLS stack (JSSE). No JARM is collected today, and the published JARM values of JDK 11, 17 and 21 defaults could not be sourced reliably enough to tell lines apart, so nothing is inferred from TLS.
+
+### The service record
+
+Every stage writes what it read where it always did, and `cveFeed/service_records.py` puts it side by side: one record per host, address, port and transport with the product, version or range, vendor, CPE, operating system and package build, who read it and when, the raw answer, the other software on the port (`components`), and every other version read for the same product (`conflicts`). It is worked out from the stored rows when it is read and never stored, so it cannot go stale. A version the port states beats an inferred one, then the newest read wins. Shodan and runZero reports are never evidence in it. Readings older than 90 days are left out.
+
+| Outcome | Means |
+| --- | --- |
+| `version` | The service or the application on it states its version |
+| `range` | It states none, and what it serves comes from known releases only (a build table, or nmap's `9.6.0 or later`) |
+| `hidden` | The product is known, it answered every read of the port and states no version |
+| `pending` | The product is known and a read that could tell was not made yet |
+| `edge` | Only a CDN or load balancer answers |
+| `unidentified` | Nothing names the software yet |
+
+Every outcome but `version` carries a reason, and a next check where one could tell. The host page shows the record on each service. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` give the project's measure over distinct address, port and transport.
+
+### Web identity read
+
+The port scan asks an address, so a server that chooses its site by name answers it with a default page or a refused handshake. `cveFeed/web_identity.py` asks every web port of a host (at most eight; only 80 and 443 where an address has more than 50 open ports) by the host's own name, in SNI and `Host`: two GETs, the front page and `/.cvengine-probe/404`, once a week with the version sources. It is a `version_read` entry, so any Sentinel in service can take it. It reads the `Server` and `X-` headers and the signature of the server's own error page. The raw answer is kept (`web-answer`) even when nothing in it names a product. A page's shape names a product and never a version. A product found this way that has a version source of its own is asked the next day instead of a week later.
 
 ### Version sources
 

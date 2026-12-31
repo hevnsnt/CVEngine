@@ -64,6 +64,7 @@ STALE_DAYS = 90                           # a reading not seen again for this lo
 UNKNOWN_CONFIDENCE = 0.4                  # a runtime of unknown version (the correlation floor)
 INFERRED_IN_RANGE_CONFIDENCE = 0.5
 CONFIDENCE_SCORE = {'exact': 0.95, 'inferred': 0.6, 'weak': 0.3}
+EXCHANGE_MAIL = re.compile(r'microsoft exchange.{0,20}\b(?:smtpd|imapd|pop3d|pop3|imap)\b', re.I)  # a mail port of an on-premises Exchange server
 GENERIC_SERVICES = re.compile(r'^(?:|unknown|tcpwrapped|http|https|ssl/http|ssl/https|http-proxy|http-alt|https-alt|ssl/unknown|ssl)$')
 
 
@@ -97,6 +98,9 @@ def wanted(host, products, ports, web_bases, pages=None):
     page's own base, never at a path of its own. At most ``MAX_ENTRIES_PER_HOST``."""
     host = (host or '').strip().lower().rstrip('.')
     tcp = [p for p in ports if (getattr(p, 'protocol', 'tcp') or 'tcp') in ('tcp', '') and (getattr(p, 'state', 'open') or 'open') == 'open']
+    if any(EXCHANGE_MAIL.search(getattr(p, 'product', '') or '') for p in tcp):
+        # Exchange names itself on its mail ports and states its build only on its web ports: the mail port is the lead, a web base is asked
+        products = [*products, ('Microsoft Exchange Server', '')]
     out = []
     for source in catalogue.SOURCES:
         if source.discovered:
@@ -238,7 +242,8 @@ def applies(sub, ports=None):
     """Whether the version source reads apply to ``sub`` (``check_coverage``)."""
     from cveFeed import route_auth
     ports = [p for _a, p in _ports(sub)] if ports is None else ports
-    return bool(wanted(sub.name, host_products(sub, ports), ports, route_auth.web_bases(sub), discovered_pages(sub)))
+    from cveFeed import web_identity
+    return bool(web_identity.bases(sub)) or bool(wanted(sub.name, host_products(sub, ports), ports, route_auth.web_bases(sub), discovered_pages(sub)))
 
 
 # ----------------------------------------------------------------------------- plan
@@ -263,7 +268,7 @@ def plan(project_id, subdomains, unattended=False):
         return {}
     out = {}
     subdomains = list(subdomains)
-    from cveFeed import source_versions
+    from cveFeed import source_versions, web_identity
     source_versions.prefetch(subdomains)  # the hosts' stored readings (Shodan leads among them) in one query, not one per host
     admitted = []
     for sub in subdomains:
@@ -280,12 +285,18 @@ def plan(project_id, subdomains, unattended=False):
     for sub, name in admitted:
         ports = [p for _a, p in _ports(sub)]
         reads = wanted(name, host_products(sub, ports), ports, route_auth.web_bases(sub), pages[sub.pk])
-        if not reads:
+        identity = web_identity.reads(sub)  # every web port by the host's name, whatever product it shows: outside the cap of the products' entries
+        if not reads and not identity:
             continue
         entry = out.setdefault(name, {'subs': [], 'reads': []})
         entry['subs'].append(sub)
+        products = sum(1 for source, _b in entry['reads'] if source.id != web_identity.ID)
         for item in reads:
-            if item not in entry['reads'] and len(entry['reads']) < MAX_ENTRIES_PER_HOST:
+            if item not in entry['reads'] and products < MAX_ENTRIES_PER_HOST:
+                entry['reads'].append(item)
+                products += 1
+        for item in identity:
+            if item not in entry['reads'] and len(entry['reads']) - products < web_identity.MAX_BASES:
                 entry['reads'].append(item)
     return out
 
@@ -503,7 +514,28 @@ def _ask(project, names, found, scan_for, send, summary, send_digest=None, send_
                 summary['exposed'] += exposed
                 if answered and all(row is not None for _s, _b, row in answered):
                     summary['asked'] += 1
+                    # a read that named a product with a version source of its own (a mail port's Exchange, a Tomcat behind an error page): that source is
+                    # asked tomorrow, not in a week
+                    complete = complete and not _warranted_since(project.pk, found[name])
                     ledger.record(SERVICE if complete else FAILED_SERVICE, [name], project.pk, scan_for(name))
+
+
+def _warranted_since(project_id, item):
+    """Whether the products read just now warrant an entry this pass did not ask of the host (``item``: its ``plan`` entry). Reads the host's rows again."""
+    from cveFeed import web_identity
+    from startScan.models import Subdomain
+    asked = {(source.id, base) for source, base in item['reads']}
+    if not any(ident == web_identity.ID for ident, _base in asked):
+        return False
+    rows = Subdomain.objects.filter(pk__in=[sub.pk for sub in item['subs']]).select_related('target_domain', 'scan_history') \
+        .prefetch_related('technologies', 'ip_addresses__ports')
+    try:
+        again = plan(project_id, rows)
+    except Exception:  # noqa: BLE001 - the answers are stored: without this look the entry is asked at the host's next weekly read
+        logger.exception('could not look for new version sources of a host')
+        return False
+    return any((source.id, base) not in asked for entry in again.values() for source, base in entry['reads']
+               if source.id != web_identity.ID and source.task_kind == KIND)
 
 
 # ----------------------------------------------------------------------------- store
@@ -595,7 +627,7 @@ def store_answers(project_id, scan, item, answered):
     """Store what one host's answered read entries say, for every name in ``item['subs']``; file or close the exposures; correlate the host
     again when a reading is new or changed. Returns ``(readings stored, exposures filed, complete)``: ``complete`` is False when an entry's
     answers could not be read (unknown), so the host is asked again after a day."""
-    from cveFeed import probes
+    from cveFeed import probes, web_identity
     stored = exposed = 0
     complete = True
     verdicts = []
@@ -603,7 +635,8 @@ def store_answers(project_id, scan, item, answered):
         answers = row.get('answers') if isinstance(row.get('answers'), list) else []
         verdict = catalogue.read_entry(source, answers) if not row.get('error') else {'state': 'unknown', 'readings': [], 'exposed': None}
         verdict['answers'] = answers
-        complete = complete and verdict['state'] != 'unknown'
+        if source.id != web_identity.ID:  # a web port that answers nothing is a result (the service record says so), not a read to repeat every day
+            complete = complete and verdict['state'] != 'unknown'
         heard = []
         for answer in answers[:len(source.requests)]:  # the headers of the entry's own answers: what the passive readers read anyway
             if isinstance(answer, dict) and isinstance(answer.get('headers'), dict) and not answer.get('error'):
@@ -613,6 +646,12 @@ def store_answers(project_id, scan, item, answered):
         changed = False
         for source, base, verdict, heard in verdicts:
             port = _port_of(base)
+            if source.id == web_identity.ID:
+                if verdict['answers']:
+                    count, moved = web_identity.store(sub, port, verdict['answers'])
+                    stored += count
+                    changed = changed or moved
+                continue
             if verdict['readings'] or heard:
                 count, moved = store_readings(sub, f'{PROBE_PREFIX}{source.id}'[:48], verdict['readings'] + heard, port=port)
                 stored += count

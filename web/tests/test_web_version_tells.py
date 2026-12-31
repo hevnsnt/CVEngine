@@ -161,7 +161,8 @@ class ReadTests(VersionFixture, TestCase):
         with self.scanner({'/server-status?auto': STATUS}):
             result = version_sources.run_for_scan(scan.id)
         self.assertEqual((result['asked'], result['exposed']), (1, 1))
-        self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_rows'])
+        self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_read', 'version_rows'])  # version_read: who answers there
+        self.assertTrue(all('|web-identity|' in e['id'] for t in self.vtasks for e in t['target']['reads']))
         entry, = self.rtasks[0]['target']['reads']
         self.assertEqual([(r['path'], r['read'], r['fields']) for r in entry['requests']], [('/server-status?auto', 'rows', ['ServerVersion'])])
         names = set(scan.subdomain_set.get().technologies.values_list('name', flat=True))

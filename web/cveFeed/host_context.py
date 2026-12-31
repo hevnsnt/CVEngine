@@ -251,6 +251,10 @@ def _matches(sub, names, rows=None):
 PROBE_ORDER = ('-observed_at', '-id')  # a host's probe rows, newest first, in one fixed order for the one-host and the batched read (``_probe_rows``)
 
 
+# the OpenVAS add-on's rows are its own evidence; a web port's raw answer (cveFeed.web_identity) is shown to people, its readings are rows of their own
+NOT_FOR_THE_MODEL = ('openvas', 'web-answer')
+
+
 def _probe_rows(project_id, host):
     # ``-id`` breaks ties of ``observed_at`` (one probe run writes its rows with one time) the way ``_read_together`` does. The two reads must give the
     # same rows in the same order: the order feeds ``signal_digest`` and so a match's signature. When they differed, an answer applied through
@@ -258,7 +262,7 @@ def _probe_rows(project_id, host):
     # asked the same question again, every few minutes, for as long as the ties lasted. Every per-host read here follows its batched twin's order.
     from cveFeed.models import ProbeObservation
     # the virtual host sweep's rows name an address in ``product``: the model is never given an address; the OpenVAS add-on's rows are its own evidence, not version probes
-    return list(ProbeObservation.objects.filter(project_id=project_id, host=host).exclude(kind='vhost').exclude(probe='openvas')
+    return list(ProbeObservation.objects.filter(project_id=project_id, host=host).exclude(kind='vhost').exclude(probe__in=NOT_FOR_THE_MODEL)
                 .order_by(*PROBE_ORDER)[:MAX_PROBES])
 
 
@@ -374,7 +378,7 @@ def _read_together(project_id, subs):
     pre = {host: {'routes': [], 'probes': [], 'labels': [], 'tailscale': None, 'certificates': [], 'inventory': None, 'steps': []} for host in hosts}
     for row in RouteAuth.objects.filter(project_id=project_id, host__in=hosts, path='/', retired_at__isnull=True).order_by('checked_at', 'id'):
         pre[row.host]['routes'].append(row)
-    probes = ProbeObservation.objects.filter(project_id=project_id, host__in=hosts).exclude(kind='vhost').exclude(probe='openvas')
+    probes = ProbeObservation.objects.filter(project_id=project_id, host__in=hosts).exclude(kind='vhost').exclude(probe__in=NOT_FOR_THE_MODEL)
     for row in _top(probes, 'host', PROBE_ORDER, MAX_PROBES):
         pre[row.host]['probes'].append(row)
     for host, label in HostLabel.objects.filter(project_id=project_id, host__in=hosts).order_by('host', 'id').values_list('host', 'label'):

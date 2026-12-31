@@ -589,7 +589,7 @@ def plan_versions(h, ev):
     # (``source_versions.planner_leads``); Shodan's word alone is never a finding
     from cveFeed import source_versions
     products += source_versions.planner_leads(ev.leads.get((h.project_id, h.name), ()), h, ev.now)
-    if not version_sources.wanted(h.name, products, ports, h.web_bases):
+    if not h.web_bases and not version_sources.wanted(h.name, products, ports, h.web_bases):  # a web port is always asked who it is (cveFeed.web_identity)
         return 'no product, platform or port with a known version source (Grafana, Jira, Vault, Docker, Kubernetes, a Prometheus exporter ...)'
     return _targetable(h) or [Unit(h.name, ev.ledger_runs(('version-source', 'version-source-failed'), h.project_id, h.name))]
 

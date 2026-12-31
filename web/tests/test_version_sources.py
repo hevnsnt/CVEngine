@@ -33,6 +33,11 @@ def ok(fields=None, status=200, headers=None, text=None, lines=None, path='/', c
     return out
 
 
+def product_reads(task):
+    """The read entries of a task that a product or a port warranted: every web port is also asked who it is (cveFeed.web_identity)."""
+    return [r for r in task['target']['reads'] if '|vsrc|web-identity|' not in r['id']]
+
+
 def read(source_id, *answers):
     return catalogue.read_entry(catalogue.BY_ID[source_id], list(answers))
 
@@ -348,8 +353,9 @@ class WantedTests(SimpleTestCase):
         self.assertEqual(self.ids(ports=[port(2375, 'http', 'nginx')]), [])
         self.assertEqual(self.ids(ports=[port(9100, 'http')], bases=()), [('prometheus-metrics', 'http://h.rt.test:9100')])
 
-    def test_an_exchange_mail_port_never_warrants_the_web_read(self):
-        self.assertEqual(self.ids([('Microsoft Exchange smtpd', '')], [port(25, 'smtp', 'Microsoft Exchange smtpd')]), [])
+    def test_an_exchange_mail_port_warrants_the_read_of_the_web_port_and_is_never_asked_itself(self):
+        # Exchange states its build only on its web ports, and names itself on its mail ports: 0 of 11 had a version
+        self.assertEqual(self.ids([('Microsoft Exchange smtpd', '')], [port(25, 'smtp', 'Microsoft Exchange smtpd')]), [('exchange-owa', 'https://h.rt.test')])
         self.assertEqual(self.ids([('Microsoft Exchange Server', '')]), [('exchange-owa', 'https://h.rt.test')])
         self.assertEqual(self.ids([('Oracle WebLogic Server', '')], [port(7001, 'http', 'Oracle WebLogic admin httpd')]),
                          [('weblogic-console', 'http://h.rt.test:7001')])
@@ -455,7 +461,7 @@ class ReadTests(VersionFixture, TestCase):
         with self.sentinel({'/api/health': GRAFANA}):
             result = version_sources.run_for_scan(scan.id)
         self.assertEqual(result['asked'], 1)
-        entry, = self.vtasks[0]['target']['reads']
+        entry, = product_reads(self.vtasks[0])
         self.assertEqual((entry['host'], entry['base'], [r['path'] for r in entry['requests']]), ('app.rt.test', 'https://app.rt.test', ['/api/health']))
         from jsonschema import Draft202012Validator
         from agentapi import sentinel_contract
@@ -470,10 +476,10 @@ class ReadTests(VersionFixture, TestCase):
 
     def test_a_host_that_is_not_identified_as_the_product_is_not_asked(self):
         scan = self.host_scan(techs=('nginx:1.24.0',))
-        self.assertEqual(version_sources.candidates(scan), {})
-        with self.sentinel() as fake:
+        self.assertEqual([s.id for s, _b in version_sources.candidates(scan)['app.rt.test']['reads']], ['web-identity'])
+        with self.sentinel():
             version_sources.run_for_scan(scan.id)
-        self.assertEqual(fake.served_kinds(), [])
+        self.assertEqual([t for task in self.vtasks for t in product_reads(task)], [])  # who answers there is asked, no product's own page is
 
     def test_an_open_docker_api_is_a_critical_exposure_closed_by_a_later_complete_read(self):
         scan = self.host_scan(ports=((2375, '', '', ''),), web=False)
@@ -553,7 +559,7 @@ class ReadTests(VersionFixture, TestCase):
         answer = {'status': 401, 'content_type': 'text/plain', 'headers': SHAREPOINT_HEADERS}
         with self.sentinel({'/': answer}):
             self.assertEqual(version_sources.run_for_scan(scan.id)['asked'], 1)
-        entry, = self.vtasks[0]['target']['reads']
+        entry, = product_reads(self.vtasks[0])
         self.assertEqual(entry['requests'][0]['headers'][0], 'microsoftsharepointteamservices')
         row = ProbeObservation.objects.get(host='app.rt.test', probe='vsrc:sharepoint', kind='version')
         self.assertEqual((row.product, row.version, row.evidence['confidence']), ('Microsoft SharePoint Server 2019', '16.0.10417', 'exact'))
@@ -567,7 +573,7 @@ class ReadTests(VersionFixture, TestCase):
                  catalogue.EXCHANGE_EXPORTTOOL: {'status': 200, 'content_type': 'application/x-ms-application', 'headers': {}, 'text': EXPORTTOOL_TEXT}}
         with self.sentinel(table):
             version_sources.run_for_scan(scan.id)
-        entry, = self.vtasks[0]['target']['reads']
+        entry, = product_reads(self.vtasks[0])
         self.assertEqual([r['path'] for r in entry['requests']], [catalogue.EXCHANGE_LOGON, catalogue.EXCHANGE_EXPORTTOOL])
         self.assertIn('Microsoft Exchange Server 2019:15.2.1544.4', set(scan.subdomain_set.get().technologies.values_list('name', flat=True)))
 

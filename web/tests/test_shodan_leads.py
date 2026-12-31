@@ -144,37 +144,40 @@ class LeadsDriveFirstPartyChecksTests(Leads, TestCase):
         self.assertEqual(asked[0][0], 'b.rt.test')
         self.assertEqual(wpscan_scan.candidate_signals(scan, subs), {})  # a lead is no sign of WordPress: nothing is scanned because of it
 
+    def product_reads(self, scan):
+        """What a product warrants: every web port is also asked who it is (cveFeed.web_identity), whatever Shodan says."""
+        return [(s.id, base) for entry in version_sources.candidates(scan).values() for s, base in entry['reads'] if s.id != 'web-identity']
+
     def host_by(self, scan):
         return self.fresh(scan.subdomain_set.get())
 
     def test_a_product_on_a_port_queues_the_existing_version_source_read(self):
         scan = self.host_scan(web=True)
-        self.assertEqual(version_sources.candidates(scan), {})
+        self.assertEqual(self.product_reads(scan), [])
         sub = self.host_by(scan)
         self.shodan(sub, GRAFANA)
-        found = version_sources.candidates(scan)
-        (entry,) = found.values()
-        self.assertEqual([(s.id, base) for s, base in entry['reads']], [('grafana', 'https://app.rt.test')])
+        self.assertEqual(self.product_reads(scan), [('grafana', 'https://app.rt.test')])
 
     def test_no_read_is_queued_on_a_shared_edge_address_or_after_a_first_party_negative(self):
         edge = self.host_scan(address=CLOUDFLARE, web=True)
         self.shodan(self.host_by(edge), GRAFANA)
-        self.assertEqual(version_sources.candidates(edge), {})
+        self.assertEqual(self.product_reads(edge), [])
         ruled = self.host_scan(web=True, ports=((3000, 'http', 'nginx', '1.25.3'),), names=('x.rt.test',), address='203.0.113.9')
         self.shodan(self.host_by(ruled), GRAFANA, port=3000)
-        self.assertEqual(version_sources.candidates(ruled), {})
+        self.assertEqual(self.product_reads(ruled), [])
 
     def test_the_work_planner_sees_the_lead(self):
         sub = self.host_scan(web=True).subdomain_set.get()
         row = self.shodan(sub, GRAFANA)
-        facts = check_coverage.HostFacts('app.rt.test', self.project.pk, addresses=[check_coverage.Addr(self.ADDRESS)], web_bases=['https://app.rt.test'])
+        facts = check_coverage.HostFacts('app.rt.test', self.project.pk, addresses=[check_coverage.Addr(self.ADDRESS)], web_bases=[])
         ev = check_coverage.Evidence()
-        self.assertIsInstance(check_coverage.plan_versions(facts, ev), str)  # no product, no entry
+        self.assertIsInstance(check_coverage.plan_versions(facts, ev), str)  # no product, no web port, no entry
+        facts.web_bases = ['https://app.rt.test']
         ev.leads[(self.project.pk, 'app.rt.test')] = [row]
         units = check_coverage.plan_versions(facts, ev)
         self.assertEqual([u.label for u in units], ['app.rt.test'])
         edge = check_coverage.HostFacts('app.rt.test', self.project.pk, addresses=[check_coverage.Addr(CLOUDFLARE)], web_bases=['https://app.rt.test'])
-        self.assertIsInstance(check_coverage.plan_versions(edge, ev), str)  # a shared edge: Shodan's data is about another site
+        self.assertEqual(source_versions.planner_leads([row], edge), [])  # a shared edge: Shodan's data is about another site
         ev_loaded = check_coverage.Evidence()
         check_coverage._load_leads(ev_loaded, [self.project.pk], {'app.rt.test'})
         self.assertEqual([r.pk for r in ev_loaded.leads[(self.project.pk, 'app.rt.test')]], [row.pk])
