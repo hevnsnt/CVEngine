@@ -100,14 +100,14 @@ When in doubt a finding is undecided. What decides nothing:
 - **A version inside the affected range**, whoever read it. OpenVAS results that read an installed package or the registry are such reads. Only its types `exploit` and `remote_vul` saw the flaw.
 - **A check that did not match.** A miss closes nothing either.
 - **An absence.** A product or a version that is gone closes the match, and the finding says that this rules nothing out. A verdict of the AI is no reading.
-- **A reading of another port, or one older than the match.** A fixed copy on 443 says nothing about the copy on 8443, and a host that also runs a copy with a hidden version stays undecided.
+- **A reading of another address or port, or one older than the match.** A fixed copy on 443 says nothing about the copy on 8443, nor about the one on 443 of a second address, and a host that also runs a copy with a hidden version stays undecided.
 - **A hit on an address the host has left.** The finding says so, and the check is due again at the new address, at most once a day. A miss there takes the old answer away.
 
 The finding lists put proven matches first. Known exploited (KEV) matches nothing has decided and critical scanner findings follow, the hottest first, then the rest by heat. A KEV match with no known version or range is in the default list, not only under Needs review.
 
 For the internet-facing products of the KEV list, a finding says which read can rule the host out, which check can prove the flaw, or why nothing from outside can and what to run on the host: see [Checks from outside that ship with a release](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release).
 
-**What becomes of a check that is missing** (`cveFeed/check_outcome.py`). Every CVE has one of four outcomes. The activity log names it only when it changes:
+**What becomes of a check that is missing** (`cveFeed/check_outcome.py`). Every CVE has one of five outcomes. The activity log names it only when it changes:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -115,15 +115,32 @@ For the internet-facing products of the KEV list, a finding says which read can 
 | `writing` | One is being written or validated, or is next in line. |
 | `cannot` | None can be written, with the reason. |
 | `waits_for_setting` | A check is drafted or could be, and validation of AI-written checks is off. Only a person can turn it on (Settings, AI model). |
+| `held` | The installed check would change something on the host, so it waits for the owner of the server, and no other check exists or is coming. |
 
-**Which template proves the flaw** (`cveFeed/template_proof.py`). A hit is proof only when it is known that nothing but the flaw gives the matched answer. The default is no. It is known in two ways:
+**Which template proves the flaw** (`cveFeed/template_proof.py`). A hit is proof only when it is known that nothing but the flaw gives the matched answer. A template nobody has judged is unknown, not no. What a template shows is known in two ways:
 
 - **A strict rule** over the template's own requests and matchers: every way to match needs an answer only the flaw gives, such as a system file the request asked for, the output of a command it sent, or a digest the server had to work out.
 - **A reviewed list** with one reason per template (`data/template_proof_reviews.json`). An entry holds only for the exact text that was read. Some also name a mark the stored answer has to hold.
 
-`data/template_proof.json` holds the verdict for each of the 595 known exploited templates of the pinned release: 117 are proof and 478 are not. Of those 478, 72 were read one by one and 406 have not been read yet. An AI agent did that reading, from the template texts alone. No person has checked its 116 verdicts, and no template was tried on a device for them. After a new template release run `scripts/refresh_template_proof.py`. It leaves out the review of every text that changed until someone reads it again. The same rule judges AI-written checks. The word of the model that wrote one is not enough.
+The verdict of each of the 595 known exploited templates of the pinned release is in `data/template_proof.json`, and the reviews of the second round, each pinned to the text it was written for (`pins`), are read on top of it from `data/template_proof_reviews.json`. 256 are proof, 76 were read and are not, and 263 are unread. An AI agent did that reading, from the template texts alone. No person has checked its verdicts, and no template was tried on a device for them. After a new template release run `scripts/refresh_template_proof.py`. It leaves out the review of every text that changed until someone reads it again. The same rule judges AI-written checks. The word of the model that wrote one is not enough.
 
-A hit of any other template is recorded as `version_only` (it compared a version) or `presence` (a page or a product is there). It makes no finding, and the match stays open. Confirmations stored before this are corrected once after the update (`recheck_installed_version_hits`). That step leaves alone what a person works and what another check has proven.
+**A hit of an unread template** is not proof by itself, and closes nothing. Its stored answer is judged instead (`answer_shows`). It is proof when it holds what only the flaw gives and the request asked for it: the output of the command that was sent, a system file, or a callback from the host to the unique name in the request. An answer that only repeats the request does not count. Almost half of the unread templates need a callback to match. They stay unread on purpose, because the stored callback is the proof and their HTTP answer is not. With no such answer the finding is filed, stays undecided, and says that nobody has judged this check.
+
+A hit of a template that is known to be no proof is recorded as `version_only` (it compared a version) or `presence` (a page or a product is there). It makes no finding, and the match stays open. Confirmations stored before this are corrected once after the update (`recheck_installed_version_hits`). That step leaves alone the hits of unread templates, what a person works on and what another check has proven.
+
+**Scanner findings follow the same rule** (`proof.finding_shown_q`): Overview, Situations, the emergency rule, reports, exports, the API and MCP all ask it. A sweep hit that only read a version is not Proven anywhere.
+
+**A version that was read is judged by the CVE's own affected entries** (`correlation.judge_version`), every range of them, not only the one the match was made on:
+
+| The version that was read | The finding |
+| --- | --- |
+| Outside every range, on the matched address and port | Ruled out, with the reading stored. |
+| Inside a range | Undecided: the version is known and affected, and the finding says which proof is missing. |
+| Names only a line, such as 1.20, that a range splits | Undecided: the reading cannot be placed. |
+| The CVE names no range for the product | Undecided: the finding says so. |
+| Read on another address or port | Undecided: it is not the matched service. |
+
+When the ranges of a CVE change, the stored readings are judged again, and a ruling that no longer holds is taken back. `judge_version_readings` does it once after the update for what older releases read. It sends nothing to a host.
 
 While that setting is off, auto-fire, validation requests and host reviews ask no model for a check. The Findings and CVE matches pages say so in one line for the project, with the number of drafts and CVEs that wait. The activity log says it once a day per project.
 
@@ -132,7 +149,7 @@ While that setting is off, auto-fire, validation requests and host reviews ask n
 **What is asked before a validation is queued** (`cveFeed/validation_gate.py`):
 
 - The host is in scope, its target is not narrowed to another name, and its bug bounty project has confirmed automated testing.
-- No address of the host is on the organization's do-not-scan list: neither one in the inventory nor one in the newest answer a Sentinel gave for the name. A list that cannot be read holds every host. A person's **Validate now** is refused at once for the same reason.
+- No address the host has now is on the organization's do-not-scan list: neither one in the inventory, from its newest finished scan on, nor one in the newest answer a Sentinel gave for the name. A host that left a listed range is scanned again after the scan that saw it leave. A list that cannot be read holds every host. A person's **Validate now** is refused at once for the same reason.
 - A live Sentinel of the project can run validation checks.
 - When one of these holds a project, the activity log says so once, and the finding page names the reason instead of a validation lane.
 - The checks use the address the host has now, not the one the finding was made on. A host that moved to an address not confirmed yet gets no port check until it is.

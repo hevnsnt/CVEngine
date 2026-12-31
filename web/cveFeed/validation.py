@@ -719,7 +719,7 @@ def subject_for(row, finding, unattended=True):
     if row.kind == 'cve_match':
         ev = finding.evidence or {}
         subject.update(cve_id=finding.cve_entry.cve_id, source=finding.source, ip=ev.get('ip'), port=ev.get('port'),
-                       product=finding.matched_product, matched_version=finding.matched_version, range=ev.get('range') or {},
+                       product=finding.matched_product, matched_version=finding.matched_version, range=ev.get('range') or {}, match=finding,
                        local_component_only=local_component_only(finding.cve_entry), project_id=row.project_id,
                        domain_id=finding.subdomain.target_domain_id if finding.subdomain is not None else None)
         if finding.subdomain is not None:
@@ -1381,23 +1381,25 @@ def interpret(subject, check, result):
     Returns the result, with its status refined. Pure."""
     if result.get('status') != 'observed':
         return result
-    from cveFeed.correlation import PRODUCT_ALIASES, _norm, name_matches_token, range_holds
+    from cveFeed.correlation import range_holds, same_product
     out = dict(result)
     if subject['kind'] == 'cve_match':
         observed = (result.get('observed') or {})
-        product = _norm(subject.get('product') or '', catalogue=True)
-        observed_product = _norm(observed.get('product') or '')
-        # A version belongs to the identified product, never to a sibling or an unidentified banner.
-        same_product = (name_matches_token(observed_product, product)
-                        or product in PRODUCT_ALIASES.get(observed_product, ())
-                        or observed_product in PRODUCT_ALIASES.get(product, ()))
-        if observed.get('version') and same_product:
-            inside = range_holds(observed['version'], subject.get('range') or {})
-            if inside is True:
+        if observed.get('version') and same_product(observed.get('product'), subject.get('product')):
+            if subject.get('match') is not None:  # every affected entry of the CVE is asked, not only the range the match was made on (it may have none)
+                out['read'] = proof.judged(subject['match'], {'product': str(observed['product'])[:120], 'version': str(observed['version'])[:100]})
+                verdict = out['read']['verdict']
+            else:
+                verdict = {True: proof.INSIDE, False: proof.OUTSIDE}.get(range_holds(observed['version'], subject.get('range') or {}), '')
+            if verdict == proof.INSIDE:
                 out.update(status='reaffirmed', summary=result['summary'] + '; that version is inside the affected range')
-            elif inside is False:
+            elif verdict == proof.OUTSIDE:
                 out.update(status='version_changed', summary=result['summary'] + '; that version is outside the affected range'
                            f' (the finding recorded {subject.get("matched_version") or "no version"})')
+            elif verdict == proof.NO_RANGE:
+                out['summary'] = result['summary'] + '; the CVE names no affected range to compare it with'
+            elif verdict == proof.UNPLACED:
+                out['summary'] = result['summary'] + '; the affected range of the CVE cannot place that version'
     elif subject['kind'] == 'route_auth' and (result.get('http') or {}).get('status') is not None:
         status = result['http']['status']
         if 200 <= status < 300:
@@ -1489,7 +1491,9 @@ def apply_validation(row, check, result, now=None, save=True):
         step['not_tested'], step['fault'] = True, 'cvengine' if result.get('ours') else 'check'
     if result.get('read_at'):  # the read another finding of this host made today (``_shared_read``): the time it was really made
         step['ran_at'], step['shared'] = result['read_at'], True
-    if check['kind'] in proof.VERSION_READS and status in ('reaffirmed', 'version_changed'):
+    if isinstance(result.get('read'), dict) and result['read'].get('version'):
+        step['read'] = result['read']  # the version it read, and what the CVE's affected entries say of it (cveFeed.proof.stated)
+    if check['kind'] in proof.VERSION_READS and (status in ('reaffirmed', 'version_changed') or 'read' in step):
         step['ip'] = result.get('ip') or _read_on(row.project_id, check)  # a reading rules a host out only while it has this address
     if check['params'].get('equivalent'):
         step['note'] = 'the check runs in-process; the command shown is the equivalent a person can repeat'

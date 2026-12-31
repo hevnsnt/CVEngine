@@ -1,9 +1,10 @@
-"""Correct the confirmations stored by a check that is not known to show the flaw (cveFeed.template_proof).
+"""Correct the confirmations stored by a check that is known not to show the flaw (cveFeed.template_proof).
 
 Many CVE templates match when a page states a version in the affected range, or when a page of the product is there, and never ask for the flaw. A hit of
 one was recorded as ``template_result='vulnerable'``, which reads as proven. A new hit is recorded as a version or a presence read; this command does the
 same for the matches already stored, by an installed template and by an AI-written one. What decides is what is known of the template and the answer that
-was stored, never its tag alone: a template that shows the flaw keeps its confirmation, unless its answer was kept and lacks the mark that makes it proof.
+was stored: a template that shows the flaw keeps its confirmation, unless its answer was kept whole and lacks the mark that makes it proof. A check nobody
+has judged is unknown, not no, so its confirmation and its finding are left alone, and so is any whose stored answer shows the flaw by itself.
 
 Nothing a person worked is touched: a match with an owner, a comment, a decision or a validation someone asked for stays as it is, and so does a finding.
 A match another check confirmed by itself keeps that proof and its finding (``templategen.version_hit_corrected``). For the rest, the finding that hit
@@ -36,22 +37,26 @@ def _installed(cve_id):
 
 
 def reading(match, installed, project_id):
-    """What the stored confirmation of ``match`` really is: VERSION_ONLY_RESULT, PRESENCE_RESULT, or '' when it stands."""
+    """What the stored confirmation of ``match`` is KNOWN to be: VERSION_ONLY_RESULT, PRESENCE_RESULT, or '' when it stands or when nothing is known."""
     from cveFeed import template_proof, templategen
     from cveFeed.models import GeneratedTemplate
-    kept = (templategen.stored_hit(project_id, match.subdomain.name, match.cve_entry.cve_id, [match.template_id], [match.pk]) or {}).get('response')
+    hit = templategen.stored_hit(project_id, match.subdomain.name, match.cve_entry.cve_id, [match.template_id], [match.pk]) or {}
+    kept = hit.get('response')
+    if template_proof.answer_shows(hit.get('request'), kept, hit.get('interaction')):
+        return ''  # the answer itself shows the flaw, whatever is said of the check
     written = GeneratedTemplate.objects.filter(template_id=match.template_id).exclude(yaml='').order_by('-id').first()
-    if written is not None:
-        shows = templategen.written_evidence(written.yaml)
-        return '' if shows == templategen.BEHAVIOR_EVIDENCE else templategen.UNPROVEN_RESULTS[shows]
+    if written is not None:  # a check nobody judged is unknown, not no: only one that is decided by a version is known to show no flaw
+        return templategen.VERSION_ONLY_RESULT if templategen.written_evidence(written.yaml) == templategen.VERSION_EVIDENCE else ''
     if match.template_id not in installed:
         return ''  # another tester's, or a check that is gone: nothing here can judge it
     known, tagged = installed[match.template_id]
     if known is not None and known['proof']:
-        return templategen.PRESENCE_RESULT if kept and known['must'] and not template_proof.response_shows(known, kept) else ''
-    if known is None and not tagged:
-        return ''  # not on the list and not tagged: its text is not here to judge. ``cveFeed.templategen`` judges its next hit
-    return templategen.VERSION_ONLY_RESULT if tagged else templategen.PRESENCE_RESULT
+        lacks = kept and known['must'] and not template_proof.cut(kept) and not template_proof.response_shows(known, kept)
+        return templategen.PRESENCE_RESULT if lacks else ''
+    if tagged:
+        return templategen.VERSION_ONLY_RESULT
+    # nobody read it, or its text is not here to judge: left alone. ``cveFeed.proof`` says the finding is undecided, and why
+    return '' if known is None or known['basis'] == template_proof.UNREAD else templategen.PRESENCE_RESULT
 
 
 def worked(match, busy):

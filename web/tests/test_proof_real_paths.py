@@ -191,9 +191,9 @@ class Flow(Base):
         sub = self.host('WWW.example.com', '1.18.0', '192.0.2.10')
         self.assertEqual(validation_gate.refusals(self.project.pk, [sub.name]), {})
 
-    def test_i3_a_host_that_left_the_excluded_range_is_held_as_long_as_the_dispatch_guard_holds_it(self):
-        """The rule of the do-not-scan list reads every stored address of a name, those of earlier scans too, and the guard that sends work asks the same
-        rule. A gate that let the host through would queue a job the guard refuses, over and over. Which addresses the rule reads is the owner's choice."""
+    def test_i3_a_host_that_left_the_excluded_range_is_released_by_both_guards_at_once(self):
+        """The gate that queues work and the guard that sends it read one rule: where the host is now, by its newest finished scan. An old scan row no longer
+        holds the host back."""
         from cveFeed import exclusions
         from cveFeed.models import ExcludedAddress
         from startScan.models import ScanHistory, Subdomain
@@ -204,8 +204,8 @@ class Flow(Base):
         self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=timezone.now(), scan_status=2)
         self.host('www.example.com', '1.18.0', '198.51.100.20')
         self.assertEqual(Subdomain.objects.filter(name='www.example.com').count(), 2)
-        self.assertTrue(exclusions.address_refusals(self.project.pk, ['www.example.com']))
-        self.assertEqual(validation_gate.refusals(self.project.pk, ['www.example.com']), {'www.example.com': validation_gate.ADDRESS})
+        self.assertEqual(exclusions.address_refusals(self.project.pk, ['www.example.com']), {})
+        self.assertEqual(validation_gate.refusals(self.project.pk, ['www.example.com']), {})
 
 
 class Upgrade(Base):

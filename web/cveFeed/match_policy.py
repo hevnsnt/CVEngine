@@ -504,20 +504,27 @@ def version_proven_q(prefix=''):
     return hard_evidence_q(prefix) | version_read_from_component_q(prefix)
 
 
+CHECK_NOT_SHOWN = 'a check matched, and its answer is not known to show the flaw on the host as it is now'
+
+
 def proof_of(match):
-    """What proves a CVEMatch's version, in a few words for the heat reason ("version proven: template hit"), or '' when nothing does."""
+    """What proves a CVEMatch's version, in a few words for the heat reason ("version proven: read from the service banner by nmap"), or '' when nothing does. A
+    check that matched is named by what it showed (``cveFeed.proof``): the flaw, or that its answer is not known to show it."""
     evidence = getattr(match, 'evidence', None)
     evidence = evidence if isinstance(evidence, dict) else {}
-    if (getattr(match, 'template_result', '') or '') == 'vulnerable':
-        return 'version proven: template hit'
+    hit, validated = (getattr(match, 'template_result', '') or '') == 'vulnerable', _validation_status(match) == 'hit'
+    if hit or validated:
+        from cveFeed import proof
+        if not getattr(match, 'pk', None) or proof.facet_of(match) == 'proven':
+            return 'version proven: template hit' if hit else 'version proven: a validation check reproduced it'
     if (getattr(match, 'distro_status', '') or '') == 'vulnerable':
         return "version proven: the distribution's tracker lists the package as vulnerable"
     if getattr(match, 'source', '') == 'host' or evidence_flag(evidence, 'host_reported'):
         return "version proven: the host's own inventory report"
     if evidence_flag(evidence, 'runzero'):
         return 'version proven: runZero reports it'
-    if _validation_status(match) == 'hit':
-        return 'version proven: a validation check reproduced it'
+    if hit or validated:
+        return CHECK_NOT_SHOWN
     if ((getattr(match, 'template_result', '') or '') == VERSION_TEMPLATE_RESULT and getattr(match, 'distro_status', '') != 'patched'
             and not evidence_flag(evidence, 'distro')):
         return 'version proven: a version check read it on the host'

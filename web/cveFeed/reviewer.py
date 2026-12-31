@@ -533,13 +533,22 @@ def worked_by_person(kind, finding):
     return kind == 'cve_match' and OnDemandValidation.objects.filter(match_id__in=ids, source='manual').exists()
 
 
+def _shown(kind, finding):
+    """Whether the hit shows the flaw by the one rule every page reads (``cveFeed.proof``). A finding of another kind, or one that is not stored, has no such rule."""
+    from cveFeed import proof as rule
+    if not getattr(finding, 'pk', None):
+        return True
+    return rule.facet_of(finding) == 'proven' if kind == 'cve_match' else rule.finding_shown(finding) if kind == 'nuclei' else True
+
+
 def proof(kind, triage, finding):
     """Why this finding cannot be a false positive in cvENGINE's own eyes, or '': hard evidence about this host."""
     from cveFeed import match_policy
     if triage.retest_state == 'still_reproduces':
         return 'a retest after it was marked fixed reproduced it again'  # reopened by a check that ran: no verdict of the model undoes that
     if triage.validation_status == 'hit':
-        return "one of cvENGINE's own read-only checks reproduced it"
+        return "one of cvENGINE's own read-only checks reproduced it" if _shown(kind, finding) else \
+            "one of cvENGINE's own read-only checks matched it, and nobody has shown that a host without the flaw gives that answer too"
     if kind == 'cve_match':
         if match_policy.has_hard_evidence(finding.source, finding.evidence or {}, finding.template_result or '', finding.distro_status or '',
                                           triage.validation_status):

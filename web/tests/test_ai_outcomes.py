@@ -108,11 +108,12 @@ class DecisionTests(Lab):
         self.assertIsNone(FindingDecision.objects.get(key=ai_outcomes.flaw_key(self.project.pk, self.sub.name, old.cve_entry.cve_id)).decided_at)
         self.assertEqual(ai_outcomes.effectiveness(self.project.pk)['periods'][0]['proven'], 0)
 
-    def test_a_false_positive_the_reviewer_closed_is_a_decision(self):
+    def test_a_false_positive_the_reviewer_closed_is_not_ruled_out(self):
+        """Only a ruling that rests on a reading, or a person's, is a decision: the finding page says Might be affected here (``cveFeed.proof.ruled_q``)."""
         match = self.finding()
         self.settle()
         CVEMatch.objects.filter(pk=match.pk).update(remediation_status='false_positive')
-        self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 1})
+        self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 0})
 
 
 class EffectivenessTests(Lab):

@@ -59,13 +59,12 @@ def _states(project_id):
     from django.db.models import Case, CharField, Q, Value, When
     from cveFeed import proof, templategen
     known = proof.known(_current(project_id))
-    # a finding the AI reviewer closed as a false positive is decided too (``proof.ruled_q`` counts only a person's); one a person closed is the person's
-    false = Q(remediation_status='false_positive')
-    by_person = false & Q(remediation_by__isnull=False)
+    # only a ruling that rests on a reading, or on a person, counts as ruled out (``proof.ruled_q``). What a rule or a model closed is still an open question
+    by_person = Q(remediation_status='false_positive', remediation_by__isnull=False)
     rank, found = {BY_PERSON: 0, RULED_OUT: 1, OPEN: 2, NOT_SHOWN: 3, PROVEN: 4}, {}
     rows = _current(project_id).annotate(decision=Case(
         When(proof.shown_q(known=known), then=Value(PROVEN)), When(by_person, then=Value(BY_PERSON)),
-        When(proof.ruled_q(known=known) | false, then=Value(RULED_OUT)),
+        When(proof.ruled_q(known=known), then=Value(RULED_OUT)),
         When(proof.flagged_q() | Q(template_result__in=sorted(templategen.UNPROVEN_RESULTS.values())), then=Value(NOT_SHOWN)),
         default=Value(OPEN), output_field=CharField()))
     for host, cve_id, state in rows.order_by().values_list('subdomain__name', 'cve_entry__cve_id', 'decision').iterator(chunk_size=5000):

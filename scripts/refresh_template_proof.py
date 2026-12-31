@@ -50,8 +50,11 @@ def main():
             missing.append(path)
             text = None
         row = {'id': entry['id'], 'path': path, 'sha256': entry['sha256'], 'proof': False, 'basis': template_proof.UNREAD, 'why': template_proof.UNREAD_WHY, 'must': ''}
-        old = before.get(path)
-        if review and old and old['basis'] == template_proof.REVIEW and old['sha256'] != entry['sha256'] and not opts.accept_changed:
+        old, pin = before.get(path), reviews['pins'].get(entry['id'])
+        if review and pin and not entry['sha256'].endswith(pin):  # read the new text, then write its pin
+            changed.append(path)
+            review = None
+        elif review and old and old['basis'] == template_proof.REVIEW and old['sha256'] != entry['sha256'] and not opts.accept_changed:
             changed.append(path)
             review = None
         if text is not None and review:

@@ -40,8 +40,16 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **A build keeps its distribution.** `Apache/2.4.41 (Ubuntu)` at the foot of a page is judged by Ubuntu's own fixes, and a Rocky Linux, AlmaLinux, Oracle Linux, Scientific Linux or CloudLinux build by Red Hat's.
 - **An update step that was stopped half way misses no host.** Hosts whose stored text was read just before the stop are matched by the next run.
 - **The service list is quick on large projects.** The API reads the records of one page, not of every service, and raw answers no longer show cookie values.
-- **A template hit is proof only when the template is known to show the flaw.** 117 of the 595 known exploited templates are. A hit of any other one, or of an AI-written check nothing vouches for, is recorded as a version or presence read. Confirmations stored that way are corrected once after the update. The matches stay open, and what a person works on is left alone. ([docs](docs/PIPELINE.md#proven-ruled-out-or-one-missing-fact))
+- **A template hit is proof only when the template is known to show the flaw.** 256 of the 595 known exploited templates are. A hit of one that is known to show only a version or a page, or of an AI-written check nothing vouches for, is recorded as a version or presence read. Confirmations stored that way are corrected once after the update. The matches stay open, and what a person works on is left alone. ([docs](docs/PIPELINE.md#proven-ruled-out-or-one-missing-fact))
 - **An OpenVAS result that compares a package version no longer reads as proven.**
+- **A hit of a check nobody has judged yet is unknown, not wrong.** The update closed such findings as false positives, even when the stored answer was the output of the command that was sent. They stay open now, a new hit files its finding, and the stored answer is judged by itself: command output, a system file, or a callback from the host.
+- **Every page asks the same rule for proof.** Overview, Situations and the emergency rule called a scanner finding proven when its check had only read a version.
+- **A version that was read decides the match.** A known exploited match with no version range stayed undecided after its version was read, and said that the host hides it. The version is now judged by every affected range of the CVE: ruled out, known and affected, or no range named.
+- **A fixed copy on a second address no longer rules out the affected one.**
+- **A host that left a do-not-scan range is scanned again.** Its old address held it back until the old scan was deleted.
+- **Findings an older release closed after one miss open again in steps** of at most 500 a run, the known exploited ones first, with the number in the activity log.
+- **The AI outcome numbers count a match as ruled out only when a reading or a person said so.**
+- **A check that waits for the owner's permission is named as the reason,** not the setting for AI-written checks.
 - **A fixed copy on one port no longer rules out an affected or hidden copy on another**, and a product that is gone no longer reads as ruled out.
 - **A host on the do-not-scan address list is not queued for validation.** The check before the queue compared names only.
 - **Hosts that may not be scanned no longer block the others.** Hosts a rule refuses (outside a bug bounty scope, for example) kept their place at the front of the queue, and enough of them stopped every other automatic assessment of the project.

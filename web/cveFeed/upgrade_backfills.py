@@ -73,6 +73,7 @@ BACKFILLS = (
     'recheck_secrets',                    # stored secrets triaged: restricted and unusable ones closed, every open one's hosts queued for a check
     'backfill_port_texts',                # products and versions in the page titles, headers, greetings and service fingerprints stored ports keep (re-correlated)
     'reopen_missed_checks',               # CVE matches an older release closed because one check missed: a miss rules nothing out, so they open again
+    'judge_version_readings',             # versions earlier validations read, judged against every affected range of the CVE: ruled out, or named as affected
     'close_known_false_positives',        # CVE matches cvENGINE's own rules show are not real (backport, CDN edge banner, not reproduced) close
     'settle_unproven_ports',              # ports that were asked and said nothing, on addresses that accept every connection: no longer services
     'rerate_findings',                    # 1.3.5: rescore hosts for the new heat rules, clear stale fire marks (last: counts everything above)

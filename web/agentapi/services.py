@@ -6275,7 +6275,11 @@ def _how_found_match(m):
         steps.append(_kv('Distribution', label_for(m.distro_status, m.distro_fixed_version, ev.get('distro_fix'))
                          or ', '.join(f'{k} {v}' for k, v in (ev.get('distro') or {}).items() if v)))
     if m.template_result:
-        steps.append(_kv('Template check', f'{m.template_result.replace("_", " ")}' + (f' ({m.template_id})' if m.template_id else '')
+        from cveFeed import proof
+        said = m.template_result.replace('_', ' ')
+        if m.template_result == 'vulnerable' and proof.facet_of(m) != 'proven':
+            said = 'matched, and its answer is not known to show the flaw on the host as it is now'
+        steps.append(_kv('Template check', said + (f' ({m.template_id})' if m.template_id else '')
                          + (f', tested {_iso(m.template_tested_at)}' if m.template_tested_at else '')))
     else:
         steps.append(_kv('Template check', 'not tested'))
