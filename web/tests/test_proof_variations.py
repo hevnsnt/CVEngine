@@ -102,7 +102,7 @@ class PinnedReviews(SimpleTestCase):
                 self.assertEqual(template_id in template_proof.proof_ids(), review['proof'])
                 self.assertNotIn(template_id, template_proof.unread_ids())
         rows = template_proof._data()['templates']
-        self.assertEqual((len(rows), sum(r['proof'] for r in rows), sum(r['basis'] == template_proof.UNREAD for r in rows)), (595, 243, 276))  # docs/PIPELINE.md
+        self.assertEqual((len(rows), sum(r['proof'] for r in rows), sum(r['basis'] == template_proof.UNREAD for r in rows)), (595, 256, 263))  # docs/PIPELINE.md
 
     def test_a_pin_of_another_text_counts_for_nothing(self):
         import tempfile
@@ -236,13 +236,15 @@ class ScannerFindings(Stored):
 
     def test_a_scanner_finding_folded_into_the_issue_of_a_cve_asks_for_no_guide_of_a_match(self):
         proven = next(i for i in template_proof.proof_ids() if i.startswith('CVE-') and i not in template_proof.marks())
-        _m, first = self.stored(proven, 'GET / HTTP/1.1', 'an answer', source='nuclei')
+        m, first = self.stored(proven, 'GET / HTTP/1.1', 'an answer', source='nuclei')
+        CVEMatch.objects.filter(pk=m.pk).update(template_address='192.0.2.10', evidence={**m.evidence, 'result': 'an answer'})
+        self.assertEqual(proof.facet_of(CVEMatch.objects.get(pk=m.pk)), 'proven')
         self.assertTrue(self.proven(first))
         other, _v = self.stored(proven, 'GET / HTTP/1.1', '', host='b.example.com', address='192.0.2.11', source='nuclei')
         other.delete()  # the second host has the scanner finding alone, and its answer was not kept
         with mock.patch('agentapi.services._confirm_guide', return_value=None) as guide:
             issue = next(i for i in report_data.collect(self.project)['issues'] if proven in i['title'])
-        self.assertEqual({m['kind'] for m in issue['members']}, {'cve', 'scanner'})  # precondition: they are one issue
+        self.assertEqual({(m['kind'], m['confirmed']) for m in issue['members']}, {('cve', True), ('scanner', False)})  # precondition: one issue, only the match is confirmed
         self.assertEqual([c.args[0] for c in guide.call_args_list if not isinstance(c.args[0], CVEMatch)], [])
 
     def test_a_validation_hit_of_a_refused_template_is_not_proof(self):
