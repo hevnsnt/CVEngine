@@ -1086,7 +1086,7 @@ def generate_template(cve, project=None, candidate_only=True):
         raise ValueError('an AI template requires independently reviewed positive fixture evidence before installation')
     from django.core.cache import cache
     from agentapi import sentinel_dispatch
-    from cveFeed import activity, ai_jobs
+    from cveFeed import activity, ai_jobs, ai_value
     skip = skip_draft_reason(cve)  # every caller (auto fire, a validation request, a host action) is held to the same rule
     if skip:
         raise TemplateBudgetExceeded(skip)
@@ -1098,9 +1098,9 @@ def generate_template(cve, project=None, candidate_only=True):
         job = ai_jobs.enqueue('template_generation', 'template_generation', system=SYSTEM_PROMPT, parts=prompt_parts(cve_info_for(cve)),
                               options={'redact_reply': False}, context={'cve': cve.pk, 'project': project, 'input_hash': draft_input_hash(cve)},
                               project=project,
-                              dedupe=f'template:{cve.pk}', priority=7)
-        activity.log('write_check', f'Asked the AI reviewer container to write a nuclei check for {cve.cve_id}', project=project,
-                     cve_id=cve.cve_id)
+                              dedupe=f'template:{cve.pk}', priority=ai_value.of_cve(cve.pk, other=7))
+        activity.rollup('write_check', 'asked', {'asked': 1}, lambda t: f'Asked the AI to write {t["asked"]:,} check{"" if t["asked"] == 1 else "s"} in '
+                        f'the last hour; last: {cve.cve_id}', project=project)
         return job
     finally:
         cache.delete(key)

@@ -195,7 +195,7 @@ class ReviewTests(Fixture):
         with mock.patch.object(reviewer, 'WINDOW', 3), CaptureQueriesContext(connection) as queries:
             picked = {pk for pk, _ in reviewer.due(25)}
         self.assertEqual(picked, {Triage.objects.get(match=self.match).pk, Triage.objects.get(hygiene=hygiene).pk})
-        self.assertLessEqual(len(queries), 12)  # three pages of three rows, three queries each, and no query per finding
+        self.assertLessEqual(len(queries), 18)  # three pages of three rows, three queries each, the reads that rank the open set, and no query per finding
 
     def _rescan_copy(self):
         from startScan.models import ScanHistory as Scan
@@ -312,21 +312,24 @@ class ReviewTests(Fixture):
         self.assertEqual(self.verdict(self.packet(), confidence='medium')[1]['outcome'], 'held')
         self.assertEqual(CVEMatch.objects.get(pk=self.match.pk).remediation_status, 'open')
 
-    def test_every_finding_review_writes_one_ai_activity_line_not_only_closures(self):
-        # a verdict that keeps the finding open used to write nothing, so the Overview's AI activity card looked idle while the reviewer worked
+    def test_the_finding_reviews_of_an_hour_are_one_activity_line_with_the_counts(self):
+        # a verdict that keeps the finding open used to write nothing (the reviewer looked idle), then one line a finding (the decisions were lost in it)
         status, data = self.verdict(self.packet(), verdict='true_open', confidence='high', reason_code='plausible_exposure',
                                     note='The version shown is inside the affected range.')
         self.assertEqual((status, data['outcome']), (200, 'recorded'), data)
-        line = AgentActivity.objects.get(detail__finding_id=self.match.pk)
-        self.assertEqual(line.kind, 'confirm')
-        self.assertEqual(line.project_id, self.proj.pk)
-        self.assertEqual(line.message, f'AI reviewer checked cve_match finding #{self.match.pk} on www.example.com: real, kept open')
-        self.assertEqual((line.detail['verdict'], line.detail['outcome']), ('true_open', 'recorded'))
+        line = AgentActivity.objects.get()
+        self.assertEqual((line.kind, line.project_id), ('confirm', self.proj.pk))
+        self.assertEqual(line.message, 'AI reviewer read 1 open finding in the last hour and kept it open: 1 real')
+        HostState.objects.filter(pk=self.state.pk).update(fingerprint='d' * 40)  # a new host state: the finding is due again
+        cache.delete(f'cvengine:reviewer:lease:{Triage.objects.get(match=self.match).pk}')
+        self.assertEqual(self.verdict(self.packet(), verdict='uncertain', confidence='low')[0], 200)
+        line = AgentActivity.objects.get()
+        self.assertEqual(line.message, 'AI reviewer read 2 open findings in the last hour and kept them open: 1 real, 1 undecided')
 
-    def test_a_held_false_positive_says_so_in_its_activity_line_and_a_closure_keeps_its_own(self):
+    def test_a_held_false_positive_is_counted_and_a_closure_keeps_its_own_line(self):
         self.assertEqual(self.verdict(self.packet(), confidence='medium')[1]['outcome'], 'held')
-        line = AgentActivity.objects.get(detail__finding_id=self.match.pk)
-        self.assertTrue(line.message.endswith(': likely a false positive, kept open'), line.message)
+        line = AgentActivity.objects.get()
+        self.assertTrue(line.message.endswith(': 1 likely a false positive'), line.message)
         AgentActivity.objects.all().delete()
         HostState.objects.filter(pk=self.state.pk).update(fingerprint='e' * 40)  # a new host state: the finding is due again
         cache.clear()

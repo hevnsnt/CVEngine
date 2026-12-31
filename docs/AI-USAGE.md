@@ -23,6 +23,34 @@ The AI usage page opens with an **AI pipeline** panel (`cveFeed.pipeline_health`
 
 Three conditions open a notice in the status strip for App Admins, refreshed by the half hourly operations checks and resolved when they stop holding: a bulk AI kind (CVE guidance, check drafts, template choice, host reviews) with no answer for 24 hours while the queue is otherwise served, a Sentinel kind paused after refusals, and a KEV CVE matched to a host with no check 24 hours after the match (a CVE whose record says a version match is its only check, or that is local only, is not counted). They are warnings: never an emergency, and no email.
 
+## Effectiveness
+
+A call is activity. A finding that was open and is now proven or ruled out is a result. The section **What the AI work came to** on this page shows, for each project and for the last 24 hours, 7 days and 30 days (`cveFeed/ai_outcomes.py`):
+
+- the open findings that were **proven** and **ruled out**, and the service versions read for the first time;
+- the AI calls made for the project and their list price, in total and by stage;
+- the **cost per decision**: that price over the findings proven and ruled out;
+- how many **host reviews were asked twice**. The API also gives the reasons, and what was put right without a second call;
+- what the open findings still wait for, by the missing fact.
+
+How it is counted. Once an hour every CVE match that is or was open is compared with how it stood the hour before (`FindingDecision`, one row per finding, so a rescan's copy is the same finding). A proof read again the next day is not a second decision. A match outside the affected range from the start was never an open question and is not counted. A finding decided before the counting began has no date and is in no period, so the first days show few decisions. A call recorded before this version names no project, so older days show fewer calls than were made. Work every project shares, such as the record of a CVE, is not in a project's cost; the settings API lists it apart as `shared_stages`. A model with no price shows tokens and no cost: nothing is guessed.
+
+The same measure is `GET /api/v1/projects/{slug}/ai/effectiveness` and the MCP tool `get_ai_effectiveness`, for any member of the project. The activity feed gets one line per project and hour with what was decided, learned and written, and what is still missing. The finding reviews, the AI steps of validations and the questions for new checks are one line an hour each, with their counts. An error always keeps its own line.
+
+## What the AI works on first
+
+An AI question is worth what its answer can decide (`cveFeed/ai_value.py`). The order is that of the proof queue, and it is the priority of the job, so there is no second queue:
+
+1. a match of a known exploited CVE that nothing has decided
+2. an undecided critical match with a public exploit
+3. what a person asked for and waits for
+4. a draft of a check that needs repair or has not been judged
+5. a CVE with an undecided host and no check
+6. every other question about a finding
+7. background work: host reviews, records of CVEs no host has, names and tags
+
+When 80 percent of the daily AI budget is spent, the last two wait, until 20:00 UTC or the next day. They stay queued and nothing is dropped. Check writing may still use what is left of its own reserve. No limit is raised, and with no daily budget set nothing is held.
+
 ## Cost estimates
 
 An App Admin enters the price for each exact provider and model ID: USD per million input and output tokens, cache rates, an HTTPS source URL, and the date checked. cvENGINE multiplies it by the tokens used to show a **known estimated cost**. Calls without token counts, without a matching price, or with cached tokens but no cache rate count separately as **unknown cost**, so the estimate never pretends to be complete. It is an estimate, not an invoice, and local models still cost the hardware they run on.

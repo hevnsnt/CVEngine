@@ -75,6 +75,21 @@ def review_fingerprint(state, stored=None):
     return fingerprint({k: v for k, v in state.items() if k != 'screenshot'})
 
 
+def facts_fingerprint(state, stored=None):
+    """``review_fingerprint`` without what moves while the host stays the same: which address answered (a CDN rotates them, the ports are what
+    counts, and no address is ever shown to the reviewer) and the clock, a day count or a token in the page title. With the addresses in the key
+    every scan of a host behind a CDN made each of its findings a new question, a billed AI call on unchanged evidence. Ports, services, products,
+    versions, technologies, the HTTP status and the title's words still make a new key. A state that records none of these keeps ``stored``."""
+    from cveFeed.triage import stable_text
+    if not isinstance(state, dict) or not (state.get('ips') or state.get('techs') or state.get('http')):
+        return review_fingerprint(state, stored)
+    ports = {(key, p.get('service') or '', p.get('product') or '', p.get('version') or '')
+             for ip in (state.get('ips') or {}).values() for key, p in ((ip or {}).get('ports') or {}).items()}
+    http = state.get('http') or {}
+    facts = [sorted(ports), sorted(state.get('techs') or []), http.get('status') or 0, stable_text(http.get('title') or '')]
+    return hashlib.sha1(json.dumps(['facts', facts]).encode()).hexdigest()
+
+
 def _port_number(key):
     try:
         return int(str(key).split('/')[0])

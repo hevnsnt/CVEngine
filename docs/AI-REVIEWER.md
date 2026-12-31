@@ -156,8 +156,8 @@ when it lands.
 5. **The server checks and applies it.** A Celery task continues the stage: the stage's own validator checks the reply (`validate_triage`
    for a triage), and the answer is applied exactly as the stage applied it when it asked the model itself, through the same rules
    (`apply_rules`, the version-only ceiling, the heat caps, the tenancy rules on shared answers). A reply the validator rejects goes back to
-   the model once, with why it was rejected and the reply fenced (`finding_triage_repair`); a second rejection, or a provider failure, is
-   handled as a provider error was: the rows go to `error` with a diagnostic and the sweep asks again. Once applied, the job keeps its
+   the model once, with why it was rejected and the reply fenced (`finding_triage_repair`). A provider failure puts the rows in `error` with a
+   diagnostic and the sweep asks again; a second rejection does too, but is not asked again on the same evidence ([Asked once](#asked-once)). Once applied, the job keeps its
    counts and drops its question and answer.
 
 Nothing is lost on the way. A lease that runs out puts the job back in the queue (three times, then it fails and the stage asks again); an
@@ -196,7 +196,7 @@ Settings > AI model: the connection test and the model list (see [Later](#later)
 
 **Validation planning waits; it never waits for ever.** A validation request (Validate now, and the automatic Fire, Smoke and Ice validations)
 that needs the AI's choice of checks queues a `validation_plan` job (one per evidence: a second request for the same evidence waits for the same
-answer, and an answer of the last 24 hours is used again without asking) and goes back to the queue in the state `queued` with
+answer, and an answer to the same question is used again without asking for as long as its job is kept, 30 days) and goes back to the queue in the state `queued` with
 `result.waiting` naming the job. It holds no worker, spends no attempt and runs no check while it waits. The answer, the job's failure or its
 expiry sends the request on (`validation_plan.resume_parked`), and it continues where it stopped: a request that waited for its second plan (the
 choice after the first checks' observations) keeps what its first round did and does not run those checks again. It waits at most ten
@@ -262,19 +262,37 @@ Size of each system prompt, in characters (about 3.5 characters a token), before
 | `rdp_screenshot` | 160 | 554 |
 | `operations_check` (container) | 1179 | 1537 |
 
+## Asked once
+
+The same question on the same evidence is asked once. What counts as the same evidence, by stage:
+
+| Stage | The question is new when | Not a new question |
+| --- | --- | --- |
+| `finding_triage` | the finding's evidence signature changes, or a person asks for a new review | a rescan's copy, a clock, a day count or a token in the evidence, or two answers outside the schema (the row says why; an outage is no answer and is asked again) |
+| `finding_review` | the finding's evidence, or a port, service, version, technology, HTTP status or title of its host changes, or a new note arrives | a new screenshot, another address behind a CDN, a day count in the title |
+| `validation_plan` | the finding's evidence, the CVE, the checks on offer, the host's ports or technologies, or what the first checks saw changes | the daily re-check that saw the same; two answers outside the schema end in the deterministic plan. An answer is used for as long as its job is kept (30 days) |
+| `cve_detection` | what the model is shown about the CVE changes | a change it is never shown, such as a seventh reference. The precondition question is asked once per CVE, for good |
+| `host_review` | the host's services, its open findings or the result of a check changes | a check that is only queued, was held back or could not run; two replies that did not match the schema |
+
+**The first host review call.** Six in ten host reviews used to be asked twice, on the main model. The prompt told the model to use "one of the schema's codes" and Anthropic, OpenAI and OpenRouter are not sent the schema unless structured output is turned on, so the model had to guess the code and the whole answer was refused. The prompt now names every reason code with its meaning and asks for notes shorter than the room they have. Three slips that decide nothing are put right on the server instead of asking again: a note that is too long is cut, an unknown reason code becomes `other`, and a finding that names itself as its duplicate names none. A verdict, a confidence or a ref is never guessed: those still go back once. Every repair is counted with its reason, and every correction too ([AI-USAGE.md](AI-USAGE.md#effectiveness)).
+
 ## Finding review in detail
 
-- **Which findings.** Every finding with a triage record whose remediation status is open or in progress: CVE matches (Fire, Smoke and Ice),
-  scanner findings and hygiene findings. Web routes have no remediation workflow and are left out. Fire comes first, then Smoke, then the rest
+- **Which findings.** Every finding of the current inventory with a triage record whose remediation status is open or in progress: CVE matches (Fire, Smoke and Ice),
+  scanner findings and hygiene findings. A copy a later scan replaced is not read. Web routes have no remediation workflow and are left out. Undecided
+  matches of known exploited CVEs come first, then undecided critical ones with a public exploit ([AI-USAGE.md](AI-USAGE.md#what-the-ai-works-on-first)), then Fire, Smoke and the rest
   (the finding's heat as every list shows it, a heat a person set included: a KEV match or a hot scanner finding before a cold CVE match), then
   CVE matches before the other kinds, newest first. Each project with open findings gets an equal share of every batch, so one large project
   cannot use the whole daily cap while another has work.
 - **The daily cap counts the finding reviewer's own reviews.** `review_daily_max` counts the reviews the finding reviewer wrote today, refusals
   included; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
   up the finding reviewer's day.
-- **Every review shows in the AI activity feed.** A closure and a dispute write their own lines; any other verdict writes one `confirm` line that names the finding, the verdict in a few words and that it was kept open. A host review writes one line per host, not one per finding.
-- **Once per state.** A review is keyed by the finding's evidence key and its host's state (`changes.review_fingerprint`: IPs, ports
-  with service and version, technologies, HTTP status and title, but not the screenshot, which a scan takes again and whose hash moves without
+- **A call always ends in time.** `GET findings/next` reads the open findings of the current scans by their indexes, never every finding ever recorded, and looks at the
+  first 400 and then at most 2,000 more, from where the last call stopped. Building the packets stops after 25 seconds and the rest is handed out by the
+  next call. The container waits 60 seconds.
+- **The reviews of an hour are one line in the AI activity feed.** A closure and a dispute write their own lines; the other verdicts are counted in one `confirm` line per project and hour. A host review writes one line per host, not one per finding.
+- **Once per state.** A review is keyed by the finding's evidence key and the facts of its host (`changes.facts_fingerprint`: ports
+  with service and version, technologies, HTTP status and title, but not the addresses, which a CDN changes at will, and not the screenshot, which a scan takes again and whose hash moves without
   the host changing; a new picture has its own step). The same key is never reviewed twice, and two rows of one finding (a rescan's copy) with
   the same key are handed out once. A new port, a new version, a new HTTP status or title, or new evidence makes a new key, and the finding is
   read again.

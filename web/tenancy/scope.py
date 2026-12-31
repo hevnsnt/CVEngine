@@ -55,6 +55,7 @@ SCOPES = {
     'cveFeed.Triage': 'project_id',
     'cveFeed.HostReview': 'project_id',  # the AI's review of one host (cveFeed.host_review), kept with the project it belongs to
     'cveFeed.FindingReview': 'project_id',  # the AI reviewer's verdicts (cveFeed.reviewer), one project's finding each
+    'cveFeed.FindingDecision': 'project_id',  # when an open finding was proven or ruled out (cveFeed.ai_outcomes)
     'cveFeed.FixRetest': 'project_id',  # one try to re-check a finding marked fixed (cveFeed.fix_retest), kept with the project it belongs to
     'cveFeed.ReportExport': 'project_id',
     'cveFeed.BountyEngagement': 'project_id',

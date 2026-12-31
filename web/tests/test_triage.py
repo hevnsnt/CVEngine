@@ -754,6 +754,8 @@ class SignatureCacheTests(TriageDbBase):
 		self.assertIn('no JSON object', diagnostic['reason'])  # and the diagnostic says why
 		self.assertNotIn('SHOULD-NOT-LEAK', row.reason)
 		self.assertEqual(TriageVerdict.objects.count(), 0)
+		self.assertEqual(self.sweep(self.project.id, provider=self.provider(reply('likely'))), {'rows': 0})  # answered twice, unusably: not asked a third time
+		Triage.objects.update(status='pending', reason='')  # new evidence resets the row (``track``): that is a new question
 		self.assertEqual(self.sweep(self.project.id, provider=self.provider(reply('likely')))['asked'], 1)
 		self.assertTrue(CVEMatch.objects.filter(pk=m.pk).exists())  # never deleted
 

@@ -45,6 +45,7 @@ Paths are relative to `/api/v1/`. `{slug}` is a project slug.
 | scan detail | `GET .../scans/{id}/subdomains`, `endpoints`, `vulnerabilities`, `inventory`, `activity` | `list_scan_subdomains`, `list_scan_endpoints`, `list_scan_vulnerabilities`, `list_scan_inventory`, `get_scan_activity` |
 | inventory | `GET projects/{slug}/hosts` | `list_hosts` |
 | service inventory and version coverage | `GET projects/{slug}/services` (`outcome=version\|range\|hidden\|pending\|edge\|unidentified`, `q`, `page_size=0`: the measure alone) | `list_services` |
+| what the AI work of a project came to, for 1, 7 and 30 days: calls and cost by stage, findings proven and ruled out, cost per decision, host reviews asked twice, and the facts open findings wait for ([AI-USAGE.md](AI-USAGE.md#effectiveness)) | `GET projects/{slug}/ai/effectiveness` | `get_ai_effectiveness` |
 | search | `GET projects/{slug}/search?q=...` (`page_size=0`: the count alone; `facets=none`: no facets) | `search_hosts` |
 | host list file (for a penetration test) | `GET projects/{slug}/hosts/export`, `GET orgs/{org}/hosts/export` (`format=csv\|txt\|cvengine`, `scope=external\|all`, `archived=0\|1`) | `export_hosts` |
 | one host, everything known (ZIP) | `GET projects/{slug}/hosts/{host_id}/export` | `export_host` (the JSON record only) |

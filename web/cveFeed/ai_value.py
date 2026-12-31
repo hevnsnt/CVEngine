@@ -1,0 +1,50 @@
+"""What an AI question is worth, as one small number: the order of the proof queue (``hot_validation.sweep``, ``proof.check_work``) for the AI's work.
+
+There is no second queue. ``AIJob.priority`` is this number, so ``ai_jobs.next_jobs`` hands the questions out in the same order the checks run in:
+
+0. a KEV match nothing has decided yet
+1. an undecided critical match with a public exploit
+2. what a person asked for (they are waiting for it, and it is rare)
+3. a draft of a check that needs repair or has not been judged
+4. a CVE with an undecided host and no check
+5. everything else about a finding (triage and check plans)
+6. and up: background work (host reviews, records for CVEs no host has, names, tags)
+
+The last two give way first when the day's AI budget runs short (``ai_budget.short``): what is held stays queued, and nothing raises a limit.
+"""
+KEV, EXPLOIT, PERSON, REPAIR, GAP, REST, BACKGROUND = 0, 1, 2, 3, 4, 5, 6
+LOW = REST  # this and every higher number waits while the budget is short
+CRITICAL = 9.0
+
+
+def undecided(match, row=None):
+    """Whether nothing has decided the match yet: the Python form of ``hot_validation.undecided_q`` with its triage row."""
+    return (match.template_result != 'vulnerable' and match.ai_verdict != 'not_affected' and match.distro_status != 'patched'
+            and match.remediation_status == 'open' and getattr(row, 'validation_status', '') != 'hit')
+
+
+def of_match(match, row=None):
+    """The worth of a question about one CVE match (its ``cve_entry`` loaded): ``KEV``, ``EXPLOIT`` or ``REST``."""
+    from cveFeed import proof
+    if match is None or not undecided(match, row):
+        return REST
+    return {'kev': KEV, 'exploit': EXPLOIT}.get(proof.urgency(match.cve_entry), REST)
+
+
+def of_cve(cve_id, other=BACKGROUND):
+    """The worth of writing about one CVE (its id in the database): ``GAP`` when a current host has an undecided match of it, else ``other``."""
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.hot_validation import undecided_q
+    from cveFeed.models import CVEMatch
+    waiting = CVEMatch.objects.filter(undecided_q(''), cve_entry_id=cve_id).filter(latest_scan_q('subdomain__')).exists()
+    return GAP if waiting else other
+
+
+def match_expr(prefix='match__'):
+    """The database form of ``of_match`` over Triage rows that have a CVE match."""
+    from django.db.models import Case, IntegerField, Q, Value, When
+    from cveFeed.hot_validation import undecided_q
+    open_question = undecided_q(prefix) & ~Q(validation_status='hit')
+    return Case(When(open_question & Q(**{prefix + 'cve_entry__kev': True}), then=Value(KEV)),
+                When(open_question & Q(**{prefix + 'cve_entry__exploit_db': True, prefix + 'cve_entry__cvss__gte': CRITICAL}), then=Value(EXPLOIT)),
+                default=Value(REST), output_field=IntegerField())

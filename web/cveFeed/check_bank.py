@@ -88,7 +88,7 @@ def line_for(row):
     """One bank line for a record, or ``(None, reason)``: ``stale`` (the CVE changed since the model read it) or ``invalid``."""
     from cveFeed import detection_author
     cve = row.cve_entry
-    if not row.ai_input_hash or row.ai_input_hash != detection_author.input_hash(cve):
+    if not detection_author.same_question(cve, row.ai_input_hash):
         return None, 'stale'
     strategy = strategy_for_bank(row.strategy)
     if strategy is None:

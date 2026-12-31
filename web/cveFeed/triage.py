@@ -2388,7 +2388,28 @@ def _ask(key, group, claim):
                'finding_kind': d['kind'], 'facts': d['facts'], 'rows': [[r.pk, rd['signature']] for r, rd in group], 'asked': asked}
     return ai_jobs.enqueue('triage', 'finding_triage', system=TRIAGE_SYSTEM_PROMPT,
                            parts=triage_parts(d['kind'], d['payload'], d.get('host_context') or None), schema=triage_schema(),
-                           options=TRIAGE_OPTIONS, context=context, project=row.project_id, dedupe=f'triage:{key[0]}:{key[1]}', priority=3)
+                           options=TRIAGE_OPTIONS, context=context, project=row.project_id, dedupe=f'triage:{key[0]}:{key[1]}', priority=_worth(group))
+
+
+def _worth(group, matches=None):
+    """What the answer for one signature group is worth (``ai_value``): the most urgent undecided match in it, or a person's wait for it."""
+    from cveFeed import ai_value
+    from cveFeed.models import CVEMatch
+    ids = [row.match_id for row, _ in group if row.match_id]
+    if matches is None:
+        matches = CVEMatch.objects.select_related('cve_entry').in_bulk(ids)
+    worth = min((ai_value.of_match(matches.get(row.match_id), row) for row, _ in group), default=ai_value.REST)
+    return min(worth, ai_value.PERSON) if any(row.review_nonce for row, _ in group) else worth
+
+
+REFUSED_TWICE = '"category": "schema_invalid"'  # in the diagnostic of a row (``_error_diagnostic``) whose question got two unusable answers
+
+
+def answered_unusably(row):
+    """Whether the model already answered this row's question, twice, outside the schema. The same evidence gets the same question, so it is not
+    asked again: new evidence (``track`` resets the row) or a person's request for a new review (a new signature) asks it. An error of the
+    provider (an outage, a refused key) was no answer and is asked again."""
+    return row.status == 'error' and REFUSED_TWICE in (row.reason or '')
 
 
 # --------------------------------------------------------------------------------------------- the answers (cveFeed.ai_jobs)
@@ -2612,6 +2633,8 @@ def run_triage(pairs, provider=False, scan_id=None):
             row.verdict_id, row.status, row.classification, row.reason = None, 'pending', '', ''
     groups = {}
     for row, d in pairs:
+        if answered_unusably(row):
+            continue
         if row.status != 'triaged' or row.verdict_id is None:
             groups.setdefault((d['kind'], d['signature']), []).append((row, d))
     if not groups:
@@ -2653,7 +2676,8 @@ def run_triage(pairs, provider=False, scan_id=None):
         for key, group in own.items():
             groups.setdefault(key, []).extend(group)
     state = {'provider': False, 'run': 0}
-    for key in sorted(groups, key=lambda k: (groups[k][0][1]['priority'], k[1])):
+    # undecided KEV matches first, then critical ones with an exploit (``ai_value``), then the finding's own priority: a cap cuts off the rest
+    for key in sorted(groups, key=lambda k: (_worth(groups[k], matches), groups[k][0][1]['priority'], k[1])):
         group = groups[key]
         verdict = known.get(key)
         if verdict is None and group[0][1]['facts'].get('version_unknown'):
@@ -2808,7 +2832,7 @@ def backfill(project_id, limit=BACKFILL_LIMIT):
 
 def sweep(project_id=None, provider=False, limit=None):
     """Triage the rows that still wait: pending (over a cap earlier, or new), error (a provider failure) and, when a provider is now
-    configured, not_triaged; oldest first, within the caps. Rows whose evidence changed since are reset by ``track`` first, so they
+    configured, not_triaged; the most valuable first (``ai_value``), then the oldest, within the caps. Rows whose evidence changed since are reset by ``track`` first, so they
     are judged on what they hold now. One ``run_check`` activity line per call (scoped to ``project_id``, or instance-wide when it is
     ``None``) makes this periodic pass visible on the Activity page, settled 'done' with the counts or 'failed' with the reason -
     previously an unhandled exception here only reached the worker log (``cveFeed.tasks.triage_pending``'s own catch-all), invisible
@@ -2821,11 +2845,13 @@ def sweep(project_id=None, provider=False, limit=None):
     if _resolve_provider(provider) is not None:
         wanted.append('not_triaged')
     from django.db.models import Q
-    qs = Triage.objects.filter(Q(status__in=wanted) | Q(verdict__invalid_output=True)).filter(
+    from cveFeed import ai_value
+    qs = Triage.objects.filter(Q(status__in=wanted) | Q(verdict__invalid_output=True)).exclude(status='error', reason__contains=REFUSED_TWICE).filter(
         ~Q(kind='cve_match') | (Q(match__isnull=False) & latest_scan_q('match__subdomain__')))
     if project_id is not None:
         qs = qs.filter(project_id=project_id)
-    rows = list(qs.order_by('updated_at', 'id')[:limit or cap('TRIAGE_MAX_PER_RUN') * 5])
+    # the most valuable first, then the oldest: oldest first alone let thousands of low value findings use up each day's calls
+    rows = list(qs.annotate(worth=ai_value.match_expr()).order_by('worth', 'updated_at', 'id')[:limit or cap('TRIAGE_MAX_PER_RUN') * 5])
     if not rows:
         return {'rows': 0}
     from cveFeed import activity

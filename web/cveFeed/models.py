@@ -1485,12 +1485,34 @@ class AIUsage(models.Model):
     reasoning_tokens = models.PositiveIntegerField(null=True, blank=True)
     finding_kind = models.CharField(max_length=16, blank=True, default='', db_default='')  # a triage call's finding kind (cve_match, nuclei, ...)
     service_tier = models.CharField(max_length=16, blank=True, default='', db_default='')  # the tier the provider billed (flex is half price), '' when not reported
+    # the project the call was made for (cveFeed.ai_outcomes: cost per decision); None for work every project shares (a CVE's record) and for a
+    # call recorded before the column was there
+    project = models.ForeignKey('dashboard.Project', on_delete=models.SET_NULL, null=True, blank=True, related_name='+', db_index=False)
     started_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         indexes = [models.Index(fields=['started_at', 'provider', 'model'], name='aiusage_time_model_idx'),
                    # the AI and your data page groups the last 30 days by stage: with stage in the index that is an index-only scan
-                   models.Index(fields=['started_at', 'stage'], name='aiusage_time_stage_idx')]
+                   models.Index(fields=['started_at', 'stage'], name='aiusage_time_stage_idx'),
+                   models.Index(fields=['project', 'started_at'], name='aiusage_project_time_idx')]
+
+
+class FindingDecision(models.Model):
+    """When a finding that was open was decided (cveFeed.ai_outcomes): one row per ``CVEMatch.finding_key`` that was ever open in a project, so a
+    rescan's new copy is the same row and a proof read again is not a second decision. A match ruled out from the start has no row."""
+
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+", db_index=False)
+    key = models.CharField(max_length=64)
+    state = models.CharField(max_length=10, default="open")  # open | proven | ruled_out
+    decided_at = models.DateTimeField(null=True, blank=True)  # None while open, and for one decided before the counting began
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "key"], name="uniq_findingdecision_project_key")]
+        indexes = [models.Index(fields=["project", "decided_at"], name="findingdecision_at_idx")]
+
+    def __str__(self):
+        return f"{self.key[:12]} {self.state}"
 
 
 class AIJob(models.Model):
@@ -2200,6 +2222,7 @@ class CVEDetection(models.Model):
     ai_problems = models.JSONField(default=list, blank=True)  # what validation dropped from the model's answer, or why the model could not be asked
     ai_failures = models.PositiveSmallIntegerField(default=0, db_default=0)  # failed asks in a row (cveFeed.detection_author.AI_BACKOFF); 0 after an answer
     ai_retry_at = models.DateTimeField(null=True, blank=True)  # the back-off: not asked again before this; None with failures at the limit means given up
+    precond_asked_at = models.DateTimeField(null=True, blank=True)  # when the model was asked for a precondition rule: once per CVE (cveFeed.precond_author)
     ai_input_hash = models.CharField(max_length=16, blank=True, default="", db_default="")  # what the CVE said when the model last read it: a change re-asks
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
