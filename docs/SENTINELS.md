@@ -170,20 +170,25 @@ An automatic scanner run never repeats work a scanner finished in the last 24 ho
 
 | Kind | Unit | The same way means |
 |---|---|---|
-| `nmap`, `naabu`, `nmap_full`, `nmap_udp`, `openvas` | one address | nothing more |
+| `nmap`, `naabu`, `nmap_full`, `nmap_udp` | one address | nothing more |
+| `openvas` | one address and the host name it is scanned for, since its findings are filed under that name | nothing more |
 | `nmap_verify` | one address and port | the same intensity and scripts |
-| `nuclei_light`, `nuclei_targeted`, `nuclei_deep` | one target and the service class of its port | the same tags, severities, excluded tags, template policy and credential setting |
-| `nuclei_validate` | one host | the same template (its SHA-256) |
+| `nuclei_light`, `nuclei_targeted`, `nuclei_deep` | one target, the service class of its port and the addresses its host has now | the same tags, severities, excluded tags, template policy and credential setting |
+| `nuclei_validate` | one host and its addresses | the same template (its SHA-256) |
 | `wpscan`, `wpscan_thorough` | one site | with or without an API token |
 | `testssl`, `waf`, `node2shell` | one endpoint | nothing more |
 
-Time limits, budgets and the size of a chunk are not part of it: a task of ten addresses of which seven were scanned today is sent with the other three. An address scanned for one project counts for the other projects of its organization, which share one port inventory; everything else, and all work inside internal networks, counts per project.
+Time limits, budgets and the size of a chunk are not part of it: a task of ten addresses of which seven were scanned today is sent with the other three. A host that moved to another address is other work. An address scanned for one project counts for the other projects of its organization, which share one port inventory; everything else, and all work inside internal networks, counts per project.
 
-**What still runs on a host scanned today.** The different stages of one assessment, other ports, and a check for another CVE: a CVE published or added to CISA KEV since the last run has a template or tag of its own, so it is other work, and it runs once per CVE and host in 24 hours. Everything a person asks for runs: **Rescan host**, a scan a person starts, **Validate now** and **Retest**. What it finds counts for the automatic runs after it.
+**What still runs on a host scanned today.** The different stages of one assessment, other ports, and a check for another CVE: a CVE published or added to CISA KEV since the last run has a template or tag of its own, so it is other work, and it runs once per CVE and host in 24 hours. Everything a person asks for runs: **Rescan host**, a scan a person starts, **Validate now**, **Retest** and a validation a person starts from the host review; a rescan that had to wait for a scanner is still that person's when it is tried again. What it finds counts for the automatic runs after it.
 
-**What the caller gets.** The stored result of the run that did the work. A stage treats those targets as covered, with the same gaps the run had (a port it could not check is not read as clean). Ports and findings of the earlier run are not written a second time, so something fixed since does not come back. Nothing is marked failed.
+**What the caller gets.** The stored result of the run that did the work. A stage treats those targets as covered, with the same gaps the run had (a port it could not check is not read as clean). Ports and findings of the earlier run that are in the store are not written a second time, so something fixed since does not come back. The technologies and service readings of the light pass are handed over every time, because each scan has host rows of its own, and a project that shares an address with another gets its own SSH, RDP and SMB readings. Nothing is marked failed.
 
-**Work nobody finished.** When no Sentinel took a task, or it failed, the same work rests for 15 minutes before it is sent again, then 30, up to 12 hours; the stage says it is waiting and its targets stay due. The same single check already under way is not started twice.
+**No result is lost.** A finished task says only that a Sentinel answered. A port scan, a template pass or an OpenVAS run counts as stored when its stage says so, after the storing and before the ledger is written. Until then the next run that asks is handed the same result to store: a pass with a failed chunk, a database error or a stop between the report and the storing loses nothing, and only the failed chunk is scanned again. A result nothing asked for within an hour is filed by the 15 minute cleanup. An OpenVAS result that was never imported is scanned again.
+
+**Targets that were not reached.** A target that could not be reached, ended with an error or ran out of time is not done. The next run that asks has it scanned once more the same day; after that it rests for three hours, then six, up to 12, and is read as not reached until then. These second tries are the one case in which an automatic scanner returns to a host within 24 hours.
+
+**Work nobody finished.** When no Sentinel took a task, or it failed, the same work rests for 15 minutes before it is sent again, then 30, up to 12 hours; the stage says it is waiting and its targets stay due. The long rest of work nobody took ends as soon as a Sentinel has a free slot, and so does the rest of a project whose DNS lookups nobody took (only its first ten minutes stand). Work already under way is not sent a second time, for this project or for another of its organization that shares the address: those targets stay due, neither done nor failed, and the rest of the task is sent.
 
 The state is the table `ScannerWork`, one row per unit, read by its unique key; rows untouched for a week are deleted by the weekly cleanup. When the table cannot be read the work is sent.
 

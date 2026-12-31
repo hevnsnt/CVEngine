@@ -194,7 +194,9 @@ def record_reached(service, chunk, project, scan, stream):
     from cveFeed import ledger
     if getattr(stream, 'stored', None):
         stream.stored()  # the caller has stored what the stream yielded (that is when it calls this): the once-a-day guard may count the work as done
-    chunk = [t for t in chunk if t not in getattr(stream, 'waiting', ())]  # the same work is under way elsewhere: neither done nor failed, it stays due
+    waiting = getattr(stream, 'waiting', None)  # the same work is under way elsewhere: neither done nor failed, it stays due
+    if isinstance(waiting, set) and waiting:
+        chunk = [t for t in chunk if t not in waiting]
     # a port the Sentinel only partly checked (``stream.not_checked``: out of time part way, some template runs failed) was not scanned either: it stays due
     rows = [row for row in getattr(stream, 'not_checked', ()) if isinstance(row, dict)]
     # a port of a service no allowlisted template speaks to (postgres, ldap...) was not checked because nothing can check it, not because a check failed: it is

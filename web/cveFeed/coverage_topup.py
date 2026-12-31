@@ -198,10 +198,9 @@ def _queue_due(project, now, places, size, due, source):
             except (ValueError, RuntimeError) as exc:
                 logger.info('could not queue the due hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
                 continue
-            for sub, why in skipped:
-                logger.info('could not queue due host %s of project %s: %s', sub.pk, project.pk, why)
-                if not why.startswith(_NOT_REFUSED):
-                    turned_down[sub.pk] = now + timedelta(seconds=REFUSED_SECONDS)
+            if skipped:
+                logger.info('project %s: the due hosts %s were not queued', project.pk, [sub.pk for sub, _why in skipped])
+            turned_down.update({sub.pk: now + timedelta(seconds=REFUSED_SECONDS) for sub, why in skipped if not why.startswith(_NOT_REFUSED)})
             if jobs:
                 hosts, runs = hosts + len(jobs), runs + 1
         if turned_down:

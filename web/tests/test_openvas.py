@@ -725,6 +725,7 @@ class NoLocalPathTests(Fixture, TestCase):
             self.assertEqual((out['status'], out['via']), ('running', 'sentinel'))  # the slot is free again: the same hosts go to a Sentinel at once
             self.assertFalse(ServiceRun.objects.filter(service=ov.FAILED_SERVICE).exists())  # they stay due, not failed for three days
             OpenvasRun.objects.filter(sentinel_task__isnull=False).update(status='done')
+            SentinelTask.objects.filter(kind='openvas').update(status='done')  # a run that is over has no task under way: the once-a-day guard would wait for it
 
     def test_a_sentinel_run_is_not_touched_by_that_closing(self):
         self.make_sentinel()

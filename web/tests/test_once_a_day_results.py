@@ -63,7 +63,7 @@ class LostResultTests(ResultBase):
             served.append(task['target']['targets'])
             if len(served) == 2:
                 return {'outcome': 'error', 'error': 'nuclei crashed'}
-            return {'outcome': 'done', 'findings': [critical('h0.example.com')] if 'h0.example.com' in task['target']['targets'] else []}
+            return {'outcome': 'done', 'findings': [critical(t) for t in task['target']['targets'] if t == 'h0.example.com']}
         scan1 = self.scan()
         names = self.hosts(scan1, 70)
         with self.fake(kinds=['nuclei_targeted'], responders={'nuclei_targeted': respond}):
@@ -244,7 +244,7 @@ class AsyncLostResultTests(ResultBase):
             served.append(1)
             if len(served) == 2:
                 return {'outcome': 'error', 'error': 'nuclei crashed'}
-            return {'outcome': 'done', 'findings': [critical('h0.example.com')] if 'h0.example.com' in task['target']['targets'] else []}
+            return {'outcome': 'done', 'findings': [critical(t) for t in task['target']['targets'] if t == 'h0.example.com']}
 
         @stage_runs.adapter('test.results')
         def body(context):
@@ -330,7 +330,7 @@ class SameWorkTests(ResultBase):
                 sub.ip_addresses.add(IpAddress.objects.get_or_create(address=address, org=self.org)[0])
                 nuclei_scan.run_light_nuclei(scan.pk, dispatch.wrap_nuclei_stream(scan, 'nuclei_light'), force=True)
         sent = [t['targets'] for t in self.sent('nuclei_light')]
-        self.assertEqual(sum('www.example.com' in t for t in sent), 2, sent)  # and once more at the address it has now is the same work
+        self.assertEqual(sum(t.count('www.example.com') for t in sent), 2, sent)  # and once more at the address it has now is the same work
 
     def openvas(self, name, **task):
         made = once_a_day.plan(self.project, 'openvas', {'hosts': {'192.0.2.10': name}})
