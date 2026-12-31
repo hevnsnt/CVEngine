@@ -6,11 +6,13 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.core.management import call_command
-from django.db.models import Q
+from django.db.models import Q, Value
 from django.test import SimpleTestCase
 from django.utils import timezone
 
-from cveFeed import check_outcome, correlation, emergency_rule, fp_rules, proof, situations, tasks, template_proof, templategen, upgrade_backfills, validation
+from cveFeed import (
+    check_outcome, correlation, emergency_rule, fp_rules, proof, report_csv, report_data, situations, tasks, template_proof, templategen, upgrade_backfills, validation,
+)
 from cveFeed.models import CVEDetection, CVEEntry, CVEMatch, GeneratedTemplate, Triage
 from startScan.models import CveId, IpAddress, Port, Vulnerability, VulnerabilityTags
 from tests.test_proof_path import Base
@@ -82,6 +84,44 @@ class Answers(SimpleTestCase):
         self.assertTrue(template_proof.answer_shows('', '', {'protocol': 'dns'}))
         for nothing in (None, {}, {'protocol': ''}, 'dns'):
             self.assertEqual(template_proof.answer_shows('', '', nothing), '')
+
+
+class PinnedReviews(SimpleTestCase):
+    """The reviews of the second round, each pinned to the text that was read."""
+
+    def test_every_pin_names_a_text_of_the_release_and_a_review(self):
+        reviews = json.loads(template_proof.REVIEWS.read_text(encoding='utf-8'))
+        built = {row['id']: row for row in json.loads(template_proof.DATA.read_text(encoding='utf-8'))['templates']}
+        for template_id, pin in reviews['pins'].items():
+            with self.subTest(template_id):
+                row = built[template_id]
+                self.assertTrue(row['sha256'].endswith(pin))
+                review = reviews['reviews'][row['path']]
+                now = template_proof.installed(row['path'])
+                self.assertEqual((now['proof'], now['basis'], now['why']), (review['proof'], template_proof.REVIEW, review['why']))
+                self.assertEqual(template_id in template_proof.proof_ids(), review['proof'])
+                self.assertNotIn(template_id, template_proof.unread_ids())
+        rows = template_proof._data()['templates']
+        self.assertEqual((len(rows), sum(r['proof'] for r in rows), sum(r['basis'] == template_proof.UNREAD for r in rows)), (595, 243, 276))  # docs/PIPELINE.md
+
+    def test_a_pin_of_another_text_counts_for_nothing(self):
+        import tempfile
+        from pathlib import Path
+        reviews = json.loads(template_proof.REVIEWS.read_text(encoding='utf-8'))
+        reviews['pins']['CVE-2010-1871'] = '0' * 12
+        template_proof._data.cache_clear()
+        self.addCleanup(template_proof._data.cache_clear)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'reviews.json'
+            path.write_text(json.dumps(reviews), encoding='utf-8')
+            with mock.patch.object(template_proof, 'REVIEWS', path):
+                row = next(r for r in template_proof._data()['templates'] if r['id'] == 'CVE-2010-1871')
+        self.assertEqual((row['proof'], row['basis']), (False, template_proof.UNREAD))
+
+    def test_a_template_that_matches_on_a_callback_alone_is_left_to_the_stored_callback(self):
+        """Its answer shows nothing, so the template is no proof by itself: the callback that is stored decides."""
+        for template_id in ('CVE-2016-1555', 'CVE-2020-7796', 'CVE-2021-1498', 'CVE-2021-26855', 'CVE-2022-30525', 'CVE-2024-21893'):
+            self.assertIn(template_id, template_proof.unread_ids())
 
 
 class Stored(Base):
@@ -200,6 +240,9 @@ class ScannerFindings(Stored):
             Triage.objects.create(project=self.project, domain=self.domain, host=v.subdomain.name, kind='nuclei', vulnerability=v, validation_status='hit')
             with self.subTest(cve_id):
                 self.assertEqual(self.proven(v), want)
+                row = Vulnerability.objects.annotate(heat_rank=Value(3), sev=Value(4)).select_related('subdomain', 'target_domain__project').get(pk=v.pk)
+                self.assertEqual(report_data._instance('scanner', row, False)['basis'], 'Confirmed' if want else 'Detected')
+                self.assertEqual(report_csv._entry('scanner', row, '')['Basis'].startswith('Confirmed'), want)
 
     def test_an_openvas_package_result_is_no_proof_on_situations_either(self):
         for n, (qod_type, want) in enumerate((('package', False), ('registry', False), ('remote_active', False), ('exploit', True), ('remote_vul', True))):

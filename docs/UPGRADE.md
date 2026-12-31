@@ -10,6 +10,12 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 ## Unreleased
 
+**CVE matches that one missed check had closed open again, at most 500 a run (`reopen_missed_checks`).** A miss rules nothing out. The known exploited ones open first, the update list goes on with the rest until none is left, and the activity log says the number each time, so the count of open matches can rise in steps. To see the number first: `python3 manage.py reopen_missed_checks`. Another step size: `--apply --limit 100`.
+
+**Versions that validations already read are judged once more (`judge_version_readings`).** Known exploited matches with no version range stayed undecided after their version was read. They are now ruled out by a fixed version of the matched service, or say that the version is known and affected. It sends nothing to a host and closes nothing. To see the numbers first: `python3 manage.py judge_version_readings`.
+
+**A host that left a do-not-scan range is scanned again** after the scan that saw it at its new address. Before, the old address held it back until the old scan was deleted. To keep such a host out, exclude its name.
+
 **Products and versions in stored port text are read (`backfill_port_texts`).** Page titles, `Server` headers, greetings and unmatched service fingerprints that ports already hold become readings. Each host's web server field is filled from the answers stored for its web ports. The hosts that moved are correlated again, with those whose port states only a range of versions. It runs once, by itself, and makes no request. It works in batches and keeps its place: a run stops after 40 minutes, or at a restart, and the next goes on from there. A CVE that affects only part of a port's stated range becomes needs validation. It is not closed. By hand: `python3 manage.py backfill_port_texts [--apply]`. No migration, no new variable.
 
 **Checks that change something on a host no longer run by themselves.** 19 installed templates are held, such as the one for CVE-2024-5910, which resets an administrator password. A pass by tag also leaves out the few templates that share all their tags with a held one. If you want them to run, set `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1`. The list and the numbers are in [CHECK-BANK.md](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release). A server that ran the check for CVE-2024-5910 against an Expedition server before this update may have reset its administrator password: look for a proven CVE-2024-5910 finding and set a new password there.

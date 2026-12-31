@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 DATA = Path(__file__).with_name('data') / 'template_proof.json'
+REVIEWS = DATA.with_name('template_proof_reviews.json')
 RULE, REVIEW, UNREAD = 'rule', 'review', 'unread'
 UNREAD_WHY = 'Nobody has judged this template yet, and its matchers do not show the flaw by themselves.'
 READS_VERSION = 'It only reads a version or a page that names the product.'
@@ -42,7 +43,14 @@ _DIGEST = re.compile(r'\{\{\s*(md5|sha1|sha256)\(\s*["\']?([\w.-]+)["\']?\s*\)\s
 
 @lru_cache(maxsize=1)
 def _data():
-    return json.loads(DATA.read_text(encoding='utf-8'))
+    """The list, with the reviews that carry a pin of their own (``pins`` in ``template_proof_reviews.json``): such a review counts for the exact text it was
+    written for without a new build of the list."""
+    data, reviews = json.loads(DATA.read_text(encoding='utf-8')), json.loads(REVIEWS.read_text(encoding='utf-8'))
+    for row in data['templates']:
+        pin, review = reviews['pins'].get(row['id']), reviews['reviews'].get(row['path'])
+        if row['basis'] == UNREAD and pin and review and row['sha256'].endswith(pin):
+            row.update(proof=review['proof'], basis=REVIEW, why=review['why'], must=review.get('must', ''))
+    return data
 
 
 @lru_cache(maxsize=1)

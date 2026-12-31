@@ -636,6 +636,7 @@ def _instance(kind, obj, everywhere):
     tracking. ``obj`` stays on the row (``_obj``) for the write-up; it is dropped before the data leaves ``collect``."""
     from agentapi import services as svc
     from cveFeed import match_policy
+    from cveFeed import proof as rule
     heat = HEAT_NAMES.get(obj.heat_rank, '')
     host = clean(_host_of(kind, obj), 200)
     detail, cvss, kev, exploit, cve_ids, kev_phrase = '', None, False, False, [], ''
@@ -660,7 +661,7 @@ def _instance(kind, obj, everywhere):
         product_key = clean((obj.matched_product or '').strip(), 80)
     elif kind == 'scanner':
         t = svc._triage_of(obj)
-        confirmed = bool(t and t.validation_status == 'hit')
+        confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(obj)
         basis = 'Confirmed' if confirmed else 'Detected'
         base = SCANNER_LEVELS.get(obj.severity, 'info')
         level = rate('scanner', heat, base, confirmed=confirmed)
