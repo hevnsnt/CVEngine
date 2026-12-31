@@ -93,6 +93,7 @@ ALLOWED = {
         'cveFeed/route_auth.py',
         'cveFeed/runzero_sync.py',
         'cveFeed/service_intel.py',
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/servicefp.py',  # decodes the service fingerprint a Sentinel's port scan stored as a port's banner (its format is the tool's), runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
@@ -172,6 +173,7 @@ ALLOWED = {
         'cveFeed/secret_redaction.py',  # 1.3.2 secret masking (develop): names the tools whose output it masks, runs nothing
         'cveFeed/secrets_catalog.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
         'cveFeed/secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/settings_api.py',  # the setting name of the model for the nuclei tag choice (nuclei_model) and its audit action: names the tool, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/setup_questions.py',  # FA-10: the update question and its note name the tool in words an administrator reads; runs nothing
@@ -238,6 +240,7 @@ ALLOWED = {
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool
         'cveFeed/report_data.py',  # the stage key of the report labels is a data value, runs nothing
         'cveFeed/scan_concurrency.py',  # a comment naming the WPScan sweep among the classic lane's one-at-a-time tasks, runs nothing
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state (the port scan's CPEs and scripts, the TLS audit's banners, the WordPress scan's headers, a discovery's CPEs) and names them as reading sources, runs nothing
@@ -262,6 +265,7 @@ ALLOWED = {
         'cveFeed/match_explain.py',  # explains a match to a person: reads the stored finding source 'testssl' and writes a sentence, runs nothing
         'cveFeed/migrations/0094_testssl_schedule.py',
         'cveFeed/report_data.py',
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state (the port scan's CPEs and scripts, the TLS audit's banners, the WordPress scan's headers, a discovery's CPEs) and names them as reading sources, runs nothing
