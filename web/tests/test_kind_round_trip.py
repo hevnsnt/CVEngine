@@ -11,6 +11,8 @@ place), and the first filing wrote the rows the result names.
 Addresses are documentation ranges only (192.0.2.0/24, 2001:db8::/32) and the names are example names."""
 import json
 from pathlib import Path
+from unittest import mock
+
 from django.apps import apps
 from django.core.cache import cache
 from django.test import override_settings
@@ -61,6 +63,9 @@ def changed(before, after):
 class EveryKindRoundTrip(World):
     def setUp(self):
         super().setUp()
+        switched_on = mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '1'})  # off as shipped: its task is not handed out then
+        switched_on.start()
+        self.addCleanup(switched_on.stop)
         exclusions._bump() if hasattr(exclusions, '_bump') else None
         builtin_kinds = [k for k in contract.KINDS if k not in BUILTIN_DENIED]
         self.fake = FakeScanner(kinds=builtin_kinds, responders={k: self.streamed for k in contract.STREAMED}).start_for(self)

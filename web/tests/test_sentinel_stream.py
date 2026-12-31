@@ -19,6 +19,7 @@ from agentapi import sentinel_dispatch
 from agentapi import sentinel_stream as stream
 from agentapi.models import Agent, SentinelPartial, SentinelTask
 from agentapi.services import ApiError
+from cveFeed import safe_tools
 from cvengine.resources import ScannerUnavailable
 from tests.test_agentapi import call
 from tests.test_sentinel_secret_read import SecretBase
@@ -263,15 +264,15 @@ class TargetTests(StreamBase):
         target = stream.bbot_target(self.da, 'standard', 3600)
         self.assertEqual(list(Draft202012Validator(contract.target_schema('bbot_discovery')).iter_errors(target)), [])
         self.assertEqual((target['presets'], target['require_flags'], target['force']), (['subdomain-enum', 'web', 'web-screenshots'], [], True))
-        self.assertEqual((target['exclude_modules'], target['api_keys'], target['timeout_seconds']), (['trufflehog', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']], False, 3600))
+        self.assertEqual((target['exclude_modules'], target['api_keys'], target['timeout_seconds']), (['trufflehog', 'fingerprintx', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']], False, 3600))
         # trufflehog not allowed: the module is out, the downloaders still feed the inventory
-        self.assertEqual(target['modules'], ['dnsbrute', 'waf_bypass', 'git_clone', 'docker_pull', 'dockerhub', 'fingerprintx'])
+        self.assertEqual(target['modules'], ['dnsbrute', 'waf_bypass', 'git_clone', 'docker_pull', 'dockerhub'])
         self.assertIn('trufflehog', stream.bbot_target(self.da, 'standard', 3600, trufflehog=True)['modules'])
         self.assertEqual(target['scope']['exclusions'], [{'host': 'vpn.a.example', 'subtree': True}])
         self.assertEqual(target['scope']['deny_ranges'], ['10.9.0.0/16'])
         self.assertEqual(stream.bbot_target(self.da, 'passive', 3600)['require_flags'], ['passive'])
-        self.assertEqual(stream.bbot_target(self.da, 'deep', 3600, trufflehog=True)['exclude_modules'], [])
-        self.assertEqual(stream.bbot_target(self.da, 'deep', 3600, trufflehog=True)['modules'], ['waf_bypass', 'trufflehog', 'fingerprintx'])
+        self.assertEqual(stream.bbot_target(self.da, 'deep', 3600, trufflehog=True)['exclude_modules'], ['fingerprintx', *safe_tools.PARAMETER_MODULES])
+        self.assertEqual(stream.bbot_target(self.da, 'deep', 3600, trufflehog=True)['modules'], ['waf_bypass', 'trufflehog'])
 
 
 @override_settings(MEDIA_ROOT=tempfile.mkdtemp(prefix='bbot-stream-'))

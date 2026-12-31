@@ -108,7 +108,7 @@ class ChangedHostTests(Aged):
 
     def test_the_node2shell_check(self):
         def run(scan, sub, **kw):
-            with mock.patch('cveFeed.node2shell_scan.enabled', return_value=True), mock.patch('cveFeed.node2shell_scan.node_sites', return_value=[(sub, f'https://{HOST}')]):
+            with mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '1'}), mock.patch('cveFeed.node2shell_scan.node_sites', return_value=[(sub, f'https://{HOST}')]):
                 node2shell_scan.run_for_scan(scan.pk, **kw)
         self.check('node2shell', run, node2shell_scan.SERVICE, HOST, weekly=False)
 

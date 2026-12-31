@@ -26,7 +26,7 @@ from cveFeed.models import HostAssessment, HostState, OpenvasRun, ServiceRun
 from dashboard.models import Project
 from startScan.models import Subdomain
 from tests.test_openvas import Fixture
-from tests.test_sentinel_dispatch import DispatchBase, _answer_queued_task
+from tests.test_sentinel_dispatch import CURRENT_CONTRACT, DispatchBase, _answer_queued_task
 from tests.test_sentinels import SentinelBase, register_sentinel
 
 
@@ -45,8 +45,10 @@ class LightNucleiPolicyTests(DispatchBase):
         from dashboard.models import ScanPolicy
         ScanPolicy.objects.create(allow_credential_checks=False)  # these tests start with credential checks off (on by default since dashboard 0042)
 
-    def dispatched(self, kind, **kwargs):
-        self.make_sentinel([kind])
+    def dispatched(self, kind, contract=CURRENT_CONTRACT, **kwargs):
+        agent = self.make_sentinel([kind])
+        agent.info = {**agent.info, 'contract_version': contract}
+        agent.save(update_fields=['info'])
         stream = dispatch.wrap_nuclei_stream(self.scan, kind, timeout=5)
         with mock.patch('agentapi.sentinel_dispatch.time.sleep', side_effect=_answer_queued_task({'outcome': 'done', 'findings': []})):
             list(stream(_targets_file('www.example.test'), **kwargs))
@@ -76,7 +78,7 @@ class LightNucleiPolicyTests(DispatchBase):
     def test_every_nuclei_task_carries_the_servers_excluded_tags_and_template_policy(self):
         with mock.patch('cveFeed.validation.all_templates_allowed', return_value=False):
             for kind in ('nuclei_light', 'nuclei_targeted'):
-                target = self.dispatched(kind)
+                target = self.dispatched(kind, contract=15)  # one that cannot be given the judged set (tests.test_held_templates has the newer one)
                 self.assertEqual(target['etags'], ['dos', 'default-login', 'bruteforce'], kind)  # the tags no run runs: dos always, the credential tags unless a person allowed them
                 self.assertEqual(target['template_policy'], {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': 'index'}, kind)  # the Sentinel builds the set from the template index
 
@@ -554,6 +556,7 @@ class OpenvasQueuedTaskTests(Fixture, TestCase):
         user = User.objects.create_user('sentinel-owner-q', password='x')
         token, _raw = create_token(user, 'sentinel-token-q')
         return Agent.objects.create(token=token, name='gvm-queued', kind='scanner', status='active', capabilities=['openvas'], last_seen=timezone.now(),
+                                    info={'contract_version': CURRENT_CONTRACT},
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []})
 
     def dispatched(self):

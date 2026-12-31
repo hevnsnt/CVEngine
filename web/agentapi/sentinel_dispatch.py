@@ -356,6 +356,9 @@ class _Dispatch:
         self.plan = once_a_day.plan(project, kind, target, ips, scan=scan, created_by=created_by, internal=internal, secret_ref=secret_ref,
                                     free=capacity.get('state') == 'free')
         target, ips = self.plan.target, self.plan.ips
+        from cveFeed import safe_tools
+        if isinstance(target, dict):
+            target = {**target, **safe_tools.task_options(kind)}  # nothing as shipped: only what the owner of the server switched on
         self.reused, self.again, self.waiting = self.plan.reused, self.plan.again, self.plan.waiting
         self.answered = self.plan.nothing_to_send  # no task is made: a stored result answers it, or it must wait
         self.project, self.kind, self.scan, self.internal = project, kind, scan, internal

@@ -21,7 +21,7 @@ from cveFeed.models import CVEEntry, CVEMatch, OpenvasOrg, OpenvasProject, Openv
 from dashboard.models import AuditLog, Org, OrgMembership, Project
 from startScan.models import ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
-from tests.fake_scanner import LocalFallback, assert_ran_nowhere_locally
+from tests.fake_scanner import LocalFallback, assert_ran_nowhere_locally, current_contract
 from tests.test_route_auth import RouteFixture
 from tests.test_settings import send
 from tests.test_tenancy import client_for
@@ -121,7 +121,7 @@ class Fixture(RouteFixture):
             token, _raw = create_token(user, f'sentinel-token-ov-{Agent.objects.count()}')
             agent = Agent.objects.create(token=token, name=f'gvm-sentinel-{Agent.objects.count()}', kind='scanner', status='active',
                                          scope={'orgs': [], 'projects': [self.project.slug] if scope_project else [], 'hosts': []},
-                                         capabilities=list(capabilities), last_seen=timezone.now())
+                                         capabilities=list(capabilities), last_seen=timezone.now(), info={'contract_version': current_contract()})
             if capabilities == ('openvas',) and scope_project:
                 self._sentinel = agent
             return agent
@@ -298,7 +298,7 @@ class SweepTests(Fixture, TestCase):
         task = run.sentinel_task
         self.assertEqual((task.kind, task.project_id, task.status), ('openvas', self.project.id, 'queued'))
         self.assertEqual(set(task.target['hosts']), {'93.184.216.5', '93.184.216.6'})  # numeric addresses only, never a name
-        self.assertEqual(task.target['excluded_families'], ['Denial of Service', 'Brute force attacks'])
+        self.assertEqual(task.target['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts'])
         self.assertEqual(task.target['preferences'], {'max_checks': '4', 'max_hosts': '1'})
         self.assertEqual((run.status, run.project_id), ('running', self.project.id))
         self.assertEqual(run.hosts, {'93.184.216.5': 'www.rt.test', '93.184.216.6': 'api.rt.test'})
@@ -571,7 +571,7 @@ class SentinelDispatchTests(Fixture, TestCase):
         self.assertEqual(task.kind, 'openvas')
         self.assertEqual(task.project_id, self.project.id)
         self.assertEqual(set(run.hosts.values()), {'www.rt.test', 'api.rt.test'})
-        self.assertEqual(task.target['excluded_families'], list(ov.EXCLUDED_FAMILIES))
+        self.assertEqual(task.target['excluded_families'], ov.excluded_families())
         self.assertEqual(task.target['max_hours'], ov.budget_hours(2))
         self.assertEqual(sorted(task.target['hosts'].values()), ['api.rt.test', 'www.rt.test'])
 
@@ -822,7 +822,7 @@ class SettingsApiTests(Fixture, TestCase):
         for gone in ('sentinel_only', 'password_set', 'username', 'transport', 'state'):  # a local engine this server no longer has: nothing to show
             self.assertNotIn(gone, data)
         self.assertEqual(data['floor']['confirmed_qod'], 95)
-        self.assertEqual(data['floor']['excluded_families'], ['Denial of Service', 'Brute force attacks'])
+        self.assertEqual(data['floor']['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts'])
         self.assertIn(self.pid, [p['id'] for p in data['projects']])
 
 
@@ -1135,7 +1135,7 @@ class InternalNetworkTests(Fixture, TestCase):
         token, _raw = create_token(user, f'ov-token-{"-".join(capabilities)}')
         return Agent.objects.create(token=token, name='-'.join(capabilities), kind='scanner', status='active',
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    capabilities=list(capabilities), last_seen=timezone.now(),
+                                    capabilities=list(capabilities), last_seen=timezone.now(), info={'contract_version': current_contract()},
                                     network='internal' if 'network:internal' in capabilities else 'external')  # the server grants it, a Sentinel only claims it
 
     def test_the_internal_batch_holds_only_the_declared_internal_targets(self):
@@ -1500,7 +1500,7 @@ class SentinelViewTests(Fixture, TestCase):
     def agent(self, name, capabilities, info=None, status='active', seen=True):
         token, _raw = create_token(self.owner, f'tok-{name}')
         return Agent.objects.create(token=token, name=name, kind='scanner', status=status, scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    capabilities=capabilities, info=info or {}, last_seen=timezone.now() if seen else None)
+                                    capabilities=capabilities, info={'contract_version': current_contract(), **(info or {})}, last_seen=timezone.now() if seen else None)
 
     def page(self):
         r = client_for(self.root).get('/cve/api/settings/openvas')

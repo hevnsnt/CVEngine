@@ -43,8 +43,8 @@ def _answer_queued_task(result, status='done'):
     return fake_sleep
 
 
-from cvengine_scanner import contract as _contract  # noqa: E402
-CURRENT_CONTRACT = _contract.version()  # what a current Sentinel declares: nuclei work needs 11 or later (the template index)
+from tests.fake_scanner import current_contract  # noqa: E402
+CURRENT_CONTRACT = current_contract()  # what a current Sentinel declares: nuclei work needs 11 or later (the template index), WPScan and SSH work 16
 
 
 class DispatchBase(TestCase):

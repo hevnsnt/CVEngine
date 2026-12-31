@@ -1127,12 +1127,14 @@ const surfaceCard = (h, openServices) => {
 const coverageLine = (c) => {
   if (!c) return "";
   if (c.paused) return `no checks apply while the host is ${c.paused}`;
-  if (!c.applicable) return "no check applies yet";
+  const off = (c.checks || []).filter((x) => x.state === "off").map((x) => x.label);  // applies, and is off as shipped because it can harm a host
+  const notRun = off.length ? `; not tested, off by default: ${off.join(", ")}` : "";
+  if (!c.applicable) return `no check applies yet${notRun}`;
   const due = (c.checks || []).filter((x) => x.state === "due").map((x) => x.label);
   const shown = due.slice(0, 4).join(", ") + (due.length > 4 ? ` and ${due.length - 4} more` : "");
   const none = (c.no_check || []).map((x) => x.port);
   const noCheck = none.length ? `; no check exists for the service on port${none.length > 1 ? "s" : ""} ${none.slice(0, 6).join(", ")}${none.length > 6 ? ` and ${none.length - 6} more` : ""}` : "";
-  return `${c.done} of ${c.applicable} applicable checks done` + (due.length ? `; due: ${shown}` : "") + noCheck;
+  return `${c.done} of ${c.applicable} applicable checks done` + (due.length ? `; due: ${shown}` : "") + notRun + noCheck;
 };
 // "Attribution" (cveFeed.attribution): how sure cvENGINE is the name is the organization's own, the flags, and the first signals behind it.
 const ATTRIBUTION_FLAGS = { shared_cdn: "shared CDN", third_party_saas: "third-party service", ip_reassigned: "address may have been reassigned",

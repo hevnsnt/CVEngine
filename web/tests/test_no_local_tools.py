@@ -94,6 +94,7 @@ ALLOWED = {
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
         'cveFeed/route_auth.py',
         'cveFeed/runzero_sync.py',
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/service_intel.py',
         'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/service_signatures.py',  # signatures over text a port scan already stored (titles, greetings, fingerprints): names the scan as their source, runs nothing
@@ -177,6 +178,7 @@ ALLOWED = {
         'cveFeed/report_data.py',
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
         'cveFeed/reviewer.py',  # AI reviewer: names nuclei as a finding kind and the template refresh task, runs nothing
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/safeyaml.py',
         'cveFeed/secret_redaction.py',  # 1.3.2 secret masking (develop): names the tools whose output it masks, runs nothing
         'cveFeed/secrets_catalog.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
@@ -251,6 +253,7 @@ ALLOWED = {
         'cveFeed/management/commands/close_fixed_findings.py',  # reads stored probe rows by source, runs nothing
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool
         'cveFeed/report_data.py',  # the stage key of the report labels is a data value, runs nothing
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/scan_concurrency.py',  # a comment naming the WPScan sweep among the classic lane's one-at-a-time tasks, runs nothing
         'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
@@ -315,6 +318,7 @@ ALLOWED = {
         'cveFeed/report_data.py',  # 1.4 T8: report labels for the ledger keys 'bbot' and 'bbot-deep' (data values), runs nothing
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
         'cveFeed/reviewer.py',  # AI reviewer: names bbot as a finding kind to review, runs nothing
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/secrets_catalog.py',  # 1.4 secrets inventory: names the bbot findings it files and masks (rule ids, the finding's source), runs nothing
         'cveFeed/secrets_inventory.py',  # 1.4 secrets inventory: names the bbot findings it files and masks (rule ids, the finding's source), runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing

@@ -21,7 +21,7 @@ from agentapi.models import Agent, SentinelDefaults, SentinelTask
 from agentapi.services import ApiError, Ctx
 from dashboard.models import AuditLog, ProjectMembership
 from cvengine import resources
-from tests.fake_scanner import FakeScanner, LocalFallback
+from tests.fake_scanner import FakeScanner, LocalFallback, current_contract
 from tests.test_agentapi import call, tool_call
 from tests.test_openvas import Fixture as OpenvasFixture
 from tests.test_sentinel_dispatch import DispatchBase
@@ -50,7 +50,7 @@ class PolicyBase(DispatchBase):
         ProjectMembership.objects.create(user=user, project=self.project, role='user')  # what lets its scope reach the project
         return Agent.objects.create(token=token, name=name, kind='scanner', status='active', capabilities=list(caps), last_seen=timezone.now(),
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    info={'contract_version': sentinel_contract.version()}, **fields)
+                                    info={'contract_version': current_contract()}, **fields)
 
     def manage(self, agent, settings):
         agent.refresh_from_db()

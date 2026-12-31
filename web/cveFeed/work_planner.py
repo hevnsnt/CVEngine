@@ -219,7 +219,7 @@ def build_census(now=None):
                 by_id = {c['id']: c for c in result['checks']}
                 for kind, spec in want.items():
                     check = by_id.get(spec.check_id)
-                    if check is None or check['state'] == 'not_applicable':
+                    if check is None or check['state'] in ('not_applicable', 'off'):
                         continue
                     bucket = entry['kinds'][kind]
                     if kind == 'ssh_probe':

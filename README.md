@@ -191,7 +191,7 @@ cvENGINE runs the best open-source security tools. The scanner image pins each t
 | **Inventory and fingerprinting** | [naabu](https://github.com/projectdiscovery/naabu) | A sweep of all 65,535 TCP ports of each address |
 | | [Nmap](https://nmap.org) | Service, version and OS fingerprints, reviewed scripts, and a slow UDP exposure scan |
 | | [Nuclei](https://github.com/projectdiscovery/nuclei) | A technology pass that names what each web host runs |
-| | [fingerprintx](https://github.com/praetorian-inc/fingerprintx) | Names the service on ports that are not web ports, run inside bbot |
+| | [fingerprintx](https://github.com/praetorian-inc/fingerprintx) | Names the service on ports that are not web ports, run inside bbot (off by default) |
 | | [wafw00f](https://github.com/EnableSecurity/wafw00f) | Names the web application firewall in front of a site |
 | | [Playwright](https://playwright.dev) with headless Chromium | Screenshots of every web page a host serves |
 | | [gowitness](https://github.com/sensepost/gowitness) | Front-page screenshots during discovery, installed by bbot |
@@ -202,7 +202,7 @@ cvENGINE runs the best open-source security tools. The scanner image pins each t
 | | [Kingfisher](https://github.com/mongodb/kingfisher) | API keys, tokens and private keys your pages and scripts serve, each checked live with its provider's read-only validator and kept in a Secrets inventory |
 | | [TruffleHog](https://github.com/trufflesecurity/trufflehog) | Secrets in the code repositories and images discovery downloads, run inside bbot |
 | | [sshamble](https://github.com/runZeroInc/sshamble) | SSH handshake and host keys, checked against the [badkeys](https://badkeys.info) blocklist, and the pre-login authentication bypass checks; it never sends a credential of yours |
-| | [node2shell detector](https://github.com/assetnote/node2shell-scanner) | Assetnote's read-only check for CVE-2026-111497 on fingerprinted runtimes |
+| | [node2shell detector](https://github.com/assetnote/node2shell-scanner) | Assetnote's active test for CVE-2026-111497 on fingerprinted runtimes (off by default: it can crash a host that has the flaw) |
 | | cvENGINE's own checks | Exposed databases, public and dangling cloud storage (S3, Google Cloud Storage, Azure Blob), web routes and their sign-in state, version probes, and DNS and email hygiene based on [MailFail](https://github.com/ACK-J/MailFail) |
 | **Exploitation intelligence** | [cve.now](https://cve.now), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [ENISA EUVD](https://euvd.enisa.europa.eu/), [VulnCheck KEV](https://vulncheck.com), [FIRST EPSS](https://www.first.org/epss/), [Exploit-DB](https://gitlab.com/exploit-database/exploitdb), [Metasploit](https://github.com/rapid7/metasploit-framework), [tl;drCVE](https://tldrcve.com) (CC BY 4.0), [CVE List V5](https://github.com/CVEProject/cvelistV5), [OSV](https://osv.dev), [Debian security tracker](https://security-tracker.debian.org), [Red Hat Security Data](https://access.redhat.com/security/data) | Which CVEs are exploited today, and which fixes a distribution backported |
 | **Optional add-ons** | [OpenVAS](https://greenbone.github.io/docs/latest/) (Greenbone Community Edition) | A second network vulnerability scanner on a Sentinel, for your hottest hosts. Off by default ([OpenVAS](docs/OPENVAS.md)) |
