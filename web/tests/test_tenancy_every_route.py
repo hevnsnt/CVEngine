@@ -206,6 +206,9 @@ class EveryRouteTenancyTests(TestCase):
 		from agentapi import agent_broker, sentinel_broker
 		agent_broker.reap_expired()
 		sentinel_broker.reap_expired()  # every broker call sweeps expired leases instance wide: done here, so the calls below start from a swept table
+		# the fixture's queued tasks have random ages: one that reached its time limit during the calls below was swept too and read as a change by the attacker
+		from agentapi.models import SentinelTask
+		SentinelTask._base_manager.filter(status='queued').update(created_at=timezone.now())
 
 	@classmethod
 	def _victim(cls):
