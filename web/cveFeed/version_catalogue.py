@@ -134,7 +134,13 @@ class Source:
 # ----------------------------------------------------------------------------- reading helpers
 
 def reading(component, label, version, kind='product', confidence='exact', line_only=False, evidence='', url='', source=''):
+    from cveFeed import version_spans
     version = clip(version, 61)  # one longer than the column keeps is not stored cut: no version
+    line = version_spans.line_evidence(label, version) if version else None
+    if line and kind == 'product':  # "Apache/2.4": a release line, kept as the range it is and never as a version (``version_spans``)
+        return {'component': component, 'label': label, 'kind': kind, 'version': '', 'confidence': confidence, 'line_only': False, 'evidence': clip(evidence),
+                'url': clip(url, 300), 'source': source, 'range': line}
+    line_only = line_only or bool(line)
     return {'component': component, 'label': label, 'kind': kind, 'version': version if len(version) <= 60 else '', 'confidence': confidence,
             'line_only': bool(line_only), 'evidence': clip(evidence), 'url': clip(url, 300), 'source': source}
 

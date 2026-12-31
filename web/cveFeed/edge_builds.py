@@ -371,7 +371,7 @@ def range_rows(sub, now=None):
     rows = getattr(sub, '_range_rows', None)
     if rows is None:
         rows = list(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'),
-                                                    probe__startswith=version_sources.PROBE_PREFIX, outcome=RANGE_OUTCOME))
+                                                    outcome=RANGE_OUTCOME))
     cutoff = (now or timezone.now()) - timedelta(days=version_sources.STALE_DAYS)
     return [row for row in rows if row.observed_at and row.observed_at >= cutoff]
 

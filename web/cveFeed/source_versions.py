@@ -210,11 +210,9 @@ _SIGNED_BUILD = re.compile(r'\b(?:Apache|nginx|lighttpd|OpenSSL|PHP)/\d[^\s()<>]
 def distribution_of(text):
     """The distribution (``cveFeed.distro``'s id) a server's own signature in ``text`` names beside its version, or ''. A distribution fixes a release in place,
     so a version read without it is matched as if nobody had patched it."""
-    from cvengine_scanner import versions
+    from cveFeed import distro
     found = _SIGNED_BUILD.search(str(text or ''))
-    name = versions.distro_of(found.group(1)) if found else ''
-    return name if isinstance(name, str) else ''
-
+    return distro.os_of(found.group(1))[0] if found else ''
 
 
 def identity_reading(label, source, evidence='', url='', cpe=''):
@@ -1057,8 +1055,10 @@ def _keep_rows(sub, rows):
     (``distributions``), whichever probe read them."""
     rows = list(rows)
     cutoff = timezone.now() - timedelta(days=REPORTED_MAX_AGE_DAYS)
-    sub._distributions = {str(r.evidence['distribution']) for r in rows if isinstance(r.evidence, dict) and r.evidence.get('distribution') and r.version
-                          and r.observed_at and r.observed_at >= cutoff}
+    from cveFeed import distro
+    # a row an earlier build stored names a rebuild by its own word ("rocky"): read as its family like any other
+    sub._distributions = {distro.os_of(r.evidence['distribution'])[0] or str(r.evidence['distribution']) for r in rows
+                          if isinstance(r.evidence, dict) and r.evidence.get('distribution') and r.version and r.observed_at and r.observed_at >= cutoff}
     sub._source_rows = [r for r in rows if r.probe in PROBES]
     return sub._source_rows
 
@@ -1746,7 +1746,8 @@ def catch_up_port_texts(apply=False, batch=200, seconds=None):
     version is a range (``version_spans``). No request is made.
 
     ``batch`` hosts at a time in id order, each batch correlated before its place is kept (``CATCH_UP_LANE``): a run cut short, by its own budget
-    (``seconds``) or by a restart, is taken up where it stopped. A host with nothing new costs no query of its own. Idempotent. Returns ``{'hosts',
+    (``seconds``) or by a restart, is taken up where it stopped. The batch in hand is marked (``CATCH_UP_CUT``): when a run ends between storing its readings
+    and correlating them, the next run correlates every host of it, because the readings are no longer new to it. A host with nothing new costs no query of its own. Idempotent. Returns ``{'hosts',
     'readings', 'webservers', 'matches', 'finished'}``."""
     import time
 
@@ -1764,12 +1765,15 @@ def catch_up_port_texts(apply=False, batch=200, seconds=None):
     place, _made = BackgroundCursor.objects.get_or_create(lane=CATCH_UP_LANE)
     ids = sorted(set(base.filter(id__gt=place.last_pk).values_list('id', flat=True)))
     pool = None
+    cut = BackgroundCursor.objects.filter(lane=CATCH_UP_CUT).values_list('last_pk', flat=True).first() or 0
     for start in range(0, len(ids), batch):
         if start and time.monotonic() >= until:
             return {**out, 'finished': False}
+        BackgroundCursor.objects.update_or_create(lane=CATCH_UP_CUT, defaults={'last_pk': max(cut, ids[min(start + batch, len(ids)) - 1])})
         rows = Subdomain.objects.select_related('target_domain', 'scan_history').prefetch_related('technologies', 'ip_addresses__ports')
         subs = list(rows.filter(id__in=ids[start:start + batch]))
         moved, readings = _catch_up_batch(subs)
+        moved = sorted({*moved, *(s.pk for s in subs if s.pk <= cut)})
         out['readings'] += readings
         out['hosts'] += len(subs)
         out['webservers'] += web_answers.fill_webserver(subs)
@@ -1778,11 +1782,15 @@ def catch_up_port_texts(apply=False, batch=200, seconds=None):
             out['matches'] += correlation.correlate_subdomains(rows.filter(id__in=moved), pool[1], pool[0], min_confidence=0.4)[1]
         place.last_pk = ids[min(start + batch, len(ids)) - 1]
         place.save(update_fields=['last_pk', 'updated_at'])
+        if place.last_pk >= cut:
+            BackgroundCursor.objects.filter(lane=CATCH_UP_CUT).delete()
+            cut = 0
     place.delete()  # done: a later run by hand reads every host again
     return out
 
 
 CATCH_UP_LANE = 'bfc:backfill_port_texts'  # BackgroundCursor: the last host whose batch is done
+CATCH_UP_CUT = CATCH_UP_LANE + ':cut'      # the last host of the batch in hand: there only while one is, or when a run died in it
 CATCH_UP_SECONDS = 2400                    # one run's budget: below the update task's soft limit (3,300 s) with room for the batch in hand
 
 

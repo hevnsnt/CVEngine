@@ -71,10 +71,11 @@ _NMAP_FORM = re.compile(r"^(?P<up>\d[\w.+~]{0,40})\s+(?:Ubuntu|Debian)[-\s]+(?P<
 _DPKG_FORM = re.compile(r"^(?:\d+:)?\d[\w.+~]*-[\w.+~]+$")  # "2.4.57-2", "1:8.9p1-3ubuntu0.10", "2.4.62-1~deb12u2"
 _OS_CPE = re.compile(r"cpe:/o:(?P<vendor>[a-z_]+):(?P<product>[a-z_]+)(?::(?P<ver>[\w.]+))?", re.IGNORECASE)
 # the OS CPE vendors whose version is a Red Hat family major release ("cpe:/o:redhat:enterprise_linux:8", "cpe:/o:centos:centos:7")
-_RHEL_CPE_VENDORS = ("redhat", "centos", "rocky", "rockylinux", "almalinux")
+_RHEL_CPE_VENDORS = ("redhat", "centos", "rocky", "rockylinux", "almalinux", "resf", "oracle", "scientificlinux", "scientific", "cloudlinux")
 # an operating system's own name with its release, as a host's inventory report or a service names it ("Red Hat Enterprise Linux 8.9 (Ootpa)",
 # "CentOS Linux 7", "Rocky Linux 9.3", "AlmaLinux 8.10")
-_RHEL_OS_TEXT = re.compile(r"\b(?P<name>red\s*hat\s+enterprise\s+linux(?:\s+server)?|rhel|centos(?:\s+linux)?|rocky(?:\s+linux)?|almalinux)"
+_RHEL_OS_TEXT = re.compile(r"\b(?P<name>red\s*hat\s+enterprise\s+linux(?:\s+server)?|rhel|centos(?:\s+(?:linux|stream))?|rocky(?:\s+linux)?|almalinux"
+                           r"|oracle\s+linux(?:\s+server)?|scientific\s+linux|cloudlinux|eurolinux|miracle\s+linux|virtuozzo\s+linux)"
                            r"\s*(?:release\s+)?(?P<ver>\d+)(?:\.\d+)*\b", re.IGNORECASE)
 
 # normalized product -> package name, per distro family ("*" is every distro). {mm} is major.minor, {m} the major of the
@@ -174,16 +175,42 @@ _DEBIAN_BPO = re.compile(r"~bpo\d+\+\d+$")
 _SURY = re.compile(r"\+deb\.sury\.org\+\d+$")  # the build suffix deb.sury.org gives its packages ("1+ubuntu22.04.1+deb.sury.org+1")
 
 
+# (words, id, name): the distributions a server's own comment names, "Apache/2.4.57 (Rocky Linux)". The id is the one this module reads everywhere else, so
+# a rebuild of Red Hat Enterprise Linux is ``rhel``: it takes Red Hat's packages at Red Hat's versions, and Red Hat's data says what was fixed in them.
+# Raspbian rebuilds Debian's packages the same way; every other Debian or Ubuntu derivative (Mint, Pop!_OS, Kali, Devuan) installs the parent's own
+# packages, which name the parent. Amazon Linux and Fedora follow nobody's versions: they stay themselves, and no tracker here speaks for them.
+OS_WORDS = tuple((re.compile(words, re.IGNORECASE), name_id, name) for words, name_id, name in (
+    (r"\bubuntu\b", "ubuntu", "Ubuntu"), (r"\braspbian\b", "debian", "Raspbian"), (r"\bdevuan\b", "debian", "Devuan"), (r"\bdebian\b", "debian", "Debian"),
+    (r"\bcentos\b", "centos", "CentOS"), (r"\brocky\b", "rhel", "Rocky Linux"), (r"\balma ?linux\b", "rhel", "AlmaLinux"),
+    (r"\boracle(?: linux(?: server)?)?$|\boracle linux\b", "rhel", "Oracle Linux"), (r"\bscientific(?: linux)?\b", "rhel", "Scientific Linux"),
+    (r"\bcloudlinux\b", "rhel", "CloudLinux"), (r"\beurolinux\b", "rhel", "EuroLinux"), (r"\bmiracle linux\b", "rhel", "MIRACLE LINUX"),
+    (r"\bvirtuozzo\b|\bvzlinux\b", "rhel", "Virtuozzo Linux"), (r"\bspringdale\b", "rhel", "Springdale Linux"),
+    (r"\bred ?hat\b|\brhel\b", "rhel", "Red Hat Enterprise Linux"),
+    (r"\bamazon\b", "amzn", "Amazon Linux"), (r"\bfedora\b", "fedora", "Fedora"), (r"\balpine\b", "alpine", "Alpine Linux"),
+    (r"suse\b", "suse", "SUSE Linux"), (r"\bfreebsd\b", "freebsd", "FreeBSD")))
+_REBUILD_TEXT = re.compile("|".join(words.pattern for words, name_id, _name in OS_WORDS if name_id == "rhel" and "red ?hat" not in words.pattern and "oracle" not in words.pattern)
+                           + r"|\boracle linux\b", re.IGNORECASE)
+
+
+def os_of(text):
+    """``(id, name)`` of the distribution a short text names, a server's comment ("Rocky Linux", "Oracle Linux Server"): the family's id and the
+    distribution's own name. ``("", "")`` for none, or for a text that names two families."""
+    found = [(name_id, name) for words, name_id, name in OS_WORDS if words.search(clean_text(text, 120))]
+    if any(name_id == "ubuntu" for name_id, _name in found):
+        found = [f for f in found if f[0] != "debian"]  # built from Debian, and says so
+    return found[0] if len({name_id for name_id, _name in found}) == 1 else ("", "")
+
+
 def _families(text, version, cpe_product):
     """The distribution families ``text`` (and the OS CPE's product) name."""
     lowered = text.lower()
     found = set()
     if "ubuntu" in lowered or "ubuntu" in cpe_product:
         found.add("ubuntu")
-    if _DEBIAN_REV.search(text) or re.search(r"\bdebian\b", lowered) or cpe_product == "debian_linux":
+    if _DEBIAN_REV.search(text) or re.search(r"\b(?:debian|raspbian|devuan)\b", lowered) or cpe_product == "debian_linux":
         found.add("debian")
-    if "red hat" in lowered or "centos" in lowered or "rocky" in lowered or "almalinux" in lowered or _RHEL_REV.search(version) \
-            or cpe_product in ("enterprise_linux", "centos", "rhel", "linux_enterprise", "rocky", "rocky_linux", "almalinux"):
+    if "red hat" in lowered or "centos" in lowered or _REBUILD_TEXT.search(text) or _RHEL_REV.search(version) \
+            or cpe_product in ("enterprise_linux", "centos", "rhel", "linux_enterprise", "rocky", "rocky_linux", "almalinux", "scientific_linux", "oracle_linux"):
         found.add("centos" if "centos" in lowered or cpe_product == "centos" else "rhel")
     if re.search(r"\balpine\b", lowered) or cpe_product == "alpine_linux":
         found.add("alpine")
@@ -347,7 +374,8 @@ def rhel_release(cpes=(), text=""):
 def rhel_family_of_text(text):
     """"centos" or "rhel" when an operating system's name ("CentOS Linux 7", "Red Hat Enterprise Linux 8", "Rocky Linux 9") names the
     Red Hat family, else ""."""
-    m = _RHEL_OS_TEXT.search(text or "") or re.search(r"\b(red\s*hat\s+enterprise\s+linux|centos|rocky\s+linux|almalinux)\b", text or "", re.I)
+    m = _RHEL_OS_TEXT.search(text or "") or re.search(r"\b(red\s*hat\s+enterprise\s+linux|centos|rocky\s+linux|almalinux)\b", text or "", re.I) \
+        or _REBUILD_TEXT.search(text or "")
     if not m:
         return ""
     return "centos" if "centos" in m.group(0).lower() else "rhel"

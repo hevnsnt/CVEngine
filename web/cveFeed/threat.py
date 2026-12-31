@@ -330,6 +330,8 @@ def heat_reason(match, heat=None, person=True):
     if match_policy.patch_level_unknown(match) and heat_policy() != LEGACY_POLICY and is_hot(cve.kev, cve.exploit_db) and heat != ICE:
         return REASON_PRODUCT_UNVERSIONED if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG) else REASON_PATCH_LEVEL
     if match_policy.version_unknown(match):
+        if match_policy.evidence_flag(match.evidence, 'version_hidden'):
+            return match_policy.REASON_VERSION_HIDDEN  # cveFeed.last_versions
         if match_policy.evidence_flag(match.evidence, 'java_unknown'):
             return REASON_JAVA_UNKNOWN
         if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG):

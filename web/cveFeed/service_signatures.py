@@ -24,7 +24,7 @@ TITLES = _table((
     (rf'^Apache Tomcat/{_V}(?: - Error report)?$', 'Apache Tomcat', 1),  # webapps/ROOT/index.jsp, ErrorReportValve before 8.5
     (r'^HTTP Status \d{3} (?:\u2013|\\xE2\\x80\\x93) ', 'Apache Tomcat', None),  # ErrorReportValve since 8.5: the en dash is its own
     (r'^IIS(?:7| Windows(?: Server)?)$', 'Microsoft IIS', None), (r'^Microsoft Internet Information Services 8$', 'Microsoft IIS', None),
-    (rf'^IIS {_V} Detailed Error', 'Microsoft IIS', 1),
+    (rf'^IIS {_V} Detailed Error - \d{{3}}', 'Microsoft IIS', 1),
     (r'^Welcome to nginx!$', 'nginx', None), (r'^(?:Welcome to nginx on |Test Page for the Nginx HTTP Server on )', 'nginx', None),
     (r'^Welcome to OpenResty!$', 'OpenResty', None), (r'^Welcome to tengine!$', 'Tengine', None),
     (r'^Apache2 (?:Ubuntu|Debian) Default Page: It works$', 'Apache HTTP Server', None),

@@ -401,6 +401,16 @@ def _runtime_assessment(match):
                                               'release may not use the affected package. Not confirmed: nothing tested for the flaw itself.')
 
 
+def _hidden_assessment(match):
+    """A CVE of the version a service stated before it stopped stating one (cveFeed.last_versions)."""
+    from cveFeed import last_versions
+    version, when = last_versions.last_known(match)
+    return 'version_hidden', NOT_CONFIRMED, (
+        f'{_plain(match.matched_product, 80) or "The service"} stated version {_plain(version, 40)}' + (f' on {when}' if when else '')
+        + f', which is affected by {_cve_id(match) or "this CVE"}. It still answers as the same product and no longer states a version. Hiding a version is not a fix, so '
+          'this is not closed. Not confirmed either: an update may have come with it. The version on the host decides it.')
+
+
 def _range_assessment(match):
     """A CVE matched to a RANGE of releases (cveFeed.version_spans, cveFeed.edge_builds): never more than a candidate."""
     ev = _ev(match)
@@ -622,6 +632,10 @@ def _assessment(match, family, key, package):
         fixed = f'; the fixed build is {fix["fixed_build"]}' if fix.get('fixed_build') else '; no fixed build is listed yet'
         return ('distro_vulnerable', LIKELY, f"{fam}'s security tracker lists the installed {pkg} build as affected{fixed}. That is the "
                                              'distribution\'s own word, not just the version.')
+    if ev.get('version_hidden'):
+        return _hidden_assessment(match)
+    if ev.get('range_read') and match.source in ('port', 'tech'):
+        return _range_assessment(match)
     if match.source == 'java':
         return _java_assessment(match)
     if match.source == 'runtime':

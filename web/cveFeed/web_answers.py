@@ -13,8 +13,9 @@ time, so one host could be asked the same page twice in a day. Now:
 
 **Whose answer it is.** Port 80 often sends every visitor to 443. A Sentinel built before the ``own_port`` word follows that redirect and hands back what 443
 said as the answer of port 80, and nothing in it says so. What the server itself knows is the route check, which follows no redirect: its front page says
-whether a port answers for itself or leads away (``leads_away``). An answer without ``own_port`` is believed only for a port that answers for itself
-(``placed``), and a port that leads away is not asked at all: every page of it is another port's.
+whether a port answers for itself or leads away (``leads_away``). An answer without ``own_port`` is believed only for a port that answers for itself, page by
+page (``placed_each``: port 80 may answer "/" for a health check and send every other path to 443), or where the port scan read the same application on
+that port (``named_there``). A port that leads away is not asked at all: every page of it is another port's.
 
 ``fill_webserver`` writes the Server header into ``Subdomain.webserver``. The field was only ever written from the discovery scanner's HTTP_RESPONSE events,
 and bbot leaves those out of its output by default (``omit_event_types``), so it was empty on every host.
@@ -138,18 +139,73 @@ def leads_away(sub, base):
         return None
 
 
-def placed(sub, base, own_port=False, requests=(), answers=()):
-    """Whether ``answers`` (to ``requests``) read from ``base`` are that port's own. ``own_port``: the Sentinel said so. Without its word the route check must
-    have seen the port answer for itself, and an answer whose Server header is not the one it saw there came from somewhere else for all the server can tell."""
-    from cveFeed.version_catalogue import COMMON_HEADERS
-    if own_port:
-        return True
+def _others(sub, base):
+    """The host's other web ports that a visitor of ``base`` could have been sent to: ``(any of them, one that speaks TLS)``."""
+    from cveFeed import route_auth
+    origin = _origin(base)
+    others = [b for b in route_auth.web_bases(sub, limit=None) if _origin(b) != origin]
+    return bool(others), any(b.startswith('https:') for b in others)
+
+
+def stays(sub, base):
+    """Whether every path of ``base`` answers for itself as far as the server can tell without the Sentinel's word: the web route check saw the port answer its
+    front page itself, and there is no other web port it could send a path to. A TLS port is sent nowhere but to another TLS port: no server sends a visitor
+    from https back to http."""
     if leads_away(sub, base) is not False:
         return False
-    seen = route_headers(_route(sub, base)).get('server', '')
+    some, tls = _others(sub, base)
+    return not some or (base.startswith('https:') and not tls)
+
+
+def placed_each(sub, base, own_port=False, requests=(), answers=()):
+    """For each of ``answers`` (to ``requests``) read from ``base``, whether it is that port's own. ``own_port``: the Sentinel said so. Without its word the route
+    check must have seen the port answer for itself. An answer whose Server header is not the one it saw there came from somewhere else for all the server can
+    tell. The front page with the same header is the port's own; a page the route check did not ask is, when the port has nowhere to send it (``stays``) or
+    when the header they share names a release: a bare "nginx" on 80 and on 443 says nothing, and port 80 may answer "/" and send every other path to 443."""
+    from cveFeed.version_catalogue import COMMON_HEADERS
+    if own_port:
+        return [True] * len(answers)
+    if leads_away(sub, base) is not False:
+        return [False] * len(answers)
+    seen, fixed = route_headers(_route(sub, base)).get('server', ''), stays(sub, base)
     size = whole_text.ROUTE_FIELD // 2  # the two are cut at different lengths
-    return all((answer.get('headers') or {}).get('server', '')[:size] == seen[:size] for request, answer in zip(requests, answers)
-               if isinstance(answer, dict) and answer.get('status') and not answer.get('error') and 'server' in (request.headers or COMMON_HEADERS))
+    out = []
+    for n, answer in enumerate(answers):
+        request = requests[n] if n < len(requests) else None
+        if not isinstance(answer, dict) or not answer.get('status') or answer.get('error'):
+            out.append(True)  # nothing was read, so there is nothing to place
+            continue
+        asked = request is None or 'server' in (request.headers or COMMON_HEADERS)
+        said = (answer.get('headers') or {}).get('server', '') if asked else ''
+        same = said[:size] == seen[:size]
+        if asked and said and not same:
+            out.append(False)
+        elif request is not None and request.path == '/' and asked:
+            out.append(same)
+        else:
+            out.append(fixed or bool(asked and same and re.search(r'/\d', seen)))
+    return out
+
+
+def placed(sub, base, own_port=False, requests=(), answers=()):
+    """Whether all of ``answers`` are the asked port's own (``placed_each``); with no answers given, whether its front page is."""
+    if not answers:
+        return own_port or leads_away(sub, base) is False
+    return all(placed_each(sub, base, own_port, requests, answers))
+
+
+def named_there(sub, base, label):
+    """Whether the port scan itself read the application ``label`` on the port of ``base``, and on no other port of the host: what a Sentinel that follows
+    redirects read of it (Docker's /version on 2375, Grafana's /api/health on 3000) is that port's. Never for a web server: every port may run one."""
+    from cveFeed import service_records
+    from cveFeed.probes import _port_of_base
+    from startScan.models import open_ports
+    key, _name, _vendor, _cpe, role = service_records.identify(label)
+    if role in ('server', 'edge', 'runtime', 'module') or leads_away(sub, base):
+        return False
+    ports = {p.number for ip in sub.ip_addresses.all() for p in open_ports(ip)
+             if (p.product or '').strip() and (p.extra or {}).get('method') != 'table' and service_records.identify(p.product)[0] == key}
+    return ports == {_port_of_base(base)}
 
 
 def asked_today(sub, base):

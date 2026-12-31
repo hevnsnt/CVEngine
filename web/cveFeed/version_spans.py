@@ -8,6 +8,10 @@ PostgreSQL 16 as 9.6.0, so it was read as no version at all. ``parse`` keeps it 
   False  no release of it is;
   None   some are, or the entry's bounds cannot be read: the exact version decides.
 
+A **release line** is a line, whoever reads it (``line_of``): Apache with ``ServerTokens Minor`` says "Apache/2.4", and a patched 2.4.66 says exactly that.
+How many numbers a release of a product has is its own (``RELEASE_PARTS``): "2.4" is a line of Apache and "4.96" a release of Exim. A product the table does
+not know keeps its version, and is read as a line only against a CVE whose own bounds go on past it ("3.7" against "fixed in 3.7.2": ``goes_on``).
+
 A mistake must only ever cost certainty: a span's end is read as wide as its text allows, a fix inside the span makes the answer None, and an answer that the
 exact rules would not give the span's own first release (``correlation.range_verdict``) is None too. Pure.
 """
@@ -59,6 +63,78 @@ def parse(text):
         return _span(first, _next(last), None if found.group(4) else last, text)
     found = _LINE.match(text)
     return _span(_numbers(found.group(1)), _next(_numbers(found.group(1))), None, text) if found else None
+
+
+# the numbers a whole release of each product has: (names as any reader spells them, how many, or how many for its first number). What the project ships
+# decides: every nginx, Apache, PHP, Tomcat release has three; Exim, OpenSSH, IIS, WordPress and Jenkins release with two
+RELEASE_PARTS = tuple((re.compile(pattern, re.I), parts) for pattern, parts in (
+    (r'^(?:apache ?)?(?:tomcat|coyote)\b|^apache tomcat', 3), (r'^(?:apache(?: ?http(?:d| ?server))?|apache2|httpd|apachegeneric)$', 3),
+    (r'^openresty', 4), (r'^(?:nginx|tengine|lighttpd|haproxy|caddy|traefik|kong|envoy|litespeed|openlitespeed)', 3), (r'^varnish', 3),
+    (r'^squid', lambda major: 3 if major < 4 else 2), (r'^(?:eclipse )?jetty', 3), (r'^(?:php|python|perl|ruby|node\.?js|openssl|libressl|mod_ssl|mod_perl)$', 3),
+    (r'^(?:go|golang)$', 3), (r'^erlang', 3), (r'^asp\.net mvc$', 3), (r'^(?:jboss|wildfly|undertow|glassfish|payara|oracle weblogic)', 3),
+    (r'^postgresql', lambda major: 3 if major < 10 else 2), (r'^(?:mysql|mariadb|percona|redis|valkey|mongodb|memcached|couchdb|cassandra|influxdb|clickhouse)', 3),
+    (r'^(?:elasticsearch|kibana|logstash|opensearch|apache solr|rabbitmq|apache activemq)', 3), (r'^(?:microsoft )?sql server', 3),
+    (r'^(?:samba|smbd|openldap|dovecot|proftpd|pure-?ftpd|vsftpd|postfix|isc bind|bind|named|unbound|powerdns)\b', 3),
+    (r'^(?:grafana|gitlab|gitea|forgejo|jira|confluence|bitbucket|sonarqube|nexus repository|artifactory|keycloak|vault|consul|nomad|prometheus|minio|docker'
+     r'|kubernetes|etcd|harbor|rancher|argo ?cd|portainer|nextcloud|phpmyadmin|magento|joomla|typo3|discourse|mattermost|zabbix|moodle|roundcube)', 3),
+    (r'^drupal', lambda major: 3 if major >= 8 else 2), (r'^(?:pan-os|fortios|sonicos|vmware esxi?|vmware vcenter|netscaler|citrix)', 3),
+    (r'^cisco adaptive security appliance|^cisco asa', 3), (r'^microsoft exchange', 3), (r'^(?:next\.js|laravel|django|spring boot|werkzeug|gunicorn|express)$', 3),
+    # release with two numbers, or with as many as they like: what they state is the release
+    (r'^(?:exim|openssh|dropbear|wordpress|jenkins|webmin|miniserv|dnsmasq|thttpd|mini_httpd|routeros)', 2),
+    (r'^(?:microsoft[ -]iis|iis|internet information s|allegro|rompager|simplehttp|mod_wsgi|sendmail|cups|curl|sqlite|asterisk|splunk|plesk|arr|sharepoint'
+     r'|microsoft sharepoint|\.net framework)', 1),
+))
+_PLAIN = re.compile(r'^[vV]?(\d{1,6}(?:\.\d{1,9}){0,2})$')
+
+
+def holds(span, version):
+    """Whether the parsed ``version`` is one of the releases of ``span``."""
+    from cveFeed.correlation import _vcmp
+    return _vcmp(version, span) >= 0 and (span.end is None or _vcmp(version, span.end) < 0)
+
+
+def _parts_of(name, major):
+    parts = next((parts for pattern, parts in RELEASE_PARTS if pattern.search(str(name or '').strip())), None)
+    return parts(major) if callable(parts) else parts
+
+
+def line_of(name, version):
+    """The ``Span`` of a version that names a release line of product ``name`` and no release ("2.4" of Apache: every 2.4 release), or None."""
+    found = _PLAIN.match(str(version or '').strip())
+    if not found:
+        return None
+    numbers = _numbers(found.group(1))
+    parts = _parts_of(name, numbers[0])
+    return _span(numbers, _next(numbers), None, f'{found.group(1)}.x') if parts and len(numbers) < parts else None
+
+
+def is_line(name, version):
+    return line_of(name, version) is not None
+
+
+def line_evidence(name, version):
+    """The ``evidence.range`` of a reading whose version is a release line (``edge_builds.RANGE_OUTCOME``), or None."""
+    span = line_of(name, version)
+    if span is None:
+        return None
+    return {'product': re.sub(r'[^a-z0-9]+', '-', str(name).lower()).strip('-')[:60], 'line': span.text, 'candidates': [span.text], 'ranges': [],
+            'basis': 'the service states its release line and no release'}
+
+
+def goes_on(name, version, item):
+    """Whether a bound of the affected entry ``item`` names a release inside what ``version`` of a product outside ``RELEASE_PARTS`` may be the line of: "3.7"
+    against "fixed in 3.7.2" is every release before the fix and after it."""
+    from cveFeed.correlation import parse_version
+    found = _PLAIN.match(str(version or '').strip())
+    numbers = _numbers(found.group(1)) if found else ()
+    if not numbers or len(numbers) > 2 or _parts_of(name, numbers[0]) is not None:
+        return False
+    for rng in item.get('ranges') or []:
+        for key in _BOUNDS if isinstance(rng, dict) else ():
+            bound = parse_version(rng[key], strict=True) if rng.get(key) else None
+            if bound and len(bound) > len(numbers) and tuple(bound[:len(numbers)]) == numbers and any(bound[len(numbers):]):
+                return True
+    return False
 
 
 def _affected(rng):
@@ -128,10 +204,22 @@ def exact_on_port(subdomain, name, number, span, read_at=None):
         if row.port != number or row.kind != 'version' or row.outcome != 'found' or not row.version or service_records.identify(row.product)[0] != key:
             continue
         ev = row.evidence if isinstance(row.evidence, dict) else {}
-        exact = None if ev.get('line_only') or ev.get('reported') or parse(row.version) else correlation.parse_version(row.version)
+        exact = None if ev.get('line_only') or ev.get('reported') or parse(row.version) or is_line(row.product, row.version) else correlation.parse_version(row.version)
         if exact is None or (read_at and row.observed_at < read_at - service_records.UNSAID_AFTER):
             continue
-        if correlation._vcmp(exact, span) >= 0 and (span.end is None or correlation._vcmp(exact, span.end) < 0):
+        if holds(span, exact):
+            return True
+    return False
+
+
+def exact_technology(technologies, name, span):
+    """Whether one of the host's ``technologies`` (pairs of name and version) states an exact release of ``name`` inside ``span``: a technology names no port,
+    and "PHP 8.1" beside "PHP 8.1.27" is the same PHP told twice."""
+    from cveFeed import correlation, service_records
+    key = service_records.identify(name)[0]
+    for other, version in technologies:
+        exact = correlation.parse_version(version) if version and not is_line(other, version) and not parse(version) else None
+        if exact is not None and service_records.identify(other)[0] == key and holds(span, exact):
             return True
     return False
 

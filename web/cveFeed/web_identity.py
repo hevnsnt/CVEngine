@@ -66,15 +66,17 @@ SIGNATURES = tuple((re.compile(pattern), product, group) for pattern, product, g
     (rf'<hr><center>openresty/{_V}</center>', 'OpenResty', 1), (r'<hr><center>openresty</center>', 'OpenResty', None),
     (rf'<hr><center>tengine/{_V}</center>', 'Tengine', 1), (r'<center>tengine</center>', 'Tengine', None),
     # Apache server/core.c ap_psignature (ServerSignature On), then the page without it (modules/http/http_protocol.c)
-    (rf'<address>Apache/{_V} [^<>]{{0,300}}Server at ', 'Apache HTTP Server', 1),
-    (r'<address>Apache(?: \([^<>()]{1,40}\))? Server at ', 'Apache HTTP Server', None),
+    (rf'<address>Apache/{_V} [^<>]{{0,300}}Server at [^<>]{{1,255}} Port \d', 'Apache HTTP Server', 1),
+    (r'<address>Apache(?: \([^<>()]{1,40}\))? Server at [^<>]{1,255} Port \d', 'Apache HTTP Server', None),
     (r'^<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2\.0//EN"> ?<html><head> ?<title>404 Not Found</title> ?</head><body> ?<h1>Not Found</h1> ?'
      r'<p>The requested URL .{0,220}was not found on this server\.', 'Apache HTTP Server', None),
     # Tomcat org.apache.catalina.valves.ErrorReportValve: showServerInfo prints the release
-    (rf'<h3>Apache Tomcat/{_V}</h3>', 'Apache Tomcat', 1),
+    (rf'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>Apache Tomcat/{_V}</h3>', 'Apache Tomcat', 1),
     (r'<title>HTTP Status 404 [^<>]{1,40}</title><style type="text/css">', 'Apache Tomcat', None),
-    (rf'<h3>JBoss ?Web/{_V}</h3>', 'JBoss Web', 1),
-    (rf'>Powered by Jetty:// {_V}(?=[\s<])', 'Jetty', 1), (r'>Powered by Jetty://', 'Jetty', None),
+    (rf'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>JBoss ?Web/{_V}</h3>', 'JBoss Web', 1),
+    # jetty-server ErrorHandler: the version stands in a link to the project, and an older release writes the name alone, in small italics
+    (rf'<a href="https?://(?:www\.)?(?:eclipse\.(?:org|dev)/jetty|jetty\.(?:org|eclipse\.org|mortbay\.org))/?">Powered by Jetty:// {_V}</a>', 'Jetty', 1),
+    (r'<i><small>Powered by Jetty://</small></i>', 'Jetty', None),
     (r'<title>404 - File or directory not found\.</title>', 'Microsoft IIS', None),
     # HTTP.sys answers itself when no site takes the name: the server API, not IIS
     (r'<h2>(?:Not Found|Bad Request - Invalid Hostname|Service Unavailable)</h2> ?<hr><p>HTTP Error \d{3}\.', 'Microsoft HTTP.sys', None),
@@ -224,12 +226,15 @@ def read(answers):
         if _usable(answer):
             found += header_statements(answer.get('headers'), request.path) + page_statements(answer.get('text'), request.path, status=answer.get('status'))
     versioned = {r['component'] for r in found if r['version']}
-    out, seen = [], set()
+    lined = {r['component'] for r in found if r.get('range')} - versioned  # a release line says more than the bare name
+    out, seen = [], {}
     for r in found:
         key = (r['component'], r['kind'])
-        if key in seen or (not r['version'] and r['component'] in versioned):
+        if key in seen and r['version'] and r['version'] not in (seen[key]['version'], *seen[key].get('also', ())):
+            seen[key]['also'] = [*seen[key].get('also', ()), r['version']][:4]  # PHP 5.4.16 in the server, 7.4.33 ran the page: both are told
+        if key in seen or (not r['version'] and r['component'] in versioned) or (r['component'] in lined and not r.get('range')):
             continue
-        seen.add(key)
+        seen[key] = r = dict(r)
         out.append(r)
     return out
 
@@ -315,7 +320,7 @@ def store(sub, port, answers, now=None, source=SOURCE, own_port=True):
     given.update({a['path']: a for a in answers if isinstance(a, dict) and a.get('path') in ('/', ERROR_PATH)})  # the answer's own word for its page
     unplaced = not own_port and any(_usable(a) for a in given.values())
     if unplaced:
-        given = {path: {'path': path, 'status': 0, 'error': 'which port answered is not known'} for path in given}
+        given = {path: {'path': path, 'status': 0, 'error': NOT_PLACED} for path in given}
     before = web_answers.stored(sub).get(port)
     base = next((b for b in bases(sub) if probes._port_of_base(b) == port), '')
     front = web_answers.front_page(sub, base) if base and '/' not in given else None
@@ -355,38 +360,87 @@ def store(sub, port, answers, now=None, source=SOURCE, own_port=True):
     return len(found), moved
 
 
+NOT_PLACED = 'which port answered is not known'
 RETIRE_AFTER = timedelta(days=1)   # a server read on the port before that, and not since the one that answers today was first seen there, was replaced
 UNSAID_AFTER = timedelta(days=14)  # a version no read of two weekly rounds repeated, on a port that names the same product without it
 
 
 def retire_older(sub, port, found, now):
-    """What an earlier read of ``port`` said and today's answer takes back. The answer names the port's server (``found``): another server read there before
-    is gone, and so is a version of the same server that nothing repeated for two weeks. Each such row keeps its version and dates as ``earlier`` (as
-    ``probes.record`` does for a row's own next read), and the technology it gave the host goes with it. Rows worked out from the port scan's stored text
-    are left alone: they follow the port row (``version_sources._store_derived``). Returns whether a row moved."""
+    """What an earlier read of ``port`` said and today's answer takes back, by one rule for every kind of product. The answer names what answers there
+    (``found``: its server, and the application of the page).
+
+    * Another server, or another application, read there before is gone. So is a version of the same product, or an application no read names any more,
+      that nothing repeated for two weekly rounds.
+    * What ran inside a server that was replaced (its PHP, its modules) goes with it.
+    * The port scan's own product goes when that scan asked the port again and could not repeat it, or its text is two rounds old (``_retire_port``).
+
+    Each row keeps its version and dates as ``earlier`` (as ``probes.record`` does for a row's own next read), and the technology it gave the host goes with
+    it. Rows worked out from the port scan's stored text follow the port row (``version_sources._store_derived``). Returns whether a row moved."""
     from cveFeed import service_records, tech_links, version_sources
     from cveFeed.models import ProbeObservation
-    said = {}
+    said, roles = {}, set()
     for r in found:
         key, _name, _vendor, _cpe, role = service_records.identify(r['label'])
-        if role == 'server' and r['kind'] == 'product':
+        if role == 'app' or (role == 'server' and r['kind'] == 'product'):
             said[key] = said.get(key) or r['version']
+            roles.add(role)
+    named = {service_records.identify(r['label'])[0] for r in found}
     if not said:
         return False
-    rows = list(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), port=port, kind='version'))
+    rows = list(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), port=port, kind__in=('version', 'runtime')))
     known = [(row, service_records.identify(row.product)) for row in rows]
-    since = min((row.first_seen for row, names in known if names[0] in said), default=now)  # the server that answers today was first read here then
-    gone = []
-    for row, (key, _name, _vendor, _cpe, role) in known:
-        if (not row.version or row.outcome != 'found' or role != 'server' or row.probe == PROBE or row.probe in version_sources.derived_probes()
-                or row.observed_at >= now - RETIRE_AFTER):
-            continue
-        if row.observed_at >= now - UNSAID_AFTER and (key in said or since <= row.observed_at):
-            continue  # read lately, and either the same server or one that answered beside today's: Tomcat behind the nginx that speaks for it
+    # what answers today was first read here then
+    since = {role: min((row.first_seen for row, names in known if names[0] in said and names[4] == role), default=now) for role in ('server', 'app')}
+    held = [(row, names) for row, names in known if row.version and row.outcome == 'found' and row.probe != PROBE and row.probe not in version_sources.derived_probes()
+            and row.observed_at < now - RETIRE_AFTER]
+    gone, replaced = [], _retire_port(sub, port, said, roles, now)
+
+    def take(row, other):
         gone.append((row.product, row.version))
         row.evidence = {**(row.evidence if isinstance(row.evidence, dict) else {}),
-                        'earlier': {'version': row.version, 'read_at': row.observed_at.isoformat(), 'omitted_at': now.isoformat()}, 'replaced': key not in said}
+                        'earlier': {'version': row.version, 'read_at': row.observed_at.isoformat(), 'omitted_at': now.isoformat()}, 'replaced': other}
         row.version, row.outcome = '', 'hidden'
         row.save(update_fields=['version', 'outcome', 'evidence'])
+    for row, (key, _name, _vendor, _cpe, role) in held:
+        if role not in ('server', 'app'):
+            continue
+        # read lately: gone only where another product of its kind answers that was not beside it: Tomcat stands behind the nginx that speaks for it
+        lately = row.observed_at >= now - UNSAID_AFTER
+        if lately and (key in said or role not in roles or since[role] <= row.observed_at):
+            continue
+        replaced = replaced or (role == 'server' and key not in said)
+        take(row, key not in said)
+    for row, (key, _name, _vendor, _cpe, role) in held if replaced else ():
+        if role in ('runtime', 'module', 'framework') and row.outcome == 'found' and key not in named and row.observed_at < since['server']:
+            if row.kind == 'runtime':
+                gone.append((row.product, row.version))
+                row.delete()  # a runtime row with no version says that the runtime is there
+            else:
+                take(row, True)
     tech_links.drop_unstated(sub, gone)
-    return bool(gone)
+    return bool(gone) or replaced
+
+
+def _retire_port(sub, port, said, roles, now):
+    """Take the port scan's product off the port row when the port answers as another one (``said``) and the scan does not contradict it: it asked again after
+    that text and got no name, or nothing repeated the text for two weekly rounds. A scan that names nothing leaves the last text in place
+    (``port_inventory._persist_ports``), so an nginx 1.18.0 replaced by an Apache nmap cannot name stayed for good, dated today. Only where one address of the
+    name has the port: an answer by name does not say which of several gave it. Returns whether a product went."""
+    from cveFeed import port_inventory, service_records, source_versions
+    from cveFeed.correlation import split_port_product
+    from startScan.models import open_ports
+    rows = [p for ip in sub.ip_addresses.all() for p in open_ports(ip) if p.number == port]
+    if len(rows) != 1 or not (rows[0].product or '').strip():
+        return False
+    row = rows[0]
+    product, version, _rest = split_port_product(row.product, row.version)
+    key, _name, _vendor, _cpe, role = service_records.identify(product)
+    if role not in roles or key in said:
+        return False
+    read_at, extra = source_versions.text_date(row), row.extra if isinstance(row.extra, dict) else {}
+    asked = extra.get('asked')
+    again = isinstance(asked, (int, float)) and read_at is not None and asked > (read_at + RETIRE_AFTER).timestamp()
+    if read_at is None or not (again or read_at < now - UNSAID_AFTER):
+        return False
+    port_inventory.forget_product(row, {'product': product, 'version': version, 'read_at': read_at.isoformat(), 'replaced_at': now.isoformat()})
+    return True

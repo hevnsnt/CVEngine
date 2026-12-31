@@ -698,6 +698,7 @@ def record_info(agent, raw, now=None):
         merged['version_since'] = (now or timezone.now()).isoformat()
         from agentapi import sentinel_version
         sentinel_version.version_changed((agent.info or {}).get('version'), info['version'])  # the old verdict goes at once; the new one is made in the background
+        merged.pop('own_port', None)  # what the old client left out (``sentinel_broker.note_own_port``): the new one says it with its next version read
     fields = {'info': merged}
     version_changed = 'version' in info and (agent.info or {}).get('version') not in (None, info['version'])
     failed = _failed_since(agent.update_requested_at, (agent.info or {}).get('update'), info.get('update'))
