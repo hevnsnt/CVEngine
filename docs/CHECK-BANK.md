@@ -172,7 +172,8 @@ template, its verdict no longer counts. In nuclei-templates v10.5.4:
 
 The last row is a rule about methods, not a verdict. A GET request can change something too. The ones whose address or payload looked like a change were judged,
 and one that looks harmless and is not may remain. Of the templates that are not judged yet, 2,635 are web templates that send another method. Most of the others
-(files, cloud, code, workflows) run in no pass anyway. All web templates that send another method and are for a known exploited CVE were judged.
+(files, cloud, code, workflows) run in no pass anyway. All web templates that send another method and are for a known exploited CVE were judged,
+except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 
 <!-- held templates: start (scripts/refresh_template_judgments.py --docs) -->
 
