@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from cvengine_scanner.flags import NUCLEI_DEFAULT_PORTS, host_of
 
-from cveFeed import tech_links
+from cveFeed import ledger, tech_links
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +260,7 @@ def _chunk_size(stream, total):
     return NUCLEI_CHUNK
 
 
+@ledger.reads
 def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, service_override=None, force=False):
     """Run the template pass over the scan's discovered assets (through ``stream``, a Sentinel) and persist every result. Returns a summary dict.
     ``tags`` narrows the template set to a focused pass (see cveFeed.nuclei_templates); omitted, this
@@ -434,11 +435,11 @@ def run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servic
         return {'targets': 0, 'findings': 0}
     scope = auth_nuclei.scope_for_scan(scan_id)
     if scope is None:
-        return _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force)
+        return _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force=force)
     from startScan.models import ScanHistory
     scan = ScanHistory.objects.select_related('domain').get(pk=scan_id)
     targets = list(targets) if targets is not None else build_targets(*scan_targets(scan))
-    out = _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force)
+    out = _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force=force)
     out['authenticated'] = auth_nuclei.run_authenticated(scan, scope, targets, stream, tags=tags, severities=severities,
                                                          service=service_override or (ledger.nuclei_tag_service(tags) if tags else 'nuclei'), force=force)
     return out
@@ -635,6 +636,7 @@ def printer_targets(targets, ports):
     return list(dict.fromkeys(out))
 
 
+@ledger.reads
 def run_light_nuclei(scan_id, stream, force=False, printer_ports=None):
     """The light pass: the HTTP and technology templates over every discovered host, quick and low on memory. Each
     technology it detects is stored on the host, with the same Technology rows discovery fills, so search, the CVE correlation
@@ -726,6 +728,7 @@ def _target_strings(sub):
     return list(dict.fromkeys(out))
 
 
+@ledger.reads
 def run_cve_checks(scan, subs, ai=False, cve_runner=None, force=False):
     """For each host of the scan with CVE matches, run the CVE's template (installed, or AI-written and validated) against it.
     Only fire and smoke CVEs, at most MAX_CVES_PER_HOST per host, and a host this project already checked for that CVE inside

@@ -17,6 +17,8 @@ import logging
 import os
 import re
 
+from cveFeed import ledger
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'node2shell'
@@ -76,6 +78,7 @@ def node_sites(scan):
     return sites
 
 
+@ledger.reads
 def run_for_scan(scan_id, force=False):
     """Run the node2shell check against every Node.js or Express host this scan found, bounded per scan and
     TTL-gated. A critical finding is raised only when the detector's own verdict is VULNERABLE. Returns a summary

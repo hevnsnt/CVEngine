@@ -23,7 +23,7 @@ import logging
 
 from cvengine_scanner import flags as scan_flags
 
-from cveFeed import auth_checks
+from cveFeed import auth_checks, ledger
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +77,7 @@ def _asset(url, cred):
     return f'{url}@{auth_checks.revision(cred)}'
 
 
+@ledger.reads
 def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, service='nuclei', force=False):
     """Run the plain pass's selection (``tags``, ``severities``) signed in over the nuclei ``targets`` the scope covers. Returns a summary
     dict (``targets``, ``findings``, ``new``, ``error`` when it failed); never raises, so the plain pass's result stands whatever happens here."""

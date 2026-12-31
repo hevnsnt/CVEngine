@@ -602,7 +602,7 @@ class ServiceRun(models.Model):
     asset = models.CharField(max_length=255)
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, null=True, blank=True, related_name="+")
     scan = models.ForeignKey("startScan.ScanHistory", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
-    status = models.CharField(max_length=10, default="done")  # done | failed
+    status = models.CharField(max_length=10, default="done")  # done | failed | due (the host changed after the run finished_at tells of: cveFeed.ledger.DUE)
     finished_at = models.DateTimeField(default=timezone.now)
 
     objects = models.Manager()

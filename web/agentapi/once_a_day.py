@@ -472,14 +472,29 @@ def file_left(now=None):
 Part = namedtuple('Part', 'items data agent_id task_id project_id known others')
 
 
+def _ledger_names(kind, target, items):
+    """How the stages name ``items`` of a task in the service ledger: the target itself, the host of a site, the address and port of a version scan."""
+    if kind == 'nmap_verify':
+        return [f"{target.get('address')}:{port}" for port in items]
+    if kind in SITES:
+        return [host_in(target.get('url')) if target.get('url') else target.get('host')]
+    if kind in ONE_ADDRESS:
+        return [target.get('address')]
+    return [*items, *(host_in(i) for i in items if kind == 'nuclei_validate')]
+
+
 def stored(reused, again=()):
-    """``[Part]`` of ``Plan.reused``, from the task rows by primary key. A row that is gone gives an empty result."""
+    """``[Part]`` of ``Plan.reused``, from the task rows by primary key. A row that is gone gives an empty result. The ledger is told which targets were
+    answered this way (``cveFeed.ledger.answered_earlier``): when a host changed since, that is not a new read of it."""
     from agentapi.models import SentinelTask
+    from cveFeed import ledger
     ids, again = [int(pk) for pk in reused], set(again)
-    rows = {t.pk: t for t in SentinelTask._base_manager.filter(pk__in=ids).only('pk', 'kind', 'target', 'result', 'agent_id', 'project_id')} if ids else {}
+    rows = {t.pk: t for t in SentinelTask._base_manager.filter(pk__in=ids).only('pk', 'kind', 'target', 'result', 'agent_id', 'project_id', 'finished_at')} if ids else {}
     out = []
     for pk, items in reused.items():
         row = rows.get(int(pk))
+        if row is not None:
+            ledger.answered_earlier(_ledger_names(row.kind, row.target or {}, items), row.finished_at)
         for known in (True, False):
             mine = [i for i in items if (i in again) != known]
             if not mine:

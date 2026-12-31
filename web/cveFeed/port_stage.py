@@ -15,6 +15,8 @@ import os
 
 from cvengine_scanner.flags import MAX_OPEN_PER_IP  # noqa: F401 - a tarpit or an accept-everything firewall: more open ports than this is not a result
 
+from cveFeed import ledger
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'naabu'  # ledger service of the discovery pass (TTL 7 days); also the source its Port rows carry
@@ -120,6 +122,7 @@ def persist_open_ports(found, org_id=None):
         persist_inventory(inventory, source=SERVICE, org_id=org_id)
 
 
+@ledger.reads
 def run_for_scan(scan_id, force=False):
     """Fingerprint the scan's discovered IPs that no scan has covered recently, on a Sentinel. Only IPs are scanned, each at most once per TTL across
     all scans (see cveFeed.ledger); an IP another pipeline is scanning right now is left to it. With no scanner able to take the work the stage

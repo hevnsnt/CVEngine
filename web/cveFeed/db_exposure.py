@@ -38,12 +38,33 @@ def _excluded_names(project):
     return excluded_names(project, strict=True)
 
 
+def _answer_key(project, service):
+    return 'cve:db-exposure:' + ':'.join(str(part) for part in (project, *service)).replace(' ', '_')
+
+
+def _answered_lately(project, service):
+    """Whether ``service`` (address, port, label) answered this check in the last 24 hours. Without the cache: no, so it is asked."""
+    from django.core.cache import cache
+    try:
+        return bool(cache.get(_answer_key(project, service)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _note_answer(project, service):
+    from django.core.cache import cache
+    try:
+        cache.set(_answer_key(project, service), 1, 24 * 3600)
+    except Exception:  # noqa: BLE001
+        logger.warning('could not note the answer of a database service', exc_info=True)
+
+
 def run_db_exposure_checks(scan_id, checks=None):
     """One read-only, no-credential connection attempt per database-like port this scan found. Persists
     a critical Vulnerability for every one that let the attempt through. Checker errors are non-fatal;
     authorization lookup failures stop this stage before another connection or finding write. Every attempt is a Sentinel's ``db_probe``.
     ``checks`` replaces the {name-fragment: label} table (``{}`` checks nothing: the pipeline tests that do not exercise this stage)."""
-    from cveFeed import activity
+    from cveFeed import activity, ledger
     from cveFeed.exclusions import normalize
     from cvengine import resources
     from startScan.models import open_ports
@@ -73,6 +94,10 @@ def run_db_exposure_checks(scan_id, checks=None):
     groups = {}
     for sub, host, port, label in targets:
         groups.setdefault((host, port.number, label), (None, []))[1].append(sub)
+    if ledger.only_due_now():  # a run that only finishes what waited for a scanner: a service that answered in the last 24 hours is not asked again
+        groups = {key: value for key, value in groups.items() if not _answered_lately(project, key)}
+        if not groups:
+            return {'checked': 0, 'exposed': 0}
     from agentapi import sentinel_dispatch
     try:
         # the probes go to a scanner; the findings are made here
@@ -135,6 +160,7 @@ def run_db_exposure_checks(scan_id, checks=None):
                 checked += 1
                 if result.get('open') is True:
                     found_open(host, number, label, subs, result.get('evidence') or '')
+                _note_answer(project, due[index][0])  # once its finding is stored
     except (resources.ScanAborted, resources.MemoryBusy) as exc:  # the rest is checked on the next scan
         if isinstance(exc, resources.ScannerUnavailable):  # a scanner that is offline is not memory pressure
             activity.settle(running, 'done', message=f'Database exposure check for {domain.name} is waiting: no scanner could take this work ({exc.kind}): '
