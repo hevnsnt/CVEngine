@@ -118,6 +118,8 @@ UNSCOPED = {
     'cveFeed.TriageVerdict': 'one answer shared by every finding with the same evidence; project only records where it was reached, so '
                              'triage reuses a closing answer and shows its words only there (task 256), never listed for a user',
     'cveFeed.ReviewPolicy': 'an organization or a project review policy (issue 1159): read and written only through the administration API, which checks the organization or project it names',
+    'cveFeed.AIUsage': 'the instance ledger of AI calls: the budget and the daily caps must add up every call, whoever asks; project only names what a '
+                       'call was for, and a user reads it only through ai_outcomes.effectiveness, which filters by a project they may see',
     'cveFeed.ReportSubscription': 'a whole-organization report has no project; every read goes through agentapi.report_subscriptions, which filters by the caller\'s organizations and projects',
     'agentapi.SentinelEnrollment': 'organization or instance wide as often as project wide, and redeemed with no user at all',
 }
