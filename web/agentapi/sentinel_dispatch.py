@@ -679,6 +679,16 @@ def _guarded_prepare(project, kind, prepare, scan):
     return guarded
 
 
+def _address_target(project, kind, chunk):
+    """The target of a chunk of addresses. The fingerprint pass (``nmap``) also names its ports when these addresses have open ones outside the usual thousand
+    (``cveFeed.port_ask.pass_ports``: the usual ones and those): without them it asks only the usual thousand and a port discovery found above is never asked."""
+    if kind == 'nmap':
+        from cveFeed import port_ask
+        if ports := port_ask.pass_ports(project, chunk):
+            return {'addresses': chunk, 'ports': ports}
+    return {'addresses': chunk}
+
+
 def dispatch_many(project, kind, chunks, prepare=None, scan=None, timeout=None, created_by=None, priority=1, internal=False,
                   stop_on_none=False, labeler=None):
     """Send the chunks of one stage to Sentinels in parallel and yield ``(index, result)`` for each chunk as it finishes (``result`` is the task's
@@ -706,7 +716,7 @@ def dispatch_many(project, kind, chunks, prepare=None, scan=None, timeout=None, 
     chunks = [list(c) for c in chunks]
     if not chunks:
         return
-    prepare = _guarded_prepare(project, kind, prepare or (lambda chunk: ({'addresses': chunk}, chunk)), scan)
+    prepare = _guarded_prepare(project, kind, prepare or (lambda chunk: (_address_target(project, kind, chunk), chunk)), scan)
     from agentapi import stage_runs
     run = stage_runs.current()
     if run is not None:  # inside a StageRun: no wait loop here, the chunks are sent and the worker given back until they are over
@@ -1046,7 +1056,8 @@ def nmap_inventory(result, chunk):
     for host in result.get('hosts', []):
         if host.get('ip') not in chunk or host.get('timed_out'):
             continue
-        row = {'ip': host['ip'], 'os_guess': host.get('os_guess', ''), 'os_accuracy': host.get('os_accuracy'), 'ports': host.get('ports', [])}
+        row = {'ip': host['ip'], 'os_guess': host.get('os_guess', ''), 'os_accuracy': host.get('os_accuracy'), 'ports': host.get('ports', []),
+               'service_probe': True}  # the fingerprint pass is a -sV run: it asked every open port it lists (cveFeed.port_flood)
         for key in ('os_matches', 'closed_tcp', 'hostscripts', 'status', 'extraports'):
             if key in host:
                 row[key] = host[key]
@@ -1633,9 +1644,10 @@ _TARPIT_ELEMENT = re.compile(r'<cvengine-note kind="port-list-truncated" open-po
 def nmap_hosts(xml, address):
     """The host records of a Sentinel's raw report, read by the scanner library's ``parse_xml`` (strict, hardened against a custom ENTITY
     declaration) and cut to ``address``: a report that names any other host never puts it in the inventory. A host with more than ``TARPIT_PORTS``
-    open TCP ports keeps the lowest ``TARPIT_PORTS`` and carries ``port_list_truncated`` (True) and ``open_ports_seen`` (how many open ports the scan
-    counted, at least that many when the Sentinel cut its report): a Sentinel's own ``cvengine-note`` element says so, and a report from one that does
+    open TCP ports keeps the ones that named themselves, then the lowest others, ``TARPIT_PORTS`` in all (more only when more named
+    themselves), and carries ``port_list_truncated`` (True) and ``open_ports_seen`` (how many open ports the scan counted, at least that many when the Sentinel cut its report): a Sentinel's own ``cvengine-note`` element says so, and a report from one that does
     not (an older Sentinel, up to the size cap) is cut here the same way. No field is added to the wire: the note is inside the report text."""
+    from cveFeed import port_flood
     from cveFeed.port_inventory import parse_xml
     from cveFeed.udp_scan import normalize_address  # nmap prints ``2001:db8::1`` for what the database may hold as ``2001:0db8::1``: both sides, as the UDP path does
     text = xml or ''
@@ -1648,7 +1660,10 @@ def nmap_hosts(xml, address):
         open_tcp = [p for p in ports if p.get('state', 'open') == 'open' and p.get('protocol', 'tcp') in ('', 'tcp')]
         if note is None and len(open_tcp) <= TARPIT_PORTS:
             continue
-        keep = {p['number'] for p in sorted(open_tcp, key=lambda p: p['number'])[:TARPIT_PORTS]}
+        # a port that named itself is kept first, whatever its number, then the lowest others up to the limit
+        named = {p['number'] for p in open_tcp if port_flood.proven_record(p)}
+        others = [n for n in sorted(p['number'] for p in open_tcp) if n not in named]
+        keep = named | set(others[:max(0, TARPIT_PORTS - len(named))])
         host['ports'] = [p for p in ports if p not in open_tcp or p['number'] in keep]
         host['port_list_truncated'] = True
         host['open_ports_seen'] = max(reported, len(open_tcp))
@@ -1695,8 +1710,9 @@ def nmap_verify_target(address, ports, version_all=False, intensity=None, script
 
 
 def try_nmap_verify(project, target, scan=None):
-    """The host records (``nmap_hosts``) of an ``nmap_verify`` task on a Sentinel. Raises ``ScannerUnavailable`` when no scanner can take it."""
-    return _hosts_of_task(project, 'nmap_verify', target, target['address'], scan)
+    """The host records (``nmap_hosts``) of an ``nmap_verify`` task on a Sentinel. Raises ``ScannerUnavailable`` when no scanner can take it. Each says
+    ``service_probe``: the run asked every port it lists what runs there (cveFeed.port_flood)."""
+    return [{**host, 'service_probe': True} for host in _hosts_of_task(project, 'nmap_verify', target, target['address'], scan)]
 
 
 # node2shell: the vendored detector on the scanner, the detector's own result shape ---------------------------------------------------------

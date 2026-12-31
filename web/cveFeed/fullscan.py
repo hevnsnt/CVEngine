@@ -179,7 +179,7 @@ def sweep_ip(ip, pipeline=None):
     or timed-out sweep; ``full_scanned_at`` advances only on success). ``pipeline(domain_id, names)`` runs the re-test of the hosts on this IP.
     Nothing runs on this server: with no scanner able to take the sweep it waits and the address is swept later."""
     from agentapi import sentinel_dispatch
-    from cveFeed import activity, port_inventory, port_stage
+    from cveFeed import activity, port_ask, port_inventory, port_stage
     from cvengine.resources import ScannerUnavailable
     address = ip.address
     project = _project_of(ip)
@@ -231,6 +231,7 @@ def sweep_ip(ip, pipeline=None):
         except Exception:  # noqa: BLE001 - never lets the investigation undo the sweep or stop the rotation
             logger.exception('background full scan: investigating %s failed', address)
             result['investigation'] = {'error': 'investigation failed'}
+    port_ask.after_sweep(ip, project, found)  # known ports no service probe ever asked: "known" says nothing about what runs there
     return result
 
 
@@ -265,7 +266,8 @@ def _sentinel_fingerprint(ip, project_id, ports):
     """The host records of the -sV pass on ``ports`` of ``ip`` on a scanner (``nmap_verify`` at the intensity of ``FINGERPRINT_FLAGS``)."""
     from agentapi import sentinel_dispatch
     _require_current_scope([ip.address], ip.org_id)
-    target = sentinel_dispatch.nmap_verify_target(ip.address, ports, intensity=int(FINGERPRINT_FLAGS[FINGERPRINT_FLAGS.index('--version-intensity') + 1]))
+    target = sentinel_dispatch.nmap_verify_target(ip.address, ports, intensity=int(FINGERPRINT_FLAGS[FINGERPRINT_FLAGS.index('--version-intensity') + 1]),
+                                                  host_timeout=240)  # a port that holds the line is sent 48 probes: the 90 second default cut such a batch off
     return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), target)
 
 

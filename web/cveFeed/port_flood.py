@@ -1,14 +1,22 @@
 """Which open ports are real services, and the note for a host that answers on an unusually large number of ports (a tarpit, or a firewall or CDN
 edge that accepts everything).
 
-The rule (``sort_ports``) is the only place that decides whether an open TCP port is a service. Accepting a connection proves nothing: a cloud load
-balancer accepts one on every port. A port is **proven** when something was read from it (``proven``): a banner, a product, version or CPE, a TLS
-certificate or handshake, an HTTP answer, script output, or a service the port scan named from an answer (method ``probed``; ``tcpwrapped`` and ``unknown`` name
-nothing, and a name with method ``table`` is a guess from the port number). Any other open port is **silent**. An address **accepts everything**
-(``accepts_everything``) when its silent ports outnumber the proven ones by ``SILENT_PER_SERVICE`` to 1 and there are at least ``SILENT_PORTS`` of
-them, or at least ``WRAPPED_PORTS`` that the port scan asked and found ``tcpwrapped``. Only there are the silent ports set aside: on any other address a
-quiet port stays an open port, is listed and is scanned. A set aside port keeps its row in state ``startScan.models.UNPROVEN``
-(``cveFeed.port_trim.settle`` writes it), so every reader of open ports, in Python or SQL, leaves it out and the raw count stays available.
+The rule (``sort_ports``) is the only place that decides whether an open TCP port is a service, and when in doubt a port is one. Accepting a
+connection proves nothing: a cloud load balancer accepts one on every port. What is known of a port is one of three things:
+
+* **proven** (``proven``): something was read from it, a banner, a product, version or CPE, a TLS certificate or handshake, an HTTP answer, script
+  output, or a service the port scan named from an answer (method ``probed``; ``tcpwrapped`` and ``unknown`` name nothing, and a name with method
+  ``table`` is a guess from the port number). Evidence stored apart from the row counts too (``read_by``, written by ``port_trim.settle``).
+* **unasked** (``unasked``): nothing was read, and no service probe ever asked it. Port discovery and the full sweep store numbers only, so every port
+  starts here. An unasked port is a service candidate on any address: listed, counted, scanned, a change when it is new, and asked soon
+  (``cveFeed.port_ask``).
+* **silent**: a service probe (a version scan of the port) asked it, and it gave nothing.
+
+An address **accepts everything** (``accepts_everything``) when at least ``WRAPPED_PORTS`` of its ports were asked and found ``tcpwrapped`` (they accept
+and close without a word) and its silent ports are at least ``SILENT_PER_SERVICE`` times the proven ones. Only there are the silent ports set aside,
+and never an unasked one: on any other address a quiet port stays an open port, is listed and is scanned. A set aside port keeps its row in state
+``startScan.models.UNPROVEN`` (``cveFeed.port_trim.settle`` writes it), so every reader of open ports, in Python or SQL, leaves it out and the raw count
+stays available. It is asked again every ``port_ask.ASK_AGAIN_DAYS`` days, and is a service again the moment it says something.
 
 The full-port sweep keeps at most ``agentapi.sentinel_dispatch.TARPIT_PORTS`` open ports of such an address (a Sentinel cuts its report, and the
 server cuts any report that is longer), so the Services tab shows a short list instead of tens of thousands of rows. This module is the one note
@@ -18,6 +26,7 @@ longer shows that many open ports. ``CVENGINE_HYGIENE_PORTFLOOD=0`` turns it off
 """
 import logging
 import os
+from types import SimpleNamespace
 
 from cveFeed.hygiene import INFO, Finding
 
@@ -31,60 +40,119 @@ FIX = ('Nothing to fix on your side if this is a CDN edge or a filtering device.
        'closed ports (a SYN-ACK for everything hides which services are really there) and a tarpit such as LaBrea or portspoof.')
 
 
-SILENT_PORTS = 50  # silent open TCP ports of one address from which it may be one that accepts everything (measured: every such front end had more than 50 open)
-WRAPPED_PORTS = 25  # the same, for ports the port scan asked and that closed the connection without a word
+WRAPPED_PORTS = 25  # ports of one address a service probe asked and that closed without a word: from here it may accept everything (measured: about 500 each)
 SILENT_PER_SERVICE = 4  # and the silent ports are at least this many times the proven ones: 60 real services beside 100 quiet ports are a real server
 NAMELESS = ('', 'unknown', 'tcpwrapped')
 # what a check or a script read from the port, kept in Port.extra (``tunnel``: the TLS handshake the port scan made; ``read_by``: see port_trim.settle)
 _READ = ('tunnel', 'hostname', 'devicetype', 'version_scripts', 'servicefp', 'db', 'nuclei_detect', 'host_reported', 'read_by')
+OPEN_PORT_ROW = ('ipaddress_id', 'port_id', 'port__service_name')  # what open_port_ids reads of an address to port link
+
+
+def _extra(port):
+    extra = getattr(port, 'extra', None)
+    return extra if isinstance(extra, dict) else {}
+
+
+def _name(port):
+    return (getattr(port, 'service_name', None) or '').strip().lower()
 
 
 def proven(port):
     """Whether something was read from ``port`` (a ``startScan.models.Port`` row), so that a service is known to be there."""
     if any(getattr(port, field, None) for field in ('product', 'version', 'cpe', 'banner', 'service_extra', 'http', 'tls')):
         return True
-    extra = getattr(port, 'extra', None)
-    extra = extra if isinstance(extra, dict) else {}
+    extra = _extra(port)
     if any(extra.get(key) for key in _READ):
         return True
     scripts = extra.get('scripts')
     if isinstance(scripts, dict) and any(str(text).strip() and not str(text).strip().startswith('ERROR') for text in scripts.values()):
         return True
-    name = (getattr(port, 'service_name', None) or '').strip().lower()
+    name = _name(port)
     return name.startswith('ssl/') or (extra.get('method') == 'probed' and name not in NAMELESS)
 
 
+def proven_record(record):
+    """``proven`` for a port record of a scan report (the form ``port_inventory.persist_inventory`` reads), before it is a row."""
+    return proven(SimpleNamespace(**{**record, 'extra': record}))
+
+
+def asked(port):
+    """Whether a service probe ever asked ``port`` what runs there: the time is on the row (``extra['asked']``, written by ``port_inventory``) or, on a
+    row from before that mark, it says something only a service probe says. A name looked up by port number is no such sign."""
+    extra = _extra(port)
+    return bool(extra.get('asked')) or extra.get('method') == 'probed' or _name(port) == 'tcpwrapped'
+
+
+def asked_at(port):
+    """When a service probe last asked ``port`` (seconds since 1970), 0 when no time was kept."""
+    at = _extra(port).get('asked')
+    return at if isinstance(at, int) and not isinstance(at, bool) else 0
+
+
+def unasked(port):
+    """Whether nothing is known of ``port`` because nobody asked: it counts as a service until it is asked."""
+    return not asked(port) and not proven(port)
+
+
 def accepts_everything(services, silent):
-    """Whether an address with ``services`` proven ports and the ``silent`` ports (rows) accepts connections on every port."""
-    if len(silent) < max(WRAPPED_PORTS, SILENT_PER_SERVICE * services):
-        return False
-    return len(silent) >= SILENT_PORTS or sum((p.service_name or '').strip().lower() == 'tcpwrapped' for p in silent) >= WRAPPED_PORTS
+    """Whether an address with ``services`` proven ports and the ``silent`` ports (rows that were asked) accepts connections on every port."""
+    return sum(_name(p) == 'tcpwrapped' for p in silent) >= WRAPPED_PORTS and len(silent) >= SILENT_PER_SERVICE * services
 
 
 def sort_ports(ports, fresh=False):
-    """``(services, unproven)`` of one address's port rows: the open ports that count as services (any protocol), and the TCP ports that only accept a
-    connection on an address that accepts everything. Closed and filtered rows are in neither. A row already set aside stays so until something is
-    read from it or ``port_trim.settle`` finds that the address no longer accepts everything (``fresh``: judge the address from its rows alone)."""
+    """``(services, unproven)`` of one address's port rows: the open ports that count as services (any protocol; proven, or not asked yet), and the TCP
+    ports that were asked and said nothing, on an address that accepts everything. Closed and filtered rows are in neither. A row already set aside
+    stays so until something is read from it or ``port_trim.settle`` finds that the address no longer accepts everything (``fresh``: judge the address
+    from its rows alone)."""
     from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, UNPROVEN
     listening = [p for p in ports if p.state in LISTENING_STATES]
     if len(listening) < WRAPPED_PORTS and not any(p.state == UNPROVEN for p in listening):
         return listening, []
-    silent = [p for p in listening if p.protocol in TCP_PROTOCOLS and not proven(p)]
+    services, silent = 0, []
+    for port in listening:
+        if port.protocol in TCP_PROTOCOLS:
+            if proven(port):
+                services += 1
+            elif asked(port):
+                silent.append(port)
     aside = silent
-    if not accepts_everything(sum(p.protocol in TCP_PROTOCOLS for p in listening) - len(silent), silent):
+    if not accepts_everything(services, silent):
         aside = [] if fresh else [p for p in silent if p.state == UNPROVEN]
     left_out = {id(p) for p in aside}
     return [p for p in listening if id(p) not in left_out], aside
 
 
+def open_port_ids(rows):
+    """``{address id: {port id}}`` of the ports that count as services, for the counters that read ids and never the rows. ``rows``: ``(address id, port
+    id, service name)`` of the ports in an open state (``OPEN_PORT_ROW``). The stored state says it once ``port_trim.settle`` has judged an address. One
+    that is not settled yet (an update whose step has not run) is read and judged here, so a count is right before the step as well: one more read,
+    only when there is such an address."""
+    out, wrapped, unsettled = {}, {}, {}
+    for ip_id, port_id, name in rows:
+        out.setdefault(ip_id, set()).add(port_id)
+        if name == 'tcpwrapped':
+            wrapped[ip_id] = wrapped.get(ip_id, 0) + 1
+    if crowded := [ip_id for ip_id, n in wrapped.items() if n >= WRAPPED_PORTS]:
+        for ip_id, port in _ports_of(crowded):
+            unsettled.setdefault(ip_id, []).append(port)
+    for ip_id, ports in unsettled.items():
+        out[ip_id] -= {p.pk for p in sort_ports(ports)[1]}
+    return out
+
+
 def note_for(ports):
     """The one line that stands for the unproven ports of an address, or '' when it has none."""
     from startScan.models import TCP_PROTOCOLS
-    services, unproven = sort_ports(ports)
-    if not unproven:
+    services, aside = sort_ports(ports)
+    if not aside:
         return ''
-    n = sum(p.protocol in TCP_PROTOCOLS for p in services)
-    return f'This address accepts connections on every port, {n or "no"} real service{"" if n == 1 else "s"} found.'
+    tcp = [p for p in services if p.protocol in TCP_PROTOCOLS]
+    waiting = sum(map(unasked, tcp))
+    n = len(tcp) - waiting
+    line = f'This address accepts connections on every port, {n or "no"} real service{"" if n == 1 else "s"} found.'
+    if waiting:
+        line += f' {waiting} more port{" is" if waiting == 1 else "s are"} not asked yet and count{"s" if waiting == 1 else ""} as open until then.'
+    return line
 
 
 def enabled():
@@ -140,10 +208,8 @@ def findings_for(domain, hosts=None):
         rows.setdefault(ip_id, []).append(port)
     services = {}
     for ip_id in list(crowded_counts):
-        real, unproven = sort_ports(rows.get(ip_id, ()))
-        if unproven:
-            services[ip_id] = sum(p.protocol in TCP_PROTOCOLS for p in real)
-        else:
+        services[ip_id] = sum(p.protocol in TCP_PROTOCOLS and proven(p) for p in rows.get(ip_id, ()))
+        if crowded_counts[ip_id] - services[ip_id] < SILENT_PER_SERVICE * services[ip_id]:
             del crowded_counts[ip_id]  # that many services that each said something: a busy server, not an address that accepts everything
     if not crowded_counts:
         return []

@@ -146,7 +146,7 @@ def _nmap(scan, project, ip, org_id, dispatch):
     result = dispatch(project, 'nmap', {'addresses': [ip]}, host=ip, ips=[ip], scan=scan, internal=True)
     if result is None:
         return {'error': 'no Sentinel inside the network answered (one must declare network:internal and cover this project)'}
-    inventory = [{'ip': h['ip'], 'os_guess': h.get('os_guess', ''), 'os_accuracy': None, 'ports': h.get('ports', [])}
+    inventory = [{'ip': h['ip'], 'os_guess': h.get('os_guess', ''), 'os_accuracy': None, 'ports': h.get('ports', []), 'service_probe': True}
                  for h in result.get('hosts', []) if h.get('ip') == ip]
     if not inventory:
         return {'error': 'the Sentinel reported nothing for the address'}

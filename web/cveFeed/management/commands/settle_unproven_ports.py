@@ -17,4 +17,5 @@ class Command(BaseCommand):
         out = port_trim.settle(apply=apply)
         self.stdout.write(f'{"Applied" if apply else "Dry run"}: {out["addresses"]} addresses accept connections on every port, with {out["services"]} real '
                           f'services; {out["set_aside"]} of their {out["unproven"]} unproven ports {"set aside" if apply else "would be set aside"}, '
-                          f'{out["restored"]} {"counted" if apply else "would be counted"} again, {out["closed"]} findings {"closed" if apply else "would close"}.')
+                          f'{out["restored"]} {"counted" if apply else "would be counted"} again, {out["kept"]} kept because a check read them or an open finding rests on them, '
+                          f'{out["closed"]} findings {"closed" if apply else "would close"}.')

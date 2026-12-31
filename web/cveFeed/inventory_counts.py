@@ -132,13 +132,11 @@ def _links(ids):
 
 
 def _open_ports(ip_ids):
-    """``{ip id: {port id, ...}}`` for the open ports of these addresses, one read."""
+    """``{ip id: {port id, ...}}`` for the open ports of these addresses that count as services, one read (``port_flood.open_port_ids``)."""
+    from cveFeed.port_flood import OPEN_PORT_ROW, open_port_ids
     from startScan.models import OPEN_PORT_STATES, IpAddress
-    out = defaultdict(set)
-    for chunk in _chunks(_fetch(IpAddress.ports.through.objects.filter(ipaddress_id__in=ip_ids, port__state__in=OPEN_PORT_STATES).values_list('ipaddress_id', 'port_id'))):
-        for ip_id, port_id in chunk:
-            out[ip_id].add(port_id)
-    return out
+    rows = _fetch(IpAddress.ports.through.objects.filter(ipaddress_id__in=ip_ids, port__state__in=OPEN_PORT_STATES).values_list(*OPEN_PORT_ROW))
+    return defaultdict(set, open_port_ids(row for chunk in _chunks(rows) for row in chunk))
 
 
 def _exposed_ids(ids):

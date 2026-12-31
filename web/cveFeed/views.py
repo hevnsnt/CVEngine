@@ -1626,7 +1626,8 @@ def discovery_counts():
         ips.update(Subdomain.ip_addresses.through.objects.filter(subdomain_id__in=chunk).values_list('ipaddress_id', flat=True))
     ports = set()
     for chunk in _chunks(sorted(ips)):
-        ports.update(IpAddress.ports.through.objects.filter(ipaddress_id__in=chunk, port__state__in=OPEN_PORT_STATES).values_list('port_id', flat=True))
+        rows = IpAddress.ports.through.objects.filter(ipaddress_id__in=chunk, port__state__in=OPEN_PORT_STATES).values_list(*port_flood.OPEN_PORT_ROW)
+        ports.update(*port_flood.open_port_ids(rows).values())
     return {'hosts': len(live), 'ips': len(ips), 'ports': len(ports)}
 
 
