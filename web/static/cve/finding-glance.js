@@ -366,7 +366,11 @@ function proofCard(d) {
   if (proof.at) line.append(" on ", el("time", "gl-when", fmtLong(proof.at) || proof.at, { datetime: proof.at, title: `${proof.at} (shown in ${zoneLabel()})` }));
   if (proof.summary) line.append(`: ${proof.summary}`);
   card.append(line);
-  if (proof.display) card.append(el("p", "note", "Repeat it yourself:"), el("pre", "banner mono", proof.display));
+  const record = (d.proof && d.proof.proof) || {};
+  if (record.why) card.append(el("p", "note", `Why this proves it: ${record.why}`));
+  if (record.check) card.append(el("p", "note", `Check: ${[record.check.id, record.check.version].filter(Boolean).join(", ")}`));
+  const repeat = record.repeat || proof.display;
+  if (repeat) card.append(el("p", "note", "Repeat it yourself:"), el("pre", "banner mono", repeat));
   proof.exchanges.forEach((e) => {
     const name = e.kind.replace(/_/g, " ");
     if (e.request) card.append(el("h4", "gl-h2", `Request (${name})`), el("pre", "banner mono gl-proof-pre", e.request));
@@ -374,6 +378,19 @@ function proofCard(d) {
     if (e.reply) card.append(el("h4", "gl-h2", "The service replied"), el("pre", "banner mono gl-proof-pre", e.reply));
   });
   if (!proof.exchanges.length) card.append(el("p", "note", "No request or response was kept for this check."));
+  return card;
+}
+
+// A CVE match nothing has proven: ruled out and on what, or the one fact that is missing and the check that would get it (cveFeed.proof.decide).
+function decisionCard(d) {
+  const p = d.proof;
+  if (!p || p.state === "proven") return null;
+  const card = el("section", "gl-card gl-decision");
+  card.append(el("h3", "gl-h", p.label), el("p", "gl-proof-line", p.summary));
+  if (p.fact) card.append(el("p", "note", `Missing: ${p.fact.text}.`));
+  if (p.check && p.check.text) card.append(el("p", "note", p.check.text));
+  if (p.check && p.check.command) card.append(el("pre", "banner mono", p.check.command));
+  (p.evidence || []).forEach((line) => card.append(el("p", "note", line)));
   return card;
 }
 
@@ -400,5 +417,5 @@ function retestCard(d) {
 export function glance(d, { row, aiBadge, note }) {
   const grid = el("div", "gl-grid");
   grid.append(foundCard(d), confidenceCard(d, row), aiCard(d, aiBadge, note));
-  return [retestCard(d), proofCard(d), grid, threatLine(d)].filter(Boolean);
+  return [retestCard(d), proofCard(d), decisionCard(d), grid, threatLine(d)].filter(Boolean);
 }

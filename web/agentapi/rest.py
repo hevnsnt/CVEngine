@@ -507,7 +507,9 @@ ROUTES = [
      lambda r, c, slug, host, **k: svc.get_situation(c, slug, host)),
     ('GET', r'projects/(?P<slug>[-\w]+)/vulnerabilities', 'Scanner findings (severity, open filters)',
      lambda r, c, slug, **k: svc.list_vulnerabilities(c, slug, r.GET)),
-    ('GET', r'projects/(?P<slug>[-\w]+)/matches', 'CVE-on-host matches (status, verdict, host filters)',
+    ('GET', r'projects/(?P<slug>[-\w]+)/cves/(?P<cve_id>CVE-[0-9]{4}-[0-9]+|CVE-[A-Za-z0-9-]+)/path', 'One CVE from its publication to a decision on every host that runs '
+     'its product: proven, ruled out (and why) or undecided (and the exact missing fact)', lambda r, c, slug, cve_id, **k: svc.get_cve_path(c, slug, cve_id)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/matches', 'CVE-on-host matches, proven first (status, verdict, host, proof=proven|might_be_affected|ruled_out filters)',
      lambda r, c, slug, **k: svc.list_matches(c, slug, r.GET)),
     ('POST', r'projects/(?P<slug>[-\w]+)/matches/(?P<match_id>\d+)/validate',
      'Queue the owned match for bounded template checks and AI review',

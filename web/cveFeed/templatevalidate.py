@@ -12,7 +12,8 @@ gate passes:
 4. the AI's second-pass critique of the template, the fixture and the offline results (same stage): it must agree;
 5. promotion: the file is written under GENERATED_DIR, ``path`` and ``positive_fixture_*`` are recorded, status becomes ``valid``.
 
-A failed gate marks the row ``invalid`` with a plain reason. A gate that could not run because of the system (no Sentinel can take
+A failed gate marks the row ``invalid`` with a plain reason, and ``repair_drafts`` has the check written again from that reason, up to
+``MAX_DRAFTS`` drafts of one CVE. A gate that could not run because of the system (no Sentinel can take
 ``nuclei_validate``, AI off) makes the draft wait without using a try; a gate that failed in a way that may pass next time (the AI's answer
 was unreadable, its fixture did not match) is retried up to ``MAX_ATTEMPTS`` times with back-off. A draft still pending after
 ``expiry_days()`` days is closed as ``expired``. Nothing here runs a template on a host and nothing here asks a person to do anything.
@@ -258,6 +259,70 @@ def step(tmpl, now=None):
     return _retry(tmpl, f'unknown stage {stage!r}', now)
 
 
+MAX_DRAFTS = 3  # the first draft of a CVE and two more written from the exact reason the one before failed
+REPAIR_DAYS = 30
+NOT_REPAIRABLE = (templategen.FIXTURE_UNKNOWN_REASON, 'a different check with the same id', 'the AI provider call failed', 'the AI declined', 'expired')
+SWITCHED_OFF = 'waiting: automatic validation of AI-written checks is off; an administrator turns it on in Settings, AI model'
+
+
+def _repairable(now):
+    """The refused drafts that may still become a check, most urgent CVE first: the newest row of its CVE, refused for something in the draft itself,
+    with no working check for the CVE and fewer than ``MAX_DRAFTS`` drafts written for it."""
+    from django.db.models import Count, Max, Q
+
+    from cveFeed.models import GeneratedTemplate as G
+    mine = Q(generated_templates__created_at__gte=now - datetime.timedelta(days=REPAIR_DAYS), generated_templates__supersedes__isnull=True)
+    from cveFeed.models import CVEEntry
+    newest = CVEEntry.objects.filter(mine).annotate(newest=Max('generated_templates__id'), drafts=Count('generated_templates')) \
+        .filter(drafts__lt=MAX_DRAFTS).values('newest')
+    rows = G.objects.filter(pk__in=newest, status=G.STATUS_INVALID).exclude(yaml='').select_related('cve_entry__detection') \
+        .order_by('-cve_entry__kev', '-cve_entry__exploit_db', '-cve_entry__cvss', '-id')
+    for row in rows[:200]:
+        if not any(word in (row.validation_reason or '') for word in NOT_REPAIRABLE):
+            yield row
+
+
+def repair_drafts(now=None, limit=2):
+    """Give refused drafts another try, at most ``limit`` a call. One the gate refused and would accept now (a no-op key taken out, a rule corrected
+    since) goes back to the start of validation as it is, which costs nothing. Any other is written again by the AI from the exact reason it
+    failed, within the day's template budget. Returns ``{'returned', 'asked'}``."""
+    from agentapi import sentinel_dispatch
+    from cveFeed import ai_jobs, validation
+    from cveFeed.models import AIJob
+    from cvengine.resources import ScannerUnavailable
+    now = now or timezone.now()
+    out = {'returned': 0, 'asked': 0}
+    for row in _repairable(now):
+        if sum(out.values()) >= limit:
+            break
+        cve = row.cve_entry
+        reason = row.validation_reason or row.validation_output or 'the check was refused'
+        if templategen.skip_draft_reason(cve) or validation.resolve_template(cve.cve_id)[0]:
+            continue
+        text, _notes = templategen.normalize_draft(row.yaml)
+        if reason.startswith(('static check', 'template not validated')) and not templategen.gate_problem(text, cve.cve_id):
+            _save(row, yaml=text, template_id=str((templategen.load_template(text) or {}).get('id', '')), status=row.STATUS_DRAFT, validation_stage='',
+                  validation_attempts=0, validation_started_at=now, validation_next_at=None, validated_at=None,
+                  validation_reason='back in validation: the safety gate accepts it now')
+            _say(row, f'The AI-written check for {cve.cve_id} is back in validation: the safety gate accepts it now')
+            out['returned'] += 1
+            continue
+        if not ai_jobs.ai_on() or not templategen._repair_room() \
+                or AIJob.objects.filter(kind='template_generation', dedupe=f'template:{cve.pk}', status__in=AIJob.OPEN).exists():
+            continue
+        try:
+            sentinel_dispatch.nuclei_validate_ready(None, cve=cve)
+            ai_jobs.enqueue('template_generation', 'template_generation', system=templategen.SYSTEM_PROMPT,
+                            parts=templategen.repair_parts(templategen.prompt_parts(templategen.cve_info_for(cve)), row.yaml, reason),
+                            options={'redact_reply': False}, dedupe=f'template:{cve.pk}', priority=7,
+                            context={'cve': cve.pk, 'project': None, 'input_hash': templategen.draft_input_hash(cve), 'repair_of': row.pk})
+        except (ScannerUnavailable, ValueError):
+            continue  # nothing could check a new draft now, or one is being written: the next pass
+        _say(row, f'Asked the AI to write the check for {cve.cve_id} again, with the reason the last one failed: {reason[:200]}')
+        out['asked'] += 1
+    return out
+
+
 def run_pending(now=None, limit=BATCH):
     """The five-minute task: stamp new drafts, expire stale ones, advance the due ones. Calls no AI itself (it queues jobs for the reviewer
     container) and runs no template."""
@@ -266,7 +331,8 @@ def run_pending(now=None, limit=BATCH):
     from cveFeed.models import GeneratedTemplate
     now = now or timezone.now()
     out = {'stamped': 0, 'expired': 0, 'valid': 0, 'invalid': 0, 'asked': 0, 'waiting': 0, 'retry': 0, 'busy': 0}
-    if not enabled():
+    if not enabled():  # nothing is validated, asked or expired; each waiting draft says why, so none sits there without a reason
+        GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT).exclude(validation_reason=SWITCHED_OFF).update(validation_reason=SWITCHED_OFF)
         return {**out, 'skipped': 'automatic validation of AI-written checks is off until an administrator turns it on'}
     if not cache.add(LOCK, 1, timeout=600):
         return {**out, 'skipped': 'another run is in progress'}

@@ -98,3 +98,24 @@ test('hostile text in a reason is text', () => {
   assert.ok(card.textContent.includes('<script>alert(1)</script>'));
   assert.equal(find([card], (n) => n.tag === 'script' || n.tag === 'b').length, 0);
 });
+
+const withProof = (proof, validation = {status: 'none', steps: [], evidence: {}}) => glance({...detail(validation), proof}, {row: null, aiBadge: new Node('span'), note: ''});
+const decisionCards = (nodes) => find(nodes, (n) => /\bgl-decision\b/.test(n.className));
+
+test('a match in range is never drawn as proven: the card names the one missing fact and the check that gets it', () => {
+  const nodes = withProof({state: 'needs_fact', label: 'Might be affected', summary: 'nginx 1.18.0 is inside the affected range. That is not proof.', evidence: [],
+    fact: {key: 'feature', text: 'whether HTTP/2 is on'}, check: {by: 'cvengine', text: 'The service feature read, on a Sentinel.'}, proof: null});
+  assert.equal(find(nodes, (n) => n.className === 'gl-card gl-proof').length, 0);
+  const text = decisionCards(nodes)[0].textContent;
+  for (const part of ['Might be affected', 'That is not proof', 'Missing: whether HTTP/2 is on.', 'on a Sentinel']) assert.ok(text.includes(part), part);
+  assert.ok(!/Proven/.test(text));
+});
+
+test('the proof card says why it proves the flaw, by which check, and the command that repeats it', () => {
+  const nodes = withProof({state: 'proven', label: 'Proven', summary: 's', evidence: [], fact: null, check: null,
+    proof: {why: 'The answer holds the marker.', check: {id: 'cve-2024-1', version: 'v1 sha256:ab'}, repeat: "curl -gsS 'https://a.example.com/x'"}},
+    {status: 'hit', steps: [{kind: 'nuclei_template', label: 'nuclei check', display: 'nuclei -t x', result: 'hit', ran_at: '2026-11-09T09:00:00Z'}], evidence: {}});
+  assert.equal(decisionCards(nodes).length, 0);
+  const text = proofCards(nodes)[0].textContent;
+  for (const part of ['Why this proves it: The answer holds the marker.', 'cve-2024-1, v1 sha256:ab', "curl -gsS 'https://a.example.com/x'"]) assert.ok(text.includes(part), part);
+});

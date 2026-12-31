@@ -121,6 +121,13 @@ const kevBadge = (heatCapped) => {
 // why a CVE finding has its heat, from the server (threat.heat_reason): "on the KEV; version not proven", "not on the KEV and no known
 // exploit", "on the KEV; version proven: template hit". Text only (el() sets textContent).
 const heatWhy = (reason) => (reason ? el("span", "note heat-why", reason, { title: `Why this heat: ${reason}` }) : null);
+// where a CVE match stands (cveFeed.proof): Proven, Ruled out, or Might be affected with the one missing fact in the tooltip
+const proofBadge = (p) => {
+  if (!p) return null;
+  const b = badge(p.label, p.state === "proven" ? "fire" : p.state === "ruled_out" ? "success" : "");
+  b.title = p.fact ? `Missing: ${p.fact.text}` : p.summary;
+  return b;
+};
 const heatBadge = (heat, reason) => {
   const b = badge(heat, heat);
   if (reason) b.title = `Why ${heat}: ${reason}`;
@@ -4732,7 +4739,7 @@ const pages = {
         heat: f.heat,
         title: VG.isVersionGroup(f) ? VG.groupTitle(f.group) : f.type === "cve" && projectOf(f) ? cveAnchor(projectOf(f), f.title, f.id) : f.title,
         lead: [badge(VG.isVersionGroup(f) ? f.group.severity : f.severity, VG.isVersionGroup(f) ? f.group.severity : f.severity)],
-        meta: [badge(TYPE_LABEL[f.type] || f.type), VG.isVersionGroup(f) ? badge(`${f.group.cves} CVEs`, "info") : FG.isGroup(f) ? badge(`${f.group.hosts} hosts`, "info") : null, f.internal ? internalBadge() : null, f.kev ? kevBadge(f.heat_capped) : null, f.type === "cve" ? heatWhy(f.heat_reason) : null, aiBadge(f.triage, { project: projectOf(f), kind: f.kind, id: f.id }), validationBadge(f.triage),
+        meta: [badge(TYPE_LABEL[f.type] || f.type), VG.isVersionGroup(f) ? badge(`${f.group.cves} CVEs`, "info") : FG.isGroup(f) ? badge(`${f.group.hosts} hosts`, "info") : null, f.internal ? internalBadge() : null, f.kev ? kevBadge(f.heat_capped) : null, f.type === "cve" && !FG.isGroup(f) && !VG.isVersionGroup(f) ? proofBadge(f.proof) : null, f.type === "cve" ? heatWhy(f.heat_reason) : null, aiBadge(f.triage, { project: projectOf(f), kind: f.kind, id: f.id }), validationBadge(f.triage),
                !FG.isGroup(f) ? statusBadge(f) : null, agentTag(f.agent_task), projChip(f)],
         notes: VG.isVersionGroup(f)
           ? [rowLine(VG.joinNames(f.group.host_names || []), ""), groupHosts(f)]
@@ -4821,7 +4828,7 @@ const pages = {
         heat: m.cve.tier,
         title: projectOf(m) ? cveAnchor(projectOf(m), m.cve.cve_id, m.id) : m.cve.cve_id,
         lead: [heatBadge(m.cve.tier, m.heat_reason)],
-        meta: [m.cve.kev ? kevBadge(m.cve.heat_capped) : null, heatWhy(m.heat_reason), m.host_reported ? badge("Reported by the host", "success") : null, aiBadge(m.triage, { project: projectOf(m), kind: "match", id: m.id }), validationBadge(m.triage), statusBadge({ ...m, status: m.remediation_status }), agentTag(m.agent_task), projChip(m)],
+        meta: [proofBadge(m.proof), m.cve.kev ? kevBadge(m.cve.heat_capped) : null, heatWhy(m.heat_reason), m.host_reported ? badge("Reported by the host", "success") : null, aiBadge(m.triage, { project: projectOf(m), kind: "match", id: m.id }), validationBadge(m.triage), statusBadge({ ...m, status: m.remediation_status }), agentTag(m.agent_task), projChip(m)],
         notes: [rowLine(m.host ? hostLink(m.host, projectOf(m), m.host_label) : "-", ` · ${[m.product, m.version].filter(Boolean).join(" ") || "-"}`), m.cve.short_description || "Description unavailable in the CVE feed."],
       }),
     });

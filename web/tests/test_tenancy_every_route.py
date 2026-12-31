@@ -115,7 +115,7 @@ SENTINEL_TOKEN_ROUTES = {k for k in REST_TABLE if re.match(r'^\w+ sentinel/tasks
 # reads the caller's own rows or the shared catalogue (its answer is checked for the victim's text and compared in the count test).
 MCP_TABLE = {
 	'whoami': OWN, 'list_projects': OWN, 'get_system_status': OWN, 'list_engines': OWN, 'describe_states': OWN,
-	'list_cves': OWN, 'get_cve': OWN, 'get_cve_detection': OWN, 'update_cve_detection': 403,
+	'list_cves': OWN, 'get_cve': OWN, 'get_cve_path': 404, 'get_cve_detection': OWN, 'update_cve_detection': 403,
 	'list_generated_templates': OWN, 'get_generated_template': OWN, 'review_generated_template': OWN,
 	'set_generated_template_verdict': 403, 'update_generated_template': 403,
 	'list_report_scopes': OWN, 'list_report_subscriptions': OWN,

@@ -73,7 +73,7 @@ SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "version or a safe response marker with matchers (never exploit, never write or "
     "delete data, no code/javascript/headless/file protocols, no interactsh). Requests may "
     "target only the scanned host: http paths must be {{BaseURL}} or {{BaseURL}}/path; network checks may only read banners without sending inputs. Network hosts "
-    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects, host-redirects, max-redirects key, even false; "
+    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects key; host-redirects needs max-redirects 1-3; "
     "no port or read key in network blocks. " + sentinel_rules() + UNTRUSTED_NOTICE)
 
 
@@ -114,7 +114,8 @@ CONTENT_MATCHERS = {"word", "regex", "binary", "xpath", "json"}
 SAFE_VARS = {"BaseURL", "RootURL", "Hostname", "Host", "Port", "FQDN", "Scheme", "Path", "randstr"}
 MAX_REQUESTS = 6
 # Installed templates may follow redirects on the same host (nuclei's host-redirects), a few hops at most; following them
-# to another host (redirects: true) stays refused. AI-written templates get no redirects at all.
+# to another host (redirects: true) stays refused. An AI-written template gets the same, with its bound written out and only on a plain
+# GET or HEAD (``draft_redirect_problem``): a hop on the host that was asked is still a read of that host.
 HOST_REDIRECT_KEYS = {"host-redirects", "max-redirects", "redirects"}
 MAX_HOST_REDIRECTS = 3
 _VAR_RE = re.compile(r"\{\{\s*([^}]*?)\s*\}\}")
@@ -140,6 +141,22 @@ def _host_redirect_problem(key, value):
         return "" if value is False else "redirects to other hosts are not allowed"
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_HOST_REDIRECTS:
         return f"max-redirects must be 0 to {MAX_HOST_REDIRECTS}"
+    return ""
+
+
+def draft_redirect_problem(doc):
+    """Why an AI draft may not follow the redirects it asks for, or ''. Following one is an ordinary read when nuclei keeps it on the same host and
+    port (``host-redirects``; it compares the two and stops at another), the request is a GET or HEAD built from ``path`` (a raw request is sent as
+    written) and the number of hops is stated and small. The Sentinel's own rules hold the same bound (``check_allowlist``)."""
+    for proto in ("http", "requests"):
+        for block in doc.get(proto) or []:
+            if not isinstance(block, dict) or block.get("host-redirects") is not True:
+                continue
+            if block.get("raw") or str(block.get("method", "GET")).upper() not in ("GET", "HEAD"):
+                return "host-redirects is allowed only on a GET or HEAD request written with path"
+            hops = block.get("max-redirects")
+            if type(hops) is not int or not 1 <= hops <= MAX_HOST_REDIRECTS:
+                return f"host-redirects needs max-redirects, 1 to {MAX_HOST_REDIRECTS}"
     return ""
 
 
@@ -321,7 +338,7 @@ def static_check(yaml_text, expected_cve_id=None):
         return False, "info.name and a valid info.severity are required"
     if not (set(doc) & ALLOWED_PROTOCOLS):
         return False, "no http/network/dns/ssl protocol section"
-    reason = destination_check(doc) or matcher_check(doc)
+    reason = destination_check(doc, allow_host_redirects=True) or draft_redirect_problem(doc) or matcher_check(doc)
     if reason:
         return False, reason
     lowered = yaml_text.lower()
@@ -1217,6 +1234,9 @@ def repair_hint(reason):
     """A plain instruction for the one repair request, from the gate's reason: a writer told only \"forbidden key 'redirects'\" tends to answer
     with ``redirects: false``, which the gate refuses the same way."""
     reason = str(reason or "")
+    if "redirects" in reason:
+        return (f"Delete every redirects key. If the page redirects on the same host, a GET or HEAD with path may set host-redirects: true and "
+                f"max-redirects: 1 to {MAX_HOST_REDIRECTS}; another host is never followed.")
     found = re.search(r"forbidden key '([^']{1,40})'|not on the allowlist: '([^']{1,40})'", reason)
     if found:
         key = found.group(1) or found.group(2)
@@ -1224,6 +1244,9 @@ def repair_hint(reason):
     if "port" in reason:
         return "Name no port: no port key, and no :port after {{Hostname}}; the check reads only the port it is run against."
     return ""
+
+
+MAX_GATE_REPAIRS = 2  # how often one answer is sent back for the safety gate, each time with the exact reason and within the day's budget
 
 
 def repair_parts(parts, reply, reason):
@@ -1239,8 +1262,8 @@ def repair_parts(parts, reply, reason):
 def job_answer(job, text):
     """The model's template arrived: gated as before (static check, then the syntax check and the benign fixture on a scanner:
     nothing unvalidated ever exists under GENERATED_DIR) and saved as a draft or as invalid. A draft the deterministic gate refuses is sent
-    back to the AI once with the reason (``repair_parts``), when the day's budget has room for that request; the second answer is the one
-    that counts. A draft no scanner could check now waits in the ``syntax`` stage for ``cveFeed.templatevalidate`` to check it again: the
+    back to the AI with the reason (``repair_parts``), up to ``MAX_GATE_REPAIRS`` times and while the day's budget has room; the last answer is the
+    one that counts. A draft no scanner could check now waits in the ``syntax`` stage for ``cveFeed.templatevalidate`` to check it again: the
     paid answer is not thrown away and the CVE is not blocked for a week by a check that never ran."""
     from cveFeed.models import CVEEntry, GeneratedTemplate
     from cveFeed import activity, ai_jobs
@@ -1254,9 +1277,9 @@ def job_answer(job, text):
         activity.log('write_check', f'The AI-written check for {cve.cve_id} was cleaned before the safety gate: {"; ".join(cleaned)[:200]}',
                      project=project, cve_id=cve.cve_id)
     problem = gate_problem(text, cve.cve_id)
-    if problem and job.attempt == 1 and _repair_room():
+    if problem and job.attempt <= MAX_GATE_REPAIRS and _repair_room():
         activity.log('write_check', f'The AI-written check for {cve.cve_id} failed the safety gate ({plain_reason(problem, limit=200)}); '
-                     'it was sent back to the AI once to fix it', project=project, cve_id=cve.cve_id)
+                     'it was sent back to the AI with the reason to fix it', project=project, cve_id=cve.cve_id)
         return ai_jobs.Retry('template_generation', repair_parts(job.packet.get('parts') or [], text, problem))
     ok, reason = static_check(text, expected_cve_id=cve.cve_id)
     tmpl = GeneratedTemplate(cve_entry=cve, yaml=text, ai_model=_job_model(job)[:128], input_hash=str(job.context.get('input_hash') or '')[:16],

@@ -10,6 +10,9 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Added
 
 - **A service inventory with a version, or the reason there is none, for every port.** Each open port now has one record that merges what every stage read: product, version or range, vendor, CPE, system, who read it and when, the raw answer and any conflict. Every web port is asked who it is by the host's own name (front page and error page, once a week), which names servers the port scan could not. A version one answer leaves out is no longer dropped at once, and nmap's "9.6.0 or later" is no longer matched as version 9.6.0. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` say how many services are identified, versioned, hidden by the service, behind an edge or not identified yet.
+### Added
+
+- **Findings say what is proven and what only might be affected.** Every CVE match is now Proven, Ruled out, or Might be affected with the one missing fact named. A proven match keeps a record of what was sent, what came back, why it proves the flaw and a command to repeat it. Lists put proven matches first. When a CVE joins a KEV list, its hosts are matched and checked at once, and `get_cve_path` shows the decision on each host. Validations that could only be skipped or fail are no longer queued, checks use the host's current address, and refused AI-written checks are repaired from the exact reason. ([docs](docs/PIPELINE.md#proven-ruled-out-or-one-missing-fact))
 
 ### Fixed
 

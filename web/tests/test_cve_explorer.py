@@ -1,6 +1,7 @@
 """The CVE explorer (/cve/cves/ and /cve/api/cves): search the whole catalog by CVE id, part of one, or a technology, and see how many of
 your own hosts each CVE matches. The catalog is shared; the host counts and the matching hosts are only ever from projects the caller can see."""
 from datetime import timedelta
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -272,7 +273,9 @@ class CoverageTests(ExplorerBase):
 		self.assertEqual(self.detail('CVE-2024-63870')['state'], 'unknown')
 		self.record(self.ssh_title, 'yes', 'confirmed')
 		self.assertEqual(self.detail('CVE-2025-1111')['state'], 'decidable')
-		self.assertEqual(self.detail('CVE-2024-4577')['state'], 'check')  # an installed template in the pinned release covers it
+		with mock.patch('agentapi.ai_checks.builtin_in_use', return_value=True):
+			self.assertEqual(self.detail('CVE-2024-4577')['state'], 'check')  # an installed template in the pinned release covers it
+		self.assertNotEqual(self.detail('CVE-2024-4577')['state'], 'check')  # it is not read-only: with only Sentinels nothing may run it
 
 	def test_hosts_whose_patch_level_is_unknown_are_counted_from_the_callers_own_hosts(self):
 		self.record(self.regresshion, 'partial')

@@ -80,7 +80,7 @@ network:
 
 class NormalizeTests(SimpleTestCase):
     def test_redirects_false_is_taken_out_and_the_draft_passes_the_gate(self):
-        self.assertEqual(templategen.gate_problem(REDIRECTS_FALSE, 'CVE-2018-2799'), "static check: forbidden key 'redirects'")  # the real failure
+        self.assertEqual(templategen.gate_problem(REDIRECTS_FALSE, 'CVE-2018-2799'), '')  # the default written out: the key that refused 22 drafts
         text, notes = templategen.normalize_draft(REDIRECTS_FALSE)
         self.assertNotIn('redirects', text)
         self.assertEqual(notes, ['removed redirects: false (the default)'])
@@ -96,10 +96,10 @@ class NormalizeTests(SimpleTestCase):
             self.assertTrue(notes)
 
     def test_a_redirect_that_does_something_is_left_for_the_gate(self):
-        for line in ('redirects: true', 'host-redirects: true', 'max-redirects: 2', 'redirects: "false"'):
+        for line in ('redirects: true', 'host-redirects: true', 'redirects: "false"'):
             text = REDIRECTS_FALSE.replace('redirects: false', line)
             self.assertEqual(templategen.normalize_draft(text), (text, []), line)
-            self.assertTrue(templategen.gate_problem(text, 'CVE-2018-2799').startswith('static check: forbidden key'), line)
+            self.assertTrue(templategen.gate_problem(text, 'CVE-2018-2799').startswith('static check: ') and 'redirects' in templategen.gate_problem(text, 'CVE-2018-2799'), line)
 
     def test_a_key_on_a_list_items_first_line_is_left_as_written(self):
         text = REDIRECTS_FALSE.replace('  - method: GET\n', '  - redirects: false\n    method: GET\n').replace('    redirects: false\n    matchers', '    matchers')
@@ -140,11 +140,11 @@ class NormalizeTests(SimpleTestCase):
         on_host = OWN_PORT.replace('    port: 25\n', '').replace('"{{Hostname}}"', '"{{Hostname}}:25"')
         self.assertTrue(templategen.gate_problem(on_host, 'CVE-2026-141382'))
         self.assertIn('Name no port', templategen.repair_hint(own_target_problem(on_host)))
-        self.assertIn('false included', templategen.repair_hint("static check: forbidden key 'redirects'"))
+        self.assertIn('max-redirects: 1 to 3', templategen.repair_hint('static check: host-redirects needs max-redirects, 1 to 3'))
 
     def test_the_writer_is_told_each_rule(self):
         prompt = templategen.SYSTEM_PROMPT
-        self.assertIn('No redirects, host-redirects, max-redirects key, even false', prompt)
+        self.assertIn('No redirects key; host-redirects needs max-redirects 1-3', prompt)
         self.assertIn('no port or read key in network blocks', prompt)
 
 

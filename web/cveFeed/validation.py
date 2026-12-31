@@ -469,9 +469,28 @@ def resolve_template(cve_id):
         if not reason and templategen.installed_relative(path) is not None and refused_templates.refused(template_fingerprint(path)):
             reason = refused_templates.SKIP_REASON
             continue
+        reason = reason or held_from_sentinels(path)  # allowed by Settings, but no scanner of this install may run it: planned, it only ever failed
         if not reason:
             return path, ''
     return '', reason
+
+
+HELD_TEMPLATE = 'the installed template for this CVE is not read-only, so no Sentinel may run it'
+
+
+def held_from_sentinels(path):
+    """Why no scanner of this install may run the installed template at ``path``, or ''. With no built-in scanner every template check goes to the
+    project's own Sentinels, which take only a read-only check with no credential of its own (``agentapi.ai_checks.installed_problem``), whatever
+    Settings allows. Asked before a check is planned, so such a template is a note on the finding and never a failed step."""
+    from agentapi import ai_checks
+    from cveFeed import templategen
+    relative = templategen.installed_relative(path)
+    if relative is None or ai_checks.builtin_in_use():
+        return ''
+    from cvengine_scanner import template_index
+    entry = template_index.entry_for(relative)
+    why = template_index.reason(entry, 'ro') or template_index.reason(entry, 'cred')
+    return f"{HELD_TEMPLATE} ({why.replace('template not validated: ', '')[:160]})" if why else ''
 
 
 # ----------------------------------------------------------------------------- planning (pure)
@@ -518,6 +537,38 @@ def _template_check(path, host, cve_id, signature, **params):
                   template=path, cve_id=cve_id, **params)
 
 
+MOVED_NOTE = ('The host left the address this was found on and its new address is not confirmed yet, so its ports were not checked. They are '
+              'checked at the new address once a second lookup confirms it.')
+
+
+def _use_current_address(subject, project_id, sub):
+    """Point every address in ``subject`` at where the host is now (``validation_gate.current_ips``). The finding keeps the address it was made
+    on; a check of an address the host left is refused by the Sentinel or, worse, reads another machine. With no address to use (the host moved
+    and the new address is not confirmed) the port checks are left out and ``subject['moved']`` says so; checks by name still run."""
+    from cveFeed import validation_gate
+    ips, moved = validation_gate.current_ips(project_id, sub.name, sub)
+    if not ips and not moved:
+        return  # nothing is known about its addresses: as recorded
+    first = min(ips) if ips else None
+
+    def here(ip):
+        return ip if ip in ips else first
+    if subject.get('ip') and subject['ip'] not in ips:
+        subject['recorded_ip'], subject['ip'] = subject['ip'], first
+    subject['candidate_services'] = [{**s, 'ip': here(s['ip'])} for s in subject.get('candidate_services') or [] if here(s['ip'])]
+    if 'probe_plan' in subject:
+        plan = {}
+        for entry in subject['probe_plan'] or []:
+            target = dict(entry['target'])
+            if target.get('ip'):
+                target['ip'] = here(target['ip'])
+                if not target['ip']:
+                    continue
+            plan.setdefault((entry['probe'], target.get('ip'), target.get('port'), target.get('base')), {**entry, 'target': target})
+        subject['probe_plan'] = list(plan.values())
+    subject['moved'] = moved
+
+
 def _sv_argv(ip, port):
     """The service detection command line of an ``nmap_sv`` check, for a person to repeat (a scanner runs it, never this server)."""
     return ['nmap', '-sV', '--version-intensity', '5', '-Pn', '-p', str(port), '--host-timeout', '60s', '-oX', '-', ip]
@@ -536,6 +587,8 @@ def plan_checks(subject, signature, template=('', '')):
             checks.append(_template_check(path, host, subject['cve_id'], signature, project_id=subject.get('project_id')))
         elif why and why != 'no template covers this CVE':
             notes.append(why)
+        if subject.get('moved'):
+            notes.append(MOVED_NOTE)
         if subject.get('local_component_only'):
             notes.append('This advisory requires local kernel, driver or hardware evidence; external service banners cannot validate it.')
         elif subject.get('library'):
@@ -687,6 +740,8 @@ def subject_for(row, finding, unattended=True):
                            bases=route_auth.web_bases(finding.subdomain) if finding.subdomain is not None else [])
         elif finding.subdomain is not None and not subject['local_component_only']:
             subject['probe_plan'] = _probe_plan(finding, ev)
+        if finding.subdomain is not None:
+            _use_current_address(subject, row.project_id, finding.subdomain)
     elif row.kind == 'db_exposure':
         parsed = urlparse(finding.http_url or '')
         subject.update(ip=parsed.hostname, port=parsed.port, db=(finding.template_id or '').replace('db-exposure-', '', 1))
@@ -732,7 +787,7 @@ def run_nmap_sv(check):
         target = sentinel_dispatch.nmap_verify_target(params['ip'], [port], intensity=5, host_timeout=60)
         hosts = sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(params.get('project_id')), target)
     except ScannerUnavailable as exc:
-        return {'status': 'failed', 'error': str(exc), 'summary': f'not run: no scanner could take this work ({exc.kind})'}
+        return _no_scanner(exc)
     port = check['params']['port']
     record = next((p for host in hosts for p in host['ports'] if p['number'] == port), None)
     if record is None or record['state'] != 'open':
@@ -756,7 +811,7 @@ def _current_host(params):
 
 def _no_scanner(exc):
     """The result of a check no scanner could take: ``failed`` (retried later, never read as clean). Nothing was sent."""
-    return {'status': 'failed', 'error': str(exc), 'summary': f'not run: no scanner could take this work ({getattr(exc, "kind", "")})'}
+    return {'status': 'failed', 'ours': True, 'error': str(exc), 'summary': f'not run: no scanner could take this work ({getattr(exc, "kind", "")})'}
 
 
 def run_http_head(check):
@@ -772,7 +827,7 @@ def run_http_head(check):
     params.setdefault('host', host)
     sub = _current_host({**params, 'host': host})
     if sub is None:
-        return {'status': 'failed', 'error': 'the host is no longer in the current inventory', 'summary': 'host not found'}
+        return {'status': 'failed', 'ours': True, 'error': 'the host is no longer in the current inventory', 'summary': 'host not found'}
     project = Project.objects.get(pk=params['project_id'])
     read = {'id': f'head:{url}'[:200], 'op': 'head', 'host': host, 'url': url}
     try:
@@ -804,7 +859,7 @@ def run_fact_probe(check):
     params = check['params']
     sub = _current_host(params)
     if sub is None:
-        return {'status': 'failed', 'error': 'the host is no longer in the current inventory', 'summary': 'host not found'}
+        return {'status': 'failed', 'ours': True, 'error': 'the host is no longer in the current inventory', 'summary': 'host not found'}
     entry = {'probe': params['probe'], 'target': params['probe_target']}
     try:
         if probes.BY_ID[entry['probe']]['family'] == 'nmap':
@@ -821,15 +876,69 @@ def run_fact_probe(check):
             found = probes.apply_remote(params['project_id'], params['domain_id'], sub, entry, found)
     except ScannerUnavailable as exc:
         return _no_scanner(exc)
-    product = re.sub(r'[^a-z0-9]', '', params.get('product', '').lower())
-    versions = [o for o in found if o['kind'] == 'version' and o['outcome'] == 'found' and o['version']]
-    pick = next((o for o in versions if product and (product in re.sub(r'[^a-z0-9]', '', o['product'].lower())
-                                                      or re.sub(r'[^a-z0-9]', '', o['product'].lower()) in product)), None)
+    versions = [{'product': o['product'], 'version': o['version']} for o in found if o['kind'] == 'version' and o['outcome'] == 'found' and o['version']]
+    pick = _version_of(versions, params.get('product', ''))
     result = {'status': 'observed', 'summary': f"probe {params['probe']}: {probes.summarize(found)}",
-              'output_excerpt': _trim(probes.summarize(found), OUTPUT_CAP), 'probe': {'id': params['probe'], 'found': len(found)}}
+              'output_excerpt': _trim(probes.summarize(found), OUTPUT_CAP), 'probe': {'id': params['probe'], 'found': len(found)}, 'versions': versions}
     if pick:
-        result['observed'] = {'product': pick['product'], 'version': pick['version']}
+        result['observed'] = pick
     return result
+
+
+def _version_of(versions, product):
+    """The ``{product, version}`` among ``versions`` that is about ``product``, or None."""
+    def key(text):
+        return re.sub(r'[^a-z0-9]', '', str(text or '').lower())
+    wanted = key(product)
+    return next((dict(v) for v in versions if wanted and (wanted in key(v['product']) or key(v['product']) in wanted)), None)
+
+
+# ----------------------------------------------------------------------------- one read a day, whatever the number of findings
+
+SHARED_KINDS = ('nmap_sv', 'fact_probe', 'nuclei_template')
+
+
+def _shared_key(project_id, check):
+    """The ledger service of one check of one asset, the finding left out of it. The ledger says whether it is fresh, the cache holds the answer."""
+    template = check['params'].get('template')
+    what = [project_id, check['kind'], check['asset'], template_fingerprint(template) if template else '']
+    return 'validate:read:' + hashlib.sha256(json.dumps(what).encode()).hexdigest()[:32]
+
+
+def _shared_read(project_id, check):
+    """The answer this very check gave for this host within the last day, whichever finding asked, or None. The ledger key of a check holds the
+    finding's signature, so nine CVEs of one service read the same port nine times a day; what the port said is one fact, and each finding is
+    judged on it by its own range (``interpret``). A hit is never kept: it is the evidence of one finding, recorded there."""
+    from django.core.cache import cache
+    from cveFeed import ledger
+    if check['kind'] not in SHARED_KINDS:
+        return None
+    key = _shared_key(project_id, check)
+    try:
+        kept = cache.get(key)
+    except Exception:  # noqa: BLE001 - no cache: the check runs
+        return None
+    if not isinstance(kept, dict) or not ledger.fresh(key, [check['asset']], project_id):
+        return None
+    kept = {k: v for k, v in kept.items() if k != 'observed' or check['kind'] != 'fact_probe'}
+    pick = _version_of(kept.get('versions') or [], check['params'].get('product', '')) if check['kind'] == 'fact_probe' else None
+    return {**kept, 'observed': pick} if pick else kept
+
+
+def _keep_read(project_id, check, result):
+    """Keep what a check read for the other findings of the host (``_shared_read``). A failure and a hit are not kept."""
+    from django.core.cache import cache
+    from cveFeed import ledger
+    if check['kind'] not in SHARED_KINDS or result.get('status') not in ('observed', 'no_match'):
+        return
+    kept = {k: result[k] for k in ('status', 'summary', 'output_excerpt', 'observed', 'versions', 'probe') if k in result}
+    key = _shared_key(project_id, check)
+    try:
+        cache.set(key, {**kept, 'read_at': timezone.now().isoformat()}, ledger.ttl(key))
+    except Exception:  # noqa: BLE001 - not kept: the next finding reads it itself
+        logger.debug('a validation read could not be kept', exc_info=True)
+        return
+    ledger.record(key, [check['asset']], project_id)
 
 
 def run_db_probe(check):
@@ -844,7 +953,7 @@ def run_db_probe(check):
     result = sentinel_dispatch.dispatch_or_none(project, 'db_probe', {'address': params['ip'], 'port': params['port'], 'db': db_exposure.DB_KEYS[label]},
                                                 host=f'{label} on {params["ip"]}:{params["port"]}', ips=[params['ip']])  # ScannerUnavailable: no scanner can take it
     if result is None or result.get('open') is None:
-        return {'status': 'failed', 'error': 'no scanner could run this check', 'summary': 'not run'}
+        return {'status': 'failed', 'ours': True, 'error': 'no scanner could run this check', 'summary': 'not run'}
     reply = str(result.get('evidence') or '')
     if result.get('open') is True:
         return {'status': 'hit', 'summary': 'the service answered with no credentials' + (f': {reply}' if reply else ''),
@@ -917,7 +1026,7 @@ def run_script_read(check):
     unattended = params.get('unattended', True)
     sub = _current_host(params)
     if sub is None:
-        return {'status': 'failed', 'error': 'the host is no longer in the current inventory', 'summary': 'host not found'}
+        return {'status': 'failed', 'ours': True, 'error': 'the host is no longer in the current inventory', 'summary': 'host not found'}
     held = script_read_held_back(params['project_id'], sub, unattended=unattended)
     if held:
         return {'status': 'blocked', 'summary': f'not read: {held}', 'library': {'held_back': held}}
@@ -1330,6 +1439,21 @@ def _version_only(row):
                                      getattr(match, 'template_result', '') or '', getattr(match, 'distro_status', '') or '')
 
 
+def check_identity(check):
+    """Which check, and which version of it, a proof record names (``cveFeed.proof.record``): a template's id with the release it came from and the
+    sha256 of the text that ran, or the check's own kind."""
+    from cveFeed import templategen
+    path = check['params'].get('template') or ''
+    if not path:
+        return {'check_id': check['params'].get('db') or check['kind'], 'check_version': ''}
+    sha = template_fingerprint(path)
+    release = ''
+    if templategen.installed_relative(path) is not None:
+        from cvengine_scanner import template_index
+        release = template_index.release()
+    return {'check_id': os.path.basename(path).rsplit('.', 1)[0], 'check_version': ' '.join(filter(None, [release, f'sha256:{sha[:16]}' if sha else '']))}
+
+
 def apply_validation(row, check, result, now=None, save=True):
     """Record one check's result on its Triage row and apply the rules. Never lowers a classification: a hit confirms (for a CVE match
     it also records the template hit as a nuclei-cve finding and sets the match's template_result), a re-affirmed live version raises a
@@ -1352,6 +1476,10 @@ def apply_validation(row, check, result, now=None, save=True):
     step = {'kind': check['kind'], 'label': check['label'], 'display': check['display'], 'target': check['target'],
             'ran_at': now.isoformat(), 'result': status, 'summary': _trim(result.get('summary'), 300),
             'output_excerpt': _trim(result.get('output_excerpt'), OUTPUT_CAP), 'error': _trim(result.get('error'), 200)}
+    if status == 'failed':  # no answer about the host: the page and the API say it was not tested, never that it was checked
+        step['not_tested'], step['fault'] = True, 'cvengine' if result.get('ours') else 'check'
+    if result.get('read_at'):  # the read another finding of this host made today (``_shared_read``): the time it was really made
+        step['ran_at'], step['shared'] = result['read_at'], True
     if check['params'].get('equivalent'):
         step['note'] = 'the check runs in-process; the command shown is the equivalent a person can repeat'
     if isinstance(result.get('library'), dict):
@@ -1360,7 +1488,7 @@ def apply_validation(row, check, result, now=None, save=True):
                             if (s.get('kind'), s.get('target')) != (check['kind'], check['target'])] + [step]
     if status == 'hit':
         raise_class(row, 'confirmed', f'Validated: {step["summary"]}')
-        row.validation_evidence = {**(row.validation_evidence or {}), check['kind']: result.get('evidence') or {}}
+        row.validation_evidence = {**(row.validation_evidence or {}), check['kind']: {**(result.get('evidence') or {}), **check_identity(check)}}
         if check['kind'] == 'nuclei_template' and row.match_id:
             _record_template_hit(row, check, result)
     elif status == 'failed':
@@ -1388,7 +1516,8 @@ def apply_validation(row, check, result, now=None, save=True):
     # date while the row is failed, and clear it once the failed step resolves.
     if row.validation_status != 'failed':
         row.attempts, row.next_attempt_at = 0, None
-    row.validated_at = now
+    if status != 'failed':
+        row.validated_at = now  # a check that did not run validated nothing: the row keeps the time the host was last really checked
     if save:
         row.save(update_fields=['validation_steps', 'validation_evidence', 'validation_status', 'validated_at', 'attempts',
                                 'next_attempt_at', 'confidence_adjust', 'classification', 'reason', 'status', 'verdict', 'signature', 'evidence_key',
@@ -1579,6 +1708,7 @@ def record_template_outcomes(cve, outcomes, project, template_path):
         check = _template_check(template_path, row.host, cve.cve_id, row.signature)
         result = _result_from_outcome(outcome)
         result['recorded'] = True
+        _keep_read(getattr(project, 'pk', project), check, result)
         apply_validation(row, check, result)
         done += 1
     return done
@@ -1591,7 +1721,8 @@ def _result_from_outcome(outcome):
     heat policy a KEV or exploited match turns fire and is paged once; under legacy it lifts no heat and pages nothing."""
     from cveFeed import templategen
     if outcome.get('error'):
-        return {'status': 'failed', 'error': outcome['error'], 'summary': outcome['error'], 'outcome': outcome}
+        return {'status': 'failed', 'ours': str(outcome['error']).startswith(('not tested', 'template not validated')), 'error': outcome['error'],
+                'summary': outcome['error'], 'outcome': outcome}
     if outcome.get('vulnerable'):
         hit = outcome.get('hit') or {}
         evidence = {'matched_at': _trim(hit.get('matched-at') or hit.get('host'), 500), 'matcher_name': _trim(hit.get('matcher-name'), 200),
@@ -1946,6 +2077,11 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                             scoring.evidence_arrived([row.match_id])
                         stats['reused'] += 1
                         continue
+                shared = _shared_read(project_id, check) if unattended else None  # a person's own request always reads again
+                if shared is not None:
+                    apply_validation(row, check, interpret(subject, check, shared))
+                    stats['reused'] += 1
+                    continue
                 if state['run'] >= cap('VALIDATE_MAX_PER_RUN') or not _reserve_validation_check(project_id):
                     stats['capped'] += 1
                     if row.validation_status in ('none', 'no_check'):
@@ -1954,14 +2090,16 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                     continue
                 try:
                     check['params'].setdefault('project_id', project_id)  # the runners that need a scanner say which project asks
-                    result = interpret(subject, check, runners[check['kind']](check))
+                    answer = runners[check['kind']](check)
+                    _keep_read(project_id, check, answer)
+                    result = interpret(subject, check, answer)
                 except resources.ScanAborted:
                     stats['stopped'] = True
                     break
                 except Exception as exc:  # noqa: BLE001 - one check failing must not stop the others; it is "failed", never "clean"
                     logger.exception('validation check %s failed for %s', check['kind'], row.host)
                     from cveFeed import activity
-                    result = {'status': 'failed', 'summary': 'the check failed to run',
+                    result = {'status': 'failed', 'ours': True, 'summary': 'the check failed to run',
                               'error': activity.diagnostic(f'The {check["label"]}', f'{type(exc).__name__}: {exc}', type(exc).__name__)[:200]}
                 state['run'] += 1
                 ledger.record(check['service'], [check['asset']], project_id, scan_id, 'failed' if result['status'] == 'failed' else 'done')
@@ -1998,7 +2136,13 @@ def due_ids(project_id, limit=None):
     qs = Triage.objects.filter(project_id=project_id, kind__in=PLANNED_KINDS).filter(
         ~Q(kind='cve_match') | (Q(match__isnull=False) & latest_scan_q('match__subdomain__'))).filter(due).filter(
         Q(next_attempt_at__isnull=True) | Q(next_attempt_at__lte=now))
-    return list(qs.order_by('validated_at', 'id').values_list('id', flat=True)[:limit or cap('VALIDATE_MAX_PER_RUN') * 4])
+    from cveFeed import validation_gate
+    found = list(qs.order_by('validated_at', 'id').values_list('id', 'host')[:DUE_LOOK])
+    held = validation_gate.refusals(project_id, sorted({host for _pk, host in found if host}))  # never queued to be skipped, and never in the way
+    return [pk for pk, host in found if host not in held][:limit or cap('VALIDATE_MAX_PER_RUN') * 4]
+
+
+DUE_LOOK = 20000  # the due rows one sweep looks at (id and host) to fill its batch past the ones that are out of scope
 
 
 def ledger_ttl():

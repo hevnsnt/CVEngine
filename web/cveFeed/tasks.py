@@ -207,6 +207,8 @@ def _follow_signal_changes(changes):
         for ids in scoring._chunks(moved, scoring.CHUNK):
             scoring.rescore_for_matches(CVEMatch.objects.filter(cve_entry_id__in=ids).select_related('subdomain__target_domain'))
         notify.cves_turned_hot(turned_hot)
+        if turned_hot:
+            chase_cves.delay(turned_hot)
     except Exception:  # noqa: BLE001 - the CVEs are stored; scores catch up at the daily pass
         logger.exception('could not follow up %d CVEs whose signals changed', len(moved))
 
@@ -899,6 +901,7 @@ def sync_threat_intel():
                                         .order_by('subdomain__target_domain__project_id', 'subdomain__name'), rescored)
     if result.get('signals_turned_hot'):  # a CVE that joined the KEV or gained an exploit: its proven matches turned fire, paged once
         from cveFeed import notify
+        chase_cves.delay(list(result['signals_turned_hot']))
         notify.cves_turned_hot(result['signals_turned_hot'])
     if created:
         auto_fire_new_cves.delay([c.pk for c in created])
@@ -936,6 +939,18 @@ def correlate_cve_rows(cves):
         open_pairs = [(row, d) for row, d in triage.track(chunk) if row.match_id not in closed]
         asked += triage.run_triage(open_pairs)['asked'] if open_pairs else 0
     return asked
+
+
+@app.task(name='chase_cves', bind=False, queue='cve_feed_queue')
+def chase_cves(cve_pks):
+    """A stored CVE joined the KEV or gained an exploit, or a new one arrived so: match it to the current hosts, put its matches first in the
+    validation queue and ask the hosts that hide the version for it (``cveFeed.proof.chase``)."""
+    from cveFeed import proof
+    try:
+        return proof.chase(cve_pks)
+    except Exception as exc:  # noqa: BLE001 - the sweep and the next scan pick the CVE up all the same
+        logger.exception('could not chase %d CVE(s)', len(cve_pks or ()))
+        return {'error': str(exc)[:200]}
 
 
 RECORRELATE_BATCH = 100      # CVEs matched in one walk of the inventory
@@ -1191,6 +1206,11 @@ def auto_fire_new_cves(new_cve_pks=None):
         finally:
             hit_batch.leave(batch)  # the last test to finish (or this, if none were queued) sends the one message
     notify.fire_matches(since, cve_ids=[c.pk for c in cves])  # one message, after the verdicts
+    from cveFeed import proof
+    fresh = set(new_cve_pks or ())
+    urgent = [c.pk for c in cves if c.pk in fresh and proof.urgency(c) != 'other']
+    if urgent:  # a new CVE already on the KEV or critical with an exploit: its matches go first and the hosts that hide the version are asked
+        chase_cves.delay(urgent)
     logger.info(f"auto-fire complete: {fired} CVEs ({len(cves)} correlated)")
     return {"fired": fired} if cfg else {"skipped": "auto-fire disabled", "announced_for": len(cves)}
 
@@ -1399,8 +1419,9 @@ def validate_match_on_demand(request_id):
                 from cveFeed import probes
                 plan_notes.append(probes.unaddressable(match.subdomain, match.cve_entry) or
                                   'No version or identity probe applies: the host exposes no web service or service port to ask for this product.')
-            # Refresh only this finding's planned checks, not other hosts that share its signature.
-            for check in checks:
+            # A person's request runs its checks afresh (this finding's planned ones only, not other hosts that share its signature). Work the
+            # system started leaves the ledger alone: the same check is not sent to the same host twice in a day.
+            for check in checks if job.source == 'manual' else ():
                 ServiceRun.objects.filter(project_id=job.project_id, service=check['service'], asset=check['asset']).delete()
             row.validation_status, row.attempts, row.next_attempt_at = 'pending', 0, None
             row.save(update_fields=['validation_status', 'attempts', 'next_attempt_at', 'updated_at'])
@@ -1457,7 +1478,7 @@ def validate_match_on_demand(request_id):
                                 f'Validation request #{job.pk}: template candidate {candidate["status"]}; not run on the host',
                                 candidate_id=candidate.get('id'))
             for check in remaining:
-                if check['kind'] in next_kinds:
+                if check['kind'] in next_kinds and job.source == 'manual':
                     ServiceRun.objects.filter(project_id=job.project_id, service=check['service'], asset=check['asset']).delete()
             require_authority(job)
             next_result = (validation.run_validation(job.project_id, [row.pk], selected_kinds=next_kinds, unattended=unattended)

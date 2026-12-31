@@ -289,12 +289,14 @@ def _proof(triage):
     """What ran against the host, newest evidence of it first: the steps that showed the finding (with the exact command a person can
     repeat), then what else was checked. Each is {label, command, result, when, summary}."""
     steps = list((triage.validation_steps if triage else None) or [])
+    # a CVE match is shown by a check that hit alone: a version read again in the range (reaffirmed) or a service seen (observed) is not the flaw
+    proving = ('hit',) if triage and triage.match_id else PROVING
     steps.sort(key=lambda s: str(s.get('ran_at') or ''), reverse=True)
-    steps.sort(key=lambda s: s.get('result') not in PROVING)  # stable: the steps that showed it first, each group newest first
+    steps.sort(key=lambda s: s.get('result') not in proving)  # stable: the steps that showed it first, each group newest first
     out = []
     for step in steps[:4]:
         out.append({'label': clean(step.get('label'), 120), 'command': clean(step.get('display'), 500),
-                    'result': clean(step.get('result'), 24), 'proved': step.get('result') in PROVING,
+                    'result': clean(step.get('result'), 24), 'proved': step.get('result') in proving,
                     'when': clean(str(step.get('ran_at') or '')[:16].replace('T', ' '), 20), 'summary': clean(step.get('summary'), 240)})
     return out
 

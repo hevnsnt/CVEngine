@@ -199,7 +199,7 @@ def rows_of(qs, with_list_fields=True):
     from django.db.models.fields.json import KeyTextTransform
 
     from cveFeed.triage import library_body_proven_q
-    fields = BASE_FIELDS + (LIST_FIELDS if with_list_fields else ())
+    fields = BASE_FIELDS + (LIST_FIELDS if with_list_fields else ()) + (('proven',) if 'proven' in qs.query.annotations else ())
     return qs.annotate(script_sha256=KeyTextTransform('script_sha256', 'evidence'),
                        script_url=KeyTextTransform('script_url', 'evidence'),
                        library_proven=Case(When(library_body_proven_q(), then=Value(True)), default=Value(False),
@@ -288,5 +288,5 @@ def summary(group, iso=None):
 
 
 def sort_key(rep):
-    """The unified list's order (heat, severity, newest, id) of a representative's values row."""
-    return (rep.get('heat_rank') or 0, rep.get('sev') or 0, rep.get('when') or _EPOCH, rep['id'])
+    """The unified list's order (proven first, then heat, severity, newest, id) of a representative's values row."""
+    return (rep.get('proven') or 0, rep.get('heat_rank') or 0, rep.get('sev') or 0, rep.get('when') or _EPOCH, rep['id'])
