@@ -4,9 +4,9 @@ from cveFeed import port_trim
 
 
 class Command(BaseCommand):
-    help = ('Set aside the ports that are not services: on an address that accepts connections on every port, an open TCP port nothing was ever read from '
-            'is no longer scanned, counted or listed (the row stays, in state unproven), and a finding that rests on such a port alone closes. A dry '
-            'run by default: --apply writes.')
+    help = ('Set aside the ports that are not services: on an address that accepts connections on every port, an open TCP port that was asked what runs there '
+            'and said nothing is no longer scanned, counted or listed (the row stays, in state unproven), and a low finding that rests on such a port alone, '
+            'with no evidence of its own, closes. A dry run by default: --apply writes.')
 
     def add_arguments(self, parser):
         parser.add_argument('--apply', action='store_true', help='write the changes (default: dry run, nothing written)')

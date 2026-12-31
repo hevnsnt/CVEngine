@@ -1015,6 +1015,8 @@ EXCLUDED = {
         'autotune': 'the auto-tuner of the configMaxxing throughput settings (cveFeed.autotune); it measures the instance and checks no host',
         'distro-sync': 'a feed sync, not a check of a host',
         'triage': 'AI review of findings, not a check of a host',
+        'port-ask-kick': 'asks open ports what runs there (cveFeed.port_ask): it completes the port inventory the checks above read, port by port',
+        'ports-settle': 'judges the stored ports again from what is already stored (cveFeed.port_trim.settle); it sends nothing',
         'validate': 'validation of CVE matches, recorded on the match',
         'rescore': 'recomputes host scores from stored data',
         'suppliers': 'third-party supplier host cards; suppliers are not owned hosts and are deliberately kept out of this registry',

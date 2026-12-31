@@ -231,7 +231,8 @@ def sweep_ip(ip, pipeline=None):
         except Exception:  # noqa: BLE001 - never lets the investigation undo the sweep or stop the rotation
             logger.exception('background full scan: investigating %s failed', address)
             result['investigation'] = {'error': 'investigation failed'}
-    port_ask.after_sweep(ip, project, found)  # known ports no service probe ever asked: "known" says nothing about what runs there
+    # known ports no service probe ever asked: "known" says nothing about what runs there. What was just investigated is not asked twice
+    port_ask.after_sweep(ip, project, found - set((result.get('investigation') or {}).get('ports') or ()))
     return result
 
 

@@ -67,7 +67,7 @@ BACKFILLS = (
     'reenable_guard_disabled_users',      # 1.5.0: accounts the old abuse guard disabled, enabled again (only those; tokens stay revoked)
     'recheck_secrets',                    # stored secrets triaged: restricted and unusable ones closed, every open one's hosts queued for a check
     'close_known_false_positives',        # CVE matches cvENGINE's own rules show are not real (backport, CDN edge banner, not reproduced) close
-    'settle_unproven_ports',              # ports nothing was ever read from, on addresses that accept every connection: no longer services, their findings close
+    'settle_unproven_ports',              # ports that were asked and said nothing, on addresses that accept every connection: no longer services
     'rerate_findings',                    # 1.3.5: rescore hosts for the new heat rules, clear stale fire marks (last: counts everything above)
 )
 MAX_ATTEMPTS = 3

@@ -9,11 +9,12 @@ from django.apps import apps
 from django.utils import timezone
 
 from agentapi import sentinel_dispatch as dispatch
-from cveFeed import ledger, port_ask, port_flood, port_inventory, port_stage, port_trim, route_auth
+from cveFeed import fullscan, ledger, port_ask, port_flood, port_inventory, port_stage, port_trim, route_auth
 from cveFeed.apps import settle_ports
 from cveFeed.models import RouteAuth
 from cvengine.resources import AddressExcluded, ScannerUnavailable
 from startScan.models import IpAddress, Port, open_ports
+from tests.test_fullscan import xml
 from tests.test_real_ports import Fixture, front_end, quiet, wrapped
 
 DAY = 24 * 3600
@@ -261,3 +262,21 @@ class UpgradeTests(Fixture):
         Port.objects.filter(service_name__isnull=True, extra={}).update(extra={'asked': 1})
         port_trim.settle()
         self.assertEqual((before, after_update, aimed()), (30 * 562, 30 * 64, 0))
+
+
+class SweepTests(LifeBase):
+    def sweep(self, ip, ports):
+        report = xml(ip.address, [(n, 'unknown') for n in ports])
+        with mock.patch('cveFeed.fullscan._sentinel_sweep', return_value=dispatch.nmap_hosts(report, ip.address)):
+            return fullscan.sweep_ip(ip, pipeline=lambda domain_id, names: None)
+
+    def test_the_full_sweep_asks_the_known_ports_nobody_asked_and_no_port_twice(self):
+        services = dict.fromkeys([*range(30101, 30171), 40001], 'http')
+        ip, _ = self.discover('node.example.com', '192.0.2.71', {n: s for n, s in services.items() if n != 40001})
+        self.net['192.0.2.71'] = services
+        self.assertTrue(self.sweep(ip, services)['ok'])
+        self.assertEqual([len(ports) for _address, ports in self.asked], [1, 50, 20])  # the new port, then the known ones in two batches
+        self.assertEqual(ip.ports.filter(product='http server').count(), 71)
+        self.asked.clear()
+        self.sweep(ip, services)
+        self.assertEqual(self.asked, [])
