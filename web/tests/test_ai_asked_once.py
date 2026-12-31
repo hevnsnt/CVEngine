@@ -10,6 +10,7 @@ from django.utils import timezone
 from cveFeed import ai_jobs, detection_author, precond_author, reviewer, triage, validation_plan
 from cveFeed.finding_key import cve_key
 from cveFeed.models import AIJob, CVEDetection, CVEEntry, CVEMatch, FindingReview, HostState, Triage, TriageCall
+from startScan.models import ScanHistory
 from tests import ai_queue
 from tests.test_proof_path import Base
 
@@ -43,6 +44,17 @@ class Lab(Base):
 
 # ------------------------------------------------------------------------------------------------------- asked once, stage by stage
 
+class AskedFirstTests(Lab):
+    def test_the_days_calls_go_to_the_undecided_known_exploited_match_not_to_the_oldest_rows(self):
+        for n in range(3):
+            self.finding(self.cve_of(7120 + n, cvss=9.9))
+        kev = self.finding(self.cve_of(7129, cvss=5.0, kev=True))
+        Triage.objects.exclude(match=kev).update(updated_at=timezone.now() - timedelta(days=20))  # the others have waited for weeks
+        with mock.patch.object(triage, 'cap', side_effect=lambda name: 1 if name == 'TRIAGE_MAX_PER_RUN' else 1000):
+            triage.sweep(self.project.pk, limit=2)
+        self.assertEqual([pk for pk, _ in AIJob.objects.get(kind='triage').context['rows']], [Triage.objects.get(match=kev).pk])
+
+
 class AskedOnceTests(Lab):
     def test_finding_triage_an_answered_question_and_a_rescans_copy(self):
         from tests.test_triage import reply
@@ -50,6 +62,7 @@ class AskedOnceTests(Lab):
         triage.run_triage(triage.track([match]))
         fake = self.model(reply('likely'), 'never read')
         ai_queue.serve(fake)
+        self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=timezone.now(), scan_status=2)
         copy = self.match(self.host('www.example.com', '1.18.0', '192.0.2.10'))  # the next scan writes the host and its match again
         triage.run_triage(triage.track(triage.with_cves([CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(pk=copy.pk)])))
         triage.sweep(self.project.pk)
