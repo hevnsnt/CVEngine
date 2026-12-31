@@ -1615,6 +1615,62 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
         yield cve, matched_product, in_range
 
 
+def same_product(seen, product):
+    """Whether the name a service gave, ``seen``, is the product a match is about. A version belongs to the identified product, never to a sibling or an
+    unidentified banner."""
+    wanted, observed = _norm(product or "", catalogue=True), _norm(seen or "")
+    return bool(wanted and observed) and (name_matches_token(observed, wanted) or wanted in PRODUCT_ALIASES.get(observed, ())
+                                          or observed in PRODUCT_ALIASES.get(wanted, ()))
+
+
+def _too_coarse(ver, ranges):
+    """Whether ``ver`` names only the line of a bound (7.2 against a fix in 7.2.5): the exact build is missing, so it is on neither side of it."""
+    parts = tuple(ver) if isinstance(ver, tuple) else ()
+    for rng in ranges:
+        for key in ("introduced", "fixed", "lastAffected"):
+            bound = parse_version(rng.get(key), strict=True)
+            if bound and parts and len(bound) > len(parts) and tuple(bound[:len(parts)]) == parts and any(bound[len(parts):]):
+                return True
+    return False
+
+
+def judge_version(cve, version, names, stored=None):
+    """``(verdict, range)``: what the affected entries of ``cve`` that name one of ``names`` say of a ``version`` that was read, judged as a scan's
+    correlation judges it (``_match_candidates``). ``inside`` with the deciding range; ``outside``; ``unplaced``: there are ranges and none can place it (an
+    open branch, a version that names only a line, a parenthesised build); ``no_range``: the entries name no usable range at all; ``''``: no version is
+    stated. ``stored`` is the range the match was made on. It decides alone when no entry of the CVE names the product, and a version inside it is never
+    outside."""
+    names = [n for n in dict.fromkeys(names) if n]
+    held = {k: stored[k] for k in ("introduced", "fixed", "lastAffected", "type") if stored.get(k)} if isinstance(stored, dict) else {}
+    held = held if set(held) - {"type"} else {}
+    if not any(parse_version(stated_version(n, version)) for n in names):
+        return "", {}
+    if held and range_holds(version, held) is True:
+        return "inside", held
+    index, by_id = build_product_index([cve]), {cve.id: cve}
+    seen, ranges, inside = [], [], None
+    for name in names:
+        ver, details = parse_version(stated_version(name, version)), {}
+        for _cve, _product, in_range in _match_candidates(name, ver, _norm(name), index, by_id, details=details, raw=version):
+            seen.append(in_range)
+            if in_range is True and inside is None:
+                inside = (details.get(cve.id) or {}).get("range") or {}
+            for _c, hit in named_hits(_norm(name), index, by_id):
+                ranges += [r for _i, item in hit for r in prepared_ranges(item.get("ranges") or [])]
+                ranges += [{"build": build} for _i, item in hit for build in item.get("builds") or []]
+    if not seen:
+        return ("outside", {}) if held and range_holds(version, held) is False else ("no_range", {})
+    if inside is not None and inside.get("build"):
+        return "inside", inside
+    if _too_coarse(parse_version(version), ranges):
+        return "unplaced", {}
+    if inside is not None:
+        return "inside", inside
+    if all(s is False for s in seen):
+        return "outside", {}
+    return ("unplaced", {}) if ranges else ("no_range", {})
+
+
 def _is_ice(cve):
     """Whether the end-of-life branch rule passes this CVE by: its ``attention_tier`` (the legacy rating, under either heat policy) is ice.
     Which matches exist is a detection question, so the heat policy does not narrow it."""
