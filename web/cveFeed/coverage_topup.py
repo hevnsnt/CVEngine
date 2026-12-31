@@ -136,7 +136,8 @@ def host_coverage_due(project, at, limit=1, need_count=True):
     # six correlated checks below ran once per host per scan, every minute for every project
     # Internal inventory has its own Sentinel-only scan cadence. A host assessment
     # here would try the external pipeline and cannot repair missing internal stages.
-    rows = (Subdomain.objects.filter(latest_scan_q()).filter(target_domain__project=project)
+    refused = [] if need_count else list(_refused_lately(project, at))  # they are counted as a backlog, but never hold the front of the queue
+    rows = (Subdomain.objects.filter(latest_scan_q()).filter(target_domain__project=project).exclude(pk__in=refused)
             .exclude(scan_history__tasks__contains=[INTERNAL_PIPELINE_TASK])
             .exclude(target_domain__discovery_mode=Domain.DISCOVERY_MANUAL)  # manual only: no automatic assessment, so it is no backlog either
             .annotate(covered=Exists(completed), recent_attempt=Exists(attempts), active_scan=Exists(active),
@@ -162,6 +163,56 @@ def top_up(now=None, only_sentinel_projects=False):
     from agentapi import sentinel_broker
     with sentinel_broker.memoised_rights():  # the Sentinels' rights and slots are worked out once for the whole sweep, not once per project and per call
         return _top_up(now, only_sentinel_projects)
+
+
+REFUSED_SECONDS = 3600  # a host a gate refused (excluded, outside the program's scope, manual only) is asked about again after this long
+REFUSED_ROUNDS = 8      # how often one pass asks for more hosts because the ones it was given were refused; each round asks for more than the last
+_NOT_REFUSED = ('already queued', 'broker enqueue failed', 'a batch holds')  # why ``enqueue_batch`` leaves out a host that no gate refused
+
+
+def _refused_key(project):
+    return f'cve:topup:refused:{project.pk}'
+
+
+def _refused_lately(project, now):
+    """``{Subdomain id: until}`` of the hosts a gate refused lately. A refused host never gets an assessment, so without this it stayed the first of the due
+    hosts for ever, and enough of them took every free place."""
+    try:
+        return {pk: until for pk, until in (cache.get(_refused_key(project)) or {}).items() if until > now}
+    except Exception:  # noqa: BLE001 - without the cache they are asked about again at once
+        return {}
+
+
+def _queue_due(project, now, places, size, due, source):
+    """Queue up to ``places`` runs of ``size`` hosts from ``due(limit)``, which leaves out the hosts refused lately. The place of a refused host goes to the
+    next one in the same pass. Returns ``(hosts queued, runs queued)``."""
+    from cveFeed.host_assessment import batches, enqueue_batch
+    hosts = runs = refused = 0
+    for _round in range(REFUSED_ROUNDS):
+        turned_down = {}
+        for group in batches(due((places - runs) * size + 2 * refused), size):  # hosts of one target are one run: the Sentinel gets many targets per task
+            if runs >= places:
+                break
+            try:
+                jobs, skipped = enqueue_batch(project, group, source=source)
+            except (ValueError, RuntimeError) as exc:
+                logger.info('could not queue the due hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
+                continue
+            for sub, why in skipped:
+                logger.info('could not queue due host %s of project %s: %s', sub.pk, project.pk, why)
+                if not why.startswith(_NOT_REFUSED):
+                    turned_down[sub.pk] = now + timedelta(seconds=REFUSED_SECONDS)
+            if jobs:
+                hosts, runs = hosts + len(jobs), runs + 1
+        if turned_down:
+            refused += len(turned_down)
+            try:
+                cache.set(_refused_key(project), {**_refused_lately(project, now), **turned_down}, REFUSED_SECONDS)
+            except Exception:  # noqa: BLE001 - not remembered, so the same hosts would only be refused again
+                break
+        if not turned_down or runs >= places:
+            break
+    return hosts, runs
 
 
 CURSOR_KEY = 'cvengine:topup:cursor'  # the last project a sweep looked at: the next sweep carries on after it
@@ -193,7 +244,7 @@ def _remember_cursor(pk):
 
 def _top_up(now, only_sentinel_projects):
     from cveFeed.conductor import bounty_blocked_projects
-    from cveFeed.host_assessment import active_slots, batch_size_for, batches, caps, enqueue_batch, held
+    from cveFeed.host_assessment import active_slots, batch_size_for, caps, held
     from cveFeed.scan_control import pause_requested
     from cveFeed import unresolved_archive
     from startScan.models import Subdomain
@@ -229,25 +280,15 @@ def _top_up(now, only_sentinel_projects):
         if free <= 0:
             continue
         size = batch_size_for(project)
-        _, due_ids = host_coverage_due(project, now, limit=free * size, need_count=False)  # up to ``size`` hosts for each run
-        if not due_ids:
-            continue
-        subs = {s.pk: s for s in Subdomain.objects.filter(pk__in=due_ids).select_related('target_domain')}
-        for group in batches([subs[i] for i in due_ids if i in subs], size):  # hosts of one target are one run: the Sentinel gets many targets per task
-            if budget <= 0 or free <= 0:
-                break
-            try:
-                jobs, skipped = enqueue_batch(project, group, source='topup')
-            except (ValueError, RuntimeError) as exc:
-                logger.info('coverage top-up could not queue hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
-                continue
-            for sub, why in skipped:
-                logger.info('coverage top-up could not queue host %s of project %s: %s', sub.pk, project.pk, why)
-            if jobs:
-                result['hosts_queued'] += len(jobs)
-                result['batches_queued'] += 1
-                budget -= 1
-                free -= 1
+
+        def due(limit, project=project):
+            _, ids = host_coverage_due(project, now, limit=limit, need_count=False)
+            subs = Subdomain.objects.select_related('target_domain').in_bulk(ids) if ids else {}
+            return [subs[i] for i in ids if i in subs]
+        hosts, runs = _queue_due(project, now, free, size, due, 'topup')
+        result['hosts_queued'] += hosts
+        result['batches_queued'] += runs
+        budget -= runs
     if last is not None:
         _remember_cursor(last)
     if result['hosts_queued']:
@@ -360,7 +401,8 @@ def due_hosts(project, now, limit, gap):
         looked = {pk: until for pk, until in (cache.get(looked_key) or {}).items() if until > now}
     except Exception:  # noqa: BLE001
         looked = {}
-    rows = [row for row in rested_hosts(project, now, gap) if row[1] not in looked][:DUE_LOOK]
+    refused = _refused_lately(project, now)
+    rows = [row for row in rested_hosts(project, now, gap) if row[1] not in looked and row[1] not in refused][:DUE_LOOK]
     chosen = []
     for start in range(0, len(rows), DUE_PAGE):
         page = rows[start:start + DUE_PAGE]
@@ -386,7 +428,7 @@ def assess_due(now=None):
     confirmation, internal hosts), and the run itself does only the stages that are due. Returns a summary; never raises for one project."""
     from agentapi import sentinel_broker
     from cveFeed.conductor import bounty_blocked_projects
-    from cveFeed.host_assessment import active_slots, batch_size_for, batches, caps, enqueue_batch, held
+    from cveFeed.host_assessment import active_slots, batch_size_for, caps, held
     from cveFeed.scan_control import pause_requested
 
     now = now or timezone.now()
@@ -411,21 +453,9 @@ def assess_due(now=None):
         free = min(caps(project)[1] - active_slots(project), budget)
         if free <= 0:
             continue
-        size = batch_size_for(project)
-        for group in batches(due_hosts(project, now, free * size, gap), size):
-            if budget <= 0 or free <= 0:
-                break
-            try:
-                jobs, skipped = enqueue_batch(project, group, source='refresh')
-            except (ValueError, RuntimeError) as exc:
-                logger.info('could not queue the due hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
-                continue
-            if skipped:
-                logger.info('project %s: the due hosts %s were not queued', project.pk, [sub.pk for sub, _why in skipped])
-            if jobs:
-                out['refreshed'] += len(jobs)
-                budget -= 1
-                free -= 1
+        hosts, runs = _queue_due(project, now, free, batch_size_for(project), lambda limit, project=project: due_hosts(project, now, limit, gap), 'refresh')
+        out['refreshed'] += hosts
+        budget -= runs
     if out['refreshed']:
         from cveFeed import activity
         activity.rollup('discovery', 'due-hosts', {'hosts': out['refreshed']},

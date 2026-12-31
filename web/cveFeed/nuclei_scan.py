@@ -189,9 +189,12 @@ def _is_no_check(row):
 
 
 def record_reached(service, chunk, project, scan, stream):
-    """Write the ledger for one chunk the stream returned from: the targets it reached as done, the ones it could not (a name that did not resolve, a host
+    """Write the ledger for one chunk the stream returned from, once everything it yielded is stored: the targets it reached as done, the ones it could not (a name that did not resolve, a host
     the Sentinel could not connect to: ``stream.unreached``, and a port it only partly checked: ``stream.not_checked``) as failed. A pass that finds nothing on a host it never reached is not a clean host."""
     from cveFeed import ledger
+    if getattr(stream, 'stored', None):
+        stream.stored()  # the caller has stored what the stream yielded (that is when it calls this): the once-a-day guard may count the work as done
+    chunk = [t for t in chunk if t not in getattr(stream, 'waiting', ())]  # the same work is under way elsewhere: neither done nor failed, it stays due
     # a port the Sentinel only partly checked (``stream.not_checked``: out of time part way, some template runs failed) was not scanned either: it stays due
     rows = [row for row in getattr(stream, 'not_checked', ()) if isinstance(row, dict)]
     # a port of a service no allowlisted template speaks to (postgres, ldap...) was not checked because nothing can check it, not because a check failed: it is
@@ -368,6 +371,10 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
                     for line in screen.release():  # protocol matches, judged with the chunk's other matches on their port
                         save(line)
                     panels.flush()  # the chunk's panel versions, stored and their hosts correlated again
+                    known = getattr(stream, 'known', None)
+                    if known:  # answered by a run of the last day that stored its findings: they are shown on this scan too, as for the ledger's own
+                        again = reuse_findings(scan, project, known)
+                        reused, hosts_reused = reused + again[0], hosts_reused + again[1]
                 finally:
                     os.unlink(path)
                 record_reached(service, chunk, project, scan, stream)

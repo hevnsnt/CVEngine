@@ -291,9 +291,10 @@ def _changed_since(row, job):
     return bool(match is not None and match.updated_at and when and match.updated_at > when)
 
 
-def enqueue(row, lane, source='automatic'):
+def enqueue(row, lane, source='automatic', requested_by=None):
     """Idempotent dispatch of this persisted finding. No target argument reaches the broker. ``source`` is who asked: ``automatic`` (the sweep) or
-    ``host_review`` (the AI host review's chosen step, ``cveFeed.host_actions``): neither is a person's work, and both run under the unattended gates."""
+    ``host_review`` (the AI host review's chosen step, ``cveFeed.host_actions``): neither is a person's work, and both run under the unattended gates,
+    unless ``requested_by`` names the person who started the step (``validation_authority.by_person``)."""
     from cveFeed.tasks import automatic_validate_finding, validate_match_on_demand
 
     priority = PRIORITY[lane]
@@ -338,7 +339,7 @@ def enqueue(row, lane, source='automatic'):
                     attempts = next_attempt_number(carried, row.signature, lambda j: row.signature)
                 else:
                     attempts = next_attempt_number(previous, row.signature, lambda j: j.evidence_signature)
-                job = OnDemandValidation.objects.create(match_id=row.match_id, project_id=row.project_id, source=source,
+                job = OnDemandValidation.objects.create(match_id=row.match_id, project_id=row.project_id, source=source, requested_by=requested_by,
                     evidence_signature=row.signature, priority=priority, attempts=attempts)
                 task, promoted = validate_match_on_demand, False
         else:
@@ -355,7 +356,7 @@ def enqueue(row, lane, source='automatic'):
             else:
                 if _active_count(row.project_id) >= cap:
                     return 'project_cap'
-                job = AutomaticValidation.objects.create(triage=row, project_id=row.project_id, source=source,
+                job = AutomaticValidation.objects.create(triage=row, project_id=row.project_id, source=source, requested_by=requested_by,
                     signature=row.signature, priority=priority,
                     attempts=next_attempt_number(previous, row.signature, lambda j: j.signature))
                 task, promoted = automatic_validate_finding, False

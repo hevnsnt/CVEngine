@@ -20,12 +20,32 @@ REPEAT_WINDOW = 600  # seconds: the same line again within this long counts as a
 
 
 FOLD_SECONDS = 3600  # the folded lines of one hour are one row
-_FOLDS = (  # (name, what a line of it looks like, how the folded line begins)
-    ('waiting', re.compile(r'(?:\bwait(?:s|ing|ed) (?:for|:)|\b(?:is|are) waiting\b).*(?:scanner|sentinel|due)|\bstays? due\b', re.I | re.S),
-     'steps waited for a scanner in the last hour'),
-    ('no_check', re.compile(r'^Not writing a nuclei check for ', re.I), 'CVEs needed no new check in the last hour'),
-    ('skipped', re.compile(r'^Skipped |\bskipped(?: for |: | on )|\bnothing (?:is due|identified|to scan)\b|\balready being discovered\b', re.I),
-     'steps were skipped or had nothing due in the last hour'),
+# The lines that are folded, whole and as the stages write them. A line is never folded for a word in it: one that says which ports were not checked, which pass a
+# policy left out or what was found is not in this list, and a new line is kept until it is added here.
+_NO_SCANNER = r'no scanner could take this work \(\w+\)(?:[;:] [^;]+)?(?:; the rest is checked on the next scan)?'
+_STAGE = r'(?!.*\b[1-9][\d,]* (?:of \d+ service|finding|secret|exposure))[^;:]{1,80} (?:for|of|on) \S+'  # and a stage that found something before it had to wait keeps its line
+_FOLDS = (  # (name, the whole lines, how the folded line begins)
+    ('waiting', re.compile('|'.join((
+        rf'{_STAGE} is waiting: {_NO_SCANNER}',
+        rf'{_STAGE} is waiting: no scanner could run \w+ work.*; it stays due until one can',
+        r'.{1,300} is waiting for (?:a free Sentinel(?: slot)?|a Sentinel to pick it up)(?:; [^;]+)?',
+        r'port discovery for \d+ address(?:es)? is waiting: ' + _NO_SCANNER,
+        r'Hygiene check of \S+: waiting for a scanner, the target stays due',
+        r'TLS audit of \S+ (?:did not finish on a scanner|stopped before it finished \(\w+\)); the target stays due',
+        r'\d+ host\(s\) of \S+ waited for a scanner \([\w, ]+\); they are scanned again once one is back',
+        r'No Sentinel took the DNS lookups of the hosts that are due; they stay due and are tried again .+',
+        r'DNS lookups for \S+ are waiting for a free Sentinel; those hosts are looked up again later'))), 'steps waited for a scanner in the last hour'),
+    ('no_check', re.compile(r'Not writing a nuclei check for CVE-[\d-]+: .+', re.S), 'CVEs needed no new check in the last hour'),
+    ('skipped', re.compile('|'.join((
+        r'Skipped a second discovery of \S+: scan #\d+ is already running',
+        r'\S+ is already being discovered \(scan #\d+\); not starting another',
+        r'(?:Nuclei|Nuclei technology pass|Targeted nuclei|the port scan) skipped for \S+: discovery found (?:nothing|no IPs) to scan',
+        r'(?:Nuclei|the port scan) skipped for \S+: all .+ were (?:scanned|fingerprinted) in the last [^;:]+',
+        r'Nuclei skipped for \S+: its targets are being scanned by another scan',
+        r'Authenticated nuclei skipped for \S+: its signed-in hosts were checked in the last [^;:]+',
+        r'Targeted nuclei on \S+: \d+ host\(s\) with nothing identified to aim at, left to the CVE checks',
+        r'Web route check skipped for \S+: no web services found',
+        r'Secrets scan skipped for \S+: no web host is due'))), 'steps were skipped or had nothing due in the last hour'),
 )
 _TASK_DONE = re.compile(r'^((?:A Sentinel|Sentinel .+?) finished (.+?)) for (.+)$', re.S)
 _NEVER_FOLDED = ('failed', 'notice', 'running', 'queued')
@@ -47,10 +67,11 @@ def _fold_of(message, status, detail):
     """``(key, how the folded line begins, what the last one was)`` of a line that is folded, else None."""
     if status in _NEVER_FOLDED or detail.get('address_excluded') or detail.get('rollup'):
         return None
-    said = message.split(';', 1)[0]  # "3 sites scanned; 2 wait for a scanner" is a result: only what the line says first counts
     for name, pattern, text in _FOLDS:
-        if pattern.search(said):
-            return name, text, message
+        if pattern.fullmatch(message):
+            # what waited is part of the key: each stage keeps a line of its own, which names the scanner it waited for
+            what = ':' + re.sub(r'\d+ ', '', re.split(r' (?:for|of|on) ', message, maxsplit=1)[0]) if name == 'waiting' else ''
+            return name + what, text, message
     done = _TASK_DONE.match(message)
     return (done.group(1), f'times in the last hour: {done.group(1)}', done.group(3)) if done else None
 
@@ -198,7 +219,7 @@ def settle(entry, status='done', message=None, **detail):
             entry.message = message[:500]
         fold = _fold_of(entry.message, status, detail) if message and entry.status == 'running' else None
         if fold:
-            if _fold(entry.kind, entry.project_id, fold, detail) is not None:
+            if _fold(entry.kind, entry.project_id, fold, {**(entry.detail or {}), **detail}) is not None:  # the last line's own scan and task, as its text is quoted
                 discard(entry)
                 return
             detail = {**detail, 'fold': fold[0][:80]}

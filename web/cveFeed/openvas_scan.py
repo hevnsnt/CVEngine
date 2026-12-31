@@ -1103,7 +1103,7 @@ def dispatch_to_sentinel(link, batch):
     from cveFeed.models import OpenvasRun
     batch = batch[:MAX_HOSTS_PER_TASK]  # a Sentinel refuses more; ``max_hosts`` already holds a batch to this, and the rest would stay due for the next tick
     from agentapi import once_a_day
-    made = once_a_day.plan(link.project, 'openvas', {'hosts': {ip: host for host, ip, _domain in batch}})  # never the same address twice in a day
+    made = once_a_day.plan(link.project, 'openvas', {'hosts': {ip: host for host, ip, _domain in batch}}, free=True)  # never the same address for the same name twice in a day
     if made.nothing_to_send:
         return None
     hosts = made.target['hosts']
@@ -1234,6 +1234,9 @@ def poll_sentinel(run):
             summary['host_details'] = details
         if stale:
             summary['nvt_cache_stale'] = stale
+        if not stale:  # imported: these are done for the day. Any other host is asked again when its own rest is over
+            from agentapi import once_a_day
+            once_a_day.confirm([(task.pk, [address for address, host in run.hosts.items() if host in names])])
         ledger.record(FAILED_SERVICE if stale else SERVICE, names, run.project_id)  # asked again once the Sentinel's gvmd is restarted
         ledger.record(FAILED_SERVICE, gone, run.project_id)
         empty = inconclusive(summary)

@@ -81,8 +81,9 @@ class IdleMemoTests(TestCase):
         from cveFeed.models import HostAssessment
         HostAssessment.objects.create(project=self.project, domain=self.domain, host=host.name.lower(), status='completed')
         with self.slow(3.0):
-            self.assertEqual(coverage_topup.due_hosts(self.project, self.now, 5, timedelta(hours=6)), [])
-            due = coverage_topup.due_hosts(self.project, self.now + timedelta(hours=2), 5, timedelta(minutes=30))
+            later = self.now + timedelta(hours=30)
+            self.assertEqual(coverage_topup.due_hosts(self.project, later, 5, timedelta(hours=48)), [])
+            due = coverage_topup.due_hosts(self.project, later, 5, timedelta(hours=24))
         self.assertEqual([h.pk for h in due], [host.pk])  # a shorter gap finds the host the longer one left out
 
     def test_a_quick_answer_is_never_remembered(self):
@@ -118,7 +119,8 @@ class IdleMemoTests(TestCase):
         host = self.new_host('refresh.im.example.com')
         from cveFeed.models import HostAssessment
         HostAssessment.objects.create(project=self.project, domain=self.domain, host=host.name.lower(), status='completed')
-        gap = timedelta(hours=6)
+        gap = coverage_topup.refresh_gap()
+        self.assertGreaterEqual(gap, timedelta(hours=24))
         with self.slow(3.0):
             self.assertEqual(coverage_topup.due_hosts(self.project, self.now, 5, gap), [])
             with CaptureQueriesContext(connection) as asked:

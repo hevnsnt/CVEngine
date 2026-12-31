@@ -2,15 +2,21 @@
 from django.utils import timezone
 
 
+def by_person(job):
+    """Whether a person asked for this validation: Validate now (``manual``), or a step a person started from the host review (``host_review`` with the person
+    on the row). A step the review itself or an API key started has no requester and stays unattended."""
+    return job.source == 'manual' or (job.source == 'host_review' and job.requested_by_id is not None)
+
+
 def require_authority(job):
     from django.contrib.auth import get_user_model
     from agentapi.services import ApiError, Ctx, get_one_project
     from dashboard.models import ApiToken, Project
     from tenancy.middleware import TenancyMiddleware
 
-    if job.source in ('automatic', 'host_review'):  # no person behind either: the worker's unattended gates (bug bounty, scope) apply
+    if job.source in ('automatic', 'host_review') and not by_person(job):  # no person behind it: the worker's unattended gates (bug bounty, scope) apply
         return
-    if job.source != 'manual':
+    if not by_person(job):
         raise ApiError(403, 'legacy validation authority is unavailable; submit a new request')
     user = get_user_model().objects.filter(pk=job.requested_by_id, is_active=True).first()
     project = Project.objects.filter(pk=job.project_id).first()

@@ -89,14 +89,17 @@ def discover(ips, scan, runner):
                         ledger.record(SERVICE, won, project, scan, 'failed')
                         return None
                     unfinished = {ip for ip in getattr(runner, 'unfinished', ()) if ip in won}  # a scan that ran out of time did not look: not "nothing open"
-                    ledger.record(SERVICE, [ip for ip in won if ip not in rejected and ip not in unfinished], project, scan)
+                    persist_open_ports(found, org_id)
+                    if getattr(runner, 'stored', None):
+                        runner.stored()  # in the inventory now: only from here on may the once-a-day guard and the ledger count the addresses as done
+                    waiting = set(getattr(runner, 'waiting', ()))  # the same scan is under way for a sibling project: neither done nor failed, they stay due
+                    ledger.record(SERVICE, [ip for ip in won if ip not in rejected and ip not in unfinished and ip not in waiting], project, scan)
                     if unfinished:
                         logger.warning('port discovery did not finish %s address(es): they stay due', len(unfinished))
                         ledger.record(SERVICE, sorted(unfinished), project, scan, 'failed')
                     if rejected:
                         logger.warning('port discovery discarded tarpit results for %s address(es)', len(rejected))
                         ledger.record(SERVICE, rejected, project, scan, 'failed')
-                    persist_open_ports(found, org_id)
                 lost = [i for i in todo if i not in won]  # another pipeline holds these: its result lands in the inventory
         before = known_open_ports(ips, org_id)
     except Exception:  # noqa: BLE001

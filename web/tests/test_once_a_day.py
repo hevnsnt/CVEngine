@@ -129,16 +129,31 @@ class GuardTests(Base):
         self.assertEqual(len(self.sent('nmap_verify')), 3)
 
     def test_a_validation_a_person_asked_for_is_a_persons_work_and_an_automatic_one_is_not(self):
-        from agentapi import once_a_day
-        seen = []
-        run = once_a_day.attended(lambda *a, **kw: seen.append(once_a_day.asked_by_person()))
-        run(1)
-        run(1, unattended=True)
-        run(1, unattended=False)
-        self.assertEqual(seen, [False, False, True])
-        self.assertFalse(once_a_day.asked_by_person())
-        from cveFeed import validation
-        self.assertTrue(hasattr(validation.run_validation, '__wrapped__'))
+        """The real ``run_validation`` over a finding whose check reads a port through a Sentinel, and the real task of a host review step."""
+        from cveFeed import tasks, triage, validation
+        from cveFeed.models import AutomaticValidation
+        from startScan.models import Vulnerability
+        scan = self.scan()
+        sub = Subdomain.objects.create(target_domain=self.domain, name='www.example.com', scan_history=scan)
+        row = triage.track([Vulnerability.objects.create(target_domain=self.domain, scan_history=scan, subdomain=sub, name='x', severity=3, source='nuclei',
+                                                         open_status=True, http_url='https://www.example.com/')])[0][0]
+        asked = []
+        with self.fake(kinds=['nmap_verify']), mock.patch.object(validation, 'PLANNED_KINDS', (row.kind,)), \
+                mock.patch.object(validation, '_read_finding', side_effect=lambda finding, unattended: asked.append(unattended) or (self.verify() and (None, None))):
+            sent = []
+            for unattended in (True, True, False, True):
+                validation.run_validation(self.project.pk, [row.pk], unattended=unattended)
+                sent.append(len(self.sent('nmap_verify')))
+            self.assertEqual(sent, [1, 1, 2, 2])  # only the person's request is sent again on the same day
+            for person, more in ((None, 0), (self.user, 1)):  # a step of the host review: started by the review itself, and by a person
+                row.refresh_from_db()
+                job = AutomaticValidation.objects.create(triage=row, project=self.project, signature=row.signature, source='host_review', requested_by=person)
+                before = len(self.sent('nmap_verify'))
+                with mock.patch('cveFeed.validation_authority.require_authority'), mock.patch('cveFeed.hot_validation.manual_eligible', return_value=True):
+                    out = tasks.automatic_validate_finding(job.pk)
+                self.assertEqual(asked[-1], person is None, out)
+                self.assertEqual(len(self.sent('nmap_verify')) - before, more)
+        self.assertEqual(asked, [True, True, False, True, True, False])  # each of them did reach the check
 
     def test_a_chunk_loses_the_addresses_done_today_and_the_stage_still_covers_them_all(self):
         with self.fake(kinds=['nmap']):
@@ -174,14 +189,26 @@ class GuardTests(Base):
         self.assertEqual([(t['targets'], t['tags']) for t in self.sent('nuclei_targeted')],
                          [(['www.example.com'], ['nginx']), (['api.example.com'], ['nginx']), (['www.example.com'], ['cve-2026-0001'])])
         self.assertEqual(len(self.sent('nuclei_light')), 1)
-        self.assertEqual((len(found), again, stream.unreached, stream.not_checked), (1, [], set(), []))  # covered, and the finding is not reported twice
+        # covered by the stored result; the technologies are handed over again, because every scan has host rows of its own that need them
+        self.assertEqual((len(found), again, stream.unreached, stream.not_checked), (1, found, set(), []))
+
+    def test_a_finding_is_handed_over_until_its_stage_has_stored_it_and_not_after(self):
+        hit = {'template_id': 'CVE-2026-9999', 'name': 'x', 'severity': 'critical', 'host': 'www.example.com', 'matched_at': 'https://www.example.com/'}
+        with self.fake(kinds=['nuclei_targeted'], responders={'nuclei_targeted': {'outcome': 'done', 'findings': [hit]}}):
+            first, _ = self.nuclei(['www.example.com'], ['nginx'])
+            again, stream = self.nuclei(['www.example.com'], ['nginx'])  # nobody said the first one was stored
+            stream.stored()
+            after, last = self.nuclei(['www.example.com'], ['nginx'])
+        self.assertEqual((len(first), again, after), (1, first, []))
+        self.assertEqual((stream.known, last.known), (set(), {'www.example.com'}))
+        self.assertEqual(len(self.sent('nuclei_targeted')), 1)
 
     def test_a_target_not_reached_today_is_not_read_as_scanned_clean_by_the_next_caller(self):
         down = {'nuclei_targeted': {'outcome': 'done', 'findings': [], 'unreachable': ['www.example.com']}}
         with self.fake(kinds=['nuclei_targeted'], responders=down):
-            self.nuclei(['www.example.com'], ['nginx'])
-            _found, stream = self.nuclei(['www.example.com'], ['nginx'])
-        self.assertEqual((len(self.sent('nuclei_targeted')), stream.unreached), (1, {'www.example.com'}))
+            seen = [self.nuclei(['www.example.com'], ['nginx'])[1].unreached for _ in range(4)]
+        self.assertEqual(seen, [{'www.example.com'}] * 4)
+        self.assertEqual(len(self.sent('nuclei_targeted')), 2)  # tried once more the same day, then it rests and the stored answer (not reached) stands
 
     def test_work_nobody_took_rests_and_the_rest_doubles(self):
         from agentapi import once_a_day
@@ -373,8 +400,8 @@ class ActivityTests(Base):
             activity.log('run_check', f'the port scan skipped for h{i}.example.com: all 1 IP were fingerprinted in the last 7 days', project=self.project, scan_id=i)
             activity.log('run_check', f'Nuclei technology pass for h{i}.example.com is waiting: no scanner could take this work (nuclei_light)', project=self.project, scan_id=i)
             activity.log('write_check', f'Not writing a nuclei check for CVE-2026-{1000 + i}: a version match is the check', project=self.project)
-            line = activity.log('validate', f'Automatic validation #{i}', project=self.project, status='running')
-            activity.settle(line, 'done', message=f'Automatic validation #{i} skipped: out of scope')
+            line = activity.log('run_check', f'the check #{i}', project=self.project, status='running')
+            activity.settle(line, 'done', message=f'TLS audit of h{i}.example.com:443 is waiting: no scanner could take this work (testssl); the target stays due until one can')
         lines = self.lines()
         self.assertEqual(len(lines), 4, lines)
         self.assertTrue(all(line.startswith('40 ') for line in lines), lines)
@@ -390,11 +417,11 @@ class ActivityTests(Base):
     def test_projects_and_hours_are_not_mixed(self):
         other = Project.objects.create(name='P2', slug='p2', org=self.org, insert_date=self.now)
         for project in (self.project, other, self.project):
-            activity.log('run_check', f'Nuclei skipped for {project.slug}.example.com: nothing is due', project=project)
+            activity.log('run_check', f'Nuclei skipped for {project.slug}.example.com: discovery found nothing to scan', project=project)
             activity.log('run_check', 'something else', project=project)  # another line in between does not start a new one
         self.assertEqual(AgentActivity.objects.filter(message__contains='skipped').count(), 2)
         cache.clear()  # an hour later
-        activity.log('run_check', 'Nuclei skipped for once.example.com: nothing is due', project=self.project)
+        activity.log('run_check', 'Nuclei skipped for once.example.com: discovery found nothing to scan', project=self.project)
         self.assertEqual(AgentActivity.objects.filter(message__contains='skipped').count(), 3)
 
     def test_a_pass_over_many_hosts_is_one_line_with_counts(self):
