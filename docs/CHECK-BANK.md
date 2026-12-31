@@ -618,12 +618,14 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | aem-cached-pages | It empties the page cache of the site. |
 | akamai-s3-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | arcade-php-sqli | It calls the page that stores a comment on a score. Not certain, so it is held. |
+| aspnuke-openredirect | It follows a stored link by its number, which may count the click. Not certain, so it is held. |
 | cache-poisoning-fuzz | It can leave answers in a cache under addresses of its own. Not certain, so it is held. |
 | cache-poisoning-xss | It can leave an answer with a script in a cache under an address of its own. Not certain, so it is held. |
 | cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | cacti-weathermap-file-write | It writes a configuration file into the plugin folder. |
 | cdn-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | chanjet-tplus-unauth-passreset | It calls the function that sets a new password, without a password. Not certain, so it is held. |
+| dedecms-openredirect | It calls a download counter, which may store a row for the link it is given. Not certain, so it is held. |
 | dedecms-rce | It leaves a cache file on the server that runs the command it is sent. |
 | dify-ssrf-remote-upload | It has the server fetch a file and keep it. |
 | duomicms-sql-injection | It calls the page that adds a favorite, which may store one. Not certain, so it is held. |
