@@ -268,12 +268,16 @@ class LayoutTests(AskBase):
         self.assertEqual((out['set_aside'], out['unproven']), (560, 560))
 
     def test_a_port_settled_while_a_scan_stores_it_is_not_left_hidden(self):
-        """The other way round: the scan reads the rows, settle sets the port aside, the scan writes the product."""
-        victim = self.flooded.ports.filter(service_name='tcpwrapped').first()
+        """The other way round: the scan reads the rows, settle sets this one port aside, the scan writes the product."""
+        port_trim.settle()
+        victim = Port.objects.create(number=31000, state='open', protocol='tcp')
+        victim.ports.add(self.flooded)
         real = port_inventory.store_distro
 
         def meanwhile(port, info):
+            Port.objects.filter(pk=victim.pk).update(extra={'asked': 1})
             port_trim.settle()
+            self.assertEqual(Port.objects.get(pk=victim.pk).state, 'unproven')
             return real(port, info)
         with mock.patch('cveFeed.port_inventory.store_distro', side_effect=meanwhile):
             port_inventory.persist_inventory([{'ip': '192.0.2.10', 'os_guess': '', 'service_probe': True, 'ports': [
