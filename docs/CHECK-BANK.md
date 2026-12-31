@@ -146,34 +146,42 @@ A check written for this bank is an AI-written check like any other. It is store
 and it runs on no host until it has passed every gate. No gate runs until a person turns on **Validate AI-written checks automatically** in Settings,
 AI model. A draft that was refused, expired or retired is not stored again.
 
-**Checks only the owner can allow.** An installed template that changes something on a host, may change something, or was not judged yet does not run by
-itself. A request that can crash or stop a service counts as a change. These checks are off as shipped, whatever the Settings page allows:
+**Checks only the owner can allow.** This rule covers the installed nuclei templates and the checks that are written, by the AI model or by a person. An installed
+template that changes something on a host, may change something, or was not judged yet does not run by itself. A request that can crash or stop a service counts as a change. These checks are off as shipped, whatever the Settings page allows:
 
 * the draft for CVE-2020-5902, which reads a file of the device through the flaw itself;
 * every check that sends the PAN-OS header `X-PAN-AUTHCHECK`: the installed ones for CVE-2024-0012, CVE-2024-9474 and CVE-2025-0108;
 * the installed templates in the table below, and any written check that sends the same request;
-* every installed template that can do more than read and was not judged yet.
+* every installed template that can do more than read and was not judged yet;
+* every installed template that names only reads, sends a query, a body, a cookie or a header of its own, and was not read yet. The folders that look for a page or a
+  product (`http/technologies`, `http/exposed-panels`, `http/exposures`, `http/osint`, `http/token-spray`) are left out of this.
 
-`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows the first three. The last one needs `CVENGINE_ALLOW_UNJUDGED_CHECKS=1` as well, which does nothing alone. A draft
+The same behavior gets the same verdict: a template that opens a signed-in session, or that makes a server write its memory to a file, is held.
+
+`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows the first three. The last two need `CVENGINE_ALLOW_UNJUDGED_CHECKS=1` as well, which does nothing alone. A draft
 still has to pass its gates, and an installed template still has to pass the template policy. While a check is held, the finding says so and says what the check
 would do, or that it was not judged yet. The finding stays undecided: a held check rules nothing out and proves nothing.
 
-**Who judged them.** The build of this release did, with an AI model that read the requests of each template. No person reviewed the verdicts. They are in
+**Who judged them.** The build of this release did, with an AI model that read the requests of each template. For 891 templates of medium
+and low severity it read the title, every request and what the answer is checked for, but not always the whole description. No person reviewed the verdicts, and none was
+tested against a real product. They are in
 `web/cveFeed/data/template_judgments.json`, each with one sentence of why and the SHA-256 of the text that was judged. When a new release changes the text of a
 template, its verdict no longer counts. In nuclei-templates v10.5.4:
 
 | Verdict | Templates | Runs by itself |
 | --- | --- | --- |
-| Changes something, or can crash the service | 166 | No |
-| Unsure | 133 | No |
-| Changes nothing | 878 | Yes |
-| Not judged yet, and can do more than read | 4,682 | No |
-| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 8,775 | Yes |
+| Changes something, or can crash the service | 229 | No |
+| Unsure | 254 | No |
+| Changes nothing | 2,588 | Yes |
+| Not judged yet, and can do more than read | 4,658 | No |
+| Not judged yet: names only reads, but sends something of its own | 177 | No |
+| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,728 | Yes |
 
-The last row is a rule about methods, not a verdict. A GET request can change something too. The ones whose address or payload looked like a change were judged,
-and one that looks harmless and is not may remain. Of the templates that are not judged yet, 2,635 are web templates that send another method. Most of the others
-(files, cloud, code, workflows) run in no pass anyway. All web templates that send another method and are for a known exploited CVE were judged,
-except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
+The last row is a rule about methods, not a verdict. A GET request can change something too. 417 of these 6,728 send a query, a cookie or a header of their own and are in
+the folders that look for a page or a product. The others send a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
+yet, 2,639 are web templates that send another method. Most of the others
+(files, cloud, code, workflows) run in no pass anyway. All templates in the `http` folder that send another method and are for a known exploited CVE
+were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 
 <!-- held templates: start (scripts/refresh_template_judgments.py --docs) -->
 
@@ -226,6 +234,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2018-12675 | It calls the command that sets the snapshot settings of the camera. Not certain, so it is held. |
 | CVE-2018-1273 | It posts a form to the account page, and the application may store what it was sent. Not certain, so it is held. |
 | CVE-2018-14933 | It calls the command that writes the upload folder setting of the recorder. |
+| CVE-2018-15917 | It sets a made-up language for its visit, which the site keeps and shows again. Not certain, so it is held. |
 | CVE-2018-15961 | It uploads a JSP file to the server. |
 | CVE-2018-16716 | It calls the program that deletes the file it has shown, with the list of accounts of the server as that file. |
 | CVE-2018-17173 | It creates a pipe file on the device and starts a shell on it. |
@@ -257,9 +266,9 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2019-5129 | It writes the output of a command into the web folder. |
 | CVE-2019-5544 | It sends an oversized request that overruns the memory of the service and can crash it. |
 | CVE-2019-7139 | It calls the function that stores the products a visitor looked at. Not certain, so it is held. |
-| CVE-2019-7192 | It opens a slideshow of the sample album, which the device may store. Not certain, so it is held. |
+| CVE-2019-7192 | It has the device set up a slideshow of the sample album, which the device stores. |
 | CVE-2019-7194 | It writes a PHP file into the web folder of the device. |
-| CVE-2019-7195 | It opens a slideshow of an album, which the device may store. Not certain, so it is held. |
+| CVE-2019-7195 | It has the device set up a slideshow of an album, which the device stores. |
 | CVE-2019-7256 | It writes a copy of the account file into the web folder and leaves it there. |
 | CVE-2020-0796 | It sends a packet with a false size to the flaw, which can crash the server. Not certain, so it is held. |
 | CVE-2020-10189 | It uploads a file to the server and has it loaded. |
@@ -551,7 +560,6 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-1603 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2026-18072 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2026-19490 | It picks a branch inside the appliance by the length of a value, and the template says that this can crash and reboot it. Not certain, so it is held. |
-| CVE-2026-20253 | It calls the backup command of the database, which may write a file. Not certain, so it is held. |
 | CVE-2026-22777 | It writes a line into the configuration file. |
 | CVE-2026-23550 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2026-23760 | It sets a new password for the administrator. |
@@ -668,7 +676,8 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 **How a pass leaves them out.** A check of one CVE names its template, and a held one is refused by the server before anything is sent and again when a task is
 handed out. In a pass by tag or severity (light, targeted, weekly, signed in) the Sentinel picks the templates. What it is told depends on its age:
 
-* A Sentinel that knows contract 16 is told which templates that can write may run and which paths to leave out. It builds that set and runs nothing else.
+* A Sentinel that knows contract 16 is told which templates that can write may run and which paths to leave out. It builds that set and runs nothing else. The server also
+  names each path to leave out by its SHA-256, for a newer release that moves a template. The Sentinel of today compares paths only, so keep both on one release.
 * An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
   full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
 
@@ -676,9 +685,13 @@ Web templates each pass selects in nuclei-templates v10.5.4 with the settings as
 
 | Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
 | --- | --- | --- | --- |
-| Weekly and signed in | 12,248 (543 known exploited) | 9,324 (362) | 6,307 (129) |
-| Targeted, high and critical | 4,724 (503) | 2,602 (330) | 1,532 (111) |
-| Check of one CVE, built-in scanner, known exploited | 544 | 363 | does not apply |
+| Weekly and signed in | 12,248 (543 known exploited) | 8,980 (354) | 6,079 (117) |
+| Targeted, high and critical | 4,724 (503) | 2,342 (324) | 1,401 (101) |
+| Check of one CVE, built-in scanner, known exploited | 544 | 355 | does not apply |
+
+This table counts web templates only. For 36 more known exploited CVEs the release has only a template that speaks another protocol (the `network` and `javascript`
+folders). The passes run one of them, for CVE-2021-35211, because it is on the scanner's own list for ports that are not web. The other 35 are not covered by any pass:
+10 were judged to change nothing, 7 change something, 6 are unsure and 12 were not judged yet. A finding for such a CVE says when its check is held.
 
 Ports that are not web get no such template, and go in tasks of their own with the tags that were asked for. The templates are read from this server's template
 index, so keep Sentinels on the release that belongs to the server.

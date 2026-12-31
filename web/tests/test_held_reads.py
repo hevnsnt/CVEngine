@@ -166,5 +166,23 @@ class ClassTests(SimpleTestCase):
             self.assertEqual(held_templates.state(plain)[0], held_templates.UNJUDGED)
             self.assertEqual(held_templates.state(page)[0], held_templates.NOT_READ)
 
+    def test_a_held_read_is_named_by_path_and_by_text(self):
+        """A newer release on a Sentinel can move the same text to another path. A contract 16 Sentinel takes the longer list as it is."""
+        said = held_templates.reviewed(False)
+        self.assertEqual(template_index.reviewed_problem(said) if hasattr(template_index, 'reviewed_problem') else '', '')
+        self.assertLess(len(said['leave_out']), 5000)  # the most a Sentinel accepts in one list
+        for path in (p for p in HELD if held_templates._reads(p, template_index.entry_for(p))):
+            self.assertIn(path, said['leave_out'])
+            self.assertIn(template_index.entry_for(path)['sha256'][:16], said['leave_out'])
+        safe = {template_index.entry_for(p)['sha256'][:16] for p in template_index.load()['templates'] if p not in held_templates.held_paths()}
+        self.assertFalse(safe & set(said['leave_out']))
+
+    def test_the_check_bank_page_names_the_numbers_of_this_release(self):
+        text = (held.ROOT / 'docs' / 'CHECK-BANK.md').read_text(encoding='utf-8')
+        found, waiting = [held_templates.state(p)[0] for p in template_index.load()['templates']], len(held_templates._unread()['templates'])
+        for number in (found.count(held_templates.CHANGES), found.count(held_templates.UNSURE), found.count(held_templates.SAFE), found.count(held_templates.UNJUDGED) - waiting, waiting,
+                       found.count(held_templates.NOT_READ)):
+            self.assertRegex(text, rf'\| {number:,} \| (Yes|No) \|')
+
     def test_the_detection_folders_are_the_same_in_the_script(self):
         self.assertEqual(held.script().DETECTION, held_templates.DETECTION)
