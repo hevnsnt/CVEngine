@@ -144,7 +144,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/agent-tasks': (200, 11), 'projects/(?P<slug>[-\\w]+)/agent-tasks/unassignable': (200, 10),
     'reviewer/config': (200, 12), 'reviewer/findings/next': (200, 9),
     'reviewer/ops/snapshot': (200, 164), 'reviewer/jobs/next': (200, 9),
-    'sentinel': (200, 8), 'sentinel/secret-rules/bundle': (404, 9),
+    'sentinel': (200, 8), 'sentinel/secret-rules/bundle': (200, 9),
     'secrets/rules': (200, 9), 'sentinel/tasks/(?P<task_id>\\d+)': (404, 9),
     'sentinel/tasks/(?P<task_id>\\d+)/check': (404, 11), 'sentinel/tasks/(?P<task_id>\\d+)/upload': (404, 11), 'projects/(?P<slug>[-\\w]+)/sentinels/enroll': (201, 12),
     'orgs/(?P<org>[-\\w]+)/sentinels/enroll': (201, 12), 'sentinels/live': (200, 34),

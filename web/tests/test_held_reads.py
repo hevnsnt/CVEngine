@@ -140,17 +140,12 @@ class ClassTests(SimpleTestCase):
     def test_the_text_of_a_template_says_whether_it_sends_something_of_its_own(self):
         asks, get = held.script().asks, 'id: x\ninfo: {name: x}\nhttp:\n  - method: GET\n    path: ["{{BaseURL}}/a"]\n'
         raw = 'id: x\ninfo: {name: x}\nhttp:\n  - raw:\n      - |\n        GET /a HTTP/1.1\n        Host: {{Hostname}}\n%s'
-        path = 'http/cves/2099/x.yaml'
         for text in (get, get + '    headers: {User-Agent: "Mozilla/5.0 (X11)", Accept: "*/*", Referer: "{{BaseURL}}/b"}\n', raw % ''):
-            self.assertEqual(asks(path, text), '', text)
+            self.assertEqual(asks(text), '', text)
         for text, what in ((get.replace('/a', '/a?b=c'), 'a query'), (get + '    headers: {Cookie: a=b}\n', 'a cookie'), (get + '    headers: {X-Forwarded-For: a}\n', 'a header'),
                            (get + '    body: a\n', 'a body'), (get + '    headers: {Referer: "<?php x ?>"}\n', 'a header'), (get + '    headers: {User-Agent: "${jndi:x}"}\n', 'a header'),
                            (raw % '        Cookie: a=b\n', 'a cookie'), (raw % '        X-Own: 1\n', 'a header'), (raw % '\n        a=b\n', 'a body')):
-            self.assertEqual(asks(path, text), what, text)
-            for folder in ('technologies', 'exposed-panels', 'exposures'):
-                self.assertEqual(asks(f'http/{folder}/x.yaml', text), '')
-            for folder in ('token-spray', 'osint'):  # they send a key or a name to another company, not to the host
-                self.assertEqual(asks(f'http/{folder}/x.yaml', text), what)
+            self.assertEqual(asks(text), what, text)
 
     def test_one_that_was_not_read_is_held_and_says_so(self):
         waiting = held_templates._unread()['templates']
@@ -159,7 +154,8 @@ class ClassTests(SimpleTestCase):
         self.assertLessEqual(set(waiting), set(held_templates.held_paths()))
         for path in sorted(waiting)[::100]:
             self.assertTrue(template_index.entry_for(path)['sha256'].startswith(waiting[path][0]), path)
-            self.assertEqual(held_templates.state(path), (held_templates.UNJUDGED, held_templates.UNREAD_WHY))
+            why = held_templates.KEY_WHY if waiting[path][2:] == ['key'] else held_templates.UNREAD_WHY
+            self.assertEqual(held_templates.state(path), (held_templates.UNJUDGED, why))
             self.assertIn(outside_checks.UNJUDGED_FLAG, outside_checks.owner_hold(relative=path))
 
     def test_under_another_release_everything_outside_the_detection_folders_waits(self):
@@ -186,6 +182,3 @@ class ClassTests(SimpleTestCase):
         for number in (found.count(held_templates.CHANGES), found.count(held_templates.UNSURE), found.count(held_templates.SAFE), found.count(held_templates.UNJUDGED) - waiting, waiting,
                        found.count(held_templates.NOT_READ)):
             self.assertRegex(text, rf'\| {number:,} \| (Yes|No) \|')
-
-    def test_the_detection_folders_are_the_same_in_the_script(self):
-        self.assertEqual(held.script().DETECTION, held_templates.DETECTION)
