@@ -110,7 +110,7 @@ def _one(prefix):
         hit_on=Case(When(~Q(kept_on=''), then=F('kept_on')), When(own, then=F('made_on')), default=Value(''), output_field=text))
 
 
-def _flagged(prefix):
+def flagged_q(prefix=''):
     """The few rows a check confirmed, whatever it showed. The indexed fields are asked first; only these rows are looked at closely."""
     return Q(**{prefix + 'template_result': 'vulnerable'}) | Q(**{prefix + 'triage__validation_status': 'hit'})
 
@@ -130,7 +130,7 @@ def known(matches):
 
     def flag(q):
         return Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
-    written = list(matches.order_by().filter(_flagged('') | Q(triage__validation_evidence__has_key='ruled_out')).values_list('pk', flat=True))
+    written = list(matches.order_by().filter(flagged_q('') | Q(triage__validation_evidence__has_key='ruled_out')).values_list('pk', flat=True))
     if not written:
         return Known()
     rows = list(matches.filter(_among('', written)).order_by().annotate(is_shown=flag(shown_q()), is_read=flag(_reading_q('')))
@@ -192,14 +192,14 @@ def shown_q(prefix='', known=None):
         & (~Q(result='') | ~Q(once_answer='') | Q(filed))
     by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in_array=unfit) & judged('hit_by', 'kept_by') & ~written('hit_by') & _present('hit_on') \
         & (Q(kept_answer='true') | ~Q(once_answer=''))
-    return _flagged(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
+    return flagged_q(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
 
 
 def left_q(prefix=''):
     """A match a check confirmed on an address its host does not have now: nothing is shown, and the check is due again there. One whose address was not kept is
     not known to have moved, so it is not one of these."""
     from django.db.models import Exists
-    return _flagged(prefix) & Q(Exists(_one(prefix).filter((Q(template_result='vulnerable') & ~Q(made_on='') & ~_present('made_on'))
+    return flagged_q(prefix) & Q(Exists(_one(prefix).filter((Q(template_result='vulnerable') & ~Q(made_on='') & ~_present('made_on'))
                                                            | (Q(triage__validation_status='hit') & ~Q(hit_on='') & ~_present('hit_on'))))) & ~shown_q(prefix)
 
 

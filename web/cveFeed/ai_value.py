@@ -18,9 +18,15 @@ CRITICAL = 9.0
 
 
 def undecided(match, row=None):
-    """Whether nothing has decided the match yet: the Python form of ``hot_validation.undecided_q`` with its triage row."""
-    return (match.template_result != 'vulnerable' and match.ai_verdict != 'not_affected' and match.distro_status != 'patched'
-            and match.remediation_status == 'open' and getattr(row, 'validation_status', '') != 'hit')
+    """Whether nothing has decided the match yet: the Python form of ``hot_validation.undecided_q`` with its triage row. A check's hit decides it only when
+    it is proof (``proof.facet_of``, asked for the few matches a check confirmed), and a model's word that the host is not affected decides nothing."""
+    from cveFeed import proof
+    from cveFeed.hot_validation import CLOSED_BY_RULE
+    if match.distro_status == 'patched' or match.remediation_status != 'open':
+        return False
+    if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(CLOSED_BY_RULE):
+        return False
+    return not proof.flagged(match, row or getattr(match, 'triage', None)) or proof.facet_of(match) != 'proven'
 
 
 def of_match(match, row=None):
@@ -44,7 +50,7 @@ def match_expr(prefix='match__'):
     """The database form of ``of_match`` over Triage rows that have a CVE match."""
     from django.db.models import Case, IntegerField, Q, Value, When
     from cveFeed.hot_validation import undecided_q
-    open_question = undecided_q(prefix) & ~Q(validation_status='hit')
+    open_question = undecided_q(prefix)
     return Case(When(open_question & Q(**{prefix + 'cve_entry__kev': True}), then=Value(KEV)),
                 When(open_question & Q(**{prefix + 'cve_entry__exploit_db': True, prefix + 'cve_entry__cvss__gte': CRITICAL}), then=Value(EXPLOIT)),
                 default=Value(REST), output_field=IntegerField())

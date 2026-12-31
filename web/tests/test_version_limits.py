@@ -13,7 +13,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from agentapi.auth import create_token
-from cveFeed import (correlation, port_inventory, probes, service_records, source_versions, upgrade_backfills, version_sources, web_answers, web_identity,
+from cveFeed import (correlation, port_inventory, port_trim, probes, service_records, source_versions, upgrade_backfills, version_sources, web_answers, web_identity,
                      whole_text)
 from cveFeed.models import BackgroundCursor, CVEMatch, ProbeObservation, RouteAuth
 from dashboard.models import ProjectMembership
@@ -59,14 +59,33 @@ class LimitTests(VersionFixture, TestCase):
         record = records(sub)[(self.ADDRESS, 443, 'tcp')]
         self.assertEqual((record['product'], record['version'], record['outcome']), ('', '', 'unidentified'))
 
-    def test_an_address_that_answers_on_every_port_lists_only_the_ports_that_said_something(self):
+    def test_an_address_that_answers_on_every_port_lists_every_port_but_the_ones_that_were_asked_and_said_nothing(self):
+        """One rule for the whole product (cveFeed.port_flood): nobody asked these ports, so they are listed; a service probe asked them and heard nothing, so
+        they are not; one of them says something, so it is back."""
         scan = self.host_scan(ports=((22, 'ssh', 'OpenSSH', '9.6p1', {'method': 'probed'}),), web=False)
         ip = scan.subdomain_set.get().ip_addresses.get()
         silent = Port.objects.bulk_create([Port(number=n, protocol='tcp', state='open', extra={}) for n in range(1000, 1055)])
         ip.ports.add(*silent[:10])
         self.assertEqual(len(records(scan.subdomain_set.get())), 11)
         ip.ports.add(*silent)
+        self.assertEqual(len(records(scan.subdomain_set.get())), 56)  # not asked yet: any of them may be a service
+        Port.objects.filter(pk__in=[p.pk for p in silent]).update(service_name='tcpwrapped', extra={'method': 'probed', 'asked': int(timezone.now().timestamp())})
         self.assertEqual(sorted(records(scan.subdomain_set.get())), [(self.ADDRESS, 22, 'tcp')])
+        port_trim.settle()  # stored so, it reads the same
+        self.assertEqual(sorted(records(scan.subdomain_set.get())), [(self.ADDRESS, 22, 'tcp')])
+        port_inventory.persist_inventory([{'ip': self.ADDRESS, 'os_guess': '', 'service_probe': True, 'ports': [
+            {'number': 1030, 'state': 'open', 'protocol': 'tcp', 'service_name': 'http', 'product': 'nginx', 'method': 'probed'}]}], org_id=ip.org_id)
+        self.assertEqual(sorted(records(scan.subdomain_set.get())), [(self.ADDRESS, 22, 'tcp'), (self.ADDRESS, 1030, 'tcp')])
+
+    def test_a_server_with_60_web_services_is_asked_on_every_port_it_may_be(self):
+        """The web identity read counted more than 50 open ports as an address that answers on every port, and left the real services beyond 80 and 443 out."""
+        many = tuple((n, 'http', '', '', {'method': 'probed'}) for n in (80, 443, *range(3000, 3058)))
+        sub = fresh(self.host_scan(ports=many, web=False).subdomain_set.get())
+        asked = web_identity.bases(sub)
+        self.assertEqual((len(asked), len(set(asked))), (web_identity.MAX_BASES, web_identity.MAX_BASES))
+        self.assertTrue(asked[1].startswith('http://app.rt.test') and 'http://app.rt.test:3000' in asked, asked)
+        Port.objects.filter(number__gte=3000).update(service_name='tcpwrapped', extra={'method': 'probed', 'asked': 1})
+        self.assertEqual(len(web_identity.bases(fresh(sub))), 2)  # asked and silent, on an address that accepts everything: set aside
 
 
 class PlacedTests(VersionFixture, TestCase):

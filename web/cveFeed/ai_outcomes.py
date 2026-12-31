@@ -3,7 +3,9 @@
 A call is activity. A finding that was open and is now proven or ruled out is a result. ``settle`` keeps one row per finding that was ever open
 (``FindingDecision``, keyed by ``CVEMatch.finding_key``, so a rescan's new copy of a finding is the same row) and writes when it was decided. So:
 
-* a proof read again tomorrow is not a second decision;
+* proven means what it means on every page: ``cveFeed.proof.shown_q``. A check's stored result is never read as proof here by itself;
+* a proof read again tomorrow is not a second decision, and it stands when its check did not run again. It is taken back when the rule says that what the
+  check stored shows no flaw now (the host left the address, the check only read a version);
 * a match that was outside the range from the start was never an open question, and is never counted;
 * the findings already decided when the counting began have no date and are in no window.
 
@@ -20,6 +22,7 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 OPEN, PROVEN, RULED_OUT, BY_PERSON = 'open', 'proven', 'ruled_out', 'by_person'  # by_person: a person closed it, which is no result of the AI work
+NOT_SHOWN = 'not_shown'    # open, and what a check stored shows no flaw on the host as it is now: a proof counted for it is taken back
 FLAP = timedelta(days=7)   # a finding ruled out, open again and ruled out again within this is one decision, not two
 PERIODS = (1, 7, 30)
 KEEP = timedelta(days=60)  # a finding no scan reports any more is forgotten this long after its decision
@@ -43,16 +46,19 @@ def _current(project_id):
 
 
 def _states(project_id):
-    """``{finding key: state}`` of the project's current CVE matches. Of several copies, a proof wins, then an open question."""
+    """``{finding key: state}`` of the project's current CVE matches, by the rules of ``cveFeed.proof``. Of several copies, a proof wins, then an open question."""
     from django.db.models import Case, CharField, Q, Value, When
-    from cveFeed import proof
-    # a finding the AI reviewer closed as a false positive is decided too (``facet_q`` counts only a person's); one a person closed is the person's
-    fact = Q(distro_status='patched') | Q(version_in_range=False) | Q(ai_verdict='not_affected', ai_reason__startswith=proof.CLOSED_AUTOMATICALLY)
+    from cveFeed import proof, templategen
+    known = proof.known(_current(project_id))
+    # a finding the AI reviewer closed as a false positive is decided too (``proof.ruled_q`` counts only a person's); one a person closed is the person's
     false = Q(remediation_status='false_positive')
-    rank, found = {BY_PERSON: 0, RULED_OUT: 1, OPEN: 2, PROVEN: 3}, {}
+    by_person = false & Q(remediation_by__isnull=False)
+    rank, found = {BY_PERSON: 0, RULED_OUT: 1, OPEN: 2, NOT_SHOWN: 3, PROVEN: 4}, {}
     rows = _current(project_id).annotate(decision=Case(
-        When(proof.shown_q(), then=Value(PROVEN)), When(fact | (false & Q(remediation_by__isnull=True)), then=Value(RULED_OUT)),
-        When(false, then=Value(BY_PERSON)), default=Value(OPEN), output_field=CharField()))
+        When(proof.shown_q(known=known), then=Value(PROVEN)), When(by_person, then=Value(BY_PERSON)),
+        When(proof.ruled_q(known=known) | false, then=Value(RULED_OUT)),
+        When(proof.flagged_q() | Q(template_result__in=sorted(templategen.UNPROVEN_RESULTS.values())), then=Value(NOT_SHOWN)),
+        default=Value(OPEN), output_field=CharField()))
     for key, state in rows.order_by().values_list('finding_key', 'decision').iterator(chunk_size=5000):
         if key not in found or rank[state] > rank[found[key]]:
             found[key] = state
@@ -71,13 +77,17 @@ def settle(project_id, now=None):
     new, moved, reached = [], {}, Counter()
     for key, state in current.items():
         if key not in known:
+            state = OPEN if state == NOT_SHOWN else state
             if state in (OPEN, PROVEN):  # ruled out from the start: it never was a question
                 at = now if began and state == PROVEN else None
                 new.append(FindingDecision(project_id=project_id, key=key, state=state, decided_at=at))
                 reached[state] += at is not None
             continue
         pk, before, at = known[key]
-        if state == before or (before == PROVEN and state == OPEN):  # a check that did not run again takes no proof back
+        if before == PROVEN and state == OPEN:  # a check that did not run again takes no proof back
+            continue
+        state = OPEN if state == NOT_SHOWN else state
+        if state == before:
             continue
         again = state == RULED_OUT and before == OPEN and at is not None and now - at < FLAP
         moved.setdefault((state, again or state == OPEN), []).append(pk)
@@ -97,9 +107,12 @@ def settle(project_id, now=None):
 def waiting(project_id):
     """What the open findings wait for: ``{'findings', 'read', 'facts': [{'fact', 'text', 'findings', 'by_a_person'}]}``, the most common fact first.
     The fact is the one the finding itself names (``proof.decide``). At most ``FACTS_READ`` are read, KEV first; ``findings`` counts all."""
+    from django.db.models import Value
     from cveFeed import proof
-    rows = _current(project_id).exclude(proof.shown_q()).filter(proof.facet_q('might_be_affected')).filter(remediation_status__in=('open', 'in_progress'))
+    undecided = proof.facet_q('might_be_affected', known=proof.known(_current(project_id)))
+    rows = _current(project_id).filter(undecided, remediation_status__in=('open', 'in_progress'))
     total = rows.count()
+    rows = rows.annotate(proof_facet=Value('might_be_affected'))  # what the filter just said: no row asks the rule again for itself
     facts, on_host = Counter(), Counter()
     read = rows.select_related('cve_entry', 'subdomain__target_domain', 'triage').order_by('-cve_entry__kev', '-id')[:FACTS_READ]
     seen = 0

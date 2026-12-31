@@ -3,12 +3,15 @@ from datetime import timedelta
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from agentapi.auth import create_token
-from cveFeed import activity, ai_outcomes
+from cveFeed import activity, ai_outcomes, proof
 from cveFeed.models import AgentActivity, AIPriceRate, AIUsage, CVEMatch, FindingDecision, GeneratedTemplate
 from dashboard.models import Org, Project
+from startScan.models import IpAddress
 from tests import test_reviewer
 from tests.test_agentapi import call
 from tests.test_ai_asked_once import Lab
@@ -44,13 +47,65 @@ class NumbersTests(Lab):
         ai_outcomes.hourly()
         self.assertIn('1 written, 1 passed', AgentActivity.objects.get(project=self.project).message)
 
-    def test_a_proof_is_not_taken_back_because_its_check_did_not_run_again(self):
-        self.decided(template_result='vulnerable')
-        CVEMatch.objects.update(template_result='')
+    def proven(self):
+        match = self.finding()
         ai_outcomes.settle(self.project.pk)
-        self.assertEqual(ai_outcomes.effectiveness(self.project.pk)['periods'][0]['proven'], 1)
-        CVEMatch.objects.update(template_result='vulnerable')
+        self.prove(match)
+        self.assertEqual(ai_outcomes.settle(self.project.pk)['proven'], 1)
+        return match
+
+    def counted(self):
+        return ai_outcomes.effectiveness(self.project.pk, now=timezone.now())['periods'][0]['proven']
+
+    def test_a_proof_is_not_taken_back_because_its_check_did_not_run_again(self):
+        match = self.proven()
+        CVEMatch.objects.update(template_result='', template_id='', template_address='')  # a rescan's new copy of the match, not checked yet
+        self.assertEqual(ai_outcomes.settle(self.project.pk)['proven'], 0)
+        self.assertEqual(self.counted(), 1)
+        self.prove(match)
         self.assertEqual(ai_outcomes.settle(self.project.pk)['proven'], 0)  # nor proven a second time
+        self.assertEqual(self.counted(), 1)
+
+    def test_what_the_proof_rule_does_not_call_proven_is_never_counted(self):
+        """One definition (cveFeed.proof): a check's word with no stored answer of the host is no proof, in the decision, the hour's line or the measure."""
+        match = self.finding()
+        ai_outcomes.settle(self.project.pk)
+        CVEMatch.objects.filter(pk=match.pk).update(template_result='vulnerable', template_id='lab-check')
+        self.assertEqual(proof.facet_of(CVEMatch.objects.get(pk=match.pk)), 'might_be_affected')
+        self.assertEqual(ai_outcomes.settle(self.project.pk), {'proven': 0, 'ruled_out': 0})
+        self.assertEqual(self.counted(), 0)
+        self.assertEqual(ai_outcomes.waiting(self.project.pk)['findings'], 1)  # it still waits for its fact
+
+    def test_a_proof_of_an_address_the_host_left_is_taken_back(self):
+        match = self.proven()
+        self.sub.ip_addresses.set([IpAddress.objects.create(address='198.51.100.9')])
+        self.assertEqual(proof.facet_of(CVEMatch.objects.get(pk=match.pk)), 'might_be_affected')
+        self.assertEqual(ai_outcomes.settle(self.project.pk), {'proven': 0, 'ruled_out': 0})
+        self.assertEqual(self.counted(), 0)
+        self.prove(match)  # the check answers at the new address: one decision in the period, not two
+        self.assertEqual((ai_outcomes.settle(self.project.pk)['proven'], self.counted()), (1, 1))
+
+    def test_a_proof_that_was_only_a_version_read_is_taken_back(self):
+        self.proven()
+        CVEMatch.objects.update(template_result='version_only')  # what the update step recheck_installed_version_hits writes
+        ai_outcomes.settle(self.project.pk)
+        self.assertEqual(self.counted(), 0)
+
+    def test_an_absence_is_not_counted_as_ruled_out(self):
+        self.decided(ai_verdict='not_affected', ai_reason='Closed automatically: the host no longer matches this CVE (the version moved out of the affected '
+                                                          'range or the product is gone).')
+        self.assertEqual(ai_outcomes.effectiveness(self.project.pk)['periods'][0]['ruled_out'], 0)
+
+    def test_the_facts_of_many_findings_are_read_without_a_question_each(self):
+        def cost():
+            with CaptureQueriesContext(connection) as seen:
+                ai_outcomes.waiting(self.project.pk)
+            return len(seen)
+        self.finding(self.cve_of(7810))
+        few = cost()
+        for n in range(8):
+            self.finding(self.cve_of(7811 + n))
+        self.assertEqual(cost(), few)
 
     def test_a_finding_that_was_open_for_weeks_and_is_ruled_out_again_is_another_decision(self):
         self.decided(distro_status='patched')
@@ -90,12 +145,12 @@ class NumbersTests(Lab):
         ai_outcomes.settle(self.project.pk)
 
     def test_the_cost_of_a_decision_is_not_given_when_part_of_the_calls_have_no_price(self):
-        self.decided(template_result='vulnerable')
+        self.proven()
         self.call()
         for _ in range(9):
             self.call(model='claude-opus-unpriced', stage='host_review')
         day = ai_outcomes.effectiveness(self.project.pk)['periods'][0]
-        self.assertEqual((day['calls'], day['unpriced_calls']), (10, 9))
+        self.assertEqual((day['calls'], day['unpriced_calls'], day['decisions']), (10, 9, 1))
         self.assertIsNone(day['usd_per_decision'], day)
 
     def test_what_a_person_closed_is_no_result_of_the_ai(self):

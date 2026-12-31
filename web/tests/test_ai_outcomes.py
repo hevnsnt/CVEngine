@@ -8,7 +8,7 @@ from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.utils import timezone
 
-from cveFeed import activity, ai_budget, ai_jobs, ai_outcomes, ai_value, reviewer, triage
+from cveFeed import activity, ai_budget, ai_jobs, ai_outcomes, ai_value, proof, reviewer, triage
 from cveFeed.models import (AgentActivity, AIJob, AIPriceRate, AIUsage, CVEMatch, FindingDecision, GeneratedTemplate, ProbeObservation, Triage)
 from tests.test_ai_asked_once import Lab
 
@@ -23,8 +23,14 @@ class ValueOrderTests(Lab):
         self.assertEqual([ai_value.of_match(m) for m in (kev, exploit, plain)], [ai_value.KEV, ai_value.EXPLOIT, ai_value.REST])
         by_database = dict(Triage.objects.filter(match__isnull=False).annotate(worth=ai_value.match_expr()).values_list('match_id', 'worth'))
         self.assertEqual([by_database[m.pk] for m in (kev, exploit, plain)], [ai_value.KEV, ai_value.EXPLOIT, ai_value.REST])
-        CVEMatch.objects.filter(pk=kev.pk).update(template_result='vulnerable')  # proven: nothing is urgent about it any more
+        self.prove(kev)  # nothing is urgent about it any more
         self.assertEqual(ai_value.of_match(CVEMatch.objects.select_related('cve_entry').get(pk=kev.pk)), ai_value.REST)
+        CVEMatch.objects.filter(pk=kev.pk).update(template_address='198.51.100.77')  # the check answered on a machine the host has left: undecided again
+        Triage.objects.filter(match=exploit).update(validation_status='hit')  # and a hit whose answer nobody kept decides nothing
+        CVEMatch.objects.filter(pk=exploit.pk).update(ai_verdict='not_affected', ai_reason='The model thinks so.')  # nor does a model's word
+        self.assertEqual([ai_value.of_match(CVEMatch.objects.select_related('cve_entry').get(pk=m.pk)) for m in (kev, exploit)], [ai_value.KEV, ai_value.EXPLOIT])
+        by_database = dict(Triage.objects.filter(match__isnull=False).annotate(worth=ai_value.match_expr()).values_list('match_id', 'worth'))
+        self.assertEqual([by_database[m.pk] for m in (kev, exploit)], [ai_value.KEV, ai_value.EXPLOIT])
         self.assertEqual(ai_value.of_cve(plain.cve_entry_id), ai_value.GAP)
         self.assertEqual(ai_value.of_cve(self.cve_of(7203).pk), ai_value.BACKGROUND)
 
@@ -89,8 +95,8 @@ class DecisionTests(Lab):
         self.finding(self.cve_of(7304), in_range=False)  # outside the range from the start: never a question
         self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 0})
         self.assertEqual(FindingDecision.objects.count(), 3)
-        CVEMatch.objects.filter(pk=proven.pk).update(template_result='vulnerable')
-        CVEMatch.objects.filter(pk=ruled.pk).update(ai_verdict='not_affected', ai_reason='Closed automatically: the version read now is fixed.')
+        self.prove(proven)
+        CVEMatch.objects.filter(pk=ruled.pk).update(ai_verdict='not_affected', ai_reason=f'{proof.READ_OUTSIDE}.')
         self.assertEqual(self.settle(), {'proven': 1, 'ruled_out': 1})
         Triage.objects.filter(match=proven).update(validation_status='hit', validated_at=timezone.now())  # the next day's re-check confirms it again
         self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 0})
@@ -122,7 +128,7 @@ class EffectivenessTests(Lab):
         AIPriceRate.objects.create(provider='anthropic', model='m', input_per_million_usd=100, output_per_million_usd=400, source_url='https://example.com', as_of='2026-01-01')
         self.proven, self.waits = self.finding(self.cve_of(7400, kev=True)), self.finding(self.cve_of(7401), version='', in_range=None)
         ai_outcomes.settle(self.project.pk)
-        CVEMatch.objects.filter(pk=self.proven.pk).update(template_result='vulnerable')
+        self.prove(self.proven)
         ai_outcomes.settle(self.project.pk)
         self.spend('finding_review', 2)              # 0.05 each
         self.spend('host_review', 1, days_ago=3)
@@ -187,7 +193,7 @@ class FeedTests(Lab):
     def test_the_hour_is_one_line_of_outcomes(self):
         proven, _waits = self.finding(self.cve_of(7500)), self.finding(self.cve_of(7501), version='', in_range=None)
         ai_outcomes.settle(self.project.pk)
-        CVEMatch.objects.filter(pk=proven.pk).update(template_result='vulnerable')
+        self.prove(proven)
         ProbeObservation.objects.create(project=self.project, domain=self.domain, host='www.example.com', probe='p', kind='version', product='nginx', version='1.18.0')
         GeneratedTemplate.objects.create(cve_entry=proven.cve_entry, template_id='t', yaml='id: t', status=GeneratedTemplate.STATUS_VALID, validated_at=timezone.now())
         AgentActivity.objects.all().delete()

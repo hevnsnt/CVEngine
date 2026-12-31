@@ -7,12 +7,12 @@ from unittest import mock
 from django.core.cache import cache
 from django.utils import timezone
 
-from cveFeed import ai_jobs, detection_author, precond_author, reviewer, triage, validation_plan
+from cveFeed import ai_jobs, detection_author, precond_author, proof, reviewer, templategen, triage, validation_plan
 from cveFeed.finding_key import cve_key
 from cveFeed.models import AIJob, CVEDetection, CVEEntry, CVEMatch, FindingReview, HostState, Triage, TriageCall
 from startScan.models import ScanHistory, Subdomain
 from tests import ai_queue
-from tests.test_proof_path import Base
+from tests.test_proof_path import Base, exchange
 
 CHECKS = [{'kind': 'nmap_sv', 'label': 'Read the service version'}, {'kind': 'fact_probe', 'label': 'Version probes'}]
 
@@ -34,6 +34,14 @@ class Lab(Base):
         CVEMatch.objects.filter(pk=found.pk).update(finding_key=cve_key(self.project.pk, sub.name, (cve or self.cve).cve_id, 'port', 'nginx'))
         self.track(found)
         return CVEMatch.objects.select_related('cve_entry').get(pk=found.pk)
+
+    def prove(self, match):
+        """The way a finding becomes proven (cveFeed.proof): a check that shows the flaw matched on the host at the address it has now, and the answer is
+        stored. Through the code that records a check's outcome, so a rule that asks for more of a proof fails here first."""
+        templategen.record_outcomes(match.cve_entry, [{'host': match.subdomain.name, 'vulnerable': True, 'template_evidence': templategen.BEHAVIOR_EVIDENCE,
+                                                       'hit': {**exchange(match.subdomain.name), 'template-id': 'lab-check'}}],
+                                    project=self.project.pk, template_id='lab-check')
+        self.assertEqual(proof.facet_of(CVEMatch.objects.get(pk=match.pk)), 'proven')
 
     def model(self, *answers):
         fake = mock.Mock()

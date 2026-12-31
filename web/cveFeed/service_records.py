@@ -28,7 +28,6 @@ from datetime import timedelta
 from django.utils import timezone
 
 STALE_DAYS = 90   # a reading not seen again for this long is history (version_sources.STALE_DAYS)
-FLOOD = 50        # an address with more open TCP ports than this answers on every port (cveFeed.web_identity.FLOOD)
 UNSAID_AFTER = timedelta(days=14)  # two weekly rounds (web_identity.UNSAID_AFTER)
 
 OUTCOMES = {
@@ -431,16 +430,10 @@ def _why(record, asked):
 # ----------------------------------------------------------------------------- from stored rows
 
 def services_of(ip):
-    """The open ports of a stored address that are services. An address that accepts a connection on every port lists only the ports that said something."""
-    from cveFeed import port_flood
-    from startScan.models import TCP_PROTOCOLS, open_services
-    ports = open_services(ip)
-    sort_ports = getattr(port_flood, 'sort_ports', None)
-    if sort_ports is not None:
-        return sort_ports(ip.ports.all())[0]
-    if sum(p.protocol in TCP_PROTOCOLS for p in ports) <= FLOOD:
-        return ports
-    return [p for p in ports if p.protocol not in TCP_PROTOCOLS or p.product or p.banner or p.tls or p.http]
+    """The open ports of a stored address that are services, by the one rule there is (``cveFeed.port_flood.sort_ports``): on an address that accepts a
+    connection on every port the ports a service probe asked and that said nothing are left out, and a port nobody asked yet is listed until it is."""
+    from startScan.models import open_services
+    return open_services(ip)
 
 
 _COOKIE = re.compile(r'(?i)(set-cookie\s*:(?:\\x20|[ \t])*)([^=;\s\\]{0,200}=)?(?:[^;\n\\]|\\(?![rn]))*')  # also as nmap's fingerprint escapes it

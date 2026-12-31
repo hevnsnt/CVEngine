@@ -36,8 +36,7 @@ PROBE = f'vsrc:{ID}'
 ANSWER_PROBE = 'web-answer'      # the raw answer of a port: evidence for the service record, never a reading
 ANSWER_KIND = 'banner'
 ERROR_PATH = '/.cvengine-probe/404'  # the path the error-page probe asks too (cveFeed.probes.PROBE_PATH)
-MAX_BASES = 50                   # web ports of one host asked: all of them, below the flood line
-FLOOD = 50                       # an address with more open TCP ports than this answers on every port: only 80 and 443 are asked there
+MAX_BASES = 50                   # web ports of one host asked at most, 443 and 80 first
 FRONT_HEADERS = ('server', 'x-powered-by', 'via', 'x-generator', 'x-aspnet-version', 'x-jenkins')
 ERROR_HEADERS = ('server', 'cf-ray', 'x-amz-cf-id', 'x-azure-ref', 'x-owa-version', 'microsoftsharepointteamservices')
 SOURCE = catalogue.Source(
@@ -237,18 +236,12 @@ def read(answers):
 
 # ----------------------------------------------------------------------------- which ports
 
-_DEFAULT_PORT = re.compile(r'^https?://(?:\[[^\]]+\]|[^:/\[\]]+)/?$')
-
-
 def bases(sub):
-    """The web bases of ``sub`` to ask: every open web port by the host's name, 443 and 80 first, at most ``MAX_BASES``. Where an address
-    answers on more than ``FLOOD`` ports only 80 and 443 are asked: the other ports there are not services."""
+    """The web bases of ``sub`` to ask: every web port by the host's name that counts as a service (``route_auth.web_bases``, which leaves out the ports
+    ``cveFeed.port_flood`` set aside), 443 and 80 first, at most ``MAX_BASES``. The number of open ports of an address says nothing: 60 web services on one
+    server are 60 services."""
     from cveFeed import route_auth
-    from startScan.models import open_ports
-    every = route_auth.web_bases(sub, limit=None)
-    if any(len(open_ports(ip)) > FLOOD for ip in sub.ip_addresses.all()):
-        every = [b for b in every if _DEFAULT_PORT.match(b)]
-    return every[:MAX_BASES]
+    return route_auth.web_bases(sub, limit=MAX_BASES)
 
 
 def asset(host, base):

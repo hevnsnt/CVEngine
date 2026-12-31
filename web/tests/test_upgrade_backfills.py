@@ -3,8 +3,9 @@ from unittest import mock
 
 from django.test import TestCase
 
-from cveFeed import upgrade_backfills
-from cveFeed.models import AgentActivity, BackgroundCursor
+from cveFeed import fp_rules, port_trim, upgrade_backfills
+from cveFeed.models import AgentActivity, BackgroundCursor, CVEEntry, CVEMatch
+from tests.test_real_ports import Fixture
 
 
 class Calls:
@@ -19,8 +20,10 @@ class Calls:
         kwargs['stdout'].write(f'{name}: changed 2\n')
 
 
-def run_all(call, limit=50):
-    for _ in range(limit):
+def run_all(call, limit=None):
+    """Runs until nothing is left. Each step takes one run, and one that fails takes two more (``MAX_ATTEMPTS``): more runs than that for every step of the
+    list means that one never says it is finished."""
+    for _ in range(limit or len(upgrade_backfills.BACKFILLS) * upgrade_backfills.MAX_ATTEMPTS + 1):
         result = upgrade_backfills.run_next(call=call)
         if result['state'] in ('none', 'off', 'held'):
             return result
@@ -84,6 +87,31 @@ class RunNextTests(TestCase):
         with mock.patch.object(upgrade_backfills, 'BACKFILLS', upgrade_backfills.BACKFILLS + ('a_new_backfill',)):
             run_all(call)
         self.assertEqual(call.names, ['a_new_backfill'])
+
+
+class OrderTests(Fixture):
+    """The steps that depend on each other, as an update runs them: the migration settles the ports first (cveFeed.apps.settle_ports), then the steps run."""
+    LINKED = ('recheck_installed_version_hits', 'recheck_template_hits', 'backfill_port_texts', 'reopen_missed_checks', 'close_known_false_positives',
+              'settle_unproven_ports', 'rerate_findings')
+
+    def test_each_step_comes_after_the_ones_it_reads(self):
+        """What a confirmation really showed is known before a match is reopened or closed on it; the text of the ports is read before a port is set aside for
+        having said nothing; a missed check's match is open again before the false positive rules judge it; and the ports are settled last, because an open
+        finding keeps its port in service."""
+        self.assertEqual([name for name in upgrade_backfills.BACKFILLS if name in self.LINKED], list(self.LINKED))
+
+    def test_the_port_of_a_finding_that_opens_again_is_a_service_again(self):
+        cve = CVEEntry.objects.create(cve_id='CVE-2099-0301', cvss=8.1)
+        match = CVEMatch.objects.create(cve_entry=cve, subdomain=self.edge, source='port', matched_product='Elasticsearch', matched_version='7.0.0', version_in_range=True,
+                                        evidence={'ip': '192.0.2.10', 'port': 9200}, template_result='no_match', remediation_status='false_positive',
+                                        remediation_note=f'{fp_rules.PREFIX[fp_rules.NOT_REPRODUCED]} An older release closed it.')
+        port_trim.settle()  # the migration: nothing open rests on the port yet
+        self.assertEqual(self.flooded.ports.get(number=9200).state, 'unproven')
+        with mock.patch.object(upgrade_backfills, 'BACKFILLS', self.LINKED):
+            self.assertEqual(run_all(None)['state'], 'none')
+        match.refresh_from_db()
+        self.assertEqual((match.remediation_status, self.flooded.ports.get(number=9200).state), ('open', 'open'))
+        self.assertFalse(AgentActivity.objects.filter(status='failed').exists())
 
 
 class RealCommandsTests(TestCase):
