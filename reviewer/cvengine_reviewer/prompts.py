@@ -71,8 +71,11 @@ REVIEW_SCHEMA = {
 }
 
 # What a reply is checked against: the same, except that a reply without notes_effect is still taken (a model that left it out, or a local
-# model without structured output, answers as before; the server then adds no sentence about notes to the stored reason).
-REVIEW_REPLY_SCHEMA = {**REVIEW_SCHEMA, 'required': [k for k in REVIEW_SCHEMA['required'] if k != 'notes_effect']}
+# model without structured output, answers as before; the server then adds no sentence about notes to the stored reason), and that a note over its
+# room is read whole up to ``WHOLE_NOTE``: the server looks for an identifier the host planted in all of it, and closes nothing on a note that was cut.
+WHOLE_NOTE = 20_000
+REVIEW_REPLY_SCHEMA = {**REVIEW_SCHEMA, 'required': [k for k in REVIEW_SCHEMA['required'] if k != 'notes_effect'],
+                       'properties': {**REVIEW_SCHEMA['properties'], 'note': {'type': 'string', 'maxLength': WHOLE_NOTE}}}
 
 OPS_SYSTEM = PREAMBLE + '\n\n' + OPS_TASK + """
 

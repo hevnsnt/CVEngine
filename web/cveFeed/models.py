@@ -1522,8 +1522,8 @@ class AIUsage(models.Model):
 
 
 class FindingDecision(models.Model):
-    """When a finding that was open was decided (cveFeed.ai_outcomes): one row per ``CVEMatch.finding_key`` that was ever open in a project, so a
-    rescan's new copy is the same row and a proof read again is not a second decision. A match ruled out from the start has no row."""
+    """When a finding that was open was decided (cveFeed.ai_outcomes): one row per flaw that was ever open in a project, a CVE on
+    a host (``ai_outcomes.flaw_key``), so a rescan's new copy is the same row and a proof read again is not a second decision. A match ruled out from the start has no row."""
 
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+", db_index=False)
     key = models.CharField(max_length=64)

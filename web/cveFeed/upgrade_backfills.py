@@ -81,7 +81,7 @@ MAX_ATTEMPTS = 3
 CLAIM_KEY = 'cvengine:upgrade-backfills'
 CLAIM_TTL = 3900  # longer than the task's time limit, so a crashed run's claim expires on its own
 DONE_PREFIX = 'bf:'      # BackgroundCursor lane present once the backfill finished (or was given up)
-ATTEMPT_PREFIX = 'bfa:'  # BackgroundCursor lane whose last_pk counts the failed attempts
+ATTEMPT_PREFIX = 'bfa:'  # BackgroundCursor lane whose last_pk counts the attempts that did not end well: failed, or never came back
 
 
 class Unfinished(CommandError):
@@ -98,7 +98,7 @@ def _lane(prefix, name):
 
 def pending():
     """The backfills this install has not finished, in the order they run: a backfill that failed goes after the ones not yet tried,
-    so one that keeps failing never holds the others back."""
+    so one that keeps failing, or ends its worker each time, never holds the others back."""
     from cveFeed.models import BackgroundCursor
     rows = dict(BackgroundCursor.objects.filter(lane__startswith='bf').values_list('lane', 'last_pk'))
     todo = [name for name in BACKFILLS if _lane(DONE_PREFIX, name) not in rows]
@@ -118,16 +118,26 @@ def run_one(name, call=None):
     from cveFeed.models import BackgroundCursor
     call = call or call_command
     out = io.StringIO()
+    # counted before it starts: a step that ends its worker (out of memory, the hard time limit) never comes back to say it failed. It was started again
+    # at every worker start, and the steps after it never ran
+    attempts, _ = BackgroundCursor.objects.get_or_create(lane=_lane(ATTEMPT_PREFIX, name))
+    earlier = attempts.last_pk
+    if earlier >= MAX_ATTEMPTS:
+        BackgroundCursor.objects.get_or_create(lane=_lane(DONE_PREFIX, name))
+        activity.log('run_check', f'Update step {name} was started {earlier} times and did not end: its worker stopped each time (often too little memory). '
+                                  f'It was given up; run "python3 manage.py {name}" to see what it would change', status='failed')
+        return 'given_up'
+    attempts.last_pk = earlier + 1
+    attempts.save(update_fields=['last_pk', 'updated_at'])
     try:
         call(name, apply=True, stdout=out, stderr=out)
     except Unfinished as exc:
+        attempts.last_pk = earlier  # it kept its place and goes on: no failed attempt
+        attempts.save(update_fields=['last_pk', 'updated_at'])
         activity.log('run_check', f'Update step {name}: {exc}')
         return 'partial'
     except Exception as exc:  # noqa: BLE001 - one backfill's failure must not stop the others or the worker
         logger.exception('upgrade backfill %s failed', name)
-        attempts, _ = BackgroundCursor.objects.get_or_create(lane=_lane(ATTEMPT_PREFIX, name))
-        attempts.last_pk += 1
-        attempts.save(update_fields=['last_pk', 'updated_at'])
         if attempts.last_pk < MAX_ATTEMPTS:
             activity.log('run_check', f'Update step {name} failed ({type(exc).__name__}); it is tried again at the next worker start '
                                       f'(attempt {attempts.last_pk} of {MAX_ATTEMPTS})', status='failed')
@@ -136,6 +146,7 @@ def run_one(name, call=None):
         activity.log('run_check', f'Update step {name} failed {MAX_ATTEMPTS} times and was given up ({type(exc).__name__}); '
                                   f'run "python3 manage.py {name}" to see what it would change', status='failed')
         return 'given_up'
+    attempts.delete()
     BackgroundCursor.objects.get_or_create(lane=_lane(DONE_PREFIX, name))
     summary = _summary(out.getvalue())
     activity.log('run_check', f'Update step {name} applied' + (f': {summary}' if summary else ''))

@@ -2,9 +2,14 @@
 from unittest import mock
 
 from django.test import TestCase
+from django.utils import timezone
 
 from cveFeed import fp_rules, port_trim, upgrade_backfills
 from cveFeed.models import AgentActivity, BackgroundCursor, CVEEntry, CVEMatch
+from dashboard.models import Org, Project
+from scanEngine.models import EngineType
+from startScan.models import ScanHistory, Subdomain
+from targetApp.models import Domain
 from tests.test_real_ports import Fixture
 
 
@@ -151,3 +156,47 @@ class WorkerStartTests(TestCase):
                 mock.patch('cveFeed.tasks.run_upgrade_backfills.apply_async') as queued:
             run_upgrade_backfills()
         queued.assert_not_called()
+
+
+class KilledWorkerTests(TestCase):
+    def test_a_step_that_kills_its_worker_does_not_hold_the_others_back(self):
+        """Out of memory, or the task's hard time limit: the process is gone before ``run_one`` can count the attempt. The next worker start runs the list again."""
+        ran = []
+
+        class Killed(BaseException):
+            pass
+
+        def call(name, **kw):
+            ran.append(name)
+            if name == 'backfill_port_texts':
+                raise Killed
+        with mock.patch('cveFeed.tasks.run_upgrade_backfills.apply_async'):
+            for _ in range(len(upgrade_backfills.BACKFILLS) + 20):
+                try:
+                    if upgrade_backfills.run_next(call=call)['state'] == 'none':
+                        break
+                except Killed:
+                    pass
+        self.assertIn('settle_unproven_ports', ran, f'backfill_port_texts was started {ran.count("backfill_port_texts")} times')
+        self.assertEqual(ran.count('backfill_port_texts'), upgrade_backfills.MAX_ATTEMPTS)
+        self.assertEqual(upgrade_backfills.pending(), [])
+        said = AgentActivity.objects.get(status='failed').message
+        self.assertIn('did not end', said)
+
+    def test_a_catch_up_cut_short_every_time_still_ends(self):
+        """One batch a run (the budget is over at once): each run moves the place on, so the list goes on after it."""
+        from cveFeed import source_versions
+        with mock.patch.object(source_versions, '_catch_up_batch', return_value=([], 0)), mock.patch('cveFeed.web_answers.fill_webserver', return_value=0):
+            for i in range(5):
+                Subdomain.objects.create(name=f'k{i}.example.com', target_domain=self.domain, scan_history=self.scan)
+            runs = 0
+            while not source_versions.catch_up_port_texts(apply=True, batch=2, seconds=0)['finished']:
+                runs += 1
+                self.assertLess(runs, 10)
+
+    def setUp(self):
+        now = timezone.now()
+        project = Project.objects.create(name='K', slug='killed', insert_date=now, org=Org.objects.create(name='K', slug='killed'))
+        self.domain = Domain.objects.create(name='example.com', project=project, insert_date=now)
+        engine = EngineType.objects.create(engine_name='killed', yaml_configuration='x', default_engine=True)
+        self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=engine, start_scan_date=now, scan_status=2, tasks=[], results_dir='x')

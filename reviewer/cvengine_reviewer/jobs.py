@@ -106,7 +106,7 @@ def review_one(server, provider, packet):
         report_unanswered(server, provider, packet, 'unusable_answer')
         return None
     body = {'review_key': packet.get('review_key'), 'verdict': answer['verdict'], 'confidence': answer['confidence'],
-            'reason_code': answer['reason_code'], 'note': guard.scrub(answer['note'], NOTE_LIMIT), 'model': str(model)[:100],
+            'reason_code': answer['reason_code'], 'note': guard.scrub(answer['note'], NOTE_LIMIT), 'whole_note': answer['note'], 'model': str(model)[:100],
             **({'notes_effect': answer['notes_effect']} if answer.get('notes_effect') else {}), 'usage': usage}
     return server.verdict(packet.get('ref'), body)
 

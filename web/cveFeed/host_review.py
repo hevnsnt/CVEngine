@@ -24,6 +24,8 @@ from datetime import timedelta
 from django.db.models import Count
 from django.utils import timezone
 
+from cveFeed.host_reply import HOST_NOTE_CHARS, NOTE_CHARS, SAME_AS, STEP_REASONS, validate
+
 logger = logging.getLogger(__name__)
 
 MAX_FINDINGS = 60
@@ -464,18 +466,11 @@ def host_context_clip(context, limit):
 
 # ============================================================================================================================ the job (WP4)
 # One host review is one AI job of kind ``host_review`` (``cveFeed.ai_jobs``): ``request`` builds the packet and queues it, the reviewer container
-# asks the model, and ``job_answer`` checks the reply (``validate``) and applies it: a verdict per finding through the finding review's own
+# asks the model, and ``job_answer`` checks the reply (``host_reply.validate``) and applies it: a verdict per finding through the finding review's own
 # gates, then the one next step (WP5, below). Nothing the model writes reaches the database unless it passed ``validate`` first, and a reply
 # that fails it changes nothing.
 
-STEP_REASONS = ('needs_proof', 'needs_fresh_data', 'needs_visual', 'needs_check', 'needs_person', 'nothing_to_do')
-SAME_AS = 'same_as_ref'     # a reason code of this call only: "the same as the finding I name in same_as"
-NOTE_CHARS = 600
-HOST_NOTE_CHARS = 1200
 SEED = 7
-REPLY_KEYS = {'findings', 'next_step', 'host_note'}
-FINDING_KEYS = {'ref', 'verdict', 'confidence', 'reason_code', 'same_as', 'note'}
-STEP_KEYS = {'action', 'target', 'reason_code', 'note'}
 RETRY_AFTER = timedelta(hours=24)          # a host whose review failed, or went stale, waits this long before it is asked again with the same state
 RETRY_AFTER_OUTAGE = timedelta(hours=1)    # a failure that is the provider's (a rate limit, a timeout): sooner
 OUTAGE = ('provider_rate_limit', 'provider_timeout', 'provider_connect_timeout', 'provider_network', 'provider_http', 'provider_error', 'lease_expired')
@@ -555,115 +550,6 @@ def schema(refs, offered):
                            'host_note': {'type': 'string', 'maxLength': HOST_NOTE_CHARS}}}
 
 
-def _text(value, limit, what, slips):
-    """``value`` as the text of a note. A note longer than its room is cut at a word and ``long_note`` is added to ``slips``. The caller keeps the whole
-    text (``parsed['said']``): what a note repeats is looked for before it is cut."""
-    if not isinstance(value, str):
-        raise ValueError(f'{what} must be text')
-    if len(value) > limit:
-        slips.append('long_note')
-        value = value[:limit].rsplit(' ', 1)[0].rstrip() or value[:limit]
-    return value
-
-
-NO_REF = ('', 'none', 'empty', 'null', 'n/a')  # how a model writes "no ref" where the answer is an empty string
-
-
-def _ref(value, slips):
-    """``value``, with the usual ways to write "no ref" read as an empty string (``no_ref`` is added to ``slips`` when it was written another way)."""
-    if value is None or value == '':
-        return ''
-    if isinstance(value, str) and value.strip().lower() in NO_REF:
-        slips.append('no_ref')
-        return ''
-    return value
-
-
-SLIP_WORDS = {'reason_code': 'its reason_code is not one of the codes', 'same_as_itself': 'same_as names the finding itself',
-              'long_note': 'its note is too long', 'no_ref': 'a ref is neither a ref of the packet nor an empty string'}
-
-
-def validate(text, refs, offered=None):
-    """``(parsed, '')`` for a reply that answers the question, else ``(None, reason)`` (the reason is fixed wording, safe to send back to the model):
-    the JSON object has only the keys ``findings``, ``next_step`` and ``host_note``; every finding names a ref of this packet (a ref of
-    another host or project is not in ``refs``) at most once, with a verdict, a confidence and a ``same_as`` that are in the fixed
-    lists; the next step names an action of ``host_actions.ACTIONS`` and a target that is a ref of this packet or empty.
-    Whether the action and its target were OFFERED is not a schema question: that step is stored as refused (``store_step``).
-
-    A few slips are put right here instead of costing a second call on the whole host: a note over its room is cut, a reason code that is not one
-    of the codes becomes ``other`` (a step's: ``nothing_to_do``), and a finding that names itself in ``same_as`` names nothing.
-    ``parsed['adjusted']`` counts them (``{what: times}``), so nothing is hidden. That holds only where the reply acts on nothing. A slip in a
-    finding called a false positive, or in a step other than ``none``, is in ``parsed['unsafe']`` (the words of the first one): a reply this server
-    repaired never closes a finding and never starts a step, so ``job_answer`` asks again. What a reply says about a finding, its verdict, its
-    confidence and its ref, is never guessed. ``parsed['said']`` holds every note whole, as the model wrote it."""
-    from cveFeed import host_actions, reviewer
-    from cvengine.ai_providers import extract_json
-    body = extract_json(text, keys=('findings', 'next_step'))
-    if not isinstance(body, dict):
-        return None, 'the reply is not one JSON object with findings and next_step'
-    if set(body) - REPLY_KEYS:
-        return None, 'the reply has keys the schema does not have'
-    adjusted, unsafe, said = [], [], []
-    try:
-        findings, seen = [], set()
-        if not isinstance(body['findings'], list) or len(body['findings']) > max(1, len(refs)):
-            raise ValueError('findings must be a list with at most one entry per ref')
-        for item in body['findings']:
-            if not isinstance(item, dict) or set(item) - FINDING_KEYS or not {'ref', 'verdict', 'confidence'} <= set(item):
-                raise ValueError('a finding has keys the schema does not have, or lacks ref, verdict or confidence')
-            ref = item['ref']
-            if not isinstance(ref, str) or ref not in refs:
-                raise ValueError('a finding names a ref that is not in the packet')
-            if ref in seen:
-                raise ValueError('a ref is answered twice')
-            seen.add(ref)
-            if item['verdict'] not in reviewer.VERDICTS:
-                raise ValueError('a verdict is not one of the verdicts')
-            if item['confidence'] not in reviewer.CONFIDENCES:
-                raise ValueError('a confidence is not one of the confidences')
-            slips = []
-            code = item.get('reason_code') or 'other'
-            if code not in (*reviewer.REASON_CODES, SAME_AS):
-                slips.append('reason_code')
-                code = 'other'
-            same = _ref(item.get('same_as'), slips)
-            if same and (not isinstance(same, str) or same not in refs):
-                raise ValueError('same_as names a ref that is not in the packet')
-            if same == ref:
-                slips.append('same_as_itself')
-                same = ''
-            note = item.get('note') or ''
-            findings.append({'ref': ref, 'verdict': item['verdict'], 'confidence': item['confidence'], 'reason_code': code, 'same_as': same,
-                             'note': _text(note, NOTE_CHARS, 'a note', slips), 'whole_note': note, 'repaired': bool(slips)})
-            said.append(note)
-            adjusted += slips
-            if slips and item['verdict'] == 'false_positive':
-                unsafe.append('a finding is called a false positive and ' + SLIP_WORDS[slips[0]])
-        step = body['next_step']
-        if not isinstance(step, dict) or set(step) - STEP_KEYS or 'action' not in step:
-            raise ValueError('next_step has keys the schema does not have, or no action')
-        if not isinstance(step['action'], str) or step['action'] not in host_actions.ACTIONS:
-            raise ValueError('next_step names an action that is not an action of the review')
-        slips = []
-        target = _ref(step.get('target'), slips)
-        if target and (not isinstance(target, str) or target not in refs):
-            raise ValueError('next_step names a target that is not a ref of the packet')
-        reason = step.get('reason_code') or 'nothing_to_do'
-        if reason not in STEP_REASONS:
-            slips.append('reason_code')
-            reason = 'nothing_to_do'
-        parsed = {'findings': findings, 'host_note': _text(body.get('host_note') or '', HOST_NOTE_CHARS, 'host_note', adjusted),
-                  'next_step': {'action': step['action'], 'target': target, 'reason_code': reason,
-                                'note': _text(step.get('note') or '', NOTE_CHARS, 'a note', slips)}}
-        said += [step.get('note') or '', body.get('host_note') or '']
-        adjusted += slips
-        if slips and step['action'] != 'none':
-            unsafe.append('next_step names an action and ' + SLIP_WORDS[slips[0]])
-    except ValueError as exc:
-        return None, str(exc)
-    parsed['unsafe'], parsed['said'] = unsafe[0] if unsafe else '', said
-    parsed['adjusted'] = dict(Counter(adjusted))
-    return parsed, ''
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- queueing
@@ -773,9 +659,9 @@ def request(project, host, priority=5, now=None):
     if mode_of(project) == 'off':
         raise HostReviewRefused('the AI host review is switched off for this project', 409)
     ok, why = available(now)
-    if not ok:
-        raise HostReviewRefused(why, 429 if 'limit' in why else 503)
     waiting = HostReview.objects.filter(project=project, host=host, status__in=HostReview.OPEN).first()
+    if not ok and not (waiting is not None and 'limit' in why):  # a review that is queued already has its place in today's limit: it can go sooner
+        raise HostReviewRefused(why, 429 if 'limit' in why else 503)
     if waiting is not None:
         if waiting.ai_job_id and ai_jobs.move_up(waiting.ai_job_id, priority):  # the sweep queued it as background work, and now a person waits for it
             raise HostReviewRefused('a review of this host is already open: it now goes out before the background work', 409)
@@ -998,8 +884,8 @@ def apply_reply(review, parsed, job, offered):
             rows[ref] = triage
     findings = [f for f in parsed['findings'] if f['ref'] in rows]  # a ref whose finding is gone, or is not this host's, gets no verdict
     for f in findings:
-        if f['repaired'] and f['verdict'] == 'false_positive':
-            f['verdict'], f['confidence'] = 'uncertain', 'low'  # a reply this server repaired is no opinion that a finding is false
+        if f['verdict'] == 'false_positive' and (parsed['unsafe'] or (f['same_as'] and f['same_as'] not in rows)):
+            f['verdict'], f['confidence'] = 'uncertain', 'low'  # a reply this server repaired closes nothing, nor does a duplicate of a finding that is gone
     findings, _ = make_consistent(findings, rows)
     model = f'{job.provider}:{job.model}' if job.provider else (job.model or '')
     results = []

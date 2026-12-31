@@ -1169,7 +1169,10 @@ def _generation_lease(cve):
     written = GeneratedTemplate.objects.filter(created_at__gte=now - datetime.timedelta(days=1), supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
     # a draft sent back once to fix what the safety gate refused (``job_answer``) was a second paid request
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), attempt__gt=1).count()
-    if written + asked + repairs >= generation_limit('TEMPLATE_GEN_MAX_PER_DAY'):
+    from cveFeed import ai_value
+    limit = generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
+    used = written + asked + repairs
+    if used >= limit or (not ai_value.room(ai_value.GAP, used, limit) and not ai_value.urgent_cve(cve.pk)):  # the last ones are kept for KEV and exploited matches
         raise TemplateBudgetExceeded('the daily AI template budget is spent')
     if AIJob.objects.filter(kind='template_generation', dedupe=f'template:{cve.pk}', status__in=AIJob.OPEN).exists():
         raise TemplateBudgetExceeded(f'an AI check for {cve.cve_id} is already being written')

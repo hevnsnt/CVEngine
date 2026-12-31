@@ -73,11 +73,11 @@ class PlanBudgetTests(TestCase):
 
     def test_the_project_limit_stops_planning_and_raising_it_resumes(self):
         from dashboard.models import AIProviderSettings
-        cfg = AIProviderSettings.objects.create(plan_daily_total=100, plan_daily_per_project=2)
+        cfg = AIProviderSettings.objects.create(plan_daily_total=100, plan_daily_per_project=3)  # one is kept for a KEV match
         self.assertEqual([self.reserve(f's{i}') for i in range(2)], ['', ''])
         self.assertIn('daily budget reached', self.reserve('s2'))
         self.assertIn('Settings', self.reserve('s2'))  # the message says where to raise it
-        cfg.plan_daily_per_project = 3
+        cfg.plan_daily_per_project = 4
         cfg.save()
         self.assertEqual(self.reserve('s3'), '')
 

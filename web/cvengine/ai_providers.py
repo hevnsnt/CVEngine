@@ -1047,13 +1047,21 @@ def reply_limit_for(name, runtime):
 _THINK = re.compile(r'<think(?:ing)?>.*?</think(?:ing)?>', re.DOTALL | re.IGNORECASE)
 
 
-def extract_json(text, keys=()):
+def once(pairs):
+	"""``object_pairs_hook`` of a reply's JSON decoder: an object that gives one key twice says two things, and Python would keep the last one without a
+	word. It gets a key no answer format has, so every validator refuses it."""
+	out = dict(pairs)
+	return out if len(out) == len(pairs) else {**out, 'key_given_twice': True}
+
+
+def extract_json(text, keys=(), single=False):
 	"""The JSON object a model reply holds, or None. Reasoning models (qwen3, deepseek-r1 and others served by LM Studio, Ollama or vLLM) put
 	their thinking, braces and all, before the answer: the thinking block is dropped, every top-level object that parses is a candidate, and
-	the last one that has all of ``keys`` wins (the answer follows the reasoning)."""
+	the last one that has all of ``keys`` wins (the answer follows the reasoning). ``single``: two different candidates are no answer (None), for a
+	reply that may close something."""
 	text = _THINK.sub('', str(text or ''))
 	text = re.sub(r'^.*?</think(?:ing)?>', '', text, flags=re.DOTALL | re.IGNORECASE)  # a reply cut at the closing tag has no opening one
-	decoder, found, position = json.JSONDecoder(), None, 0
+	decoder, found, position = json.JSONDecoder(object_pairs_hook=once), None, 0
 	while True:
 		start = text.find('{', position)
 		if start < 0:
@@ -1064,11 +1072,14 @@ def extract_json(text, keys=()):
 			position = start + 1
 			continue
 		if isinstance(obj, dict) and all(k in obj for k in keys):
+			if single and found is not None and obj != found:
+				return None
 			found = obj
 		position = end
 
 
 TRIAGE_CLASSIFICATIONS = ('confirmed', 'likely', 'needs_validation', 'likely_false_positive', 'not_applicable')
+TRIAGE_LOWERING = ('likely_false_positive', 'not_applicable')
 TRIAGE_STEP_KINDS = ('nuclei', 'nmap', 'curl', 'manual')
 TRIAGE_ORDER = ('classification', 'reason', 'impact', 'severity_adjust', 'severity_reason', 'remediation', 'validation_steps')  # the order the prompt names them
 TRIAGE_KEYS = set(TRIAGE_ORDER)
@@ -1125,10 +1136,25 @@ def _key_names(keys):
 	return ', '.join(n for n in names if n)[:120] or 'unnamed'
 
 
+def _lowers_without_saying_why(obj, classification, adjust):
+	"""Why an answer that takes a finding down (``likely_false_positive``, ``not_applicable``, or a lower severity) is not taken: '' when it is right as it
+	came. Such an answer hides work from people, so nothing in it is filled in, corrected or cut. An answer that lowers nothing is read as before."""
+	closes = classification in TRIAGE_LOWERING
+	if closes and obj.get('classification') != classification:
+		return f'"classification" must be exactly one of: {", ".join(TRIAGE_CLASSIFICATIONS)}'
+	for lowers, key, what in ((closes, 'reason', classification), (adjust < 0, 'severity_reason', 'a severity_adjust of -1')):
+		text = obj.get(key)
+		if lowers and (not isinstance(text, str) or not text.strip() or len(text.strip()) > TRIAGE_CAPS[key]):
+			return f'{what} needs a "{key}" of at most {TRIAGE_CAPS[key]} characters that says why'
+	if closes and adjust > 0:
+		return f'{classification} and a severity_adjust of 1 say opposite things'
+	return ''
+
+
 def validate_triage(text):
 	"""Validate a triage answer from a model reply. Returns (parsed, reason): the dict of TRIAGE_KEYS and '', or None and why the reply is
 	unusable, in words that can be told back to the model (the reason is fixed wording plus sanitized key names, never reply text). Pure."""
-	decoder = json.JSONDecoder()
+	decoder = json.JSONDecoder(object_pairs_hook=once)
 	objects = []
 	for match in re.finditer(r'\{', text or ''):
 		try:
@@ -1158,6 +1184,9 @@ def validate_triage(text):
 		if value is None:
 			return None, f'"{key}" must be a string of at most {cap} characters'
 		out[key] = value
+	why = _lowers_without_saying_why(obj, classification, adjust)
+	if why:
+		return None, why
 	steps = obj.get('validation_steps', [])
 	if not isinstance(steps, list) or len(steps) > 5:
 		return None, '"validation_steps" must be a list of at most 5 objects'
