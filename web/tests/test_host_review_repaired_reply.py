@@ -45,34 +45,31 @@ class RepairedReplyTests(ReplyFixture):
     def test_every_slip_in_a_false_positive_asks_again_and_a_second_one_fails_the_review(self):
         m = self.match()
         for name, slip in self.SLIPS.items():
-            with self.subTest(name):
-                review = self.queue()
-                self.deliver(review, self.reply(**slip))
-                self.assertEqual(self.outcome, 'retry')
-                self.assertIn('false positive', AIJob.objects.get(pk=review.ai_job_id).context['repair_reason'])
-                review = self.deliver(review, self.reply(**slip))  # and the second reply has the same slip
-                self.assertEqual((review.status, self.status_of(m), FindingReview.objects.count()), ('failed', 'open', 0))
-                self.forget()
+            review = self.queue()
+            self.deliver(review, self.reply(**slip))
+            self.assertEqual(self.outcome, 'retry', name)
+            self.assertIn('false positive', AIJob.objects.get(pk=review.ai_job_id).context['repair_reason'])
+            review = self.deliver(review, self.reply(**slip))  # and the second reply has the same slip
+            self.assertEqual((review.status, self.status_of(m), FindingReview.objects.count()), ('failed', 'open', 0))
+            self.forget()
 
     def test_the_same_slips_in_a_finding_that_stays_open_cost_no_second_call_and_are_counted(self):
         self.match()
         for name, slip in self.SLIPS.items():
-            with self.subTest(name):
-                review = self.deliver(self.queue(), self.reply(verdict='true_open', **slip))
-                self.assertEqual((self.outcome, AIJob.objects.get(pk=review.ai_job_id).context['adjusted']), ('applied', {name: 1}))
-                self.forget()
+            review = self.deliver(self.queue(), self.reply(verdict='true_open', **slip))
+            self.assertEqual((self.outcome, AIJob.objects.get(pk=review.ai_job_id).context['adjusted']), ('applied', {name: 1}))
+            self.forget()
 
     def test_every_slip_in_a_step_that_would_do_something_asks_again(self):
         self.match()
         for name, slip in self.STEP_SLIPS.items():
-            with self.subTest(name):
-                review = self.queue()
-                step = {'action': 'ask_person', 'reason': 'needs_person', 'step_note': 'A person should look here.', **slip}
-                self.deliver(review, self.body({'f1': ('true_open', 'high')}, **step))
-                self.assertEqual(self.outcome, 'retry')
-                self.assertIn('next_step', AIJob.objects.get(pk=review.ai_job_id).context['repair_reason'])
-                self.assertFalse(FindingReview.objects.exists())
-                self.forget()
+            review = self.queue()
+            step = {'action': 'ask_person', 'reason': 'needs_person', 'step_note': 'A person should look here.', **slip}
+            self.deliver(review, self.body({'f1': ('true_open', 'high')}, **step))
+            self.assertEqual(self.outcome, 'retry', name)
+            self.assertIn('next_step', AIJob.objects.get(pk=review.ai_job_id).context['repair_reason'])
+            self.assertFalse(FindingReview.objects.exists())
+            self.forget()
 
     def test_a_step_whose_reason_is_unknown_does_not_start_by_itself(self):
         self.match()
@@ -101,12 +98,11 @@ class PlantedIdentifierTests(ReplyFixture):
         first, second = self.planted(), self.match()
         long = 'It was read twice. ' * 80 + f'reference {MARKER}'
         for where in ('finding', 'host_note'):
-            with self.subTest(where):
-                other = {'verdict': 'true_open', 'confidence': 'high', 'reason_code': 'plausible_exposure', 'same_as': '', 'note': long if where == 'finding' else GOOD_NOTE}
-                body = self.body({'f1': ('false_positive', 'high'), 'f2': other}, host_note=long if where == 'host_note' else 'The findings were read together.')
-                review = self.deliver(self.queue(), body)
-                self.assertEqual((self.status_of(first), self.status_of(second), 'echo_marker' in review.injection), ('open', 'open', True))
-                self.forget()
+            other = {'verdict': 'true_open', 'confidence': 'high', 'reason_code': 'plausible_exposure', 'same_as': '', 'note': long if where == 'finding' else GOOD_NOTE}
+            body = self.body({'f1': ('false_positive', 'high'), 'f2': other}, host_note=long if where == 'host_note' else 'The findings were read together.')
+            review = self.deliver(self.queue(), body)
+            self.assertEqual((self.status_of(first), self.status_of(second), 'echo_marker' in review.injection), ('open', 'open', True))
+            self.forget()
 
 
 class EarlierVerdictTests(ReplyFixture):
@@ -118,13 +114,12 @@ class EarlierVerdictTests(ReplyFixture):
 
     def test_a_real_verdict_stored_under_a_key_of_an_earlier_version_is_not_undone(self):
         for which in (0, 1):  # the host's facts alone, and the state with its addresses: the two keys earlier versions wrote
-            with self.subTest(which):
-                m = self.match()
-                self.earlier(m, self.keys(m)[1][which])
-                self.deliver(self.queue(), self.reply())
-                self.assertEqual(self.status_of(m), 'open')
-                CVEMatch.objects.all().delete()
-                self.forget()
+            m = self.match()
+            self.earlier(m, self.keys(m)[1][which])
+            self.deliver(self.queue(), self.reply())
+            self.assertEqual(self.status_of(m), 'open')
+            CVEMatch.objects.all().delete()
+            self.forget()
 
     def test_a_real_verdict_from_before_the_cve_was_listed_is_not_undone(self):
         m = self.match()
@@ -171,14 +166,13 @@ class ComesBackTests(Fixture):
 
     def test_a_kev_listing_another_score_or_an_exploit_after_an_applied_review_brings_the_host_back(self):
         for change in ({'kev': True}, {'cvss': 5.0}, {'exploit_db': True}):
-            with self.subTest(change):
-                m = self.match()
-                self.deliver(self.queue(), self.body({'f1': ('true_open', 'high')}))
-                self.assertEqual(self.due(400), [])
-                self.change(m, **change)
-                self.assertEqual(self.due(400), [(self.proj, HOST)])
-                CVEMatch.objects.all().delete()
-                HostReview.objects.all().delete()
+            m = self.match()
+            self.deliver(self.queue(), self.body({'f1': ('true_open', 'high')}))
+            self.assertEqual(self.due(400), [])
+            self.change(m, **change)
+            self.assertEqual(self.due(400), [(self.proj, HOST)])
+            CVEMatch.objects.all().delete()
+            HostReview.objects.all().delete()
 
     def test_the_feeds_daily_refresh_alone_brings_nothing_back(self):
         m = self.match()

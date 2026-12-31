@@ -255,16 +255,15 @@ class PreconditionTests(Lab):
 
     def test_a_cve_whose_words_changed_is_asked_again(self):
         for kept in (True, False):  # while the finished job is there, and after it was deleted
-            with self.subTest(kept=kept):
-                self.assertEqual(precond_author.author_precond(), 1)
-                AIJob.objects.filter(status='queued').update(status='applied', finished_at=timezone.now())
-                self.assertEqual(precond_author.author_precond(), 0)
-                if not kept:
-                    AIJob.objects.all().delete()
-                CVEEntry.objects.filter(pk=self.cve.pk).update(synced_at=timezone.now())  # the feed's daily refresh: the same words
-                self.assertEqual(precond_author.author_precond(), 0)
-                # every writer of a CVE's words moves synced_at (cveFeed.service_features rests on that too)
-                CVEEntry.objects.filter(pk=self.cve.pk).update(original_description=f'It needs an example the administrator adds ({kept}).', synced_at=timezone.now())
+            self.assertEqual(precond_author.author_precond(), 1)
+            AIJob.objects.filter(status='queued').update(status='applied', finished_at=timezone.now())
+            self.assertEqual(precond_author.author_precond(), 0)
+            if not kept:
+                AIJob.objects.all().delete()
+            CVEEntry.objects.filter(pk=self.cve.pk).update(synced_at=timezone.now())  # the feed's daily refresh: the same words
+            self.assertEqual(precond_author.author_precond(), 0)
+            # every writer of a CVE's words moves synced_at (cveFeed.service_features rests on that too)
+            CVEEntry.objects.filter(pk=self.cve.pk).update(original_description=f'It needs an example the administrator adds ({kept}).', synced_at=timezone.now())
         self.assertEqual(precond_author.author_precond(), 1)
 
     def test_two_unusable_rules_are_no_answer_for_another_model(self):
