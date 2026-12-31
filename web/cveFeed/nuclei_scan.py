@@ -48,7 +48,9 @@ def approved_revision():
     index = template_index.load()
     if not index['templates']:
         raise RuntimeError('the installed Sentinel library has no nuclei template index')
-    return hashlib.sha256(f'{policy_rev()}:{index["sha256"]}'.encode()).hexdigest()[:12]
+    from cveFeed import outside_checks
+    allowed = ':owner' if outside_checks.owner_allows() else ''  # the templates only the owner can allow are part of the set then (cveFeed.held_templates)
+    return hashlib.sha256(f'{policy_rev()}:{index["sha256"]}{allowed}'.encode()).hexdigest()[:12]
 
 
 def cve_service(cve_id):

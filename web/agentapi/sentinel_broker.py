@@ -2422,6 +2422,11 @@ def _claim(agent, kinds, now):
                     audit.record(agent.token.user, 'sentinel.check.refused', _target(task), org=task.project.org_id, task_id=task.pk, agent_id=agent.pk,
                                  agent=agent.name, reason=why[:300])
                     continue
+            if task.kind in TEMPLATE_INDEX_KINDS:
+                from cveFeed import held_templates
+                if held_templates.task_runs(task.target):  # made before the template was held, or while the owner allowed it: the stage hears it and asks again
+                    expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
+                    continue
             if task.kind == 'nmap_udp':
                 from cveFeed import udp_scan
                 if udp_scan.claim_skips(agent.pk, task):

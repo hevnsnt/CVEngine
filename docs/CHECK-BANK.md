@@ -146,11 +146,49 @@ A check written for this bank is an AI-written check like any other. It is store
 and it runs on no host until it has passed every gate. No gate runs until a person turns on **Validate AI-written checks automatically** in Settings,
 AI model. A draft that was refused, expired or retired is not stored again.
 
-**Checks only the owner can allow.** Two kinds of check go further than a read and are off as shipped: the draft for CVE-2020-5902, which reads a file of
-the device through the flaw itself, and every check that sends the PAN-OS header `X-PAN-AUTHCHECK` (the installed ones for CVE-2024-0012, CVE-2024-9474 and
-CVE-2025-0108). `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows them. A draft still has to pass its gates. The flag covers the checks this server picks for a
-CVE. A template sweep is chosen by tag on the Sentinel, which takes no list of single templates to leave out, so a sweep of a Palo Alto host can still run
-the two read-only ones (CVE-2024-0012 and CVE-2025-0108).
+**Checks only the owner can allow.** cvENGINE never changes anything on a host by itself. Three kinds of check are off as shipped, whatever the Settings
+page allows:
+
+* the draft for CVE-2020-5902, which reads a file of the device through the flaw itself;
+* every check that sends the PAN-OS header `X-PAN-AUTHCHECK`: the installed ones for CVE-2024-0012, CVE-2024-9474 and CVE-2025-0108;
+* the installed templates in the table below, whose requests change something on the host, and any written check that sends the same request.
+
+`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows all of them. A draft still has to pass its gates, and an installed template still has to pass the template policy.
+While a check is held, the finding says so and says what the check would do. The finding stays undecided: a held check rules nothing out.
+
+| CVE | What its installed template does |
+| --- | --- |
+| CVE-2015-1427 | It stores a new document in the search server. |
+| CVE-2017-15944 | It writes into the session store of the firewall, so that a session counts as signed in. |
+| CVE-2017-5638 | It empties a protection list of the application, which stays empty until the application restarts. |
+| CVE-2018-11776 | It empties a protection list of the application, which stays empty until the application restarts. |
+| CVE-2018-1273 | It posts a form to the account page, and the application may store what it was sent. Not certain, so it is held. |
+| CVE-2018-14933 | It calls the command that writes the upload folder setting of the recorder. |
+| CVE-2019-15107 | It asks to change the password of an account, which should not exist on the server. Not certain, so it is held. |
+| CVE-2019-16920 | It posts to the page that applies settings of the router, which may store what it was sent. Not certain, so it is held. |
+| CVE-2019-7256 | It writes a copy of the account file into the web folder and leaves it there. |
+| CVE-2020-15415 | It uploads an empty configuration file to the router, which may store it. Not certain, so it is held. |
+| CVE-2020-8193 | It opens an administrator session on the appliance. |
+| CVE-2021-40870 | It writes a script into the web folder and runs it. |
+| CVE-2022-24086 | It puts a product into a cart and places an order in the shop. |
+| CVE-2022-29303 | It asks the device to send a mail from its mail settings page, which may store the address. Not certain, so it is held. |
+| CVE-2022-47986 | It hands the file transfer server a new package, which may be stored. Not certain, so it is held. |
+| CVE-2023-1389 | It writes the country setting of the router. |
+| CVE-2023-36844 | It uploads two files to the firewall. |
+| CVE-2024-5910 | It resets the administrator password of an affected server. |
+| CVE-2026-93616 | It asks the management server to open a session, which an affected server may do. Not certain, so it is held. |
+
+The table comes from reading every installed template whose hit cvENGINE takes as proof (117 in nuclei-templates v10.5.4) and the drafts of this bank. A
+template that only reads is not in it, also when it reads a file or runs a command that only prints something. The other templates of the release were not
+read one by one.
+
+**How a pass leaves them out.** A check of one CVE names its template, and a held one is refused by the server before anything is sent and again when a task is
+handed out. A pass by tag (light, targeted, weekly, signed in) is different: the Sentinel picks the templates by tag, and a task has no field that names a
+template to leave out. So when a pass would pick a held template, the server sends other tags: tags that no held template has and that pick nothing outside
+what was asked for. Some templates share all their tags with a held one and are left out with it. Under the read-only policy that is 3 of 6,562 templates in the
+weekly pass. It is more in a targeted pass over a broad tag (55 of 134 for `apache`, 168 of 1,543 for `cve`), and the weekly pass runs those. With every
+template allowed in Settings the weekly pass leaves out 237 of 13,645. Ports that are not web get no such template, and go in tasks of their own with the tags
+that were asked for. The tags are read from this server's template index, so keep Sentinels on the release that belongs to the server.
 
 To add an entry, add its fixtures too: `tests/test_outside_checks.py` runs the read on both builds and the template on both answers.
 

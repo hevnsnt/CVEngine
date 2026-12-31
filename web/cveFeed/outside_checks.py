@@ -55,7 +55,8 @@ OWNER_TEXT = f'the owner of this server has not allowed it ({OWNER_FLAG} is off)
 
 def owner_allows():
     """Whether the owner turned on the few checks that go further than a read: one reads a file of the device through the flaw itself, others send the
-    PAN-OS header that switches the sign-in check off. Off unless set by hand, and nothing here sets it."""
+    PAN-OS header that switches the sign-in check off, and some change something on the host (``cveFeed.held_templates``). Off unless set by hand, and
+    nothing here sets it."""
     return os.environ.get(OWNER_FLAG, '0').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
@@ -63,6 +64,10 @@ def owner_hold(text='', relative='', cve_id=''):
     """Why a check may not run by itself until the owner allows it, or ''. ``relative``: an installed template's path, ``text``: a written check's."""
     if owner_allows():
         return ''
+    from cveFeed import held_templates
+    change = held_templates.change_of(relative, text)
+    if change:
+        return f'{change}, and {OWNER_TEXT}'
     if relative in OWNER_HELD or OWNER_HEADER in (text or '').lower():
         return f'it sends the PAN-OS header that switches the sign-in check off, and {OWNER_TEXT}'
     row = templates().get(str(cve_id or '').upper())

@@ -233,6 +233,16 @@ class BrokerTests(Base):
         self.assertIsNone(self.claim(old))
         self.assertEqual(sentinel_broker.effective(old).refusal(task), ('capability', 'nuclei_light'))
 
+    def test_a_stored_task_that_would_run_a_held_template_is_ended_and_never_handed_out(self):
+        """Made while the owner allowed the held templates, or by an older release (cveFeed.held_templates). The stage hears it and asks again."""
+        policy = {'rev': 'r', 'read_only': True, 'source': 'index'}
+        held = self.queue(targets=[HOST], severities=['critical'], template_policy=policy)
+        fine = self.queue(targets=[HOST], severities=['info'], tags=['tech'], template_policy=policy)
+        new = self.sentinel('new', scan_flags.TEMPLATE_INDEX_SINCE)
+        self.assertEqual(self.claim(new)['id'], fine.pk)
+        held.refresh_from_db()
+        self.assertEqual(held.status, 'expired')
+
     def test_a_sentinel_that_never_said_its_contract_is_older(self):
         self.assertFalse(sentinel_broker.runs_network_detection(self.sentinel('silent', None)))
         self.assertFalse(sentinel_broker.runs_network_detection(self.sentinel('bool', True)))

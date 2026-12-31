@@ -395,12 +395,16 @@ def installed_approval(relative):
     """``(entry, problem)`` for the installed template at ``relative`` (its path in the pinned release): its entry in the scanner library's template index
     and why the policy in force refuses it, or ''. This server keeps no copy of the templates: the index records each file's sha256 and the verdicts of the
     library's rules (``cvengine_scanner.template_index``: the rule ``installed_template_problem`` applies to a text, composed the same way), and the Sentinel
-    runs only a file whose bytes hash to that sha256."""
+    runs only a file whose bytes hash to that sha256. A template only the owner can allow is refused here first, whatever the policy says
+    (``outside_checks.owner_hold``): every check that names an installed template by its path asks this function."""
     from cvengine_scanner import template_index
     from cveFeed import nuclei_scan
     entry = template_index.entry_for(relative)
     if entry is None:
         return None, 'template not validated: not a template of the pinned release (the template index does not record it)'
+    held = outside_checks.owner_hold(relative=relative)
+    if held:
+        return entry, f'template not validated: {held}'
     read_only, credentials = nuclei_scan.policy_flags()
     return entry, template_index.policy_problem(entry, read_only, credentials)
 
@@ -433,9 +437,7 @@ def approved_template(path, cve_id=None):
     from cveFeed.models import GeneratedTemplate
     relative = templategen.installed_relative(path)
     if relative is not None:
-        _entry, problem = installed_approval(relative)
-        held = outside_checks.owner_hold(relative=relative)
-        return '', problem or (f'template not validated: {held}' if held else '')
+        return '', installed_approval(relative)[1]
     generated = _inside(path, templategen.GENERATED_DIR)
     if not generated:
         return '', 'template not validated: outside the template directories'
