@@ -21,10 +21,13 @@ finding (``Vulnerability``) never closes here, whatever its severity or source: 
 import logging
 import re
 from collections import defaultdict
+from datetime import UTC
 from urllib.parse import urlsplit
 
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import BigIntegerField, Count, F, Func, JSONField, Q, Value
+from django.db.models.expressions import CombinedExpression
+from django.db.models.functions import Cast, Coalesce, Extract
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -169,10 +172,13 @@ def _settle_chunk(ip_ids):
             out['addresses'] += 1
             out['unproven'] += len(unproven)
             out['services'] += sum(p.protocol in TCP_PROTOCOLS and proven(p) for p in services)
-    undated = [p for p in hide if not asked_at(p)]
-    for port in undated:  # asked before the time was kept: when it was last seen is the latest it can have been, and it is asked again from there
-        port.extra = {**(port.extra or {}), 'asked': int((port.last_seen or timezone.now()).timestamp())}
-    Port.objects.bulk_update(undated, ['extra'], batch_size=500)
+    # asked before the time was kept: when it was last seen is the latest it can have been, and it is asked again from there
+    undated, told = [p.pk for p in hide if not asked_at(p)], int(timezone.now().timestamp())
+    seen = Func(Value('asked'), Coalesce(Cast(Extract('last_seen', 'epoch', tzinfo=UTC), BigIntegerField()), Value(told, BigIntegerField())),
+                function='jsonb_build_object', output_field=JSONField())
+    for start in range(0, len(undated), DELETE_BATCH):
+        Port.objects.filter(pk__in=undated[start:start + DELETE_BATCH]).update(
+            extra=CombinedExpression(Coalesce(F('extra'), Value({}, JSONField())), '||', seen, output_field=JSONField()))
     for state, pks in ((UNPROVEN, [p.pk for p in hide]), ('open', show)):
         for start in range(0, len(pks), DELETE_BATCH):
             Port.objects.filter(pk__in=pks[start:start + DELETE_BATCH]).update(state=state)

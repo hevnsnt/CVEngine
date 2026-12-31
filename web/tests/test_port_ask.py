@@ -229,6 +229,17 @@ class ByNameTests(LifeBase):
 
 
 class UpgradeTests(Fixture):
+    def test_a_port_set_aside_from_older_rows_is_due_a_week_after_it_was_last_seen(self):
+        seen = timezone.now() - timedelta(days=3)
+        port, unseen = self.flooded.ports.filter(service_name='tcpwrapped')[:2]
+        Port.objects.filter(pk=port.pk).update(last_seen=seen)
+        Port.objects.filter(pk=unseen.pk).update(last_seen=None)
+        port_trim.settle()
+        port.refresh_from_db()
+        unseen.refresh_from_db()
+        self.assertEqual((port.state, port.extra), ('unproven', {'method': 'probed', 'asked': int(seen.timestamp())}))
+        self.assertAlmostEqual(unseen.extra['asked'], timezone.now().timestamp(), delta=600)
+
     def test_a_migrate_settles_the_stored_ports_and_a_rollback_does_not(self):
         settle_ports(apps.get_app_config('cveFeed'), plan=[(None, True)])
         self.assertFalse(Port.objects.filter(state='unproven').exists())
