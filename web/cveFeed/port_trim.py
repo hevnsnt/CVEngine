@@ -135,7 +135,7 @@ def settle(ip_ids=None, apply=True):
 
 def _settle_chunk(ip_ids):
     from cveFeed.port_flood import _ports_of, asked_at, proven, sort_ports
-    from startScan.models import TCP_PROTOCOLS, UNPROVEN, IpAddress, Port, Subdomain
+    from startScan.models import OPEN_PORT_STATES, TCP_PROTOCOLS, UNPROVEN, IpAddress, Port, Subdomain
     ports = defaultdict(list)
     for ip_id, port in _ports_of(ip_ids):
         ports[ip_id].append(port)
@@ -152,7 +152,7 @@ def _settle_chunk(ip_ids):
             for port in wanted[key]:  # a check read this port and stored it apart from the row: say so on the row, and it is proven
                 if not (port.extra or {}).get('read_by'):
                     port.extra = {**(port.extra or {}), 'read_by': what}
-                    port.save(update_fields=['extra'])
+                    _add_extra([port.pk], 'read_by', Value(what))
                     out['kept'] += 1
     judged = {ip_id: sort_ports(rows, fresh=True) for ip_id, rows in ports.items()}
     hide = [p for _services, unproven in judged.values() for p in unproven if p.state != UNPROVEN]
@@ -163,7 +163,7 @@ def _settle_chunk(ip_ids):
         service_of_another = {port_id for start in range(0, len(hide), DELETE_BATCH)
                               for ip_id, port_id in links.filter(port_id__in=[p.pk for p in hide[start:start + DELETE_BATCH]]).values_list('ipaddress_id', 'port_id')
                               if (ip_id, port_id) not in set_aside}
-        hide = [p for p in hide if p.pk not in service_of_another]
+        hide = _still_silent(judged, [p for p in hide if p.pk not in service_of_another])
     show = [p.pk for services, _unproven in judged.values() for p in services if p.state == UNPROVEN]
     left = {}
     for ip_id, (services, unproven) in judged.items():
@@ -174,14 +174,10 @@ def _settle_chunk(ip_ids):
             out['services'] += sum(p.protocol in TCP_PROTOCOLS and proven(p) for p in services)
     # asked before the time was kept: when it was last seen is the latest it can have been, and it is asked again from there
     undated, told = [p.pk for p in hide if not asked_at(p)], int(timezone.now().timestamp())
-    seen = Func(Value('asked'), Coalesce(Cast(Extract('last_seen', 'epoch', tzinfo=UTC), BigIntegerField()), Value(told, BigIntegerField())),
-                function='jsonb_build_object', output_field=JSONField())
-    for start in range(0, len(undated), DELETE_BATCH):
-        Port.objects.filter(pk__in=undated[start:start + DELETE_BATCH]).update(
-            extra=CombinedExpression(Coalesce(F('extra'), Value({}, JSONField())), '||', seen, output_field=JSONField()))
-    for state, pks in ((UNPROVEN, [p.pk for p in hide]), ('open', show)):
+    _add_extra(undated, 'asked', Coalesce(Cast(Extract('last_seen', 'epoch', tzinfo=UTC), BigIntegerField()), Value(told, BigIntegerField())))
+    for state, pks, now_in in ((UNPROVEN, [p.pk for p in hide], OPEN_PORT_STATES), ('open', show, (UNPROVEN,))):  # one that closed meanwhile stays closed
         for start in range(0, len(pks), DELETE_BATCH):
-            Port.objects.filter(pk__in=pks[start:start + DELETE_BATCH]).update(state=state)
+            Port.objects.filter(pk__in=pks[start:start + DELETE_BATCH], state__in=now_in).update(state=state)
     out['set_aside'], out['restored'] = len(hide), len(show)
     changed = {p.pk for p in hide}
     touched = {ip_id for ip_id in left if any(p.pk in changed for p in ports[ip_id])}
@@ -191,6 +187,32 @@ def _settle_chunk(ip_ids):
         from cveFeed import snapshot_cache
         snapshot_cache.bump_on_commit()  # the port counts on the live screens change with this commit
     return out
+
+
+def _still_silent(judged, hide):
+    """``hide`` without the ports a scan read, or that closed, since they were judged. Takes them out of ``judged`` too, so that no finding on one closes.
+    The rows of the addresses about to change stay locked until the commit: a scan that stores a port now waits, and then puts it back itself
+    (``port_inventory._persist_ports``)."""
+    from cveFeed.port_flood import proven
+    from startScan.models import LISTENING_STATES, Port
+    going = {p.pk for p in hide}
+    pks = sorted({p.pk for _services, unproven in judged.values() if any(p.pk in going for p in unproven) for p in unproven})
+    spoke = set()
+    for start in range(0, len(pks), DELETE_BATCH):
+        rows = Port.objects.select_for_update().filter(pk__in=pks[start:start + DELETE_BATCH]).order_by('pk').defer('description')
+        spoke |= {p.pk for p in rows if proven(p) or p.state not in LISTENING_STATES}
+    for ip_id, (services, unproven) in judged.items():
+        judged[ip_id] = (services, [p for p in unproven if p.pk not in spoke])
+    return [p for p in hide if p.pk not in spoke]
+
+
+def _add_extra(pks, key, value):
+    """Write ``extra[key]`` of these ports in the database, so that what a scan stores in ``extra`` at the same moment is not overwritten."""
+    from startScan.models import Port
+    added = Func(Value(key), value, function='jsonb_build_object', output_field=JSONField())
+    for start in range(0, len(pks), DELETE_BATCH):
+        Port.objects.filter(pk__in=pks[start:start + DELETE_BATCH]).update(
+            extra=CombinedExpression(Coalesce(F('extra'), Value({}, JSONField())), '||', added, output_field=JSONField()))
 
 
 def _port_of(url, port=None):

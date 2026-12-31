@@ -1,20 +1,24 @@
-"""Every open port is asked what runs there, and a port that was set aside is asked again.
+"""Every open port is asked what runs there, and a port that said nothing is asked again.
 
 Port discovery and the full sweep only learn that a port is open. ``cveFeed.port_flood`` counts such a port as a service until a service probe (a
-version scan of the port) asked it, so somebody has to ask. Three ways, in the order a new port meets them:
+version scan of the port) asked it, so somebody has to ask. Three ways:
 
-* **The fingerprint pass** (``pass_ports``). The scan's own pass asks the usual thousand ports. When its addresses have open ports outside those,
-  the task names them too, next to the usual thousand, so one pass asks both. At most ``PASS_PER_ADDRESS`` more per address and ``PASS_EXTRA`` per task.
+* **The fingerprint pass** of a scan asks the usual thousand ports of an address, and nothing else. It is never told more ports: the scanner gives an
+  address up after 8 minutes and then lists nothing at all for it, so ports that accept and hold the line would cost the address its SSH and its web
+  server too (measured: one SSH service and 64 such ports, 480 seconds, nothing listed).
 * **The full sweep** (``after_sweep``). What a sweep saw open and nobody asked yet is asked right after it, ``SWEEP_BATCHES`` batches at most.
-* **The background run** (``run``, queued by every firing of the full sweep's beat task). What is left: ports nobody asked, in batches of ``BATCH`` ports
-  of one address, and every port set aside whose last answer is older than ``ASK_AGAIN_DAYS`` days, so a real service that appears behind an address
-  that accepts everything is found. A run is bounded (``RUN_BATCHES`` batches, ``PER_ADDRESS`` of one address, ``RUN_SECONDS`` seconds), ports nobody
-  asked first. Once a day it also has ``port_trim.settle`` judge the whole inventory again: an answer a check kept elsewhere since (a route or a page
-  read by host name) brings its port back.
+* **The background run** (``run``, queued by every firing of the full sweep's beat task). Everything else: every open port nobody asked, and every port
+  that said nothing the last time, set aside or not, when that is ``ASK_AGAIN_DAYS`` days ago, so a real service that appears there is found. One of
+  the usual ports is left to the fingerprint pass, which asks it as often, and taken here only when the pass did not (``PASS_GRACE``). A run is bounded
+  (``RUN_BATCHES`` batches, ``PER_ADDRESS`` of one address, ``RUN_SECONDS`` seconds): ports nobody asked first, and addresses with few of them first, so
+  a front end with hundreds of silent ports does not hold up the servers. Once a day it also has ``port_trim.settle`` judge the whole inventory again:
+  an answer a check kept elsewhere since (a route or a page read by host name) brings its port back.
 
-A port that a batch got no word about (the scanner gave up on the host, or a filter dropped the probes) was not asked: it stays a service, and is tried
-again in a smaller batch after a day, then two, then four, at most seven (``extra['ask']``: how often, and when next). Nothing is closed or hidden because
-of silence here: only an open port that answered or stayed silent under the probe, and a closed one the host itself refused, are written.
+A task names ``BATCH`` ports of one address and no other's, so what one batch costs, no other pays. The size is measured, see there. A port that a batch
+got no word about (the scanner gave up on the host, the task failed or was handed back, a filter dropped the probes) was not asked: it stays a service,
+and is tried again in a smaller batch after a day, then two, then four, at most seven (``extra['ask']``: how often, and when next). That is a try of
+that batch only, and the run goes on with the next. No free scanner, or none at all, is no try: the ports are due again in an hour. Nothing is closed or
+hidden because of silence here: only an open port that answered or stayed silent under the probe, and a closed one the host itself refused, are written.
 
 The scope of an address is read again before each batch (``fullscan._require_current_scope``). A raw print port is never asked: it prints what it is sent.
 ``CVENGINE_PORT_ASK=0`` turns the background run off.
@@ -30,19 +34,21 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-ASK_AGAIN_DAYS = 7      # a port set aside is asked again when its last answer is this old (the fingerprint pass asks the usual thousand as often)
-BATCH = 50              # ports of one address per task (a task names at most 64)
+ASK_AGAIN_DAYS = 7      # a port that said nothing is asked again when that is this long ago (the fingerprint pass asks the usual thousand as often)
+PASS_GRACE = timedelta(days=2)  # how much longer one of the usual ports waits for that pass before it is asked here
+# Ports of one address per task. The scanner probes about 20 ports at a time, and a port that accepts and holds the line takes the whole probe list: 20 of
+# them end in about 165 seconds, 30 pass the 240 second limit of the task, and then nothing is listed for any port of the batch.
+BATCH = 20
 RETRY_BATCH = 10        # of ports an earlier batch got no word about: fewer at a time, so one slow port does not cost the others their answer
 RUN_BATCHES = 20
 PER_ADDRESS = 2         # batches of one address per run
 RUN_SECONDS = 8 * 60
 SWEEP_BATCHES = 2
-LOOKED_AT = 5000        # due ports read per run
-SETTLED_FOR = timedelta(hours=1)  # a port seen a moment ago is left to the fingerprint pass of the scan that found it
+SETTLED_FOR = timedelta(hours=1)  # a usual port seen a moment ago is left to the fingerprint pass of the scan that found it
 RETRY_DAYS_MAX = 7
 NO_SCANNER_SECONDS = 3600
-PASS_PER_ADDRESS = 100
-PASS_EXTRA = 1000       # ports beyond the usual ones in one fingerprint task: never more than doubles it (the contract allows 4096 in all)
+PAGE = 50               # addresses whose due ports are read at once
+LINKS = 5000            # ports whose addresses are read at once
 CLAIM_KEY = 'cvengine:port-ask'
 CLAIM_TTL = 1800
 DAY = 24 * 3600
@@ -89,36 +95,6 @@ def enabled():
     return os.environ.get('CVENGINE_PORT_ASK', '1').strip().lower() not in ('0', 'false', 'no', 'off')
 
 
-# ----------------------------------------------------------------------------- the fingerprint pass
-
-def pass_ports(project, addresses):
-    """The ports the fingerprint pass of these addresses asks, or None for the usual thousand alone: the usual ones, and every open port of the addresses
-    outside them, ports nobody asked first. A port set aside is only among them when it is due again. Never raises: without the list the pass asks what it
-    always did."""
-    try:
-        extra = _extra_ports(project, addresses)
-    except Exception:  # noqa: BLE001 - the pass itself matters more than the ports it is also told
-        logger.exception('could not read the open ports of %d address(es) for their fingerprint pass', len(addresses))
-        return None
-    return sorted(USUAL_PORTS | extra) if extra else None
-
-
-def _extra_ports(project, addresses):
-    from cveFeed.port_flood import asked_at, unasked
-    from startScan.ip_rows import org_id_of_project
-    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, UNPROVEN, IpAddress
-    links = IpAddress.ports.through.objects.filter(
-        ipaddress__org_id=org_id_of_project(getattr(project, 'pk', project)), ipaddress__address__in=[str(a) for a in addresses],
-        port__state__in=LISTENING_STATES, port__protocol__in=TCP_PROTOCOLS).exclude(port__number__in=USUAL_PORTS | PRINT_PORTS)
-    again = int(timezone.now().timestamp()) - ASK_AGAIN_DAYS * DAY
-    by_ip = defaultdict(list)
-    for link in links.select_related('port').order_by('ipaddress_id', 'port__number'):
-        if link.port.state != UNPROVEN or asked_at(link.port) <= again:
-            by_ip[link.ipaddress_id].append((not unasked(link.port), link.port.number))
-    chosen = [number for ports in by_ip.values() for number in sorted(ports)[:PASS_PER_ADDRESS]]
-    return {number for _known, number in sorted(chosen)[:PASS_EXTRA]}
-
-
 # ----------------------------------------------------------------------------- asking
 
 def _tries(port):
@@ -130,30 +106,33 @@ def _tries(port):
 
 def ask(ip, project, ports):
     """Ask ``ports`` of ``ip`` (an ``IpAddress``) what runs there, in one task on a scanner, and store what came back. Returns the numbers the task got an
-    answer about (open, silent or not, or closed); the others wait for another try. Raises ``ScannerUnavailable`` when no scanner can take it, and
-    ``ScanAborted`` when scanning was stopped: neither is a try."""
+    answer about (open, silent or not, or closed); the others wait for another try, and so does the whole batch when its task failed. Raises
+    ``ScannerUnavailable`` only when nothing was tried (no scanner, or none free), and ``ScanAborted`` when scanning was stopped."""
     from cveFeed import fullscan, port_inventory
+    from cveFeed.port_flood import proven_record
     from cvengine import resources
     wanted = {int(n) for n in ports if not is_print_port(n)}
     if not wanted:
         return set()
+    hosts = []
     try:
         hosts = fullscan._sentinel_fingerprint(ip, project, sorted(wanted))
-    except resources.AddressExcluded:  # on the do-not-scan list: never asked while it is there, and no reason to hold up any other address
-        hosts = []
-    except (resources.ScanAborted, resources.ScannerUnavailable):
+    except resources.ScanAborted:
         raise
-    except Exception:  # noqa: BLE001 - out of scope by now, on the do-not-scan list, an unreadable report: tried again later, never at once
+    except resources.ScannerUnavailable as exc:
+        if exc.no_scanner or exc.waiting:
+            raise
+        # a scanner took it and failed, handed it back or never reported, or the address is on the do-not-scan list: this batch's own try, nobody else's
+        logger.info('asking %d port(s) of %s ended without an answer: %s', len(wanted), ip.address, exc.why)
+    except Exception:  # noqa: BLE001 - out of scope by now, an unreadable report: tried again later, never at once
         logger.warning('could not ask %d port(s) of %s', len(wanted), ip.address, exc_info=True)
-        hosts = []
     heard, records = set(), []
     for host in hosts:
-        if host.get('timedout'):  # the scanner gave up on the host: what it lists is not the answer of a finished probe
-            continue
-        rows = [r for r in host.get('ports') or [] if r.get('number') in wanted and r.get('state') in ('open', 'closed')]
+        gave_up = bool(host.get('timedout'))  # then what it lists is no finished probe: only a port that said something was asked
+        rows = [r for r in host.get('ports') or [] if r.get('number') in wanted and r.get('state') in ('open', 'closed') and (not gave_up or proven_record(r))]
         heard |= {r['number'] for r in rows}
         # ``scanned`` None: a port this small run does not list is not closed by it, the sweeps decide that
-        records.append({'ip': ip.address, 'os_guess': '', 'ports': rows, 'service_probe': True, 'scanned': None})
+        records.append({'ip': ip.address, 'os_guess': '', 'ports': rows, 'service_probe': True, 'timedout': gave_up, 'scanned': None})
     if heard:
         port_inventory.persist_inventory(records, org_id=ip.org_id)
     _try_again_later(ip, wanted - heard)
@@ -193,38 +172,73 @@ def after_sweep(ip, project, found):
 
 # ----------------------------------------------------------------------------- the background run
 
-def due(limit=LOOKED_AT):
-    """``[(address id, [port numbers])]``: the batches to ask, in order. Ports nobody asked first, then the ones set aside whose last answer is older than
-    ``ASK_AGAIN_DAYS``, of addresses an active host of a project points at (never a shared edge, or a bug bounty project that did not allow scanning)."""
-    from django.db.models import Case, Exists, IntegerField, OuterRef, Q, Value, When
+def _due_ports():
+    """The port rows to ask now, with ``later`` (0 nobody asked the port, 1 it was asked and said nothing). Of the port table alone: which addresses they
+    belong to, and which of those may be asked (``_in_scope``), are reads of their own. As one statement the database cannot tell how many rows the
+    conditions on ``extra`` leave, and joined them row by row: minutes for 300,000 ports."""
+    from django.db.models import Case, IntegerField, Q, Value, When
+
+    from cveFeed.port_flood import NAMELESS
+    from startScan.models import LISTENING_STATES, OPEN_PORT_STATES, TCP_PROTOCOLS, Port
+    now = timezone.now()
+    at = int(now.timestamp())
+    again = at - ASK_AGAIN_DAYS * DAY
+    # nothing was read from it, as far as a query can tell (``due`` asks port_flood.proven about the rest)
+    silent = (Q(banner='', product='', version='', cpe='', service_extra='', http={}, tls={},
+                extra__read_by__isnull=True)
+              & (Q(extra__method__isnull=True) | ~Q(extra__method='probed') | Q(service_name__isnull=True) | Q(service_name__in=NAMELESS)))
+    undated = Q(extra__asked__isnull=True)
+    asked = Q(extra__asked__isnull=False) | Q(extra__method='probed') | Q(service_name='tcpwrapped')  # port_flood.asked
+    other = ~Q(number__in=USUAL_PORTS) & (undated | Q(extra__asked__lte=again))
+    usual = (Q(number__in=USUAL_PORTS)
+             & (Q(extra__asked__lte=again - int(PASS_GRACE.total_seconds()))
+                | (undated & Q(state__in=OPEN_PORT_STATES) & (Q(last_seen__isnull=True) | Q(last_seen__lt=now - SETTLED_FOR)))))
+    return (Port.objects.filter(silent, other | usual, Q(extra__ask__next__isnull=True) | Q(extra__ask__next__lte=at),
+                                state__in=LISTENING_STATES, protocol__in=TCP_PROTOCOLS)
+            .exclude(number__in=PRINT_PORTS)
+            .annotate(later=Case(When(asked, then=Value(1)), default=Value(0), output_field=IntegerField())))
+
+
+def _in_scope(ip_ids):
+    """The ones of these addresses an active host of a project points at: never a shared edge, or a bug bounty project that did not allow scanning."""
+    from django.db.models import Exists, OuterRef
 
     from cveFeed import fullscan
     from cveFeed.conductor import bounty_blocked_projects
-    from startScan.models import OPEN_PORT_STATES, TCP_PROTOCOLS, UNPROVEN, IpAddress
-    now = timezone.now()
-    at = int(now.timestamp())
-    never = (Q(port__state__in=OPEN_PORT_STATES, port__banner='', port__product='', port__version='', port__cpe='', port__service_extra='', port__http={},
-               port__tls={}, port__extra__asked__isnull=True)
-             & (Q(port__extra__method__isnull=True) | ~Q(port__extra__method='probed')) & (Q(port__service_name__isnull=True) | ~Q(port__service_name='tcpwrapped'))
-             & (Q(port__last_seen__isnull=True) | Q(port__last_seen__lt=now - SETTLED_FOR)))
-    again = Q(port__state=UNPROVEN) & (Q(port__extra__asked__isnull=True) | Q(port__extra__asked__lte=at - ASK_AGAIN_DAYS * DAY))
-    active = fullscan.active_attached(OuterRef('ipaddress_id')).exclude(target_domain__project_id__in=bounty_blocked_projects())
-    links = (IpAddress.ports.through.objects.filter(never | again, Q(port__extra__ask__next__isnull=True) | Q(port__extra__ask__next__lte=at),
-                                                    port__protocol__in=TCP_PROTOCOLS, ipaddress__is_cdn=False, ipaddress__address__isnull=False)
-             .exclude(port__number__in=PRINT_PORTS).filter(Exists(active))
-             .annotate(later=Case(When(port__state=UNPROVEN, then=Value(1)), default=Value(0), output_field=IntegerField()))
-             .select_related('port').order_by('later', 'ipaddress_id', 'port__number'))
+    from startScan.models import IpAddress
+    active = fullscan.active_attached(OuterRef('pk')).exclude(target_domain__project_id__in=bounty_blocked_projects())
+    return set(IpAddress.objects.filter(pk__in=ip_ids, is_cdn=False, address__isnull=False).filter(Exists(active)).values_list('pk', flat=True))
+
+
+def due(limit=RUN_BATCHES):
+    """``[(address id, [port numbers])]``: the next ``limit`` batches, in order. Ports nobody asked first, and among those the addresses with the fewest;
+    then the ports that said nothing ``ASK_AGAIN_DAYS`` days ago, the same way."""
     from cveFeed.port_flood import proven
-    fresh, tried = defaultdict(list), defaultdict(list)
-    for link in links[:limit]:
-        if not proven(link.port):  # evidence the query does not know (a script's output, a decoded fingerprint)
-            (tried if _tries(link.port)[0] else fresh)[link.ipaddress_id].append(link.port.number)
+    from startScan.models import IpAddress, Port
+    later = dict(_due_ports().values_list('pk', 'later'))
+    pks, of = list(later), defaultdict(list)  # of: {address id: [port ids]}
+    for start in range(0, len(pks), LINKS):
+        for ip_id, pk in IpAddress.ports.through.objects.filter(port_id__in=pks[start:start + LINKS]).values_list('ipaddress_id', 'port_id'):
+            of[ip_id].append(pk)
+    unasked = {ip_id: sum(not later[pk] for pk in mine) for ip_id, mine in of.items()}
+    order = sorted(of, key=lambda ip_id: (not unasked[ip_id], unasked[ip_id] or len(of[ip_id]), ip_id))
     batches = []
-    for ip_id in dict.fromkeys([*fresh, *tried]):
-        mine = [(ip_id, ports[start:start + size]) for ports, size in ((fresh.get(ip_id, []), BATCH), (tried.get(ip_id, []), RETRY_BATCH))
-                for start in range(0, len(ports), size)]
-        batches += mine[:PER_ADDRESS]
-    return batches[:RUN_BATCHES]
+    for start in range(0, len(order), PAGE):
+        fresh, tried = defaultdict(list), defaultdict(list)
+        page = order[start:start + PAGE]
+        allowed = _in_scope(page)
+        rows = Port.objects.defer('description').in_bulk({pk for ip_id in allowed for pk in of[ip_id]})
+        for ip_id in allowed:
+            for port in sorted((rows[pk] for pk in of[ip_id] if pk in rows), key=lambda port: (later[port.pk], port.number)):
+                if not proven(port):  # evidence the query does not know (a script's output, a decoded fingerprint)
+                    (tried if _tries(port)[0] else fresh)[ip_id].append(port.number)
+        for ip_id in page:
+            mine = [(ip_id, ports[at:at + size]) for ports, size in ((fresh.get(ip_id, []), BATCH), (tried.get(ip_id, []), RETRY_BATCH))
+                    for at in range(0, len(ports), size)]
+            batches += mine[:PER_ADDRESS]
+        if len(batches) >= limit:
+            break
+    return batches[:limit]
 
 
 def run():
@@ -242,24 +256,25 @@ def run():
             return {'skipped': f'another run is going ({held})'}
         if ledger.sweep_claim('ports-settle', DAY - 1800):
             port_trim.settle()
-        batches = due()
+        batches = due(10 * RUN_BATCHES)  # more than one run asks: the batches of a project with no scanner cost nothing and take nobody's place
         rows = IpAddress.objects.in_bulk({ip_id for ip_id, _ports in batches})
         end, no_scanner, asked = time.monotonic() + RUN_SECONDS, set(), set()
         for ip_id, ports in batches:
             ip = rows.get(ip_id)
             if ip is None:
                 continue
-            if time.monotonic() >= end:
+            if out['batches'] >= RUN_BATCHES or time.monotonic() >= end:
                 break
-            project = fullscan._project_of(ip)
-            try:
-                if project not in no_scanner:
+            project, heard = fullscan._project_of(ip), None
+            if project not in no_scanner:
+                try:
                     heard = ask(ip, project, ports)
-            except resources.ScanAborted:
-                break
-            except resources.ScannerUnavailable:
-                no_scanner.add(project)
-            if project in no_scanner:  # nothing was asked: due again in an hour, so a project with no scanner does not hold up the others
+                except resources.ScanAborted:
+                    break
+                except resources.ScannerUnavailable as exc:
+                    if exc.no_scanner:
+                        no_scanner.add(project)
+            if heard is None:  # nothing was tried: due again in an hour
                 _try_again_later(ip, ports, wait=NO_SCANNER_SECONDS)
                 out['waiting'] += len(ports)
                 continue

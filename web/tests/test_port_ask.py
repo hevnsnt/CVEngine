@@ -12,40 +12,39 @@ from agentapi import sentinel_dispatch as dispatch
 from cveFeed import fullscan, ledger, port_ask, port_flood, port_inventory, port_stage, port_trim, route_auth
 from cveFeed.apps import settle_ports
 from cveFeed.models import RouteAuth
-from cvengine.resources import AddressExcluded, ScannerUnavailable
+from cvengine.resources import AddressExcluded
 from startScan.models import IpAddress, Port, open_ports
 from tests.test_fullscan import xml
+from tests.test_port_ask_limits import HELD, VERIFY_LIMIT, AskBase, report
 from tests.test_real_ports import Fixture, front_end, quiet, wrapped
 
 DAY = 24 * 3600
 
 
-class LifeBase(Fixture):
-    """A small internet: ``self.net`` is ``{address: {port: service name, or None for one that accepts and closes}}``."""
-    ASKED = True
+class LifeBase(AskBase):
+    """A small internet: ``self.net`` is ``{address: {port: service name, None for one that accepts and closes, or HOLDS}}``. Its ports are asked through the
+    real dispatch, by a fake Sentinel that lists nothing when more ports hold the line than its scanner gets through, as measured."""
+    HOLDS = ''
 
     def setUp(self):
         super().setUp()
-        now = int(timezone.now().timestamp())
-        for port in Port.objects.all():  # the shared hosts were asked just now: only this test's own hosts are due
-            port.extra = {**(port.extra or {}), 'asked': now}
-            port.save(update_fields=['extra'])
         self.net, self.asked = {}, []
-        for patch in (mock.patch('cveFeed.fullscan._sentinel_fingerprint', side_effect=self.fingerprint),
-                      mock.patch.object(ledger, 'sweep_claim', return_value=False),
-                      mock.patch('cveFeed.port_ask.CLAIM_KEY', f'cvengine:port-ask:test:{os.getpid()}'),
-                      mock.patch('cvengine.resources.global_pause_requested', return_value=False)):
-            patch.start()
-            self.addCleanup(patch.stop)
+        self.fake = self.scanner(self.respond).start_for(self)
 
     def answers(self, address, ports):
         known = self.net[address]
         return [{'number': n, 'state': 'open', 'protocol': 'tcp', 'service_name': known[n] or 'tcpwrapped', 'product': f'{known[n]} server' if known[n] else '',
-                 'method': 'probed'} for n in ports if n in known]
+                 'method': 'probed'} for n in ports if known.get(n, self.HOLDS) != self.HOLDS]
 
-    def fingerprint(self, ip, project, ports):
-        self.asked.append((ip.address, list(ports)))
-        return [{'ip': ip.address, 'ports': self.answers(ip.address, ports)}]
+    def respond(self, task):
+        address, ports = task['target']['address'], task['target']['ports']
+        self.asked.append((address, list(ports)))
+        holding = [n for n in ports if self.net[address].get(n) == self.HOLDS]
+        if len(holding) > VERIFY_LIMIT:
+            return report(address, '', late=True)
+        named = ''.join('<port protocol="tcp" portid="{number}"><state state="open"/><service name="{service_name}" product="{product}" method="probed"/></port>'.format(**a)
+                        for a in self.answers(address, ports))
+        return report(address, named + ''.join(HELD.format(n=n) for n in holding))
 
     def discover(self, name, address, services):
         ip, sub = self.host(name, address, [])
@@ -90,7 +89,7 @@ class WholeLifeTests(LifeBase):
         ip, _ = self.discover('node.example.com', '192.0.2.71', services)
         self.pass_over('192.0.2.71')
         self.assertEqual(self.aimed('node.example.com'), set(services))
-        self.assertEqual(self.ask_all(), 3)  # 299 ports nobody asked, 100 of one address per run
+        self.assertEqual(self.ask_all(), 8)  # 299 ports nobody asked, 40 of one address per run
         self.assertTrue(all(len(ports) <= port_ask.BATCH for _address, ports in self.asked))
         self.assertEqual(ip.ports.filter(product='http server').count(), 299)
         self.assertEqual(self.aimed('node.example.com'), set(services))
@@ -98,8 +97,8 @@ class WholeLifeTests(LifeBase):
     def test_a_front_end_with_3_real_services_among_500(self):
         real = {443: 'https', 8443: 'https', 30022: 'ssh'}
         usual = sorted(port_ask.USUAL_PORTS - PRINT_PORTS - {80, 443, 8443})[:437]
-        high = [n for n in range(30001, 30062) if n != 30022]
-        ip, _ = self.discover('front.example.com', '192.0.2.72', {**dict.fromkeys([*usual, *high]), **real})
+        high = [n for n in range(30001, 30062) if n != 30022]  # these hold the line
+        ip, _ = self.discover('front.example.com', '192.0.2.72', {**dict.fromkeys(usual), **dict.fromkeys(high, self.HOLDS), **real})
         self.assertEqual(ip.ports.count(), 500)
         self.pass_over('192.0.2.72')
         self.assertEqual(self.aimed('front.example.com'), {8443, 30022, *high})  # asked and silent is gone, the high ones nobody asked are not
@@ -123,36 +122,32 @@ class WholeLifeTests(LifeBase):
 
 class RunTests(LifeBase):
     def test_a_port_with_no_word_stays_a_service_and_is_tried_again_later_in_a_smaller_batch(self):
-        ip, _ = self.discover('slow.example.com', '192.0.2.73', dict.fromkeys(range(40001, 40031), 'http'))
-        gave_up = [{'ip': '192.0.2.73', 'timedout': True, 'ports': [{'number': 40001, 'state': 'open', 'protocol': 'tcp', 'service_name': 'tcpwrapped', 'method': 'probed'}]}]
-        with mock.patch('cveFeed.fullscan._sentinel_fingerprint', return_value=gave_up):
-            out = port_ask.run()
+        ip, _ = self.discover('slow.example.com', '192.0.2.73', dict.fromkeys(range(40001, 40016), self.HOLDS))
+        self.fake.responders['nmap_verify'] = lambda task: report('192.0.2.73', HELD.format(n=40001), late=True)
+        out = port_ask.run()
         self.assertEqual((out['batches'], out['answered']), (1, 0))
-        self.assertEqual(len(self.open(ip)), 30)
+        self.assertEqual(len(self.open(ip)), 15)
         self.assertFalse(any('asked' in p.extra for p in ip.ports.all()))
         self.assertEqual(port_ask.due(), [])
         with mock.patch('cveFeed.port_ask.timezone.now', return_value=timezone.now() + timedelta(days=1, minutes=1)):
-            self.assertEqual([len(ports) for _ip, ports in port_ask.due()], [port_ask.RETRY_BATCH] * port_ask.PER_ADDRESS)
+            self.assertEqual([len(ports) for _ip, ports in port_ask.due()], [port_ask.RETRY_BATCH, 5])
 
     def test_an_excluded_address_holds_up_nobody(self):
         self.discover('a.example.com', '192.0.2.74', {40001: 'http'})
         self.discover('b.example.com', '192.0.2.75', {40001: 'http'})
 
-        def excluded(ip, project, ports):
-            if ip.address == '192.0.2.74':
+        def refuse(project, kind, target, *rest, **kw):
+            if target.get('address') == '192.0.2.74':
                 raise AddressExcluded('excluded', 'on the do-not-scan list')
-            return self.fingerprint(ip, project, ports)
-        with mock.patch('cveFeed.fullscan._sentinel_fingerprint', side_effect=excluded):
+        with mock.patch('agentapi.sentinel_dispatch._refuse', side_effect=refuse):
             port_ask.run()
         self.assertEqual([address for address, _ports in self.asked], ['192.0.2.75'])
 
-    def test_with_no_scanner_the_ports_wait_and_it_is_no_try(self):
-        ip, _ = self.discover('c.example.com', '192.0.2.76', {40001: 'http'})
-        with mock.patch('cveFeed.fullscan._sentinel_fingerprint', side_effect=ScannerUnavailable('no_scanner', 'none')):
-            out = port_ask.run()
-        self.assertEqual((out['batches'], out['waiting']), (0, 1))
-        self.assertEqual(ip.ports.get().extra['ask']['n'], 0)
-        self.assertEqual(self.open(ip), {40001})
+    def test_the_addresses_with_few_ports_do_not_wait_for_a_front_end(self):
+        self.discover('front.example.com', '192.0.2.74', dict.fromkeys(range(40001, 40100), self.HOLDS))
+        self.discover('srv.example.com', '192.0.2.75', {40001: 'http'})
+        port_ask.run()
+        self.assertEqual([(address, len(ports)) for address, ports in self.asked], [('192.0.2.75', 1), ('192.0.2.74', 20), ('192.0.2.74', 20)])
 
     def test_a_paused_server_and_the_switch_ask_nothing(self):
         self.discover('a.example.com', '192.0.2.74', {40001: 'http'})
@@ -188,18 +183,8 @@ class RunTests(LifeBase):
 
 
 class PassTests(LifeBase):
-    def test_the_fingerprint_pass_is_told_the_usual_ports_and_the_ones_found_above(self):
-        self.discover('node.example.com', '192.0.2.71', dict.fromkeys((22, 30101, 30102, 9100), 'http'))
-        self.assertEqual(set(port_ask.pass_ports(self.project, ['192.0.2.71'])), port_ask.USUAL_PORTS | {30101, 30102})
-        self.discover('plain.example.com', '192.0.2.79', {22: 'ssh'})
-        self.assertIsNone(port_ask.pass_ports(self.project, ['192.0.2.79', '192.0.2.99']))
-
-    def test_an_address_with_many_ports_is_bounded(self):
-        self.discover('node.example.com', '192.0.2.71', dict.fromkeys(range(40001, 40501), 'http'))
-        extra = set(port_ask.pass_ports(self.project, ['192.0.2.71'])) - port_ask.USUAL_PORTS
-        self.assertEqual(len(extra), port_ask.PASS_PER_ADDRESS)
+    def test_the_usual_ports_are_a_thousand(self):
         self.assertEqual(len(port_ask.USUAL_PORTS), 1000)
-        self.assertLessEqual(len(port_ask.USUAL_PORTS) + port_ask.PASS_EXTRA, 4096)
 
     def test_a_report_that_only_lists_ports_makes_none_silent(self):
         """And a closed port that opens again is unknown again: what the last probe did not hear says nothing about what listens there now."""
@@ -286,7 +271,9 @@ class SweepTests(LifeBase):
         ip, _ = self.discover('node.example.com', '192.0.2.71', {n: s for n, s in services.items() if n != 40001})
         self.net['192.0.2.71'] = services
         self.assertTrue(self.sweep(ip, services)['ok'])
-        self.assertEqual([len(ports) for _address, ports in self.asked], [1, 50, 20])  # the new port, then the known ones in two batches
+        self.assertEqual([len(ports) for _address, ports in self.asked], [1, 20, 20])  # the new port, then the known ones in two batches
+        self.sweep(ip, services)
+        self.assertEqual([len(ports) for _address, ports in self.asked], [1, 20, 20, 20, 10])
         self.assertEqual(ip.ports.filter(product='http server').count(), 71)
         self.asked.clear()
         self.sweep(ip, services)
