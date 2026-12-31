@@ -38,7 +38,18 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 
 **Update steps that end their worker are given up.** A step that was started three times and never came back, usually for lack of memory, no longer holds up the ones after it. The activity log names it and the command to run by hand.
 
-**A rollback** needs no migration undone: older code ignores the new tables and columns. Set **Settings, Updates** to Manual first. The older release does not know the state `unproven`, so the ports set aside stay out of its lists until a scan finds them open again. Findings that closed stay closed, and matches that opened again stay open.
+**A rollback to 1.5.6.1** needs no migration undone: the older code ignores the new tables and columns, and the database does not stop it from deleting projects and old Sentinel tasks. The steps:
+
+1. Set **Settings, Updates** to Manual, or the updater brings the new version back.
+2. Take a backup: `make db-backup`.
+3. In the installation folder: `git fetch --tags`, `git checkout v1.5.6.1`, `make up`. The built-in scanner goes back to its older image with it. Your own Sentinels can stay on the newer version.
+4. Look at **Administration, System status**: the version, the scanner and the queues.
+
+Only a server that ran a test build of this version from before January 2027 has the older, stricter links. There, before step 3 and with the new version still running, undo two sets of migrations, as the owner of the database: `docker compose run --rm --no-deps migrate python3 manage.py migrate cveFeed 0216`, then the same with `migrate agentapi 0027`. That deletes the AI cost per project and the record of what was scanned today, nothing else.
+
+After a rollback, rows of the new tables can name a project or a task that is gone. The older release does not read them. When you update again, the weekly maintenance removes them (`prune_left_behind`).
+
+The older release does not know the state `unproven`, so the ports set aside stay out of its lists until a scan finds them open again. Findings that closed stay closed, and matches that opened again stay open.
 
 **Products and versions in stored port text are read (`backfill_port_texts`).** Page titles, `Server` headers, greetings and unmatched service fingerprints that ports already hold become readings. Each host's web server field is filled from the answers stored for its web ports. The hosts that moved are correlated again, with those whose port states only a range of versions. It runs once, by itself, and makes no request. It works in batches and keeps its place: a run stops after 40 minutes, or at a restart, and the next goes on from there. A batch that was stopped half way is matched again in full. A CVE that affects only part of a port's stated range becomes needs validation. It is not closed. By hand: `python3 manage.py backfill_port_texts [--apply]`. No migration, no new variable.
 

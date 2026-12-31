@@ -1,28 +1,30 @@
-"""Final review B: the reviewer tests that were never settled, put the way the shipped rules state them, and what each means for the product."""
+"""Final review B: the reviewer tests that were never settled, put the way the shipped rules state them. Copied for B4, B5, B9 and B13 with their assertions; the
+helpers of ``Moved`` are the reviewer's test_rv2_truth.Base. Not copied: WordsOfAMatchedCve and DualStack, which passed and are about none of these."""
 import os
+from datetime import timedelta
 from unittest import mock
 
-from django.contrib.auth.models import User
+from django.test import TestCase
 from django.utils import timezone
 
 from agentapi import sentinel_dispatch as dispatch
-from cveFeed import correlation, nuclei_scan, outside_checks, precond_author, probes, safe_tools, triage, web_identity
-from cveFeed.models import CVEMatch, Triage
+from cveFeed import outside_checks, probes, safe_tools, triage, web_identity
+from cveFeed.models import ProbeObservation, Triage
 from startScan.models import IpAddress, Port
-from tests import ai_queue, test_once_a_day, test_rs2_asked, test_rv2_truth
+from tests import ai_queue, test_once_a_day
 from tests.fake_scanner import FakeScanner
+from tests.service_lab import NGINX
 from tests.test_ai_asked_once import Lab
 from tests.test_triage import reply
-from tests.test_version_ranges import pg
+from tests.test_version_sources import VersionFixture
 from tests.test_version_truth import fresh, records
 
+NOT = NGINX.replace('\r\n', ' ')
 
-class WordsOfAMatchedCve(test_rs2_asked.Words):
-    """The three precondition tests, with a host that has the CVE (a CVE nobody has is asked about when somebody gets it)."""
 
-    def setUp(self):
-        super().setUp()
-        self.finding(self.cve)
+def answers(server, front='ok', error='', status=200):
+    headers = {'server': server} if server else {}
+    return [{'path': '/', 'status': status, 'headers': headers, 'text': front}, {'path': web_identity.ERROR_PATH, 'status': 404, 'headers': headers, 'text': error}]
 
 
 class Caps(Lab):
@@ -45,32 +47,35 @@ class Caps(Lab):
         return used, Triage.objects.get(match=kev).status
 
     def test_lesser_work_that_ran_all_morning_leaves_a_place_for_a_kev_listing(self):
-        used, status = self.filled(10)
-        print('FB-CAPS', used, status, flush=True)
+        _used, status = self.filled(10)
         self.assertEqual(status, 'triaged')
 
     def test_critical_matches_with_a_public_exploit_leave_a_place_for_a_kev_listing(self):
-        used, status = self.filled(10, cvss=9.8, exploit_db=True)
-        print('FB-CAPS-EXPLOIT', used, status, flush=True)
+        _used, status = self.filled(10, cvss=9.8, exploit_db=True)
         self.assertEqual(status, 'triaged')
 
 
-class DualStack(test_rv2_truth.Base):
-    def test_the_version_is_named_in_the_reason_and_the_cve_is_still_matched(self):
-        scan = self.host_scan(web=True)
-        sub = scan.subdomain_set.get()
-        six = IpAddress.objects.create(address='2001:db8::5')
-        six.ports.add(Port.objects.create(number=443, protocol='tcp', state='open', service_name='https', extra={}, last_seen=timezone.now()))
-        sub.ip_addresses.add(six)
-        web_identity.store(fresh(sub), 443, test_rv2_truth.answers('nginx/1.18.0', error=test_rv2_truth.NOT.format('nginx/1.18.0')))
-        got = {a: (r['version'], r['reason']) for (a, _n, _p), r in records(sub).items()}
-        self.assertTrue(all(v == '' and '1.18.0' in why for v, why in got.values()), got)
-        cve = pg('CVE-2099-3011', kev=True, cvss=9.8, vendor='F5', product='nginx', ranges=({'introduced': '1.0.0', 'fixed': '1.20.1'},))
-        correlation.correlate_subdomain(fresh(sub), correlation.build_product_index([cve]), {cve.id: cve}, min_confidence=0.4)
-        self.assertEqual(list(CVEMatch.objects.filter(subdomain=sub).values_list('matched_version', 'version_in_range')), [('1.18.0', True)])
+class Moved(VersionFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        mock.patch('cveFeed.probes.recorrelate', return_value=0).start()
 
+    def age(self, days, number=443):
+        """Everything stored so far was read ``days`` ago."""
+        step = timedelta(days=days)
+        for port in Port.objects.filter(number=number):
+            port.last_seen = (port.last_seen or timezone.now()) - step
+            extra = dict(port.extra or {})
+            for key, value in (extra.get('text_at') or {}).items():
+                extra['text_at'][key] = (timezone.datetime.fromisoformat(value) - step).isoformat()
+            port.extra = extra
+            port.save()
+        for row in ProbeObservation.objects.all():
+            ProbeObservation.objects.filter(pk=row.pk).update(observed_at=row.observed_at - step, first_seen=row.first_seen - step)
 
-class Moved(test_rv2_truth.Base):
+    def record(self, sub, number=443, address=None):
+        return records(sub)[(address or self.ADDRESS, number, 'tcp')]
+
     def moved(self, read_again):
         scan = self.host_scan(web=True)
         sub = scan.subdomain_set.get()
@@ -80,7 +85,7 @@ class Moved(test_rv2_truth.Base):
         new = IpAddress.objects.create(address='203.0.113.9')
         new.ports.add(Port.objects.create(number=443, protocol='tcp', state='open', service_name='https', product='nginx', extra={'method': 'probed'}, last_seen=timezone.now()))
         sub.ip_addresses.set([new])
-        web_identity.store(fresh(sub), 443, test_rv2_truth.answers('nginx', error=test_rv2_truth.NOT.format('nginx')))
+        web_identity.store(fresh(sub), 443, answers('nginx', error=NOT.format('nginx')))
         if read_again:  # what the forced probe stage of the re-test after an address change stores
             probes.record(self.project.pk, self.domain.pk, sub.name, 'headers-root', [probes._observation('version', 'nginx', '', confidence=0.95, source='x', port=443, outcome='hidden')])
         record = self.record(sub, address='203.0.113.9')
@@ -116,7 +121,3 @@ class SwitchedOn(test_once_a_day.Base):
     def test_template_logins(self):
         sent, told = self.passes({safe_tools.TEMPLATE_LOGINS: '1'})
         self.assertEqual(sent, 2, told)
-
-
-assert User and nuclei_scan and precond_author
-del test_rs2_asked

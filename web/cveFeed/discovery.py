@@ -13,6 +13,7 @@ from datetime import datetime
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 
 from cveFeed import scanner_wait, snapshot_cache
@@ -1022,9 +1023,8 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         return gone
     from cveFeed import openvas_scan
     _once('openvas_carry', lambda: openvas_scan.carry_forward(scan))  # the optional OpenVAS add-on's findings are evidence on this scan's host rows too (a no-op while it is off)
-    from cveFeed import kept_findings
-    # what node2shell, the SSH inspection, WPScan and OpenVAS proved before and did not look for in this scan (off, or not due) stays on the host, with the day
-    _once('kept_findings', lambda: kept_findings.carry(scan))
+    # what node2shell, the SSH inspection, WPScan and OpenVAS found before and did not look for in this scan (off, or not due) is moved onto its hosts when the scan
+    # ends, below (``kept_findings``)
 
     def run_targeted():
         try:
@@ -1064,9 +1064,15 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     # ``failed_stages`` (assessments and re-tests read that); failing the whole scan would hide every host it found and keep
     # correlating the previous scan's ports and technologies.
     failed_names = list(ScanActivity.objects.filter(scan_of=scan, status=FAILED).values_list('name', flat=True))
-    # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success.
-    if not SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
-                     error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else None):
+    # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success. The findings that no
+    # check looked for again move in the same transaction: the pages read finished scans, so nobody sees the host without them.
+    from cveFeed import kept_findings
+    with transaction.atomic():
+        ended = SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
+                          error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else None)
+        if ended:
+            kept_findings.carry(scan)
+    if not ended:
         return gone
     scan.refresh_from_db(fields=['scan_status', 'stop_scan_date', 'error_message'])
     snapshot_cache.bump_on_commit()  # the scan's hosts are now the target's current inventory: the live screen's counts move with it

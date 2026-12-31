@@ -7,7 +7,9 @@ from cvengine import migration_locks
 
 
 class Migration(migrations.Migration):
-    """The state of the once-a-day guard (``agentapi.once_a_day``): one row per unit of scanner work. A new, empty table: no existing row is read or changed."""
+    """The state of the once-a-day guard (``agentapi.once_a_day``): one row per unit of scanner work. A new, empty table: no existing row is read or changed.
+
+    The link to the task is not enforced by the database: after a rollback, 1.5.6.1 deletes old tasks and does not know this table."""
 
     dependencies = [
         ('agentapi', '0027_sentineltask_autovacuum'),
@@ -29,7 +31,7 @@ class Migration(migrations.Migration):
                 ('retry_at', models.DateTimeField(blank=True, null=True)),
                 ('broke', models.BooleanField(db_default=False, default=False)),
                 ('updated_at', models.DateTimeField(db_default=django.db.models.functions.datetime.Now(), default=django.utils.timezone.now)),
-                ('task', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='+', to='agentapi.sentineltask')),
+                ('task', models.ForeignKey(blank=True, db_constraint=False, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='+', to='agentapi.sentineltask')),
             ],
             options={
                 'indexes': [models.Index(condition=models.Q(('open_task__isnull', False)), fields=['open_task'], name='scannerwork_open_idx'),

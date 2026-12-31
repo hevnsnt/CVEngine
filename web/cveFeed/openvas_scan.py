@@ -976,7 +976,7 @@ def apply_observations(sub):
         hard = confirmed(ev)
         save_vulnerability(
             target_domain=domain, scan_history=sub.scan_history, subdomain=sub, http_url=where, name=f'OpenVAS: {ev["name"]}'[:500],
-            severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None,
+            severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None, ip_address=None,  # seen again: not where it was before
             remediation=ev.get('solution') or None, source=SOURCE, template_id=template_id, type='openvas', cvss_score=ev['severity'] or None,
             cvss_metrics=ev.get('cvss_vector') or None, extracted_results=[ev['result']] if ev.get('result') else None, cve_ids=list(ev['cves']),
             references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'],

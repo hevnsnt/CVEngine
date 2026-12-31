@@ -1511,7 +1511,8 @@ class AIUsage(models.Model):
     service_tier = models.CharField(max_length=16, blank=True, default='', db_default='')  # the tier the provider billed (flex is half price), '' when not reported
     # the project the call was made for (cveFeed.ai_outcomes: cost per decision); None for work every project shares (a CVE's record) and for a
     # call recorded before the column was there
-    project = models.ForeignKey('dashboard.Project', on_delete=models.SET_NULL, null=True, blank=True, related_name='+', db_index=False)
+    # db_constraint=False: after a rollback the older release deletes projects and does not know this column (``maintenance.prune_left_behind``)
+    project = models.ForeignKey('dashboard.Project', on_delete=models.SET_NULL, null=True, blank=True, related_name='+', db_index=False, db_constraint=False)
     started_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
@@ -1525,7 +1526,7 @@ class FindingDecision(models.Model):
     """When a finding that was open was decided (cveFeed.ai_outcomes): one row per flaw that was ever open in a project, a CVE on
     a host (``ai_outcomes.flaw_key``), so a rescan's new copy is the same row and a proof read again is not a second decision. A match ruled out from the start has no row."""
 
-    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+", db_index=False)
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+", db_index=False, db_constraint=False)  # as AIUsage.project
     key = models.CharField(max_length=64)
     state = models.CharField(max_length=10, default="open")  # open | proven | ruled_out
     decided_at = models.DateTimeField(null=True, blank=True)  # None while open, and for one decided before the counting began

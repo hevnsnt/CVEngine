@@ -368,9 +368,10 @@ def _exposure_q():
 
 
 def _observed_q():
-    """A scanner finding that is an exposure cvENGINE observed directly, so it is proven: a database that answered without credentials, a dangling
-    DNS record whose target anyone can claim (``_takeover_q``)."""
-    return Q(source=SOURCE_DB) | _takeover_q()
+    """A scanner finding that is an exposure cvENGINE observed directly, so it is proven: a database that answered without credentials, an SSH session opened
+    without a valid sign-in, a dangling DNS record whose target anyone can claim (``_takeover_q``)."""
+    from cveFeed.proof import ssh_session_q
+    return Q(source=SOURCE_DB) | ssh_session_q() | _takeover_q()
 
 
 def _template_confirmed_vuln_q():

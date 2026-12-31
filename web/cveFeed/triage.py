@@ -1782,10 +1782,12 @@ def collect_for_scan(scan):
     its route check just looked at."""
     from django.db.models import Q
 
+    from cveFeed import kept_findings
     from cveFeed.models import CVEMatch, RouteAuth
     from startScan.models import Vulnerability
     found = with_cves(CVEMatch.objects.filter(subdomain__scan_history=scan).select_related('subdomain__target_domain'))
     found += vulnerabilities(Vulnerability.objects.filter(scan_history=scan))
+    found += kept_findings.waiting(scan)  # on this host too as soon as the scan ends
     routes = RouteAuth.objects.filter(project_id=scan.domain.project_id, domain=scan.domain, auth_state='open',
                                       checked_at__gte=scan.start_scan_date).filter(
         Q(sensitive_score__gt=0) | Q(path__iregex=ADMIN_PATH.pattern)).select_related('domain')

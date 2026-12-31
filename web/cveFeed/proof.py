@@ -208,6 +208,12 @@ def shown_q(prefix='', known=None):
     return flagged_q(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
 
 
+def ssh_session_q():
+    """The SSH inspection opened a session without a valid sign-in and kept what it saw. It names no CVE, so ``situations._observed_q`` asks this too."""
+    from cveFeed.ssh_scan import BYPASS_TEMPLATE_ID
+    return Q(source='ssh-probe', template_id=BYPASS_TEMPLATE_ID, extracted_results__len__gt=0)
+
+
 def finding_shown_q():
     """``shown_q`` for scanner findings that name a CVE (``startScan.Vulnerability`` rows): the stored answer shows the flaw. A nuclei hit counts when its
     template is known to show the flaw and the answer is kept, when the answer itself holds what only the flaw gives (``template_proof.answer_shows``), or when
@@ -216,6 +222,7 @@ def finding_shown_q():
     from django.db.models import Exists, OuterRef
 
     from cveFeed import template_proof
+    from cveFeed.kept_findings import PROVEN
     from cveFeed.models import CVEMatch, GeneratedTemplate
     from cveFeed.threat import NUCLEI_SOURCES, OPENVAS_SOURCE, UNSCREENED_TAG
     from startScan.models import VulnerabilityTags
@@ -230,8 +237,9 @@ def finding_shown_q():
     nuclei = Q(source__in=NUCLEI_SOURCES) & ((kept & Q(template_id__in_array=proving) & ~lacks) | (kept & ran) | template_proof.answer_q('request', 'response')
                                              | (Q(oast_interaction__has_key='protocol') & ~Q(template_id__in_array=unfit)))
     saw = Q(evidence__qod_type__in=PROVING_QOD) | (Q(evidence__qod_type='') | ~Q(evidence__has_key='qod_type')) & Q(evidence__qod__gte=PROVING_QOD_LEAST)
-    openvas = Q(source=OPENVAS_SOURCE) & Q(Exists(confirmed.filter(saw)))
-    own = Q(source='node2shell') & kept
+    # an OpenVAS finding kept past the days its match is made again: what was proven then is written in it (``kept_findings.PROVEN``, set by nothing else)
+    openvas = Q(source=OPENVAS_SOURCE) & (Q(Exists(confirmed.filter(saw))) | Q(description__regex=PROVEN))
+    own = (Q(source='node2shell') & kept) | ssh_session_q()
     screened = ~Q(Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef('pk'), name=UNSCREENED_TAG)))
     here = Q(ip_address__isnull=True) | Q(ip_address='') | _present('ip_address', finding=True)
     return (nuclei | openvas | own) & screened & here
