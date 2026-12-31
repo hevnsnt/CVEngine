@@ -40,7 +40,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from cveFeed import version_catalogue as catalogue, web_answers
+from cveFeed import version_catalogue as catalogue, web_answers, whole_text
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +288,6 @@ def plan(project_id, subdomains, unattended=False):
     for sub, name in admitted:
         ports = [p for _a, p in _ports(sub)]
         reads = wanted(name, host_products(sub, ports), ports, route_auth.web_bases(sub), pages[sub.pk])
-        reads = (reads + web_identity.follow_ups(sub))[:MAX_ENTRIES_PER_HOST]
         identity = web_identity.reads(sub)  # every web port by the host's name, whatever product it shows: apart from the products' entries and their cap
         if not reads and not identity:
             continue
@@ -356,9 +355,11 @@ def read_id(host, source, base):
 
 
 def _entries(found, names):
-    """The task's read entries for ``names``: ``([(sub, entry)], {entry id: (host, source, base)})``."""
+    """The task's read entries for ``names``: ``([(sub, entry)], {entry id: (host, source, base)}, {entry id: {index: answer}})``. The last holds the answers
+    the web identity read got for the entry today (``web_answers.held_answer``: the front page): that page is not asked again, and an entry that wants
+    nothing else is not sent."""
     from cveFeed import probes
-    out, owner = [], {}
+    out, owner, held = [], {}, {}
     for name in names:
         item = found[name]
         sub = item['subs'][0]
@@ -367,10 +368,38 @@ def _entries(found, names):
             ident = read_id(name, source, base)
             if ident in owner:
                 continue
-            out.append((sub, {'id': ident, 'host': name, 'base': base, 'allowed': allowed,
-                              'requests': catalogue.request_specs(source, control_token(ident))}))
             owner[ident] = (name, source, base)
-    return out, owner
+            have = {i: a for i, a in ((i, web_answers.held_answer(sub, base, r)) for i, r in enumerate(source.requests)) if a is not None}
+            if have:
+                held[ident] = have
+            asks = [spec for i, spec in enumerate(catalogue.request_specs(source, control_token(ident))) if i not in have]
+            if asks:
+                out.append((sub, {'id': ident, 'host': name, 'base': base, 'allowed': allowed, 'requests': asks}))
+    return out, owner, held
+
+
+def _with_held(rows, owner, held):
+    """``rows`` (``{entry id: row}``) with the answers another read got today (``_entries``) back in their places. An entry nothing was asked for is answered
+    by them alone, one the scanner gave no answer for stays unanswered."""
+    out = dict(rows)
+    for ident, have in held.items():
+        source, row = owner[ident][1], rows.get(ident)
+        if row is None and len(have) < len(source.requests) + bool(source.control):
+            continue
+        given = list((row or {}).get('answers') or [])
+        if row is not None and not given:
+            continue  # malformed or failed: the whole entry reads as unanswered
+        for index in sorted(have):
+            given.insert(index, have[index])
+        out[ident] = {**(row or {'id': ident, 'own_port': True}), 'answers': given}
+    return out
+
+
+def _task_rows(project, entries, send, many):
+    """``(chunk of entries, its rows or None)`` as the tasks of ``MAX_READS_PER_TASK`` entries end: side by side through ``many``, or one after another."""
+    chunks = [entries[i:i + MAX_READS_PER_TASK] for i in range(0, len(entries), MAX_READS_PER_TASK)]
+    for index, rows in (((i, send(project, chunk)) for i, chunk in enumerate(chunks)) if many is None else many(project, chunks)):
+        yield chunks[index], rows or {}
 
 
 def _identity_entries(found, due_reads):
@@ -406,26 +435,28 @@ def _ask_identity(project, found, scan_for, send, many, summary, asked, force=Fa
                      for name, items in due_reads.items() if normalize(name) not in banned}
         entries, owner = _identity_entries(found, due_reads)
 
-        def keep(ident, answers):
+        def keep(ident, row):
             name, source, base = owner[ident]
-            settled = True
+            settled, answers = True, row['answers'] if isinstance(row.get('answers'), list) else []
             for sub in found[name]['subs']:
-                count, changed = web_identity.store(sub, _port_of(base), answers, source=source)
+                own = web_answers.placed(sub, base, bool(row.get('own_port')), source.requests, answers)
+                count, changed = web_identity.store(sub, _port_of(base), answers, source=source, own_port=own)
                 summary['readings'] += count
                 settled = settled and web_identity.settled(sub, _port_of(base))
                 if changed:
                     moved.add(name)
             ledger.record(web_identity.SERVICE if settled else web_identity.FAILED_SERVICE, [web_identity.asset(name, base)], project.pk, scan_for(name))
             asked.add(name)
-        chunks = [entries[i:i + MAX_READS_PER_TASK] for i in range(0, len(entries), MAX_READS_PER_TASK)]
         try:
-            for index, rows in (((i, send(project, chunk)) for i, chunk in enumerate(chunks)) if many is None else many(project, chunks)):
-                for _sub, entry in chunks[index]:
-                    row = (rows or {}).get(entry['id'])
-                    if row is None:
+            for _sub, entry in entries:
+                if not entry['requests']:  # the port sends everyone to another one (web_identity.NOTHING): what the route check saw is all it says
+                    keep(entry['id'], {'own_port': True})
+            for chunk, rows in _task_rows(project, [e for e in entries if e[1]['requests']], send, many):
+                for _sub, entry in chunk:
+                    if rows.get(entry['id']) is None:
                         waiting.add(entry['host'])  # no answer: unknown, still due
                         continue
-                    keep(entry['id'], row['answers'] if isinstance(row.get('answers'), list) else [])
+                    keep(entry['id'], rows[entry['id']])
         finally:  # also when a scanner went away half way: what was read is used
             for name in sorted(moved):
                 for sub in found[name]['subs']:
@@ -433,7 +464,38 @@ def _ask_identity(project, found, scan_for, send, many, summary, asked, force=Fa
             web_answers.fill_webserver([sub for name in sorted(asked) for sub in found[name]['subs']], read=asked)
     summary['asked'] = len(asked)
     summary['waiting'] += len(waiting)
-    return bool(moved) or any(web_identity.follow_ups(sub) for name in asked for sub in found[name]['subs'])
+    return bool(moved)
+
+
+def _ask_static(project, found, scan_for, send, many, summary, asked, force=False):
+    """The favicon of every web port of ``found`` whose own pages named nothing (``web_identity.follow_ups``), once a week per port on a ledger row of its own
+    (``web_identity.STATIC_SERVICE``): on the host's row it held back the reads of a service found the next day for up to a week."""
+    from cveFeed import ledger, web_identity
+    from cveFeed.exclusions import excluded_names, normalize
+    wanted = {web_identity.asset(name, base): (name, (source, base)) for name in sorted(found) for sub in found[name]['subs'][:1]
+              for source, base in web_identity.follow_ups(sub)}
+    if not wanted:
+        return
+    done = set() if force else ledger.fresh(web_identity.STATIC_SERVICE, wanted, project.pk)
+    banned = excluded_names(project.pk, strict=True)
+    due_reads = {}
+    for asset, (name, item) in wanted.items():
+        if ledger._norm(asset) not in done and normalize(name) not in banned:
+            due_reads.setdefault(name, []).append(item)
+    with ledger.claim_many(f'{web_identity.STATIC_SERVICE}@{project.pk}', [web_identity.asset(n, b) for n, items in due_reads.items() for _s, b in items]) as won:
+        won = {ledger._norm(a) for a in won}
+        due_reads = {n: [(s, b) for s, b in items if ledger._norm(web_identity.asset(n, b)) in won] for n, items in due_reads.items()}
+        entries, owner = _identity_entries(found, due_reads)
+        for chunk, rows in _task_rows(project, entries, send, many):
+            for _sub, entry in chunk:
+                row, (name, source, base) = rows.get(entry['id']), owner[entry['id']]
+                if row is None:
+                    summary['waiting'] += 1
+                    continue
+                summary['readings'] += store_answers(project.pk, scan_for(name), found[name], [(source, base, row)])[0]
+                ledger.record(web_identity.STATIC_SERVICE, [web_identity.asset(name, base)], project.pk, scan_for(name))
+                asked.add(name)
+    summary['asked'] = len(asked)
 
 
 # ----------------------------------------------------------------------------- run
@@ -468,6 +530,7 @@ def run_for_scan(scan_id, force=False, dispatch=None):
     many = None if dispatch is not None else lambda project_, chunks: probe_dispatch.version_read_many(project_, chunks, scan=scan, unattended=False)
     if _ask_identity(project, found, lambda name: scan, dispatch, many, summary, asked, force=force):
         found = candidates(scan)  # what the ports just named warrants entries of its own (a Tomcat's release notes, an Exchange build): asked in this pass
+    _ask_static(project, found, lambda name: scan, dispatch, many, summary, asked, force=force)
     send_digest = send_rows = None if dispatch is None else dispatch
     if _digest_ready(project, found, send_digest):
         summary['digest_waiting'] = True  # an edge digest read waits for a contract 8 Sentinel; the host's other reads go ahead
@@ -509,6 +572,7 @@ def run_for_hosts(project, host_names, dispatch=None, priority=1):
     many = None if dispatch is not None else lambda project_, chunks: probe_dispatch.version_read_many(project_, chunks, priority=priority, unattended=True)
     if _ask_identity(project, found, lambda name: found[name]['subs'][0].scan_history, dispatch, many, summary, asked):
         found = candidates_for_hosts(project.pk, host_names, unattended=True)
+    _ask_static(project, found, lambda name: found[name]['subs'][0].scan_history, dispatch, many, summary, asked)
     send_digest = send_rows = None if dispatch is None else dispatch
     if _digest_ready(project, found, send_digest):
         summary['digest_waiting'] = True  # an edge digest read waits for a contract 8 Sentinel; the host's other reads go ahead
@@ -581,7 +645,7 @@ def _ask(project, names, found, scan_for, send, summary, asked, send_digest=None
             chunk = [n for n in chunk if normalize(n) not in banned]  # excluded since the plan was made: not sent
             if not chunk:
                 continue
-            reads, owner = _entries(found, chunk)
+            reads, owner, held = _entries(found, chunk)
             digest = {read_id(name, source, base) for name, source, base in owner.values() if source.task_kind == catalogue.DIGEST_KIND}
             by_rows = {read_id(name, source, base) for name, source, base in owner.values() if source.task_kind == catalogue.ROWS_KIND}
             plain = [item for item in reads if item[1]['id'] not in digest and item[1]['id'] not in by_rows]
@@ -592,6 +656,7 @@ def _ask(project, names, found, scan_for, send, summary, asked, send_digest=None
             wanted_rows = [item for item in reads if item[1]['id'] in by_rows]
             if wanted_rows:
                 rows.update((send_rows or send)(project, wanted_rows) or {})
+            rows = _with_held(rows, owner, held)
             by_host = {}
             for ident, (name, source, base) in owner.items():
                 by_host.setdefault(name, []).append((source, base, rows.get(ident)))
@@ -639,13 +704,16 @@ def expand(readings):
 
 
 def _observation(r, port):
-    from cveFeed import probes
+    from cveFeed import probes, source_versions
     kind = kind_of(r)
     outcome = 'found' if r['version'] else 'hidden'
     evidence = {'confidence': r['confidence'], 'line_only': r['line_only'], 'component': r['component'], 'source': r['source'],
                 'said': r['evidence'], 'version_source': True, **({'cpe': r['cpe']} if r.get('cpe') else {}),
                 **({'bundled': r['bundled']} if isinstance(r.get('bundled'), dict) else {}), **({'on_port': True} if r.get('on_port') else {}),
                 **({'build': r['build']} if r.get('build') else {})}  # a build the version carries (vmware-version's ESXi build)
+    distribution = r.get('distribution') or source_versions.distribution_of(r['evidence']) if r['version'] else ''
+    if distribution:  # "Apache/2.4.41 (Ubuntu)": the version goes with who built it (correlation judges it by that distribution's own fixes)
+        evidence['distribution'] = distribution
     if r.get('release_only') and isinstance(r.get('windows'), dict):
         # the Windows release an NTLM challenge states (cveFeed.windows_builds): the release, never its update revision
         evidence.update(release_only=True, windows=r['windows'])
@@ -668,6 +736,7 @@ def store_readings(sub, probe_id, readings, port=0, now=None):
     project_id = sub.target_domain.project_id
     host = sub.name.lower().rstrip('.')
     now = now or timezone.now()
+    dated = {}
     observations, changed, stored = [], False, 0
     for r in expand(readings):
         if r['kind'] == 'java':
@@ -680,15 +749,22 @@ def store_readings(sub, probe_id, readings, port=0, now=None):
                 stored += 1
             continue
         observations.append(_observation(r, port))
+        if r.get('read_at'):  # worked out from stored text: as old as the text, however often it is read again
+            dated[(observations[-1]['kind'], observations[-1]['product'])] = min(r['read_at'], now)
     if observations:
         stored_rows = list(ProbeObservation.objects.filter(project_id=project_id, host=host, probe=probe_id))
         before = {(o.kind, o.product, o.port): (o.version, (o.evidence or {}).get('range') if isinstance(o.evidence, dict) else None)
                   for o in stored_rows}
+        observations = [{**o, 'observed_at': dated[(o['kind'], o['product'])]} if (o['kind'], o['product']) in dated else o for o in observations]
         probes.record(project_id, sub.target_domain_id, host, probe_id, observations, now=now, existing=stored_rows)
+        states = {(o['kind'], o['product'], o['port']): o['version'] for o in probes.best_of(observations)}
+        moved = [(key[1], held[0]) for key, held in before.items() if held[0] and states.get(key, held[0]) != held[0]]
         stored += len(observations)
         changed = changed or any(before.get((o['kind'], o['product'], o['port'])) != (o['version'], o['evidence'].get('range'))
                                  for o in observations)
         if probes.apply_to_subdomain(sub, observations, tech_links.VERSION_SOURCE):
+            changed = True
+        if moved and tech_links.drop_unstated(sub, moved):
             changed = True
     return stored, changed
 
@@ -709,6 +785,9 @@ def store_answers(project_id, scan, item, answered):
         for answer in answers[:len(source.requests)]:  # the headers of the entry's own answers: what the passive readers read anyway
             if isinstance(answer, dict) and isinstance(answer.get('headers'), dict) and not answer.get('error'):
                 heard += catalogue.from_headers(answer['headers'], url=answer.get('path') or '/')
+        if not web_answers.placed(item['subs'][0], base, bool(row.get('own_port')), source.requests, answers):
+            # nothing says that this port is the one that answered: 80 that sends everyone to 443 is not the server 443 runs. No version is stored from it
+            verdict, heard = {**verdict, 'readings': []}, []
         verdicts.append((source, base, verdict, heard))
     for sub in item['subs']:
         changed = False
@@ -736,10 +815,11 @@ def passive_readings(sub, ports=None):
     ports = _ports(sub) if ports is None else ports
     out = []
     for _address, port in ports:
-        scripts = ((port.extra or {}).get('scripts') or {}) if isinstance(port.extra, dict) else {}
-        text = str(scripts.get('http-headers') or '')[:8000] if isinstance(scripts, dict) else ''
+        text = whole_text.port_scripts(port).get('http-headers') or ''
         if text:
-            out += [(port.number, r) for r in catalogue.from_headers(catalogue.header_lines(text), url=f'port {port.number}')]
+            from cveFeed.source_versions import text_date
+            out += [(port.number, {**r, 'read_at': text_date(port, 'nse:http-headers')})
+                    for r in catalogue.from_headers(whole_text.headers(catalogue.header_lines(text), limit=300), url=f'port {port.number}')]
     if getattr(sub, 'webserver', ''):
         out += [(0, r) for r in catalogue.from_headers({'server': sub.webserver}, url='/')]
     from cveFeed import bundled_components
@@ -759,16 +839,86 @@ def passive_readings(sub, ports=None):
     return unique
 
 
-def _store_derived(sub, probe_id, found, now):
+def _dated(sub, found, now):
+    """``found`` (``[(port, reading)]``) with the date of the text each was worked out from (``read_at``): the one its reader gave, else when the port was last
+    seen; for a reading of no port, when the host row was made (a scan makes a new one). Never the date it is read again."""
+    if not found:
+        return []
+    seen = {}
+    for _address, port in _ports(sub):
+        if port.last_seen and port.last_seen > seen.get(port.number, port.last_seen.min.replace(tzinfo=port.last_seen.tzinfo)):
+            seen[port.number] = port.last_seen
+    host_row = getattr(sub, 'discovered_date', None)
+    return [(port, {**r, 'read_at': r.get('read_at') or (seen.get(port) if port else host_row) or now}) for port, r in found]
+
+
+def _without_superseded(sub, found, now, rows=None):
+    """``found`` (``_dated``) less what a later read of the same port took back: text a port scan stored weeks ago is read again at every pass, and an old
+    page title must not stand beside what the port answers now. A later read that states another version of the same product takes it back at once, one that
+    names the product without a version, or another server, after two weekly rounds (``web_identity.UNSAID_AFTER``). ``rows``: the
+    host's version rows of every other probe, when the caller read them."""
+    from cveFeed import service_records, web_identity
+    from cveFeed.models import ProbeObservation
+    day = web_identity.RETIRE_AFTER
+    old = [(port, r) for port, r in found if port and r['read_at'] < now - day]
+    if not old:
+        return found
+    later = {}
+    if rows is None:
+        rows = ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), port__in={port for port, _r in old},
+                                               kind='version', outcome__in=('found', 'hidden'), observed_at__gt=min(r['read_at'] for _p, r in old)).exclude(
+                                                   probe__in=derived_probes())
+    for row in rows:
+        later.setdefault(row.port, []).append((row, service_records.identify(row.product)))
+
+    def gone(port, r):
+        key, _name, _vendor, _cpe, role = service_records.identify(r['label'])
+        rows = [(row, names) for row, names in later.get(port, ()) if row.observed_at > r['read_at'] + day]
+        same = [row for row, names in rows if names[0] == key]
+        if r['version'] and any(row.version and not service_records._compatible(row.version, r['version']) for row in same):
+            return True
+        answers = [(row, names) for row, names in rows if row.probe == web_identity.PROBE and row.observed_at > r['read_at'] + web_identity.UNSAID_AFTER]
+        if any(names[0] == key for _row, names in answers):
+            return bool(r['version']) and not any(row.version for row in same)
+        return role == 'server' and any(names[4] == 'server' for _row, names in answers)
+    drop = [(port, r) for port, r in old if gone(port, r)]
+    return [item for item in found if not any(item is d or item == d for d in drop)] if drop else found
+
+
+def _as_stored(found, held, now):
+    """Whether ``found`` (``_dated``) is what the rows ``held`` of the probe already say, dates included (``now``: a text of no known date): nothing to write."""
+    from cveFeed import probes
+    readings = [(port, r) for port, own in found for r in expand([own])]
+    if any(r['kind'] == 'java' for _port, r in readings):
+        return False  # kept in a table of its own
+    said = probes.best_of([{**_observation(r, port), 'observed_at': r.get('read_at')} for port, r in readings])
+    rows = {(row.port, row.kind, row.product): row for row in held}
+    if len(said) != len(rows):
+        return False
+    for o in said:
+        row = rows.get((int(o['port'] or 0), o['kind'], o['product']))
+        if row is None or not isinstance(row.evidence, dict):
+            return False
+        ev = {k: v for k, v in row.evidence.items() if k != 'earlier'}
+        if (row.version, row.outcome, ev) != (o['version'], o['outcome'], o['evidence']) or o['observed_at'] not in (row.observed_at, now):
+            return False
+    return True
+
+
+def _store_derived(sub, probe_id, found, now, held=None, later=None):
     """Store ``found`` (``[(port, reading)]``) under ``probe_id`` and drop that probe's rows the host no longer gives. Returns whether a reading
-    is new, changed or gone."""
+    is new, changed or gone. ``held`` (the probe's stored rows of the host) and ``later`` (``_without_superseded``'s rows), when the caller read them for
+    many hosts at once: a host whose rows already say it costs no query."""
     from cveFeed.models import ProbeObservation
     known = getattr(sub, '_derived_probes', None)  # the probes the host has rows of, read for the whole scan (``prefetch_derived``)
     if known is not None and probe_id in derived_probes():  # a probe the prefetch did not read is always read here
         if not found and probe_id not in known:
             return False  # nothing to store and no row of the probe to drop: the answer the read below would give
         known.add(probe_id)  # rows of the probe may exist from here on
-    by_port, kept, changed = {}, set(), False
+    by_port, kept, changed, gone = {}, set(), False, []
+    found = _without_superseded(sub, _dated(sub, found, now), now, rows=later)
+    if held is not None and _as_stored(found, held, now):
+        return False
     for port, r in found:
         by_port.setdefault(port, []).append(r)
     for port, readings in by_port.items():
@@ -777,7 +927,10 @@ def _store_derived(sub, probe_id, found, now):
     for row in ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), probe=probe_id):
         if (row.port, row.kind, row.product) not in kept:
             row.delete()  # derived from what the host shows now: gone when that is gone
+            gone.append((row.product, row.version))
             changed = True
+    from cveFeed import tech_links
+    tech_links.drop_unstated(sub, gone)
     return changed
 
 
@@ -814,8 +967,8 @@ def snmp_readings(sub, ports=None):
     for _address, port in ports:
         if (port.protocol or '') != 'udp' or port.number != SNMP_PORT or port.state != 'open':
             continue
-        scripts = ((port.extra or {}).get('scripts') or {}) if isinstance(port.extra, dict) else {}
-        text = scripts.get('snmp-sysdescr') if isinstance(scripts, dict) else None
+        scripts = whole_text.port_scripts(port)
+        text = scripts.get('snmp-sysdescr')
         if not isinstance(text, str) or not text.strip():
             continue
         info = scripts.get('snmp-info') if isinstance(scripts.get('snmp-info'), str) else ''

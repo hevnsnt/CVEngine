@@ -2,10 +2,12 @@
 entry's reader on a real-shaped answer and on wrong-shaped and catch-all ones, the control path, the gates, what is stored, the exposures, the
 language runtime correlation, search and the host payload."""
 import json
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from django.db.models import F
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
@@ -14,7 +16,7 @@ from agentapi import sentinel_broker as broker
 from agentapi.models import SentinelTask
 from cveFeed import check_coverage, correlation, match_explain, match_policy, setup_flow, threat, triage, version_sources, work_planner
 from cveFeed import version_catalogue as catalogue
-from cveFeed.models import CVEEntry, CVEMatch, HostExclusion, JavaRuntime, ProbeObservation
+from cveFeed.models import CVEEntry, CVEMatch, HostExclusion, JavaRuntime, ProbeObservation, ServiceRun
 from startScan.models import IpAddress, Port, Technology, Vulnerability
 from tests.fake_scanner import FakeScanner, assert_ran_nowhere_locally, fixture
 from tests.test_route_auth import RouteFixture
@@ -391,7 +393,7 @@ class WiringTests(SimpleTestCase):
                                                       'headers': {'set-cookie': 'sid=1', 'server': 'nginx'}}]}], 'touched': [], 'refused': []}
         got = probe_results.clean_version_read(hostile)['reads'][0]['answers'][0]
         self.assertNotIn('body', got)
-        self.assertEqual(len(got['json']['version']), 200)
+        self.assertEqual(got['json']['version'], '')  # as long as the limit: cut, so its last word is no version
         self.assertNotIn('a b', got['json'])
         self.assertEqual(got['headers'], {'server': 'nginx'})
         target = json.loads((Path(__file__).with_name('fixtures') / 'sentinel_targets' / 'version_read.json').read_text())
@@ -402,12 +404,13 @@ class WiringTests(SimpleTestCase):
         self.assertIn('grafana.example.com', names)
 
 
-def responder(tasks, answer_for):
-    """A fake Sentinel's ``version_read`` answer: ``answer_for(entry, request)`` gives each request's answer."""
+def responder(tasks, answer_for, own_port=True):
+    """A fake Sentinel's ``version_read`` answer: ``answer_for(entry, request)`` gives each request's answer. ``own_port`` False: a Sentinel built before it
+    said that it stays on the port it asks."""
     def answer(task):
         tasks.append(task)
         return {'outcome': 'done', 'reads': [{'id': e['id'], 'answers': [{'path': r['path'], **answer_for(e, r)} for r in e['requests']]}
-                                             for e in task['target']['reads']], 'touched': [], 'refused': []}
+                                             for e in task['target']['reads']], 'touched': [], 'refused': [], **({'own_port': True} if own_port else {})}
     return answer
 
 
@@ -562,6 +565,10 @@ class ReadTests(VersionFixture, TestCase):
         answer = {'status': 401, 'content_type': 'text/plain', 'headers': SHAREPOINT_HEADERS}
         with self.sentinel({'/': answer}):
             self.assertEqual(version_sources.run_for_scan(scan.id)['asked'], 1)
+            self.assertFalse([e for e in product_reads(*self.vtasks) if '|vsrc|sharepoint|' in e['id']])  # the web identity read asked the front page today: this entry waits a day
+            ServiceRun.objects.update(finished_at=F('finished_at') - timedelta(days=2))
+            ProbeObservation.objects.update(observed_at=F('observed_at') - timedelta(days=2))
+            version_sources.run_for_scan(scan.id)
         entry = next(e for e in product_reads(*self.vtasks) if '|vsrc|sharepoint|' in e['id'])
         self.assertEqual(entry['requests'][0]['headers'][0], 'microsoftsharepointteamservices')
         row = ProbeObservation.objects.get(host='app.rt.test', probe='vsrc:sharepoint', kind='version')

@@ -1712,7 +1712,7 @@ def run_upgrade_backfills():
     another one holding the claim returns; that one queues the rest. Returns the outcome."""
     from cveFeed import upgrade_backfills
     result = upgrade_backfills.run_next()
-    if result['state'] in ('done', 'failed', 'given_up') and result['remaining']:
+    if result['state'] in ('done', 'failed', 'partial', 'given_up') and result['remaining']:
         # a failure waits before the next try (it is tried again after the others, at most MAX_ATTEMPTS times)
         run_upgrade_backfills.apply_async(countdown=600 if result['state'] == 'failed' else 5)
     return result

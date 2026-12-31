@@ -208,17 +208,17 @@ class SpanMatchTests(VersionFixture, TestCase):
         self.cve('CVE-2099-0001', introduced='9.0')                          # every release from 9.0, no fix: all of it
         self.cve('CVE-2099-0002', kev=True, introduced='9.0', fixed='9.5.2')  # none of it
         self.cve('CVE-2099-0003', kev=True, introduced='9.0', fixed='13.4')   # part of it: the exact version decides
-        self.cve('CVE-2099-0004', introduced='9.0', fixed='13.4')             # part of it, and neither exploited nor critical: a lead
+        self.cve('CVE-2099-0004', introduced='9.0', fixed='13.4')             # part of it, and neither exploited nor critical: kept the same way
         cves = list(CVEEntry.objects.filter(cve_id__startswith='CVE-2099-'))
         index, by_id = correlation.build_product_index(cves), {c.id: c for c in cves}
         leads = {}
         rows = correlation.collect_subdomain_matches(scan.subdomain_set.get(), index, by_id, leads=leads)
         got = {by_id[r['cve_entry_id']].cve_id: r for r in rows}
-        self.assertEqual(sorted(got), ['CVE-2099-0001', 'CVE-2099-0003'])
+        self.assertEqual(sorted(got), ['CVE-2099-0001', 'CVE-2099-0003', 'CVE-2099-0004'])
         self.assertEqual((got['CVE-2099-0001']['version_in_range'], got['CVE-2099-0001']['matched_version']), (True, '9.6.0 or later'))
-        partly = got['CVE-2099-0003']
-        self.assertIsNone(partly['version_in_range'])
-        self.assertTrue(partly['evidence']['range_read'])
+        partly = got['CVE-2099-0004']
+        self.assertEqual((partly['version_in_range'], partly['confidence']), (None, 0.4))
+        self.assertTrue(partly['evidence']['range_read'] and got['CVE-2099-0003']['evidence']['range_read'])
         self.assertIn('CVE-2099-0004', {by_id[pk].cve_id for pk in leads})
         from cveFeed import match_policy
         self.assertTrue(match_policy.is_version_unknown(partly['evidence'], None))

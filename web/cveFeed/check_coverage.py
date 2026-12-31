@@ -974,7 +974,7 @@ CHECKS = (
     Check('java-runtime', 'Java runtime reads (actuator, Jolokia, status pages, JDWP; on a Sentinel)', plan_java,
           kinds=('java-runtime', 'java-runtime-failed'), stages=('java_runtime',), ttl_kind='java-runtime'),
     Check('version-sources', 'Version source reads (product version endpoints, platform APIs, metrics; on a Sentinel)', plan_versions,
-          kinds=('version-source', 'version-source-failed', 'web-identity', 'web-identity-failed'), stages=('version_sources',), ttl_kind='version-source'),
+          kinds=('version-source', 'version-source-failed', 'web-identity', 'web-identity-failed', 'web-static'), stages=('version_sources',), ttl_kind='version-source'),
     Check('db-exposure', 'Unauthenticated database check', plan_db_exposure, stages=('db_exposure_scan',)),
     Check('nuclei-tech', 'Nuclei technology pass', plan_nuclei_tech, kinds=('nuclei-light',), stages=('nuclei_light_scan',)),
     Check('nuclei-netdetect', 'Nuclei network service detection (non-web ports, on a Sentinel)', plan_netdetect, kinds=NETDETECT_KINDS,

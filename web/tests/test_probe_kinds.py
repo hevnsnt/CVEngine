@@ -35,7 +35,7 @@ HOST = 'www.example.test'
 
 def nginx_found(task):
     """A Sentinel's answer to every planned probe of ``task``: nginx 1.24.0 from its error page."""
-    return {'outcome': 'done', 'touched': [p['host'] for p in task['target']['probes']], 'refused': [],
+    return {'outcome': 'done', 'own_port': True, 'touched': [p['host'] for p in task['target']['probes']], 'refused': [],
             'probes': [{'id': p['id'], 'observations': [{'kind': 'version', 'product': 'nginx', 'version': '1.24.0', 'variant': '', 'outcome': 'found',
                                                          'confidence': 0.9, 'source': 'page:error', 'port': 0, 'url': '/', 'evidence': {}}]}
                        for p in task['target']['probes']]}

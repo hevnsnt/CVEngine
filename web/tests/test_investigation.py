@@ -311,7 +311,7 @@ class ValidationIntegrationTests(ContextFixture, TestCase):
         self.sub.technologies.add(Technology.objects.create(name='nginx'))
         check = next(c for c in validation.plan_checks(self.subject(), 'sig', ('', 'x'))[0] if c['kind'] == 'fact_probe')
         def nginx(task):  # the Sentinel's answer: what it read from the error page (the reading itself is the Sentinel's, cvengine_scanner.probes)
-            return {'outcome': 'done', 'touched': ['www.rt.test'], 'refused': [], 'probes': [
+            return {'outcome': 'done', 'own_port': True, 'touched': ['www.rt.test'], 'refused': [], 'probes': [
                 {'id': p['id'], 'observations': [{'kind': 'version', 'product': 'nginx', 'version': '1.24.0', 'variant': '', 'outcome': 'found', 'confidence': 0.9,
                                                   'source': 'body:error-page', 'port': 0, 'url': '/', 'evidence': {}}]} for p in task['target']['probes']]}
         LocalFallback('none').apply(self)

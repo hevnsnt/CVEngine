@@ -9,6 +9,8 @@ this install has not finished, one per run, in the order listed, and records eac
 * Each backfill is idempotent (running it again finds nothing to change), so a run cut short by a restart is simply run again.
 * A backfill that fails is tried again at the next run, at most ``MAX_ATTEMPTS`` times; after that it is recorded as given up, with an
   error line in the activity feed, so a backfill that cannot succeed never loops.
+* A backfill that keeps its place (``backfill_port_texts``) stops before the task's time limit with ``Unfinished``: that is no failure, and the
+  next run, queued at once, goes on where it stopped.
 * Every outcome is a line in the activity feed (and the log), with the command's own summary.
 * ``CVENGINE_AUTO_BACKFILLS=0`` turns it off (the commands still work by hand).
 
@@ -18,6 +20,8 @@ import io
 import logging
 import os
 import socket
+
+from django.core.management.base import CommandError
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +83,10 @@ DONE_PREFIX = 'bf:'      # BackgroundCursor lane present once the backfill finis
 ATTEMPT_PREFIX = 'bfa:'  # BackgroundCursor lane whose last_pk counts the failed attempts
 
 
+class Unfinished(CommandError):
+    """A backfill stopped at its own time budget with its place kept (``BackgroundCursor``): run it again to go on."""
+
+
 def enabled():
     return os.environ.get('CVENGINE_AUTO_BACKFILLS', '1').strip().lower() not in ('0', 'false', 'no', 'off')
 
@@ -102,7 +110,8 @@ def _summary(text):
 
 
 def run_one(name, call=None):
-    """Apply one backfill and record the outcome. Returns ``'done'``, ``'failed'`` (tried again later) or ``'given_up'``."""
+    """Apply one backfill and record the outcome. Returns ``'done'``, ``'failed'`` (tried again later), ``'partial'`` (stopped at its
+    time budget, goes on at the next run) or ``'given_up'``."""
     from django.core.management import call_command
     from cveFeed import activity
     from cveFeed.models import BackgroundCursor
@@ -110,6 +119,9 @@ def run_one(name, call=None):
     out = io.StringIO()
     try:
         call(name, apply=True, stdout=out, stderr=out)
+    except Unfinished as exc:
+        activity.log('run_check', f'Update step {name}: {exc}')
+        return 'partial'
     except Exception as exc:  # noqa: BLE001 - one backfill's failure must not stop the others or the worker
         logger.exception('upgrade backfill %s failed', name)
         attempts, _ = BackgroundCursor.objects.get_or_create(lane=_lane(ATTEMPT_PREFIX, name))

@@ -28,17 +28,19 @@ TITLES = _table((
     (r'^Welcome to nginx!$', 'nginx', None), (r'^(?:Welcome to nginx on |Test Page for the Nginx HTTP Server on )', 'nginx', None),
     (r'^Welcome to OpenResty!$', 'OpenResty', None), (r'^Welcome to tengine!$', 'Tengine', None),
     (r'^Apache2 (?:Ubuntu|Debian) Default Page: It works$', 'Apache HTTP Server', None),
-    (r'^(?:Test Page for the Apache HTTP Server|Apache HTTP Server Test Page|HTTP Server Test Page powered by)', 'Apache HTTP Server', None),
+    # never "HTTP Server Test Page powered by": the Red Hat family's test page is one file that its nginx package serves too
+    # (/usr/share/testpage/index.html)
+    (r'^(?:Test Page for the Apache HTTP Server|Apache HTTP Server Test Page)', 'Apache HTTP Server', None),
     (r'^Caddy works!$', 'Caddy', None), (rf'^Plesk (?:Obsidian|Onyx) {_V}$', 'Plesk', 1), (r'^Plesk (?:Obsidian|Onyx)$', 'Plesk', None),
-    (r'^(?:cPanel|WHM|Webmail) Login$', 'cPanel', None),
+    (r'^(?:cPanel|WHM) Login$', 'cPanel', None),
     # applications
-    (r'^JFrog$', 'Artifactory', None), (r'^Grafana$', 'Grafana', None), (r'^(?:Kibana|Elastic)$', 'Kibana', None),
+    (r'^JFrog$', 'Artifactory', None), (r'^Grafana$', 'Grafana', None), (r'^Kibana$', 'Kibana', None),
     (r'^(?:Sign in \[Jenkins\]|Sign in - Jenkins|Dashboard \[Jenkins\]|Dashboard - Jenkins)$', 'Jenkins', None),
     (r'^Sign in \u00b7 GitLab$', 'GitLab', None), (r'^(?:Sonatype )?Nexus Repository(?: Manager)?$', 'Nexus Repository Manager', None),
     (r'^SonarQube$', 'SonarQube', None), (r'^(?:Log [Ii]n|Dashboard) - Confluence$', 'Confluence', None),
     (r'^(?:Log in|System Dashboard) - J(?:ira|IRA)$', 'Jira', None), (r'^Log in - Bitbucket$', 'Bitbucket', None),
-    (r'^(?:Sign in to|Welcome to) Keycloak$', 'Keycloak', None), (r'^Vault$', 'Vault', None), (r'^Consul(?: by HashiCorp)?$', 'Consul', None),
-    (r'^Portainer$', 'Portainer', None), (r'^Harbor$', 'Harbor', None), (r'^Argo CD$', 'Argo CD', None), (r'^Rancher$', 'Rancher', None),
+    (r'^(?:Sign in to|Welcome to) Keycloak$', 'Keycloak', None), (r'^Consul by HashiCorp$', 'Consul', None),
+    (r'^Portainer$', 'Portainer', None), (r'^Argo CD$', 'Argo CD', None),
     (r'^RabbitMQ Management$', 'RabbitMQ', None), (r'^MinIO (?:Console|Browser)$', 'MinIO', None), (r'^phpMyAdmin$', 'phpMyAdmin', None),
     (r'^Prometheus Time Series Collection and Processing Server$', 'Prometheus', None), (r'^Alertmanager$', 'Alertmanager', None),
     (r'^Solr Admin$', 'Apache Solr', None), (r'^Apache ActiveMQ$', 'Apache ActiveMQ', None), (r'^(?:Sign In - |Sign In )?Airflow$', 'Apache Airflow', None),
@@ -93,7 +95,18 @@ NGINX_ETAG = re.compile(r'^(?:W/)?"([0-9a-f]{8})-([0-9a-f]{1,8})"$')
 APACHE_ETAG = re.compile(r'^(?:W/)?"(?:[0-9a-f]{1,10}-)?[0-9a-f]{1,8}-[456][0-9a-f]{12}(?:-gzip)?"$')
 IIS_ETAG = re.compile(r'^(?:W/)?"[0-9a-f]{12,16}:0"$')
 _NO_TITLE = re.compile(r"^(?:Site doesn't have a title|Did not follow redirect|Requested resource was)")
-_TITLE_TAG = re.compile(r'<title\b[^<>]{0,200}>([^<]{1,300})', re.I)
+_TITLE_TAG = re.compile(r'<title\b[^<>]{0,200}>([^<]{1,300})<', re.I)  # closed: a title the read limit cut is no title
+
+# Titles that are also words or company names: a second sign in the markup must say the same, and without it they name nothing.
+# (title, what the product's own page also holds, product)
+TITLES_WITH_A_SIGN = tuple((re.compile(title), re.compile(sign), product) for title, sign, product in (
+    (r'^Vault$', r'name="vault/config/environment"', 'Vault'),                 # the Ember configuration tag of its UI
+    (r'^Consul$', r'name="consul-ui/config/environment"', 'Consul'),
+    (r'^Harbor$', r'<harbor-app\b', 'Harbor'),                                 # the root element of its portal
+    (r'^Rancher$', r'/dashboard/_nuxt/|name="ui/config/environment"', 'Rancher'),
+    (r'^Elastic$', r'<kbn-injected-metadata\b', 'Kibana'),                     # core/server/rendering: every Kibana page carries it
+    (r'^Webmail Login$', r'/cPanel_magic_revision_', 'cPanel'),
+))
 MANUAL_LINE = re.compile(r'<title>Apache HTTP Server Version (\d\.\d) Documentation')
 
 
@@ -120,9 +133,15 @@ def clean_title(text):
     return re.sub(r'[ \t\r\n]+', ' ', html.unescape(str(text or ''))).strip()[:300]
 
 
-def title_readings(title, source, url='/'):
-    """What a page title names."""
+def title_readings(title, source, url='/', page=''):
+    """What a page title names. ``page`` is the markup it was read from, where there is any: a title that is an ordinary word names its product only with a
+    second sign there (``TITLES_WITH_A_SIGN``)."""
+    from cveFeed import identity_readings
     title = clean_title(title)
+    for pattern, sign, product in TITLES_WITH_A_SIGN if page else ():
+        if pattern.match(title) and sign.search(page):
+            got = identity_readings.reading(product, source, evidence=f'title: {title}, and the markup of {product}', url=url)
+            return [got] if got else []
     return _first(TITLES, title, source, f'title: {title}', url) if title else []
 
 

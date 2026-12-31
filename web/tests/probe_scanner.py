@@ -14,7 +14,7 @@ def result(task, get):
             rows.append({'id': planned['id'], 'observations': [], 'error': type(exc).__name__})
             continue
         rows.append({'id': planned['id'], 'observations': found})
-    return {'outcome': 'done', 'probes': rows, 'touched': [planned['host'] for planned in task['target']['probes']], 'refused': []}
+    return {'outcome': 'done', 'own_port': True, 'probes': rows, 'touched': [planned['host'] for planned in task['target']['probes']], 'refused': []}
 
 
 def not_found(url):

@@ -1737,6 +1737,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
         links.update(other_links.get(other.pk) or {})
     links.update((shared['links'] if shared and 'links' in shared else _technology_links([sub.pk])).get(sub.pk) or {})
     http, hosting_info, details = _host_record(sub, ips, techs, root, links)
+    from cveFeed import service_records
     records = _service_records(sub, ips, links, root, shared)
     on_ip = (shared or {}).get('names_on_ip', {})
     countries = (shared or {}).get('countries', {})
@@ -1806,8 +1807,9 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
                      'cut_notes': [result_cuts.words(c) for c in result_cuts.clean(((e['ip'].fingerprint or {}).get('result_cuts') or {}).get('nmap'))],
                      'ports': [
                 {'number': p.number, 'service': p.service_name, 'protocol': p.protocol, 'product': p.product,
-                 'version': p.version, 'cpe': p.cpe, 'os': p.os_guess, 'banner': (p.banner or '')[:500], 'tunnel': (p.extra or {}).get('tunnel') or '',
-                 'info': p.service_extra or '', 'scripts': {k: str(v)[:800] for k, v in list(((p.extra or {}).get('scripts') or {}).items())[:12]},
+                 'version': p.version, 'cpe': p.cpe, 'os': p.os_guess, 'banner': service_records.without_cookies((p.banner or '')[:500]),
+                 'tunnel': (p.extra or {}).get('tunnel') or '', 'info': p.service_extra or '',
+                 'scripts': {k: service_records.without_cookies(str(v)[:800]) for k, v in list(((p.extra or {}).get('scripts') or {}).items())[:12]},
                  'db': (p.extra or {}).get('db') or None,
                  # the distribution package build the banner names (cveFeed.distro): the release, the source package and its exact build
                  'distro': _port_distro_field(p),
@@ -2077,7 +2079,8 @@ def _service_records(sub, ips, links, root, shared):
     routes = ((shared or {}).get('root_rows') or {}).get(key) or ([root] if root else [])
     try:
         return service_records.for_host(sub, [e['ip'] for e in ips.values()], ((shared or {}).get('probes') or {}).get(key) or (), routes,
-                                        [{'name': name, **info} for name, info in (links or {}).items()], service_records._fronted(sub))
+                                        [{'name': name, **info} for name, info in (links or {}).items()], service_records._fronted(sub),
+                                        read_at=((shared or {}).get('asked') or {}).get(key))
     except Exception:  # noqa: BLE001 - the port rows below still say what the port scan read
         logger.exception('service records of host %s', sub.pk)
         return {}
@@ -2201,7 +2204,7 @@ def _shared_for(project, subs):
     versions = version_sources.readings_for(_pids_of(project, subs), {s.name.lower() for s in subs})  # what its version sources state (one query)
     from agentapi import dns_crosscheck
     unconfirmed = dns_crosscheck.held_for(_pids_of(project, subs), {s.name for s in subs})  # DNS answers one source gave that are not on the host yet (one query)
-    from cveFeed import service_features
+    from cveFeed import service_features, service_records
     features = service_features.readings_for(_pids_of(project, subs), {s.name.lower() for s in subs})  # HTTP/2 and later features per port (one query)
     link_cpes, links = {}, _technology_links([s.pk for s in subs])  # where each technology came from (cveFeed.tech_links), one query
     for sub_id, by_name in links.items():
@@ -2210,7 +2213,7 @@ def _shared_for(project, subs):
                 link_cpes.setdefault(sub_id, []).append((name, info['version'], info['cpe']))
     return {'names_on_ip': names, 'countries': countries, 'archive': archive, 'rdp_shots': rdp_shots, 'shots': shots, 'legacy_shots': legacy_shots,
             'probes': probe_rows, 'vhosts': vhosts, 'java': java, 'versions': versions, 'unconfirmed': unconfirmed, 'link_cpes': link_cpes,
-            'links': links, 'features': features}
+            'links': links, 'features': features, 'asked': service_records.last_asked(_pids_of(project, subs), {s.name.lower() for s in subs})}
 
 
 def _technology_links(sub_ids):

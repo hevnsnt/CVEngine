@@ -58,6 +58,7 @@ class NmapRecordTests(TestCase):
 		extra = dict(ssh.extra)
 		distro_reading = extra.pop('distro', {})  # the distro reading of the banner (distro.parse_distro), kept beside the nmap fields
 		self.assertAlmostEqual(extra.pop('asked'), timezone.now().timestamp(), delta=600)  # when a service probe last asked the port
+		self.assertEqual(set(extra.pop('text_at')), {'product'})  # when the scan read the product line (source_versions.text_date)
 		self.assertEqual(extra, {'cpes': ['cpe:/a:openbsd:openssh:8.9p1', 'cpe:/o:canonical:ubuntu_linux:22.04'], 'ostype': 'Linux', 'method': 'probed'})
 		self.assertEqual((distro_reading.get('package'), distro_reading.get('codename')), ('openssh', 'jammy'))
 		self.assertEqual((ssh.distro, ssh.distro_release, ssh.service_extra), ('ubuntu', '22.04', 'Ubuntu Linux; protocol 2.0'))
