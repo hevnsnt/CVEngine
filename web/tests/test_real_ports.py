@@ -178,7 +178,6 @@ class TargetTests(Fixture):
         every = {(s.name, p.number) for s in Subdomain.objects.all() for ip in s.ip_addresses.all() for p in ip.ports.all()}
         names, ips, ports = nuclei_scan.scan_targets(self.scan)
         before, after = len(nuclei_scan.build_targets(names, ips, every)), len(nuclei_scan.build_targets(names, ips, ports))
-        print(f'nuclei targets before {before}, after {after}')
         self.assertEqual((before, after), (16 + 6 * 562 + 62, 16 + 62))
 
 

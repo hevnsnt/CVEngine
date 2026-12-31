@@ -93,7 +93,7 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
     if judge:  # an address that accepts everything has new ports, or one of them is proven now (cveFeed.port_flood)
         try:
             port_trim.settle(judge)
-        except DatabaseError:  # the inventory is stored, and every reader applies the rule itself until the next report settles it
+        except Exception:  # noqa: BLE001 - the inventory is stored, and every reader applies the rule itself until the next report settles it
             logger.exception('could not settle the ports of %d address(es)', len(judge))
     return {'ports': ports_written, 'hosts_with_os': hosts_with_os}
 

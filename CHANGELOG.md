@@ -6,6 +6,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **Ports that are not services are no longer scanned, counted or shown as services.** A cloud load balancer or a firewall can accept a connection on every port, and each of those ports was a separate nuclei target and an open port in every total. On such an address only ports something was read from (a banner, a product, a certificate, an HTTP answer, a service nmap named from an answer) now count, everywhere: scans, Services, search, score, reports, API and MCP. The host page says it in one line, for example "This address accepts connections on every port, 2 real services found", with the raw count. A real server with many services keeps them all, and a quiet port on an ordinary host stays listed and scanned. An upgrade step sorts the stored ports and closes the findings that rested on such a port alone. A full port scan whose list was cut no longer marks the services above the cut as closed.
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).
 - **The invitation page works in Firefox.** Choosing a password from an invitation or reset email failed with "Could not verify this request" in Firefox, because the page told the browser to send no origin with its form.
 

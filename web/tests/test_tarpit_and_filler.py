@@ -69,7 +69,8 @@ class FullSweepTarpitTests(FullScanBase):
         self.assertTrue(out['port_list_truncated'])
         self.assertEqual((ip.full_scan_failures, ip.full_scan_retry_at), (0, None))
         self.assertIsNotNone(ip.full_scanned_at)
-        self.assertEqual(ip.ports.filter(state='open').count(), 100)
+        self.assertEqual(ip.ports.filter(state='unproven').count(), 100)  # kept, and none of them is a service (cveFeed.port_flood)
+        self.assertEqual(ip.ports.filter(state='open').count(), 0)
         self.assertEqual(fingerprinted, [])  # a tarpit's ports are not looked into one by one
         line = AgentActivity.objects.filter(kind='run_check').order_by('-id').first()
         self.assertEqual(line.status, 'done')
