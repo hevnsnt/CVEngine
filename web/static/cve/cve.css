@@ -937,7 +937,7 @@ pre.mono{margin:0 0 var(--s-2);padding:var(--s-2) var(--s-3);background:var(--in
 /* what the project's services say of themselves, above the Hosts rows: two lines while it is closed, so a longer count never takes a row away; open, all of it */
 .service-measure>summary{display:flex;gap:var(--s-2);cursor:pointer;list-style:none}
 .service-measure>summary::-webkit-details-marker{display:none}
-.service-measure>summary::before{content:"";flex:none;width:6px;height:6px;margin-top:5px;border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(-45deg)}
+.service-measure>summary::before{content:"";flex:none;width:6px;height:6px;margin-top:var(--s-1);border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);transform:rotate(-45deg)}
 .service-measure[open]>summary::before{transform:rotate(45deg)}
 .service-measure:not([open])>summary>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .split>.split-list .host-row .host-why{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}  /* a description is one line in the list; the pane has all of it */
