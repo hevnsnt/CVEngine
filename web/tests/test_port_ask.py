@@ -60,6 +60,7 @@ class LifeBase(AskBase):
     def ask_all(self):
         runs = 0
         while port_ask.run()['batches']:
+            self.fake.heartbeat()  # a Sentinel that works reports in: how long the runs take on a slow machine does not make it offline
             runs += 1
             self.assertLess(runs, 50)
         return runs

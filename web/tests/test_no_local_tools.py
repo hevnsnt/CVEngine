@@ -151,6 +151,7 @@ ALLOWED = {
         'cveFeed/discovery.py',
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
         'cveFeed/fullscan.py',
+        'cveFeed/held_templates.py',  # names the templates a pass must leave out and the tags it sends instead; it starts nothing
         'cveFeed/internal_scan.py',
         'cveFeed/js_libraries.py',  # 1.3.3 JS library evidence (develop): a docstring naming evidence sources, runs nothing
         'cveFeed/ledger.py',

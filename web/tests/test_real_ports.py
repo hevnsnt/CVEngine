@@ -7,6 +7,7 @@ from urllib.parse import urlencode
 
 from django.contrib.auth.models import User
 from django.core.management import call_command
+from django.db import connection
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
@@ -108,6 +109,15 @@ class RuleTests(SimpleTestCase):
 
 class Fixture(TestCase):
     ASKED = False  # whether a service probe asked the 64 nameless ports of the front end
+
+    @classmethod
+    def tearDownClass(cls):
+        """Some of these tests store hundreds of thousands of ports. Rolled back, the dead rows stay in the tables, and every read of the test classes that
+        follow in the same database goes over them: one test that takes a second took four minutes on CI, longer than its fake Sentinel counts as live."""
+        super().tearDownClass()
+        tables = [model._meta.db_table for model in (Port, IpAddress, IpAddress.ports.through, Subdomain, Subdomain.ip_addresses.through)]
+        with connection.cursor() as cursor:
+            cursor.execute('VACUUM ' + ', '.join(f'"{table}"' for table in tables))
 
     def setUp(self):
         now = timezone.now()
