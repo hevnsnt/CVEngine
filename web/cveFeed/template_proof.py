@@ -5,7 +5,7 @@ is there, never that it is affected. A hit is proof only when it is KNOWN that n
 
 * ``rule_reason``: a strict rule over the template's own requests and matchers. The request asks the server for something only the flaw gives (a system
   file, the output of a command, a digest or a product it has to work out), and EVERY way to match needs that very answer in the response.
-* the reviewed list (``data/template_proof.json``): what a person read in the template, with the reason in one sentence, for the templates the rule cannot
+* the reviewed list (``data/template_proof.json``): what a review of the template text found, with the reason in one sentence, for the templates the rule cannot
   judge. It names both sides. An entry holds only for the exact text that was read (its sha256): a template that upstream changed is not known any more.
   ``must`` is a stricter mark the stored response has to hold, for a template whose own matchers are too loose.
 

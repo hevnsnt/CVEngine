@@ -524,7 +524,7 @@ class QueryCountTests(Seeded):
 			cold, warm = run('projects/sa/situations', page_size=2), run('projects/sa/situations', page_size=2)
 			# 2 inventory queries, one pass over the 4 sources, the AI reviewer's demotions, the proofs of the proven items, and one read of the current scan ids
 			# (cveFeed.current_scans) shared by every statement of the snapshot; a list page reads no items of its own (the ranking carries them)
-			self.assertEqual(cold - warm, 10, 'the second request must not rank again (2 inventory queries, 4 sources, demotions, proofs, current scans, criticality)')
+			self.assertEqual(cold - warm, 11, 'the second request must not rank again (2 inventory queries, 4 sources, demotions, proofs, what the proof rule says of the confirmed ones, current scans, criticality)')
 			detail = run('projects/sa/situations/proven.sa.test')
 			# the same ranking, then only that host's items: one windowed query per source, the demotions, the proofs, the current scans and the project names
 			self.assertLessEqual(detail, warm + 8, 'the detail of a host reads the same ranking and then only that host')

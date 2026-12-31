@@ -3,7 +3,7 @@
 
     python3 scripts/refresh_template_proof.py --library PATH_OF_THE_SCANNER_LIBRARY --templates PATH_OF_A_NUCLEI_TEMPLATES_CHECKOUT [--accept-changed]
 
-The verdicts come from the strict rule (cveFeed.template_proof.rule_reason) and from what a person wrote in web/cveFeed/data/template_proof_reviews.json. A
+The verdicts come from the strict rule (cveFeed.template_proof.rule_reason) and from what a review of the text wrote in web/cveFeed/data/template_proof_reviews.json. A
 review holds for the text it was written for: when a new release changed that text the review is left out and named, until someone read the new text and
 ran this with --accept-changed. A text that is missing, or that is not the one the template index records, is never proof. Reads files only.
 ``--templates`` may also be a JSON file that maps each path to its text.

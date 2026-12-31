@@ -452,3 +452,6 @@ class WholePathTests(Work):
             ids = set(CVEMatch.objects.filter(proof.facet_q(name)).values_list('pk', flat=True))
             badge = {m.pk for m in CVEMatch.objects.all() if {'proven': 'proven', 'ruled_out': 'ruled_out'}.get(self.decide(m, CHECK)['state'], 'might_be_affected') == name}
             self.assertEqual(ids, badge, name)
+            known = proof.known(CVEMatch.objects.all())  # what a whole list reads once
+            self.assertEqual(set(CVEMatch.objects.filter(proof.facet_q(name, known=known)).values_list('pk', flat=True)), badge, name)
+        self.assertEqual(set(known.shown), {m.pk for m in CVEMatch.objects.all() if proof.facet_of(m) == 'proven'})

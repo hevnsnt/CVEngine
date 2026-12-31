@@ -549,13 +549,17 @@ def _ranking_values(kind, qs, disputed):
         qs = qs.annotate(priority_ransom=Case(When(cve_entry__intel__kev__cisa_kev__ransomware=True, then=Value(True)), default=Value(False),
                                               output_field=BooleanField()),
                          priority_platform=Case(When(evidence__no_update_listed=True, then=Value(True)), default=Value(False),
-                                                output_field=BooleanField()),
-                         shown=_flag(match_proven_q()))
-        fields += ['shown', 'priority_ransom', 'priority_platform']
+                                                output_field=BooleanField()))
+        fields += ['pk', 'template_result', 'priority_ransom', 'priority_platform']
     if kind == 'vulnerability':
         qs = qs.annotate(observed=_flag(_vuln_observed_q()), exposed=_flag(_exposure_q()))
         fields += ['observed', 'exposed']
     rows = list(qs.values(*fields))
+    if kind == 'match':  # the proof rule is asked for the few rows a check confirmed, not once per row of the inventory (``match_proven_q``)
+        from cveFeed import proof
+        shown = proof.shown_among([r['pk'] for r in rows if r['template_result'] == 'vulnerable' or r['triage__validation_status'] == VALIDATION_HIT])
+        for r in rows:
+            r['shown'] = r['pk'] in shown
     disputed = set(disputed)
     for r in rows:
         r['tier'] = tier_of(r, disputed)
