@@ -39,12 +39,14 @@ class LastResortBase(PolicyBase):
 
     def builtin(self, **kwargs):
         kwargs.setdefault('kinds', ['nmap', 'naabu', 'openvas', 'path_probe', 'nuclei_validate', 'route_probe_signed'])
+        kwargs.setdefault('safe_tools', True)  # OpenVAS work needs the switches of the risky checks
         self.fake = FakeScanner(**kwargs).start_for(self)
         return self.fake
 
     def outside(self, **kwargs):
         kwargs.setdefault('kinds', ['nmap', 'naabu', 'openvas'])
         kwargs.setdefault('external', True)
+        kwargs.setdefault('safe_tools', True)
         self.ext = FakeScanner(**kwargs).start_for(self)
         return self.ext
 

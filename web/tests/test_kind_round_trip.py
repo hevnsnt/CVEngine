@@ -68,8 +68,8 @@ class EveryKindRoundTrip(World):
         self.addCleanup(switched_on.stop)
         exclusions._bump() if hasattr(exclusions, '_bump') else None
         builtin_kinds = [k for k in contract.KINDS if k not in BUILTIN_DENIED]
-        self.fake = FakeScanner(kinds=builtin_kinds, responders={k: self.streamed for k in contract.STREAMED}).start_for(self)
-        self.outside = FakeScanner(kinds=sorted(BUILTIN_DENIED), external=True, scope={'projects': [self.project.slug]}).start_for(self)
+        self.fake = FakeScanner(safe_tools=True, kinds=builtin_kinds, responders={k: self.streamed for k in contract.STREAMED}).start_for(self)
+        self.outside = FakeScanner(safe_tools=True, kinds=sorted(BUILTIN_DENIED), external=True, scope={'projects': [self.project.slug]}).start_for(self)
 
     def streamed(self, task):
         """A streamed kind posts its batches while it runs, then the result that closes it names how many it sent."""

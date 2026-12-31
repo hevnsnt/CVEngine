@@ -13,7 +13,7 @@ from cveFeed import discovery, ledger, nuclei_scan, performance_review, port_sta
 from cveFeed.models import AgentActivity, BackgroundCursor, ServiceRun
 from cvengine import resources
 from startScan.models import ScanActivity, ScanHistory, Subdomain, Technology
-from tests.fake_scanner import assert_ran_nowhere_locally
+from tests.fake_scanner import assert_ran_nowhere_locally, safe_info
 from tests.test_route_auth import RouteFixture
 from tests.test_sentinel_dispatch import DispatchBase
 from tests.test_udp_scan import UdpBase

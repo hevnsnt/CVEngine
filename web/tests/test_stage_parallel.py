@@ -20,6 +20,7 @@ from agentapi.models import Agent, SentinelTask
 from cveFeed import nuclei_scan
 from cvengine import resources
 from startScan.models import ScanHistory, Subdomain
+from tests.fake_scanner import safe_info
 from tests.test_sentinel_dispatch import DispatchBase
 
 ACTIVE = ('queued', 'claimed', 'running')

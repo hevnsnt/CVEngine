@@ -83,7 +83,7 @@ class LoadTests(TestCase):
         for slots in (3, 5):
             token, _raw = create_token(user, f'load-{slots}')
             Agent.objects.create(token=token, name=f'load-{slots}', kind='scanner', status='active', max_concurrent=slots, capabilities=['ssh_probe', 'secrets_scan'],
-                                 last_seen=timezone.now(), info={'contract_version': sentinel_contract.version()}, scope={'instance': True})
+                                 last_seen=timezone.now(), info=safe_info(), scope={'instance': True})
 
     def measure(self):
         profile = cProfile.Profile()
