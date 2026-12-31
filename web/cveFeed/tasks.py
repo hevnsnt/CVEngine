@@ -1336,7 +1336,7 @@ def validate_match_on_demand(request_id):
     from django.db import transaction
     from django.utils import timezone
     from cveFeed import activity, correlation, triage, validation, validation_plan
-    from cveFeed.validation_authority import require_authority
+    from cveFeed.validation_authority import by_person, require_authority
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import CVEMatch, OnDemandValidation, ServiceRun, Triage
     from targetApp.target_types import scannable_hosts
@@ -1365,7 +1365,7 @@ def validate_match_on_demand(request_id):
         if narrowed_names(job.project_id, [match.subdomain.name]):  # held only under a target that is now exactly one host
             return _skip_on_demand_validation(job, progress, cve_id, 'host_only_scope')
         from cveFeed.conductor import bounty_blocked_projects
-        if job.source != 'manual' and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
+        if not by_person(job) and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
             return _skip_on_demand_validation(job, progress, cve_id, 'bounty_not_confirmed')
         # a match an earlier script read closed is read again (the page may have changed back): Validate now re-checks it, and a read that
         # finds an affected copy running reopens it (validation._reopen_on_script_read)
@@ -1385,7 +1385,7 @@ def validate_match_on_demand(request_id):
         triage.request_fresh_review(row, described, str(job.pk))
         row, _ = triage.track(triage.with_cves([match]))[0]
         OnDemandValidation.objects.filter(pk=job.pk, status='running').update(evidence_signature=row.signature)
-        unattended = job.source != 'manual'  # the bug bounty gate holds a run the system started to the project's confirmation
+        unattended = not by_person(job)  # the bug bounty gate holds a run the system started to the project's confirmation
         subject = validation.subject_for(row, match, unattended=unattended)
         template = validation.resolve_template(match.cve_entry.cve_id)
         available_checks, plan_notes = validation.plan_checks(subject, row.signature, template)
@@ -1830,7 +1830,7 @@ def automatic_validate_finding(job_id):
     """Review a persisted non-CVE finding; its owning project and target are never task arguments."""
     from django.utils import timezone
     from cveFeed import activity, hot_validation, triage, validation
-    from cveFeed.validation_authority import require_authority
+    from cveFeed.validation_authority import by_person, require_authority
     from cveFeed.diagnostics import worker_failure
     from cveFeed.models import AutomaticValidation, Triage
     from targetApp.target_types import scannable_hosts
@@ -1849,7 +1849,7 @@ def automatic_validate_finding(job_id):
         ai_connected = bool(triage._resolve_provider(False))
         require_authority(job)
         from cveFeed.conductor import bounty_blocked_projects
-        if job.source != 'manual' and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
+        if not by_person(job) and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
             return _skip_automatic_validation(job, progress, 'bounty_not_confirmed')
         row = Triage.objects.get(pk=job.triage_id, project_id=job.project_id)
         fresh_row = Triage.objects.select_related(
@@ -1885,7 +1885,7 @@ def automatic_validate_finding(job_id):
                 activity.log('validate', f'Automatic validation #{job.pk}: running approved checks',
                              project=job.project_id, job_id=job.pk, finding_id=row.pk)
             require_authority(job)
-            checks = validation.run_validation(job.project_id, [row.pk], unattended=job.source != 'manual')
+            checks = validation.run_validation(job.project_id, [row.pk], unattended=not by_person(job))
             row.refresh_from_db()
             check_state = ('no_check' if checks.get('no_check') and not checks.get('ran') else
                            'observed' if row.validation_status == 'observed' else
@@ -2312,9 +2312,11 @@ def retest_hosts(self, domain_id, names, source_scan_id=None, deferred_ids=None)
     from django.utils import timezone
     from cveFeed.discovery import run_host_pipeline
     from cveFeed.models import DeferredRetest
+    from cveFeed import scanner_wait
     from cveFeed.bounty_gate import Gate
     from targetApp.models import Domain
-    if Gate().project_blocked(Domain.objects.values_list('project_id', flat=True).filter(pk=domain_id).first()):  # a bug bounty project that has not confirmed automated testing
+    person = scanner_wait.persons_scan(deferred_ids)  # a run a person asked for waited for a scanner: the second try is still that person's request
+    if person is None and Gate().project_blocked(Domain.objects.values_list('project_id', flat=True).filter(pk=domain_id).first()):  # a bug bounty project that has not confirmed automated testing
         DeferredRetest.objects.filter(pk__in=deferred_ids or [], domain_id=domain_id).update(status='failed', updated_at=timezone.now())
         return {'status': 'skipped', 'error': 'the bug bounty engagement has not confirmed automated testing'}
     rows = list(DeferredRetest.objects.filter(pk__in=deferred_ids or [], domain_id=domain_id,
@@ -2326,7 +2328,8 @@ def retest_hosts(self, domain_id, names, source_scan_id=None, deferred_ids=None)
         return {'status': 'skipped', 'error': 'retest request was already claimed'}
     then = ('retest.finish', {'domain_id': domain_id, 'names': list(names), 'row_ids': [r.pk for r in rows], 'deferred_ids': list(deferred_ids or [])})
     try:
-        outcome = run_host_pipeline(domain_id, names, celery_id=self.request.id, retest=True, source_scan_id=source_scan_id, then=then)
+        outcome = run_host_pipeline(domain_id, names, celery_id=self.request.id, retest=True, source_scan_id=source_scan_id, then=then,
+                                    by_person=person is not None, initiated_by_id=person.initiated_by_id if person else None)
     except Exception as exc:
         logger.exception('retest host pipeline failed')
         outcome = {'status': 'failed', 'error': str(exc)[:200]}
@@ -2904,6 +2907,10 @@ def _reap_stuck_jobs():
         activity.log('discovery', f'Queued {scans} discovery scan{"s" if scans != 1 else ""} again: their worker message was lost, most likely in a restart',
                      status='done', requeued=scans)
         counts['ScanHistory:requeued'] = scans
+    from agentapi import once_a_day
+    left = once_a_day.file_left()  # results whose stage failed or was stopped before it stored them
+    if left:
+        counts['SentinelTask:filed'] = left
     return counts
 
 

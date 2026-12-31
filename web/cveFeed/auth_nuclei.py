@@ -166,6 +166,8 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
                             if NUCLEI_SEVERITY_MAP.get(sev, -1) >= 2:
                                 activity.log('validate', f"Nuclei confirmed {data['name']} ({sev}) on {host}, "
                                              f'{auth_checks.SEEN_LABEL}', project=project, severity=sev)
+                    if getattr(dispatched, 'stored', None):
+                        dispatched.stored()  # every finding of the chunk is in the store: the once-a-day guard may count it as done
                     ledger.record(ledger_name, chunk, project, scan)
                     scanned += chunk
             except ScannerUnavailable as exc:  # no Sentinel that may read the sign-in can take it and nuclei may not run here: not a failure, the targets stay due

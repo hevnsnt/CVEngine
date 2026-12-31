@@ -73,7 +73,9 @@ class StageTests(NoRealSleep, RouteFixture, TestCase):
 			self.assertEqual(len(fake.served), 1)
 			again = waf_fingerprint.run_for_scan(scan.id)
 			self.assertEqual((len(fake.served), again['tested'], again['reused']), (1, 0, 1))
-			with once_a_day.person():  # force is only ever a person's: an automatic run is answered from the run above
+			forced = waf_fingerprint.run_for_scan(scan.id, force=True)  # an automatic re-test: past the window, answered from today's run
+			self.assertEqual((len(fake.served), forced['tested'], forced['generic']), (1, 1, 1))
+			with once_a_day.person():  # a person's own request is always sent
 				waf_fingerprint.run_for_scan(scan.id, force=True)
 			self.assertEqual(len(fake.served), 2)
 

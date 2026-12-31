@@ -86,6 +86,14 @@ def queue(scan_id, kinds, names=None):
     return len(hosts)
 
 
+def persons_scan(row_ids):
+    """The scan of a person's own request that queued these waiting rows, or None. The rows of one batch belong to one scan (``retest.dispatch_deferred_retests``)."""
+    from agentapi import once_a_day
+    from cveFeed.models import DeferredRetest
+    row = DeferredRetest.objects.filter(pk__in=row_ids or (), signature=SIGNATURE, scan__isnull=False).select_related('scan').first()
+    return row.scan if row is not None and once_a_day.asked_by_person(row.scan) else None
+
+
 def held_back():
     """Whether the waiting re-tests must stay pending: some kind is still waiting for a scanner. A reading that fails holds them back too (they are
     tried at the next round)."""

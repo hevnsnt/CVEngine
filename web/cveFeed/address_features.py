@@ -70,8 +70,9 @@ def store(project_id, items, source, names_by_address, reads, now=None):
             return
         try:
             done = service_features.ingest(project_id, list(batch), source, covered=set(covered), now=now)
-        except Exception:  # noqa: BLE001 - the result's own records are stored already; the readings come again with the next pass
+        except Exception:  # noqa: BLE001 - the result's own records are stored already; the caller is told (``failed``) and may hand the readings over again
             logger.exception('could not store %d service feature reading(s) of a %s result', len(batch), source)
+            totals['failed'] = True
             return
         totals['stored'] += done['stored']
         totals['removed'] += done['removed']

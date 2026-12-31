@@ -195,15 +195,18 @@ class SentinelTask(models.Model):
 class ScannerWork(models.Model):
     """When a scanner last finished one unit of work (``agentapi.once_a_day``): an address, a port, a target or a site, scanned in one particular way. ``key`` is
     ``owner|kind|scope|unit``; ``kind`` and ``unit`` (cut at 255) are kept to read. ``task`` is the last task that finished it (its stored result answers the
-    same automatic work for a day), ``open_task`` the one doing it now, ``retry_at`` when work nobody finished may be sent again."""
+    same automatic work for a day), ``stored_task`` the last one whose result its stage put in the store, ``open_task`` the one doing it now, ``retry_at`` when
+    work nobody finished, or that did not reach its target, may be sent again, and ``broke`` whether a Sentinel had it then (False: nobody took it)."""
     key = models.CharField(max_length=1000, unique=True)
     kind = models.CharField(max_length=20)
     unit = models.CharField(max_length=255)
     task = models.ForeignKey(SentinelTask, on_delete=models.CASCADE, null=True, blank=True, related_name='+')
     finished_at = models.DateTimeField(null=True, blank=True)
+    stored_task = models.BigIntegerField(null=True, blank=True)
     open_task = models.BigIntegerField(null=True, blank=True)
     misses = models.PositiveSmallIntegerField(default=0, db_default=0)
     retry_at = models.DateTimeField(null=True, blank=True)
+    broke = models.BooleanField(default=False, db_default=False)
     updated_at = models.DateTimeField(default=timezone.now, db_default=Now())
 
     class Meta:

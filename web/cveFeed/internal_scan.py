@@ -151,6 +151,8 @@ def _nmap(scan, project, ip, org_id, dispatch):
     if not inventory:
         return {'error': 'the Sentinel reported nothing for the address'}
     totals = persist_inventory(inventory, org_id=org_id, os_reliable=result.get('os_reliable') is not False)  # the Sentinel's own network, unless it says it sits behind Docker Desktop's
+    from agentapi import once_a_day, sentinel_dispatch
+    once_a_day.confirm(sentinel_dispatch.handed_of(result))  # in the inventory now
     ledger.record('nmap-fast', [ip], project.id, scan)  # what the check coverage of the host reads
     from cveFeed import host_names
     evidence = host_names.mark_printer(project, ip, inventory[0]['ports'], inventory[0]['os_guess'])

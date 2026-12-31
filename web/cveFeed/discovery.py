@@ -859,7 +859,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     rdp_kwargs = {}
     if rdp_reader:
         rdp_kwargs['reader'] = rdp_reader
-    if force:
+    if retest or force:
         rdp_kwargs['force'] = True
     rdp_result = None
     if rdp_shot.rdp_candidates(scan):  # only hosts nmap already confirmed are RDP without NLA
@@ -905,7 +905,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         def run_netdetect():
             try:
                 stream = sentinel_dispatch.wrap_nuclei_stream(scan, 'nuclei_light')  # a Sentinel's, always (a test's light_stream is the tech pass's)
-                return network_detection.run_for_scan(scan_id, stream, force=bool(force))
+                return network_detection.run_for_scan(scan_id, stream, force=bool(retest or force))
             except resources.ScannerUnavailable as exc:  # no Sentinel runs it (none live, or only older ones): the ports stay due, the stage does not fail
                 return _waiting_for_scanner(scan, network_detection.TITLE, exc, {'targets': 0, 'ports': 0, 'readings': 0})
         netdetect_result = _stage(scan, network_detection.TITLE, network_detection.STAGE, run_netdetect, fallback={'targets': 0, 'ports': 0, 'readings': 0})
@@ -913,7 +913,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
             return gone
     from cveFeed import waf_fingerprint
     waf_kwargs = {}
-    if force:
+    if retest or force:
         waf_kwargs['force'] = True
     waf_result = None
     if waf_fingerprint.enabled() and waf_fingerprint.web_sites(scan):  # the product behind a host's firewall
@@ -933,7 +933,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
 
     def run_secrets():  # Kingfisher over the routes just probed and the front pages' own scripts, in a scanner only (docs/SECRETS-PLAN.md 6.1)
         try:
-            return secrets_scan.run_for_scan(scan_id, force=bool(force))
+            return secrets_scan.run_for_scan(scan_id, force=bool(retest or force))
         except resources.ScannerUnavailable as exc:  # no scanner takes it, and it never runs here: the stage waits, the hosts stay due
             return _waiting_for_scanner(scan, 'Secrets scan', exc, {'hosts': 0})
     secrets_result = _stage(scan, 'Secrets scan (Kingfisher)', 'secrets_scan', run_secrets, fallback={'hosts': 0})
@@ -943,7 +943,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
 
     def run_ssh():  # a read-only look at the SSH services the port stage found, in a scanner only (cveFeed.ssh_scan)
         try:
-            return ssh_scan.run_for_scan(scan_id, force=bool(force))
+            return ssh_scan.run_for_scan(scan_id, force=bool(retest or force))
         except resources.ScannerUnavailable as exc:  # no scanner takes it, and it never runs here: the stage waits, the endpoints stay due
             return _waiting_for_scanner(scan, 'SSH inspection', exc, {'endpoints': 0})
     ssh_result = _stage(scan, 'SSH inspection', 'ssh_probe', run_ssh, fallback={'endpoints': 0})
@@ -951,7 +951,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         return gone
     from cveFeed import probes, wpscan_scan
     probe_kwargs = {}
-    if force:
+    if retest or force:
         probe_kwargs['force'] = True
     probe_result = _stage(scan, 'Version and identity probes', 'version_probes', lambda: probes.run_for_scan(scan_id, **probe_kwargs),
                           fallback={'hosts': 0})  # finds the version of what the stages above saw without one, before correlation reads it
@@ -961,7 +961,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
 
     def run_java():  # the Java runtime the hosts give away (stored data first, then the Sentinel's reads), before correlation reads it
         try:
-            return java_runtime.run_for_scan(scan_id, force=bool(force))
+            return java_runtime.run_for_scan(scan_id, force=bool(retest or force))
         except resources.ScannerUnavailable as exc:  # the passive readings are stored; the active reads stay due for a scanner
             return _waiting_for_scanner(scan, 'Java runtime', exc, {'hosts': 0})
     java_result = _stage(scan, 'Java runtime', 'java_runtime', run_java, fallback={'hosts': 0})
@@ -971,7 +971,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
 
     def run_versions():  # the versions hosts state at their version sources (stored headers first, then the Sentinel's reads), before correlation
         try:
-            return version_sources.run_for_scan(scan_id, force=bool(force))
+            return version_sources.run_for_scan(scan_id, force=bool(retest or force))
         except resources.ScannerUnavailable as exc:  # the passive readings are stored; the reads stay due for a scanner
             return _waiting_for_scanner(scan, 'Version sources', exc, {'hosts': 0})
     versions_result = _stage(scan, 'Version sources', 'version_sources', run_versions, fallback={'hosts': 0})
@@ -980,7 +980,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     from cveFeed import subdir_apps
     _once('subdir_apps', lambda: subdir_apps.carry_forward(scan))  # the versioned applications the background subdirectory sweep found, on this scan's fresh host rows
     wp_kwargs = {'runner': wpscan_runner} if wpscan_runner else {}
-    if force:
+    if retest or force:
         wp_kwargs['force'] = True
     wpscan_result = _stage(scan, 'WordPress detection and scan', 'wpscan', lambda: wpscan_scan.run_wpscan(scan_id, **wp_kwargs),
                            fallback={'sites': 0})  # every host with any sign of WordPress, and the names grouped with it
@@ -988,7 +988,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         return gone
     from cveFeed import node2shell_scan
     n2s_kwargs = {}
-    if force:
+    if retest or force:
         n2s_kwargs['force'] = True
     node2shell_result = None
     if node2shell_scan.enabled() and node2shell_scan.node_sites(scan):  # only for hosts already fingerprinted as Node.js or Express
@@ -1118,7 +1118,8 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
     correlation and the targeted nuclei pass. The ledger still dedupes each scanner per asset, so a host or IP covered
     recently is not scanned again. A ScanHistory carries the run (queued, then running) so it shows in Scans and can be
     stopped; the stop flag is honoured between stages. ``retest`` marks a run started because these hosts changed (see
-    cveFeed.retest): its CVE checks, route checks and screenshots ignore the ledger, every other stage runs only what is due. ``force`` ignores the ledger everywhere and counts only
+    cveFeed.retest): its CVE checks, route checks, screenshots and every stage that reads what a host runs ignore the ledger, while the port scan and
+    the general template passes run what is due; the scanner kinds the once-a-day guard knows are still sent at most once a day. ``force`` ignores the ledger everywhere and counts only
     with ``by_person``: an automatic run never repeats work inside its window. When no Sentinel takes the DNS lookup of an automatic assessment or re-test
     the answer is ``NOT_RUN`` and nothing at all is written. ``by_person`` marks a run a person asked for: any other run does nothing for a bug
     bounty project whose owner has not confirmed automated testing, and no run scans a host the program's scope does not name

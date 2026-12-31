@@ -522,13 +522,21 @@ HOLD_FIRST, HOLD_MAX = 10 * 60, 6 * 3600  # seconds a project's automatic assess
 
 
 def held(project):
-    """Whether the automatic assessments of this project rest now, because no Sentinel took the last DNS lookup (``_not_run``)."""
+    """Whether the automatic assessments of this project rest now, because no Sentinel took the last DNS lookup (``_not_run``). The rest ends with the outage: a
+    Sentinel that has a free slot for the lookups leaves only its first ten minutes, so a new host is assessed as soon as a scanner is there."""
     from django.core.cache import cache
+    from agentapi import sentinel_broker
     try:
-        state = cache.get(f'{HOLD_KEY}{getattr(project, "pk", project)}')
-        return bool(state and state['until'] > timezone.now())
+        now, state = timezone.now(), cache.get(f'{HOLD_KEY}{project.pk}')
+        if not state or state['until'] <= now:
+            return False
+        return not (_first_rest_over(state, now) and sentinel_broker.capacity_state(project, 'dns_resolve')['state'] == 'free')
     except Exception:  # noqa: BLE001 - without the cache there is no rest
         return False
+
+
+def _first_rest_over(state, now):
+    return now >= state['until'] - timedelta(seconds=state['seconds']) + timedelta(seconds=HOLD_FIRST)
 
 
 def _not_run(jobs):
@@ -541,11 +549,11 @@ def _not_run(jobs):
     key = f'{HOLD_KEY}{project_id}'
     try:
         state = cache.get(key) or {'seconds': 0, 'until': now}
-        if state['until'] <= now:  # a second batch that was already on its way does not lengthen the rest
+        if state['until'] <= now or _first_rest_over(state, now):  # a second batch that was already on its way does not lengthen the rest
             seconds = min(HOLD_MAX, state['seconds'] * 2 or HOLD_FIRST)
             state = {'seconds': seconds, 'until': now + timedelta(seconds=seconds)}
             cache.set(key, state, 2 * HOLD_MAX)
-            activity.log('discovery', f'No Sentinel took the DNS lookups of the hosts that are due; they stay due and are tried again in {seconds // 60} minutes',
+            activity.log('discovery', f'No Sentinel took the DNS lookups of the hosts that are due; they stay due and are tried again when one is free, in {seconds // 60} minutes at the latest',
                          project=project_id, status='waiting')
     except Exception:  # noqa: BLE001
         logger.exception('could not set the rest of the assessments of project %s', project_id)

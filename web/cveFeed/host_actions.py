@@ -13,7 +13,8 @@ TARGET: the short ref (``f3``) of a finding in the packet it was shown. This mod
   testing, a target set to manual only).
 
 Every validation this module queues carries ``source='host_review'``. It is not ``manual``, so it never counts as a person's work
-(``reviewer.worked_by_person``), and the workers treat it as unattended. Deliberately NOT here: validating a secret (it contacts a third party
+(``reviewer.worked_by_person``), and the workers treat it as unattended unless the row names the person who pressed Start
+(``validation_authority.by_person``): then it is that person's request, never answered from an earlier run. Deliberately NOT here: validating a secret (it contacts a third party
 with the secret), marking a finding fixed or accepted, changing a heat, retesting a fixed finding, and closing a false positive (a verdict on
 a finding, through ``reviewer.close_gate``, never a step).
 """
@@ -276,6 +277,11 @@ def offered(project, sub, rows, by=None, unattended=None):
 
 # ------------------------------------------------------------------------------------------------------------------------ running one
 
+def _person(ctx):
+    """The person a validation is for, or None: a step the review started itself, or an API key or an agent started, has nobody behind it and runs unattended."""
+    return None if ctx.agent else ctx.by
+
+
 def _start_validate(ctx, target):
     from cveFeed import hot_validation
     row = ctx.row_for(target)
@@ -283,7 +289,7 @@ def _start_validate(ctx, target):
     lane = hot_validation.tier_for(row)
     if lane is None:
         raise Refused('this finding is no longer current')
-    result = hot_validation.enqueue(row, lane, source=SOURCE)
+    result = hot_validation.enqueue(row, lane, source=SOURCE, requested_by=_person(ctx))
     if result in ('queued', 'promoted'):
         return 'started', f'validation of finding #{row.pk} queued ({lane})'
     raise Refused({'inflight': 'a validation of it is already running', 'fresh': 'it was validated for this very evidence a short while ago',
@@ -314,7 +320,7 @@ def _start_revalidate(ctx, target):
         if hot_validation._active_count(ctx.project.pk) >= hot_validation.PROJECT_ACTIVE_CAP:
             raise Refused('this project already has too many validations in progress')
         job = AutomaticValidation.objects.create(triage=row, project=ctx.project, signature=row.signature, priority=6, source=SOURCE, attempts=1,
-                                                 requested_by=None)
+                                                 requested_by=_person(ctx))
     try:
         automatic_validate_finding.apply_async(args=[job.pk], priority=6)
     except Exception as exc:  # noqa: BLE001 - the broker is down: the row must not stay queued for ever
