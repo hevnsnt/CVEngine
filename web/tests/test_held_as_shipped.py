@@ -71,7 +71,8 @@ class AsShippedTests(Base):
         self.assertEqual([path for path in (*WRITERS, *READERS) if not validation.installed_approval(path)[1]], [])
 
     def test_a_run_of_one_template_leaves_the_server(self):
-        with mock.patch.object(dispatch, 'dispatch_many', return_value=iter(())) as many, mock.patch.object(dispatch, 'dispatch_or_none', return_value=None) as one:
+        with mock.patch.object(dispatch, 'dispatch_many', side_effect=lambda *_a, **_kw: (row for row in ())) as many, \
+                mock.patch.object(dispatch, 'dispatch_or_none', return_value=None) as one:
             out = templategen.run_template(templategen.INSTALLED_PREFIX + WIPE, ['www.example.com'], project=self.project)
         many.assert_not_called()
         one.assert_not_called()
