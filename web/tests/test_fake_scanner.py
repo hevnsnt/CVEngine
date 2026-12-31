@@ -112,7 +112,7 @@ class HarnessServeTests(NoRealSleep, DispatchBase):
         targets = {'nmap': {'addresses': ['192.0.2.10']}, 'naabu': {'addresses': ['192.0.2.10']}, 'testssl': fixture_target('testssl'),
                    'nmap_udp': {'address': '192.0.2.10'}, 'wpscan': fixture_target('wpscan'),
                    'nuclei_light': {'targets': [HOST]}, 'nuclei_targeted': {'targets': [HOST]}, 'nuclei_deep': {'targets': [HOST]}}
-        with FakeScanner(kinds=list(targets)) as fake:
+        with FakeScanner(safe_tools=True, kinds=list(targets)) as fake:
             for kind, target in targets.items():
                 result = self.dispatch(kind, target)
                 self.assertEqual(result['outcome'], 'done', kind)

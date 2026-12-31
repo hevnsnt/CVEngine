@@ -225,6 +225,7 @@ class Evidence:
         self.credentials = {}  # project id -> stored sign-ins
         self.facts = {}        # Subdomain id -> HostFacts built while loading
         self.sentinels = {}    # project id -> whether a live internal Sentinel exists (read lazily, only for internal hosts)
+        self.explain = True    # whether a due check says that it waits for a newer Sentinel (``too_old``)
         self.too_old = {}      # project id -> the kinds that wait for a newer Sentinel (read lazily, only for the page of one host)
 
     def add_ledger(self, service, project_id, asset, when, status='done'):
@@ -1153,7 +1154,7 @@ def coverage(h, ev, rich=False, paused=''):
             state, last, detail = _judge(check, plan, ev.now)
             if h.internal and state == 'due' and not last and not _sentinel_online(h, ev):
                 detail = f'{detail}; no Sentinel inside the network is online' if detail else 'no Sentinel inside the network is online'
-            elif rich and state == 'due' and _sentinel_too_old(check, h, ev):
+            elif rich and ev.explain and state == 'due' and _sentinel_too_old(check, h, ev):
                 detail = f'{detail}; {TOO_OLD}' if detail else TOO_OLD
             entry.update(state=state, last_run=last.isoformat() if last else None, detail='. '.join(part for part in (detail, _part_off(check)) if part))
             applicable += 1
