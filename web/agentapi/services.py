@@ -2427,7 +2427,9 @@ def _hosts_page(project, qs, params, extra=None, coverage=True, load=None, page_
     _prime_secrets(subs, *others.values())
     labels = _labels_for(project, subs)
     profiles, excluded, tags = _profiles_for(project, subs, others)
-    roots, shared = _roots_for(project, subs), _shared_for(project, subs)
+    root_rows = {}
+    roots, shared = _roots_for(project, subs, root_rows), _shared_for(project, subs)
+    shared['root_rows'] = root_rows
     shared['tags'] = tags
     shared['host_names'] = _host_names_for(subs)  # the names each IP host answers to, for the page at once
     shared['hot'] = _hot_names_for(subs, *others.values())  # the hot CVE ids among the page's findings, one query
@@ -2457,10 +2459,12 @@ def host_group(project, sub):
     key = (project.id, sub.name.lower())
     others = _name_siblings(project, [sub])
     profiles, excluded, tags = _profiles_for(project, [sub], others)
-    shared = {**_shared_for(project, [sub]), 'tags': tags, 'inventories': _inventories_for(project, [sub], others),
+    root_rows = {}
+    root = _roots_for(project, [sub], root_rows).get(key)
+    shared = {**_shared_for(project, [sub]), 'root_rows': root_rows, 'tags': tags, 'inventories': _inventories_for(project, [sub], others),
               'coverage': _coverage_for([sub], others, project), 'coverage_rich': True}  # the single host also names each address, port or CVE judged
     return _host(sub, others[sub.id], _labels_for(project, [sub]).get(key, ()),
-                 profiles.get(key), key in excluded, _roots_for(project, [sub]).get(key), shared)
+                 profiles.get(key), key in excluded, root, shared)
 
 
 def _mark_zombies(project, page):

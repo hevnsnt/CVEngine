@@ -320,7 +320,10 @@ def _tolerated(port, now):
     (``extra.version_omitted``); a second one, at least ``OMITTED_AGAIN`` later, clears it and leaves it as history (``extra.earlier_version``)."""
     from django.utils.dateparse import parse_datetime
     from cveFeed.correlation import parse_cpe
+    from cveFeed import network_detection
     extra = dict(port.extra) if isinstance(port.extra, dict) else {}
+    if isinstance(extra.get(network_detection.FILL_KEY), dict):  # a detection template filled it, the port scan never stated it: ``_read_version`` decides
+        return False
     version = (port.version or '').strip() or (parse_cpe(port.cpe or '') or ('', '', ''))[2]
     if not version:
         return False

@@ -310,7 +310,7 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
     if len(merged) > 1 and merged[0]['key'] == 'httpsys' and merged[1]['role'] == 'server':
         merged.append(merged.pop(0))
     main = merged[0] if merged else None
-    record = {'outcome': 'unidentified', 'product': '', 'version': '', 'range': None, 'line': '', 'vendor': '', 'cpe': '', 'edge': '', 'os': (distribution or {}).get('os', ''),
+    record = {'outcome': 'unidentified', 'product': '', 'version': '', 'range': None, 'range_text': '', 'line': '', 'vendor': '', 'cpe': '', 'edge': '', 'os': (distribution or {}).get('os', ''),
               'package': (distribution or {}).get('package', ''), 'confidence': 0.0, 'read_at': None, 'read_by': '', 'components': [], 'conflicts': [], 'evidence': [],
               'earlier': None, 'raw': raw}
     edges = [p for p in merged if p['role'] == 'edge']
@@ -329,6 +329,7 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
             record['outcome'] = 'version'
         elif main['range'] or main['line']:
             record['outcome'] = 'range'
+            record['range_text'] = _range_words(main['range']) or main['line']
         elif main['role'] == 'edge':
             record['outcome'] = 'edge'
         else:
@@ -338,6 +339,14 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
     record['label'] = OUTCOMES[record['outcome']]
     record['reason'], record['next_check'] = _why(record, asked)
     return record
+
+
+def _range_words(rng):
+    """A range in words: the releases or spans its build table names (``edge_builds``), or ''."""
+    from cveFeed.triage import range_text
+    rng = rng if isinstance(rng, dict) else {}
+    named = [str(c) for c in rng.get('candidates') or []] or [range_text(r) for r in rng.get('ranges') or []]
+    return ', '.join(n for n in named if n)[:300]
 
 
 def _why(record, asked):

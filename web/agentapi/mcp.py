@@ -29,6 +29,7 @@ from agentapi import sentinel_settings
 from agentapi import settings_bridge
 from agentapi import sentinel_dispatch
 from cvengine import schema_guard
+from agentapi import service_inventory
 from agentapi import services as svc
 from agentapi import suppliers
 from agentapi import system_status
@@ -295,6 +296,10 @@ TOOLS = [
                           'page_size': {'type': 'integer', 'description': f'hosts per page: {HOSTS_MCP_PAGE_SIZE} by default, at most {HOSTS_MCP_PAGE_MAX} '
                                         '(a larger value is cut to it); 0 for the count alone'}}), ['project']),
      lambda c, a: svc.list_hosts(c, a.get('project'), _hosts_mcp_page(a)), False),
+    ('list_services', 'Service inventory: how much of what the project exposes is identified and versioned (cveFeed.service_records). coverage: services (distinct address, port and transport), identified, with_version, version_range, hidden_by_service, version_not_read_yet, edge_only, not_identified, and the same per product. results: each service with its outcome (version, range, hidden, pending, edge, unidentified), product, version or range, vendor, CPE, who read it and when, the reason its version is not known and the next check. Filter with outcome and q; page_size 0 answers the measure alone. Shared for up to 5 minutes.',
+     _schema(_page_props({'project': SLUG_OR_ALL, 'q': {'type': 'string', 'description': 'text in the host, address, port, product or version'},
+                          'outcome': {'type': 'string', 'enum': ['version', 'range', 'hidden', 'pending', 'edge', 'unidentified']}}), ['project']),
+     lambda c, a: service_inventory.service_inventory(c, a.get('project'), a), False),
     ('set_host_profile', 'Set the asset information of a host: owner, purpose, criticality (unknown, low, medium, high, critical), alias (a short display name shown beside the address in lists, search, reports and the graph; the address and discovered names never change) and note (free text). Only the fields given change; an empty alias or note clears it.', _schema(
         {'project': SLUG, 'host': {'type': 'string', 'description': 'exact host name'}, 'owner': {'type': 'string'}, 'purpose': {'type': 'string'},
          'criticality': {'type': 'string', 'enum': ['unknown', 'low', 'medium', 'high', 'critical']},
@@ -1005,7 +1010,7 @@ def _without_waiting(message):
 
 # A query over a whole project's hosts, findings or matches, a status probe or an export: one per batch. Each runs a statement the web service allows 30 s,
 # so twenty in one request were twenty of them back to back on one web thread (database review, MCP batch guard).
-HEAVY_TOOLS = frozenset(('search_hosts', 'list_hosts', 'list_situations', 'technology_coverage',
+HEAVY_TOOLS = frozenset(('search_hosts', 'list_hosts', 'list_services', 'list_situations', 'technology_coverage',
                          'list_findings', 'list_cve_matches', 'list_vulnerabilities', 'list_hygiene_findings', 'list_scan_vulnerabilities',
                          'list_triage', 'list_activity', 'get_system_status', 'export_hosts', 'export_host', 'export_secrets', 'get_saved_search_matches',
                          'get_crypto_readiness'))

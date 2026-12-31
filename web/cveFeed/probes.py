@@ -1012,7 +1012,7 @@ def _on_port(project_id, host, entry, found):
     """``found`` with the port of the web base that was asked: a Sentinel's http probe names none, and a version stored for no port never reached the
     service it was read from. The row an earlier build stored for the same reading with port 0 goes. The WordPress probe is left as it is: its row
     is the site's state, which the WordPress scan keeps under port 0."""
-    port = _port_of_base(entry['target'].get('base'))
+    port = _port_of_base((entry.get('target') or {}).get('base'))
     if not port or entry['probe'] == 'wordpress-detect':
         return found
     found = [o if o['port'] else {**o, 'port': port} for o in found]

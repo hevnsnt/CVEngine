@@ -228,7 +228,8 @@ class ReadTests(VersionFixture, TestCase):
             result = version_sources.run_for_scan(scan.id)
         self.assertTrue(result.get('digest_waiting'))
         self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_read'])
-        self.assertEqual([e['id'].split('|')[2] for t in SentinelTask.objects.all() for e in t.target['reads']], ['netscaler-vhash'])
+        self.assertEqual([e['id'].split('|')[2] for t in SentinelTask.objects.all() for e in t.target['reads']
+                          if '|web-identity|' not in e['id']], ['netscaler-vhash'])  # every web port is also asked who it is
 
     def test_a_soft_404_host_reads_nothing(self):
         scan = self.host_scan(techs=('Citrix NetScaler',))

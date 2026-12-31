@@ -16,9 +16,9 @@ EDGE, HIDDEN, STATED, RANGE, SILENT = 'edge', 'hidden', 'stated', 'range', 'sile
 NGINX = '<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>{}</center>\r\n</body>\r\n</html>\r\n'
 APACHE = ('<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n'
           '<p>The requested URL was not found on this server.</p>\n{}</body></html>\n')
-TOMCAT = ('<!doctype html><html lang="en"><head><title>HTTP Status 404 – Not Found</title><style type="text/css">body {{font-family:Tahoma,Arial,sans-serif;}} '
+TOMCAT = ('<!doctype html><html lang="en"><head><title>HTTP Status 404 \u2013 Not Found</title><style type="text/css">body {{font-family:Tahoma,Arial,sans-serif;}} '
           'h1, h2, h3, b {{color:white;background-color:#525D76;}} h1 {{font-size:22px;}} h2 {{font-size:16px;}} h3 {{font-size:14px;}} p {{font-size:12px;}} '
-          'a {{color:black;}} .line {{height:1px;background-color:#525D76;border:none;}}</style></head><body><h1>HTTP Status 404 – Not Found</h1>{}</body></html>')
+          'a {{color:black;}} .line {{height:1px;background-color:#525D76;border:none;}}</style></head><body><h1>HTTP Status 404 \u2013 Not Found</h1>{}</body></html>')
 TOMCAT_FULL = TOMCAT.format('<hr class="line" /><p><b>Type</b> Status Report</p><p><b>Message</b> Not found</p><p><b>Description</b> The origin server did not '
                             'find a current representation for the target resource or is not willing to disclose that one exists.</p><hr class="line" />'
                             '<h3>Apache Tomcat/9.0.30</h3>')
@@ -88,7 +88,7 @@ SERVICES = (
         web(page('ok', server='Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips PHP/5.4.16', x_powered_by='PHP/5.4.16')), allowed=('1.0.2k-fips', '5.4.16')),
     svc('php-package', 443, http('nginx', tls=True), (HIDDEN, 'nginx', ''), web(page('ok', server='nginx', x_powered_by='PHP/7.4.3-4ubuntu2.18'),
                                                                               page(NGINX.format('nginx'), 404, server='nginx')), allowed=('7.4.3-4ubuntu2.18',)),
-    svc('wordpress', 443, http('Apache httpd', tls=True), (HIDDEN, 'apache', ''),
+    svc('wordpress', 443, http('Apache httpd', tls=True), (STATED, 'wordpress', '6.4.2'),
         web(page('<meta name="generator" content="WordPress 6.4.2" /><link href="/wp-includes/a.css?ver=6.4.2">', server='Apache'), page(APACHE.format(''), 404, server='Apache')),
         techs=('WordPress',), allowed=('6.4.2',)),
     svc('drupal', 443, http('Apache httpd', tls=True), (HIDDEN, 'apache', ''), web(page('ok', server='Apache', x_generator='Drupal 10 (https://www.drupal.org)'),

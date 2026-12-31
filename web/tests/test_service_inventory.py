@@ -1,7 +1,7 @@
-"""The inventory's measure: 63 realistic services (``tests/service_lab.py``) put through the real stages, and what the inventory says of each.
+"""The inventory's measure: 62 realistic services (``tests/service_lab.py``) put through the real stages, and what the inventory says of each.
 
 ``test_measure`` also runs on a build that has no service record (copy this file and ``service_lab.py`` into its tests): there it prints that build's
-rates and holds it to nothing. The rates of the build before this change are in ``BEFORE``."""
+rates and holds it to nothing."""
 import json
 
 from django.test import TestCase
@@ -43,3 +43,12 @@ class MeasureTests(Lab):
         self.assertEqual(got['missed'], [])
         self.assertEqual(got['blank'], [])
         self.assertEqual(got['version_right'], got['disclosing'])
+
+    def test_every_port_has_the_outcome_the_service_deserves(self):
+        if service_records is None:
+            self.skipTest('this build has no service record')
+        expected = {service_lab.STATED: 'version', service_lab.HIDDEN: 'hidden', service_lab.EDGE: 'edge', service_lab.RANGE: 'range',
+                    service_lab.SILENT: 'unidentified'}
+        got = [f'{name}:{number} {self.found[(name, number)]["outcome"]}, is {truth[0]}' for name, number, _s, truth, _p, _row in service_lab.ports()
+               if self.found[(name, number)]['outcome'] != expected[truth[0]]]
+        self.assertEqual(got, [])

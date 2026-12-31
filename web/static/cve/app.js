@@ -12,6 +12,7 @@ import { fold, glance } from "/staticfiles/cve/finding-glance.js";
 import { fmtDateTime, fmtDay, fmtTime, zoneLabel } from "/staticfiles/cve/prefs.js";
 import { isNewSince, newTag, newToggle, sinceLastVisit } from "/staticfiles/cve/seen.js";
 import { featureLine } from "/staticfiles/cve/service-features-logic.js";
+import { measureLine, productLine, recordLines, serviceName } from "/staticfiles/cve/service-record-logic.js";
 import { tldrcveConditions, tldrcveCredit, tldrcveFixed, tldrcveRows, tldrcveSummary } from "/staticfiles/cve/tldrcve-logic.js";
 import {
   ask,
@@ -1103,7 +1104,7 @@ const surfaceCard = (h, openServices) => {
     if (!ip.ports.length) chips.append(el("span", "note", "No open ports recorded"));
     ip.ports.forEach((p) => {
       const b = el("button", "svc-chip", null, { type: "button", title: "Open in Services" });
-      b.append(el("b", "", p.protocol === "udp" ? `${p.number}/udp` : String(p.number)), el("span", "", [p.product || p.service, p.version].filter(Boolean).join(" ") || p.protocol || "tcp"));
+      b.append(el("b", "", p.protocol === "udp" ? `${p.number}/udp` : String(p.number)), el("span", "", serviceName(p) || p.protocol || "tcp"));
       b.onclick = openServices;
       chips.append(b);
     });
@@ -3571,7 +3572,7 @@ const pages = {
           { label: "HTTP status", value: (h) => h.http_status },
           { label: "Addresses", value: (h) => h.ips.map((ip) => ip.address) },
           { label: "Open ports", value: ports },
-          { label: "Services", value: (h) => h.ips.flatMap((ip) => ip.ports.map((p) => `${p.number} ${[p.product || p.service, p.version].filter(Boolean).join(" ")}`.trim())) },
+          { label: "Services", value: (h) => h.ips.flatMap((ip) => ip.ports.map((p) => `${p.number} ${serviceName(p)}`.trim())) },
           { label: "CVE matches", value: (h) => h.cve_matches || 0 },
           { label: "Open findings", value: (h) => h.vuln_count || 0 },
           { label: "Owner", value: (h) => (h.profile || {}).owner },
@@ -3662,6 +3663,18 @@ const pages = {
     metaRow.append(countLine, metaTools);
     const lh = listHead({ page: "hosts", lead: [q], panelNodes: [sortBy, views.node, ...(searches ? [searches.node] : []), namesPick, heatChips, scopeChips, archivedChips], meta: metaRow });
     side.append(lh.head, bulk.bar, rows, gallery);
+    if (!ALL)
+      // how much of what the project exposes is identified and versioned (cveFeed.service_records); the list works without it
+      api("GET", `${base}/services?${query({ page_size: 0 })}`)
+        .then((d) => {
+          const line = measureLine(d.coverage);
+          if (!line) return;
+          const box = el("details", "note service-measure", null, { "data-keep-key": "service-measure" });
+          box.append(el("summary", "", line));
+          (d.coverage.products || []).slice(0, 25).forEach((p) => box.append(el("div", "", productLine(p))));
+          lh.head.after(box);
+        })
+        .catch(() => {});
     split.classList.toggle("gallery", galleryOn); // painted once the list exists (see below)
     const byId = new Map();
     let hostTab = new URLSearchParams(location.search).get("tab") || "overview"; // ?tab=web: a link from a score line opens that tab
@@ -4219,14 +4232,17 @@ const pages = {
           const top = el("div", "svc-top");
           top.append(
             el("span", "svc-port", `${p.number}/${p.protocol || "tcp"}`),
-            el("span", "svc-name", [p.product || p.service, p.version].filter(Boolean).join(" ") + (p.tunnel === "ssl" ? " (TLS)" : "")),
+            el("span", "svc-name", serviceName(p) + (p.tunnel === "ssl" ? " (TLS)" : "")),
           );
           card.append(top);
+          recordLines(p).forEach((line) => card.append(el("div", "note", line)));
           if (p.info) card.append(el("div", "note", p.info));
           const pkg = distroLine(p.distro);
           if (pkg) card.append(el("div", "note", pkg));
-          if (p.cpe) card.append(el("div", "note mono", p.cpe));
-          if (p.banner) card.append(el("pre", "banner", p.banner));
+          const cpe = (p.record && p.record.cpe) || p.cpe;
+          if (cpe) card.append(el("div", "note mono", cpe));
+          const said = (p.record && p.record.raw) || p.banner;
+          if (said) card.append(el("pre", "banner", said));
           Object.entries(p.scripts || {}).forEach(([id, text]) => {
             const det = el("details", "nse", null, { "data-keep-key": `nse:${id}` });
             det.append(el("summary", "mono", id), el("pre", "banner", text));

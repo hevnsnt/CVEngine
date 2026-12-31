@@ -7,7 +7,7 @@ from agentapi import services as svc
 from agentapi.services import ApiError
 
 FRESH = 300  # seconds
-FIELDS = ('outcome', 'product', 'version', 'range', 'line', 'vendor', 'cpe', 'edge', 'os', 'package', 'read_by', 'read_at', 'seen_at', 'reason', 'next_check')
+FIELDS = ('outcome', 'product', 'version', 'range_text', 'vendor', 'cpe', 'edge', 'os', 'package', 'read_by', 'read_at', 'seen_at', 'reason', 'next_check')
 
 
 def _current_ids(project):

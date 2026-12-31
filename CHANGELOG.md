@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **A service inventory with a version, or the reason there is none, for every port.** Each open port now has one record that merges what every stage read: product, version or range, vendor, CPE, system, who read it and when, the raw answer and any conflict. Every web port is asked who it is by the host's own name (front page and error page, once a week), which names servers the port scan could not. A version one answer leaves out is no longer dropped at once, and nmap's "9.6.0 or later" is no longer matched as version 9.6.0. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` say how many services are identified, versioned, hidden by the service, behind an edge or not identified yet.
+
 ### Fixed
 
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).
