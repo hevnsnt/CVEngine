@@ -37,6 +37,8 @@ MAX_PROBES_PER_HOST = 5
 NMAP_TIMEOUT = 150
 PROBE_PATH = '/.cvengine-probe/404'  # a path no site serves: the answer is the server's own error page
 EDGE_STATUSES = (202, 403, 429, 503)
+HIDDEN_RETRY_DAYS = 14  # a full nmap version scan that read a product with no version is not repeated before this: the answer is the same, and it
+# takes one of the host's five places and one of the scan's sixty hosts from a read that was never made
 BODY_SCAN = 64 * 1024  # a response is read for markers in its first 64 KB only: a hostile page cannot make a pattern cost time by being long
 
 # ----------------------------------------------------------------------------- the catalogue (data)
@@ -196,6 +198,32 @@ def unidentified_leads(ports):
     return leads
 
 
+def identity_leads(sub):
+    """Leads from what the web identity read (``cveFeed.web_identity``) named with no version: an identity is not a technology, so the products'
+    probes would never follow it (a Next.js front page, a Tomcat behind a bare error page). Each carries the port it answered on."""
+    from cveFeed import web_identity
+    from cveFeed.models import ProbeObservation
+    if getattr(sub, 'target_domain_id', None) is None:
+        return []
+    rows = ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), probe=web_identity.PROBE, kind='version',
+                                           outcome='hidden').order_by('port', 'product')
+    return [{'name': row.product, 'source': 'tech', 'source_id': 0, 'port': row.port, 'cpe': ''} for row in rows]
+
+
+def _base_for(bases, port):
+    """The web base of ``bases`` that answers on ``port``, or ''."""
+    return next((base for base in bases if port and _port_of_base(base) == int(port)), '')
+
+
+def _port_of_base(base):
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(base or '')
+        return parts.port or (443 if parts.scheme == 'https' else 80 if parts.scheme == 'http' else 0)
+    except ValueError:
+        return 0
+
+
 def unidentified_port_leads(sub):
     """``unidentified_leads`` for one host (a ``Subdomain``)."""
     from startScan.models import open_ports
@@ -213,15 +241,17 @@ def _lead_matches(probe, token, lead):
     return bool(re.search(pattern, token))
 
 
-def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PROBES_PER_HOST):
+def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PROBES_PER_HOST, edge_verified=None):
     """``[{'probe', 'label', 'family', 'target', 'for'}]``: the probes that can find the version or identity of ``sub``'s leads, chosen
     by rule, never by a model, at most ``limit`` (MAX_PROBES_PER_HOST; None for no cut, when the caller cuts after the ledger). A web probe
-    targets the host's first web base URL, an nmap probe one address and port (none when an edge answers there: an edge's own software is not
-    the host's). ``wanted`` limits it to probe ids. The leads are the unversioned products and then the unidentified ports; the products'
+    targets the web base of the port its lead was seen on (the host's first web base for a technology, which names no port), an nmap probe one
+    address and port (none when an edge answers there: an edge's own software is not the host's. ``edge_verified`` False says that only a header or
+    a WAF fingerprint names the edge, which speaks for the web ports alone: a mail or SSH port of that host is still probed). ``wanted`` limits it to probe ids. The leads are the unversioned products and then the unidentified ports; the products'
     probes come first (at most MAX_PROBES_PER_HOST of them, as before) and an unidentified port's probe only takes a place they leave."""
     from cveFeed import route_auth
     leads = leads_for(sub) + unidentified_port_leads(sub) if leads is None else leads
-    bases = route_auth.web_bases(sub)
+    bases = route_auth.web_bases(sub, limit=None)
+    edge_everywhere = edge_fronted if edge_verified is None else edge_fronted and edge_verified
     plan, unidentified = {}, {}
     for probe in PROBES:
         if wanted is not None and probe['id'] not in wanted:
@@ -230,9 +260,10 @@ def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PR
             if not _lead_matches(probe, _token(lead.get('name')), lead):
                 continue
             if probe['family'] == 'http':
-                target = {'base': bases[0]} if bases else None
+                target = {'base': _base_for(bases, lead.get('port')) or bases[0]} if bases else None
             else:
-                target = None if edge_fronted else {'ip': lead.get('ip'), 'port': lead.get('port'), 'service': lead.get('service', '')}
+                on_edge = edge_everywhere or (edge_fronted and bool(_base_for(bases, lead.get('port'))))
+                target = None if on_edge else {'ip': lead.get('ip'), 'port': lead.get('port'), 'service': lead.get('service', '')}
             if target:
                 key = (probe['id'], tuple(sorted(target.items())))
                 entry = plan.setdefault(key, {'probe': probe['id'], 'label': probe['label'], 'family': probe['family'], 'target': target, 'for': []})
@@ -566,12 +597,45 @@ def upsert_many(rows, existing=None):
     return out
 
 
+def best_of(observations):
+    """``observations`` with one per stored row (port, kind, product): the one that states a version, then the more confident. One nmap report names nginx
+    three times (its own match, the Server header, the generator); written in order, the last one won, so a header without a version erased the
+    version nmap had just read."""
+    out = {}
+    for o in observations:
+        key = (int(o['port'] or 0), o['kind'], o['product'])
+        held = out.get(key)
+        if held is None or (bool(o['version']), o['confidence']) > (bool(held['version']), held['confidence']):
+            out[key] = o
+    return list(out.values())
+
+
+def _with_earlier(project_id, host, probe_id, observations, now, existing):
+    """``observations`` where one that states no version keeps, in ``evidence.earlier``, the version the same read stated before and when
+    (``cveFeed.service_records`` shows it, dated): the answer changed, and what it said is not forgotten."""
+    if not any(o['kind'] == 'version' and not o['version'] for o in observations):
+        return observations
+    if existing is None:
+        from cveFeed.models import ProbeObservation
+        existing = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=probe_id, kind='version')
+    before = {(row.port, row.product): row for row in existing if row.kind == 'version'}
+    out = []
+    for o in observations:
+        row = before.get((int(o['port'] or 0), o['product'])) if o['kind'] == 'version' and not o['version'] else None
+        held = (row.evidence or {}).get('earlier') if row is not None and isinstance(row.evidence, dict) else None
+        if row is not None and row.version:
+            held = {'version': row.version, 'read_at': row.observed_at.isoformat(), 'omitted_at': now.isoformat()}
+        out.append({**o, 'evidence': {**(o['evidence'] or {}), 'earlier': held}} if held else o)
+    return out
+
+
 def record(project_id, domain_id, host, probe_id, observations, now=None, existing=None):
-    """Store ``observations`` for a host (one row per probe, port, kind and product; a repeat updates it, so a version that disappeared is
-    replaced by ``hidden``). Returns the rows. ``existing``: every stored row of this host and probe, when the caller already read them
+    """Store ``observations`` for a host (one row per probe, port, kind and product, ``best_of`` them; a repeat updates it, so a version that
+    disappeared is replaced by ``hidden``, which keeps the earlier one and its date in ``evidence.earlier``). Returns the rows. ``existing``: every stored row of this host and probe, when the caller already read them
     (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved."""
     now = now or timezone.now()
     host = host.lower()
+    observations = _with_earlier(project_id, host, probe_id, best_of(observations), now, existing)
     return upsert_many([({'project_id': project_id, 'host': host, 'probe': probe_id, 'port': o['port'], 'kind': o['kind'], 'product': o['product']},
                          {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'],
                           'confidence': o['confidence'], 'source': o['source'], 'evidence': o['evidence'], 'observed_at': now})
@@ -822,11 +886,13 @@ def run_for_scan(scan_id, force=False):
     due = []
     needed = features_needed(project, set(subs.values_list('name', flat=True)))  # the names only: the loop below reads the rows and their prefetches once
     for sub in subs.select_related('target_domain').order_by('name'):
-        leads = leads_for(sub) + unidentified_port_leads(sub)
+        leads = leads_for(sub) + identity_leads(sub) + unidentified_port_leads(sub)
         todo = {}
-        fronted = host_context.edge_for(sub, project)['fronted']
+        edge = host_context.edge_for(sub, project)
+        fronted = edge['fronted']
         if leads:
-            plan = plan_for_host(sub, leads, edge_fronted=fronted, limit=None)
+            plan = plan_for_host(sub, leads, edge_fronted=fronted, limit=None, edge_verified=edge['verified'])
+            plan = plan if force else [e for e in plan if not _said_nothing(project, sub.name, e)]
             assets = {asset_key(sub.name, e): e for e in plan}
             covered = set() if force else ledger.fresh(SERVICE, assets, project)
             # the cap counts what is due, in plan order: a port no product was named on is probed once the products' probes are fresh in the
@@ -887,6 +953,17 @@ def run_for_scan(scan_id, force=False):
     return stats
 
 
+def _said_nothing(project_id, host, entry):
+    """Whether ``entry`` is a full nmap version scan whose last run, inside ``HIDDEN_RETRY_DAYS``, read the port's product with no version."""
+    if BY_ID[entry['probe']]['family'] != 'nmap':
+        return False
+    from cveFeed.models import ProbeObservation
+    rows = ProbeObservation.objects.filter(project_id=project_id, host=host.lower(), probe=entry['probe'], port=entry['target']['port'], kind='version',
+                                           observed_at__gte=timezone.now() - timedelta(days=HIDDEN_RETRY_DAYS))
+    outcomes = set(rows.values_list('outcome', flat=True))
+    return outcomes == {'hidden'}
+
+
 def _add_feature_read(sub, todo, needed, fronted, project, force=False):
     """Add ``sub``'s feature read (``feature_entry``) to its due probes ``todo`` when the ledger says it is due: on the host's own
     ``headers-root`` probe of the same base when one is due (no second front page), else as an entry of its own. Outside the per-host cap."""
@@ -931,11 +1008,27 @@ def _judge_php_link(project_id, host, probe_id, found):
                                         contrary=php_tells.host_contrary(results).get(host.lower(), ''))
 
 
+def _on_port(project_id, host, entry, found):
+    """``found`` with the port of the web base that was asked: a Sentinel's http probe names none, and a version stored for no port never reached the
+    service it was read from. The row an earlier build stored for the same reading with port 0 goes. The WordPress probe is left as it is: its row
+    is the site's state, which the WordPress scan keeps under port 0."""
+    port = _port_of_base(entry['target'].get('base'))
+    if not port or entry['probe'] == 'wordpress-detect':
+        return found
+    found = [o if o['port'] else {**o, 'port': port} for o in found]
+    if found:
+        from cveFeed.models import ProbeObservation
+        ProbeObservation.objects.filter(project_id=project_id, host=host.lower(), probe=entry['probe'], port=0,
+                                        product__in=[o['product'] for o in found]).delete()
+    return found
+
+
 def apply_remote(project_id, domain_id, sub, entry, found):
     """Store and apply what a Sentinel's run of one planned probe found (``run_one``'s second half: the observations are the scanner's). A page
     that stated the Java runtime (``Java runtime`` observations of the headers and error-page probes) becomes a Java runtime reading of the host.
     A page's ``.php`` link (``page:.php link``) is stored as a lead, or as PHP when the host's routes confirm it (``cveFeed.php_tells``)."""
     found = _judge_php_link(project_id, sub.name, entry['probe'], found)
+    found = _on_port(project_id, sub.name, entry, found)
     record(project_id, domain_id, sub.name, entry['probe'], found)
     added = apply_to_subdomain(sub, found)
     java = any(o.get('product') == JAVA_RUNTIME and o.get('outcome') == 'found' for o in found)

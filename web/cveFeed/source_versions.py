@@ -28,6 +28,8 @@ runtime rules of ``cveFeed.version_sources``):
                  port where the detail says one (``openvas_scan.store_host_details``): a second software inventory, read by its own scanner.
   vsrc:ssh       the banner the Sentinel's SSH inspection read (``cveFeed.ssh_scan``), through Recog's SSH database or the OpenSSH reader
                  (``ssh_readings``), per port, less what the port row states at the same version.
+  vsrc:web-identity  what every web port of the host answers when it is asked by the host's name (``cveFeed.web_identity``): the Server and
+                 X- headers and the signature of its own error page, per port. A name with no version is an identity reading.
   identities     a product a source names with no version (``cveFeed.identity_readings``: shown, searched, a lead, never a technology): what
                  Recog names without a version (its ``hw.*`` fields a hint) under ``vsrc:recog``, and the network operating system an OS guess,
                  a certificate or an OS CPE names (``cveFeed.identities``) under ``vsrc:nmap``. An unidentified service's nmap fingerprint
@@ -115,7 +117,8 @@ NTLM_PROBE = 'vsrc:ntlm'  # cveFeed.windows_builds.PROBE: the Windows release an
 NUCLEI_PROBE = 'vsrc:nuclei'  # cveFeed.network_detection: a versioned product a network detection template read on a port whose own row names another product
 SSH_PROBE = 'vsrc:ssh'  # cveFeed.ssh_scan: the SSH banner the Sentinel's SSH inspection read, through Recog and the OpenSSH reader
 OPENVAS_PROBE = 'vsrc:openvas'  # cveFeed.openvas_scan.store_host_details: the application CPEs in gvmd's Host Details
-FIRST_PARTY_PROBES = (NMAP_PROBE, WEBSERVER_PROBE, TESTSSL_PROBE, WPSCAN_PROBE, DB_PROBE, PANEL_PROBE, RECOG_PROBE, NUCLEI_PROBE, SSH_PROBE,
+WEB_IDENTITY_PROBE = 'vsrc:web-identity'  # cveFeed.web_identity: what a web port's front page and error page state, asked by the host's name
+FIRST_PARTY_PROBES = (WEB_IDENTITY_PROBE, NMAP_PROBE, WEBSERVER_PROBE, TESTSSL_PROBE, WPSCAN_PROBE, DB_PROBE, PANEL_PROBE, RECOG_PROBE, NUCLEI_PROBE, SSH_PROBE,
                       OPENVAS_PROBE)
 REPORTED_PROBES = (SHODAN_PROBE, RUNZERO_PROBE)
 # the Windows release is first-party, but a release with no patch level never makes a third-party reading of the same system give way (a runZero

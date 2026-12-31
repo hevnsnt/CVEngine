@@ -166,14 +166,19 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             # a different product answers on this port now: the version, CPE and banner belonged to the old one, and a scan that
             # reports none for the new one must not leave them behind to be matched against its CVEs
             port.version = port.service_extra = port.cpe = port.banner = ''
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY)}
         elif seen(port) and rec.get('product') and rec.get('method') == 'probed' and not rec.get('version') and not _cpe_version(rec):
             # the same product answered and no longer states a version (server_tokens off, an upgrade): the old version, and the CPE
             # that carried it, are not what runs there now, unless a fresh first-party reading of the same product on this port states it
             # (the network detection pass filled it: nmap's probe does not read it, the template does)
-            port.version, port.cpe = _read_version(ip_obj, port, rec['product']), ''
+            read = _read_version(ip_obj, port, rec['product'])
+            if read or not _tolerated(port, now):
+                port.version, port.cpe = read, ''
         for field in ('protocol', 'state', 'product', 'version', 'service_extra', 'cpe'):
             if rec.get(field):
                 setattr(port, field, rec[field])
+        if rec.get('version') or _cpe_version(rec):  # stated again: nothing is missing any more
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY)}
         info = distro_lib.parse_distro(rec.get('product', ''), rec.get('version', ''), rec.get('service_extra', ''),
                                        rec.get('cpes') or [rec.get('cpe', '')], rec.get('banner') or port.banner or '')
         # everything the scanner said, not just the first CPE: the OS CPE carries the distro release, and "table" means the service
@@ -302,6 +307,33 @@ def store_distro(port, info):
         extra.pop('distro', None)
     port.extra = extra
     return before != (port.distro, port.distro_release, port.package_release, port.upstream_version, kept)
+
+
+OMITTED_KEY = 'version_omitted'   # Port.extra: the version stands although the newest answer left it out ({'version', 'read_at', 'at'})
+EARLIER_KEY = 'earlier_version'   # Port.extra: a version two answers left out: no longer the port's, kept with its date ({'version', 'read_at', 'omitted_at'})
+OMITTED_AGAIN = 20 * 3600         # seconds between the two answers: two probes of one night are one answer
+
+
+def _tolerated(port, now):
+    """Whether ``port``'s version stands although this fingerprint of the same product states none. One answer that leaves it out is often the probe's
+    doing (a lower intensity, a proxy's own error, a cut connection), so the first is noted and the version kept, marked and dated
+    (``extra.version_omitted``); a second one, at least ``OMITTED_AGAIN`` later, clears it and leaves it as history (``extra.earlier_version``)."""
+    from django.utils.dateparse import parse_datetime
+    from cveFeed.correlation import parse_cpe
+    extra = dict(port.extra) if isinstance(port.extra, dict) else {}
+    version = (port.version or '').strip() or (parse_cpe(port.cpe or '') or ('', '', ''))[2]
+    if not version:
+        return False
+    held = extra.get(OMITTED_KEY)
+    if not isinstance(held, dict) or held.get('version') != version:
+        port.extra = {**extra, OMITTED_KEY: {'version': version, 'read_at': port.last_seen.isoformat() if port.last_seen else '', 'at': now.isoformat()}}
+        return True
+    since = parse_datetime(str(held.get('at') or ''))
+    if since is not None and (now - since).total_seconds() < OMITTED_AGAIN:
+        return True
+    extra.pop(OMITTED_KEY, None)
+    port.extra = {**extra, EARLIER_KEY: {'version': version, 'read_at': str(held.get('read_at') or ''), 'omitted_at': now.isoformat()}}
+    return False
 
 
 def _read_version(ip_obj, port, product):
