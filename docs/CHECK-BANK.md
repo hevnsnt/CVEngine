@@ -183,6 +183,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CNVD-2022-86535 | It writes a log file onto the server. |
 | CNVD-2023-72138 | It creates an administrator account. |
 | CNVD-2024-33023 | It calls the function that marks a report as deleted. Not certain, so it is held. |
+| CVE-2013-2287 | It calls the page that turns off a notice of a plugin. Not certain, so it is held. |
 | CVE-2013-4625 | It calls the page that deletes the installer files of the site. |
 | CVE-2014-3206 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2015-1427 | It stores a new document in the search server. |
@@ -210,6 +211,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2017-3881 | It overruns the memory of the device, which can restart it. |
 | CVE-2017-5638 | It empties a protection list of the application, which stays empty until the application restarts. |
 | CVE-2017-7615 | It signs in as the first user and has the site store a token for changing that account. |
+| CVE-2017-9288 | It has the site send a test report to its error service. Not certain, so it is held. |
 | CVE-2017-9791 | It empties a protection list of the application, which stays empty until the application restarts. |
 | CVE-2017-9805 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2018-0171 | It has the switch copy its settings to where they can be fetched. Not certain, so it is held. |
@@ -321,6 +323,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2021-31249 | It applies settings of the device. |
 | CVE-2021-31250 | It applies network settings of the device. |
 | CVE-2021-3129 | It empties and rewrites the log file of the application. |
+| CVE-2021-31589 | It sends the form that changes a password, without an account. Not certain, so it is held. |
 | CVE-2021-31755 | It sends new wireless settings to the router. |
 | CVE-2021-3199 | It writes a text file onto the server. |
 | CVE-2021-32305 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
@@ -342,10 +345,12 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2021-43421 | It creates a file on the server. |
 | CVE-2021-44139 | It registers a made-up machine with the server. |
 | CVE-2021-44528 | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
+| CVE-2022-0271 | It marks a made-up notice of a plugin as read, which the site may store. Not certain, so it is held. |
 | CVE-2022-0412 | It calls the function that removes a product from a wish list. Not certain, so it is held. |
 | CVE-2022-0434 | It calls the counter of page views. Not certain, so it is held. |
 | CVE-2022-0651 | It adds a visit to the statistics of the site. |
 | CVE-2022-0693 | It calls the function that removes conditions of a post. Not certain, so it is held. |
+| CVE-2022-1906 | It writes a line into the log of the plugin. |
 | CVE-2022-21587 | It uploads an archive that puts a JSP file on the server. |
 | CVE-2022-22536 | It leaves a second request in the connection to the server behind, which can mix up the answers of other visitors. Not certain, so it is held. |
 | CVE-2022-22947 | It adds a route to the gateway, reloads it and deletes the route. |
@@ -353,9 +358,11 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2022-22965 | It changes the configuration address of the running web application. |
 | CVE-2022-23131 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2022-23134 | It opens the last step of the installer, which can write the configuration of the site. Not certain, so it is held. |
+| CVE-2022-2383 | It overwrites the stored end date of a sign-in token of the site. |
 | CVE-2022-23881 | It downloads a file onto the server. |
 | CVE-2022-24086 | It puts a product into a cart and places an order in the shop. |
 | CVE-2022-24112 | It adds a route that runs a command to the gateway. |
+| CVE-2022-24181 | It asks for a page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
 | CVE-2022-2486 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2022-2488 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2022-24900 | It calls the function that changes a setting. Not certain, so it is held. |
@@ -374,6 +381,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2022-29349 | It has the server fetch a page, which it may keep in the folder of its previews. Not certain, so it is held. |
 | CVE-2022-29464 | It uploads a JSP file to the server. |
 | CVE-2022-30525 | It calls the command that sets a network port, which may store what it was sent. Not certain, so it is held. |
+| CVE-2022-31798 | It hands in a made-up card number. Not certain, so it is held. |
 | CVE-2022-33965 | It adds a visit to the statistics of the site. |
 | CVE-2022-37042 | It unpacks an archive with a JSP file on the mail server. |
 | CVE-2022-42149 | It has the server fetch a page from outside and keep it in the folder of its previews. |
@@ -402,6 +410,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2023-3077 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2023-31446 | It changes the address of a queue in the settings of the device. |
 | CVE-2023-33246 | It changes the settings of the broker. |
+| CVE-2023-34020 | It puts off a notice of a plugin on the site. |
 | CVE-2023-34192 | It calls the page that saves a draft. Not certain, so it is held. |
 | CVE-2023-34362 | It writes into the database of the server and signs a made-up user in. |
 | CVE-2023-34993 | It asks to delete a progress file with a made-up name. Not certain, so it is held. |
@@ -473,6 +482,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2025-11953 | It asks the development server to open an address of a made-up kind on its computer. Not certain, so it is held. |
 | CVE-2025-12841 | It replaces the payment account of the shop with made-up keys. |
 | CVE-2025-13390 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2025-14726 | It asks the site for a token, which it may make and store. Not certain, so it is held. |
 | CVE-2025-20281 | It calls the command that switches a tunnel on, which may change its settings. Not certain, so it is held. |
 | CVE-2025-24813 | It writes a session file on the server. |
 | CVE-2025-29306 | It has the site compile a page of its own making, which may stay as a file in the cache. Not certain, so it is held. |
@@ -497,6 +507,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2025-54236 | It uploads a file to the shop. |
 | CVE-2025-54726 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2025-57819 | It adds a scheduled job to the database, which writes a PHP file, and deletes the job. |
+| CVE-2025-57822 | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | CVE-2025-59287 | It registers a made-up computer and stores an event for it. |
 | CVE-2025-5947 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2025-60021 | It has the server write a profile of its memory to a file and runs curl on the host. Not certain, so it is held. |
@@ -543,6 +554,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-29178 | It has the picture server fetch a picture, which it may keep. Not certain, so it is held. |
 | CVE-2026-3018 | It calls the page that ends a newsletter subscription. Not certain, so it is held. |
 | CVE-2026-34197 | It removes and adds a network connector of the broker. |
+| CVE-2026-39743 | It calls the function that chooses a membership. Not certain, so it is held. |
 | CVE-2026-39808 | It writes a file into the web folder of the device. |
 | CVE-2026-41940 | It writes an administrator session into the session file of the server. |
 | CVE-2026-42016 | It has the server issue an administrator token. |
