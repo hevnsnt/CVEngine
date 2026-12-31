@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Added
+
+- **Findings say what is proven and what only might be affected.** Every CVE match is now Proven, Ruled out, or Might be affected with the one missing fact named. A proven match keeps a record of what was sent, what came back, why it proves the flaw and a command to repeat it. Lists put proven matches first. When a CVE joins a KEV list, its hosts are matched and checked at once, and `get_cve_path` shows the decision on each host. Validations that could only be skipped or fail are no longer queued, checks use the host's current address, and refused AI-written checks are repaired from the exact reason. ([docs](docs/PIPELINE.md#proven-ruled-out-or-one-missing-fact))
+
 ### Fixed
 
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).

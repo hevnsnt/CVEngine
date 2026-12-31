@@ -1,6 +1,7 @@
 """The CVE explorer (/cve/cves/ and /cve/api/cves): search the whole catalog by CVE id, part of one, or a technology, and see how many of
 your own hosts each CVE matches. The catalog is shared; the host counts and the matching hosts are only ever from projects the caller can see."""
 from datetime import timedelta
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase

@@ -253,14 +253,14 @@ class GateTests(Base):
         CVEMatch.objects.filter(pk=self.m.pk).update(evidence={**self.m.evidence, 'ip': '192.0.2.99'})  # an address the host has left since
         _finding, subject = validation._read_finding(self.row)
         self.assertEqual((subject['ip'], subject['recorded_ip']), ('192.0.2.10', '192.0.2.99'))
-        checks, _notes = validation.plan_checks(subject, ('', ''))
+        checks, _notes = validation.plan_checks(subject, 'sig', ('', ''))
         self.assertNotIn('192.0.2.99', str([c['target'] for c in checks] + [c['asset'] for c in checks]))
 
     def test_a_move_that_is_not_confirmed_yet_sends_no_port_check(self):
         DnsReading.objects.create(project=self.project, name='www.example.com', address='192.0.2.50', status='held', first_seen=timezone.now(), last_seen=timezone.now())
         self.assertEqual(validation_gate.current_ips(self.project.pk, 'www.example.com'), (set(), True))
         _finding, subject = validation._read_finding(self.row)
-        checks, notes = validation.plan_checks(subject, ('', ''))
+        checks, notes = validation.plan_checks(subject, 'sig', ('', ''))
         self.assertFalse([c for c in checks if c['kind'] == 'nmap_sv'])
         self.assertIn(validation.MOVED_NOTE, notes)
 

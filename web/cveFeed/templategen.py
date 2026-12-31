@@ -73,8 +73,7 @@ SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "version or a safe response marker with matchers (never exploit, never write or "
     "delete data, no code/javascript/headless/file protocols, no interactsh). Requests may "
     "target only the scanned host: http paths must be {{BaseURL}} or {{BaseURL}}/path; network checks may only read banners without sending inputs. Network hosts "
-    "must be {{Hostname}} or {{Host}}; no other URL or host. Never a redirects key. Only when the page is known to "
-    "redirect on the same host, a GET with path may set host-redirects: true with max-redirects: 1 to 3; "
+    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects key; host-redirects needs max-redirects 1-3; "
     "no port or read key in network blocks. " + sentinel_rules() + UNTRUSTED_NOTICE)
 
 

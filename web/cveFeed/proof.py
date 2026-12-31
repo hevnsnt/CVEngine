@@ -144,12 +144,15 @@ def _missing_version(match):
     return 'version', f'the {product} version', True
 
 
-def _outside_never(match):
-    """Why no check from outside can settle this CVE, or ''."""
+def _outside_never(match, light=False):
+    """Why no check from outside can settle this CVE, or ''. ``light`` (a list row) leaves out the CVE's detection record, one more read per row: such a
+    row says Might be affected either way, and the finding's own page says why no check can settle it."""
     from cveFeed.templategen import not_remote_reason
     from cveFeed.validation import local_component_only
     if local_component_only(match.cve_entry):
         return 'The flaw is in a kernel, driver or hardware part of the host, which no check from outside can read.'
+    if light:
+        return ''
     return 'No check from outside can decide it: the flaw is reached on the host itself.' if not_remote_reason(match.cve_entry) else ''
 
 
@@ -178,7 +181,7 @@ def decide(match, row=None, template=None):
     if match.version_in_range is False:
         return _state(RULED_OUT, f'{product} {match.matched_version} is outside the affected range.', [], at=_iso(match.updated_at))
 
-    never = _outside_never(match)
+    never = _outside_never(match, light)
     branch = isinstance(match.evidence, dict) and bool(match.evidence.get('branch_unlisted'))
     if match.version_in_range is None and not branch:
         key, text, outside = _missing_version(match)

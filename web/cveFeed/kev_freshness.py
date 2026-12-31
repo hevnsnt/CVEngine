@@ -134,7 +134,7 @@ def reread(subdomain_ids):
     from cvengine import resources
     from startScan.models import Subdomain
     from targetApp.models import Domain
-    read, banned = 0, {}
+    read, banned, held = 0, {}, {}
     subs = Subdomain.objects.filter(pk__in=list(subdomain_ids)[:MAX_REREAD_HOSTS]).select_related('target_domain').prefetch_related(
         'technologies', 'ip_addresses__ports')
     for sub in subs:
@@ -149,7 +149,9 @@ def reread(subdomain_ids):
         name = normalize(sub.name)
         if (name and name in banned[project]) or sub.name.lower() in archived_names(project):
             continue
-        if validation_gate.refusals(project, [sub.name]):
+        if project not in held:  # the scope once per project too, for every host of this call
+            held[project] = validation_gate.refusals(project, [s.name for s in subs if s.target_domain and s.target_domain.project_id == project])
+        if sub.name in held[project]:
             continue
         from cveFeed.correlation import split_name_version
         leads = [{'name': split_name_version(t.name)[0], 'source': 'tech'} for t in sub.technologies.all() if ':' in t.name]

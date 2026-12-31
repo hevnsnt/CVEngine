@@ -144,7 +144,7 @@ class NormalizeTests(SimpleTestCase):
 
     def test_the_writer_is_told_each_rule(self):
         prompt = templategen.SYSTEM_PROMPT
-        self.assertIn('Never a redirects key', prompt)
+        self.assertIn('No redirects key; host-redirects needs max-redirects 1-3', prompt)
         self.assertIn('no port or read key in network blocks', prompt)
 
 
