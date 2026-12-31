@@ -519,7 +519,7 @@ class SentinelAgeTests(Base):
         self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))
         Agent.objects.filter(pk=new.pk).update(info={**new.info, 'features': ['credential_filter', 'secret_read']})
         self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))  # only the built-in scanner is ever given a sign-in
-        with mock.patch.object(sentinel_broker, 'is_builtin', return_value=True):
+        with mock.patch.object(sentinel_broker.sentinel_policy, 'is_builtin', return_value=True):
             self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))
 
     def test_a_task_the_release_before_queued_is_ended_and_never_handed_out(self):

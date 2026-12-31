@@ -187,6 +187,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2014-3206 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2015-1427 | It stores a new document in the search server. |
 | CVE-2015-1503 | It calls the page that packs style files, which may keep the packed copy. Not certain, so it is held. |
+| CVE-2015-3306 | It copies a file into the web folder. |
 | CVE-2015-4694 | It calls the download of a packed file, which may delete the file once it is sent. Not certain, so it is held. |
 | CVE-2015-8562 | It has the site store a crafted session, which runs code when it is read. Not certain, so it is held. |
 | CVE-2015-9415 | It has the site fetch a picture and keep it in its cache folder. |
@@ -205,10 +206,12 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2017-16562 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2017-17562 | It calls 65 programs by name, some of which apply settings, such as set_new_config. Not certain, so it is held. |
 | CVE-2017-18638 | It asks the server to send a mail to a made-up address. Not certain, so it is held. |
+| CVE-2017-3881 | It overruns the memory of the device, which can restart it. |
 | CVE-2017-5638 | It empties a protection list of the application, which stays empty until the application restarts. |
 | CVE-2017-7615 | It signs in as the first user and has the site store a token for changing that account. |
 | CVE-2017-9791 | It empties a protection list of the application, which stays empty until the application restarts. |
 | CVE-2017-9805 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2018-0171 | It has the switch copy its settings to where they can be fetched. Not certain, so it is held. |
 | CVE-2018-1000600 | It calls the function that creates a stored token, with an address outside. Not certain, so it is held. |
 | CVE-2018-10562 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2018-11776 | It empties a protection list of the application, which stays empty until the application restarts. |
@@ -250,6 +253,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2019-7194 | It writes a PHP file into the web folder of the device. |
 | CVE-2019-7195 | It opens a slideshow of an album, which the device may store. Not certain, so it is held. |
 | CVE-2019-7256 | It writes a copy of the account file into the web folder and leaves it there. |
+| CVE-2020-0796 | It sends a packet with a false size to the flaw, which can crash the server. Not certain, so it is held. |
 | CVE-2020-10189 | It uploads a file to the server and has it loaded. |
 | CVE-2020-10199 | It signs in with the default password and asks to create a repository group. |
 | CVE-2020-10221 | It asks to create a template file on the server. |
@@ -283,6 +287,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2020-5766 | It calls the function that updates a counter. Not certain, so it is held. |
 | CVE-2020-5902 | It creates a command alias on the device, saves a file and deletes the alias. |
 | CVE-2020-6287 | It creates an administrator account. |
+| CVE-2020-7247 | It runs wget on the host, which leaves the fetched page there, and hands in a mail. |
 | CVE-2020-8193 | It opens an administrator session on the appliance. |
 | CVE-2020-8657 | It creates an administrator account. |
 | CVE-2021-1497 | It asks to change the password of the root account. |
@@ -384,6 +389,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2023-30258 | It calls the page that creates an empty file with the name it is given. |
 | CVE-2023-3077 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2023-31446 | It changes the address of a queue in the settings of the device. |
+| CVE-2023-33246 | It changes the settings of the broker. |
 | CVE-2023-34192 | It calls the page that saves a draft. Not certain, so it is held. |
 | CVE-2023-34362 | It writes into the database of the server and signs a made-up user in. |
 | CVE-2023-34993 | It asks to delete a progress file with a made-up name. Not certain, so it is held. |
@@ -400,6 +406,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2023-46574 | It calls the firmware upload command of the router. Not certain, so it is held. |
 | CVE-2023-46747 | It creates an administrator account and sets its password. |
 | CVE-2023-47246 | It unpacks a file into the web folder of the server. |
+| CVE-2023-48788 | It registers a made-up client with the server. Not certain, so it is held. |
 | CVE-2023-5203 | It opens a page with a database wait in its address, which the visit counter of the site may store. Not certain, so it is held. |
 | CVE-2023-52163 | It calls the command that sets the time server, which may store what it was sent. Not certain, so it is held. |
 | CVE-2023-5991 | It calls the download that deletes the file it has sent, with the list of accounts of the server as that file. |
@@ -426,6 +433,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2024-43360 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2024-4358 | It registers an administrator account. |
 | CVE-2024-45195 | It writes an export file into the web folder. |
+| CVE-2024-45519 | It hands in a mail that the server delivers. |
 | CVE-2024-4885 | It asks for a test report that the server may store as a file. Not certain, so it is held. |
 | CVE-2024-50340 | It starts the site in development mode, which can write a cache for that mode. Not certain, so it is held. |
 | CVE-2024-5057 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
@@ -495,6 +503,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-110447 | It asks for the state of the document server, which can start that server when it is not running. Not certain, so it is held. |
 | CVE-2026-110706 | It makes the site fetch its mail and publish it as posts. |
 | CVE-2026-111497 | It sends a large packed request that puts pressure on the memory of the server. Not certain, so it is held. |
+| CVE-2026-114713 | It has the server send a line of its own to the linked servers. Not certain, so it is held. |
 | CVE-2026-116207 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2026-116606 | It sets a new password for the administrator. |
 | CVE-2026-123903 | It signs in to the directory of the server as an administrator without a password, which can open a session. Not certain, so it is held. |
