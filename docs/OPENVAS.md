@@ -49,10 +49,11 @@ The sweep runs on its own queue (`openvas_queue`), every 15 minutes. Each step i
 
 ## The scan configuration, and what it leaves out
 
-The task uses a configuration cvENGINE builds in GVM, **"cvENGINE safe scan"**: a copy of the built-in "Full and fast" without two NVT families and with the scanner preference `safe_checks` on.
+The task uses a configuration cvENGINE builds in GVM, **"cvENGINE safe scan"**: a copy of the built-in "Full and fast" without three NVT families and one test, and with the scanner preference `safe_checks` on.
 
 - **Denial of Service**: tests that crash or hang the service they probe. A vulnerability scan that takes a customer's service down is an incident, not a finding.
 - **Brute force attacks**: password guessing, which locks accounts out and is a different act from checking for a known vulnerability.
+- **Default Accounts**, and the one test "Test HTTP dangerous methods" (1.3.6.1.4.1.25623.1.0.10498): the first signs in with the passwords vendors ship, the second writes a file to a web server and then tries to delete it. `safe_checks` skips neither. `CVENGINE_OPENVAS_LOGINS_AND_WRITES=1` puts both back. A configuration that already exists is changed before the next scan. The Sentinel must know contract 16: an older one is given no OpenVAS work while the switch is off. A finding one of them proved earlier stays open.
 
 Every other family is "Full and fast"'s. `safe_checks` additionally makes the scanner skip any remaining test whose category is destructive, denial, kill-host or flood. The configuration is **read back and verified every time it is used** (no excluded family selected, `safe_checks` is yes); a configuration that does not pass makes the sweep refuse to run, with the reason, and cvENGINE never alters the built-in. New families are not added to it automatically.
 

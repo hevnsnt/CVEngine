@@ -726,11 +726,14 @@ def _not_judged(found, name):
 def _undecided(match, row, template, light, product, cve_id, match_explain):
     """``_missing_fact``, and whether the installed check of this CVE is held until the owner allows it (``cveFeed.held_templates``), with the reason. Held is
     not an answer: the finding stays undecided."""
-    from cveFeed import held_templates, validation
+    from cveFeed import held_templates, safe_tools, validation
     out = _missing_fact(match, row, template, light, product, cve_id, match_explain)
     held = '' if light else held_templates.for_cve(cve_id)  # a list row looks up no template
     if held and held not in out['summary'] and not (validation.resolve_template(cve_id) if template is None else template)[0]:
         out['summary'] = f"{out['summary']} The installed check is held: {held}."
+    off = '' if light else safe_tools.off_for_cve(cve_id)
+    if off:
+        out['summary'] = f"{out['summary']} Not tested: {off}."
     return out
 
 

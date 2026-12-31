@@ -525,6 +525,8 @@ def effective_capabilities(agent, withheld=None, policy=None):
         caps = {c for c in caps if c not in SentinelTask.KINDS or sentinel_contract.can_run(reported, c)}  # a kind its contract version predates is never sent
         if not runs_template_index_version(reported):
             caps -= set(TEMPLATE_INDEX_KINDS)  # before contract 11 it would wait for a template bundle this server no longer packs: never offered
+        from cveFeed import safe_tools
+        caps -= safe_tools.withheld(agent.info)  # it would try passwords, start jobs or write on a target, and cannot be told not to: the work waits for its update
         if caps & set(BUILTIN_KINDS) and not is_builtin(agent):
             from agentapi import ai_checks
             # older than the kind's external_since: never offered outside (route_probe_signed has none and is refused by ``builtin_only_kind``)
@@ -1476,6 +1478,7 @@ def _explain(kind, agents, live, internal=False, only=None, load=None, builtin_o
     """``(reason, clauses)`` for ``kind`` among ``agents`` (the Sentinels that could matter) given ``live`` (``{pk: SentinelEff}`` of those heard from now).
     ``load`` (``{pk: held}``, see ``_load``) lets a live, enabled Sentinel that has the kind be named as ``busy`` (it has the kind, no slot is free now);
     ``builtin_only`` is work only the built-in scanner may take (it reads a stored key), so another Sentinel with the kind is not the answer for it."""
+    from cveFeed import safe_tools
     clauses, reasons = [], set()
     word = sentinel_policy.label(kind)
     for a in agents:
@@ -1502,6 +1505,9 @@ def _explain(kind, agents, live, internal=False, only=None, load=None, builtin_o
         elif kind not in e.caps and not sentinel_contract.can_run((a.info or {}).get('contract_version'), kind):
             reasons.add('outdated')
             clauses.append(f'{a.name} has it but its client is too old to run {word}')
+        elif kind not in e.caps and kind in safe_tools.withheld(a.info):
+            reasons.add('outdated')
+            clauses.append(f'{a.name} {safe_tools.withheld_reason(kind)}: update it; its {word} work waits until then')
         elif kind in TEMPLATE_INDEX_KINDS and kind not in e.caps and not runs_template_index(a):
             reasons.add('outdated')
             clauses.append(f'{a.name} has it but is too old to build its nuclei template set from the template index (contract 11): update it; its {word} work waits until then')
@@ -1862,6 +1868,7 @@ def kind_report(agent, now=None, eff=None):
     declared = set(agent.capabilities or [])
     held = slot_usage([agent.pk]).get(agent.pk, {})
     reported_contract = (agent.info or {}).get('contract_version')
+    from cveFeed import safe_tools
     out = {}
     for kind in SentinelTask.KINDS:
         p = eff.policy.get(kind) or {'mode': 'allow', 'cap': None, 'source': 'default', 'by': None, 'at': None}
@@ -1885,6 +1892,11 @@ def kind_report(agent, now=None, eff=None):
         elif credential_work(kind) and not eff.credential_filter:
             row['source'] = 'contract'
             state, note = 'outdated', CREDENTIAL_NOTE
+        elif kind in safe_tools.withheld(agent.info):
+            row['source'] = 'contract'
+            state, note = 'outdated', f'This Sentinel {safe_tools.withheld_reason(kind)}. Its work of this kind waits until it is updated.'
+        elif kind in safe_tools.FOLLOWS_WITHOUT_BEING_TOLD and safe_tools.reported(agent.info) < safe_tools.SINCE and not safe_tools.allowed(safe_tools.NMAP_INDUSTRIAL):
+            state, note = 'on', safe_tools.NMAP_NOTE
         else:
             state, note = 'on', REVIEWED_NOTE if kind in TEMPLATE_INDEX_KINDS and not eff.reviewed_sets else ''
         row['state'], row['note'] = state, note
@@ -2434,6 +2446,7 @@ def _claim(agent, kinds, now):
         held = sum(n for (_, _kind), n in held_by_kind.items())
         if held >= eff.max_concurrent:
             return None, f'at capacity ({held} of {eff.max_concurrent} tasks in progress)'
+        from cveFeed import safe_tools
         held_back = {}  # kind -> why a queued task of it was passed over (a per-kind cap, or a preferring Sentinel)
         memo = {}  # one call's cache for the prefer check: the preferring Sentinels' rights and the answers
         defers = {}  # kind -> how long a task of it is held back (``prefer_defer_for``)
@@ -2469,6 +2482,10 @@ def _claim(agent, kinds, now):
                 if held_templates.task_runs(task.target):  # made before the template was held, or while the owner allowed it: the stage hears it and asks again
                     expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
                     continue
+            why = safe_tools.no_longer_allowed(task.kind, task.target)
+            if why:  # made before an update or before the owner switched it off: the stage hears it and asks again in the form that is allowed now
+                expire(task, reason=f'cancelled: {why}')
+                continue
             if task.kind == 'nmap_udp':
                 from cveFeed import udp_scan
                 if udp_scan.claim_skips(agent.pk, task):

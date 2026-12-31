@@ -19,7 +19,7 @@ from dashboard.models import Org, Project
 from scanEngine.models import EngineType
 from startScan.models import IpAddress, Port, ScanHistory, Subdomain
 from targetApp.models import Domain
-from tests.fake_scanner import FakeScanner
+from tests.fake_scanner import FakeScanner, current_contract
 from tests.test_ssh_scan import host_row
 
 KEYS = (work_planner.CENSUS_KEY, work_planner.LAST_KEY, work_planner.LOCK_KEY, work_planner.CURSOR_KEY)
@@ -71,7 +71,7 @@ class Fleet(TestCase):
         self.n += 1
         token, _raw = create_token(self.user, f'pl-{self.n}')
         return Agent.objects.create(token=token, name=name or f'pl-{self.n}', kind='scanner', status='active', max_concurrent=slots, capabilities=list(kinds),
-                                    last_seen=timezone.now(), info={'contract_version': contract or sentinel_contract.version()},
+                                    last_seen=timezone.now(), info={'contract_version': contract or current_contract()},
                                     scope={'orgs': [], 'projects': projects or [p.slug for p in Project.objects.all()], 'hosts': []})
 
     def tick(self, census=True, **kw):

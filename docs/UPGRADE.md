@@ -35,6 +35,18 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 **Checks that change something on a host no longer run by themselves.** An installed template that can do more than read now runs only when it was judged to change nothing. 166 templates change something or can crash a service, such as the one for CVE-2024-5910, which resets an administrator password. 133 may, and 4,682 were not judged yet. All of them are held, also when **Settings, Scan policy, Nuclei templates** is on. The build judged the templates with an AI model, not a person. Scans cover less: the weekly pass selects 9,324 web templates instead of 12,248, and covers 362 known exploited CVEs instead of 543. With a Sentinel that does not know contract 16 it is 6,307 templates and 129 known exploited CVEs, so update the Sentinels. The Sentinels page names the ones that are too old. Tasks an older release had queued with every template are ended, and the hosts stay due. To run the ones known to change something, set `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1`. To run the ones not judged as well, also set `CVENGINE_ALLOW_UNJUDGED_CHECKS=1`. The list and the numbers are in [CHECK-BANK.md](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release). A server that ran the check for CVE-2024-5910 against an Expedition server before this update may have reset its administrator password: look for a proven CVE-2024-5910 finding and set a new password there.
 
+**Scanner tools no longer guess passwords, start jobs or risk a crash by themselves.** Seven parts of the bundled tools are off after the update. Each has a switch ([what each does and what you miss](CONFIGURATION.md#scanner-tools-what-is-off-until-you-switch-it-on)):
+
+- `CVENGINE_NODE2SHELL`: the active test for CVE-2026-111497. It was on. If `.env` already says `1`, it stays on.
+- `CVENGINE_WPSCAN_ACTIVE`: WPScan's call to `wp-cron.php` and its login attempts.
+- `CVENGINE_SSH_LOGIN_CHECKS`: the SSH checks that send passwords or run a command.
+- `CVENGINE_BBOT_SERVICE_PROBES`: discovery data sent to every open port.
+- `CVENGINE_BBOT_PARAMETER_TESTS`: made-up values sent to forms and parameters.
+- `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: four nmap scripts for industrial controllers.
+- `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords and its test that writes a file.
+
+Findings these checks proved stay open. **WPScan, SSH and OpenVAS work waits until a Sentinel knows contract 16**, because an older one cannot leave those parts out. Update every Sentinel first, the built-in scanner included. An older Sentinel keeps running the four industrial scripts until it is updated.
+
 **Update the Sentinels first, then the server.** The new version reads need a Sentinel that says which port answered (`own_port`). The older server accepts results from the new Sentinel, so this order loses nothing. If you update the server first, it stores no version it cannot place:
 
 - Still read with an older Sentinel: the front page of a port that the web route check saw answer for itself, every page of such a port when no redirect could lead from it to another web port, and the version of an application that the port scan itself named on that port (Docker on 2375, Grafana on 3000).
@@ -384,7 +396,7 @@ The update closes, once and by itself, the CVE matches cvENGINE's own evidence s
 Five checks that shipped off are on after this update, because each finds a real, exploitable exposure and is bounded:
 
 - **Checks that try vendor default logins** (nuclei's `default-login` and `bruteforce` templates, `dashboard` 0042). On for a new install, and for an upgraded one unless a person turned them off (an audit entry for **Settings, Scan policy, Allow checks that send credentials**, or the answer No to the 1.4 update question). Turn them off on the same switch.
-- **node2shell** (CVE-2026-111497): `CVENGINE_NODE2SHELL` now defaults to `1`, still held to `CVENGINE_NODE2SHELL_MAX_HOSTS` fingerprinted hosts a scan. Set it to `0` to turn it off.
+- **node2shell** (CVE-2026-111497): `CVENGINE_NODE2SHELL` now defaults to `1`, still held to `CVENGINE_NODE2SHELL_MAX_HOSTS` fingerprinted hosts a scan. Set it to `0` to turn it off. A later release turned it off again, because the test can crash a host that has the flaw ([Unreleased](#unreleased)).
 - **A host that reports its own inventory is added as a target** (`create_hosts`, `cveFeed` 0201), within the checks in [HOST-INVENTORY.md](HOST-INVENTORY.md). Every project is turned on, because no record shows whether a person chose off; turn it off in the project's Host inventory dialog.
 - **Tailnet auto-scan** (`cveFeed` 0201): a connected tailnet's new and changed devices are scanned while the scanner can reach the tailnet. Every link is turned on; turn it off on the project's Tailscale card.
 - **SPF and DMARC absence confirmed in one run** by `1.1.1.1` and `8.8.8.8` (`CVENGINE_HYGIENE_CONFIRM_RESOLVERS`). Set it empty on an air-gapped install.

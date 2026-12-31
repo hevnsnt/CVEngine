@@ -39,11 +39,13 @@ def of(cve, template=None, ai=None):
 def _work_out(cve, template, ai):
     """``_written``, and that the installed check is held (``cveFeed.held_templates``) when no other check exists or is coming: that is the reason then, not the
     setting of the AI-written ones."""
-    from cveFeed import held_templates, validation
+    from cveFeed import held_templates, safe_tools, validation
     template = template if template is not None else validation.resolve_template(cve.cve_id)
     out = _written(cve, template, ai)
     held = '' if template[0] or out['template'] or out['code'] in (EXISTS, WRITING) else held_templates.for_cve(cve.cve_id)
-    return _out(HELD, f'The installed check is held: {held}.', held) if held else out
+    off = safe_tools.off_for_cve(cve.cve_id)
+    said = f' Not tested: {off}.' if off else ''
+    return _out(HELD, f'The installed check is held: {held}.{said}', held) if held else {**out, 'text': out['text'] + said}
 
 
 def _written(cve, template, ai):

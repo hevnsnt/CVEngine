@@ -448,7 +448,7 @@ class NucleiTargetedServedTests(StageBase, NoScannerBase):
 
     def test_the_scanner_serves_a_finding_and_the_pass_stores_the_vulnerability(self):
         self.arm('nuclei_targeted')
-        with FakeScanner(kinds=['nuclei_targeted'], responders={'nuclei_targeted': lambda task: for_host(fixture('nuclei_targeted', version=4), HOST)}) as fake:
+        with FakeScanner(kinds=['nuclei_targeted'], contract_version=15, responders={'nuclei_targeted': lambda task: for_host(fixture('nuclei_targeted', version=4), HOST)}) as fake:
             result = self.run_pass(dispatch.wrap_nuclei_stream(self.scan, 'nuclei_targeted'))
         self.assertGreaterEqual(result['groups'], 1, 'the fixture must form a group, or this proves nothing')
         self.assertServed(fake, *['nuclei_targeted'] * result['groups'])

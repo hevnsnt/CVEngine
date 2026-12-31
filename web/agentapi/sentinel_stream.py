@@ -639,9 +639,10 @@ def scope_policy(domain):
 def bbot_target(domain, mode, timeout, api_keys=False, trufflehog=False):
     """The ``target`` of a ``bbot_discovery`` task for ``domain`` (``$defs/targets/bbot_discovery``): what the mode runs (presets,
     required flags, ``--force``, trufflehog excluded unless it may run, the modules ``cveFeed.license_safe`` leaves out on a hosted install, ``--strict-scope`` for a host-scoped target) and the scope it must keep to."""
-    from cveFeed import license_safe
+    from cveFeed import license_safe, safe_tools
     options = mode_options(mode)
     excluded = ([] if trufflehog else ['trufflehog']) + license_safe.excluded_bbot_modules()  # a hosted install leaves out the sources with non-commercial terms
+    excluded += safe_tools.bbot_left_out(mode)  # what can make a printer print or posts to a form: off until the owner of the server switches it on
     excluded += [m for m in options.pop('exclude') if m not in excluded]  # the mode's own: its presets' modules that are not flagged safe
     options['modules'] = [m for m in options['modules'] if m not in excluded]  # trufflehog not allowed: its downloaders still feed the inventory
     return {'domain': domain.name.strip().lower().rstrip('.'), 'mode': mode if mode in MODES else 'passive', **options,

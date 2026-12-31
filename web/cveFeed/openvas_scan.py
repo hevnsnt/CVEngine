@@ -60,8 +60,25 @@ RESULT_EVIDENCE = 1000  # how much of an NVT's result text a CVE match keeps (tr
 # Families left out of the scan configuration, and why. "Denial of Service": NVTs that crash or hang the service they test (the reason
 # ``safe_checks`` exists, enforced here a second time at the family level). "Brute force attacks": password guessing, which locks accounts out
 # and is a different act from checking for a known vulnerability. Every other family is "Full and fast"'s. ``safe_checks`` stays on, which makes
-# the scanner skip any remaining NVT whose category is destructive, denial, kill-host or flood.
+# the scanner skip any remaining NVT whose category is destructive, denial, kill-host or flood. It does not skip the category "attack", so two things are off
+# as well until the owner of the server sets CVENGINE_OPENVAS_LOGINS_AND_WRITES=1 (``cveFeed.safe_tools``): the family "Default Accounts", which signs in
+# with the passwords vendors ship, and the one test that writes a file to a web server with PUT and tries to delete it again (WRITING_OID).
 EXCLUDED_FAMILIES = ('Denial of Service', 'Brute force attacks')
+LOGIN_FAMILIES = ('Default Accounts',)
+WRITING_OID = '1.3.6.1.4.1.25623.1.0.10498'  # "Test HTTP dangerous methods"; the Sentinel leaves it out by itself from contract 16
+
+
+def excluded_families():
+    """The NVT families a task leaves out now."""
+    from cveFeed import safe_tools
+    return [*EXCLUDED_FAMILIES, *(() if safe_tools.allowed(safe_tools.OPENVAS) else LOGIN_FAMILIES)]
+
+
+def not_run(target, evidence):
+    """Whether a scan with this task ``target`` left out the test that gave ``evidence`` (a stored result): its silence about it is then no answer."""
+    target = target if isinstance(target, dict) else {}
+    left_out = {str(name).lower() for name in target.get('excluded_families') or ()}
+    return str(evidence.get('family') or '').lower() in left_out or (evidence.get('oid') == WRITING_OID and not target.get('login_and_write_checks'))
 
 CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,7}$')  # bounded: CveId.name holds 100 characters
 _CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
@@ -902,9 +919,9 @@ def _product(oid, udp=False):
 
 # ----------------------------------------------------------------------------- storing results
 
-def record_observations(project_id, domain_id, host, found, scanned_now):
+def record_observations(project_id, domain_id, host, found, scanned_now, target=None):
     """The durable record of one scanned host: an observation per (port, OID) found now, and the ones found before and not now flipped to
-    ``absent``. ``found`` is the host's parsed results that name a CVE; the observation is the dedupe key and carries what is needed to
+    ``absent``, but for the ones of a test the scan's task (``target``) left out (``not_run``). ``found`` is the host's parsed results that name a CVE; the observation is the dedupe key and carries what is needed to
     rebuild the finding on a later scan's host row."""
     from cveFeed.models import ProbeObservation
     now = timezone.now()
@@ -922,7 +939,7 @@ def record_observations(project_id, domain_id, host, found, scanned_now):
     if scanned_now:
         stale = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, outcome='found')
         for row in stale:
-            if (row.port, row.product) not in keys:
+            if (row.port, row.product) not in keys and not (target and not_run(target, row.evidence or {})):
                 row.outcome, row.confidence, row.observed_at = 'absent', 0.0, now
                 row.save(update_fields=['outcome', 'confidence', 'observed_at'])
 
@@ -1079,7 +1096,8 @@ def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
             summary['hosts_not_scanned'] += 1
             continue
         found = [i for i in items if i['cves'] and _same_address(i['address'], address)]
-        record_observations(run.project_id, sub.target_domain_id, host, found, scanned_now=not partial)
+        record_observations(run.project_id, sub.target_domain_id, host, found, scanned_now=not partial,
+                            target=run.sentinel_task.target if run.sentinel_task_id and run.sentinel_task else None)
         findings, evidence, resolved = apply_observations(sub)
         summary['hosts_scanned'] += 1
         summary['findings'] += findings
@@ -1097,10 +1115,10 @@ def dispatch_to_sentinel(link, batch):
     """Hand a due batch to a Sentinel: one ``SentinelTask`` (kind ``openvas``) and one ``OpenvasRun`` that only tracks it (the unique running row
     keeps two tasks from running at once). The Sentinel runs its own GVM stack against
     this exact host set and the excluded-NVT-family list named in the task's ``target`` - this instance's own
-    ``EXCLUDED_FAMILIES``, never a copy a Sentinel might carry out of date - and reports back when done; the next tick
+    ``excluded_families``, never a copy a Sentinel might carry out of date - and reports back when done; the next tick
     imports the result (``_apply_import``)."""
     from agentapi.models import SentinelTask
-    from cveFeed import activity
+    from cveFeed import activity, safe_tools
     from cveFeed.models import OpenvasRun
     batch = batch[:MAX_HOSTS_PER_TASK]  # a Sentinel refuses more; ``max_hosts`` already holds a batch to this, and the rest would stay due for the next tick
     from agentapi import once_a_day
@@ -1109,8 +1127,8 @@ def dispatch_to_sentinel(link, batch):
         return None
     hosts = made.target['hosts']
     task = SentinelTask.objects.create(project=link.project, kind='openvas', ips=sorted(hosts), host=', '.join(sorted(set(hosts.values())))[:500],
-                                       target={'hosts': hosts, 'excluded_families': list(EXCLUDED_FAMILIES), 'max_hours': budget_hours(len(hosts)),
-                                    'preferences': task_preferences()})
+                                       target={'hosts': hosts, 'excluded_families': excluded_families(), 'max_hours': budget_hours(len(hosts)),
+                                    'preferences': task_preferences(), **safe_tools.task_options('openvas')})
     try:
         with transaction.atomic():  # the one-task-at-a-time lock
             run = OpenvasRun.objects.create(project=link.project, status='running', sentinel_task=task, hosts=hosts)

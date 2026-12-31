@@ -231,7 +231,7 @@ class Node2shellStageTests(StageBase):
         super().setUp()
         self.scan_obj = self.scan(names=('api.rt.test',), ports=((443, 'https'),))
         Subdomain.objects.get(scan_history=self.scan_obj).technologies.add(Technology.objects.create(name='Express:4.18.2'))
-        mock.patch('cveFeed.node2shell_scan.enabled', return_value=True).start()
+        mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '1'}).start()
 
     def test_a_vulnerable_verdict_from_the_scanner_is_a_critical_finding(self):
         self.arm('node2shell')

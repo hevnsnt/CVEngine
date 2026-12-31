@@ -15,6 +15,8 @@ States, per check and host:
 * ``done``: it applies and ran inside its window (the ledger TTL of its kind, ``cveFeed.ledger.DEFAULT_TTL_HOURS`` and its
   ``CVENGINE_TTL_<KIND>`` override; a check that has no ledger kind is judged by its scan stage, ``STAGE_TTL_HOURS``).
 * ``due``: it applies and never ran, ran longer ago than its window, or its last attempt failed.
+* ``off``: it would apply and is off as shipped, because it can harm a host, until the owner of the server switches it on (``Off``; the detail says why and
+  names the setting). In neither number, and named beside them: a host is not covered by it.
 
 ``coverage`` returns ``{done, applicable, paused, internal, checks: [{id, label, state, last_run, ttl_hours, detail}], no_check: [{port, target, state, last_run, detail}]}``
 (``no_check`` names each open port a nuclei service run found no check for, "Port 9200: no check exists for this service": neither a pass nor a gap, never counted in ``done`` or ``applicable``) (``internal`` is the declared
@@ -69,6 +71,16 @@ class Unit:
     def failed_last(self):
         timed = sorted((r for r in self.runs if r.when), key=lambda r: r.when)
         return bool(timed) and not timed[-1].ok
+
+
+class Off(str):
+    """Why a check that does apply to the host is not run: it is off as shipped, because it can harm a host, and the owner of the server did not switch it on
+    (``cveFeed.safe_tools``). The host is not covered by it, and nobody may read it as covered."""
+
+    def __new__(cls, text, units=()):
+        out = super().__new__(cls, text)
+        out.last = max((u.last() for u in units if u.last()), default=None)  # a run from the time it was on
+        return out
 
 
 class Check:
@@ -744,9 +756,7 @@ def plan_wpscan_thorough(h, ev):
 
 
 def plan_node2shell(h, ev):
-    from cveFeed import node2shell_scan
-    if not node2shell_scan.enabled():
-        return 'the node2shell check is switched off (opt in with CVENGINE_NODE2SHELL=1)'
+    from cveFeed import node2shell_scan, safe_tools
     if node2shell_scan.scope() == 'all':
         named = h.http_up
     else:
@@ -754,7 +764,10 @@ def plan_node2shell(h, ev):
         named = any(node2shell_scan.NODE_NAME_RE.match(t) for t in [*h.techs, *names])
     if not named:
         return 'the host does not show Node.js, Bun or Envoy'
-    return _targetable(h) or _one(h, ev, ('node2shell',))
+    units = _targetable(h) or _one(h, ev, ('node2shell',))
+    if node2shell_scan.enabled() or isinstance(units, str):
+        return units
+    return Off(f'not tested: {safe_tools.NODE2SHELL_OFF}. The host shows a runtime that can have the flaw', units)
 
 
 def plan_vhost(h, ev):
@@ -1107,7 +1120,9 @@ def coverage(h, ev, rich=False, paused=''):
             plan = rule(h, ev) if rule else INTERNAL_REASON
         else:
             plan = check.plan(h, ev)
-        if isinstance(plan, str):
+        if isinstance(plan, Off):
+            entry.update(state='off', last_run=plan.last.isoformat() if plan.last else None, detail=str(plan))
+        elif isinstance(plan, str):
             entry['detail'] = plan
         else:
             state, last, detail = _judge(check, plan, ev.now)

@@ -1,16 +1,20 @@
 """Detection for CVE-2026-111497 ("node2shell", also "HTTP2Shell"), a flaw in the Brotli decoder that Node.js, Bun and Envoy compile into
-their runtimes. Assetnote's own read-only detector (MIT licensed, https://github.com/assetnote/node2shell-scanner) runs on a Sentinel,
-vendored there with its own provenance header (``client/vendor``): this server carries no copy of it and sends nothing to the host. By default it runs against hosts a technology row or a route fingerprint already names as one of
+their runtimes. Assetnote's detector (MIT licensed, https://github.com/assetnote/node2shell-scanner) runs on a Sentinel,
+vendored there with its own provenance header (``client/vendor``): this server carries no copy of it and sends nothing to the host.
+
+**Off as shipped** (``CVENGINE_NODE2SHELL=1`` switches it on, ``cveFeed.safe_tools``), because it is not a read: the large request it sends is the input that
+triggers the flaw. A decoder without the fix writes outside its memory or loops without end, so a host that has the flaw can crash or hang while it is
+tested, and the verdict "vulnerable" means that the faulty code ran there. While it is off nothing is ruled out: a CVE match stays open on what the version
+says, the finding and the check coverage of the host say that the active check is off and why, and a finding it proved before stays open and proven.
+
+Switched on, it runs against hosts a technology row or a route fingerprint already names as one of
 those runtimes (Node.js and its frameworks, Bun, Envoy); ``CVENGINE_NODE2SHELL_SCOPE=all`` runs it against every web host, for the cases a name
 cannot show (a Python service using Brotli, a container base image, a sidecar that hides what it is).
 
-This check's network footprint is much larger than every other check in the pipeline: alongside a few small
-requests it uploads one Brotli-encoded body, about 23 MB on the wire, to see whether the target's HTTP handling
-reaches the same response class for it as for an ordinary small one. It never executes a command and never sends
-a credential; a target is reported vulnerable only when two earlier control requests first establish distinct,
-stable response classes and the large body still lands in the valid one. It is on by default for the fingerprinted runtimes
-(``CVENGINE_NODE2SHELL=0`` turns it off), because a remote code execution flaw in the runtime is worth one large request a
-day, and that footprint is held down instead: bounded per scan (``CVENGINE_NODE2SHELL_MAX_HOSTS``), and run at most once per
+Alongside a few small requests it uploads one Brotli-encoded body, about 23 MB on the wire, to see whether the target's HTTP handling
+reaches the same response class for it as for an ordinary small one. It asks for no command to be run and sends
+no credential; a target is reported vulnerable only when two earlier control requests first establish distinct,
+stable response classes and the large body still lands in the valid one. It is bounded per scan (``CVENGINE_NODE2SHELL_MAX_HOSTS``), and runs at most once per
 host per window (``CVENGINE_TTL_NODE2SHELL``, the service ledger), the same shape as ``cveFeed.wpscan_scan``.
 """
 import logging
@@ -31,8 +35,9 @@ NODE_NAME_RE = re.compile(r'^(express|node\.?js|bun|envoy|istio|next\.?js|nuxt|n
 
 
 def enabled():
-    """On unless ``CVENGINE_NODE2SHELL`` is ``0``, ``false``, ``no`` or ``off``."""
-    return os.environ.get('CVENGINE_NODE2SHELL', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+    """Off unless the owner of the server set ``CVENGINE_NODE2SHELL`` to ``1``, ``true``, ``yes`` or ``on``."""
+    from cveFeed import safe_tools
+    return safe_tools.allowed(safe_tools.NODE2SHELL)
 
 
 def scope():
@@ -103,7 +108,7 @@ def run_for_scan(scan_id, force=False):
     except resources.ScannerUnavailable as exc:  # no scanner can take it (the kind has no local path): the hosts stay due
         return {'checked': len(sites), 'tested': 0, 'reused': len(covered), 'skipped': f'no scanner could take this work ({exc.kind})'}
     running = activity.log('run_check', f'Checking {len(todo)} host(s) of {domain.name} for {CVE_ID} '
-                           '(about 23 MB uploaded per host; read-only, no credential sent)',
+                           '(about 23 MB uploaded per host; it triggers the flaw, so a host that has it can crash or hang)',
                            project=project, status='running', scan_id=scan.id)
     vulnerable = errors = 0
 
@@ -140,8 +145,8 @@ def _record_finding(scan, sub, url, result):
     save_vulnerability(
         target_domain=scan.domain, scan_history=scan, subdomain=sub, http_url=url, name=f'{CVE_ID} (node2shell)',
         severity=4, source='node2shell', template_id='node2shell-cve-2026-111497', type='rce', cve_ids=[CVE_ID],
-        description=(f"A read-only, no-exploitation probe (Assetnote's node2shell detector) found this host "
-                     f'vulnerable to {CVE_ID}: {result.get("reason", "")}'),
+        description=(f"Assetnote's node2shell detector sent the input that triggers {CVE_ID}, and this host did not refuse it: "
+                     f'{result.get("reason", "")}. The faulty code ran on the host during the test; no command was run.'),
         remediation='Update Node.js to a version that fixes this issue, and restart the affected service.',
         extracted_results=[evidence] if evidence else [], tags=['node2shell', CVE_ID.lower()],
         request=f'GET {url} with two small control bodies, then one Brotli-encoded body (about 23 MB) (Assetnote node2shell detector)',

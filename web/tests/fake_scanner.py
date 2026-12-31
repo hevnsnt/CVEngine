@@ -65,6 +65,14 @@ MODES = ('ok', 'fail', 'timeout', 'idle', 'offline')
 DEFAULT_ERROR = 'the fake scanner was told to fail'
 
 
+def current_contract():
+    """What a Sentinel released with this server declares: the contract of the pinned library, and at least the one that can be told to leave the risky checks
+    out (``cveFeed.safe_tools.SINCE``), which the pin may not have reached yet."""
+    from agentapi import sentinel_contract
+    from cveFeed import safe_tools
+    return max(sentinel_contract.version(), safe_tools.SINCE)
+
+
 # --- fixtures --------------------------------------------------------------------------------------------------------------------------------
 
 def fixture(kind, version=None, **changes):
@@ -132,7 +140,7 @@ class FakeScanner:
         from agentapi import sentinel_contract
         self.external, self.scope, self.name = external, scope, name or ('fake-external' if external else 'fake-scanner')
         self.kinds = list(kinds) if kinds is not None else [k for k in sentinel_contract.KINDS if _has_fixture(k)]
-        self.contract_version = sentinel_contract.version() if contract_version is None else contract_version
+        self.contract_version = current_contract() if contract_version is None else contract_version
         self.mode, self.modes = self._checked(mode), {k: self._checked(m) for k, m in (modes or {}).items()}
         self.responders = dict(responders or {})
         self.max_concurrent, self.error = max_concurrent, error
