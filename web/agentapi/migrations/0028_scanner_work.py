@@ -3,6 +3,8 @@ import django.db.models.functions.datetime
 import django.utils.timezone
 from django.db import migrations, models
 
+from cvengine import migration_locks
+
 
 class Migration(migrations.Migration):
     """The state of the once-a-day guard (``agentapi.once_a_day``): one row per unit of scanner work. A new, empty table: no existing row is read or changed."""
@@ -12,6 +14,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migration_locks.take(shared=['agentapi_sentineltask']),
         migrations.CreateModel(
             name='ScannerWork',
             fields=[

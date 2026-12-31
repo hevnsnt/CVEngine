@@ -640,7 +640,7 @@ class SignatureCacheTests(TriageDbBase):
 
 	def test_inflight_signature_claim_expires_and_errors_count_against_budget(self, _log):
 		from cveFeed.models import TriageCall
-		with mock.patch.dict('os.environ', {'CVENGINE_TRIAGE_MAX_PER_DAY': '2'}):
+		with mock.patch.dict('os.environ', {'CVENGINE_TRIAGE_MAX_PER_DAY': '3'}):  # the third is kept for a KEV or exploited match (ai_value.kept)
 			state, claim = triage._reserve_call('cve_match', 'a' * 40, self.project.id)
 			self.assertEqual(state, 'reserved')
 			self.assertEqual(triage._reserve_call('cve_match', 'a' * 40, self.project.id)[0], 'inflight')

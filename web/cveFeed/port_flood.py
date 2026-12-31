@@ -20,7 +20,8 @@ stays available. It is asked again every ``port_ask.ASK_AGAIN_DAYS`` days, and i
 
 The full-port sweep keeps at most ``agentapi.sentinel_dispatch.TARPIT_PORTS`` open ports of such an address (a Sentinel cuts its report, and the
 server cuts any report that is longer), so the Services tab shows a short list instead of tens of thousands of rows. This module is the one note
-that stands for the rest: one info finding per host (check ``portflood_many_ports``), derived from the ports already stored, never from a new probe.
+that stands for the rest: one info finding per host (check ``portflood_many_ports``), derived from the ports already stored, never from a new probe. It
+follows the same rule, so a server with many ports nobody asked yet has no such note.
 Info findings carry no score points (the host score reads hygiene findings of severity low or worse). The finding resolves when a later sweep no
 longer shows that many open ports. ``CVENGINE_HYGIENE_PORTFLOOD=0`` turns it off.
 """
@@ -123,6 +124,29 @@ def sort_ports(ports, fresh=False):
     return [p for p in listening if id(p) not in left_out], aside
 
 
+def accepting(ip_ids):
+    """``{address id: {'services': proven ports, 'aside': silent ports, 'unasked': ports nobody asked}}`` of the addresses among ``ip_ids`` that accept
+    everything, by the one rule (``sort_ports``). A port nobody asked is counted apart and never makes an address one of these. For the checks that trust
+    no port of such an address (``cleartext``) and for the note about it (``findings_for``)."""
+    from django.db.models import Count, Q
+
+    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, UNPROVEN, IpAddress
+    if not ip_ids:
+        return {}
+    crowded = list(IpAddress.ports.through.objects.filter(ipaddress_id__in=sorted(ip_ids), port__state__in=LISTENING_STATES, port__protocol__in=TCP_PROTOCOLS)
+                   .order_by().values('ipaddress_id').annotate(n=Count('port_id'), aside=Count('port_id', filter=Q(port__state=UNPROVEN)))
+                   .filter(Q(n__gte=WRAPPED_PORTS) | Q(aside__gt=0)).values_list('ipaddress_id', flat=True))
+    rows, out = {}, {}
+    for ip_id, port in _ports_of(crowded) if crowded else ():
+        rows.setdefault(ip_id, []).append(port)
+    for ip_id, ports in rows.items():
+        services, aside = sort_ports(ports)
+        if aside:
+            waiting = sum(map(unasked, services))
+            out[ip_id] = {'services': len(services) - waiting, 'aside': len(aside), 'unasked': waiting}
+    return out
+
+
 def open_port_ids(rows):
     """``{address id: {port id}}`` of the ports that count as services, for the counters that read ids and never the rows. ``rows``: ``(address id, port
     id, service name)`` of the ports in an open state (``OPEN_PORT_ROW``). The stored state says it once ``port_trim.settle`` has judged an address. One
@@ -172,7 +196,7 @@ def _ports_of(ip_ids):
 
 
 def evaluate(name, counts, services=None):
-    """The finding of host ``name`` (or None): ``counts`` is ``{address: open TCP ports stored}``, ``services`` how many of them are proven."""
+    """The finding of host ``name`` (or None): ``counts`` is ``{address: open TCP ports stored and asked}``, ``services`` how many of them are proven."""
     flooded = {a: n for a, n in counts.items() if n >= THRESHOLD}
     if not flooded:
         return None
@@ -192,30 +216,15 @@ def findings_for(domain, hosts=None):
     """The port-flood finding of each host of ``domain`` (limited to ``hosts`` when given), from the stored ports."""
     if not enabled() or not domain.project_id:
         return []
-    from django.db.models import Count, Q
-
     from cveFeed.cleartext import _allowed, _newest_rows, _scope
-    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress, Port, Subdomain
+    from startScan.models import Port, Subdomain
     wanted, banned = _scope(domain, hosts)
-    # Only this domain's own addresses are counted. Counting the ports of every address in the database for each domain's check read the whole port table
-    # (612,846 rows on the VPS, 1.0 second) once per call, and hygiene calls this once per scan. The subquery keeps the count per address exact:
-    # a join through the hosts would count each port once per host that shares the address.
-    own = Subdomain.objects.filter(target_domain=domain).order_by().values('ip_addresses')
-    crowded = (IpAddress.objects.filter(pk__in=own)
-               .annotate(n=Count('ports', filter=Q(ports__state__in=LISTENING_STATES, ports__protocol__in=TCP_PROTOCOLS)))
-               .filter(n__gte=THRESHOLD))
-    # The crowded addresses are counted once: each host then reads its own from this map instead of running the count again per host.
-    crowded_counts = dict(crowded.values_list('pk', 'n'))
-    if not crowded_counts:
-        return []
-    rows = {}
-    for ip_id, port in _ports_of(crowded_counts):
-        rows.setdefault(ip_id, []).append(port)
-    services = {}
-    for ip_id in list(crowded_counts):
-        services[ip_id] = sum(p.protocol in TCP_PROTOCOLS and proven(p) for p in rows.get(ip_id, ()))
-        if crowded_counts[ip_id] - services[ip_id] < SILENT_PER_SERVICE * services[ip_id]:
-            del crowded_counts[ip_id]  # that many services that each said something: a busy server, not an address that accepts everything
+    # Only this domain's own addresses are read, once: each host then reads its own from this map. Counting the ports of every address in the database for
+    # each domain's check read the whole port table (612,846 rows on the VPS, 1.0 second) once per call, and hygiene calls this once per scan.
+    found = accepting(set(Subdomain.objects.filter(target_domain=domain, ip_addresses__isnull=False).order_by().values_list('ip_addresses', flat=True).distinct()))
+    services = {ip_id: row['services'] for ip_id, row in found.items()}
+    # of the ports that were asked: many ports nobody asked yet are a server not read yet, and no reason to distrust one of them
+    crowded_counts = {ip_id: n for ip_id, row in found.items() if (n := row['services'] + row['aside']) >= THRESHOLD}
     if not crowded_counts:
         return []
     from cveFeed import host_resolver

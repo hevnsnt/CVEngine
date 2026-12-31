@@ -2,11 +2,14 @@
 asked again. A column with a database default of empty: no row is rewritten, and an empty one means "answered for the words as they are"."""
 from django.db import migrations, models
 
+from cvengine import migration_locks
+
 
 class Migration(migrations.Migration):
     dependencies = [('cveFeed', '0217_ai_spend')]
 
     operations = [
+        migration_locks.take(exclusive=['cveFeed_cvedetection']),
         migrations.AddField(
             model_name='cvedetection',
             name='precond_question',

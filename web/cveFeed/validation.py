@@ -47,6 +47,7 @@ from urllib.parse import unquote, urljoin, urlparse
 
 import yaml
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from agentapi import once_a_day
 from cveFeed import outside_checks, proof, triage
@@ -1977,6 +1978,16 @@ def _adopt(row, check):
     return False
 
 
+def _dated(row, oldest, read_at):
+    """The older of ``oldest`` and ``read_at`` (each a time or None): when the oldest read behind the row's checks was made. The row is as old as that
+    read, also when another of its checks ran now."""
+    oldest = min(filter(None, (oldest, read_at)), default=None)
+    if oldest and row.validated_at and row.validated_at > oldest:
+        row.validated_at = oldest
+        row.save(update_fields=['validated_at', 'updated_at'])
+    return oldest
+
+
 def _read_finding(row, unattended=True):
     """``(finding, subject)`` for one Triage row, read fresh for it: ``(None, None)`` when its finding is gone, ``(finding, None)`` when the
     finding's current signature is no longer the row's. The finding is described the way ``triage.track`` describes a chunk (``triage._prime``:
@@ -2121,7 +2132,10 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                         continue
                 shared = _shared_read(project_id, check) if unattended else None  # a person's own request always reads again
                 if shared is not None:
-                    apply_validation(row, check, interpret(subject, check, shared))
+                    # dated at the read, not now: what changed on the host after that read is read again 24 hours after it
+                    read_at = parse_datetime(str(shared.get('read_at') or '')) or now
+                    apply_validation(row, check, interpret(subject, check, shared), now=read_at)
+                    oldest = _dated(row, oldest, read_at)
                     stats['reused'] += 1
                     continue
                 if state['run'] >= cap('VALIDATE_MAX_PER_RUN') or not _reserve_validation_check(project_id):
@@ -2151,10 +2165,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                 # an answer from an earlier run of today counts from that run: the evidence may have changed after it, so it is read again once its day is over
                 ledger.record(check['service'], [check['asset']], project_id, scan_id, 'failed' if result['status'] == 'failed' else 'done', at=read_at)
                 apply_validation(row, check, result, now=read_at)
-                oldest = min(filter(None, (oldest, read_at)), default=None)
-                if oldest and row.validated_at and row.validated_at > oldest:  # another check of the row ran now
-                    row.validated_at = oldest
-                    row.save(update_fields=['validated_at', 'updated_at'])
+                oldest = _dated(row, oldest, read_at)
                 stats['ran'] += 1
                 if result['status'] == 'failed':
                     stats['failed'] += 1

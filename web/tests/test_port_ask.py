@@ -227,6 +227,13 @@ class UpgradeTests(Fixture):
         self.assertEqual((port.state, port.extra), ('unproven', {'method': 'probed', 'asked': int(seen.timestamp())}))
         self.assertAlmostEqual(unseen.extra['asked'], timezone.now().timestamp(), delta=600)
 
+    def test_a_migrate_itself_settles_the_stored_ports(self):
+        """Through the real command, so that a settle that is no longer connected to it fails."""
+        from django.core.management import call_command
+        self.assertFalse(Port.objects.filter(state='unproven').exists())
+        call_command('migrate', verbosity=0, interactive=False)
+        self.assertEqual(self.flooded.ports.filter(state='unproven').count(), 498)
+
     def test_a_migrate_settles_the_stored_ports_and_a_rollback_does_not(self):
         settle_ports(apps.get_app_config('cveFeed'), plan=[(None, True)])
         self.assertFalse(Port.objects.filter(state='unproven').exists())

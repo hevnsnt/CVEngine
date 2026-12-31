@@ -156,6 +156,7 @@ class AskedOnceTests(Lab):
 
     def test_cve_detection_the_precondition_question_outlives_its_job(self):
         CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy={'summary': 's'})
+        CVEMatch.objects.create(cve_entry=self.cve, matched_product='nginx', confidence=.5)  # only a CVE with a match is asked about
         with mock.patch.object(precond_author, 'budget_left', return_value=10):
             self.assertEqual(precond_author.author_precond(), 1)
             AIJob.objects.update(status='applied')  # answered: no rule could be made of it
@@ -165,6 +166,7 @@ class AskedOnceTests(Lab):
 
     def test_cve_detection_a_precondition_question_nobody_answered_is_asked(self):
         CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy={'summary': 's'})
+        CVEMatch.objects.create(cve_entry=self.cve, matched_product='nginx', confidence=.5)  # only a CVE with a match is asked about
         with mock.patch.object(precond_author, 'budget_left', return_value=10):
             precond_author.author_precond()
             AIJob.objects.update(status='expired')

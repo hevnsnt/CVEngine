@@ -1800,9 +1800,22 @@ def _count_repair(claim, kind):
                               finished_at=now)
 
 
-def _reserve_call(kind, signature, project_id, lease=timedelta(minutes=10)):
+def _has_room(worth, project_id):
+    """Whether today's limits leave room for one more question worth ``worth`` (``ai_value``): lesser ones stop at the share kept for undecided KEV and
+    exploited matches, and one of those takes the place of a lesser question that is only queued when the limit itself is reached. Call it under the lock."""
+    from cveFeed import ai_jobs, ai_value
+    for scope, limit in ((project_id, 'TRIAGE_MAX_PER_PROJECT_DAY'), (None, 'TRIAGE_MAX_PER_DAY')):
+        if ai_value.room(worth, asked_today(scope), cap(limit)):
+            continue
+        if worth > ai_value.EXPLOIT or not ai_jobs.give_way(('triage', 'local_checks'), scope) or not ai_value.room(worth, asked_today(scope), cap(limit)):
+            return False
+    return True
+
+
+def _reserve_call(kind, signature, project_id, lease=timedelta(minutes=10), worth=5):
     """Atomically claim an evidence signature and reserve all daily budgets. A claim whose question is queued for the AI reviewer container
-    is held for as long as the job may wait (``CLAIM_TTL``); it is finished when the answer is applied or the job fails or expires."""
+    is held for as long as the job may wait (``CLAIM_TTL``); it is finished when the answer is applied or the job fails or expires. ``worth``: what the
+    question is worth (``ai_value``; a lesser one unless said)."""
     from django.db import connection, transaction
     from cveFeed.models import TriageCall, TriageVerdict
     with transaction.atomic():
@@ -1817,8 +1830,7 @@ def _reserve_call(kind, signature, project_id, lease=timedelta(minutes=10)):
             return 'cached', verdict
         if TriageCall.objects.filter(kind=kind, signature=signature, status='running').exists():
             return 'inflight', None
-        today = _triage_calls_today()
-        if today.count() >= cap('TRIAGE_MAX_PER_DAY') or today.filter(project_id=project_id).count() >= cap('TRIAGE_MAX_PER_PROJECT_DAY'):
+        if not _has_room(worth, project_id):
             return 'capped', None
         return 'reserved', TriageCall.objects.create(
             kind=kind, signature=signature, project_id=project_id, expires_at=now + lease)
@@ -2669,8 +2681,7 @@ def job_admit(job):
         if connection.vendor == 'postgresql':
             with connection.cursor() as cursor:
                 cursor.execute('SELECT pg_advisory_xact_lock(%s)', [21860073])
-        today = _triage_calls_today()
-        if today.count() >= cap('TRIAGE_MAX_PER_DAY') or today.filter(project_id=claim.project_id).count() >= cap('TRIAGE_MAX_PER_PROJECT_DAY'):
+        if not _has_room(job.priority, claim.project_id):
             return False
         TriageCall.objects.filter(pk=claim.pk).update(started_at=timezone.now())
     return True
@@ -2814,7 +2825,7 @@ def run_triage(pairs, provider=False, scan_id=None):
             stats['queued'] += len(group)
             continue
         try:
-            admission, claim = _reserve_call(key[0], key[1], project_id, lease=CLAIM_TTL)
+            admission, claim = _reserve_call(key[0], key[1], project_id, lease=CLAIM_TTL, worth=_worth(group, matches))
         except Exception:
             logger.exception('triage: could not reserve provider budget')
             stats['errors'] += len(group)

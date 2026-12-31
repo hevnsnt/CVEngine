@@ -421,6 +421,8 @@ class AuthoringTests(TestCase):
                                               title='nginx flaw', original_description='A server with HTTP/2 enabled can be crashed.')
         CVEDetection.objects.create(cve_entry=self.plain, source='rules', strategy={'summary': 'r'})
         CVEDetection.objects.create(cve_entry=self.worded, source='rules', strategy={'summary': 'r'})
+        for cve in (self.plain, self.worded):
+            CVEMatch.objects.create(cve_entry=cve, matched_product='nginx', confidence=.5)
 
     def test_the_words_that_name_a_feature_are_not_asked(self):
         with mock.patch.object(precond_author, 'budget_left', return_value=10):

@@ -495,8 +495,8 @@ def _asked(rows):
 
 
 def author_precond(per_run=None):
-    """Ask the model for a precondition rule: the CVEs whose words the rules do not read, most dangerous first, within the day's share
-    (``budget_left``). One question per CVE and wording: an answer is kept on the record (``precond_asked_at`` and ``precond_question``), a question
+    """Ask the model for a precondition rule: the CVEs with an open match on a host whose words the rules do not read, most dangerous first, within the
+    day's share (``budget_left``). A precondition only ever decides a match, so a CVE no host has is asked about when it gets one. One question per CVE and wording: an answer is kept on the record (``precond_asked_at`` and ``precond_question``), a question
     the provider failed on is not, and an advisory whose words changed is asked again. Returns how many were queued."""
     from django.db.models import Exists, F, OuterRef, Q
     from cveFeed.models import CVEDetection, CVEMatch
@@ -508,8 +508,8 @@ def author_precond(per_run=None):
     pool = (CVEDetection.objects.filter(Q(precond_asked_at__isnull=True) | Q(cve_entry__synced_at__gt=F('precond_asked_at')))
             .exclude(source='manual').exclude(strategy={}).exclude(strategy__has_key='precond')
             .filter(cve_entry__local_only=False).select_related('cve_entry')
-            .annotate(on_a_host=Exists(CVEMatch.objects.filter(cve_entry_id=OuterRef('cve_entry_id'))))
-            .order_by('-on_a_host', F('cve_entry__kev').desc(nulls_last=True), F('cve_entry__exploit_db').desc(nulls_last=True),
+            .filter(Exists(CVEMatch.objects.filter(cve_entry_id=OuterRef('cve_entry_id'), remediation_status__in=('open', 'in_progress'))))
+            .order_by(F('cve_entry__kev').desc(nulls_last=True), F('cve_entry__exploit_db').desc(nulls_last=True),
                       F('cve_entry__cvss').desc(nulls_last=True), '-id'))
     queued, offset = 0, 0
     while queued < allowed and offset < 5000:

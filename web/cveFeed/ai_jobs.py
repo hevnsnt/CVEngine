@@ -329,6 +329,25 @@ def _expire(job, now, category='expired'):
     return True
 
 
+def give_way(kinds, project_id=None, now=None):
+    """End the least valuable question of ``kinds`` (of one project, or of any) that is only queued, so that one about an undecided KEV or exploited match
+    can have its place in a day's limit. No call was made for it, so its claim (``TriageCall``) goes too; its finding stays pending and is asked another
+    day. What a person waits for, and a question the container already has, never gives way. True when a place was freed."""
+    from cveFeed import ai_value
+    from cveFeed.models import AIJob, TriageCall
+    now = now or timezone.now()
+    today = TriageCall.objects.filter(started_at__gte=now.replace(hour=0, minute=0, second=0, microsecond=0), status='running')
+    rows = AIJob.objects.filter(kind__in=kinds, status='queued', attempt=1, priority__gt=ai_value.PERSON)
+    if project_id is not None:
+        rows = rows.filter(project_id=project_id)
+    for job in rows.order_by('-priority', '-created_at', '-id').iterator(chunk_size=200):
+        claim = today.filter(pk=(job.context or {}).get('claim')).first()
+        if claim is not None and _expire(job, now, 'gave_way'):  # one queued on another day holds no place of today
+            TriageCall.objects.filter(pk=claim.pk).delete()
+            return True
+    return False
+
+
 _small_handouts = itertools.count()
 _bulk_turns = itertools.count()  # where the next hand-out's bulk turn starts (next_jobs)
 _check_handouts = itertools.count()  # the share of a hand-out reserved for writing checks (_check_slots)
@@ -397,6 +416,7 @@ def next_jobs(limit=8, now=None):
             _expire(job, now, 'dropped')
             return False
         if not admitted:
+            held.add(group(job))
             return False
         job.status, job.lease, job.lease_until, job.leases = 'leased', secrets.token_hex(12), now + timedelta(seconds=seconds), job.leases + 1
         job.save(update_fields=['status', 'lease', 'lease_until', 'leases', 'updated_at'])
@@ -407,6 +427,30 @@ def next_jobs(limit=8, now=None):
 
     def full():
         return len(taken) >= limit or size[0] > BATCH_BYTES
+
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # held: the groups whose limit is used up; their other jobs are passed over for the rest of this hand-out. A job queued today has its place in today's
+    # limit already, so one from an earlier day that is refused says nothing about it
+    held, tried = set(), set()
+
+    def group(job):
+        return job.kind, job.project_id, job.created_at < midnight
+
+    def offers(rows, window=WINDOW):
+        """The jobs of ``rows`` in order, a window at a time. What a stage would not ask today is stepped over with everything else of that kind,
+        project and day, and the next window is read past it: a window full of one project's held questions hid the question of another."""
+        while True:
+            skip = Q()
+            for kind, project_id, earlier in held:
+                day = Q(created_at__lt=midnight) if earlier else Q(created_at__gte=midnight)
+                skip |= day & (Q(kind=kind, project_id=project_id) if project_id is not None else Q(kind=kind, project_id__isnull=True))
+            page = [job for job in (rows.exclude(skip) if held else rows)[:window] if job.pk not in tried]
+            if not page:
+                return
+            for job in page:
+                if group(job) not in held:
+                    tried.add(job.pk)
+                    yield job
 
     from cveFeed import ai_budget, ai_value
     checks = ai_budget.CHECK_WRITING_KINDS
@@ -421,7 +465,7 @@ def next_jobs(limit=8, now=None):
             # the other stages have spent today's limit less the part of the check writing reserve still unused: of the rest only undecided KEV and
             # exploited matches and what a person waits for still go (the hard stop, ``ai_budget.blocked``, is what ends those)
             queued = queued.filter(Q(kind__in=checks) | Q(priority__lte=ai_value.PERSON))
-        for job in queued.filter(priority__lte=ai_value.PERSON)[:WINDOW]:
+        for job in offers(queued.filter(priority__lte=ai_value.PERSON)):
             # undecided KEV matches, then critical ones with an exploit, then what a person waits for: before any reserved share. These are few
             # (each question is asked once), so they never hold the rest back for long
             if full():
@@ -431,7 +475,7 @@ def next_jobs(limit=8, now=None):
         if reserve['holding']:
             waiting = waiting.filter(kind__in=checks)
         oldest = dict(waiting.order_by().values_list('kind').annotate(oldest=Min('created_at')))
-        lanes = {kind: iter(queued.filter(kind=kind, priority__gte=BULK_PRIORITY)[:BULK_WINDOW]) for kind in sorted(oldest)}
+        lanes = {kind: offers(queued.filter(kind=kind, priority__gte=BULK_PRIORITY), BULK_WINDOW) for kind in sorted(oldest)}
 
         def take_bulk(slots, kinds):
             kinds = [k for k in kinds if k in lanes]
@@ -458,7 +502,7 @@ def next_jobs(limit=8, now=None):
         room = limit - len(taken)
         take_bulk(_check_slots(room, reserve['share']) if writing and room else 0, writing)
         take_bulk(_bulk_slots(room) if waited and room else 0, [kind for kind in waited if kind in lanes])
-        for job in queued.filter(priority__lt=BULK_PRIORITY)[:WINDOW]:
+        for job in offers(queued.filter(priority__lt=BULK_PRIORITY)):
             if full():
                 break
             take(job)

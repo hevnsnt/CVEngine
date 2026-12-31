@@ -252,7 +252,7 @@ class ApplyTests(Fixture):
         m1 = self.match()
         review = self.queue()
         Port.objects.filter(pk=self.port.pk).update(version='9.9')  # a changed service version is a new state of the host
-        review = self.deliver(review, self.body({'f1': ('false_positive', 'high')}, action='validate_match', target='f1'))
+        review = self.deliver(review, self.body({'f1': ('false_positive', 'high')}, action='validate_match', target='f1', reason='needs_proof'))
         self.assertEqual(review.status, 'stale')
         self.assertFalse(FindingReview.objects.exists())
         self.assertEqual((self.status_of(m1), review.step_state), ('open', ''))

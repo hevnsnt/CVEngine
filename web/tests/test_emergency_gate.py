@@ -33,7 +33,7 @@ class ManyPortHostTests(test_hygiene_cleartext.Base):
     def many_port_host(self, name, address, banner_514):
         sub, ip = self.host(name, address, (514, 'shell', {'banner': banner_514, 'extra': {'method': 'table'}}))
         for number in range(20000, 20130):  # the sweep kept 130 open ports: the many-port note's count
-            ip.ports.add(Port.objects.create(number=number, service_name='unknown', state='open', protocol='tcp', extra={'method': 'table'}))
+            ip.ports.add(Port.objects.create(number=number, service_name='tcpwrapped', state='open', protocol='tcp', extra={'method': 'probed'}))
         return sub, ip
 
     def test_port_514_with_no_greeting_raises_nothing_and_the_host_is_one_quiet_note(self):
@@ -65,7 +65,7 @@ class ManyPortHostTests(test_hygiene_cleartext.Base):
         run(self.domain)
         old.refresh_from_db()
         self.assertEqual(old.status, 'resolved')
-        self.assertTrue(old.remediation_note.startswith('Closed automatically: this address answers on every port (131 open)'), old.remediation_note)
+        self.assertTrue(old.remediation_note.startswith('Closed automatically: this address answers on every port (130 ports were asked and said nothing)'), old.remediation_note)
         from cveFeed.closure import closure_of
         note, _user, _when, automatic = closure_of('hygiene', old)
         self.assertTrue(automatic)

@@ -15,7 +15,7 @@ A model can run out of reply room before it finishes (stop reason `max_tokens` o
 - A reply that is cut off is asked **once more, for every stage**, with twice the answer room plus the thinking room. The hard ceiling is **32768 tokens**: the Settings value **Reply limit** (`CVENGINE_AI_MAX_TOKENS`) is the base the retry grows from, the retry may exceed it only up to the ceiling, and a limit already at the ceiling is not retried. Never a third request.
 - Both requests are rows on this page under the stage, with the stop reason. The first is recorded as `truncated_retried` (it is not a failure) once the retry is made. A reply that is cut off again is a failure, `output_truncated`, on the stage's own daily budget, and only these make the **AI calls are failing** alert, which names the stage. The next step then is to lower **Reasoning** for the model or choose one that thinks less, not to raise a limit.
 - A CVE whose detection record the model cannot write is asked again after 6 hours, 1 day, 3 days and 7 days, then not again until the CVE changes or an administrator gives guidance; the record says *could not author, will retry after N hours*. A provider refusal (a rate limit, an HTTP error) is not counted as a failure: the record is asked again after one hour.
-- CVE guidance is written in this order: CVEs a scan can match before local-only ones; among those, a CVE that is known exploited, has a public exploit or is matched to a host in any project first; then known exploited, public exploit, exploit probability, score and newest. **Settings, AI model** shows how many the model answered in the last day, how many were asked against the day's limit, and the days left at the pace of the last day.
+- CVE guidance is written for CVEs a host here matches or that are known exploited, in this order: CVEs a scan can match before local-only ones; among those, a CVE that is known exploited, has a public exploit or is matched to a host in any project first; then known exploited, public exploit, exploit probability, score and newest. **Settings, AI model** shows how many the model answered in the last day, how many were asked against the day's limit, and the days left at the pace of the last day.
 
 ## AI pipeline panel
 
@@ -47,9 +47,13 @@ An AI question is worth what its answer can decide (`cveFeed/ai_value.py`). The 
 4. a draft of a check that needs repair or has not been judged
 5. a CVE with an undecided host and no check
 6. every other question about a finding
-7. background work: host reviews, records of CVEs no host has, names and tags
+7. background work: host reviews, records of known exploited CVEs no host has, names and tags
 
 When 80 percent of the daily AI budget is spent, the last two wait, until 20:00 UTC or the next day. From 95 percent of the monthly limit they wait too, until the last evening of the month. They stay queued and nothing is dropped. Check writing may still use what is left of its own reserve, and while that reserve holds other work back, the first three still go. At 100 percent nothing goes. No limit is raised, and with no budget set nothing is held.
+
+**The limits on the number of questions a day** keep a fifth for the first two: triage questions (per day and per project), check plans (both limits), finding reviews and check drafts. With 500 questions a project, lesser findings stop at 400 and a CVE listed as known exploited in the afternoon is still asked about the same day. When the whole limit is held, such a triage question or plan takes the place of a lesser one that is only queued: that one was never asked, its finding stays pending, and it is asked another day. What a person asked for never gives way. The limit itself does not move, so when known exploited work alone fills it, the rest waits for the next day. Host reviews have no such share: they look at a whole host and decide no single known exploited match first.
+
+**Only CVEs that matter here.** The periodic runs ask the model for the record of a CVE when a host of this server matches it or it is known exploited, and for its precondition when it has an open match. Every other CVE keeps the record the rules wrote. **Settings, AI model** says how many those are, and **Write now** goes on into them.
 
 "What a person asked for" is a validation or a host review a person started, for a day, and a finding a person wrote a note about. It moves up a question the system had already queued. Validations the system starts are ranked by the finding they are about.
 
