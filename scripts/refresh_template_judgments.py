@@ -6,7 +6,8 @@
 
 Two files:
 
-* web/cveFeed/data/template_judgments.json is written BY HAND: one entry per template a person read, with the sha256 of the text that was read, the verdict
+* web/cveFeed/data/template_judgments.json is not made by this script: one entry per template whose text was judged (by the build, an AI model, not by a person),
+  with the sha256 of that text, the verdict
   (``changes``, ``does not change``, ``unsure``) and one sentence of why. This script never adds or changes a verdict. It says which entries no longer fit the
   release (the text changed, so the template is unjudged again) and which known exploited templates that can write have none.
 * web/cveFeed/data/template_reads.json is made here: the templates that the scanner library does not call read-only (they repeat a request with a list of
@@ -87,7 +88,7 @@ def reads(texts, index):
 
 
 def table(judged):
-    """The rows of docs/CHECK-BANK.md: every template that is held because a person read it."""
+    """The rows of docs/CHECK-BANK.md: every template that is held because of its verdict."""
     rows = ['| Template | What it does |', '| --- | --- |']
     for path, row in sorted(judged.items(), key=lambda item: (item[0].rsplit('/', 1)[-1], item[0])):
         if row['verdict'] != 'does not change':
@@ -142,7 +143,8 @@ def main(argv=None):
             print(f'known exploited, can write, not judged: {path}')
     print(f"{index['nuclei_templates']}: {len(texts):,} of {len(index['templates']):,} texts read, {len(found):,} only read beyond the library's read-only set")
     if args.write:
-        READS.write_text(dump({'about': 'Made by scripts/refresh_template_judgments.py: templates outside the read-only set of the scanner library that only read.',
+        READS.write_text(dump({'about': 'Made by scripts/refresh_template_judgments.py from the methods and protocols a template names: templates outside the read-only set '
+                                        'of the scanner library that send only GET and HEAD requests, DNS questions or TLS handshakes. Not judged, and not read one by one.',
                                'nuclei_templates': index['nuclei_templates'], 'templates': found}, 'templates'), encoding='utf-8')
     return 0
 

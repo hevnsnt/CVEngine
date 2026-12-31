@@ -146,49 +146,356 @@ A check written for this bank is an AI-written check like any other. It is store
 and it runs on no host until it has passed every gate. No gate runs until a person turns on **Validate AI-written checks automatically** in Settings,
 AI model. A draft that was refused, expired or retired is not stored again.
 
-**Checks only the owner can allow.** cvENGINE never changes anything on a host by itself. Three kinds of check are off as shipped, whatever the Settings
-page allows:
+**Checks only the owner can allow.** An installed template that changes something on a host, may change something, or was not judged yet does not run by
+itself. A request that can crash or stop a service counts as a change. These checks are off as shipped, whatever the Settings page allows:
 
 * the draft for CVE-2020-5902, which reads a file of the device through the flaw itself;
 * every check that sends the PAN-OS header `X-PAN-AUTHCHECK`: the installed ones for CVE-2024-0012, CVE-2024-9474 and CVE-2025-0108;
-* the installed templates in the table below, whose requests change something on the host, and any written check that sends the same request.
+* the installed templates in the table below, and any written check that sends the same request;
+* every installed template that can do more than read and was not judged yet.
 
-`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows all of them. A draft still has to pass its gates, and an installed template still has to pass the template policy.
-While a check is held, the finding says so and says what the check would do. The finding stays undecided: a held check rules nothing out.
+`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows the first three. The last one needs `CVENGINE_ALLOW_UNJUDGED_CHECKS=1` as well, which does nothing alone. A draft
+still has to pass its gates, and an installed template still has to pass the template policy. While a check is held, the finding says so and says what the check
+would do, or that it was not judged yet. The finding stays undecided: a held check rules nothing out and proves nothing.
 
-| CVE | What its installed template does |
+**Who judged them.** The build of this release did, with an AI model that read the requests of each template. No person reviewed the verdicts. They are in
+`web/cveFeed/data/template_judgments.json`, each with one sentence of why and the SHA-256 of the text that was judged. When a new release changes the text of a
+template, its verdict no longer counts. In nuclei-templates v10.5.4:
+
+| Verdict | Templates | Runs by itself |
+| --- | --- | --- |
+| Changes something, or can crash the service | 166 | No |
+| Unsure | 132 | No |
+| Changes nothing | 879 | Yes |
+| Not judged yet, and can do more than read | 4,682 | No |
+| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 8,775 | Yes |
+
+The last row is a rule about methods, not a verdict. A GET request can change something too. The ones whose address or payload looked like a change were judged,
+and one that looks harmless and is not may remain. Of the templates that are not judged yet, 2,635 are web templates that send another method. Most of the others
+(files, cloud, code, workflows) run in no pass anyway. All web templates that send another method and are for a known exploited CVE were judged.
+
+<!-- held templates: start (scripts/refresh_template_judgments.py --docs) -->
+
+| Template | What it does |
 | --- | --- |
+| CNVD-2017-06001 | It calls the function that clears temporary files of a record. Not certain, so it is held. |
+| CNVD-2022-86535 | It writes a log file onto the server. |
+| CNVD-2023-72138 | It creates an administrator account. |
+| CNVD-2024-33023 | It calls the function that marks a report as deleted. Not certain, so it is held. |
+| CVE-2013-4625 | It calls the page that deletes the installer files of the site. |
+| CVE-2014-3206 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2015-1427 | It stores a new document in the search server. |
+| CVE-2016-1000154 | It calls the page that deletes a plugin. Not certain, so it is held. |
+| CVE-2016-10033 | It asks for a password reset of an account, which stores a reset key and sends a mail. |
+| CVE-2016-10960 | It writes PHP code into the configuration file of the plugin. |
+| CVE-2016-1555 | It submits the form that writes the board data of the access point and runs wget. |
+| CVE-2016-3088 | It writes a file to the file server of the broker. |
+| CVE-2016-7552 | It deletes a configuration file of the appliance. |
+| CVE-2017-12615 | It writes a JSP file into the web folder. |
+| CVE-2017-12617 | It writes a JSP file into the web folder. |
+| CVE-2017-12794 | It opens a page that creates a user. Not certain, so it is held. |
 | CVE-2017-15944 | It writes into the session store of the firewall, so that a session counts as signed in. |
+| CVE-2017-18638 | It asks the server to send a mail to a made-up address. Not certain, so it is held. |
 | CVE-2017-5638 | It empties a protection list of the application, which stays empty until the application restarts. |
+| CVE-2017-9791 | It empties a protection list of the application, which stays empty until the application restarts. |
+| CVE-2017-9805 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2018-1000600 | It calls the function that creates a stored token, with an address outside. Not certain, so it is held. |
+| CVE-2018-10562 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2018-11776 | It empties a protection list of the application, which stays empty until the application restarts. |
+| CVE-2018-12675 | It calls the command that sets the snapshot settings of the camera. Not certain, so it is held. |
 | CVE-2018-1273 | It posts a form to the account page, and the application may store what it was sent. Not certain, so it is held. |
 | CVE-2018-14933 | It calls the command that writes the upload folder setting of the recorder. |
+| CVE-2018-15961 | It uploads a JSP file to the server. |
+| CVE-2018-17173 | It creates a pipe file on the device and starts a shell on it. |
+| CVE-2018-17431 | It turns off the SSH service of the firewall. |
+| CVE-2018-18084 | It calls the page that adds a favorite, which may store one. Not certain, so it is held. |
+| CVE-2018-19410 | It creates a user account. |
+| CVE-2018-6882 | It sends a mail into a mailbox of the server. |
+| CVE-2018-7602 | It walks the form that cancels an account. Not certain, so it is held. |
+| CVE-2019-0193 | It starts a data import on the search server. Not certain, so it is held. |
+| CVE-2019-10068 | It runs a command that writes a program file on the server. |
+| CVE-2019-10232 | It runs the script that unlocks tasks. Not certain, so it is held. |
+| CVE-2019-11580 | It installs a plugin on the server. |
+| CVE-2019-12987 | It stores a storage setting on the appliance and runs wget. |
+| CVE-2019-12988 | It stores proxy settings on the appliance and runs wget. |
 | CVE-2019-15107 | It asks to change the password of an account, which should not exist on the server. Not certain, so it is held. |
+| CVE-2019-15774 | It changes a setting of the site. |
 | CVE-2019-16920 | It posts to the page that applies settings of the router, which may store what it was sent. Not certain, so it is held. |
+| CVE-2019-17233 | It imports a made-up question into the site. |
+| CVE-2019-17558 | It changes the configuration of the search core. |
+| CVE-2019-19006 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2019-3398 | It uploads a JSP file to the server. |
+| CVE-2019-5544 | It sends an oversized request that overruns the memory of the service and can crash it. |
+| CVE-2019-7139 | It calls the function that stores the products a visitor looked at. Not certain, so it is held. |
+| CVE-2019-7192 | It opens a slideshow of the sample album, which the device may store. Not certain, so it is held. |
+| CVE-2019-7194 | It writes a PHP file into the web folder of the device. |
+| CVE-2019-7195 | It opens a slideshow of an album, which the device may store. Not certain, so it is held. |
 | CVE-2019-7256 | It writes a copy of the account file into the web folder and leaves it there. |
+| CVE-2020-10189 | It uploads a file to the server and has it loaded. |
+| CVE-2020-10199 | It signs in with the default password and asks to create a repository group. |
+| CVE-2020-10221 | It asks to create a template file on the server. |
+| CVE-2020-10987 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2020-11978 | It switches a workflow on and starts a run of it. |
+| CVE-2020-12641 | It saves a new configuration file for the mail client. |
+| CVE-2020-13925 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2020-15415 | It uploads an empty configuration file to the router, which may store it. Not certain, so it is held. |
+| CVE-2020-15568 | It writes a file into the web folder. |
+| CVE-2020-16846 | It makes the server create a key file with a made-up name. |
+| CVE-2020-17463 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2020-1956 | It asks to migrate a data cube with a made-up name. Not certain, so it is held. |
+| CVE-2020-20627 | It stores new payment keys in the settings of the site. |
+| CVE-2020-21998 | It switches a group of devices of the home on. |
+| CVE-2020-25213 | It uploads a file into the plugin folder. |
+| CVE-2020-25223 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2020-25506 | It posts to the page that sets the time server, which may store what it was sent. Not certain, so it is held. |
+| CVE-2020-26919 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2020-27866 | It turns on the debug mode of the router. |
+| CVE-2020-35476 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2020-36333 | It wipes the WordPress database. |
+| CVE-2020-5722 | It asks the phone system to send a password mail. Not certain, so it is held. |
+| CVE-2020-5766 | It calls the function that updates a counter. Not certain, so it is held. |
+| CVE-2020-5902 | It creates a command alias on the device, saves a file and deletes the alias. |
+| CVE-2020-6287 | It creates an administrator account. |
 | CVE-2020-8193 | It opens an administrator session on the appliance. |
+| CVE-2020-8657 | It creates an administrator account. |
+| CVE-2021-1497 | It asks to change the password of the root account. |
+| CVE-2021-1498 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-20038 | It overruns a buffer, which can stop the service. Not certain, so it is held. |
+| CVE-2021-21315 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-22005 | It hands the telemetry service data that it stores in a file. |
+| CVE-2021-22017 | It registers a collection agent on the server. |
+| CVE-2021-22053 | It downloads a file onto a Windows server. |
+| CVE-2021-22502 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-22986 | It has the device issue a sign-in token. Not certain, so it is held. |
+| CVE-2021-23394 | It creates a file with PHP code on the server. |
+| CVE-2021-24288 | It subscribes an address to the mailing list. |
+| CVE-2021-24827 | It calls the function that subscribes to a topic. Not certain, so it is held. |
+| CVE-2021-25296 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-25297 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-25298 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-27358 | It creates a snapshot of a dashboard. |
+| CVE-2021-31249 | It applies settings of the device. |
+| CVE-2021-31250 | It applies network settings of the device. |
+| CVE-2021-3129 | It empties and rewrites the log file of the application. |
+| CVE-2021-31755 | It sends new wireless settings to the router. |
+| CVE-2021-3199 | It writes a text file onto the server. |
+| CVE-2021-32305 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-32648 | It sets a new password for the administrator. |
+| CVE-2021-32819 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-33044 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2021-33045 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2021-33544 | It creates a certificate on the camera. |
+| CVE-2021-35395 | It starts a wireless pairing on the router and runs whatever the callback server answers. |
+| CVE-2021-3577 | It sets the time zone of the camera and runs wget. |
+| CVE-2021-36260 | It writes a file into the web folder of the camera. |
+| CVE-2021-36380 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2021-40539 | It uploads two files, one of them a JSP file, and runs them. |
 | CVE-2021-40870 | It writes a script into the web folder and runs it. |
+| CVE-2021-41460 | It calls the page that deletes goods from a cart. Not certain, so it is held. |
+| CVE-2021-43421 | It creates a file on the server. |
+| CVE-2022-0412 | It calls the function that removes a product from a wish list. Not certain, so it is held. |
+| CVE-2022-0434 | It calls the counter of page views. Not certain, so it is held. |
+| CVE-2022-0693 | It calls the function that removes conditions of a post. Not certain, so it is held. |
+| CVE-2022-21587 | It uploads an archive that puts a JSP file on the server. |
+| CVE-2022-22536 | It leaves a second request in the connection to the server behind, which can mix up the answers of other visitors. Not certain, so it is held. |
+| CVE-2022-22947 | It adds a route to the gateway, reloads it and deletes the route. |
+| CVE-2022-22965 | It changes the configuration address of the running web application. |
+| CVE-2022-23881 | It downloads a file onto the server. |
 | CVE-2022-24086 | It puts a product into a cart and places an order in the shop. |
+| CVE-2022-24112 | It adds a route that runs a command to the gateway. |
+| CVE-2022-2486 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2022-2488 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2022-24900 | It calls the function that changes a setting. Not certain, so it is held. |
+| CVE-2022-25369 | It creates an administrator account. |
+| CVE-2022-26138 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2022-26352 | It uploads a JSP file to the server. |
+| CVE-2022-27593 | It asks the storage server to combine files, which may write one. Not certain, so it is held. |
+| CVE-2022-29078 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2022-29303 | It asks the device to send a mail from its mail settings page, which may store the address. Not certain, so it is held. |
+| CVE-2022-29464 | It uploads a JSP file to the server. |
+| CVE-2022-30525 | It calls the command that sets a network port, which may store what it was sent. Not certain, so it is held. |
+| CVE-2022-37042 | It unpacks an archive with a JSP file on the mail server. |
+| CVE-2022-40684 | It asks to store an SSH key for the administrator, and the text sent is not a valid key. Not certain, so it is held. |
 | CVE-2022-47986 | It hands the file transfer server a new package, which may be stored. Not certain, so it is held. |
 | CVE-2023-1389 | It writes the country setting of the router. |
+| CVE-2023-20887 | It asks the server to create a support bundle. Not certain, so it is held. |
+| CVE-2023-22515 | It sets the server back to the setup state and creates an administrator. |
+| CVE-2023-22518 | It hands the server a broken backup to restore, and a restore replaces all content. Not certain, so it is held. |
+| CVE-2023-22952 | It uploads a file with PHP code to the server. |
+| CVE-2023-24489 | It uploads a web page file to the server. |
+| CVE-2023-25280 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2023-26802 | It writes a file into the web folder. |
+| CVE-2023-2732 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2023-27350 | It switches scripts on for a printer and saves a script that runs a command. |
+| CVE-2023-27351 | It creates a user account. |
+| CVE-2023-29827 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2023-34192 | It calls the page that saves a draft. Not certain, so it is held. |
+| CVE-2023-34362 | It writes into the database of the server and signs a made-up user in. |
+| CVE-2023-34993 | It asks to delete a progress file with a made-up name. Not certain, so it is held. |
+| CVE-2023-35155 | It asks the wiki to mail a page to a made-up address. Not certain, so it is held. |
+| CVE-2023-35156 | It opens the page that deletes a theme. Not certain, so it is held. |
+| CVE-2023-35161 | It opens the page that deletes an application. Not certain, so it is held. |
+| CVE-2023-3519 | It repeats an element many times to overrun a buffer, which can restart the service. Not certain, so it is held. |
+| CVE-2023-36284 | It calls the page that deletes a line of an order. Not certain, so it is held. |
 | CVE-2023-36844 | It uploads two files to the firewall. |
+| CVE-2023-42793 | It deletes and creates an access token of the administrator and changes a server setting. |
+| CVE-2023-4521 | It starts a ping on the server that may not end by itself. Not certain, so it is held. |
+| CVE-2023-46574 | It calls the firmware upload command of the router. Not certain, so it is held. |
+| CVE-2023-46747 | It creates an administrator account and sets its password. |
+| CVE-2023-47246 | It unpacks a file into the web folder of the server. |
+| CVE-2023-52163 | It calls the command that sets the time server, which may store what it was sent. Not certain, so it is held. |
+| CVE-2023-6549 | It sends a very long host name to overrun a buffer, which can restart the appliance. Not certain, so it is held. |
+| CVE-2023-7028 | It asks for a password reset, which stores a reset key and sends mails. |
+| CVE-2024-10781 | It installs a plugin on the site. |
+| CVE-2024-10914 | It calls the command that adds a user. Not certain, so it is held. |
+| CVE-2024-10915 | It calls the command that adds a user. Not certain, so it is held. |
+| CVE-2024-11680 | It changes the title of the site and sets it back. |
+| CVE-2024-1212 | It switches the API of the load balancer on. |
+| CVE-2024-13985 | It starts a ping on the server that may not end by itself. Not certain, so it is held. |
+| CVE-2024-2621 | It calls the page that sets a new password. Not certain, so it is held. |
+| CVE-2024-27348 | It starts a ping on the server that does not end by itself. Not certain, so it is held. |
+| CVE-2024-29824 | It switches a command function of the database server on. |
+| CVE-2024-29972 | It turns on the remote support access of the storage server. |
+| CVE-2024-29973 | It calls the command that sets up a session, which may store what it was sent. Not certain, so it is held. |
+| CVE-2024-3400 | It writes a file on the firewall. |
+| CVE-2024-4257 | It calls the page that deletes a study. Not certain, so it is held. |
+| CVE-2024-4358 | It registers an administrator account. |
+| CVE-2024-45195 | It writes an export file into the web folder. |
+| CVE-2024-4885 | It asks for a test report that the server may store as a file. Not certain, so it is held. |
+| CVE-2024-51211 | It calls the page that resets a user. Not certain, so it is held. |
+| CVE-2024-5276 | It adds an administrator to the database. |
+| CVE-2024-55956 | It uploads files that the server runs by itself. |
 | CVE-2024-5910 | It resets the administrator password of an affected server. |
+| CVE-2024-6670 | It writes a new administrator password into the database. |
+| CVE-2024-7029 | It calls the command that sets the light of the camera. Not certain, so it is held. |
+| CVE-2024-7120 | It writes a file into the web folder. |
+| CVE-2024-7399 | It uploads a JSP file to the server. |
+| CVE-2024-7593 | It creates an administrator account. |
+| CVE-2024-7714 | It removes the stored key of the plugin, which stops working. |
+| CVE-2024-9465 | It creates a table in the database. |
+| CVE-2024-9474 | It creates a session of an administrator on the firewall and runs a command. |
+| CVE-2024-9989 | It signs in as the administrator or registers the name. Not certain, so it is held. |
+| CVE-2025-0674 | It sets a new password on the device. |
+| CVE-2025-11953 | It asks the development server to open an address of a made-up kind on its computer. Not certain, so it is held. |
+| CVE-2025-20281 | It calls the command that switches a tunnel on. Not certain, so it is held. |
+| CVE-2025-20362 | It calls the file page in upload mode. Not certain, so it is held. |
+| CVE-2025-24813 | It writes a session file on the server. |
+| CVE-2025-29635 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2025-31324 | It uploads an archive, which the server may keep. Not certain, so it is held. |
+| CVE-2025-34028 | It asks the server to fetch and unpack a package from outside. Not certain, so it is held. |
+| CVE-2025-34030 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
+| CVE-2025-34033 | It signs in with the default password and calls the ping test. Not certain, so it is held. |
+| CVE-2025-4632 | It uploads a file into the web folder. |
+| CVE-2025-47812 | It stores a command in a session file of the server and has it run. |
+| CVE-2025-47813 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2025-48703 | It asks to change the permissions of a file in a home folder. Not certain, so it is held. |
+| CVE-2025-49113 | It signs in, stores an object in the session and writes a script file. |
+| CVE-2025-52691 | It uploads a file to the server. |
+| CVE-2025-52970 | It creates and fills tables in the database of the firewall. |
+| CVE-2025-54236 | It uploads a file to the shop. |
+| CVE-2025-57819 | It adds a scheduled job to the database, which writes a PHP file, and deletes the job. |
+| CVE-2025-59287 | It registers a made-up computer and stores an event for it. |
+| CVE-2025-6204 | It creates a user account and uploads a script file. |
+| CVE-2025-6205 | It creates a user account. |
+| CVE-2025-62593 | It submits a job to the cluster. |
+| CVE-2025-6403 | It calls the page that deletes a student. Not certain, so it is held. |
+| CVE-2025-64446 | It creates an administrator account. |
+| CVE-2025-66472 | It opens the page that deletes an application. Not certain, so it is held. |
+| CVE-2025-68613 | It creates, runs and deletes a workflow. |
+| CVE-2026-0770 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2026-105134 | It creates a receiver account and uploads a web shell. |
+| CVE-2026-109618 | It sends a request made to crash an affected server. Not certain, so it is held. |
+| CVE-2026-110706 | It makes the site fetch its mail and publish it as posts. |
+| CVE-2026-111497 | It sends a large packed request that puts pressure on the memory of the server. Not certain, so it is held. |
+| CVE-2026-116606 | It sets a new password for the administrator. |
+| CVE-2026-123903 | It signs in to the directory of the server as an administrator without a password, which can open a session. Not certain, so it is held. |
+| CVE-2026-126752 | It creates and starts a job on the server. |
+| CVE-2026-129243 | It creates a stored query and drops it again. |
+| CVE-2026-133968 | It writes a text file onto the server. |
+| CVE-2026-1603 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2026-19490 | It picks a branch inside the appliance by the length of a value, and the template says that this can crash and reboot it. Not certain, so it is held. |
+| CVE-2026-20253 | It calls the backup command of the database, which may write a file. Not certain, so it is held. |
+| CVE-2026-23760 | It sets a new password for the administrator. |
+| CVE-2026-24423 | It asks the server to connect to another hub, which may store the address. Not certain, so it is held. |
+| CVE-2026-27175 | It names the shutdown command of the home server. Not certain, so it is held. |
+| CVE-2026-27176 | It sends the home automation server a command, which may be stored. Not certain, so it is held. |
+| CVE-2026-3018 | It calls the page that ends a newsletter subscription. Not certain, so it is held. |
+| CVE-2026-34197 | It removes and adds a network connector of the broker. |
+| CVE-2026-41940 | It writes an administrator session into the session file of the server. |
+| CVE-2026-42016 | It has the server issue an administrator token. |
+| CVE-2026-42018 | It has the server issue a token. Not certain, so it is held. |
+| CVE-2026-42796 | It adds a plugin address to the configuration of the server. |
+| CVE-2026-4631 | It writes a file into the web folder. |
+| CVE-2026-48282 | It writes a text file into the web folder. |
+| CVE-2026-48356 | It creates a cart in the shop and uploads a file with it. |
+| CVE-2026-48558 | It signs in with a forged token, which can create an account. Not certain, so it is held. |
+| CVE-2026-48907 | It uploads a PHP file to the site. |
+| CVE-2026-48939 | It uploads a file to the site. |
+| CVE-2026-50751 | It opens a VPN negotiation with a forged certificate, which can open a session. Not certain, so it is held. |
+| CVE-2026-55450 | It uploads a file with a name that is too long. Not certain, so it is held. |
+| CVE-2026-56290 | It uploads a file to the site. |
+| CVE-2026-56291 | It uploads a file to the site. |
+| CVE-2026-60004 | It registers an account, creates a repository and commits a script. |
+| CVE-2026-63030 | It sends a batch of write requests that an affected site may accept. Not certain, so it is held. |
+| CVE-2026-63077 | It registers a build agent and writes a file on the server. |
+| CVE-2026-64849 | It creates a webhook, fires it and deletes it. |
+| CVE-2026-6875 | It replaces functions of the script engine of the server. Not certain, so it is held. |
+| CVE-2026-71362 | It creates a customer account in the shop. |
+| CVE-2026-72898 | It calls the page that sets a new password with a token that should not exist. Not certain, so it is held. |
+| CVE-2026-75650 | It creates a cart and writes code into a log file of the shop. |
+| CVE-2026-82329 | It registers a made-up service with the access server. |
+| CVE-2026-85706 | It calls the command that adds a file to a repository, with a file that does not exist. Not certain, so it is held. |
+| CVE-2026-90774 | It uploads a file to the server. |
 | CVE-2026-93616 | It asks the management server to open a session, which an affected server may do. Not certain, so it is held. |
+| CVE-2026-96652 | It registers a made-up player with the media server. Not certain, so it is held. |
+| CVE-2026-96654 | It registers a made-up player with the media server. Not certain, so it is held. |
+| CVE-2026-96656 | It changes a setting of the media server and writes a text file. |
+| aem-cached-pages | It empties the page cache of the site. |
+| cacti-weathermap-file-write | It writes a configuration file into the plugin folder. |
+| chanjet-tplus-unauth-passreset | It calls the function that sets a new password, without a password. Not certain, so it is held. |
+| dedecms-rce | It calls the page that saves a link, and runs a command that prints a file. Not certain, so it is held. |
+| dify-ssrf-remote-upload | It has the server fetch a file and keep it. |
+| duomicms-sql-injection | It calls the page that adds a favorite, which may store one. Not certain, so it is held. |
+| gitlab-rce | It uploads a picture, which the server may keep. Not certain, so it is held. |
+| hiboss-rce | It copies the account file of the server into the web folder. |
+| idocview-lfi | It stores a copy of a file as a document. |
+| jeeplus-cms-resetpassword-sqli | It calls the page that resets a password. Not certain, so it is held. |
+| knr-widget-xss | It saves the sort order of the authors in a widget. |
+| nocodb-public-registration-enabled | It registers an account. |
+| panabit-ixcache-rce | It signs in with the default password and calls the page that sets the clock. Not certain, so it is held. |
+| pmb-sqli | It calls the function that saves a storage entry. Not certain, so it is held. |
+| raisecom-rce | It writes a file into the web folder. |
+| ruijie-nmc-sync-rce | It writes a file into the web folder and deletes it. |
+| springboot-actuators-jolokia-xxe | It resets the logging of the application by loading a configuration from an address that does not answer. |
+| sslvpn-client-rce | It writes a file into the web folder. |
+| thinkcmf-rce | It writes a PHP file into the web folder. |
+| topsec-topacm-rce | It writes a file into the web folder. |
+| tplink-wR940n-default-login | It signs in with the default password, which opens a session on the router. Not certain, so it is held. |
+| weaver-ebridge-lfi | It stores a copy of a file on the server. |
+| wordpress-wp-cron | It starts the scheduled jobs of the site. |
+| wp-woocommerce-email-verification | It activates an account and signs in to it. |
+| yonyou-u8-crm-tb-sqli | It calls the page that deletes a setting, with a number that does not exist. Not certain, so it is held. |
+| zcms-v3-sqli | It calls the page that deletes a channel, with a made-up number. Not certain, so it is held. |
 
-The table comes from reading every installed template whose hit cvENGINE takes as proof (117 in nuclei-templates v10.5.4) and the drafts of this bank. A
-template that only reads is not in it, also when it reads a file or runs a command that only prints something. The other templates of the release were not
-read one by one.
+<!-- held templates: end -->
 
 **How a pass leaves them out.** A check of one CVE names its template, and a held one is refused by the server before anything is sent and again when a task is
-handed out. A pass by tag (light, targeted, weekly, signed in) is different: the Sentinel picks the templates by tag, and a task has no field that names a
-template to leave out. So when a pass would pick a held template, the server sends other tags: tags that no held template has and that pick nothing outside
-what was asked for. Some templates share all their tags with a held one and are left out with it. Under the read-only policy that is 3 of 6,562 templates in the
-weekly pass. It is more in a targeted pass over a broad tag (55 of 134 for `apache`, 168 of 1,543 for `cve`), and the weekly pass runs those. With every
-template allowed in Settings the weekly pass leaves out 237 of 13,645. Ports that are not web get no such template, and go in tasks of their own with the tags
-that were asked for. The tags are read from this server's template index, so keep Sentinels on the release that belongs to the server.
+handed out. In a pass by tag or severity (light, targeted, weekly, signed in) the Sentinel picks the templates. What it is told depends on its age:
+
+* A Sentinel that knows contract 16 is told which templates that can write may run and which paths to leave out. It builds that set and runs nothing else.
+* An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
+  full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
+
+Web templates each pass selects in nuclei-templates v10.5.4 with the settings as shipped, and the known exploited CVEs (CISA's list of 2026-12-30) they are for:
+
+| Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
+| --- | --- | --- | --- |
+| Weekly and signed in | 12,248 (543 known exploited) | 9,325 (362) | 6,309 (129) |
+| Targeted, high and critical | 4,724 (503) | 2,602 (330) | 1,533 (111) |
+| Check of one CVE, built-in scanner, known exploited | 544 | 363 | does not apply |
+
+Ports that are not web get no such template, and go in tasks of their own with the tags that were asked for. The templates are read from this server's template
+index, so keep Sentinels on the release that belongs to the server.
 
 To add an entry, add its fixtures too: `tests/test_outside_checks.py` runs the read on both builds and the template on both answers.
 

@@ -1,17 +1,19 @@
 """Which installed templates may run by themselves: the ones that change nothing on a host, and how every pass leaves the rest out.
 
-cvENGINE never changes anything on a host by itself. A template that only reads runs. A template that can do more runs only when a person read it and judged
-that it changes nothing. The rule, for each installed template of the pinned release (``state``):
+cvENGINE never changes anything on a host by itself, and a request that can crash or stop a service counts as a change. A template that can do more than read runs
+only when it was judged, from its text, to change nothing. The build judged them (an AI model), not a person. The rule, for each installed template of the
+pinned release (``state``):
 
-* ``data/template_judgments.json`` holds what was read: the verdict (``changes``, ``does not change``, ``unsure``), one sentence of why and the sha256 of the
-  text that was read. ``changes`` and ``unsure`` are held. A verdict holds for that text only: a template whose text changed is not judged any more.
-* A template without a verdict runs when it only reads: the scanner library calls it read-only, or ``data/template_reads.json`` lists it with its sha256 (made by
-  ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or it is on the library's own reviewed
-  list for ports that are not web (``nuclei_allowlist``).
-* Every other template is NOT JUDGED YET and held: it sends another method, runs code, speaks a raw protocol, or is new in a release nobody looked at.
+* ``data/template_judgments.json`` holds what was judged: the verdict (``changes``, ``does not change``, ``unsure``), one sentence of why and the sha256 of the
+  text that was judged. ``changes`` and ``unsure`` are held. A verdict holds for that text only: a template whose text changed is not judged any more.
+* A template without a verdict was NOT READ. It runs when what it names can only read: the scanner library calls it read-only, or ``data/template_reads.json``
+  lists it with its sha256 (made by ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or
+  it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict: a GET can change
+  something too, so the ones whose address or payload looks like a change were read and judged.
+* Every other template is NOT JUDGED YET and held: it sends another method, runs code, speaks a raw protocol, or is new in a release that was not looked at.
 
-``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones nobody judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
-list of known changes has not accepted what nobody has read. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list for people.
+``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones not judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
+list of known changes has not accepted what is not known. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list.
 
 Two ways lead to a template:
 
@@ -32,8 +34,8 @@ from urllib.parse import unquote
 from cveFeed import outside_checks
 
 DATA = Path(__file__).with_name('data')
-CHANGES, SAFE, UNSURE, UNJUDGED = 'changes', 'does not change', 'unsure', 'unjudged'
-UNJUDGED_WHY = 'it can do more than read, and nobody has judged yet whether it changes something on the host'
+CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
+UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
 
@@ -50,7 +52,7 @@ _REQUESTS = (
     ('spbc_remote_call_action=install_plugin', 'http/cves/2024/CVE-2024-10781.yaml'),
     ('action=createadministrator', 'http/cves/2022/CVE-2022-25369.yaml'),
 )
-# A written check only reads, so an address that names an action is not one it may send by itself: nobody has judged what that action does.
+# A written check only reads, so an address that names an action is not one it may send by itself: it was not judged what that action does.
 _LONG = ('reset', 'restore', 'delete', 'remove', 'create', 'update', 'insert', 'shutdown', 'restart', 'reboot', 'truncate', 'disable', 'enable', 'purge', 'subscribe',
          'unsubscribe', 'execute')  # also when more letters follow (deleteuser), but not as a past form (created_at)
 _SHORT = frozenset({'add', 'set', 'save', 'drop', 'write', 'exec', 'send', 'clear', 'kill', 'toggle', 'activate', 'deactivate'})
@@ -107,13 +109,13 @@ def _listed_for_services(entry):
 
 
 def state(relative):
-    """``(verdict, why)`` of the installed template at ``relative``: ``CHANGES``, ``UNSURE`` or ``SAFE`` as this very text was judged, ``('', '')`` for one
-    without a verdict that only reads, else ``UNJUDGED``. A path the release does not have is not judged."""
+    """``(verdict, why)`` of the installed template at ``relative``: ``CHANGES``, ``UNSURE`` or ``SAFE`` as this very text was judged, ``NOT_READ`` for one
+    without a verdict that names nothing but reads (it runs, by the rule and not by a verdict), else ``UNJUDGED``. A path the release does not have is not judged."""
     entry, row = _entry(relative), judgments().get(relative)
     if row and row['sha256'] == entry.get('sha256'):
         return row['verdict'], row['why']
     if entry and not (row and row['verdict'] != SAFE) and (_reads(relative, entry) or _listed_for_services(entry)):
-        return '', ''
+        return NOT_READ, ''
     return UNJUDGED, UNJUDGED_WHY  # also one that was held and whose new text was not read
 
 
@@ -139,7 +141,7 @@ def _held(owner, unjudged, _index):
 
 
 def held_paths():
-    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one nobody read."""
+    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one that was not judged."""
     from cvengine_scanner import template_index
     return _held(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
 
@@ -241,9 +243,9 @@ def change_of(text):
     if _OVERRIDE.search(plain):
         return 'it asks the server to follow another method than the one it sends'
     if any(_BUILT.search(address) for address in addresses):
-        return 'its address is put together only when it runs, so nobody can judge what it does'
+        return 'its address is put together only when it runs, so it cannot be judged what it does'
     word = next((w for w in map(_action, addresses) if w), '')
-    return f'its address names an action ({word}), and nobody has judged what that does on the host' if word else ''
+    return f'its address names an action ({word}), and it was not judged what that does on the host' if word else ''
 
 
 # --- the passes by tag -----------------------------------------------------------------------------------------------------------------------
@@ -261,7 +263,7 @@ def _approved(read_only, credentials):
 
 @lru_cache(maxsize=512)
 def _plan(tags, severities, read_only, credentials, _owner, _unjudged, _index):
-    """``(held paths the pass would run, tags to send instead, wanted templates those leave out)``. A held template nobody read has no severity here, so it counts
+    """``(held paths the pass would run, tags to send instead, wanted templates those leave out)``. A held template without a verdict has no severity here, so it counts
     for every severity."""
     run, stopped = _approved(read_only, credentials), held_paths()
     asked = {path for path, severity in stopped.items() if path in run and (not severities or not severity or severity in severities)}
@@ -345,7 +347,7 @@ def reaches(target, label=None):
 
 def task_runs(target):
     """The held templates a stored task of a template pass would run: read again when the task is handed out, so one made before the template was held, before
-    the update that holds the ones nobody judged, or before the owner turned a flag off, is not sent."""
+    the update that holds the ones not judged, or before the owner turned a flag off, is not sent."""
     policy = target.get('template_policy') if isinstance(target, dict) else None
     if not isinstance(policy, dict) or not policy.get('source') or target.get('network_detection') is True:
         return frozenset()

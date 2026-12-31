@@ -1402,15 +1402,15 @@ const sections = {
       el(
         "p",
         "note",
-        "On by default. Scans run every template that only reads, and the templates that send more than a read once their requests were read and judged to change nothing on a host. Turn this off to run only the read-only ones (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
+        "On by default. Scans run every template that only reads, and the templates that send more than a read and were judged to change nothing on a host. The build of this release judged them from their text with an AI model, not a person. Turn this off to run only the read-only ones (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
       ),
       everything.wrap,
       el(
         "p",
         "note",
         held.unjudged_on
-          ? "The owner of this server allowed every template, also the ones that change something on a host and the ones nobody has judged."
-          : `Whatever is set here, ${held.owner ? "" : `${held.changes || 0} templates that change something on a host, ${held.unsure || 0} that may, and `}${held.unjudged || 0} that nobody has judged yet do not run by themselves. Only the owner of the server can allow them, in the server's environment (see CHECK-BANK.md in the docs).`,
+          ? "The owner of this server allowed every template, also the ones that change something on a host and the ones that were not judged."
+          : `Whatever is set here, ${held.owner ? "" : `${held.changes || 0} templates that change something on a host, ${held.unsure || 0} that may, and `}${held.unjudged || 0} that were not judged yet do not run by themselves. Only the owner of the server can allow them, in the server's environment (see CHECK-BANK.md in the docs).`,
       ),
       old.length
         ? el(
@@ -1422,7 +1422,7 @@ const sections = {
       el(
         "p",
         "note",
-        "On by default. Some templates try a product's vendor default username and password. Most of them sign in with a form, which opens a session on the host, and nobody has judged those yet, so they are held like the others above. The ones that only read a page with the password run. Turn this off and scans never run any of them, and the targeted pass never picks them.",
+        "On by default. Some templates try a product's vendor default username and password. Most of them sign in with a form, which opens a session on the host, and those were not judged yet, so they are held like the others above. The ones that only read a page with the password run. Turn this off and scans never run any of them, and the targeted pass never picks them.",
       ),
       credentials.wrap,
       button("Save", async () => {

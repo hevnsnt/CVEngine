@@ -51,7 +51,7 @@ OWNER_HEADER = 'x-pan-authcheck'  # the PAN-OS header that switches the sign-in 
 OWNER_HELD = {  # installed templates of the pinned release that send it
     'http/cves/2024/CVE-2024-0012.yaml', 'http/cves/2024/CVE-2024-9474.yaml', 'http/cves/2025/CVE-2025-0108.yaml'}
 OWNER_TEXT = f'the owner of this server has not allowed it ({OWNER_FLAG} is off)'
-# the installed templates that can do more than read and that nobody has judged (cveFeed.held_templates): the first flag alone does not let them run
+# the installed templates that can do more than read and that were not judged (cveFeed.held_templates): the first flag alone does not let them run
 UNJUDGED_FLAG = 'CVENGINE_ALLOW_UNJUDGED_CHECKS'
 UNJUDGED_TEXT = f'the owner of this server has not allowed it (it needs {OWNER_FLAG} and {UNJUDGED_FLAG})'
 
@@ -68,7 +68,7 @@ def owner_allows():
 
 
 def unjudged_allowed():
-    """Whether the owner also turned on the installed templates that can do more than read and that nobody has judged. Only together with ``owner_allows``."""
+    """Whether the owner also turned on the installed templates that can do more than read and that were not judged. Only together with ``owner_allows``."""
     return _on(OWNER_FLAG) and _on(UNJUDGED_FLAG)
 
 

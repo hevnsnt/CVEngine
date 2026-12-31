@@ -1,5 +1,5 @@
 {
-"about": "Made by scripts/refresh_template_judgments.py: templates outside the read-only set of the scanner library that only read.",
+"about": "Made by scripts/refresh_template_judgments.py from the methods and protocols a template names: templates outside the read-only set of the scanner library that send only GET and HEAD requests, DNS questions or TLS handshakes. Not judged, and not read one by one.",
 "nuclei_templates": "v10.5.4",
 "templates": {
 "cloud/enum/aws-app-enum.yaml": "77187f023156e4c6",

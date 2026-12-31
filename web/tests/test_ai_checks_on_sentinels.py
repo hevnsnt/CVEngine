@@ -186,10 +186,13 @@ class NeverSentTests(Base):
         self.assertNothingSent()
         self.assertTrue(all('not tested' in o['error'] and 'read-only' in o['error'] for o in out), out)
 
-    def test_the_builtin_scanner_still_runs_an_installed_template_the_setting_allows(self):
+    def test_the_builtin_scanner_still_runs_a_text_that_writes_when_the_owner_allows_everything(self):
         own = self.builtin(responders={'nuclei_validate': echo()})
         with mock.patch.object(validation, 'all_templates_allowed', return_value=True):
-            out = dispatch.try_template_test(NOT_READ_ONLY, HOSTS, self.project.id)
+            self.assertTrue(all(o['error'] for o in dispatch.try_template_test(NOT_READ_ONLY, HOSTS, self.project.id)))
+            self.assertEqual(own.served, [])  # Settings alone does not let it run (cveFeed.held_templates)
+            with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+                out = dispatch.try_template_test(NOT_READ_ONLY, HOSTS, self.project.id)
         self.assertEqual(len(own.served), 1)
         self.assertEqual([o.get('error', '') for o in out], ['', ''])
 

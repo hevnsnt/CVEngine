@@ -1404,7 +1404,7 @@ def _nuclei_target(kind, targets, kwargs, scan=None, labels=None, internal=False
     if labels is None:
         labels = nuclei_services.labels_for(scan, targets) if scan is not None and not printer else {}
     web = not detection and any(held_templates.reaches(t, None if printer else labels.get(t)) for t in targets)
-    if web:  # no template that changes a host, and none nobody judged: what the Sentinel is told depends on whether it can be told (cveFeed.held_templates)
+    if web:  # no template that changes a host, and none that was not judged: what the Sentinel is told depends on whether it can be told (cveFeed.held_templates)
         policy = held_templates.policy_for(reviewed, read_only, rev, source)
         if not reviewed and held_templates.selected(tags, severities, policy['read_only'], credentials):
             tags = held_templates.sweep_tags(tags, severities, policy['read_only'], credentials)
@@ -1461,14 +1461,14 @@ def _stream_chunks(kind, targets, labels, kwargs, reviewed=False):
     from cveFeed import held_templates, nuclei_services, outside_checks
     if _network_detection(kind, kwargs):
         return nuclei_services.chunks(targets, labels, MAX_ADDRESSES, max_ports=scan_flags.NUCLEI_DETECTION_MAX_PORTS)
-    if reviewed or outside_checks.unjudged_allowed():
+    if outside_checks.unjudged_allowed():
         return nuclei_services.chunks(targets, labels, MAX_ADDRESSES)
-    # a Sentinel that cannot be told what to leave out gets the read-only set for web targets, with other tags. The policy and the tags of a task also choose the
-    # templates of its other ports, which run the scanner library's reviewed list only, so those go in tasks of their own, as the pass asked for them
+    # web targets get a policy of their own (``held_templates.policy_for``), and for a Sentinel that cannot be told what to leave out other tags too. The policy and
+    # the tags of a task also choose the templates of its other ports, which run the scanner library's reviewed list only, so those go in tasks of their own
     printer = kwargs.get('printer') is True
     web = [t for t in targets if held_templates.reaches(t, None if printer else labels.get(t))]
     rest = [t for t in targets if t not in set(web)]
-    return nuclei_services.chunks(_sendable(kind, web, kwargs), labels, MAX_ADDRESSES) + nuclei_services.chunks(rest, labels, MAX_ADDRESSES)
+    return nuclei_services.chunks(_sendable(kind, web, kwargs, reviewed), labels, MAX_ADDRESSES) + nuclei_services.chunks(rest, labels, MAX_ADDRESSES)
 
 
 def _sendable(kind, web, kwargs, reviewed=False):

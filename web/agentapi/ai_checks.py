@@ -144,7 +144,7 @@ def approval_problem(mode, text, builtin=True, project=None, targets=None):
         return ''
     problem = validation.readonly_problem(text)
     # every template that only reads or was judged is allowed then (``owner_hold`` above judged an installed one by its text); a text that is no installed template
-    # and is not read-only was judged by nobody
+    # and is not read-only was not judged
     if problem and (held_templates.installed_as(text) or outside_checks.unjudged_allowed()) and validation.all_templates_allowed() and (validation.credential_checks_allowed() or not validation.credential_problem(text)):
         return ''  # every template is allowed, but one that sends a credential of its own still needs "Allow checks that send credentials"
     return problem
