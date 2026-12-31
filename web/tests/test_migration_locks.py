@@ -1,4 +1,5 @@
 """A migration that needs a table for itself does not hold up the server behind a long query (``cvengine.migration_locks``)."""
+import secrets
 import threading
 import time
 from unittest import mock
@@ -94,6 +95,23 @@ class LockTests(TransactionTestCase):
         with mock.patch.object(migration_locks.time, 'sleep') as slept, self.assertRaises(Exception):
             self.migrate(tables=('no_such_table',))
         slept.assert_not_called()
+
+    def test_a_role_that_owns_the_tables_and_is_no_superuser_may_take_the_locks(self):
+        """``migrate`` runs as the owner role (``cvengine.db_roles``), which is not a superuser on every install."""
+        role, exclusive, shared = (f'locks_{name}_{secrets.token_hex(4)}' for name in ('role', 'a', 'b'))
+        with connection.schema_editor(atomic=True) as editor, connection.cursor() as cursor:
+            cursor.execute(f'CREATE ROLE {role} NOLOGIN NOSUPERUSER')
+            for table in (exclusive, shared):
+                cursor.execute(f'CREATE TABLE {table} (id int)')
+                cursor.execute(f'ALTER TABLE {table} OWNER TO {role}')
+            cursor.execute(f'SET LOCAL ROLE {role}')
+            migration_locks.take(exclusive=[exclusive], shared=[shared]).code(None, editor)
+            cursor.execute("SELECT current_user, current_setting('is_superuser')")
+            self.assertEqual(cursor.fetchone(), (role, 'off'))
+            cursor.execute('SELECT relation::regclass::text, mode FROM pg_locks WHERE pid = pg_backend_pid() AND relation = ANY(%s::regclass[]) AND granted', [[exclusive, shared]])
+            held = set(cursor.fetchall())
+            transaction.set_rollback(True)  # the role and the tables go with it
+        self.assertLessEqual({(exclusive, 'AccessExclusiveLock'), (shared, 'ShareRowExclusiveLock')}, held)
 
 
 class NewMigrationTests(SimpleTestCase):

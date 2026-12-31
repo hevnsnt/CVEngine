@@ -89,6 +89,7 @@ ALLOWED = {
         'cveFeed/port_inventory.py',  # the scanner library's parser module name and the stored Port source / OS source values: data, runs nothing
         'cveFeed/port_stage.py',  # the fingerprint ledger service name 'nmap-fast' (a stored data value) and kind names: runs nothing
         'cveFeed/probes.py',
+        'cveFeed/proof.py',  # reads the version out of the stored sentence "nmap reports nginx 1.18.0" a validation step wrote, runs nothing
         'cveFeed/rdp_shot.py',
         'cveFeed/report_data.py',
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
@@ -110,6 +111,7 @@ ALLOWED = {
         'cveFeed/validation.py',
         'cveFeed/validation_plan.py',
         'cveFeed/version_spans.py',  # reads a version range a stored port states ("9.6.0 or later") and says who prints it, runs nothing
+        'cveFeed/web_identity.py',  # a docstring says why the port scan's last product text stays on a port row, runs nothing
         'cveFeed/windows_builds.py',  # reads the NTLM and SMB script output the port scan stored (the Windows build) and says nmap's OS guess is never read, runs nothing
         'cveFeed/work_planner.py',  # 1.4 work planner: the check-to-tool table of the coverage rules, queues Sentinel tasks, runs nothing
         'cvengine/ai_providers.py',
@@ -185,6 +187,7 @@ ALLOWED = {
         'cveFeed/settings_api.py',  # the setting name of the model for the nuclei tag choice (nuclei_model) and its audit action: names the tool, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/setup_questions.py',  # FA-10: the update question and its note name the tool in words an administrator reads; runs nothing
+        'cveFeed/situations.py',  # SCANNERS: the stored source names of the findings whose answer the ranking asks for, runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state, among them a network detection template's (vsrc:nuclei), and names them as reading sources, runs nothing
         'cveFeed/supplier_scan.py',

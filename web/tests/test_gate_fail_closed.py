@@ -8,6 +8,7 @@ same way, while the inventory still keeps every host.
 Addresses are documentation and benchmark ranges only (192.0.2.0/24, 198.18.0.0/24) and example names."""
 from unittest import mock
 
+from django.db import connection
 from django.test import override_settings
 
 from agentapi import address_guard
@@ -37,7 +38,12 @@ def networks_fail():
 
 
 def addresses_fail():
-    return mock.patch('cveFeed.exclusions.stored_addresses', side_effect=RuntimeError('database gone'))
+    """Every read of a stored address fails in the database, whichever function asks for it: a patched function name stops testing the gate when it is renamed."""
+    def broken(execute, sql, params, many, context):
+        if 'startScan_ipaddress' in sql:
+            raise RuntimeError('database gone')
+        return execute(sql, params, many, context)
+    return connection.execute_wrapper(broken)
 
 
 class BrokenCache:

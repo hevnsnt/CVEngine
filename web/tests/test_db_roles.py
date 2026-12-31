@@ -389,6 +389,8 @@ class AppRuntimeSqlTests(SimpleTestCase):
     }
     FORBIDDEN = re.compile(r'''execute\(\s*f?['"]\s*(TRUNCATE|VACUUM|CLUSTER|REINDEX|LOCK\s+TABLE|COPY\s|CREATE\s+(?:UNIQUE\s+)?INDEX|ALTER\s+(?:TABLE|SYSTEM|ROLE)|'''
                            r'''DROP\s|CREATE\s+(?:ROLE|EXTENSION|TABLE|SCHEMA)|GRANT\s|LISTEN\s|NOTIFY\s|SET\s+ROLE)''', re.IGNORECASE)
+    # one statement of one file that only migrations use, so it runs as the owner role, which owns the tables (test_migration_locks_run_only_from_migrations)
+    MIGRATIONS_ONLY = ['cvengine/migration_locks.py: LOCK TABLE']
 
     def runtime_sources(self):
         for path in WEB.rglob('*.py'):
@@ -402,7 +404,17 @@ class AppRuntimeSqlTests(SimpleTestCase):
         for rel, text in self.runtime_sources():
             for match in self.FORBIDDEN.finditer(text):
                 found.append(f'{rel}: {match.group(1)}')
-        self.assertEqual(found, [])
+        self.assertEqual(found, self.MIGRATIONS_ONLY)
+
+    def test_migration_locks_run_only_from_migrations(self):
+        """No module of the application names ``cvengine.migration_locks``, in an import or in a text it could import by, so its LOCK TABLE never runs as the app
+        role. ``migrate`` runs as the owner role, in the one-off migrate service."""
+        users = sorted(rel for rel, text in self.runtime_sources() if 'migration_locks' in text or rel == 'cvengine/migration_locks.py')
+        self.assertEqual(users, ['cvengine/migration_locks.py'])
+        takers = sorted(p.relative_to(WEB).as_posix() for p in WEB.rglob('migrations/*.py') if 'migration_locks' in p.read_text(errors='replace'))
+        self.assertIn('cveFeed/migrations/0217_ai_spend.py', takers)
+        self.assertEqual(resolve(['manage.py', 'migrate', '--noinput'])['role'], 'owner')
+        self.assertIn('export CVENGINE_DB_ROLE=owner', (WEB / 'migrate-entrypoint.sh').read_text())
 
     def test_analyze_and_temp_tables_only_where_listed(self):
         for statement, allowed in self.ALLOWED.items():

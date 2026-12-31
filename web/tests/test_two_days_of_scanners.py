@@ -188,7 +188,7 @@ class UnreadSecretsTests(theirs.Base):
                 Subdomain.objects.create(target_domain=self.domain, name='h1.example.com', scan_history=scan)
                 secrets_scan.run_for_scan(scan.pk, force=True)
         sent = [[h['host'] for h in t['hosts']] for t in self.sent('secrets_scan')]
-        self.assertLessEqual(sum('h0.example.com' in hosts for hosts in sent), 1, sent)
+        self.assertLessEqual([host for hosts in sent for host in hosts].count('h0.example.com'), 1, sent)
 
 
 assert timezone

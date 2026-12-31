@@ -2,6 +2,8 @@
 the cases do not depend on the runner that is running them being hermetic."""
 import os
 import socket
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -346,6 +348,22 @@ class EnvironmentTests(Guarded):
                 self.assertIs(socket.gethostbyname, real_lookup)
             finally:
                 undo()
+
+
+class LibraryLoadedFirstTests(SimpleTestCase):
+    """``tests/__init__.py`` loads the scanner library before any test runs: imported for the first time inside a test that replaced ``time.sleep``, it kept
+    the replacement as a default argument, and a later test of the same process failed with the first one's assertion."""
+    SCRIPT = ('import inspect, time\n{first}\nreal = time.sleep\nfrom unittest import mock\nwith mock.patch("time.sleep"):\n'
+              '    from cvengine_scanner.probes import js_libraries\nprint(inspect.signature(js_libraries.Reader).parameters["sleep"].default is real)\n')
+
+    def kept_the_real_sleep(self, first):
+        out = subprocess.run([sys.executable, '-c', self.SCRIPT.format(first=first)], cwd=settings.BASE_DIR, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr[-500:])
+        return out.stdout.strip()
+
+    def test_a_replaced_sleep_never_stays_in_the_library(self):
+        self.assertEqual(self.kept_the_real_sleep('pass'), 'False')  # what happened
+        self.assertEqual(self.kept_the_real_sleep('import tests'), 'True')
 
 
 class SavedSettingsCopyTests(SimpleTestCase):

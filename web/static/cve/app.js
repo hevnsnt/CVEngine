@@ -3688,7 +3688,9 @@ const pages = {
           const line = measureLine(d.coverage);
           if (!line) return;
           const box = el("details", "note service-measure", null, { "data-keep-key": "service-measure" });
-          box.append(el("summary", "", line));
+          const summary = el("summary", "", null, { title: line }); // closed it takes two lines at most, whatever the numbers are: the rows keep their place
+          summary.append(el("span", "", line));
+          box.append(summary);
           (d.coverage.products || []).slice(0, 25).forEach((p) => box.append(el("div", "", productLine(p))));
           lh.head.after(box);
         })

@@ -3,6 +3,7 @@ import io
 import json
 import re
 from datetime import timedelta
+from pathlib import Path
 from unittest import mock
 
 from django.contrib.auth.models import User
@@ -16,7 +17,7 @@ from cveFeed.models import CVEDetection, CVEEntry, CVEMatch, ExcludedAddress, Tr
 from startScan.models import CveId, IpAddress, Port, ScanHistory, Vulnerability
 from tests.test_proof_path import Base, exchange
 
-TEXTS = json.load(open('/w/web/tests/test_proof_third_review.json'))
+TEXTS = json.loads(Path(__file__).with_suffix('.json').read_text(encoding='utf-8'))
 ROOT = 'uid=0(root) gid=0(root) groups=0(root)'
 SHOWN = {  # known exploited templates nobody judged (basis unread), and an answer only the flaw gives: the output of the command that was sent
     'CVE-2021-38647': f'HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n\r\n<p:SCX_OperatingSystem_OUTPUT><p:ReturnValue>TRUE</p:ReturnValue><p:StdOut>{ROOT[:36]}</p:StdOut>',
