@@ -276,10 +276,21 @@ class Disputed(Base):
         self.host('www.example.com', '1.18.0', '198.51.100.20')
         return old
 
-    def test_e2_the_builder_is_right_that_the_dispatch_guard_refuses_too(self):
+    def test_e2_both_guards_refuse_a_host_that_still_has_a_listed_address(self):
         self.left()
+        self.assertEqual(validation_gate.refusals(self.project.pk, ['www.example.com']), {})
+        self.assertNotIn('www.example.com', exclusions.excluded_names(self.project.pk))
+        IpAddress.objects.get(address='198.51.100.20').ip_addresses.get().ip_addresses.add(IpAddress.objects.create(address='192.0.2.11'))
         self.assertTrue(validation_gate.refusals(self.project.pk, ['www.example.com']))
         self.assertTrue(address_guard.task_refusals(self.project, 'nmap_verify', {'targets': ['www.example.com']}))
+        self.assertIn('www.example.com', exclusions.excluded_names(self.project.pk))
+
+    def test_e5_a_scan_still_running_does_not_free_the_host(self):
+        self.left()
+        self.scan.scan_status = 1
+        self.scan.save()
+        self.assertTrue(address_guard.task_refusals(self.project, 'nmap', {'targets': ['www.example.com']}))
+        self.assertIn('www.example.com', exclusions.excluded_names(self.project.pk))
 
     def test_e3_such_a_host_is_scanned_again(self):
         """No scan of any kind reaches it while the old row exists (CVENGINE_SCAN_HISTORY_RETENTION_DAYS, 180 by default)."""

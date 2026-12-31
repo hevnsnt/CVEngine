@@ -2329,8 +2329,26 @@ def _row_strength(row):
     evidence = row.get("evidence")
     confidence = evidence.get("version_confidence") if isinstance(evidence, dict) else None
     return (row.get("template_result") == "vulnerable" or row.get("distro_status") == "vulnerable",
+            row.get("distro_status") != "patched",  # a build the distribution fixed says nothing about another copy of the product on the host
             row.get("version_in_range") is True, row.get("version_in_range") is None,
             confidence if isinstance(confidence, (int, float)) else 0.0)
+
+
+def _patched_elsewhere(unique, existing):
+    """The keys of ``unique`` whose new row says a distribution fixed the build, read on another address or port than the stored match was made on, while the host
+    still has the stored address. The fixed copy says nothing about the matched one, so it must not turn that match into a patched one."""
+    from startScan.models import Subdomain
+
+    def place(evidence):
+        evidence = evidence if isinstance(evidence, dict) else {}
+        return str(evidence.get("ip") or ""), str(evidence.get("port") or "").partition("/")[0]
+    moved = {k: place(existing[k].evidence) for k, r in unique.items()
+             if k in existing and r.get("distro_status") == "patched" and existing[k].distro_status != "patched"
+             and all(place(existing[k].evidence)) and all(place(r.get("evidence"))) and place(existing[k].evidence) != place(r.get("evidence"))}
+    if not moved:
+        return []
+    held = set(Subdomain.objects.filter(pk__in={k[1] for k in moved}).values_list("pk", "ip_addresses__address"))
+    return [k for k, (ip, _port) in moved.items() if (k[1], ip) in held]
 
 
 def _project_of(subdomain):
@@ -2504,6 +2522,8 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
         for m in CVEMatch.objects.filter(subdomain_id__in={k[1] for k in unique}).order_by().select_related("cve_entry", "triage").only(
             "id", "cve_entry_id", "subdomain_id", "source", "matched_product", "ai_verdict", "ai_reason", "ai_model", "template_result",
             "cve_entry__kev", "cve_entry__exploit_db", "triage__validation_status", "finding_key", *_MATCH_FIELDS)}
+    for key in _patched_elsewhere(unique, existing):
+        del unique[key]  # the affected copy was not read this time: its row stays as it is
     # a NEW KEV match from a technology fingerprint older than a day is held until the version is read again (cveFeed.kev_freshness)
     from cveFeed import kev_freshness
     held = kev_freshness.hold([r for k, r in unique.items() if k not in existing])[1]

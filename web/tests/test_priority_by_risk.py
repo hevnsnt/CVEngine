@@ -101,11 +101,17 @@ class ReproducedIsFireTests(Base):
 
 	def test_a_template_hit_on_a_cve_not_on_the_kev_is_fire(self):
 		sub = self.host('a.prio.test')
-		m = self.match(sub, self.cold, template_result='vulnerable')
+		m = self.match(sub, self.cold, template_result='vulnerable', evidence={'source': 'tech', 'result': 'the answer of the host'})
 		self.assertEqual(self.match_heat(m), (FIRE, FIRE))
 		loaded = CVEMatch.objects.select_related('cve_entry', 'triage').get(pk=m.pk)
 		self.assertIn(threat.REASON_REPRODUCED, threat.heat_reason(loaded))
 		self.assertEqual(threat.validation_heat(loaded), FIRE)
+
+	def test_the_reason_never_says_reproduced_for_a_hit_whose_answer_was_not_kept(self):
+		m = self.match(self.host('a2.prio.test'), self.cold, template_result='vulnerable')
+		self.assertEqual(self.match_heat(m), (FIRE, FIRE))
+		loaded = CVEMatch.objects.select_related('cve_entry', 'triage').get(pk=m.pk)
+		self.assertIn('its answer is not known to show the flaw', threat.heat_reason(loaded))
 
 	def test_a_validation_hit_on_a_cve_not_on_the_kev_is_fire(self):
 		m = self.match(self.host('b.prio.test'), self.cold)

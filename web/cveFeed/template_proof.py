@@ -108,6 +108,12 @@ def proof_ids():
 
 
 @lru_cache(maxsize=1)
+def marks():
+    """``{template id: must}`` of the proof templates whose own matchers are too loose: the mark the stored answer has to hold."""
+    return {row['id']: row['must'] for row in _data()['templates'] if row['proof'] and row['must']}
+
+
+@lru_cache(maxsize=1)
 def _bank_texts():
     from cveFeed import outside_checks
     return {row['yaml'] for row in outside_checks.templates().values() if row['id'] in bank()}

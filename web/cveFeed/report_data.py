@@ -414,10 +414,12 @@ def _vulnerability_entry(v, heat):
     from cveFeed.triage import verdict_text
     t = svc._triage_of(v)
     text = verdict_text(t.verdict if t else None, t)
-    confirmed = bool(t and t.validation_status == 'hit')
+    from cveFeed import proof as rule
+    confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(v)
+    names_cve = bool(v.cve_ids.all())
     proof = _proof(t)
     if v.curl_command:
-        proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': True,
+        proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': not names_cve or rule.finding_shown(v),
                       'when': _stamp(v.discovered_date)[:16], 'summary': ''})
     return {'kind': 'Scanner finding', 'title': clean(v.name, 200), 'subtitle': clean(v.source, 60),
             'host': clean(v.subdomain.name if v.subdomain else (v.target_domain.name if v.target_domain else ''), 200), 'heat': heat,

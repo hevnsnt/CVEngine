@@ -73,15 +73,20 @@ def _text(field, *keys):
     return Coalesce(KeyTextTransform(keys[-1], value), Value(''), output_field=TextField())
 
 
-def _present(alias):
+def _present(alias, finding=False):
     """Whether the address in ``alias`` is one the match's host has now: stored on its inventory row, and in the newest answer a Sentinel gave for its name
-    when there is one (the database form of ``validation_gate.current_ips``). An address that is not known is not present."""
+    when there is one (the database form of ``validation_gate.current_ips``). An address that is not known is not present. ``finding``: over scanner findings,
+    which stay on the row of the scan that first reported them, so the newest row of the host is asked."""
     from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Max, OuterRef, Subquery
     from django.db.models.functions import Lower
 
     from agentapi.models import DnsReading
     from startScan.models import Subdomain
-    stored = Subdomain.ip_addresses.through.objects.filter(subdomain_id=OuterRef('subdomain_id'), ipaddress__address=OuterRef(alias))
+    if finding:
+        from cveFeed.correlation import latest_scan_q
+        stored = Subdomain.objects.filter(latest_scan_q(), name=OuterRef('subdomain__name'), target_domain_id=OuterRef('target_domain_id'), ip_addresses__address=OuterRef(alias))
+    else:
+        stored = Subdomain.ip_addresses.through.objects.filter(subdomain_id=OuterRef('subdomain_id'), ipaddress__address=OuterRef(alias))
     told = DnsReading.objects.filter(project_id=OuterRef('subdomain__target_domain__project_id'), name=Lower(OuterRef('subdomain__name')))
     newest = DnsReading.objects.filter(project_id=OuterRef('project_id'), name=OuterRef('name')).order_by().values('name').annotate(at=Max('last_seen')).values('at')
     answered = told.filter(address=OuterRef(alias)).annotate(newest=Subquery(newest)).filter(
@@ -201,6 +206,59 @@ def shown_q(prefix='', known=None):
     by_validation = Q(triage__validation_status='hit') & _present('hit_on') \
         & ((judged('hit_by', 'kept_by') & (Q(kept_answer='true') | ~Q(once_answer=''))) | (Q(once_by=F('hit_by')) & once) | answered('hit_by'))
     return flagged_q(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
+
+
+def finding_shown_q():
+    """``shown_q`` for scanner findings that name a CVE (``startScan.Vulnerability`` rows): the stored answer shows the flaw. A nuclei hit counts when its
+    template is known to show the flaw and the answer is kept, when the answer itself holds what only the flaw gives (``template_proof.answer_shows``), or when
+    the check was judged as it ran (its match keeps the address then). An OpenVAS result counts when its test saw the flaw, not a package or a version, and a
+    check of cvENGINE's own when it kept its answer. Never one the catch-all screen could not rule out, or one made on an address the host left."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed import template_proof
+    from cveFeed.models import CVEMatch, GeneratedTemplate
+    from cveFeed.threat import NUCLEI_SOURCES, OPENVAS_SOURCE, UNSCREENED_TAG
+    from startScan.models import VulnerabilityTags
+    unfit, proving, unread = (_any_text(ids) for ids in (template_proof.never_proof_ids(), template_proof.proof_ids(), template_proof.unread_ids()))
+    confirmed = CVEMatch._base_manager.filter(subdomain_id=OuterRef('subdomain_id'), template_id=OuterRef('template_id'), template_result='vulnerable').order_by()
+    unknown = Exists(GeneratedTemplate.objects.filter(template_id=OuterRef('template_id')).exclude(shows_flaw=True))
+    lacks = Q(pk__in=[])
+    for template_id, must in template_proof.marks().items():
+        lacks |= Q(template_id=template_id) & ~Q(response__regex=must)
+    kept = Q(response__gt='')
+    ran = Q(source='nuclei-cve') & ~Q(template_id__in_array=unfit) & ~Q(template_id__in_array=unread) & ~unknown & Q(Exists(confirmed.exclude(template_address='')))
+    nuclei = Q(source__in=NUCLEI_SOURCES) & ((kept & Q(template_id__in_array=proving) & ~lacks) | (kept & ran) | template_proof.answer_q('request', 'response')
+                                             | (Q(oast_interaction__has_key='protocol') & ~Q(template_id__in_array=unfit)))
+    saw = Q(evidence__qod_type__in=PROVING_QOD) | (Q(evidence__qod_type='') | ~Q(evidence__has_key='qod_type')) & Q(evidence__qod__gte=PROVING_QOD_LEAST)
+    openvas = Q(source=OPENVAS_SOURCE) & Q(Exists(confirmed.filter(saw)))
+    own = Q(source='node2shell') & kept
+    screened = ~Q(Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef('pk'), name=UNSCREENED_TAG)))
+    here = Q(ip_address__isnull=True) | Q(ip_address='') | _present('ip_address', finding=True)
+    return (nuclei | openvas | own) & screened & here
+
+
+def finding_hit_q():
+    """A scanner finding a validation confirmed. Not one of a template that is known to show no flaw, or that nobody judged: that hit is asked for its answer
+    (``finding_shown_q``) like any other."""
+    from cveFeed import template_proof
+    from cveFeed.threat import NUCLEI_SOURCES
+    weak = _any_text((*template_proof.never_proof_ids(), *template_proof.unread_ids()))
+    return Q(triage__validation_status='hit') & ~(Q(source__in=NUCLEI_SOURCES) & Q(template_id__in_array=weak))
+
+
+def findings_shown_among(ids):
+    """The ids of ``ids`` (scanner findings) a stored answer or a validation shows (``finding_shown_q``, ``finding_hit_q``), as a set. No query for none."""
+    from startScan.models import Vulnerability
+    return set(Vulnerability._base_manager.filter(_among('', list(ids))).filter(finding_shown_q() | finding_hit_q()).order_by().values_list('pk', flat=True)) if ids else set()
+
+
+def finding_shown(vuln):
+    """``findings_shown_among`` for one finding, kept on the object."""
+    if not getattr(vuln, 'pk', None):
+        return False
+    if '_shown' not in vuln.__dict__:
+        vuln.__dict__['_shown'] = bool(findings_shown_among([vuln.pk]))
+    return vuln.__dict__['_shown']
 
 
 def left_q(prefix=''):
@@ -650,7 +708,7 @@ def _undecided(match, row, template, light, product, cve_id, match_explain):
     from cveFeed import held_templates, validation
     out = _missing_fact(match, row, template, light, product, cve_id, match_explain)
     held = '' if light else held_templates.for_cve(cve_id)  # a list row looks up no template
-    if held and not (validation.resolve_template(cve_id) if template is None else template)[0]:
+    if held and held not in out['summary'] and not (validation.resolve_template(cve_id) if template is None else template)[0]:
         out['summary'] = f"{out['summary']} The installed check is held: {held}."
     return out
 
@@ -802,6 +860,10 @@ def _flaw_fact(match, row, in_range, template):
         return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
                       {'by': 'setting' if outcome['code'] == check_outcome.WAITS else 'cvengine', 'text': 'Until it has run, someone on the host checks the installed '
                        'build against the advisory.', 'command': known['on_host']['command'] if known else _on_host(match, light)})
+    if outcome['code'] == check_outcome.HELD and not held:
+        return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
+                      {'by': 'owner', 'text': "The owner's decision to run the installed check. Until then, someone on the host checks the installed build against the advisory.",
+                       'command': known['on_host']['command'] if known else _on_host(match, light)})
     if held:
         return _state(NEEDS_FACT, f'{in_range} {why[0].upper() + why[1:]}.', [], fact,
                       {'by': 'owner', 'text': 'A read-only check for this CVE, or the owner\'s decision to run the installed one on the built-in scanner.'})

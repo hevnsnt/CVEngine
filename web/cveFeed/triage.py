@@ -92,6 +92,8 @@ def hard_evidence(kind, facts):
                 quality = ', '.join(str(x) for x in (f'QoD {facts["check_qod"]}' if facts.get('check_qod') is not None else '',
                                                      facts.get('check_qod_type') or '') if x)
                 raise_to('confirmed', 'an OpenVAS check' + (f' ({quality})' if quality else '') + ' confirmed it on this host')
+            elif facts.get('flaw_shown') is False:
+                raise_to('likely', 'a nuclei template check matched this host, and its answer is not known to show the flaw')
             else:
                 raise_to('confirmed', 'a nuclei template check matched this host')
         if facts.get('distro_status') == 'vulnerable':
@@ -104,9 +106,12 @@ def hard_evidence(kind, facts):
             raise_to('needs_validation', match_policy.unknown_why(facts) if any(facts.get(f) for f in match_policy.UNKNOWN_FLAGS)
                      else 'the advisory gives no affected version range, so the version of the CVE is not known')
     elif kind == 'nuclei':
-        if facts.get('source') == 'nuclei-cve':
+        if facts.get('source') == 'nuclei-cve' and facts.get('flaw_shown') is not False:
             raise_to('confirmed', 'a CVE template check matched this host')
-        if facts.get('matcher_name'):
+        if facts.get('matcher_name') and facts.get('flaw_shown') is False:
+            raise_to('likely' if facts.get('severity', 0) >= MEDIUM else 'needs_validation',
+                     f'a template matcher fired ({facts["matcher_name"]}), and its answer is not known to show the flaw')
+        elif facts.get('matcher_name'):
             raise_to('confirmed' if facts.get('severity', 0) >= MEDIUM else 'needs_validation',
                      f'a template matcher fired ({facts["matcher_name"]})')
         elif facts.get('severity', 0) >= MEDIUM:
@@ -592,6 +597,9 @@ def describe_cve_match(m):
     if proof:
         facts['library_proof'] = proof
     facts.update(remote_facts(m))
+    if facts['template_result'] == 'vulnerable' and getattr(m, 'pk', None):  # what the page says of the hit decides what the classification may say (cveFeed.proof)
+        from cveFeed import proof as rule
+        facts['flaw_shown'] = rule.facet_of(m) == 'proven'
     payload = {
         'product': _s(m.matched_product, 120, names), 'version': _s(m.matched_version, 120, names),
         'version_in_range': m.version_in_range, 'source': _s(m.source, 20),
@@ -825,6 +833,9 @@ def describe_vulnerability(v, cves=(), cwes=(), tags=(), port=None, products=Non
     else:
         matcher = _s(v.matcher_name, 120, names)
         facts = {'source': source, 'matcher_name': matcher, 'severity': severity}
+        if kind == 'nuclei' and cves and getattr(v, 'pk', None):
+            from cveFeed import proof as rule
+            facts['flaw_shown'] = rule.finding_shown(v)
         payload = {'template_id': _s(v.template_id, 120, names), 'name': _prose(v.name, 200, names), 'severity': SEVERITY_NAMES.get(severity),
                    'matcher_name': matcher, 'extracted_results': extracted, 'cve_ids': sorted(_s(c, 40) for c in cves)[:10],
                    'cwe_ids': sorted(_s(c, 40) for c in cwes)[:10], 'tags': sorted(_s(t, 40) for t in tags)[:15],

@@ -162,7 +162,7 @@ REST = {
     # it one statement under its ceiling, so the once-a-minute stamp tipped it over in CI
     # 86: the email's crypto readiness line (cveFeed.crypto_readiness.digest_line) reads the TLS and SSH readings and the broken findings, three
     # statements more and a fourth for the declared internal networks when that cache is cold
-    'reporting/digest-preview ?project={slug}': (200, 87), 'reporting/digest-preview ?project={slug}&format=json': (200, 87),
+    'reporting/digest-preview ?project={slug}': (200, 89), 'reporting/digest-preview ?project={slug}&format=json': (200, 89),  # 2: the proof rule for scanner findings, once a ranking
 }
 VARIANTS = ('projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50', 'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50',
             'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50', 'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200',

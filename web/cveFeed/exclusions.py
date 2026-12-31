@@ -268,21 +268,64 @@ def stored_addresses(project_id, names):
     return out
 
 
-def _names_resolving_into(project_id, networks):
-    """The inventory names of the project with a stored address inside ``networks`` (two queries: the distinct addresses, then the names)."""
+def _held_now():
+    """``(rule, id)`` for "this inventory row says where its host is now": a Q over Subdomain rows annotated with ``settled=id``. The newest row of a finished scan
+    that has an address counts, and every later one: a scan still running may not hold every address yet. With no finished scan every row counts. An older row
+    says where the host was, so it no longer holds back a host that left a listed range."""
+    from django.db.models import F, OuterRef, Q, Subquery
+
+    from startScan.models import Subdomain
+    settled = (Subdomain.objects.filter(name=OuterRef('name'), target_domain_id=OuterRef('target_domain_id'), scan_history__scan_status=2, ip_addresses__isnull=False)
+               .order_by('-id').values('id')[:1])
+    return Q(settled__isnull=True) | Q(id__gte=F('settled')), Subquery(settled)
+
+
+def _placed_addresses(project_id, names):
+    """``{name: [(ip_address, now)]}``: every address the inventory ever held for each of ``names`` in the project, and whether it is one the host has now
+    (``_held_now``). One query."""
+    from django.db.models.functions import Lower
+
+    from startScan.models import Subdomain
+    wanted, out = {normalize(n) for n in names} - {''}, {}
+    if not wanted:
+        return out
+    current, settled = _held_now()
+    rows = (Subdomain.objects.filter(target_domain__project_id=project_id, ip_addresses__isnull=False).annotate(host=Lower('name'), settled=settled).filter(host__in=wanted)
+            .annotate(now=_flag(current)).order_by().values_list('host', 'ip_addresses__address', 'now').distinct())
+    for host, address, now in rows:
+        ip = as_address(address)
+        if ip is not None:
+            out.setdefault(host.rstrip('.'), []).append((ip, now))
+    return out
+
+
+def _flag(q):
+    from django.db.models import BooleanField, Case, Value, When
+    return Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
+
+
+def _names_resolving_into(project_id, networks, own=()):
+    """The inventory names of the project with an address they have now inside ``networks``, or that ever had one inside ``own`` (this server's own addresses). Two
+    queries: the distinct addresses, then the names."""
+    from django.db.models import Q
+
     from startScan.models import IpAddress, Subdomain
-    seen = IpAddress.objects.filter(ip_addresses__target_domain__project_id=project_id).values_list('address', flat=True).distinct()
-    bad = [a for a in seen if a and (ip := as_address(a)) is not None and _containing(networks, ip)]
-    if not bad:
+    seen = [(a, ip) for a in IpAddress.objects.filter(ip_addresses__target_domain__project_id=project_id).values_list('address', flat=True).distinct()
+            if a and (ip := as_address(a)) is not None]
+    listed, mine = [a for a, ip in seen if _containing(networks, ip)], [a for a, ip in seen if _containing(own, ip)]
+    if not listed and not mine:
         return set()
-    names = Subdomain.objects.filter(target_domain__project_id=project_id, ip_addresses__address__in=bad).values_list('name', flat=True)
+    current, settled = _held_now()
+    names = (Subdomain.objects.filter(target_domain__project_id=project_id, ip_addresses__address__in=[*listed, *mine]).annotate(settled=settled)
+             .filter(Q(ip_addresses__address__in=mine) | (Q(ip_addresses__address__in=listed) & current)).values_list('name', flat=True))
     return {n.strip().lower().rstrip('.') for n in names}
 
 
 def address_refusals(project_id, values, resolved=None, networks=None, unknown=(), own=True):
     """``{value: Refusal}`` for each of ``values`` (addresses, ``host:port``, URLs, host names) that must not be worked on for this project: THE rule of the
     do-not-scan list, for one value or a whole task (the lookups are batched, not per name). A value inside a listed network is refused, and so is a name
-    with a stored address inside one, or one that ``resolved`` (``{name: [addresses]}``, what a task resolved the name to itself) places inside one.
+    with an address it has now inside one (``_held_now``: a host that left a listed range is scanned again after the scan that saw it leave), or one that ``resolved``
+    (``{name: [addresses]}``, what a task resolved the name to itself) places inside one.
     ``unknown``: the names (of ``values``) that work is about to connect to: one with no known address at all (nothing stored, nothing resolved) cannot be checked
     against the list, so it is refused until a lookup has told where it points. Fails closed: a list that cannot be read refuses EVERY value, with a ``Refusal``
     whose ``unreadable`` is set. A project without an org has no list. This cvENGINE server itself (``own_server``: its own names, and the addresses they
@@ -316,14 +359,14 @@ def address_refusals(project_id, values, resolved=None, networks=None, unknown=(
         return out  # only the server's names to compare, done above: no address to look up
     if names:
         try:
-            known = stored_addresses(project_id, names.values())
+            known = _placed_addresses(project_id, names.values())
         except Exception:  # noqa: BLE001
             logger.warning('could not read the stored addresses of the hosts of project %s', project_id, exc_info=True)
             return {**out, **{v: Refusal(UNREADABLE, unreadable=True) for v in names}}
         for value, name in names.items():
             told = [a for a in (as_address(r) for r in (resolved or {}).get(name, ())) if a is not None]
-            for ip in told + known.get(name, []):
-                net = _containing(networks, ip)
+            for ip, now in [*((a, True) for a in told), *known.get(name, [])]:
+                net = _containing(networks, ip) if now else None  # an address the host left does not hold it back
                 if net:
                     out[value] = Refusal(f"{name} resolves to {ip}, which is on the organization's do-not-scan list ({net})", entry=str(net))
                     break
@@ -377,10 +420,11 @@ def excluded_names(project_id, strict=False, names_only=False):
         except Exception:  # noqa: BLE001 - fail closed
             logger.warning('could not read the do-not-scan address list for project %s', project_id, exc_info=True)
             unreadable = True
-        networks = tuple(networks) + tuple(n for n in own_networks if n not in networks)  # the server's own addresses, whatever the list read gave
+        listed = tuple(networks)
+        networks = listed + tuple(n for n in own_networks if n not in listed)  # the server's own addresses, whatever the list read gave
         if networks and not unreadable:
             try:
-                by_address = _names_resolving_into(project_id, networks)
+                by_address = _names_resolving_into(project_id, listed, own_networks)
             except Exception:  # noqa: BLE001 - fail closed
                 logger.warning('could not read the stored addresses of the hosts of project %s', project_id, exc_info=True)
                 unreadable = True

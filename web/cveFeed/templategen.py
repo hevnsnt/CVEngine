@@ -1873,7 +1873,7 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
         for key, why in (('not_remote', not_remote_reason(cve)), ('banner_only', banner_only_reason(cve)), ('undecided', undecided_reason(cve))):
             if why:  # a draft could only be refused at its fixture: the CVE data does not say what an affected host shows from outside
                 return none(why, **{key: True})
-        if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS):
+        if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):
             return none(outcome['reason'] or outcome['text'])  # no model is asked for a check that nothing may validate, or that cannot exist
         try:
             job = generate_template(cve, project=project, candidate_only=True)

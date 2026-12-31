@@ -161,7 +161,7 @@ class TheRule(World):
 
     def test_a_stored_address_lookup_that_fails_also_fails_closed(self):
         self.exclude('198.51.100.0/24')
-        with mock.patch('cveFeed.exclusions.stored_addresses', side_effect=RuntimeError('db')):
+        with mock.patch('cveFeed.exclusions._placed_addresses', side_effect=RuntimeError('db')):
             self.assertTrue(address_excluded(self.project.pk, 'www.example.com').unreadable)
             self.assertIsNone(address_excluded(self.project.pk, OUT))  # a literal needs no lookup
 
