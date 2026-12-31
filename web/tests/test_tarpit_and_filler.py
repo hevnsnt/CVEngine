@@ -13,6 +13,7 @@ from agentapi import sentinel_broker as sb
 from agentapi import sentinel_dispatch as dispatch
 from agentapi.models import SentinelTask
 from cveFeed import filler, hot_validation, port_flood, reviewer
+from startScan.models import Port
 from cveFeed.hygiene import INFO
 from cveFeed.models import AdminAlert, AgentActivity
 from tests.test_fullscan import FullScanBase, sweep_ip_with, xml
@@ -87,6 +88,8 @@ class PortFloodFindingTests(FullScanBase):
     def test_one_info_finding_stands_for_a_host_with_a_capped_list(self):
         ip = self.ip('192.0.2.7', name='tar.fs.test', ports=range(1, 101))
         self.ip('192.0.2.9', name='ok.fs.test', ports=range(1, 100))
+        self.assertEqual(port_flood.findings_for(self.domain), [])  # nobody asked them yet: they may all be services
+        Port.objects.update(service_name='tcpwrapped', extra={'method': 'probed'})
         found = port_flood.findings_for(self.domain)
         self.assertEqual([(f.check, f.severity, f.host) for f in found], [(port_flood.CHECK, INFO, 'tar.fs.test')])
         self.assertIn(NOTE, found[0].detail)

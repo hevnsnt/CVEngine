@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from agentapi import services as svc
 from cveFeed import detection, detection_author
-from cveFeed.models import CVEDetection, CVEEntry
+from cveFeed.models import CVEDetection, CVEEntry, CVEMatch
 from tests.test_cve_detection import NGINX, good_ai
 from tests import ai_queue
 
@@ -259,6 +259,7 @@ class CatalogueTests(TestCase):
 		cold = CVEEntry.objects.create(cve_id='CVE-2099-7202', title='c', affected=NGINX, cvss=3.1, published_at=now, original_description='d')
 		local = CVEEntry.objects.create(cve_id='CVE-2099-7203', title='l', affected=NGINX, cvss=9.8, kev=True, local_only=True, published_at=now,
 										original_description='d')
+		CVEMatch.objects.create(cve_entry=cold, matched_product='nginx', confidence=.5)  # a CVE no host has and nobody uses is not asked about
 		detection_author.author_rules(batch=10)
 		cfg = AIProviderSettings.objects.create(cve_guidance_daily=3)
 		self.assertEqual((detection_author.daily_limit(), detection_author.per_run_for(3), detection_author.per_run_for(0)), (3, 1, 0))

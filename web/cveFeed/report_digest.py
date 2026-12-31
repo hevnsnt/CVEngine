@@ -26,7 +26,7 @@ import logging
 from datetime import datetime, timezone as dt_timezone
 from urllib.parse import quote
 
-from django.db.models import Count, F, IntegerField, Max, Min, Q
+from django.db.models import Case, Count, F, IntegerField, Max, Min, Q, Value, When
 from django.db.models.functions import Coalesce
 from django.template.loader import render_to_string
 from django.urls import reverse
@@ -118,10 +118,13 @@ def _group_rows(qs, keys, host_expr, project_field, tier, kind):
     worst severity and the oldest date. One grouped query; the heat, severity and date are the Findings page's own (``heat_rank``, ``sev``,
     ``when``). Ties are cut by the fields the title starts with, and twice TOP_FINDINGS are read, so a tie at the cut is settled by
     ``report_data.risk_order_key`` in Python, as the PDF settles it."""
+    from cveFeed.match_policy import range_only_q
+    # a match on a range of releases only comes after every match on a version (report_data's ``heat_n``)
+    heat = Case(When(range_only_q(), then=Value(0)), default=F('heat_rank'), output_field=IntegerField()) if kind == 'cve' else F('heat_rank')
     owned = ~situations.vendor_q('subdomain__name')  # a name the company runs, not a vendor's shared platform (situations.owner_unknown)
     return list(qs.order_by().annotate(g_row_tier=tier).annotate(g_row_urgency=situations.urgency_expr(kind, 'g_row_tier')).values(*keys, pid=F(project_field))
                 .annotate(g_hosts=Count(host_expr, distinct=True), g_owned=Count('pk', filter=owned), g_tier=Max('g_row_tier', output_field=IntegerField()),
-                          g_urgency=Max('g_row_urgency', output_field=IntegerField()), g_heat=Max('heat_rank'), g_sev=Max('sev'), g_since=Min('when'))
+                          g_urgency=Max('g_row_urgency', output_field=IntegerField()), g_heat=Max(heat), g_sev=Max('sev'), g_since=Min('when'))
                 .order_by('-g_urgency', '-g_heat', '-g_sev', '-g_hosts', *keys)[:TOP_FINDINGS * 2])  # report_data.risk_sort_key, in SQL
 
 

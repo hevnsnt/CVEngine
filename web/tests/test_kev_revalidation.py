@@ -14,7 +14,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase
 from django.utils import timezone
 
-from cveFeed import host_context, hot_validation, triage, validation
+from cveFeed import ai_value, host_context, hot_validation, triage, validation
 from cveFeed.models import CVEEntry, CVEMatch, OnDemandValidation, ProbeObservation, TlsCertificate, Triage, TriageCall, TriageVerdict
 from dashboard.models import Org, Project, ProjectMembership
 from scanEngine.models import EngineType
@@ -995,7 +995,7 @@ class HostTextSignatureTests(Base):
         return matches, provider, pairs
 
     def spread(self, cap, limit):
-        """Each cap, set to admit one call more than the four already made today, asks one row and leaves the rest pending with their verdicts."""
+        """Each cap, set to admit one call more than the four already made today (beside the share kept for undecided KEV matches), asks one row and leaves the rest pending with their verdicts."""
         matches, provider, pairs = self.burst()
         with mock.patch.dict('os.environ', {cap: str(limit(TriageCall.objects.count()))}):
             stats = ai_queue.run_triage(pairs, provider=provider)
@@ -1007,7 +1007,7 @@ class HostTextSignatureTests(Base):
         self.spread('CVENGINE_TRIAGE_MAX_PER_RUN', lambda today: 1)
 
     def test_the_one_time_review_burst_is_spread_by_the_project_day_cap(self):
-        self.spread('CVENGINE_TRIAGE_MAX_PER_PROJECT_DAY', lambda today: today + 1)
+        self.spread('CVENGINE_TRIAGE_MAX_PER_PROJECT_DAY', lambda today: today + 1 + ai_value.kept(today + 2))
 
     def test_the_one_time_review_burst_is_spread_by_the_day_cap(self):
-        self.spread('CVENGINE_TRIAGE_MAX_PER_DAY', lambda today: today + 1)
+        self.spread('CVENGINE_TRIAGE_MAX_PER_DAY', lambda today: today + 1 + ai_value.kept(today + 2))

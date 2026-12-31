@@ -1,7 +1,8 @@
 """Which nuclei templates show the flaw itself, so that a hit of one is proof.
 
-The default is no. Most upstream CVE templates read a banner, a build or a page, and a patched host gives the same answer: a hit of one says the product
-is there, never that it is affected. A hit is proof only when it is KNOWN that nothing but the flaw gives the matched answer. That is known in two ways:
+Most upstream CVE templates read a banner, a build or a page, and a patched host gives the same answer: a hit of one says the product is there, never that
+it is affected. A hit is proof only when it is KNOWN that nothing but the flaw gives the matched answer. A template nobody has judged is unknown, not no: its
+hit is no proof by itself, it closes nothing, and the stored answer is asked instead (``answer_shows``). What a template shows is known in two ways:
 
 * ``rule_reason``: a strict rule over the template's own requests and matchers. The request asks the server for something only the flaw gives (a system
   file, the output of a command, a digest or a product it has to work out), and EVERY way to match needs that very answer in the response.
@@ -21,6 +22,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 DATA = Path(__file__).with_name('data') / 'template_proof.json'
+REVIEWS = DATA.with_name('template_proof_reviews.json')
 RULE, REVIEW, UNREAD = 'rule', 'review', 'unread'
 UNREAD_WHY = 'Nobody has judged this template yet, and its matchers do not show the flaw by themselves.'
 READS_VERSION = 'It only reads a version or a page that names the product.'
@@ -41,7 +43,14 @@ _DIGEST = re.compile(r'\{\{\s*(md5|sha1|sha256)\(\s*["\']?([\w.-]+)["\']?\s*\)\s
 
 @lru_cache(maxsize=1)
 def _data():
-    return json.loads(DATA.read_text(encoding='utf-8'))
+    """The list, with the reviews that carry a pin of their own (``pins`` in ``template_proof_reviews.json``): such a review counts for the exact text it was
+    written for without a new build of the list."""
+    data, reviews = json.loads(DATA.read_text(encoding='utf-8')), json.loads(REVIEWS.read_text(encoding='utf-8'))
+    for row in data['templates']:
+        pin, review = reviews['pins'].get(row['id']), reviews['reviews'].get(row['path'])
+        if row['basis'] == UNREAD and pin and review and row['sha256'].endswith(pin):
+            row.update(proof=review['proof'], basis=REVIEW, why=review['why'], must=review.get('must', ''))
+    return data
 
 
 @lru_cache(maxsize=1)
@@ -78,17 +87,38 @@ def _by_sha():
     return {row['sha256']: row for row in _data()['templates']}
 
 
+def _reads_version(path):
+    """Whether upstream itself tags the installed template at ``path`` as one that decides by a version."""
+    from cveFeed.templategen import VERSION_TAGS
+    from cvengine_scanner import template_index
+    return bool(VERSION_TAGS & set((template_index.entry_for(path) or {}).get('tags') or ()))
+
+
 @lru_cache(maxsize=1)
 def never_proof_ids():
-    """The ids of the installed known exploited templates whose hit is not proof (as a match stores them): a confirmation one of them recorded before
-    this list existed is not proof either (``cveFeed.proof.shown_q``)."""
-    return tuple(sorted(row['id'] for row in _data()['templates'] if not row['proof']))
+    """The ids of the installed known exploited templates whose hit is KNOWN to be no proof (as a match stores them): a review said so, or the template
+    decides by a version. A confirmation one of them recorded before this list existed is not proof either (``cveFeed.proof.shown_q``)."""
+    return tuple(sorted(row['id'] for row in _data()['templates'] if not row['proof'] and (row['basis'] != UNREAD or _reads_version(row['path']))))
+
+
+@lru_cache(maxsize=1)
+def unread_ids():
+    """The ids of the installed known exploited templates nobody has judged. Unread is unknown, not no: the stored answer of such a hit decides
+    (``answer_shows``), and with nothing in it that only the flaw gives, the finding stays undecided and says so."""
+    never = set(never_proof_ids())
+    return tuple(sorted(row['id'] for row in _data()['templates'] if row['basis'] == UNREAD and row['id'] not in never))
 
 
 @lru_cache(maxsize=1)
 def proof_ids():
     """The ids of the installed templates on the list whose hit is proof."""
     return tuple(sorted(row['id'] for row in _data()['templates'] if row['proof']))
+
+
+@lru_cache(maxsize=1)
+def marks():
+    """``{template id: must}`` of the proof templates whose own matchers are too loose: the mark the stored answer has to hold."""
+    return {row['id']: row['must'] for row in _data()['templates'] if row['proof'] and row['must']}
 
 
 @lru_cache(maxsize=1)
@@ -126,6 +156,63 @@ def response_shows(verdict, response):
     if not isinstance(response, str) or not response.strip():
         return False
     return not verdict.get('must') or bool(re.search(verdict['must'], response))
+
+
+def known_no(text):
+    """Whether a review called the installed template ``text`` no proof."""
+    verdict = judge(text)
+    return not verdict['proof'] and verdict['basis'] != UNREAD
+
+
+def unjudged(text, response):
+    """Whether it is not known what a hit of the template ``text`` with the stored ``response`` shows: nobody judged the template, or it is proof and the answer
+    was not kept, or was cut before the mark that makes it proof. False when the template is known to be no proof."""
+    verdict = judge(text)
+    return verdict['basis'] == UNREAD if not verdict['proof'] else not response_shows(verdict, response) and (not verdict['must'] or cut(response))
+
+
+# ----------------------------------------------------------------------------- what a stored answer shows by itself
+
+# Some answers show the flaw whoever wrote the check: the output of the command that was sent, a system file that was asked for. Each needs all three: the
+# answer holds it, the request asked for it, and the request does not carry it itself (an answer that repeats the request proves nothing). The patterns are
+# read by Python and by PostgreSQL alike, so they use only what both understand
+_ID_SENT = r'(^|[^a-z0-9_.-]|%[0-9a-f][0-9a-f])id([^a-z0-9_=:/-]|$)(?! *:)'
+ANSWERS = (
+    (r'uid=[0-9]+[ (][^<>]{0,60}gid=[0-9]+', _ID_SENT, r'uid=[0-9]', 'the output of the command that was sent'),
+    (r'nt authority[\\]+(system|network service|local service)|iis apppool[\\]+[a-z0-9]', r'whoami', r'nt authority|iis apppool', 'the output of the command that was sent'),
+    (r'(^|[^a-z0-9])root:[x*!]?:0:0:[^:]{0,60}:/', r'passwd', r'root:[x*!]?:0:0:', 'the password file that was asked for'),
+    (r'for 16-bit app support', r'win[.]ini', r'for 16-bit app', 'the system file win.ini that was asked for'),
+)
+CUT_AT = 4000  # the stored copies of an answer are cut (8000 characters by a Sentinel, 8 KiB in a finding, 4 KiB in a step): one this long may lack its tail
+
+
+def cut(response):
+    """Whether the stored ``response`` may have lost its tail."""
+    return len(str(response or '')) >= CUT_AT
+
+
+def called_back(interaction):
+    """Whether ``interaction`` is a stored callback: the target looked up, or called, the unique name that was sent to it and to nobody else."""
+    return isinstance(interaction, dict) and bool(interaction.get('protocol'))
+
+
+def answer_shows(request, response, interaction=None):
+    """What a stored exchange shows that only the flaw gives, in words, or '': a callback of the unique name, the output of the command that was sent, or a
+    system file that was asked for. It needs no verdict on the check. The database form is ``answer_q``."""
+    if called_back(interaction):
+        return 'a call the host made to the unique name that was sent'
+    sent, back = str(request or ''), str(response or '')
+    return next((what for answer, asked, echo, what in ANSWERS if re.search(answer, back, re.I) and re.search(asked, sent, re.I)
+                 and not re.search(echo, sent, re.I)), '')
+
+
+def answer_q(request, response):
+    """``answer_shows`` over the text columns (or aliases) ``request`` and ``response``. A callback is asked for apart: it has a column of its own."""
+    from django.db.models import Q
+    out = Q()
+    for answer, asked, echo, _what in ANSWERS:
+        out |= Q(**{f'{response}__iregex': answer, f'{request}__iregex': asked}) & ~Q(**{f'{request}__iregex': echo})
+    return out
 
 
 # ----------------------------------------------------------------------------- the rule

@@ -533,13 +533,22 @@ def worked_by_person(kind, finding):
     return kind == 'cve_match' and OnDemandValidation.objects.filter(match_id__in=ids, source='manual').exists()
 
 
+def _shown(kind, finding):
+    """Whether the hit shows the flaw by the one rule every page reads (``cveFeed.proof``). A finding of another kind, or one that is not stored, has no such rule."""
+    from cveFeed import proof as rule
+    if not getattr(finding, 'pk', None):
+        return True
+    return rule.facet_of(finding) == 'proven' if kind == 'cve_match' else rule.finding_shown(finding) if kind == 'nuclei' else True
+
+
 def proof(kind, triage, finding):
     """Why this finding cannot be a false positive in cvENGINE's own eyes, or '': hard evidence about this host."""
     from cveFeed import match_policy
     if triage.retest_state == 'still_reproduces':
         return 'a retest after it was marked fixed reproduced it again'  # reopened by a check that ran: no verdict of the model undoes that
     if triage.validation_status == 'hit':
-        return "one of cvENGINE's own read-only checks reproduced it"
+        return "one of cvENGINE's own read-only checks reproduced it" if _shown(kind, finding) else \
+            "one of cvENGINE's own read-only checks matched it, and nobody has shown that a host without the flaw gives that answer too"
     if kind == 'cve_match':
         if match_policy.has_hard_evidence(finding.source, finding.evidence or {}, finding.template_result or '', finding.distro_status or '',
                                           triage.validation_status):
@@ -692,7 +701,8 @@ UNBUILT_WAIT = 3600  # seconds a finding whose packet could not be built is pass
 
 
 def next_packets(limit=PACKET_LIMIT, now=None):
-    """Up to ``limit`` review packets (fewer once today's cap is reached). While the day's AI budget runs short, only the findings worth it
+    """Up to ``limit`` review packets (fewer once today's cap is reached). While the day's AI budget runs short, or only the share of the cap kept for them
+    is left (``ai_value.kept``), only the findings worth it
     (``ai_value``). What is not built within ``PACKET_SECONDS`` is given back at once and handed out by the next call, so an answer always arrives.
     A finding whose packet cannot be built is passed over for ``UNBUILT_WAIT`` and the next ones are taken: given back at once, the same few came
     first in every call and nothing behind them was ever read."""
@@ -701,11 +711,14 @@ def next_packets(limit=PACKET_LIMIT, now=None):
     row = settings_row()
     if not enabled(row):
         return []
-    limit = max(0, min(int(limit or PACKET_LIMIT), PACKET_LIMIT, row.review_daily_max - reviews_today(now)))
+    from cveFeed import ai_value
+    used = reviews_today(now)
+    lesser = row.review_daily_max - ai_value.kept(row.review_daily_max) - used  # what findings that are no undecided KEV or exploited match may still use
+    limit = max(0, min(int(limit or PACKET_LIMIT), PACKET_LIMIT, lesser if lesser > 0 else row.review_daily_max - used))
     packets, started, late = [], time.monotonic(), False
     token = triage_lib._CONTEXT_MEMO.set({})  # findings of one host share one read of its context
     try:
-        short = ai_budget.short(now)
+        short = ai_budget.short(now) or lesser <= 0
         for _ in range(4 if limit else 0):
             picked = due(limit, now, valued_only=short)
             for triage_id, key in picked:
@@ -793,6 +806,8 @@ def _parse_verdict(body):
         raise VerdictError('confidence must be one of ' + ', '.join(CONFIDENCES))
     if reason_code not in REASON_CODES:
         raise VerdictError('reason_code must be one of ' + ', '.join(REASON_CODES))
+    if verdict == 'false_positive' and not body.get('reason_code'):
+        raise VerdictError('a false_positive needs its reason_code: one of ' + ', '.join(REASON_CODES))  # never filled in: it could close the finding
     key = body.get('review_key')
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{40}', key):
         raise VerdictError('review_key must be the key of the packet')
@@ -805,9 +820,32 @@ def _parse_verdict(body):
     notes_effect = body.get('notes_effect') or ''
     if notes_effect not in ('',) + NOTES_EFFECTS:
         raise VerdictError('notes_effect must be one of ' + ', '.join(NOTES_EFFECTS))
+    whole = body.get('whole_note')
+    if whole is not None and not isinstance(whole, str):
+        raise VerdictError('whole_note must be text')
     return {'verdict': verdict, 'confidence': confidence, 'reason_code': reason_code, 'review_key': key, 'notes_effect': notes_effect,
-            'note': body.get('note'), 'model': str(body.get('model') or '')[:100],
+            'note': body.get('note'), 'whole_note': whole, 'model': str(body.get('model') or '')[:100],
             'input_tokens': count('input_tokens'), 'output_tokens': count('output_tokens')}
+
+
+NOT_FOR_A_FALSE_POSITIVE = ('confirmed_by_evidence', 'plausible_exposure', 'remediated')  # reasons that speak for the finding
+
+
+def reply_hold(parsed, note, alone):
+    """Why the reply itself holds a closure: '' when it is right as it came, the only kind of reply that closes a finding (docs/AI-REVIEWER.md, "What a
+    reply may do"). ``note`` is what is left of the note once it is cleaned, ``alone`` whether the model was shown this finding only. A host review's
+    reply was checked field by field before (``host_reply.validate``); this holds for it too."""
+    whole = parsed.get('whole_note')
+    said = whole if isinstance(whole, str) else (parsed.get('note') if isinstance(parsed.get('note'), str) else '')
+    if len(said) > NOTE_MAX or (whole is None and len(said) >= NOTE_MAX - 20):  # a container before 1.5.7 cut the note and sent no whole one
+        return "the reviewer's note was longer than its room, so the reply was cut"
+    if not note:
+        return 'the reviewer gave no reason in its note'
+    if parsed['reason_code'] in NOT_FOR_A_FALSE_POSITIVE:
+        return f"the reviewer's reason ({parsed['reason_code']}) speaks for the finding, not against it"
+    if alone and parsed['reason_code'] == 'duplicate':
+        return 'called a duplicate, and a review of one finding cannot say of which other finding'
+    return ''
 
 
 def _lock(triage):
@@ -876,7 +914,8 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
         d = triage_lib.describe(finding)
         raw = _raw_evidence(triage, finding)
         injection = sorted(set(injection_guard.families(raw, d.get('payload'), d.get('host_context'))) | set(extra_injection))
-        note = usable_note(parsed['note'], min_words=2)  # filler ("Placeholder") is no reason: the verdict stands, with no note
+        note = usable_note(parsed['note'], min_words=2)  # filler ("Placeholder") is no reason: the verdict stands, with no note, and closes nothing
+        broken = reply_hold(parsed, note, host_review is None)
         markers = injection_guard.planted_markers(raw, d.get('payload'), d.get('host_context')) | set(extra_markers)
         whole = parsed.get('whole_note') or parsed['note']  # as the model wrote it: a note is cut to its room, and the identifier may be past the cut
         if injection_guard.repeats_marker(note, markers) or (isinstance(whole, str) and injection_guard.repeats_marker(whole, markers)):
@@ -889,6 +928,8 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
             blocked, held = close_gate(triage.kind, triage, finding, injection, d.get('facts'))
             if blocked:
                 outcome = blocked
+            elif broken:
+                outcome, held = 'held', broken
             elif parsed['confidence'] != 'high':
                 outcome, held = 'held', f"the reviewer's confidence is {parsed['confidence']}, not high"
             elif not settings_row().auto_close:

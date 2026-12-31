@@ -1,5 +1,7 @@
 from django.db import migrations, models
 
+from cvengine import migration_locks
+
 
 class Migration(migrations.Migration):
     """The address a check confirmed a CVE match on, and whether an AI-written check is known to show the flaw (cveFeed.proof). Two columns, no data: the
@@ -10,6 +12,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        migration_locks.take(exclusive=['cveFeed_cvematch', 'cveFeed_generatedtemplate']),
         migrations.AddField(
             model_name='cvematch',
             name='template_address',

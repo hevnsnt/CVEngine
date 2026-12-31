@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 KIND = 'secrets_scan'
 SERVICE = 'secrets-scan'
+FAILED_SERVICE = 'secrets-scan-failed'  # a host that gave the read nothing (it is down, or refused): asked again after a day, not by every run of its target
 MAX_HOSTS = 25
 MAX_URLS = 60  # contract 13's ceilings (a Sentinel of contract 12 or older still reads 20 pages and 8 scripts a host)
 MAX_SCRIPT_URLS = 24
@@ -85,7 +86,7 @@ def plan(project, domain_id=None, hosts=None, force=False, changed=()):
     gate = Gate()
     keep = {h: e for h, e in found.items() if e['urls'] and h not in banned and route_auth.host_allowed(h, project) and not gate.refusal(project, h)}
     if not force and keep:
-        fresh = ledger.fresh(SERVICE, list(keep), project) - set(changed)
+        fresh = (ledger.fresh(SERVICE, list(keep), project) | ledger.fresh(FAILED_SERVICE, list(keep), project)) - set(changed)
         keep = {h: e for h, e in keep.items() if ledger._norm(h) not in fresh}
     return keep
 
@@ -365,6 +366,7 @@ def _record(hosts, result, project_pk, scan=None):
     missed = [h for h in hosts if h not in set(read)]
     if missed:
         ledger.record(SERVICE, missed, project_pk, scan, status='failed')
+        ledger.record(FAILED_SERVICE, missed, project_pk, scan)
     return read
 
 

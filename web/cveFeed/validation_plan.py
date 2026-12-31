@@ -81,8 +81,26 @@ def daily_limits():
     return (cfg.plan_daily_total, cfg.plan_daily_per_project) if cfg else (200, 20)
 
 
-def _reserve(project_id, signature):
-    """One in-flight plan per signature; billable attempts per day are capped per project and in total (Settings > AI model)."""
+def _has_room(worth, project_id):
+    """Whether today's planning limits leave room for one more plan worth ``worth``, as for triage (``triage._has_room``): lesser plans stop at the share
+    kept for undecided KEV and exploited matches, and one of those takes the place of a lesser plan that is only queued. Call it under the lock."""
+    from cveFeed import ai_jobs, ai_value
+    since = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def used(scope):
+        today = TriageCall.objects.filter(kind='validation_plan', started_at__gte=since)
+        return (today if scope is None else today.filter(project_id=scope)).count()
+    total, per_project = daily_limits()
+    for scope, limit in ((project_id, per_project), (None, total)):
+        if ai_value.room(worth, used(scope), limit):
+            continue
+        if worth > ai_value.EXPLOIT or not ai_jobs.give_way(('validation_plan',), scope) or not ai_value.room(worth, used(scope), limit):
+            return False
+    return True
+
+
+def _reserve(project_id, signature, worth=5):
+    """One in-flight plan per signature; billable attempts per day are capped per project and in total (Settings > AI model). ``worth``: ``ai_value``."""
     with transaction.atomic():
         if connection.vendor == 'postgresql':
             with connection.cursor() as cursor:
@@ -92,10 +110,7 @@ def _reserve(project_id, signature):
             status='expired', finished_at=now)
         if TriageCall.objects.filter(kind='validation_plan', signature=signature, status='running').exists():
             return None, 'another planning request is running for this evidence'
-        since = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today = TriageCall.objects.filter(kind='validation_plan', started_at__gte=since)
-        total, per_project = daily_limits()
-        if today.count() >= total or today.filter(project_id=project_id).count() >= per_project:
+        if not _has_room(worth, project_id):
             return None, 'AI planning daily budget reached (raise it in Settings > AI model)'
         # held while the question waits for the reviewer container; the job's answer, failure or expiry closes it
         from cveFeed import ai_jobs
@@ -215,7 +230,7 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
     serving, why = ai_jobs.serving()
     if not serving:  # nobody would answer: the request does not wait for a queue nobody serves
         return {**fallback, 'reason': f'AI planning is not available now ({why}); generic external checks deferred.'}, True
-    claim, why = _reserve(project_id, signature)
+    claim, why = _reserve(project_id, signature, priority)
     if claim is None:
         return {**fallback, 'reason': why + '; generic external checks deferred.'}, True
     try:
@@ -368,11 +383,12 @@ def generate_candidate(project_id, cve, provider):
         return {'status': 'not_needed', 'reason': skip}
     from cveFeed import check_outcome
     outcome = check_outcome.of(cve, ai=True)
-    if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS):  # nothing could prove the flaw, or nothing may validate a draft: no model is asked
+    if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):  # nothing could prove the flaw, or nothing may validate a draft: no model is asked
         check_outcome.say(cve, outcome, project_id)
-        return {'status': 'waiting' if outcome['code'] == check_outcome.WAITS else 'not_needed', 'reason': outcome['text']}
+        return {'status': 'not_needed' if outcome['code'] == check_outcome.CANNOT else 'waiting', 'reason': outcome['text']}
     signature = hashlib.sha256(f'validation-template-v1:{project_id}:{cve.cve_id}'.encode()).hexdigest()[:40]
-    claim, why = _reserve(project_id, signature)
+    from cveFeed import ai_value
+    claim, why = _reserve(project_id, signature, ai_value.KEV if ai_value.urgent_cve(cve.pk) else ai_value.GAP)
     if claim is None:
         return {'status': 'deferred', 'reason': why}
     try:

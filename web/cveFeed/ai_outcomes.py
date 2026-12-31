@@ -1,7 +1,8 @@
 """What the AI work came to: decisions reached, and what each one cost (docs/AI-USAGE.md, "Effectiveness").
 
-A call is activity. A finding that was open and is now proven or ruled out is a result. ``settle`` keeps one row per finding that was ever open
-(``FindingDecision``, keyed by ``CVEMatch.finding_key``, so a rescan's new copy of a finding is the same row) and writes when it was decided. So:
+A call is activity. A flaw that was open and is now proven or ruled out is a result. ``settle`` keeps one row per flaw that was ever open: one CVE on one
+host (``FindingDecision``, keyed by ``flaw_key``, so a rescan's new copy is the same row, and so is the same CVE read once from a port and once from a page) and
+writes when it was decided. So:
 
 * proven means what it means on every page: ``cveFeed.proof.shown_q``. A check's stored result is never read as proof here by itself;
 * a proof read again tomorrow is not a second decision, and it stands when its check did not run again. It is taken back when the rule says that what the
@@ -45,21 +46,29 @@ def _current(project_id):
     return CVEMatch.objects.filter(subdomain__target_domain__project_id=project_id).exclude(finding_key='').filter(latest_scan_q('subdomain__'))
 
 
+def flaw_key(project_id, host, cve_id):
+    """One CVE on one host, as one key: what a person reads as one flaw. ``CVEMatch.finding_key`` also holds the source and the product, so a CVE seen on a
+    port and in a page has two of those, and one decision about it was counted twice."""
+    from cveFeed.finding_key import cve_key
+    return cve_key(project_id, host, cve_id, '', '')
+
+
 def _states(project_id):
-    """``{finding key: state}`` of the project's current CVE matches, by the rules of ``cveFeed.proof``. Of several copies, a proof wins, then an open question."""
+    """``{flaw key: state}`` of the project's current CVE matches, by the rules of ``cveFeed.proof``. Of several matches of one flaw, a proof wins, then an
+    open question: it is ruled out when none is left open."""
     from django.db.models import Case, CharField, Q, Value, When
     from cveFeed import proof, templategen
     known = proof.known(_current(project_id))
-    # a finding the AI reviewer closed as a false positive is decided too (``proof.ruled_q`` counts only a person's); one a person closed is the person's
-    false = Q(remediation_status='false_positive')
-    by_person = false & Q(remediation_by__isnull=False)
+    # only a ruling that rests on a reading, or on a person, counts as ruled out (``proof.ruled_q``). What a rule or a model closed is still an open question
+    by_person = Q(remediation_status='false_positive', remediation_by__isnull=False)
     rank, found = {BY_PERSON: 0, RULED_OUT: 1, OPEN: 2, NOT_SHOWN: 3, PROVEN: 4}, {}
     rows = _current(project_id).annotate(decision=Case(
         When(proof.shown_q(known=known), then=Value(PROVEN)), When(by_person, then=Value(BY_PERSON)),
-        When(proof.ruled_q(known=known) | false, then=Value(RULED_OUT)),
+        When(proof.ruled_q(known=known), then=Value(RULED_OUT)),
         When(proof.flagged_q() | Q(template_result__in=sorted(templategen.UNPROVEN_RESULTS.values())), then=Value(NOT_SHOWN)),
         default=Value(OPEN), output_field=CharField()))
-    for key, state in rows.order_by().values_list('finding_key', 'decision').iterator(chunk_size=5000):
+    for host, cve_id, state in rows.order_by().values_list('subdomain__name', 'cve_entry__cve_id', 'decision').iterator(chunk_size=5000):
+        key = flaw_key(project_id, host, cve_id)
         if key not in found or rank[state] > rank[found[key]]:
             found[key] = state
     return found

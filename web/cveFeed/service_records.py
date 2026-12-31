@@ -94,7 +94,8 @@ _KNOWN = tuple((re.compile(pattern, re.I), key, name, vendor, cpe, role) for pat
      r'|artifactory|vault|consul|keycloak|(?:citrix )?netscaler(?: adc)?|fortinet fortigate|fortios|pan-os|connect secure|pulse connect secure)$',
      '', '', '', '', 'app'),
 ))
-_SERVICE_WORDS = re.compile(r'\s+(?:smtpd|imapd|pop3d|ftpd|sshd|telnetd|httpd|named|http proxy|http accelerator|web server|admin httpd)$', re.I)
+_SERVICE_WORDS = re.compile(r'\s+(?:smtpd|imapd|pop3d|ftpd|sshd|telnetd|httpd|named|smbd|nmbd|winbindd|slapd|snmpd|ntpd|mysqld|mongod|dnsd|rpcbind|http proxy|http accelerator'
+                            r'|web server|admin httpd|db|server|key-value store|rest api)$', re.I)
 _ROLE_ORDER = {'server': 0, 'app': 1, 'service': 1, 'framework': 2, 'edge': 3, 'runtime': 4, 'module': 5}
 
 
@@ -118,6 +119,10 @@ def _stated(product, version):
         return '', False
     if OPEN_VERSION_RE.search(version):
         return version, True
+    from cveFeed import version_spans
+    line = version_spans.line_of(product, version)
+    if line is not None:
+        return line.text, True  # "2.4" of Apache is every 2.4 release
     return stated_version(product, version), False
 
 
@@ -184,7 +189,9 @@ def _port_facts(port):
     source = 'network detection template' if isinstance(extra.get('nuclei_detect'), dict) else SOURCE_LABELS.get(port.source or 'nmap', 'port scan')
     omitted = extra.get('version_omitted') if isinstance(extra.get('version_omitted'), dict) else None
     from django.utils.dateparse import parse_datetime
-    read_at = (parse_datetime(str(omitted.get('read_at') or '')) if omitted and version else None) or port.last_seen
+    from cveFeed.source_versions import text_date
+    # when the product line was read, never when the port was last seen open: a scan that names nothing leaves the last line in place
+    read_at = (parse_datetime(str(omitted.get('read_at') or '')) if omitted and version else None) or text_date(port)
     out = fact(product, version if probed else '', source, read_at, 0.9 if probed else 0.4,
                ' '.join(x for x in (port.product, port.version, f'({port.service_extra})' if port.service_extra else '') if x), port.cpe if port.version else '',
                where='banner')
@@ -217,10 +224,14 @@ def _row_facts(row):
     out = fact(row.product, row.version, _probe_label(row.probe), row.observed_at, max(row.confidence, 0.5) if row.kind == 'hint' else row.confidence or 0.7,
                ev.get('said') or '', ev.get('cpe') or '', where=row.url, line_only=ev.get('line_only'),
                reading_range=ev['range'] if isinstance(ev.get('range'), dict) else None, since=row.first_seen)
+    if ev.get('replaced') and not row.version:
+        return []  # what another product took the place of is not on the port (``web_identity.retire_older``)
     earlier = ev.get('earlier')
     if isinstance(earlier, dict) and earlier.get('version') and not row.version:
         out['earlier'] = {'version': str(earlier['version']), 'read_at': str(earlier.get('read_at') or ''), 'omitted_at': str(earlier.get('omitted_at') or '')}
-    return [out]
+    also = ev.get('also') if row.version and isinstance(ev.get('also'), list) else []  # another version of it the same port stated: PHP in two headers
+    return [out, *(fact(row.product, str(v), _probe_label(row.probe), row.observed_at, max(out['confidence'] - 0.05, 0.5), ev.get('said') or '', where=row.url)
+                   for v in also)]
 
 
 def _route_facts(route):
@@ -315,7 +326,9 @@ def _product(facts):
 def _order(p):
     known = bool(p['version'] or p['range'] or p['line'])
     listens = p['role'] in ('server', 'app', 'service')
-    return (not p['port_bound'], not listens, not (known and listens), _ROLE_ORDER.get(p['role'], 9), _strength(p['lead']))
+    # of two servers with a version, the one the port's own Server header names listens there: nginx 1.25.3 in front of the Apache whose error page comes through
+    fronts = any(f['said'].lower().startswith('server: ') for f in p['facts'])
+    return (not p['port_bound'], not listens, not (known and listens), _ROLE_ORDER.get(p['role'], 9), not fronts, _strength(p['lead']))
 
 
 def _iso(value):
@@ -335,9 +348,12 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
     for f in facts:
         products.setdefault(f['key'], []).append(f)
     merged = sorted((_product(group) for group in products.values()), key=_order)
-    # a server nothing read again for two weekly rounds, while newer answers name another one on the port, was replaced: history, not what is there now
-    newest = max((p['seen'] for p in merged if p['role'] in ('server', 'edge')), default=0.0)
-    replaced = [p for p in merged if p['role'] == 'server' and p['port_bound'] and 0 < p['seen'] < newest - UNSAID_AFTER.total_seconds()]
+    # a server or an application nothing read again for two weekly rounds, while newer answers name another product on the port, was replaced: history, not
+    # what is there now. What ran inside a server that is gone, its PHP or its modules, went with it
+    newest, old = max((p['seen'] for p in merged if p['role'] in ('server', 'edge', 'app')), default=0.0), UNSAID_AFTER.total_seconds()
+    replaced = [p for p in merged if p['role'] in ('server', 'app', 'service') and p['port_bound'] and 0 < p['seen'] < newest - old]
+    if any(p['role'] == 'server' for p in replaced):
+        replaced += [p for p in merged if p['role'] in ('runtime', 'module', 'framework') and p['port_bound'] and 0 < p['seen'] < newest - old]
     merged = [p for p in merged if p not in replaced]
     # HTTP.sys is the API under IIS, and an error page's shape is shared by the servers built from Apache: the more specific name speaks
     if len(merged) > 1 and merged[0]['key'] == 'httpsys' and merged[1]['role'] == 'server':
@@ -477,17 +493,16 @@ def _raw_text(port, answer, route):
 
 def _distribution(port, facts):
     """``{'os', 'package'}`` the port's own answers state: the distribution and the exact package build, kept whole (2.4.41-4ubuntu3.14)."""
-    from cvengine_scanner import versions
-    from cveFeed.distro import NAMES
+    from cveFeed.distro import NAMES, os_of
     if port.distro:
-        return {'os': ' '.join(x for x in (NAMES.get(port.distro, port.distro), port.distro_release) if x), 'package': port.package_release or ''}
+        family, name = os_of(f'{port.version} {port.service_extra}')  # a rebuild's own name: "rhel" is the family it is judged by
+        return {'os': ' '.join(x for x in (name if family == port.distro else NAMES.get(port.distro, port.distro), port.distro_release) if x),
+                'package': port.package_release or ''}
     for f in facts:
-        if f.get('distribution'):
-            return {'os': NAMES.get(f['distribution'], f['distribution'].capitalize()), 'package': ''}
         comment = re.search(r'\(([^()]{2,60})\)', f['said'])
-        name = versions.distro_of(comment.group(1)) if comment and f['port_bound'] else ''
+        name = os_of(comment.group(1))[1] if comment and f['port_bound'] else ''
         if name:
-            return {'os': NAMES.get(name, name.capitalize()), 'package': ''}
+            return {'os': name, 'package': ''}
     extra = port.extra if isinstance(port.extra, dict) else {}
     return {'os': str(extra.get('ostype') or ''), 'package': ''}
 

@@ -374,17 +374,16 @@ def _observed_q():
 
 
 def _template_confirmed_vuln_q():
-    """A scanner finding that names a CVE and is its own proof (``threat.finding_proves_itself_q``: a template scanner's hit that kept the exchange that showed
-    the flaw from a template that is not a detection template, a confirmed OpenVAS result, cvENGINE's own checks): the template check reproduced the
-    CVE on the host, which is fire (``threat.finding_reproduced``), so it is proven."""
+    """A scanner finding that names a CVE and whose stored answer shows the flaw (``cveFeed.proof.finding_shown_q``, the one rule for every page)."""
     from django.db.models import CharField, Exists, Func, OuterRef
     from django.db.models.functions import Upper
 
-    from cveFeed.threat import CVE_NAME_BLANKS, finding_proves_itself_q
+    from cveFeed.proof import finding_shown_q
+    from cveFeed.threat import CVE_NAME_BLANKS
     from startScan.models import CveId
     trimmed = Func(F('name'), Value(CVE_NAME_BLANKS), function='BTRIM', output_field=CharField())
     names = CveId.objects.filter(cve_ids=OuterRef('pk')).annotate(upper=Upper(trimmed)).exclude(upper='')
-    return Q(Exists(names)) & finding_proves_itself_q()
+    return Q(Exists(names)) & finding_shown_q()
 
 
 def match_proven_q():
@@ -394,14 +393,10 @@ def match_proven_q():
 
 
 def vulnerability_proven_q():
-    """A scanner finding that is proven: a validation hit, an exposure observed directly (``_observed_q``) or a CVE a template check reproduced
-    (``_template_confirmed_vuln_q``)."""
-    return Q(triage__validation_status=VALIDATION_HIT) | _vuln_observed_q()
-
-
-def _vuln_observed_q():
-    """What proves a scanner finding without its Triage row: ``_observed_q`` or ``_template_confirmed_vuln_q`` (the ``observed`` flag of the ranking)."""
-    return _observed_q() | _template_confirmed_vuln_q()
+    """A scanner finding that is proven: a validation hit (``cveFeed.proof.finding_hit_q``), an exposure observed directly (``_observed_q``) or a CVE whose flaw
+    the stored answer shows (``_template_confirmed_vuln_q``)."""
+    from cveFeed.proof import finding_hit_q
+    return finding_hit_q() | _observed_q() | _template_confirmed_vuln_q()
 
 
 def finding_tier(kind, likely):
@@ -537,6 +532,9 @@ def _flag(q):
     return Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
 
 
+SCANNERS = ('nuclei', 'nuclei-cve', 'openvas', 'node2shell')  # the sources whose finding can name a CVE its stored answer shows (``cveFeed.proof.finding_shown_q``)
+
+
 def _ranking_values(kind, qs, disputed):
     """``_values`` for the ranking's one pass. A match's and a scanner finding's tier is worked out here from the columns ``_tier_case`` reads
     (``tier_of``) instead of in SQL: the tier CASE repeats the whole heat expression (a dozen subqueries for a scanner finding), so Postgres planned
@@ -552,12 +550,18 @@ def _ranking_values(kind, qs, disputed):
                                                 output_field=BooleanField()))
         fields += ['pk', 'template_result', 'priority_ransom', 'priority_platform']
     if kind == 'vulnerability':
-        qs = qs.annotate(observed=_flag(_vuln_observed_q()), exposed=_flag(_exposure_q()))
+        qs = qs.annotate(observed=_flag(_observed_q()), exposed=_flag(_exposure_q()))
         fields += ['observed', 'exposed']
     rows = list(qs.values(*fields))
+    from cveFeed import proof
     if kind == 'match':  # the proof rule is asked for the few rows a check confirmed, not once per row of the inventory (``match_proven_q``)
-        from cveFeed import proof
         shown = proof.shown_among([r['pk'] for r in rows if r['template_result'] == 'vulnerable' or r['triage__validation_status'] == VALIDATION_HIT])
+        for r in rows:
+            r['shown'] = r['pk'] in shown
+    if kind == 'vulnerability':  # the same: ``vulnerability_proven_q`` for the rows one statement can still prove
+        from startScan.models import Vulnerability
+        asked = [r['pk'] for r in rows if not r['observed'] and (r['source'] in SCANNERS or r['triage__validation_status'] == VALIDATION_HIT)]
+        shown = set(Vulnerability._base_manager.filter(proof._among('', asked)).filter(vulnerability_proven_q()).order_by().values_list('pk', flat=True)) if asked else ()
         for r in rows:
             r['shown'] = r['pk'] in shown
     disputed = set(disputed)
@@ -568,8 +572,8 @@ def _ranking_values(kind, qs, disputed):
 
 def tier_of(row, disputed):
     """The tier of one match or scanner finding row, exactly as ``finding_tier`` gives it in SQL (``tests/test_situations_fast.py`` compares the two): a heat a
-    person set to ice is minor, a check that showed the flaw (a match's ``shown``: ``match_proven_q``), a scanner finding's hit and what proves a scanner finding
-    by itself (``observed``: an open database, a takeover-able dangling record, a CVE its template reproduced) proven, any
+    person set to ice is minor, a check that showed the flaw (``shown``: ``match_proven_q``, ``vulnerability_proven_q``) and an exposure observed directly
+    (``observed``: an open database, a takeover-able dangling record) proven, any
     other exposure exposure, then likely when a person set
     fire or smoke or the heat is smoke or worse and the AI reviewer does not demote it (``disputed``: ``disputed_ids``)."""
     override = row['triage__heat_override']

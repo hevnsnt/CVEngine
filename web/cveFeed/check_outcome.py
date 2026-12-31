@@ -1,9 +1,10 @@
-"""What becomes of the check of one CVE, in one of four words, so no path ends at "no check was written":
+"""What becomes of the check of one CVE, in one of five words, so no path ends at "no check was written":
 
 * ``exists``: a check that may run is there.
 * ``writing``: one is being written or validated, or is next in line (the CVE's record first, the day's budget, a Sentinel that can try it).
 * ``cannot``: none can be written, with the reason. A person on the host settles it, or the version does.
 * ``waits_for_setting``: a check is drafted, or could be, and nothing may validate it until a person turns on "Validate AI-written checks" in Settings.
+* ``held``: the installed check would change something on the host, so it waits for the owner of the server, and no other check exists or is coming.
 
 ``of`` works it out from what is stored and changes nothing. ``say`` writes the activity line, only when the outcome of the CVE in that project changed: the same
 answer every half hour is not news. While the setting is off that is one line per project, with the number of drafts and CVEs that wait
@@ -14,7 +15,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-EXISTS, WRITING, CANNOT, WAITS = 'exists', 'writing', 'cannot', 'waits_for_setting'
+EXISTS, WRITING, CANNOT, WAITS, HELD = 'exists', 'writing', 'cannot', 'waits_for_setting', 'held'
 SETTING = 'Settings, AI model, Validate AI-written checks'
 WAITS_TEXT = f'A check waits: validation of AI-written checks is off. Only a person can turn it on ({SETTING}).'
 SAID_FOR = 30 * 86400      # an outcome said once is not said again for this long unless it changes
@@ -36,9 +37,19 @@ def of(cve, template=None, ai=None):
 
 
 def _work_out(cve, template, ai):
-    from cveFeed import ai_jobs, outside_checks, templategen, templatevalidate, validation
+    """``_written``, and that the installed check is held (``cveFeed.held_templates``) when no other check exists or is coming: that is the reason then, not the
+    setting of the AI-written ones."""
+    from cveFeed import held_templates, validation
+    template = template if template is not None else validation.resolve_template(cve.cve_id)
+    out = _written(cve, template, ai)
+    held = '' if template[0] or out['template'] or out['code'] in (EXISTS, WRITING) else held_templates.for_cve(cve.cve_id)
+    return _out(HELD, f'The installed check is held: {held}.', held) if held else out
+
+
+def _written(cve, template, ai):
+    from cveFeed import ai_jobs, outside_checks, templategen, templatevalidate
     from cveFeed.models import AIJob, GeneratedTemplate
-    path, _why = template if template is not None else validation.resolve_template(cve.cve_id)
+    path = template[0]
     found = outside_checks.entry(cve.cve_id)
     if path:
         name = path.rsplit('/', 1)[-1]

@@ -29,9 +29,9 @@ DEFAULT_TTL_HOURS = {'wafw00f': 7 * 24, 'source-scan': 7 * 24, 'nmap-fast': 7 * 
                      'ct-watch': 24, 'ct-watch-failed': 6, 'hygiene': 24, 'bbot-deep': 7 * 24, 'route-auth': 7 * 24, 'retest': 24, 'validate': 24, 'archive-urls': 7 * 24,
                      'wpscan': 7 * 24, 'wpscan-partial': 24, 'wpscan-redirected': 6, 'wpscan-not-scannable': 24, 'wpscan-thorough': 30 * 24, 'wpscan-thorough-partial': 24, 'wp-probe': 24, 'probe': 72, 'service-features': 7 * 24,
                      'testssl': 14 * 24, 'testssl-failed': 3 * 24, 'buckets': 7 * 24, 'buckets-failed': 24, 'vhost': 7 * 24, 'vhost-ip': 3 * 24, 'subapp': 7 * 24,
-                     'nuclei-nocheck': 7 * 24, 'nuclei-auth': 24, 'nuclei-auth-refused': 24, 'route-auth-signed': 24, 'udp-scan': 7 * 24, 'udp-scan-failed': 24, 'udp-scan-noipv6': 24,
+                     'nuclei-nocheck': 7 * 24, 'nuclei-failed': 24, 'nuclei-auth': 24, 'nuclei-auth-refused': 24, 'route-auth-signed': 24, 'udp-scan': 7 * 24, 'udp-scan-failed': 24, 'udp-scan-noipv6': 24,
                      'openvas': 7 * 24, 'openvas-failed': 3 * 24, 'supplier': 7 * 24, 'supplier-failed': 24,
-                     'secrets-scan': 7 * 24, 'secrets-validate': 7 * 24, 'ssh-probe': 7 * 24, 'ssh-probe-failed': 24, 'java-runtime': 7 * 24, 'java-runtime-failed': 24,
+                     'secrets-scan': 7 * 24, 'secrets-scan-failed': 24, 'secrets-validate': 7 * 24, 'ssh-probe': 7 * 24, 'ssh-probe-failed': 24, 'java-runtime': 7 * 24, 'java-runtime-failed': 24,
                      'version-source': 7 * 24, 'version-source-failed': 24, 'web-identity': 7 * 24, 'web-identity-failed': 24, 'web-static': 7 * 24,
                      'nuclei-netdetect': 7 * 24, 'nuclei-netdetect-failed': 24, 'nuclei-netdetect-nocheck': 7 * 24,  # cveFeed.network_detection
                      # kinds that always ran on the 24 hour default; listed so the check coverage registry (cveFeed.check_coverage) can see them
@@ -113,8 +113,27 @@ DUE = 'due'  # ServiceRun.status: the run ``finished_at`` tells of was before th
 # what a re-test of a changed host reads again (``discovery._run_stages``), by service name; ``READ_AGAIN_PREFIXES`` for the names that carry more
 READ_AGAIN = ('rdp-shot', 'wafw00f', 'route-auth', 'route-auth-signed', 'secrets-scan', 'ssh-probe', 'ssh-probe-failed', 'probe', 'service-features',
               'wp-probe', 'wpscan', 'wpscan-partial', 'wpscan-redirected', 'wpscan-not-scannable', 'java-runtime', 'java-runtime-failed',
-              'version-source', 'version-source-failed', 'node2shell')
+              'version-source', 'version-source-failed', 'web-identity', 'web-identity-failed', 'web-static', 'secrets-scan-failed', 'node2shell')
 READ_AGAIN_PREFIXES = ('nuclei-netdetect', 'nuclei-cve:')
+# Every other service the ledger holds, with the reason a re-test of a changed host leaves its row alone. A service in neither list fails
+# tests.test_changed_host_services: a read that is forgotten here is one a changed host goes without until its window is over, seven days for most.
+_OWN_SWEEP = 'a background sweep of its own reads it by its own window; no re-test runs it, so there is no try that a missing scanner could lose'
+_BY_NAME = 'about the name, the target or the organization, not about what runs on the host'
+NOT_READ_AGAIN = {
+    'nmap-fast': "a re-test runs the port stage by its window; a person's Rescan reads it again (RESCANNED)", 'naabu': 'as nmap-fast', 'nmap-full': _OWN_SWEEP,
+    'nuclei': "the tag passes run by a window of one day; a person's Rescan runs them again (RESCANNED_PREFIXES)",
+    'nuclei-failed': 'as nuclei', 'nuclei-nocheck': 'as nuclei', 'nuclei-light': 'as nuclei', 'nuclei-auth': 'as nuclei', 'nuclei-auth-refused': 'as nuclei',
+    'nuclei-deep-target': _OWN_SWEEP, 'nuclei-deep-host': _OWN_SWEEP, 'testssl': _OWN_SWEEP, 'testssl-failed': _OWN_SWEEP,
+    'udp-scan': _OWN_SWEEP, 'udp-scan-failed': _OWN_SWEEP, 'udp-scan-noipv6': _OWN_SWEEP, 'openvas': _OWN_SWEEP, 'openvas-failed': _OWN_SWEEP,
+    'wpscan-thorough': _OWN_SWEEP, 'wpscan-thorough-partial': _OWN_SWEEP, 'vhost': _OWN_SWEEP, 'vhost-ip': _OWN_SWEEP, 'subapp': _OWN_SWEEP,
+    'source-scan': 'about a source repository, not about a host', 'supplier': 'about a supplier, not about a host', 'supplier-failed': 'as supplier',
+    'bbot': _BY_NAME, 'bbot-deep': _BY_NAME, 'ct-watch': _BY_NAME, 'ct-watch-failed': _BY_NAME, 'archive-urls': _BY_NAME,
+    'buckets': _BY_NAME, 'buckets-failed': _BY_NAME,
+    'hygiene': 'recorded for a whole target; the hygiene checks of one host do not ask the ledger',
+    'retest': 'the re-test itself: its row keeps one change from being tested twice',
+    'validate': 'a validation is keyed by the evidence of its finding, so changed evidence is another row',
+    'secrets-validate': 'whether a stored credential still works, asked by its own window; the read of the host itself is secrets-scan',
+}
 GUARDED = ('wafw00f', 'probe', 'wpscan', 'wpscan-partial', 'wpscan-redirected', 'wpscan-not-scannable', 'node2shell', 'nuclei-netdetect')  # of those, the ones
 # the once-a-day guard may answer from an earlier run (a CVE check's own window is a day already)
 # and what a person's own Rescan does besides (``everything``)

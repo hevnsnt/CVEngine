@@ -68,6 +68,10 @@ REASON_RANGE_READ = ('Version read only as a range: an outside check placed this
                      'it runs was not read. It is kept for review at very low priority and never fires on its own; it is decided at once when the '
                      'exact build is read, and the owner can settle it in a minute from its administration page or CLI (show version, '
                      'get system status, the About page).')
+# a CVE of the version a service stated before it stopped stating one (cveFeed.last_versions: evidence.version_hidden)
+REASON_VERSION_HIDDEN = ('Version no longer shown: this service stated an affected version before, and still answers as the same product, but no longer says which '
+                         'version it runs. Hiding a version is not a fix, so the finding is not closed; and an update may have come with it, so it is not '
+                         'confirmed either. It needs validation: read the version on the host, or run a check that tests the flaw itself.')
 # a component a vendor bundles with a product release the host states, inferred inside an affected range (cveFeed.version_sources:
 # evidence.bundled_inferred): the host runs it only if its owner kept the bundled one
 REASON_BUNDLED = ('Bundled component, version inferred: the host states a product release, and the vendor ships that release with this '
@@ -89,7 +93,7 @@ REASON_PRODUCT_UNVERSIONED = ('Product seen, version unknown: the host shows thi
                               'likely, never confirmed and never fired on its own; the host owner settles it by checking the installed update '
                               'against the advisory, then closes the match as fixed.')
 UNVERSIONED_FLAG = 'product_unversioned'
-UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_read', 'windows_patch_unknown', UNVERSIONED_FLAG, 'open_fix')  # a version not read, only inferred, or read only as a range or a release: treated as an advisory with no range; open_fix: the advisory names a fix on an open range's branch and the version is past it or on a later line
+UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_read', 'windows_patch_unknown', UNVERSIONED_FLAG, 'open_fix', 'version_hidden')  # a version not read, only inferred, or read only as a range or a release: treated as an advisory with no range; open_fix: the advisory names a fix on an open range's branch and the version is past it or on a later line
 
 
 def open_fix_reason(evidence):
@@ -109,6 +113,8 @@ def unknown_reason(evidence):
     else the advisory's missing range."""
     if evidence_flag(evidence, 'open_fix'):
         return open_fix_reason(evidence)
+    if evidence_flag(evidence, 'version_hidden'):
+        return REASON_VERSION_HIDDEN
     if evidence_flag(evidence, 'java_unknown'):
         return REASON_JAVA_UNKNOWN
     if evidence_flag(evidence, UNVERSIONED_FLAG):
@@ -126,6 +132,8 @@ def unknown_why(facts):
     """The short reason (a triage note) of a version-unknown match from its triage ``facts`` (``java_unknown``, ``runtime_unknown``)."""
     if facts.get('open_fix'):
         return 'the advisory gives only a start version and names a fix on that branch, and the host reads a later version'
+    if facts.get('version_hidden'):
+        return 'the service stated an affected version before and no longer says which one it runs'
     if facts.get('java_unknown'):
         return 'the Java runtime\'s version could not be read from outside'
     if facts.get('runtime_unknown'):
@@ -496,20 +504,27 @@ def version_proven_q(prefix=''):
     return hard_evidence_q(prefix) | version_read_from_component_q(prefix)
 
 
+CHECK_NOT_SHOWN = 'a check matched, and its answer is not known to show the flaw on the host as it is now'
+
+
 def proof_of(match):
-    """What proves a CVEMatch's version, in a few words for the heat reason ("version proven: template hit"), or '' when nothing does."""
+    """What proves a CVEMatch's version, in a few words for the heat reason ("version proven: read from the service banner by nmap"), or '' when nothing does. A
+    check that matched is named by what it showed (``cveFeed.proof``): the flaw, or that its answer is not known to show it."""
     evidence = getattr(match, 'evidence', None)
     evidence = evidence if isinstance(evidence, dict) else {}
-    if (getattr(match, 'template_result', '') or '') == 'vulnerable':
-        return 'version proven: template hit'
+    hit, validated = (getattr(match, 'template_result', '') or '') == 'vulnerable', _validation_status(match) == 'hit'
+    if hit or validated:
+        from cveFeed import proof
+        if not getattr(match, 'pk', None) or proof.facet_of(match) == 'proven':
+            return 'version proven: template hit' if hit else 'version proven: a validation check reproduced it'
     if (getattr(match, 'distro_status', '') or '') == 'vulnerable':
         return "version proven: the distribution's tracker lists the package as vulnerable"
     if getattr(match, 'source', '') == 'host' or evidence_flag(evidence, 'host_reported'):
         return "version proven: the host's own inventory report"
     if evidence_flag(evidence, 'runzero'):
         return 'version proven: runZero reports it'
-    if _validation_status(match) == 'hit':
-        return 'version proven: a validation check reproduced it'
+    if hit or validated:
+        return CHECK_NOT_SHOWN
     if ((getattr(match, 'template_result', '') or '') == VERSION_TEMPLATE_RESULT and getattr(match, 'distro_status', '') != 'patched'
             and not evidence_flag(evidence, 'distro')):
         return 'version proven: a version check read it on the host'
@@ -553,10 +568,20 @@ def version_unknown_q(prefix=''):
     from django.db.models import Q
     return ((evidence_flag_q('unbounded', prefix) | evidence_flag_q('java_unknown', prefix) | evidence_flag_q('runtime_unknown', prefix)
              | evidence_flag_q('bundled_inferred', prefix) | evidence_flag_q('range_read', prefix)
-             | evidence_flag_q('windows_patch_unknown', prefix) | evidence_flag_q(UNVERSIONED_FLAG, prefix))
+             | evidence_flag_q('windows_patch_unknown', prefix) | evidence_flag_q(UNVERSIONED_FLAG, prefix) | evidence_flag_q('version_hidden', prefix))
             & Q(**{prefix + 'version_in_range__isnull': True})
             & ~Q(**{prefix + 'template_result': 'vulnerable'}) & ~Q(**{prefix + 'distro_status': 'vulnerable'})
             & ~evidence_flag_q('runzero', prefix))
+
+
+def range_only_q(prefix=''):
+    """Over CVEMatch rows: a match on a range of releases and nothing else ("9.6.0 or later", Apache 2.4.x). It lists after every match on a version."""
+    return version_unknown_q(prefix) & evidence_flag_q('range_read', prefix)
+
+
+def range_only(match):
+    """``range_only_q`` for one match."""
+    return evidence_flag(match.evidence, 'range_read') and version_unknown(match)
 
 
 def _has_other_evidence(match):

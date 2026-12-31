@@ -100,19 +100,20 @@ class DecisionTests(Lab):
         self.assertEqual(self.settle(), {'proven': 1, 'ruled_out': 1})
         Triage.objects.filter(match=proven).update(validation_status='hit', validated_at=timezone.now())  # the next day's re-check confirms it again
         self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 0})
-        self.assertEqual(FindingDecision.objects.get(key=waits.finding_key).state, 'open')
+        self.assertEqual(FindingDecision.objects.get(key=ai_outcomes.flaw_key(self.project.pk, self.sub.name, waits.cve_entry.cve_id)).state, 'open')
 
     def test_what_was_decided_before_the_counting_began_is_in_no_window(self):
         old = self.finding(self.cve_of(7310), template_result='vulnerable')
         self.settle()
-        self.assertIsNone(FindingDecision.objects.get(key=old.finding_key).decided_at)
+        self.assertIsNone(FindingDecision.objects.get(key=ai_outcomes.flaw_key(self.project.pk, self.sub.name, old.cve_entry.cve_id)).decided_at)
         self.assertEqual(ai_outcomes.effectiveness(self.project.pk)['periods'][0]['proven'], 0)
 
-    def test_a_false_positive_the_reviewer_closed_is_a_decision(self):
+    def test_a_false_positive_the_reviewer_closed_is_not_ruled_out(self):
+        """Only a ruling that rests on a reading, or a person's, is a decision: the finding page says Might be affected here (``cveFeed.proof.ruled_q``)."""
         match = self.finding()
         self.settle()
         CVEMatch.objects.filter(pk=match.pk).update(remediation_status='false_positive')
-        self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 1})
+        self.assertEqual(self.settle(), {'proven': 0, 'ruled_out': 0})
 
 
 class EffectivenessTests(Lab):

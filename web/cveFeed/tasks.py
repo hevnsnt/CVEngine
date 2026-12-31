@@ -928,6 +928,8 @@ def correlate_cve_rows(cves):
     if not cves:
         return 0
     correlate_hot_cves(cves)
+    from cveFeed import proof
+    proof.judge_readings(cves=[c.pk for c in cves])  # what validations read before is judged by the ranges the CVEs have now
     qs = CVEMatch.objects.filter(cve_entry__in=cves).filter(latest_scan_q('subdomain__')).select_related(
         'cve_entry', 'subdomain__target_domain').order_by('id')
     asked = 0

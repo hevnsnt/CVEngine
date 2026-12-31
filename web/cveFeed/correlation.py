@@ -1579,12 +1579,15 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
                 continue
         in_range, matched_product = None, name
         if ver is not None:
-            in_range, unknown, open_basis = False, False, None
+            in_range, unknown, open_basis, line_read = False, False, None, None
             # the fixed bounds of the other entries that name this product: a fix on an open range's own branch may be written there
             for index, item in hit:
                 sibling_fixes = [r for _j, other in hit if other is not item for r in other.get("ranges") or []
                                  if isinstance(r, dict) and r.get("fixed")]
                 result, rng, no_lower_bound = item_verdict(ver, item, raw, extra=sibling_fixes)
+                if result is not None and version_spans.goes_on(name, raw, item):  # "3.7" against "fixed in 3.7.2": it may be the line's name
+                    unknown, line_read = True, index
+                    continue
                 if result is True:
                     in_range = True
                     matched_product = item.get("product") or item.get("package") or name
@@ -1597,7 +1600,10 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
                         open_basis = (index, rng["open_fix"])  # the advisory names a fix on this open range's branch: needs validation
             if in_range is not True and unknown:
                 in_range = None
-            if in_range is None and open_basis is not None and details is not None:
+            if in_range is None and line_read is not None and details is not None:
+                details[cve.id] = {"affected_index": line_read, "range": {}, "range_read": True, "build_range": {
+                    "candidates": [f"{raw}.x"], "ranges": [], "basis": "the version read may name a release line and not a release"}}
+            elif in_range is None and open_basis is not None and details is not None:
                 details[cve.id] = {"affected_index": open_basis[0], "range": {}, "open_fix": open_basis[1]}
             if in_range is False and not _is_ice(cve):
                 for _i, item in hit:
@@ -1613,6 +1619,62 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
         if in_range is None and ver is not None and raw:  # the record's range cannot place the build: the vendor's own list of fixed builds may
             in_range = outside_checks.place(getattr(cve, 'cve_id', ''), raw, name)
         yield cve, matched_product, in_range
+
+
+def same_product(seen, product):
+    """Whether the name a service gave, ``seen``, is the product a match is about. A version belongs to the identified product, never to a sibling or an
+    unidentified banner."""
+    wanted, observed = _norm(product or "", catalogue=True), _norm(seen or "")
+    return bool(wanted and observed) and (name_matches_token(observed, wanted) or wanted in PRODUCT_ALIASES.get(observed, ())
+                                          or observed in PRODUCT_ALIASES.get(wanted, ()))
+
+
+def _too_coarse(ver, ranges):
+    """Whether ``ver`` names only the line of a bound (7.2 against a fix in 7.2.5): the exact build is missing, so it is on neither side of it."""
+    parts = tuple(ver) if isinstance(ver, tuple) else ()
+    for rng in ranges:
+        for key in ("introduced", "fixed", "lastAffected"):
+            bound = parse_version(rng.get(key), strict=True)
+            if bound and parts and len(bound) > len(parts) and tuple(bound[:len(parts)]) == parts and any(bound[len(parts):]):
+                return True
+    return False
+
+
+def judge_version(cve, version, names, stored=None):
+    """``(verdict, range)``: what the affected entries of ``cve`` that name one of ``names`` say of a ``version`` that was read, judged as a scan's
+    correlation judges it (``_match_candidates``). ``inside`` with the deciding range; ``outside``; ``unplaced``: there are ranges and none can place it (an
+    open branch, a version that names only a line, a parenthesised build); ``no_range``: the entries name no usable range at all; ``''``: no version is
+    stated. ``stored`` is the range the match was made on. It decides alone when no entry of the CVE names the product, and a version inside it is never
+    outside."""
+    names = [n for n in dict.fromkeys(names) if n]
+    held = {k: stored[k] for k in ("introduced", "fixed", "lastAffected", "type") if stored.get(k)} if isinstance(stored, dict) else {}
+    held = held if set(held) - {"type"} else {}
+    if not any(parse_version(stated_version(n, version)) for n in names):
+        return "", {}
+    if held and range_holds(version, held) is True:
+        return "inside", held
+    index, by_id = build_product_index([cve]), {cve.id: cve}
+    seen, ranges, inside = [], [], None
+    for name in names:
+        ver, details = parse_version(stated_version(name, version)), {}
+        for _cve, _product, in_range in _match_candidates(name, ver, _norm(name), index, by_id, details=details, raw=version):
+            seen.append(in_range)
+            if in_range is True and inside is None:
+                inside = (details.get(cve.id) or {}).get("range") or {}
+            for _c, hit in named_hits(_norm(name), index, by_id):
+                ranges += [r for _i, item in hit for r in prepared_ranges(item.get("ranges") or [])]
+                ranges += [{"build": build} for _i, item in hit for build in item.get("builds") or []]
+    if not seen:
+        return ("outside", {}) if held and range_holds(version, held) is False else ("no_range", {})
+    if inside is not None and inside.get("build"):
+        return "inside", inside
+    if _too_coarse(parse_version(version), ranges):
+        return "unplaced", {}
+    if inside is not None:
+        return "inside", inside
+    if all(s is False for s in seen):
+        return "outside", {}
+    return ("unplaced", {}) if ranges else ("no_range", {})
 
 
 def _is_ice(cve):
@@ -1825,6 +1887,8 @@ def _record_matches(subdomain, name, version, token, source, product_index,
         if unversioned is not None:
             unversioned['decided'].add(cve.id)  # a version read on the host was tested against this CVE: that reading decides it
         confidence = confidence_for(ver, in_range, cve.kev)
+        if span is not None and confidence > 0.0:
+            confidence = min(confidence, SPAN_CONFIDENCE if in_range is True else UNVERSIONED_CONFIDENCE)  # never as sure as a version that was read
         if confidence_cap is not None and confidence > 0.0:
             confidence = min(confidence, confidence_cap)  # how far the version itself can be trusted (a library's file-name hint)
         if confidence < min_confidence or confidence <= 0.0:
@@ -1848,6 +1912,8 @@ def _record_matches(subdomain, name, version, token, source, product_index,
                     continue
                 details[cve.id] = {**details.get(cve.id, {}), "range_read": True, "build_range": {
                     "candidates": [span.text], "ranges": [], "basis": "the service was read only as a range of releases"}}
+            elif (details.get(cve.id) or {}).get("range_read"):
+                pass  # a version that may be a release line ("3.7" against a fix in 3.7.2): kept as needs validation
             elif (details.get(cve.id) or {}).get("open_fix"):
                 pass  # the advisory names a fix on this open range's branch: kept as needs validation, never dropped (open_fix_verdict)
             elif not cve.kev:
@@ -1898,6 +1964,7 @@ def _record_matches(subdomain, name, version, token, source, product_index,
 # (match_policy.unversioned_cve): a likely row, patch level unknown, never a version in range (source ``product``, evidence.product_unversioned
 # and patch_level_unknown, which the heat reads as smoke at most for a KEV or exploited CVE and triage as needs validation without a model).
 UNVERSIONED_SOURCE = "product"
+SPAN_CONFIDENCE = 0.5  # every release of the range or line read is affected: likely, but the release itself was not read
 UNVERSIONED_CONFIDENCE = 0.4  # the version-unknown floor (correlate_cves keeps matches at 0.4 and above)
 
 
@@ -2266,6 +2333,15 @@ _MATCH_FIELDS = ("matched_version", "version_in_range", "confidence", "scan_hist
                  "evidence")
 
 
+def _only_ports_differ(match, row):
+    """Whether the stored match and the row just computed are the same but for the ports noted on a technology's evidence (``last_versions``)."""
+    before, now = match.evidence if isinstance(match.evidence, dict) else {}, row["evidence"] or {}
+    if before.get("ports") == now.get("ports"):
+        return False
+    return {k: v for k, v in before.items() if k != "ports"} == {k: v for k, v in now.items() if k != "ports"} \
+        and all(getattr(match, f) == row[f] for f in _MATCH_FIELDS if f not in ("evidence", "scan_history_id"))
+
+
 def _row_strength(row):
     """Orders sightings of one match: hard evidence (a template hit, a distribution tracker), then a version inside the range, then an
     unknown range, then outside it. Of two sightings equal in all that, the one whose version a file of the page stated outranks one only a
@@ -2273,8 +2349,26 @@ def _row_strength(row):
     evidence = row.get("evidence")
     confidence = evidence.get("version_confidence") if isinstance(evidence, dict) else None
     return (row.get("template_result") == "vulnerable" or row.get("distro_status") == "vulnerable",
+            row.get("distro_status") != "patched",  # a build the distribution fixed says nothing about another copy of the product on the host
             row.get("version_in_range") is True, row.get("version_in_range") is None,
             confidence if isinstance(confidence, (int, float)) else 0.0)
+
+
+def _patched_elsewhere(unique, existing):
+    """The keys of ``unique`` whose new row says a distribution fixed the build, read on another address or port than the stored match was made on, while the host
+    still has the stored address. The fixed copy says nothing about the matched one, so it must not turn that match into a patched one."""
+    from startScan.models import Subdomain
+
+    def place(evidence):
+        evidence = evidence if isinstance(evidence, dict) else {}
+        return str(evidence.get("ip") or ""), str(evidence.get("port") or "").partition("/")[0]
+    moved = {k: place(existing[k].evidence) for k, r in unique.items()
+             if k in existing and r.get("distro_status") == "patched" and existing[k].distro_status != "patched"
+             and all(place(existing[k].evidence)) and all(place(r.get("evidence"))) and place(existing[k].evidence) != place(r.get("evidence"))}
+    if not moved:
+        return []
+    held = set(Subdomain.objects.filter(pk__in={k[1] for k in moved}).values_list("pk", "ip_addresses__address"))
+    return [k for k, (ip, _port) in moved.items() if (k[1], ip) in held]
 
 
 def _project_of(subdomain):
@@ -2448,6 +2542,8 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
         for m in CVEMatch.objects.filter(subdomain_id__in={k[1] for k in unique}).order_by().select_related("cve_entry", "triage").only(
             "id", "cve_entry_id", "subdomain_id", "source", "matched_product", "ai_verdict", "ai_reason", "ai_model", "template_result",
             "cve_entry__kev", "cve_entry__exploit_db", "triage__validation_status", "finding_key", *_MATCH_FIELDS)}
+    for key in _patched_elsewhere(unique, existing):
+        del unique[key]  # the affected copy was not read this time: its row stays as it is
     # a NEW KEV match from a technology fingerprint older than a day is held until the version is read again (cveFeed.kev_freshness)
     from cveFeed import kev_freshness
     held = kev_freshness.hold([r for k, r in unique.items() if k not in existing])[1]
@@ -2487,8 +2583,13 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
     if any(key not in existing for key in unique) or moved:  # a new match of a kind the AI already judged starts out judged
         verdicts = {signature_of(v): v for v in MatchVerdict.objects.filter(
             cve_entry_id__in={k[0] for k in unique if k not in existing or k in moved})}
+    quiet_rows = []
     for key, row in unique.items():
         match = existing.get(key)
+        if match is not None and key not in moved and _only_ports_differ(match, row):
+            match.evidence, match.scan_history_id = row["evidence"], row["scan_history_id"]
+            quiet_rows.append(match)  # which ports state the version was noted: no news, so nothing is judged again
+            continue
         signature = (row["cve_entry_id"], row["matched_product"], row["matched_version"], row["version_in_range"], row["source"])
         if match is None:
             verdict = _seedable(verdicts.get(signature), row)
@@ -2521,6 +2622,8 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
         CVEMatch.objects.bulk_create(fresh, ignore_conflicts=True, batch_size=1000)
     if changed:
         CVEMatch.objects.bulk_update(changed, [*_MATCH_FIELDS, "ai_verdict", "ai_reason", "ai_model", "updated_at"], batch_size=1000)
+    if quiet_rows:
+        CVEMatch.objects.bulk_update(quiet_rows, ["evidence", "scan_history_id"], batch_size=1000)
     # a row written before its key existed takes the key now (no triage: the evidence did not change)
     rekeyed = []
     for key, match in existing.items():
@@ -2660,7 +2763,7 @@ def close_stale(current, covered, undecided=()):
             continue
         if m.template_result == 'vulnerable':
             continue  # a template hit is evidence of the vulnerability itself: not seeing the product's banner again does not retire it
-        if m.remediation_status != 'open' and m.version_in_range is None:
+        if m.remediation_status != 'open' and m.version_in_range is None and not match_policy.evidence_flag(m.evidence, 'version_hidden'):
             continue  # worked by a person before the evidence policy, with no version behind it: their decision stands, it is not ours to close
         if m.remediation_status != 'open' and m.source == 'tech' and js_libraries.is_library(m.matched_product):
             continue  # a JavaScript library match a person worked: a script read differently (cveFeed.js_libraries) never closes it for them
@@ -2819,6 +2922,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     tech_cpes = source_versions.technology_cpes(subdomain) if technologies else {}
     # a CPE the server derived from a name matcher's name (cveFeed.tech_links): matched the same way, and said so on the evidence
     derived_cpes = {n: c for n, c in source_versions.link_cpes(subdomain).items() if n in source_versions.derived_link_cpes(subdomain)} if technologies else {}
+    stated = [read_technology(t.name) for t in technologies]
     for tech in technologies:
         name, version = split_name_version(tech.name)
         if wrong and (cms.key(name), version) in wrong:
@@ -2840,6 +2944,9 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
                            'version_note': 'kept: vouched for on an earlier scan of this host, although its page does not show this version'}
             if skip:
                 continue
+        line = version_spans.line_of(name, version)  # "PHP 8.1": a release line, matched as the range it is
+        if line is not None and version_spans.exact_technology(stated, name, line):
+            continue  # an exact release of the same line was read too: it decides
         tech_cpe = tech_cpes.get(tech.name or "", "")
         derived = bool(tech_cpe) and derived_cpes.get(tech.name or "") == tech_cpe  # derived from the name: it only adds (named_hits)
         _record_matches(
@@ -2848,7 +2955,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
                                                                                    **({"cpe": tech_cpe[:255]} if tech_cpe else {}),
                                                                                    **({"cpe_derived": True} if derived else {})},
             leads=leads, confidence_cap=cap, distro=tech_distro(hint, name, version, tech.name), fix_lookup=fix_lookup, cpe=tech_cpe, cpe_derived=derived,
-            unversioned=unversioned)
+            unversioned=unversioned, span=line)
 
     # nmap -sV service data on the host's open ports (Shodan-style inventory).
     from startScan.models import open_services
@@ -2856,8 +2963,10 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
         for port in open_services(ip):  # a UDP service that identified itself (SNMP, NTP, SSDP, memcached) is evidence like a TCP one
             # a Server-header token nmap stored whole ("nginx/1.28.3") is the product and its version
             name, version, _rest = split_port_product(port.product, port.version)
-            span = None if version else version_spans.parse(port.version)  # "9.6.0 or later": matched as the range it is
+            # "9.6.0 or later", or a release line ("2.4" of Apache): matched as the range it is
+            span = version_spans.line_of(name, version) if version else version_spans.parse(port.version)
             if span is not None and version_spans.exact_on_port(subdomain, name, port.number, span, port.last_seen):
+                version = ""
                 span = None  # the exact version another read of this port got is matched above, as the technology it became
             token = _norm(name)
             if len(token) < _MIN_TOKEN:
@@ -2918,6 +3027,9 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     httpsys.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     from cveFeed import windows_builds
     windows_builds.collect_matches(subdomain, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
+    # The version a service stated last and shows no more (cveFeed.last_versions): its CVEs need validation, they are not closed.
+    from cveFeed import last_versions
+    last_versions.collect(subdomain, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     # Last: a vendor-built product seen without a version, for a KEV or critical CVE no reading above matched (``_unversioned_rows``).
     _unversioned_rows(subdomain, unversioned, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence)
     # Then a name an AI name mapping reads as a CVE's product (``_ai_alias_rows``), for a KEV or critical CVE nothing above matched.
@@ -2946,7 +3058,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     fix_lookup = fix_lookup or DbFixLookup()
     from itertools import islice
 
-    from cveFeed import source_versions, version_sources
+    from cveFeed import last_versions, source_versions, version_sources
     load_ai_aliases()  # the accepted name mappings, once per pass
     walk = iter(subdomains)
     while True:
@@ -2956,6 +3068,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
         if product_index:
             version_sources.prefetch_bundled(chunk)  # the hosts' bundled component readings in one query, not one per host
             source_versions.prefetch(chunk)  # their source readings (cveFeed.source_versions) in one query, not one per host
+            last_versions.prefetch(chunk)  # their earlier matches and version rows, four queries
             version_sources.prefetch_readings(chunk, cve_by_id)  # their runtime, version range and Java runtime rows, one query each, not one per host
         for sub in chunk:
             hosts += 1

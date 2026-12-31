@@ -331,6 +331,14 @@ class TriageDbBase(TestCase):
 		return CVEMatch.objects.create(cve_entry=cve or self.cve, subdomain=sub, matched_product='nginx', matched_version=version,
 									   version_in_range=in_range, source='port', **kw)
 
+	def shows(self, m, **fields):
+		"""Give ``m`` a template hit that is proof by ``cveFeed.proof``: made on the address the host has, with the answer kept."""
+		from startScan.models import IpAddress
+		address = f'192.0.2.{m.pk % 250 + 1}'
+		m.subdomain.ip_addresses.add(IpAddress.objects.create(address=address))
+		CVEMatch.objects.filter(pk=m.pk).update(**{'template_result': 'vulnerable', 'template_address': address, 'evidence': {**(m.evidence or {}), 'result': 'the answer of the host'}, **fields})
+		return m
+
 	def run_all(self, matches=None, provider=False, **kw):
 		"""Triage, with ``provider`` (a fake) playing the AI reviewer container for the questions it queues (tests.ai_queue)."""
 		rows = triage.with_cves(CVEMatch.objects.select_related('subdomain__target_domain')) if matches is None else matches
@@ -578,6 +586,7 @@ class VersionOnlyCeilingTests(TriageDbBase):
 						 ('d.tr.test', {'evidence': {'branch_unlisted': True}, 'distro_status': 'vulnerable'}),
 						 ('t.tr.test', {'evidence': {'branch_unlisted': True}, 'template_result': 'vulnerable'})):
 			CVEMatch.objects.filter(pk=self.match(name, in_range=None).pk).update(**kw)
+		self.shows(CVEMatch.objects.get(subdomain__name='t.tr.test'))
 		self.run_all(provider=self.provider(reply('likely')))
 		self.assertEqual(dict(Triage.objects.values_list('host', 'classification')),
 						 {'r.tr.test': 'likely', 'h.tr.test': 'likely', 'd.tr.test': 'confirmed', 't.tr.test': 'confirmed'})
@@ -630,7 +639,7 @@ class SignatureCacheTests(TriageDbBase):
 		self.assertEqual((m.ai_verdict, row.status), ('', 'pending'))
 
 	def test_generic_fingerprint_with_conflicting_positive_evidence_stays_open(self, _log):
-		m = self.match('a.tr.test', version='1.18.0', in_range=True, template_result='vulnerable')
+		m = self.shows(self.match('a.tr.test', version='1.18.0', in_range=True))
 		m.matched_product = 'AWS Service -'
 		m.save(update_fields=['matched_product'])
 		self.run_all(provider=self.provider(reply('likely_false_positive')))
@@ -640,7 +649,7 @@ class SignatureCacheTests(TriageDbBase):
 
 	def test_inflight_signature_claim_expires_and_errors_count_against_budget(self, _log):
 		from cveFeed.models import TriageCall
-		with mock.patch.dict('os.environ', {'CVENGINE_TRIAGE_MAX_PER_DAY': '2'}):
+		with mock.patch.dict('os.environ', {'CVENGINE_TRIAGE_MAX_PER_DAY': '3'}):  # the third is kept for a KEV or exploited match (ai_value.kept)
 			state, claim = triage._reserve_call('cve_match', 'a' * 40, self.project.id)
 			self.assertEqual(state, 'reserved')
 			self.assertEqual(triage._reserve_call('cve_match', 'a' * 40, self.project.id)[0], 'inflight')
@@ -883,11 +892,19 @@ class SignatureChangeTests(TriageDbBase):
 		m = self.match('a.tr.test')
 		self.run_all(provider=self.provider(reply('likely_false_positive')))
 		self.assertEqual(Triage.objects.get().classification, 'needs_validation')
-		CVEMatch.objects.filter(pk=m.pk).update(template_result='vulnerable', template_id='cve-2099-1')
+		self.shows(m, template_id='cve-2099-1')
 		self.run_all(provider=self.provider(reply('likely_false_positive')))
 		row = Triage.objects.get()
 		self.assertEqual(row.classification, 'confirmed')
 		self.assertEqual(CVEMatch.objects.get(pk=m.pk).ai_verdict, 'affected')
+
+	def test_a_template_hit_that_is_no_proof_is_likely_at_most_and_never_cleared(self, _log):
+		m = self.match('a.tr.test')
+		CVEMatch.objects.filter(pk=m.pk).update(template_result='vulnerable', template_id='cve-2099-1')  # neither the address nor the answer was kept
+		self.run_all(provider=self.provider(reply('likely_false_positive')))
+		row = Triage.objects.get()
+		self.assertEqual(row.classification, 'likely')
+		self.assertIn('its answer is not known to show the flaw', ' '.join(row.hard_evidence))
 
 	def track_all(self):
 		return triage.track(triage.with_cves(CVEMatch.objects.select_related('subdomain__target_domain')))

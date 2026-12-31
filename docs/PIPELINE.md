@@ -100,14 +100,14 @@ When in doubt a finding is undecided. What decides nothing:
 - **A version inside the affected range**, whoever read it. OpenVAS results that read an installed package or the registry are such reads. Only its types `exploit` and `remote_vul` saw the flaw.
 - **A check that did not match.** A miss closes nothing either.
 - **An absence.** A product or a version that is gone closes the match, and the finding says that this rules nothing out. A verdict of the AI is no reading.
-- **A reading of another port, or one older than the match.** A fixed copy on 443 says nothing about the copy on 8443, and a host that also runs a copy with a hidden version stays undecided.
+- **A reading of another address or port, or one older than the match.** A fixed copy on 443 says nothing about the copy on 8443, nor about the one on 443 of a second address, and a host that also runs a copy with a hidden version stays undecided.
 - **A hit on an address the host has left.** The finding says so, and the check is due again at the new address, at most once a day. A miss there takes the old answer away.
 
 The finding lists put proven matches first. Known exploited (KEV) matches nothing has decided and critical scanner findings follow, the hottest first, then the rest by heat. A KEV match with no known version or range is in the default list, not only under Needs review.
 
 For the internet-facing products of the KEV list, a finding says which read can rule the host out, which check can prove the flaw, or why nothing from outside can and what to run on the host: see [Checks from outside that ship with a release](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release).
 
-**What becomes of a check that is missing** (`cveFeed/check_outcome.py`). Every CVE has one of four outcomes. The activity log names it only when it changes:
+**What becomes of a check that is missing** (`cveFeed/check_outcome.py`). Every CVE has one of five outcomes. The activity log names it only when it changes:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -115,15 +115,32 @@ For the internet-facing products of the KEV list, a finding says which read can 
 | `writing` | One is being written or validated, or is next in line. |
 | `cannot` | None can be written, with the reason. |
 | `waits_for_setting` | A check is drafted or could be, and validation of AI-written checks is off. Only a person can turn it on (Settings, AI model). |
+| `held` | The installed check would change something on the host, so it waits for the owner of the server, and no other check exists or is coming. |
 
-**Which template proves the flaw** (`cveFeed/template_proof.py`). A hit is proof only when it is known that nothing but the flaw gives the matched answer. The default is no. It is known in two ways:
+**Which template proves the flaw** (`cveFeed/template_proof.py`). A hit is proof only when it is known that nothing but the flaw gives the matched answer. A template nobody has judged is unknown, not no. What a template shows is known in two ways:
 
 - **A strict rule** over the template's own requests and matchers: every way to match needs an answer only the flaw gives, such as a system file the request asked for, the output of a command it sent, or a digest the server had to work out.
 - **A reviewed list** with one reason per template (`data/template_proof_reviews.json`). An entry holds only for the exact text that was read. Some also name a mark the stored answer has to hold.
 
-`data/template_proof.json` holds the verdict for each of the 595 known exploited templates of the pinned release: 117 are proof and 478 are not. Of those 478, 72 were read one by one and 406 have not been read yet. An AI agent did that reading, from the template texts alone. No person has checked its 116 verdicts, and no template was tried on a device for them. After a new template release run `scripts/refresh_template_proof.py`. It leaves out the review of every text that changed until someone reads it again. The same rule judges AI-written checks. The word of the model that wrote one is not enough.
+The verdict of each of the 595 known exploited templates of the pinned release is in `data/template_proof.json`, and the reviews of the second round, each pinned to the text it was written for (`pins`), are read on top of it from `data/template_proof_reviews.json`. 256 are proof, 76 were read and are not, and 263 are unread. An AI agent did that reading, from the template texts alone. No person has checked its verdicts, and no template was tried on a device for them. After a new template release run `scripts/refresh_template_proof.py`. It leaves out the review of every text that changed until someone reads it again. The same rule judges AI-written checks. The word of the model that wrote one is not enough.
 
-A hit of any other template is recorded as `version_only` (it compared a version) or `presence` (a page or a product is there). It makes no finding, and the match stays open. Confirmations stored before this are corrected once after the update (`recheck_installed_version_hits`). That step leaves alone what a person works and what another check has proven.
+**A hit of an unread template** is not proof by itself, and closes nothing. Its stored answer is judged instead (`answer_shows`). It is proof when it holds what only the flaw gives and the request asked for it: the output of the command that was sent, a system file, or a callback from the host to the unique name in the request. An answer that only repeats the request does not count. Almost half of the unread templates need a callback to match. They stay unread on purpose, because the stored callback is the proof and their HTTP answer is not. With no such answer the finding is filed, stays undecided, and says that nobody has judged this check.
+
+A hit of a template that is known to be no proof is recorded as `version_only` (it compared a version) or `presence` (a page or a product is there). It makes no finding, and the match stays open. Confirmations stored before this are corrected once after the update (`recheck_installed_version_hits`). That step leaves alone the hits of unread templates, what a person works on and what another check has proven.
+
+**Scanner findings follow the same rule** (`proof.finding_shown_q`): Overview, Situations, the emergency rule, reports, exports, the API and MCP all ask it. A sweep hit that only read a version is not Proven anywhere.
+
+**A version that was read is judged by the CVE's own affected entries** (`correlation.judge_version`), every range of them, not only the one the match was made on:
+
+| The version that was read | The finding |
+| --- | --- |
+| Outside every range, on the matched address and port | Ruled out, with the reading stored. |
+| Inside a range | Undecided: the version is known and affected, and the finding says which proof is missing. |
+| Names only a line, such as 1.20, that a range splits | Undecided: the reading cannot be placed. |
+| The CVE names no range for the product | Undecided: the finding says so. |
+| Read on another address or port | Undecided: it is not the matched service. |
+
+When the ranges of a CVE change, the stored readings are judged again, and a ruling that no longer holds is taken back. `judge_version_readings` does it once after the update for what older releases read. It sends nothing to a host.
 
 While that setting is off, auto-fire, validation requests and host reviews ask no model for a check. The Findings and CVE matches pages say so in one line for the project, with the number of drafts and CVEs that wait. The activity log says it once a day per project.
 
@@ -132,7 +149,7 @@ While that setting is off, auto-fire, validation requests and host reviews ask n
 **What is asked before a validation is queued** (`cveFeed/validation_gate.py`):
 
 - The host is in scope, its target is not narrowed to another name, and its bug bounty project has confirmed automated testing.
-- No address of the host is on the organization's do-not-scan list: neither one in the inventory nor one in the newest answer a Sentinel gave for the name. A list that cannot be read holds every host. A person's **Validate now** is refused at once for the same reason.
+- No address the host has now is on the organization's do-not-scan list: neither one in the inventory, from its newest finished scan on, nor one in the newest answer a Sentinel gave for the name. A host that left a listed range is scanned again after the scan that saw it leave. A list that cannot be read holds every host. A person's **Validate now** is refused at once for the same reason.
 - A live Sentinel of the project can run validation checks.
 - When one of these holds a project, the activity log says so once, and the finding page names the reason instead of a validation lane.
 - The checks use the address the host has now, not the one the finding was made on. A host that moved to an address not confirmed yet gets no port check until it is.
@@ -171,7 +188,11 @@ The probe catalog (`cveFeed/probes.py`) is data: an id, the products it helps wi
 
 **Which port, and how often.** A web probe asks the web port its lead was seen on, and its reading is stored for that port. When one report names a product twice, the line that states a version is kept. A full nmap version scan that read a product with no version is not repeated for 14 days (`HIDDEN_RETRY_DAYS`), so the five places of a host go to reads that were never made. Where only a header names an edge, the mail and SSH ports of the host are still probed.
 
-**Parsing.** Versions are read from what a service states and nothing else: `Apache-Coyote/1.1` is a connector's protocol version, not Tomcat's; `Jetty(9.4.51.v20230217)` and every `Name/version` token of an Apache `Server` header are read; a CPE technology (`cpe:/a:apache:http_server:2.4.41`, what Shodan's InternetDB gives bbot) and `Bootstrap:v3.3.7` are normalized to name and version; nmap's `tunnel="ssl"` marks a TLS web service on any port (so port 8444 is asked over HTTPS), its `ssl-cert` output fills the port's TLS facts, and a version that stops being stated (`server_tokens off`) is cleared from the port once two answers at least 20 hours apart leave it out. After the first it stands, marked with the date it was read; after the second it stays as history (`earlier`). nmap's own ranges (`9.6.0 or later`, `3.X - 4.X`) are no version to CVE matching and are shown as ranges.
+**Parsing.** Versions are read from what a service states and nothing else: `Apache-Coyote/1.1` is a connector's protocol version, not Tomcat's; `Jetty(9.4.51.v20230217)` and every `Name/version` token of an Apache `Server` header are read; a CPE technology (`cpe:/a:apache:http_server:2.4.41`, what Shodan's InternetDB gives bbot) and `Bootstrap:v3.3.7` are normalized to name and version; nmap's `tunnel="ssl"` marks a TLS web service on any port (so port 8444 is asked over HTTPS), its `ssl-cert` output fills the port's TLS facts, and a version that stops being stated (`server_tokens off`) is cleared from the port once two answers at least 20 hours apart leave it out. After the first it stands, marked with the date it was read; after the second it stays as history (`earlier`). nmap's own ranges (`9.6.0 or later`, `3.X - 4.X`) and release lines (`2.4` of Apache) are matched as ranges, never as a version: at most 0.5 confidence, and needs validation when only part of the range is affected.
+
+**A version that is no longer shown.** Hiding a version is not a fix. When a product still answers on its port and states no version, `cveFeed/last_versions.py` matches the version read last again: each CVE that affects it stays open as needs validation (`evidence.version_hidden`, confidence 0.4), shown as `1.18.0 (last read 2026-12-16)`, under the same finding key, so a person's work stays with it, also on the next scan's copy of the host. It ends when a version is read again, another product answers on the port, or the CVE's own range no longer covers that version. For a match made from a technology, which names no port, the evidence notes the ports that stated the version (`evidence.ports`).
+
+**Whose build it is.** A `Server` comment names the distribution (`distro.os_of`). Rocky Linux, AlmaLinux, Oracle Linux, Scientific Linux, CloudLinux and the other rebuilds are judged by Red Hat's data, Raspbian and Devuan by Debian's. Amazon Linux and Fedora follow neither, so no tracker speaks for them.
 
 #### Service features of web services
 
@@ -331,14 +352,15 @@ A wrong version is worse than none, so a record leaves a version out and says wh
 - **Another port.** See "Whose answer it is" below.
 - **Another address.** Where a name has several addresses with the port, a read by name reached one of them and does not say which. Each address then shows only what its own port row and its own stored text state.
 - **No port.** A reading that names no port (a technology template, a host-wide OpenVAS product) is listed beside the software of the first web port. It never leads a record and never gives its version.
-- **Old versions.** Stored text keeps the date it was read, however often it is read again (`Port.extra.text_at`). When another product answers on a port, its stored script output, titles and fingerprint go with the old one. A version that nothing repeated for 14 days, while newer answers name the same product without it, becomes `earlier`. A server not read for 14 days while newer answers name another one is left out. The technology a version gave the host goes with it.
+- **Old versions.** Stored text keeps the date it was read, however often it is read again (`Port.extra.text_at`). When another product answers on a port, its stored script output, titles and fingerprint go with the old one. A version that nothing repeated for 14 days, while newer answers name the same product without it, becomes `earlier`. A server or an application not read for 14 days while newer answers name another product is left out, with the runtime and modules of a server that went. An application goes at once when its own version read is answered by something else, or when the page names another application. The port scan's product goes when a later service probe could not repeat it, or its text is 14 days old, and the port answers as another server (`web_identity.retire_older`). The technology a version gave the host goes with it.
+- **Release lines.** `Apache/2.4` names a line and no release. How many numbers a release has is each product's own (`version_spans.RELEASE_PARTS`): `2.4` is a line of Apache, `4.96` a release of Exim. A line is kept as a range (`2.4.x`). A product the table does not know is read as a line only against a CVE whose bound lies inside it (`3.7` against `fixed in 3.7.2`).
 - **Shown text.** The raw answer hides the values of cookies and internal addresses.
 
 ### Web identity read
 
 The port scan asks an address, so a server that chooses its site by name answers it with a default page or a refused handshake. `cveFeed/web_identity.py` asks every web port of a host that counts as a service (at most 50, 443 and 80 first; the ports set aside on an address that accepts everything are not asked) by the host's own name, in SNI and `Host`: two GETs, the front page and `/.cvengine-probe/404`, once a week with the version sources. It is a `version_read` entry, so any Sentinel in service can take it. It reads the `Server` and `X-` headers and the signature of the server's own error page. The raw answer is kept (`web-answer`) even when nothing in it names a product. A page's shape names a product and never a version. A product found this way that has a version source of its own is asked for it in the same pass.
 
-Whose answer it is. Port 80 often sends every visitor to 443. A Sentinel that says `own_port` follows a redirect only inside the scheme, host and port it asked, so its answers belong to that port. One without that word may hand back what 443 said as the answer of port 80. The server then believes an answer only where the web route check, which follows no redirect, saw the port answer for itself with the same `Server` header (`web_answers.placed`). Otherwise it stores no version, and the record says so. A port the route check saw redirect to another port is not asked at all.
+Whose answer it is. Port 80 often sends every visitor to 443. A Sentinel that says `own_port` follows a redirect only inside the scheme, host and port it asked, so its answers belong to that port. One without that word may hand back what 443 said as the answer of port 80. The server then judges page by page (`web_answers.placed_each`). It believes a front page where the web route check, which follows no redirect, saw the port answer for itself with the same `Server` header. It believes any other page only where the port has no other web port to send it to (a TLS port: no other TLS port), or where the shared `Server` header states a release. It also takes the version of an application that the port scan itself named on that port and on no other (`named_there`). Otherwise it stores no version, and the record says so. The Sentinels page marks each Sentinel whose last version read lacked the word. A port the route check saw redirect to another port is not asked at all.
 
 Schedule. Each web port has its own ledger row (`web-identity`, asset `host|base`), so neither the 60 hosts a scan sends version source entries to nor the five probes a host takes hold it back: a scan sends every due port in tasks of 100 reads, side by side, and the work planner lists a host as due as soon as one of its web ports has no read. A port that answers nothing is asked again after a day, then weekly.
 

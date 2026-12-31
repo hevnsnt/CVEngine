@@ -232,6 +232,7 @@ class PreconditionTests(Lab):
     def setUp(self):
         super().setUp()
         self.row = CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy={'summary': 's'})
+        self.finding()  # a precondition decides a match: a CVE no host has is not asked about
         patched = mock.patch.object(precond_author, 'budget_left', return_value=10)
         patched.start()
         self.addCleanup(patched.stop)

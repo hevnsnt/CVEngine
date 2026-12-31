@@ -64,7 +64,9 @@ def hold(rows, now=None):
     because they are KEV matches made from a technology fingerprint older than FRESH_HOURS that nothing has read again since."""
     from cveFeed.models import CVEEntry
     from startScan.models import Technology
-    candidates = [r for r in rows if r.get('source') == 'tech' and r.get('matched_version')]
+    # a range read, or the version a service stated last (``last_versions``), raises nothing: it is kept for validation, and no reading will ever repeat it
+    candidates = [r for r in rows if r.get('source') == 'tech' and r.get('matched_version')
+                  and not any((r.get('evidence') or {}).get(flag) for flag in ('range_read', 'version_hidden'))]
     if not candidates:
         return list(rows), []
     now = now or timezone.now()

@@ -414,10 +414,12 @@ def _vulnerability_entry(v, heat):
     from cveFeed.triage import verdict_text
     t = svc._triage_of(v)
     text = verdict_text(t.verdict if t else None, t)
-    confirmed = bool(t and t.validation_status == 'hit')
+    from cveFeed import proof as rule
+    confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(v)
+    names_cve = bool(v.cve_ids.all())
     proof = _proof(t)
     if v.curl_command:
-        proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': True,
+        proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': not names_cve or rule.finding_shown(v),
                       'when': _stamp(v.discovered_date)[:16], 'summary': ''})
     return {'kind': 'Scanner finding', 'title': clean(v.name, 200), 'subtitle': clean(v.source, 60),
             'host': clean(v.subdomain.name if v.subdomain else (v.target_domain.name if v.target_domain else ''), 200), 'heat': heat,
@@ -634,6 +636,7 @@ def _instance(kind, obj, everywhere):
     tracking. ``obj`` stays on the row (``_obj``) for the write-up; it is dropped before the data leaves ``collect``."""
     from agentapi import services as svc
     from cveFeed import match_policy
+    from cveFeed import proof as rule
     heat = HEAT_NAMES.get(obj.heat_rank, '')
     host = clean(_host_of(kind, obj), 200)
     detail, cvss, kev, exploit, cve_ids, kev_phrase = '', None, False, False, [], ''
@@ -658,7 +661,7 @@ def _instance(kind, obj, everywhere):
         product_key = clean((obj.matched_product or '').strip(), 80)
     elif kind == 'scanner':
         t = svc._triage_of(obj)
-        confirmed = bool(t and t.validation_status == 'hit')
+        confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(obj)
         basis = 'Confirmed' if confirmed else 'Detected'
         base = SCANNER_LEVELS.get(obj.severity, 'info')
         level = rate('scanner', heat, base, confirmed=confirmed)
@@ -689,7 +692,8 @@ def _instance(kind, obj, everywhere):
            'confirmed': confirmed, 'detail': detail, 'cvss': cvss, 'kev': kev, 'exploit': exploit, 'cves': cve_ids, 'product_key': product_key,
            'kev_phrase': kev_phrase, 'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
            # the risk the email and the Situations page give it (``_risk_tiers``), and what breaks ties there: heat, then the raw severity
-           'tier': 0, 'urgency': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
+           'tier': 0, 'urgency': 0, 'heat_n': 0 if kind == 'cve' and match_policy.range_only(obj) else obj.heat_rank or 0,  # a range of releases after every version
+            'sev': getattr(obj, 'sev', None) or 0,
            # a scanner or configuration finding about exactly one CVE joins that CVE's issue when there is one (``_issues``)
            'fold': ('cve', cve_ids[0]) if kind != 'cve' and len(cve_ids) == 1 else None}
     if kind == 'scanner' and not obj.open_status and obj.remediation_status == 'open':
@@ -943,7 +947,7 @@ def _writeup(issue, caps):
         # the generic upgrade line, unless the remediation text already names a fixed release
         named = any(v and v in out['remediation'] for v in entry['fixed_in'])
         out['upgrade'] = '' if named else _upgrade_text(product, entry['fixed_in'])
-        unconfirmed = next((m for m in members if not m['confirmed']), None)
+        unconfirmed = next((m for m in members if m['kind'] == 'cve' and not m['confirmed']), None)  # the guide is one of a CVE match, not of a scanner finding folded in
         if unconfirmed is not None:
             out['confirm'] = _confirm(unconfirmed['_obj']) if unconfirmed is not rep else entry['confirm']
     elif kind == 'scanner':

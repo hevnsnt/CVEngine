@@ -233,12 +233,13 @@ class ErrorPageMirrorTests(SimpleTestCase):
         body = '<hr>\n<address>Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips mod_fcgid/2.3.9 PHP/7.4.33 Server at www.example.com Port 443</address>\n'
         got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': body, 'title': '', 'headers': {}}]) if o['kind'] == 'version']
         self.assertEqual(got, [('Apache HTTP Server', '2.4.6'), ('OpenSSL', '1.0.2k'), ('PHP', '7.4.33')])
-        got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': '<h3>JBoss Web/7.0.13.Final</h3>', 'title': '', 'headers': {}}])]
+        got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': '<HR size="1" noshade="noshade"><h3>JBoss Web/7.0.13.Final</h3>', 'title': '', 'headers': {}}])]
         self.assertEqual(got, [('JBoss Web', '7.0.13')])
 
     # the rules the server reads more strictly than a Sentinel built before the same anchors: an article with the words gave a version. What such a Sentinel
     # reports by its old rule is dropped where nothing else names the product (probes.own_observations)
-    ANCHORED = {'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:spring-whitelabel', 'body:next-404'}
+    ANCHORED = {'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:spring-whitelabel', 'body:next-404', 'body:nginx-error-page',
+                'body:openresty-error-page', 'body:jbossweb-error-page', 'title:iis-detailed-error'}
 
     def test_the_server_and_sentinel_tables_agree(self):
         from cvengine_scanner.probes import version_probes
