@@ -700,7 +700,7 @@ def plan_routes(h, ev):
 def plan_secrets(h, ev):
     if not h.web:
         return 'no web service'
-    return _targetable(h) or _one(h, ev, ('secrets-scan',))
+    return _targetable(h) or _one(h, ev, ('secrets-scan', 'secrets-scan-failed'))
 
 
 def plan_probes(h, ev):
@@ -984,7 +984,7 @@ CHECKS = (
     Check('nuclei-cve', 'CVE template tests', plan_nuclei_cve, kinds=('nuclei-cve',)),
     Check('waf', 'WAF fingerprint', plan_waf, kinds=('wafw00f',), stages=('wafw00f',)),
     Check('web-routes', 'Web route auth check', plan_routes, kinds=('route-auth',), stages=('route_auth_scan',)),
-    Check('secrets-scan', 'Secrets scan (Kingfisher, in a scanner)', plan_secrets, kinds=('secrets-scan',), stages=('secrets_scan',)),
+    Check('secrets-scan', 'Secrets scan (Kingfisher, in a scanner)', plan_secrets, kinds=('secrets-scan', 'secrets-scan-failed'), stages=('secrets_scan',)),
     Check('version-probes', 'Version and identity probes', plan_probes, kinds=('probe',), stages=('version_probes',)),
     Check('wp-detect', 'WordPress detection probe', plan_wp_probe, kinds=('wp-probe',)),
     Check('wpscan', 'WordPress scan (quick pass)', plan_wpscan, kinds=('wpscan', 'wpscan-partial', 'wpscan-redirected', 'wpscan-not-scannable'), stages=('wpscan',)),

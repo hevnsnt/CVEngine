@@ -134,7 +134,11 @@ def ask(ip, project, ports):
         # ``scanned`` None: a port this small run does not list is not closed by it, the sweeps decide that
         records.append({'ip': ip.address, 'os_guess': '', 'ports': rows, 'service_probe': True, 'timedout': gave_up, 'scanned': None})
     if heard:
-        port_inventory.persist_inventory(records, org_id=ip.org_id)
+        try:
+            port_inventory.persist_inventory(records, org_id=ip.org_id)
+        except Exception:  # noqa: BLE001 - this address's answer could not be stored: its own try, asked again later, and the run goes on with the next address
+            logger.exception('the answer about %d port(s) of %s could not be stored', len(heard), ip.address)
+            heard = set()
     _try_again_later(ip, wanted - heard)
     return heard
 

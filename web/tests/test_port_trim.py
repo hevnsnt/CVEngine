@@ -14,8 +14,17 @@ class PortTrimTests(TestCase):
     def ip(self, address, numbers, **kw):
         ip = IpAddress.objects.create(address=address)
         for n in numbers:
-            ip.ports.add(Port.objects.create(number=n, state=kw.get('state', 'open'), protocol=kw.get('protocol', 'tcp')))
+            ip.ports.add(Port.objects.create(number=n, state=kw.get('state', 'open'), protocol=kw.get('protocol', 'tcp'), service_name=kw.get('name', 'tcpwrapped')))
         return ip
+
+    def test_ports_nobody_asked_are_not_cut(self):
+        """They may be services. Only a list longer than port discovery itself stores (``MAX_OPEN_PER_IP``) is no result, and is cut as before."""
+        from cveFeed.port_stage import MAX_OPEN_PER_IP
+        kept, cut = self.ip('192.0.2.20', range(1, MAX_OPEN_PER_IP + 1), name=''), self.ip('192.0.2.21', range(1, MAX_OPEN_PER_IP + 2), name='')
+        mixed = self.ip('192.0.2.22', range(1, 121), name='')
+        mixed.ports.add(*[Port.objects.create(number=n, state='open', protocol='tcp', service_name='tcpwrapped') for n in range(200, 260)])
+        port_trim.trim(apply=True)
+        self.assertEqual((len(ports_of(kept)), len(ports_of(cut)), ports_of(mixed)), (MAX_OPEN_PER_IP, 100, list(range(1, 121))))
 
     def test_a_flooded_address_keeps_its_lowest_hundred_open_ports(self):
         flooded = self.ip('192.0.2.1', range(1, 701))

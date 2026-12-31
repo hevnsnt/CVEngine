@@ -5,8 +5,8 @@ A Sentinel's full-port report is cut to ``TARPIT_PORTS`` open ports for an addre
 stored before the cut (or by a path that did not apply it) stayed whole: on the production VPS 45 addresses, mostly cloud load balancers, held 605,829 of
 the 612,846 stored ports, 65,535 rows each. Every task that read a host pointing at one of them loaded all of its rows into Python: the work planner's
 census alone grew a worker by 1.3 GB per run and the lanes sat at the container's memory ceiling (11/10). This keeps every proven service of
-such an address (``port_flood.proven``), then the ports nobody asked yet, then its lowest other open TCP ports, ``TARPIT_PORTS`` in all, and removes the
-rest. The finding still stands (it fires from ``THRESHOLD`` ports).
+such an address (``port_flood.proven``) and the ports nobody asked yet, then its lowest other open TCP ports, ``TARPIT_PORTS`` in all, and removes the
+rest (``surplus_ids``). The finding still stands (it fires from ``THRESHOLD`` ports).
 
 ``settle`` stores what ``port_flood.sort_ports`` decides: the ports of an address that accepts everything that were asked and said nothing go to state
 ``unproven`` (and back to ``open`` when something is read or the address stops accepting everything). The port writers call it for the addresses a report
@@ -59,8 +59,10 @@ def flooded_ips(keep=None):
 
 
 def surplus_ids(ip_id, keep=None):
-    """The ids of the open TCP ports of address ``ip_id`` beyond ``keep``: its proven services all stay, then the ports nobody asked yet (they may be
-    services), then the ones that were asked and said nothing, each by number, then id."""
+    """The ids of the open TCP ports of address ``ip_id`` beyond ``keep``: its proven services stay, and so do the ports nobody asked yet (they may be
+    services). Of the ones that were asked and said nothing the lowest stay, up to ``keep`` ports in all. More than ``MAX_OPEN_PER_IP`` ports nobody asked
+    are no result, as for port discovery, which stores none of such a list: then the ports nobody asked are cut to ``keep`` too."""
+    from cveFeed.port_stage import MAX_OPEN_PER_IP
     from cveFeed.port_flood import asked, proven
     from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, Port
     keep = keep_count() if keep is None else keep
@@ -71,7 +73,10 @@ def surplus_ids(ip_id, keep=None):
             services += 1
         else:
             (silent if asked(port) else waiting).append(port.pk)
-    return (waiting + silent)[max(0, keep - services):]
+    room = max(0, keep - services)
+    if len(waiting) > MAX_OPEN_PER_IP:
+        return (waiting + silent)[room:]
+    return silent[max(0, room - len(waiting)):]
 
 
 def trim(apply=False, keep=None):
@@ -122,15 +127,32 @@ def settle(ip_ids=None, apply=True):
     the module text for what that is, and what never closes). ``apply`` False rolls each chunk back (a dry run). Idempotent. Returns ``{'addresses',
     'unproven', 'services', 'set_aside', 'restored', 'kept', 'closed'}``: the addresses that accept everything, their unproven ports and services, the
     rows whose state changed, the ports found to be services by evidence stored apart from their row, and the findings closed."""
-    ids = candidates() if ip_ids is None else sorted(set(ip_ids))
+    ids = _loops_off(candidates) if ip_ids is None else sorted(set(ip_ids))
     out = dict.fromkeys(OUTCOME, 0)
     for start in range(0, len(ids), SETTLE_CHUNK):
+        chunk = ids[start:start + SETTLE_CHUNK]
         with transaction.atomic():
-            for key, n in _settle_chunk(ids[start:start + SETTLE_CHUNK]).items():
+            for key, n in (_loops_off(lambda chunk=chunk: _settle_chunk(chunk)) if ip_ids is None else _settle_chunk(chunk)).items():
                 out[key] += n
             if not apply:
                 transaction.set_rollback(True)
     return out
+
+
+def _loops_off(read):
+    """``read()`` with the database's nested loop joins switched off, for a settle of the whole inventory. When the port table was analyzed while a large
+    import was not committed yet, the planner expects one row where there are hundreds of thousands and joins them one by one: the settle of 87,101 ports took
+    over 90 seconds, and 6 this way. A settle of a few addresses keeps them: there a loop over an index is the right join."""
+    from django.db import connection
+    if connection.vendor != 'postgresql':
+        return read()
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting('enable_nestloop')")
+        (before,) = cursor.fetchone()
+        cursor.execute('SET LOCAL enable_nestloop = off')
+        result = read()
+        cursor.execute("SELECT set_config('enable_nestloop', %s, true)", [before])  # an outer transaction goes on with what it had
+        return result
 
 
 def _settle_chunk(ip_ids):

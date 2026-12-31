@@ -14,9 +14,9 @@ reply (a product, ``method`` ``probed``). A port nmap named from its port table 
 on every port and closes it says nothing on 21 or 513, and nmap still calls those ports ftp and login. A banner that is not the protocol's
 greeting (an HTTP error page a CDN edge sends on every port, nmap's unrecognized-service fingerprint ``SF-Port...``) proves nothing either.
 
-An address that answers for everything is not trusted (``responders``): one with ``port_flood.THRESHOLD`` or more open TCP ports (the
-many-port note), one with ``ACCEPT_ALL_PORTS`` or more open ports that sent nothing and that nmap could not name, and one where the same
-service answers on ``REPEAT_PORTS`` or more ports (a firewall or tarpit that answers as FTP on random ports). There a finding needs the
+An address that answers for everything is not trusted (``responders``): one that accepts everything by the shared rule (``port_flood.sort_ports``: only
+ports that a service probe asked and that said nothing count, never a port nobody asked yet), and one where the same service answers on ``REPEAT_PORTS``
+or more ports (a firewall or tarpit that answers as FTP on random ports). There a finding needs the
 protocol's own greeting on the service's own port (``HOME_PORTS``): a fingerprint is not enough, because such devices imitate one. An open
 finding the check no longer raises for one of these reasons closes with that reason in plain words (``findings_for``'s ``notes``). FTP is not reported when the scan read its certificate
 (nmap's ``ssl-cert`` script negotiates AUTH TLS on an FTP port): that proves the server offers TLS, not that it insists on it, so the
@@ -55,9 +55,6 @@ R_NAMES = ('exec', 'login', 'shell', 'rexec', 'rlogin', 'rsh')
 SERVICE_NAMES = ('telnet', 'ftp') + R_NAMES
 ENCRYPTED_NAMES = ('telnets', 'ftps', 'ftps-data', 'tcpwrapped')
 SEEN_NUMBERS = (21, 23) + R_PORTS  # the ports a candidate is looked for on, besides the service names above
-# open TCP ports with no greeting and no product on one address from which it is taken to accept every connection (a top-1000 nmap scan of
-# a normal host shows a handful of open ports; of a front end that accepts everything, nearly all of them)
-ACCEPT_ALL_PORTS = 25
 REPEAT_PORTS = 5  # ports of one address on which the same cleartext service answers, from which the address is taken to imitate it
 HOME_PORTS = {'cleartext_telnet': (23,), 'cleartext_ftp': (21,), 'cleartext_rservices': R_PORTS}  # the only ports trusted on a responder
 _ESC = r'(?:\\x|\\X|\\)'  # nmap writes a raw byte in a banner as \xNN (or \0)
@@ -158,7 +155,7 @@ VERIFIED_WORDS = {'banner': 'the service answered with its own {what} greeting',
 def _untrusted_reason(check, why):
     what = CHECKS[check][0]
     if why.startswith('flood'):
-        return (f'Closed automatically: this address answers on every port ({why.split(":", 1)[1]} open), so an open port here is not trusted, '
+        return (f'Closed automatically: this address answers on every port ({why.split(":", 1)[1]} ports were asked and said nothing), so an open port here is not trusted, '
                 f'and no {what} greeting was read on its own port.')
     if why.startswith('repeat'):
         return (f'Closed automatically: this address answers as {what} on {why.split(":", 1)[1]} ports, which a real server does not do, so these '
@@ -282,20 +279,14 @@ def service_findings(domain, hosts=None, notes=None):
 
 
 def _responders(ip_ids, rows=()):
-    """``{address: why}`` of the addresses among ``ip_ids`` that answer for everything (see the module text): ``flood:<n>`` for one with the
-    many-port note's count of open TCP ports or more, ``flood:many`` for one that accepts every connection silently (``_accepting_everything``),
-    ``repeat:<n>`` for one where the same cleartext service answers on ``REPEAT_PORTS`` or more of the ports in ``rows`` (their prefetched ports)."""
-    from django.db.models import Count, Q
-
-    from cveFeed.port_flood import THRESHOLD
-    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress
-    out = {}
-    if ip_ids:
-        crowded = (IpAddress.objects.filter(pk__in=sorted(ip_ids))
-                   .annotate(n=Count('ports', filter=Q(ports__state__in=LISTENING_STATES, ports__protocol__in=TCP_PROTOCOLS))).filter(n__gte=THRESHOLD))
-        out = {address: f'flood:{n}' for address, n in crowded.values_list('address', 'n')}
-        for address in _accepting_everything(ip_ids) - set(out):
-            out[address] = 'flood:many'
+    """``{address: why}`` of the addresses among ``ip_ids`` that answer for everything (see the module text): ``flood:<n>`` for one that accepts every
+    connection by the shared rule (``port_flood.accepting``; ``n`` is how many of its ports were asked and said nothing), and ``repeat:<n>`` for one
+    where the same cleartext service answers on ``REPEAT_PORTS`` or more of the ports in ``rows`` (their prefetched ports). A port nobody asked yet says
+    nothing about its address."""
+    from cveFeed import port_flood
+    from startScan.models import IpAddress
+    found = port_flood.accepting(ip_ids)
+    out = {address: f'flood:{found[pk]["aside"]}' for pk, address in IpAddress.objects.filter(pk__in=sorted(found)).values_list('pk', 'address')} if found else {}
     for sub in rows:
         for ip in sub.ip_addresses.all():
             if ip.address in out:
@@ -309,19 +300,6 @@ def _responders(ip_ids, rows=()):
             if worst >= REPEAT_PORTS:
                 out[ip.address] = f'repeat:{worst}'
     return out
-
-
-def _accepting_everything(ip_ids):
-    """The addresses among ``ip_ids`` with ``ACCEPT_ALL_PORTS`` or more open TCP ports that sent no greeting and that nmap could not name a
-    product for: the control ports that show the address accepts a connection on any port."""
-    from django.db.models import Count, Q
-
-    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress
-    if not ip_ids:
-        return set()
-    silent = Q(ports__state__in=LISTENING_STATES, ports__protocol__in=TCP_PROTOCOLS, ports__banner='', ports__product='')
-    rows = IpAddress.objects.filter(pk__in=ip_ids).annotate(silent=Count('ports', filter=silent)).filter(silent__gte=ACCEPT_ALL_PORTS)
-    return set(rows.values_list('address', flat=True))
 
 
 def _has_https(sub, routes):
