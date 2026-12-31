@@ -390,6 +390,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2022-25149 | It adds a visit to the statistics of the site. |
 | CVE-2022-25226 | It opens a session on an affected server without a sign-in. Not certain, so it is held. |
 | CVE-2022-25369 | It creates an administrator account. |
+| CVE-2022-2552 | It opens the first step of the installer of a site copy, which can write files of its own. Not certain, so it is held. |
 | CVE-2022-26138 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2022-26352 | It uploads a JSP file to the server. |
 | CVE-2022-27593 | It asks the storage server to combine files, which may write one. Not certain, so it is held. |
