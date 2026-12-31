@@ -382,7 +382,8 @@ def match_rows(sub, found):
                 'cve_entry_id': cve.id, 'subdomain_id': sub.id, 'source': SOURCE, 'matched_product': _product(port), 'matched_version': '',
                 'version_in_range': True, 'confidence': 0.95, 'scan_history_id': sub.scan_history_id, 'distro_status': 'no_data',
                 'distro_fixed_version': '',
-                'evidence': {'source': 'testssl.sh', 'test': test_id, 'port': port, 'result': str(evidence.get('finding') or '')[:300],
+                'evidence': {'source': 'testssl.sh', 'test': test_id, 'port': port, **({'ip': evidence['ip']} if evidence.get('ip') else {}),
+                             'result': str(evidence.get('finding') or '')[:300],
                              'tested_at': seen.isoformat()}})
     return rows
 
@@ -391,7 +392,7 @@ def run_for_host(sub):
     """Make the CVE matches of ``sub`` agree with the stored TLS observations: record what is proven, close what a later test cleared.
     Never fatal: a failure leaves the observations for the next pass. Returns the number of matches recorded."""
     from cveFeed import correlation
-    from cveFeed.models import CVEMatch
+    from cveFeed.models import CVEMatch, sole_address
     try:
         found = sightings(sub.target_domain.project_id, sub.name)
         rows = match_rows(sub, found)
@@ -399,7 +400,8 @@ def run_for_host(sub):
         now = timezone.now()
         for row in rows:
             CVEMatch.objects.filter(subdomain_id=sub.id, cve_entry_id=row['cve_entry_id'], source=SOURCE, matched_product=row['matched_product']).update(
-                template_result='vulnerable', template_id=('testssl:' + row['evidence']['test'])[:128], template_tested_at=now)
+                template_result='vulnerable', template_id=('testssl:' + row['evidence']['test'])[:128], template_tested_at=now,
+                template_address=row['evidence'].get('ip') or sole_address(sub))
         cleared = {_product(port) for port, _test, outcome, _ev, _seen in found if outcome == 'absent'} - {r['matched_product'] for r in rows}
         _close_cleared(sub, cleared)
         return len(rows)

@@ -1013,7 +1013,7 @@ class TemplateOutcomeFeedTests(ValidationBase):
 	def test_auto_fire_template_tests_feed_the_validation_record(self):
 		m = self.match()
 		(row,) = self.rows()
-		outcomes = [{'host': 'www.v.test', 'vulnerable': True, 'output': '{}', 'hit': hit()}]
+		outcomes = [{'host': 'www.v.test', 'vulnerable': True, 'output': '{}', 'hit': hit(), 'template_evidence': templategen.BEHAVIOR_EVIDENCE}]
 		with mock.patch('cveFeed.validation.resolve_template', return_value=('/t/cve-2099-1.yaml', '')), \
 				mock.patch.object(templategen, '_test_chunk', return_value=outcomes):
 			templategen.run_cve_tests(self.cve, ['www.v.test'], project=self.project.id)

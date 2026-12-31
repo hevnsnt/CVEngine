@@ -367,7 +367,8 @@ def match_basis(m):
     """``(basis sentence, confirmed)`` of a CVE match: what the finding rests on, as the report and the CSV say it."""
     from agentapi import services as svc
     t = svc._triage_of(m)
-    confirmed = m.template_result == 'vulnerable' or bool(t and t.validation_status == 'hit')
+    from cveFeed import proof
+    confirmed = proof.flagged(m, t) and proof.facet_of(m) == 'proven'  # what a check wrote counts only while it shows the flaw on this host
     return ('Confirmed: a check on the host reproduced it' if confirmed else
             'Reported by the host itself (its own inventory)' if m.source == 'host' else
             'Version-based: the detected version is inside the advisory range; not reproduced'), confirmed

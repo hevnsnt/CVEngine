@@ -496,16 +496,17 @@ class TemplateHitTests(Fixture):
         self.assertEqual(send.call_count, 1)
         self.assertIn('template test confirmed 1 vulnerable host', send.call_args.args[0])
 
-    def test_the_real_user_agent_xss_template_stays_a_confirmed_hit(self):
-        # nuclei-templates CVE-2017-4011: a plain GET of / whose User-Agent carries the payload; the review found it filed as a version check
+    def test_the_real_user_agent_xss_template_is_no_version_check_and_no_proof(self):
+        # nuclei-templates CVE-2017-4011: a plain GET of / whose User-Agent carries the payload. It is no version read, and nobody has judged that only the
+        # flaw gives its answer (cveFeed.template_proof), so its hit is recorded and proves nothing
         hit = {'template-id': 'CVE-2017-4011', 'host': f'https://{HOST}', 'matched-at': f'https://{HOST}', 'matcher-status': True, 'type': 'http',
                'request': "GET / HTTP/1.1\r\nUser-Agent: Mozilla/5.0 ... Firefox/40.1';alert(/XSS/);//",
                'response': "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nvar ua='Mozilla/5.0 ... Firefox/40.1';alert(/XSS/);//"}
         result, send = self.run_test(fixture('CVE-2017-4011.yaml'), hit)
         match = CVEMatch.objects.get(pk=self.match.pk)
-        self.assertEqual((match.template_result, self.heat()), ('vulnerable', FIRE))
-        self.assertEqual(Vulnerability.objects.filter(source='nuclei-cve').count(), 1)
-        self.assertEqual((result['vulnerable'], send.call_count), ([HOST], 1))
+        self.assertEqual((match.template_result, self.heat()), ('presence', SMOKE))
+        self.assertEqual(Vulnerability.objects.filter(source='nuclei-cve').count(), 0)
+        self.assertEqual((result['vulnerable'], send.call_count), ([], 0))  # no page is sent
 
     def test_another_testers_confirmation_survives_a_version_hit_and_a_miss(self):
         CVEMatch.objects.filter(pk=self.match.pk).update(template_result='vulnerable', template_id='openvas:1.3.6.1.4.1.25623.1.0.117251')

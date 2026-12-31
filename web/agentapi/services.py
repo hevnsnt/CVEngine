@@ -4498,8 +4498,9 @@ def _matches_qs(project, current_ids=None, counting=False):
         latest_scan_q('subdomain__') if current_ids is None else Q(subdomain__id__in_array=_id_array(current_ids)))
     if counting:
         return qs
+    from cveFeed import proof
     qs = qs.select_related('cve_entry', 'subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee') \
-        .annotate(comment_count=_comment_count_annotation('match'), **_agent_task_annotations()).order_by('-confidence', '-id')
+        .annotate(comment_count=_comment_count_annotation('match'), proof_facet=proof.facet_expr(), **_agent_task_annotations()).order_by('-confidence', '-id')
     # the host's target joined in either case: a list row reads its project (``_finding_row``) and must not ask for it row by row
     return qs.select_related('subdomain__target_domain__project') if _is_all(project) else qs.select_related('subdomain__target_domain')
 
@@ -4716,7 +4717,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     diff = _diff_param(params)
     if diff != 'all':
         wanted = 'cve'  # the diff state is a CVE match's (cveFeed.finding_diff); a scanner or hygiene finding has none
-    from cveFeed import counts as counts_lib
+    from cveFeed import counts as counts_lib, proof
     from cveFeed.closure import CLOSED
     status = params.get('status') or 'actionable'
     if status not in FINDING_STATUS_FACETS:
@@ -4739,7 +4740,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         # the host filter reads the current hosts it names first (``_current_named_ids``): the same rows, without the per-row plan a name filter caused
         named = _current_named_ids(project, params['host']) if params.get('host') and current_ids is None else current_ids
         qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting)) \
-            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at'), 'proven': _proven_rank()}))
+            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at'), 'proven': _proven_rank(), 'proof_facet': proof.facet_expr()}))
         if proof_q is not None:
             qs = qs.filter(proof_q)
         if diff in ('new', 'changed', 'unchanged'):
@@ -4749,7 +4750,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if key:
             qs = qs.filter(finding_key=key)
         if status == 'actionable':
-            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('match'))
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED) \
+                .exclude(counts_lib.held_q('match') & Q(cve_entry__kev=False))  # a known exploited CVE is never only in the review queue
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
         elif status == 'review':
             qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).filter(counts_lib.held_q('match'))
@@ -4767,7 +4769,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         else:
             qs = qs.select_related('subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee',
                                    'target_domain__project' if everywhere else 'target_domain') \
-                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'), proven=Value(0, output_field=IntegerField()),
+                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'), proven=proof.scanner_rank_expr(),
                           comment_count=_comment_count_annotation('vulnerability'))
         if status == 'actionable':
             qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('vulnerability'))
@@ -6520,8 +6522,25 @@ def _automatic_plan(kind, obj, t):
             lane, out['why'] = '', 'only Fire and Smoke matches are validated automatically on this server'
     elif not lane and out['check']:
         out['why'] = 'only open Fire and Smoke findings are checked automatically'
+    host = getattr(getattr(obj, 'subdomain', None), 'name', '') or t.host
+    if lane and host and t.project_id:
+        held = _held_reason(t.project_id, host)
+        if held:  # nothing is queued for it: never shown in a lane as if it were being worked
+            lane, out['why'] = '', f'automatic validation is held: {held}'
     out['lane'] = lane
     return out
+
+
+def _held_reason(project_id, host):
+    """Why no validation is queued for ``host`` by itself (``cveFeed.validation_gate``), in words, or ''. '' too when it cannot be read: never a failed page."""
+    from cveFeed import validation_gate
+    try:
+        reason = validation_gate.refusals(project_id, [host]).get(host) or ('' if validation_gate.scanner_ready(project_id) else validation_gate.NO_SCANNER)
+        return validation_gate.HELD_TEXT[reason] if reason else ''
+    except Exception:  # noqa: BLE001 - a hint on the page
+        import logging
+        logging.getLogger(__name__).warning('could not read whether validation of %s is held', host, exc_info=True)
+        return ''
 
 
 MAX_COMMENT_LENGTH = 4000

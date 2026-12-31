@@ -662,7 +662,8 @@ def _assessment(match, family, key, package):
     if match.source == 'tech' and ev.get('version_source') == 'body':
         return ('library_file', NOT_CONFIRMED, 'The version was read from the library file the page loads, so the version is certain; whether '
                                                'the page uses the affected function is not. Not confirmed: nothing tested for the flaw itself.')
-    template_note = ' A version check read the same version on the host again.' if match.template_result == 'version_only' else ''
+    template_note = ' A version check read the same version on the host again.' if match.template_result == 'version_only' else \
+        ' A check matched too, and a patched host can give the same answer.' if match.template_result == 'presence' else ''
     backport = _backport_words(family, key)
     return ('version_only', NOT_CONFIRMED, f'This is based only on {where}.{template_note} ' + (backport + ' ' if backport else '')
             + 'Not confirmed: cvENGINE did not test for the flaw itself.')

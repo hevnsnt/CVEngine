@@ -82,7 +82,8 @@ class Fixture:
         return CVEMatch.objects.get(pk=match.pk)
 
     def kept(self):
-        return (self.vulnerable_build, self.origin_product, self.edge_template_hit, self.version_only, self.worked, self.assigned, self.ai_real,
+        # a check that missed rules nothing out: those two stay open as well
+        return (self.no_match, self.validated_clean, self.vulnerable_build, self.origin_product, self.edge_template_hit, self.version_only, self.worked, self.assigned, self.ai_real,
                 self.commented)
 
 
@@ -93,16 +94,14 @@ class SweepTests(Fixture, TestCase):
 
     def test_a_dry_run_counts_each_rule_and_writes_nothing(self):
         out = fp_rules.sweep()
-        self.assertEqual(out, {'distro_backport': 1, 'cdn_edge': 1, 'not_reproduced': 2, 'reopened': 0, 'matches': 10})
+        self.assertEqual(out, {'distro_backport': 1, 'cdn_edge': 1, 'not_reproduced': 0, 'reopened': 0, 'matches': 10})
         self.assertFalse(CVEMatch.objects.filter(remediation_status='false_positive').exists())
 
     def test_apply_closes_each_rule_with_its_reason_in_history_and_leaves_everything_else(self):
         out = fp_rules.sweep(apply_changes=True)
-        self.assertEqual((out['distro_backport'], out['cdn_edge'], out['not_reproduced']), (1, 1, 2))
+        self.assertEqual((out['distro_backport'], out['cdn_edge'], out['not_reproduced']), (1, 1, 0))
         for match, rule, words in ((self.patched, 'distro_backport', 'The ubuntu security tracker lists the fix 1:8.9p1-3ubuntu0.10'),
-                                   (self.edge_banner, 'cdn_edge', 'answers through Cloudflare'),
-                                   (self.no_match, 'not_reproduced', 'the CVE template CVE-2026-90003'),
-                                   (self.validated_clean, 'not_reproduced', 'a validation check')):
+                                   (self.edge_banner, 'cdn_edge', 'answers through Cloudflare')):
             row = self.state(match)
             self.assertEqual((row.remediation_status, row.remediation_by_id), ('false_positive', None))
             self.assertTrue(row.remediation_note.startswith(fp_rules.PREFIX[rule]), row.remediation_note)
@@ -116,12 +115,13 @@ class SweepTests(Fixture, TestCase):
             self.assertEqual(self.state(match).remediation_status, match.remediation_status, match.matched_product)
         again = fp_rules.sweep(apply_changes=True)  # read again, and nothing moves: idempotent
         self.assertEqual(sum(again[k] for k in ('distro_backport', 'cdn_edge', 'not_reproduced', 'reopened')), 0)
-        self.assertEqual(FindingAuditEvent.objects.filter(after__by='fp_rule').count(), 4)
+        self.assertEqual(FindingAuditEvent.objects.filter(after__by='fp_rule').count(), 2)
 
     def test_a_closure_reopens_by_itself_when_its_rule_stops_holding(self):
         fp_rules.sweep(apply_changes=True)
         CVEMatch.objects.filter(pk=self.patched.pk).update(distro_status='vulnerable')  # the tracker now lists the build as affected
-        Triage.objects.filter(match=self.validated_clean).update(validation_status='none')  # the evidence changed: the check is due again
+        # what an older release closed because one check missed opens again: no rule closes a match on a miss
+        CVEMatch.objects.filter(pk=self.validated_clean.pk).update(remediation_status='false_positive', remediation_note=fp_rules.PREFIX['not_reproduced'] + ' x')
         out = fp_rules.sweep(apply_changes=True)
         self.assertEqual(out['reopened'], 2)
         for match in (self.patched, self.validated_clean):
@@ -130,7 +130,7 @@ class SweepTests(Fixture, TestCase):
             self.assertTrue(row.remediation_note.startswith('Reopened automatically:'))
             self.assertIn('Closed automatically:', row.remediation_note)  # the closure stays in the note's history
         self.assertEqual(FindingAuditEvent.objects.filter(after__by='fp_rule', after__status='open').count(), 2)
-        self.assertEqual(self.state(self.no_match).remediation_status, 'false_positive')
+        self.assertEqual(self.state(self.edge_banner).remediation_status, 'false_positive')
 
     def test_a_person_reopens_a_closure_and_no_rule_closes_it_again(self):
         from agentapi import services
@@ -144,10 +144,10 @@ class SweepTests(Fixture, TestCase):
         from agentapi import services
         fp_rules.sweep(apply_changes=True)
         listed = set(services._finding_sources(self.project, {'type': 'cve'})['cve'].values_list('pk', flat=True))
-        self.assertFalse(listed & {self.patched.pk, self.edge_banner.pk, self.no_match.pk, self.validated_clean.pk})
-        self.assertIn(self.version_only.pk, listed)
+        self.assertFalse(listed & {self.patched.pk, self.edge_banner.pk})
+        self.assertLessEqual({self.version_only.pk, self.no_match.pk, self.validated_clean.pk}, listed)
         closed = set(services._finding_sources(self.project, {'type': 'cve', 'status': 'false_positive'})['cve'].values_list('pk', flat=True))
-        self.assertEqual(closed, {self.patched.pk, self.edge_banner.pk, self.no_match.pk, self.validated_clean.pk})
+        self.assertEqual(closed, {self.patched.pk, self.edge_banner.pk})
 
     def test_it_runs_once_after_the_update_and_by_hand(self):
         names = upgrade_backfills.BACKFILLS
@@ -155,11 +155,11 @@ class SweepTests(Fixture, TestCase):
         self.assertLess(names.index('close_known_false_positives'), names.index('rerate_findings'))
         out = StringIO()
         call_command('close_known_false_positives', stdout=out)
-        self.assertIn('Dry run: 4 of 10 CVE matches would close (fixed by distribution backport 1, banner came from the CDN edge 1, '
-                      'not reproduced 2), 0 would reopen.', out.getvalue())
+        self.assertIn('Dry run: 2 of 10 CVE matches would close (fixed by distribution backport 1, banner came from the CDN edge 1), '
+                      '0 would reopen.', out.getvalue())
         out = StringIO()
         call_command('close_known_false_positives', apply=True, stdout=out)
-        self.assertIn('Applied: 4 of 10', out.getvalue())
+        self.assertIn('Applied: 2 of 10', out.getvalue())
 
 
 class WhereEvidenceChangesTests(Fixture, TestCase):
@@ -180,23 +180,27 @@ class WhereEvidenceChangesTests(Fixture, TestCase):
             callback()
         self.assertEqual(fp_rules.closed_by(self.state(match)), 'distro_backport')
 
-    def test_a_validation_that_did_not_reproduce_it_closes_a_version_only_match(self):
+    def test_a_validation_that_did_not_reproduce_it_closes_nothing(self):
         from cveFeed import validation
         match = self.match(product='Jenkins', version='2.1')
         row = Triage.objects.create(project=self.project, domain=self.domain, host=self.plain.name, kind='cve_match', match=match, status='triaged')
         check = {'kind': 'nuclei_template', 'label': 'template', 'display': 'nuclei', 'target': self.plain.name, 'params': {}}
         with self.captureOnCommitCallbacks(execute=True):
             validation.apply_validation(row, check, {'status': 'no_match', 'summary': 'not vulnerable'})
-        self.assertEqual(fp_rules.closed_by(self.state(match)), 'not_reproduced')
+        self.assertEqual(self.state(match).remediation_status, 'open')
 
-    def test_a_template_outcome_closes_and_a_later_hit_reopens(self):
+    def test_a_template_miss_closes_nothing_and_what_one_closed_before_opens_again(self):
         from cveFeed import templategen
         match = self.match(product='Jenkins', version='2.1')
         with self.captureOnCommitCallbacks(execute=True):
             templategen.record_outcomes(match.cve_entry, [{'host': self.plain.name, 'vulnerable': False}], project=self.project.pk, template_id='t1')
-        self.assertEqual(fp_rules.closed_by(self.state(match)), 'not_reproduced')
-        CVEMatch.objects.filter(pk=match.pk).update(template_result='vulnerable')
-        self.assertEqual(fp_rules.apply_ids([match.pk])['reopened'], 1)
+        self.assertEqual((self.state(match).template_result, self.state(match).remediation_status), ('no_match', 'open'))
+        CVEMatch.objects.filter(pk=match.pk).update(remediation_status='false_positive', remediation_note=fp_rules.PREFIX['not_reproduced'] + ' as 1.5.4 wrote it')
+        out = StringIO()
+        call_command('reopen_missed_checks', stdout=out)
+        self.assertIn('would open 1 match', out.getvalue())
+        self.assertEqual(self.state(match).remediation_status, 'false_positive')
+        call_command('reopen_missed_checks', apply=True, stdout=out)
         self.assertEqual(self.state(match).remediation_status, 'open')
 
 

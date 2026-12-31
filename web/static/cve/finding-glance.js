@@ -358,7 +358,7 @@ function threatLine(d) {
 // Everything underneath still folds away; this is the part a person reads to believe it. Nothing is drawn for a finding no check reproduced.
 function proofCard(d) {
   const proof = proofOf(d.validation);
-  if (!proof) return null;
+  if (!proof || (d.proof && d.proof.state !== "proven")) return null; // a hit that shows no flaw, or on an address the host left: decisionCard says so
   const card = el("section", "gl-card gl-proof");
   card.append(el("h3", "gl-h", "Proven on this host"));
   const line = el("p", "gl-proof-line");

@@ -218,6 +218,8 @@ class RecordOutcomesTests(TestCase):
 			CVEMatch.objects.create(cve_entry=self.cve, subdomain=sub, matched_product='nginx', confidence=0.9)
 
 	def _run(self, outcomes, project=None):
+		# as a check that is known to show the flaw reports a hit (cveFeed.template_proof)
+		outcomes = [{'template_evidence': templategen.BEHAVIOR_EVIDENCE, **o} if o['vulnerable'] else o for o in outcomes]
 		with mock.patch('cveFeed.validation.resolve_template', return_value=('/t/cve-2099-5.yaml', '')), \
 				mock.patch.object(templategen, '_test_chunk', return_value=outcomes):
 			return templategen.run_cve_tests(self.cve, [o['host'] for o in outcomes], project=project or self.project.id)

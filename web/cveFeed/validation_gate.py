@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 SAME_ANSWER = timedelta(hours=1)  # the readings of one lookup are written within moments of each other
 OUT_OF_SCOPE, HOST_ONLY, BOUNTY, ADDRESS = 'out_of_scope', 'host_only_scope', 'bounty_not_confirmed', 'address_excluded'
+NO_SCANNER = 'no_scanner'  # not a rule about the host: nothing could run the check
 VALIDATION_WORK = ('http_probe', 'nmap_verify', 'nuclei_validate', 'page_read', 'db_probe')  # the task kinds the validation checks are made of
 
 
@@ -71,13 +72,54 @@ def refusals(project_id, hosts, unattended=True):
     return {**out, **dict.fromkeys(address_held(project_id, left), ADDRESS)} if left else out
 
 
-def held_rows(rows, unattended=True):
-    """The pks of the Triage ``rows`` whose host ``refusals`` holds: one scope read per project for a whole page of candidates."""
+HELD_TEXT = {
+    OUT_OF_SCOPE: 'the host is outside the scope that may be scanned',
+    HOST_ONLY: 'the target is narrowed to one other host',
+    BOUNTY: 'the bug bounty program has not confirmed automated testing',
+    ADDRESS: "the organization's do-not-scan address list covers the host, or the list could not be read",
+    NO_SCANNER: 'no live Sentinel of the project can run a validation check',
+}
+WHOLE = (BOUNTY, NO_SCANNER)
+SAID_FOR = 30 * 86400  # one hold is said once: again only after it ended, or after this long
+
+
+def _held_key(project_id, reason):
+    return f'cvengine:validation-held:{project_id}:{reason}'
+
+
+def say_held(held, looked_at=()):
+    """One activity line per project and reason when automatic validation starts to be held (``held``: ``{project id: {reason: findings}}`` of one sweep),
+    and none again while it lasts (or for ``SAID_FOR``). A reason that is about the whole project (``WHOLE``) is forgotten once a project of ``looked_at`` is no
+    longer held by it, so the next time is said again. One about single hosts is not: a sweep sees only a page of them. Returns the number of lines."""
+    from django.core.cache import cache
+
+    from cveFeed import activity
+    said = 0
+    for project_id in {*looked_at, *held}:
+        for reason, text in HELD_TEXT.items():
+            count = (held.get(project_id) or {}).get(reason, 0)
+            if not count:
+                if reason in WHOLE:
+                    cache.delete(_held_key(project_id, reason))
+            elif cache.add(_held_key(project_id, reason), 1, SAID_FOR):
+                activity.log('validate', f'Automatic validation is held: {text}. Nothing is sent, and the findings it is about stay undecided.',
+                             project=project_id, stage='held', reason=reason, count=count)
+                said += 1
+    return said
+
+
+def held_reasons(rows, unattended=True):
+    """``{pk: reason}`` for the Triage ``rows`` whose host ``refusals`` holds: one scope read per project for a whole page of candidates."""
     by_project = {}
     for row in rows:
         by_project.setdefault(row.project_id, set()).add(row.host)
     refused = {pid: refusals(pid, sorted(h for h in hosts if h), unattended) for pid, hosts in by_project.items()}
-    return {row.pk for row in rows if row.host in refused[row.project_id]}
+    return {row.pk: refused[row.project_id][row.host] for row in rows if row.host in refused[row.project_id]}
+
+
+def held_rows(rows, unattended=True):
+    """The pks of ``held_reasons``."""
+    return set(held_reasons(rows, unattended))
 
 
 def scanner_ready(project_id):

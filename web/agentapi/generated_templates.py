@@ -129,7 +129,7 @@ def _match_rows(ctx, tmpl):
                    .order_by('id')[:MAX_MATCHES])
     groups = {}
     for m in matches:
-        if m.template_result in ('vulnerable', 'version_only'):
+        if m.template_result in ('vulnerable', 'version_only', 'presence'):
             groups.setdefault((m.subdomain.target_domain.project_id, m.subdomain.name), []).append(m.pk)
     reading = {}
     for (project_id, host), ids in groups.items():

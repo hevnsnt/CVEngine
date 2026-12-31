@@ -33,7 +33,7 @@ BACKFILLS = (
     'rerate_dangling_dns',                # 1.3.5: dangling-DNS findings rated by what an outsider can claim (read-only DNS and HTTP checks)
     'backfill_secrets_inventory',         # 1.4: the secrets stored token and bbot findings carry, filed in the inventory and masked in place
     'trim_flooded_ports',                 # 1.4: addresses that answer on every port keep the lowest 100 stored ports, as a Sentinel report does (memory)
-    'recheck_installed_version_hits',     # confirmations by an installed template upstream tags as a version check become version reads
+    'recheck_installed_version_hits',     # confirmations by a check that is not known to show the flaw become version or presence reads
     'recheck_template_hits',              # 1.4.2: AI-written checks' confirmations that only read a version string become version reads
     'backfill_java_runtimes',             # the Java runtime existing hosts give away without a request, and their runtime CVE matches
     'backfill_version_sources',           # the versions, runtimes, SNMP releases and bundled components existing hosts already state, and their matches
@@ -67,6 +67,7 @@ BACKFILLS = (
     'audit_finding_hosts',                # the open findings of hosts gone from the current inventory (or archived): closed as fixed, reopened when the host is back
     'reenable_guard_disabled_users',      # 1.5.0: accounts the old abuse guard disabled, enabled again (only those; tokens stay revoked)
     'recheck_secrets',                    # stored secrets triaged: restricted and unusable ones closed, every open one's hosts queued for a check
+    'reopen_missed_checks',               # CVE matches an older release closed because one check missed: a miss rules nothing out, so they open again
     'close_known_false_positives',        # CVE matches cvENGINE's own rules show are not real (backport, CDN edge banner, not reproduced) close
     'rerate_findings',                    # 1.3.5: rescore hosts for the new heat rules, clear stale fire marks (last: counts everything above)
 )

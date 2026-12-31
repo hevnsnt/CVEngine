@@ -939,7 +939,7 @@ def apply_observations(sub):
     later complete scan no longer found. Idempotent; the one code path for a fresh import and for a new scan's host row. Returns
     ``(findings, evidence, resolved)``."""
     from cveFeed import correlation
-    from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation
+    from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation, sole_address
     from cvengine.tasks import save_vulnerability
     domain = sub.target_domain
     cutoff = timezone.now() - timedelta(days=FRESH_DAYS)
@@ -989,7 +989,8 @@ def apply_observations(sub):
         hard = confirmed(row['evidence']) and not row['evidence'].get('generic_check')
         mine = CVEMatch.objects.filter(subdomain_id=sub.id, cve_entry_id=row['cve_entry_id'], source=SOURCE, matched_product=row['matched_product'])
         if hard:
-            mine.update(template_result='vulnerable', template_id=('openvas:' + row['evidence']['oid'])[:128], template_tested_at=now)
+            mine.update(template_result='vulnerable', template_id=('openvas:' + row['evidence']['oid'])[:128], template_tested_at=now,
+                        template_address=sole_address(sub))
         else:
             mine.filter(template_id__startswith='openvas:').update(template_result='', template_tested_at=now)  # a drop in quality un-confirms it
     # Only what a complete scan of the host answered "no longer there" is resolved (an observation that merely went stale is left alone).

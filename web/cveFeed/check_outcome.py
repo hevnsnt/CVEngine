@@ -42,9 +42,10 @@ def _work_out(cve, template, ai):
     found = outside_checks.entry(cve.cve_id)
     if path:
         name = path.rsplit('/', 1)[-1]
-        if templategen.installed_version_only(path):
+        weak = templategen.installed_shows_no_flaw(path)
+        if weak:
             why = found['why'] if found and not outside_checks.can_prove(found) else 'A version in range is not proof.'
-            return _out(CANNOT, f'The installed check {name} only reads the version. {why}', why, name)
+            return _out(CANNOT, f'The installed check {name} cannot prove the flaw. {weak} {why}', why, name)
         return _out(EXISTS, f'The check {name} runs on a Sentinel.', template=name)
     on = templatevalidate.enabled()
     rows = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id').values('status', 'template_id', 'validation_reason', 'input_hash', 'created_at')[:10])
