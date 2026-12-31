@@ -483,8 +483,11 @@ def cve_seed_import(request):
 
 def scan_policy_get(request):
     from dashboard.models import ScanPolicy
+    from agentapi import sentinel_broker
+    from cveFeed import held_templates
     row = ScanPolicy.current()
-    return {'nuclei_all_templates': row.nuclei_all_templates, 'allow_credential_checks': row.allow_credential_checks}
+    return {'nuclei_all_templates': row.nuclei_all_templates, 'allow_credential_checks': row.allow_credential_checks,
+            'templates': {**held_templates.counts(), 'old_sentinels': sentinel_broker.reviewed_missing()}}
 
 
 def scan_policy_put(request):

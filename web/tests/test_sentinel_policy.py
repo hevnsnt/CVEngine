@@ -58,14 +58,14 @@ class LightNucleiPolicyTests(DispatchBase):
         self.assertEqual(target['targets'], ['www.example.test'])
 
     def test_a_targeted_pass_keeps_its_own_tags_and_severities(self):
-        target = self.dispatched('nuclei_targeted', tags=['wordpress', 'cms'], severities=['high', 'critical'])
-        self.assertEqual((target['tags'], target['severities']), (['cms', 'wordpress'], ['high', 'critical']))
+        target = self.dispatched('nuclei_targeted', tags=['jira', 'grafana'], severities=['high', 'critical'])  # no held template carries either tag
+        self.assertEqual((target['tags'], target['severities']), (['grafana', 'jira'], ['high', 'critical']))
 
     def test_a_pass_with_no_severities_sends_the_local_default_not_an_empty_list(self):
         # An empty list makes the client run every severity, ``unknown`` included; the local run's default is info to critical.
         self.assertEqual(scan_flags.NUCLEI_SEVERITIES, 'info,low,medium,high,critical')
-        target = self.dispatched('nuclei_targeted', tags=['wordpress'])
-        self.assertEqual((target['tags'], target['severities']), (['wordpress'], ['info', 'low', 'medium', 'high', 'critical']))
+        target = self.dispatched('nuclei_targeted', tags=['jira'])
+        self.assertEqual((target['tags'], target['severities']), (['jira'], ['info', 'low', 'medium', 'high', 'critical']))
         for severities in (None, []):
             with mock.patch('cveFeed.validation.all_templates_allowed', return_value=False):
                 target = dispatch._nuclei_target('nuclei_deep', ['www.example.test'], {'tags': ['cve'], 'severities': severities})
@@ -114,7 +114,10 @@ class LightNucleiPolicyTests(DispatchBase):
 
     def test_a_policy_that_allows_every_template_is_said_so(self):
         with mock.patch('cveFeed.validation.all_templates_allowed', return_value=True):
-            target = dispatch._nuclei_target('nuclei_targeted', ['www.example.test'], {})
+            held = dispatch._nuclei_target('nuclei_targeted', ['www.example.test'], {})
+            with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+                target = dispatch._nuclei_target('nuclei_targeted', ['www.example.test'], {})
+        self.assertEqual(held['template_policy'], {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': 'index'})  # held for a Sentinel that cannot be told more
         self.assertEqual(target['template_policy'], {'rev': nuclei_scan.ALL_TEMPLATES_REV, 'read_only': False, 'source': 'index'})
 
     def test_the_internal_light_pass_is_the_quick_one_too(self):

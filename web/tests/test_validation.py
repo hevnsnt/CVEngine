@@ -197,7 +197,11 @@ class CredentialInATemplateTests(TestCase):
 		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
 		self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
 		ScanPolicy.objects.update(allow_credential_checks=True)
-		self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
+		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))  # a text that is no installed template and not read-only: it was not judged
+		with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+			self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
+			ScanPolicy.objects.update(allow_credential_checks=False)
+			self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
 
 	def test_the_template_policy_revisions_moved_so_hosts_are_judged_again(self):
 		self.assertNotIn(nuclei_scan.TEMPLATE_POLICY_REV, ('readonly-1', 'readonly-2', 'readonly-3', 'readonly-4'))
@@ -230,9 +234,13 @@ class AllTemplatesSettingTests(TestCase):
 		from dashboard.models import ScanPolicy
 		ref = templategen.INSTALLED_PREFIX + 'write.yaml'
 		with using_index({'safe.yaml': GET_TEMPLATE, 'write.yaml': GET_TEMPLATE.replace('method: GET', 'method: POST')}):
-			self.assertIn('not read-only', validation.approved_template(ref)[1])
+			self.assertIn('not judged yet', validation.approved_template(ref)[1])
 			ScanPolicy.objects.update(nuclei_all_templates=True)
-			self.assertEqual(validation.approved_template(ref), ('', ''))  # approved; its text is read by the Sentinel from its own image
+			self.assertIn('not judged yet', validation.approved_template(ref)[1])  # Settings alone does not let it run (cveFeed.held_templates)
+			with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+				self.assertEqual(validation.approved_template(ref), ('', ''))  # approved; its text is read by the Sentinel from its own image
+				ScanPolicy.objects.update(nuclei_all_templates=False)
+				self.assertIn('not read-only', validation.approved_template(ref)[1])  # and the flags alone do not either
 	def test_the_coverage_key_changes_with_the_setting(self):
 		from dashboard.models import ScanPolicy
 		with using_index({'safe.yaml': GET_TEMPLATE}), mock.patch('cveFeed.validation.resolve_template', return_value=(templategen.INSTALLED_PREFIX + 'safe.yaml', '')):
@@ -447,7 +455,7 @@ class TemplateResolutionTests(TestCase):
 		with using_index({'http/cves/2099/CVE-2099-1.yaml': GET_TEMPLATE.replace('method: GET', 'method: POST')}):
 			path, reason = validation.resolve_template('CVE-2099-1')
 		self.assertEqual(path, '')
-		self.assertIn('POST', reason)
+		self.assertIn('it can do more than read', reason)
 	def test_a_generated_template_needs_a_valid_row_and_the_gate(self):
 		path = self.write(self.generated, 'cve-2099-1.yaml', GET_TEMPLATE)
 		self.assertEqual(validation.resolve_template('CVE-2099-1')[0], '')  # no row at all

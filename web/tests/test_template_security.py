@@ -102,7 +102,7 @@ class TemplateExecutionBoundaryTests(DatabaseTestCase):
             result = templategen.run_cve_tests(self.cve, ['dummy.example.test'])
         run.assert_not_called()
         self.assertEqual(result['source'], 'none')
-        self.assertIn('POST', result['reason'])
+        self.assertIn('it can do more than read', result['reason'])
 
     def test_direct_execution_cannot_bypass_policy(self):
         path = self.install(GOOD.replace('method: GET', 'method: POST'))
@@ -110,7 +110,7 @@ class TemplateExecutionBoundaryTests(DatabaseTestCase):
             result = templategen.run_template(path, ['dummy.example.test'], project=1)
         sent.assert_not_called()
         text_sent.assert_not_called()  # a template the policy refuses is never handed to a scanner
-        self.assertIn('POST', result[0]['error'])
+        self.assertIn('it can do more than read', result[0]['error'])
 
     def test_generated_file_requires_current_approval_and_exact_content(self):
         path = self.write(self.generated, GOOD)

@@ -1105,6 +1105,8 @@ def agent_dict(agent, detail=False, counts=None, viewer=None, builtin_id=_UNKNOW
         declared = sentinel_broker.CREDENTIAL_FEATURE in ((agent.info or {}).get('features') or [])
         needed = sentinel_broker.credential_work('nuclei_deep') if credential_needed is None else credential_needed  # a list reads the setting once for the page
         out['credential_filter'] = {'declared': declared, 'needed': needed, 'note': sentinel_broker.CREDENTIAL_NOTE if needed and not declared else ''}  # old client: web checks wait
+        known = sentinel_broker.runs_reviewed_sets(agent)
+        out['reviewed_sets'] = {'known': known, 'note': '' if known else sentinel_broker.REVIEWED_NOTE}  # old client: the read-only templates only (cveFeed.held_templates)
         out['version_since'] = (agent.info or {}).get('version_since')  # when it last changed the version it runs
         from agentapi import sentinel_autoupdate
         out['auto_update'] = sentinel_autoupdate.view(agent)  # running / newest / update requested / flagged, in plain words

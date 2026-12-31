@@ -974,6 +974,12 @@ class SentinelEff:
         return runs_network_detection(self.agent)
 
     @property
+    def reviewed_sets(self):
+        """Whether this Sentinel knows the judged template set of a template pass (``runs_reviewed_sets``). An older one would ignore the field, so it is never given
+        such a task."""
+        return runs_reviewed_sets(self.agent)
+
+    @property
     def reads_secrets(self):
         """Whether this is the built-in scanner and its image reads a stored sign-in (``info.features`` has ``secret_read``): only then is it offered
         signed-in work. An older built-in image would run such a task signed out and report it as signed in."""
@@ -1034,6 +1040,8 @@ class SentinelEff:
             return 'capability', CREDENTIAL_FILTER  # an older client would run default-login and brute-force templates while credential checks are off
         if network_detection_task(task) and not self.network_detection:
             return 'capability', NETWORK_DETECTION  # an older client would ignore the field and check nothing on the ports (contract 10)
+        if reviewed_task(task) and not self.reviewed_sets:
+            return 'capability', REVIEWED  # an older client would ignore which templates to leave out
         if installed_check_task(task) and not runs_template_index(self.agent):
             return 'capability', TEMPLATE_INDEX  # an older client cannot read an installed template by path (contract 11)
         return None
@@ -1170,6 +1178,36 @@ def network_detection_scanner(project, internal=False, now=None):
                for e in eligible_sentinels(project, 'nuclei_light', now=now, internal=internal, live_only=True))
 
 
+def runs_reviewed_sets(agent):
+    """Whether ``agent`` declared a contract version that knows the judged template set (``cveFeed.held_templates.REVIEWED_SINCE``)."""
+    from cveFeed import held_templates
+    reported = (agent.info or {}).get('contract_version') if isinstance(agent.info, dict) else None
+    return isinstance(reported, int) and not isinstance(reported, bool) and reported >= held_templates.REVIEWED_SINCE
+
+
+def reviewed_task(task):
+    """Whether ``task`` is a template pass that says which templates to leave out (``template_policy.reviewed``): only for a Sentinel that knows the field."""
+    policy = task.target.get('template_policy') if task.kind in TEMPLATE_INDEX_KINDS and isinstance(task.target, dict) else None
+    return isinstance(policy, dict) and 'reviewed' in policy
+
+
+def reviewed_scanner(project, kind, internal=False, signed_in=False, now=None):
+    """Whether a live, eligible Sentinel that covers all of ``project`` and takes ``kind`` knows the judged template set. A pass that says which templates to
+    leave out goes only to such a one; with none, the pass is sent in the form that is safe for every Sentinel. One that serves some hosts only does not count,
+    and signed-in work counts only a scanner that reads a stored sign-in: the task could wait for a Sentinel that may never take it."""
+    return any(e.reviewed_sets and e.live and e.hosts is None and (internal or not e.internal_only) and (not signed_in or e.reads_secrets)
+               for e in eligible_sentinels(project, kind, now=now, internal=internal, live_only=True))
+
+
+def reviewed_missing():
+    """The names of the active Sentinels that are too old for the judged template set, sorted: they get the read-only templates only."""
+    agents = Agent.objects.filter(kind='scanner', status='active', token__revoked=False).only('pk', 'name', 'info', 'capabilities')[:CANDIDATES]
+    return sorted(a.name for a in agents if set(a.capabilities or ()) & set(TEMPLATE_INDEX_KINDS) and not runs_reviewed_sets(a))
+
+
+REVIEWED = 'too old to be told which nuclei templates to leave out (contract 16)'  # the refusal reason of such a task offered to an older Sentinel
+REVIEWED_NOTE = ('This Sentinel is too old for the full template set (contract 16): it runs only the templates that read, not the ones that were judged to change '
+                 'nothing. Update it.')
 CREDENTIAL_FEATURE = 'credential_filter'  # ``info.features`` entry of a client that leaves checks that send credentials out of a nuclei web run (sentinel_settings.FEATURES)
 CREDENTIAL_KINDS = ('nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'nuclei_validate')  # the kinds that run installed templates against a host
 CREDENTIAL_FILTER = 'too old to leave out checks that send credentials'  # the refusal reason of such a task offered to a Sentinel that does not declare the filter
@@ -1848,7 +1886,7 @@ def kind_report(agent, now=None, eff=None):
             row['source'] = 'contract'
             state, note = 'outdated', CREDENTIAL_NOTE
         else:
-            state, note = 'on', ''
+            state, note = 'on', REVIEWED_NOTE if kind in TEMPLATE_INDEX_KINDS and not eff.reviewed_sets else ''
         row['state'], row['note'] = state, note
         out[kind] = row
     return out
@@ -2219,6 +2257,8 @@ def _claimable(eff, kinds, now):
     if not eff.network_detection:  # the network detection pass goes only to a Sentinel that runs it (contract 10); an older one would check nothing
         # (has_key first: a key lookup on a target without the key is NULL in SQL, and an exclude over it would drop every ordinary light task too)
         queued = queued.filter(~Q(kind='nuclei_light') | ~Q(target__has_key='network_detection') | Q(target__network_detection=False))
+    if not eff.reviewed_sets:  # a pass that says which templates to leave out goes only to a Sentinel that knows the field; an older one would ignore it
+        queued = queued.filter(~Q(kind__in=TEMPLATE_INDEX_KINDS) | ~Q(target__has_key='template_policy') | ~Q(target__template_policy__has_key='reviewed'))
     queued = eff.secret_filter(queued)  # a task that needs a stored credential goes only to a built-in scanner image that reads one; a discovery's keys also to a Sentinel the gate allows
     queued = queued.exclude(avoid_agent=eff.agent.pk)  # a confirming lookup is never offered to the Sentinel whose answer it checks (agentapi.dns_crosscheck)
     if eff.internal_only:  # inside a private network: only a project that declared an internal range can have work for it (``internal_work_refusal`` checks each task)
@@ -2414,6 +2454,8 @@ def _claim(agent, kinds, now):
                 continue  # (the query already left it out; this is the same rule where the task is actually taken)
             if network_detection_task(task) and not eff.network_detection:
                 continue  # (the query already left it out) an older client would ignore the field: left for one that runs the pass
+            if reviewed_task(task) and not eff.reviewed_sets:
+                continue  # (the query already left it out)
             if task.kind == AI_CHECK and not eff.builtin:
                 from agentapi import ai_checks
                 why = ai_checks.task_problem(task, builtin=False)

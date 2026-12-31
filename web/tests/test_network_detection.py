@@ -190,9 +190,11 @@ class TargetTests(Base):
             handle.write(f'{HOST}\n{HOST}:22\n')
             handle.flush()
             list(dispatch.wrap_nuclei_stream(self.scan, 'nuclei_light')(handle.name))
-        (task,) = captured
-        self.assertEqual((task['tags'], task['severities'], task['budget']), (['tech'], ['info'], scan_flags.NUCLEI_SERVICE_BUDGET))
-        self.assertNotIn('network_detection', task)
+        web, ssh = captured  # the web target goes alone: the held templates concern it only (cveFeed.held_templates)
+        self.assertEqual((web['targets'], ssh['targets']), ([HOST], [f'{HOST}:22']))
+        for task in captured:
+            self.assertEqual((task['tags'], task['severities'], task['budget']), (['tech'], ['info'], scan_flags.NUCLEI_SERVICE_BUDGET))
+            self.assertNotIn('network_detection', task)
 
     def test_no_sentinel_that_runs_the_pass_means_the_stage_waits_and_nothing_is_queued(self):
         with self.assertRaises(ScannerUnavailable) as raised:
