@@ -2,6 +2,23 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.6.1 (unreleased)
+
+### Highlights
+
+- **Scans no longer run checks that change something on a host.** Until this release a scan could run every template Nuclei ships, including ones that set an administrator password, upload a web shell or wipe a site's database. They now wait until the owner of the server allows them.
+
+### Security
+
+- **Scans no longer run checks that change something on a host.** The light, targeted, weekly and signed-in passes, the check of one CVE, validation, a re-test a person starts, the AI host review and the checks AI writes use only the read-only templates, whatever **Settings, Scan policy** stores. The owner of the server lifts this with `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` in `.env`; it is off as shipped, and no page, API token or AI agent can set it.
+- **31 read requests that change something all the same are held too.** They send a plain GET, so the read-only rule let them through. The worst, the check for CVE-2020-36333, wipes the WordPress database of a site with an affected ThemeGrill Demo Importer. By path they are refused; the passes are sent with tags none of them carries.
+- **What this costs.** The weekly pass runs 6,314 web templates instead of 12,189, and 410 of the 542 CVEs on CISA KEV it had a check for are no longer checked by it. The numbers of each pass are in [UPGRADE.md](docs/UPGRADE.md#upgrading-from-156-to-1561).
+
+### Changed
+
+- **A finding whose check is held stays open and says why.** A proof the check gave before is kept, and an earlier "did not reproduce" of it no longer reads as checked and clean. A re-test after a fix says "not verified". No AI check is written in place of a held one.
+- **Most default login checks are held.** They post a user name and password to a login form. 12 of the 395 templates that try a login send a plain read and still run while **Allow checks that send credentials** is on.
+
 ## v1.5.6 (2026-12-28)
 
 ### Highlights

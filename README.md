@@ -9,7 +9,7 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.6" src="https://img.shields.io/badge/release-1.5.6-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.6.1" src="https://img.shields.io/badge/release-1.5.6.1-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
@@ -70,6 +70,10 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **Exposed secrets and SSH** | A project secrets inventory fed by Kingfisher and TruffleHog. Every exposed key is checked live with its provider (read-only) and mapped to what it can reach: broad access is Fire, a locked-down or dead key closes as a false positive, and the full key is on the finding with a Copy button. Export the list as SARIF or JSON. SSH inspection with sshamble checks host keys against a known-bad list and tries the pre-login bypasses, never with a credential of yours. |
 | **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
+
+### New in 1.5.6.1
+
+- **Scans no longer run checks that change something on a host.** Checks that set a password, upload a file or wipe data wait until the owner of the server allows them ([what it costs](docs/UPGRADE.md#upgrading-from-156-to-1561)).
 
 ### New in 1.5.6
 
@@ -196,7 +200,7 @@ cvENGINE runs the best open-source security tools. The scanner image pins each t
 | | [Playwright](https://playwright.dev) with headless Chromium | Screenshots of every web page a host serves |
 | | [gowitness](https://github.com/sensepost/gowitness) | Front-page screenshots during discovery, installed by bbot |
 | | [aardwolf](https://github.com/skelsec/aardwolf) | The login-screen screenshot of an RDP server that allows it without credentials |
-| **Assessment** | [Nuclei](https://github.com/projectdiscovery/nuclei) and [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | The community template library, AI-targeted passes and per-CVE checks, including vendor default logins and the out-of-band templates that prove blind flaws by a callback ([interactsh](https://github.com/projectdiscovery/interactsh), your own server or ProjectDiscovery's public one); denial-of-service templates are left out |
+| **Assessment** | [Nuclei](https://github.com/projectdiscovery/nuclei) and [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | The read-only part of the community template library, AI-targeted passes and per-CVE checks, and, when the owner of the server allows checks that change a host, the rest of it with vendor default logins and the out-of-band templates that prove blind flaws by a callback ([interactsh](https://github.com/projectdiscovery/interactsh), your own server or ProjectDiscovery's public one); denial-of-service templates are left out |
 | | [testssl.sh](https://github.com/testssl/testssl.sh) | Protocols, ciphers and the named TLS vulnerabilities on every TLS port |
 | | [WPScan](https://github.com/wpscanteam/wpscan) | WordPress core, plugin and theme vulnerabilities (add a [wpscan.com](https://wpscan.com/) token for its vulnerability data) |
 | | [Kingfisher](https://github.com/mongodb/kingfisher) | API keys, tokens and private keys your pages and scripts serve, each checked live with its provider's read-only validator and kept in a Secrets inventory |
@@ -244,7 +248,7 @@ Only scan systems you own or are authorized to test.
 | Doc | What it covers |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md) | Install, HTTPS, Cloudflare, backups, small hosts |
-| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1, 1.5.3.2, 1.5.3.3, 1.5.3.4, 1.5.4, 1.5.4.1, 1.5.4.2, 1.5.5 and 1.5.6 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
+| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1, 1.5.3.2, 1.5.3.3, 1.5.3.4, 1.5.4, 1.5.4.1, 1.5.4.2, 1.5.5, 1.5.6 and 1.5.6.1 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
 | [Sentinels](docs/SENTINELS.md) and [Built-in scanner](docs/BUILTIN-SCANNER.md) | Where every scan runs, scaling out and scanning private networks |
 | [Pipeline](docs/PIPELINE.md) and [Architecture](docs/ARCHITECTURE.md) | How it works, stage by stage |
 | [Search](docs/SEARCH.md), [Situations](docs/SITUATIONS.md) and [Fire, smoke, and ice](docs/FIRE-SMOKE-ICE.md) | Finding what matters, and how CVEs are rated |

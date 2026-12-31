@@ -94,7 +94,7 @@ def writing_problem(problem):
     administrator allows every template in Settings, Scan policy. An install that chose the read-only set there keeps the policy's own words."""
     if not problem or owner_allows() or not _stored_all():
         return problem
-    return f'{HELD}: it is not a plain read, so it can change something on the host, and {OWNER_TEXT}'
+    return f'{HELD}: it is not a plain read, so it may change something on the host, and {OWNER_TEXT}'
 
 
 def _stored_all():
