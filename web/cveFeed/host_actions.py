@@ -197,6 +197,9 @@ def _draft_targets(ctx):
         sentinel_dispatch.nuclei_validate_ready(ctx.project.pk)  # no scanner could check a draft: the AI is not asked for one
     except ScannerUnavailable:
         return []
+    from cveFeed import templatevalidate
+    if not templatevalidate.enabled():
+        return []  # nothing may validate a draft until a person turns that on: no model is asked for one (cveFeed.check_outcome)
     cve_ids = {row.match.cve_entry_id for _, row in rows}
     days = datetime.timedelta(days=templategen.generation_limit('TEMPLATE_GEN_CVE_DAYS'))
     tried = set(GeneratedTemplate.objects.filter(cve_entry_id__in=cve_ids, created_at__gte=ctx.now - days).values_list('cve_entry_id', flat=True))

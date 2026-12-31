@@ -225,6 +225,7 @@ class RecordOutcomesTests(TestCase):
 	def test_missing_installed_template_stays_a_draft_without_customer_execution(self):
 		from types import SimpleNamespace
 		with mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')), \
+				mock.patch('cveFeed.templatevalidate.enabled', return_value=True), \
 				mock.patch.object(templategen, 'generate_template', return_value=SimpleNamespace(pk=7)) as generate, \
 				mock.patch.object(templategen, '_test_chunk') as run:
 			result = templategen.run_cve_tests(self.cve, ['www.t.test'], ai=True, project=self.project.id)
@@ -332,7 +333,7 @@ class GenerationBudgetTests(TestCase):
 
 	def test_scan_path_reports_the_budget_instead_of_calling_the_ai(self):
 		GeneratedTemplate.objects.create(cve_entry=self.cve, yaml='')
-		with mock.patch('cveFeed.validation.resolve_template', return_value=(None, 'no installed template')):
+		with mock.patch('cveFeed.validation.resolve_template', return_value=(None, 'no installed template')), mock.patch('cveFeed.templatevalidate.enabled', return_value=True):
 			outcome = templategen.run_cve_tests(self.cve, ['www.acme.example'], ai=True, project=None)
 		self.assertEqual(outcome['source'], 'none')
 		self.assertIn('already attempted', outcome['reason'])

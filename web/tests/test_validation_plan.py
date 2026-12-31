@@ -185,6 +185,7 @@ class PlanJobTests(TestCase):
     def test_a_template_draft_that_cannot_be_queued_is_logged_and_its_claim_fails(self):
         from cveFeed import validation_plan
         with mock.patch('cveFeed.templategen.generate_template', side_effect=RuntimeError('draft queue gone')), \
+                mock.patch('cveFeed.templatevalidate.enabled', return_value=True), \
                 self.assertLogs('cveFeed.validation_plan', 'WARNING') as logs:
             out = validation_plan.generate_candidate(self.project.id, self.cve, True)
         self.assertEqual(out['status'], 'failed')

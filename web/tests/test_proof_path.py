@@ -388,7 +388,7 @@ class DraftRepairTests(TestCase):
         templatevalidate.run_pending()
         row.refresh_from_db()
         self.assertEqual((row.status, row.validation_reason), ('draft', templatevalidate.SWITCHED_OFF))
-        self.assertEqual(proof.check_work(), {'drafts_repaired': 0, 'checks_asked': 0})  # and no new one is asked for
+        self.assertEqual(proof.check_work(), {'drafts_repaired': 0, 'checks_asked': 0, 'drafts_stored': 0})  # and no new one is asked for
 
 
 class RereadTests(Base):

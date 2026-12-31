@@ -26,6 +26,7 @@ from cveFeed import cms_evidence
 from cveFeed import distro as distro_lib
 from cveFeed import js_libraries
 from cveFeed import match_policy
+from cveFeed import outside_checks
 from cveFeed import platform_precond
 from cveFeed import runzero
 from cveFeed import service_features
@@ -1602,6 +1603,8 @@ def _match_candidates(name, ver, token, product_index, cve_by_id, cpe=None, deta
                         break
         if details is not None and cve.id not in details and hit:
             details[cve.id] = {"affected_index": hit[0][0], "range": {}}
+        if in_range is None and ver is not None and raw:  # the record's range cannot place the build: the vendor's own list of fixed builds may
+            in_range = outside_checks.place(cve.cve_id, raw, name)
         yield cve, matched_product, in_range
 
 
@@ -1803,6 +1806,8 @@ def _record_matches(subdomain, name, version, token, source, product_index,
     details = {}
     for cve, matched_product, in_range in _match_candidates(
             name, ver, token, product_index, cve_by_id, cpe=cpe, details=details, raw=version, cpe_derived=cpe_derived):
+        if outside_checks.elsewhere(cve.cve_id, distro):
+            in_range = False  # the service's own banner names a distribution the flaw does not reach (an OpenSSH flaw that needs musl)
         if unversioned is not None:
             unversioned['decided'].add(cve.id)  # a version read on the host was tested against this CVE: that reading decides it
         confidence = confidence_for(ver, in_range, cve.kev)

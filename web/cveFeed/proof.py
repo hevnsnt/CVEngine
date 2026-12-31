@@ -22,6 +22,8 @@ from datetime import timedelta
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
+from cveFeed import check_outcome, outside_checks
+
 logger = logging.getLogger(__name__)
 
 PROVEN, RULED_OUT, NEEDS_FACT, NOT_FROM_OUTSIDE = 'proven', 'ruled_out', 'needs_fact', 'not_from_outside'
@@ -184,11 +186,14 @@ def decide(match, row=None, template=None):
         return _state(RULED_OUT, f'{product} {match.matched_version} is outside the affected range.', [], at=_iso(match.updated_at))
 
     never = _outside_never(match, light)
+    known = outside_checks.for_match(match)  # what an answer from outside can say about this CVE (cveFeed.outside_checks)
     branch = isinstance(match.evidence, dict) and bool(match.evidence.get('branch_unlisted'))
     if match.version_in_range is None and not branch:
         key, text, outside = _missing_version(match)
         fact = {'key': key, 'text': text}
         tried = asked(row)
+        if known and not never and key in ('version', 'windows_build'):
+            return _known_fact(match, row, known, fact, tried, template)
         if outside and not never and not (tried and key != 'affected_versions'):
             check = {'by': 'cvengine', 'text': 'The feed is read again for a range, and a check of the flaw needs none.' if key == 'affected_versions'
                      else VERSION_READ}
@@ -211,12 +216,34 @@ def decide(match, row=None, template=None):
     return _flaw_fact(match, row, in_range, template)
 
 
+def _host_check(known, text=''):
+    return {'by': 'host', 'text': text or known['on_host']['text'], 'command': known['on_host']['command']}
+
+
+def _known_fact(match, row, known, fact, tried, template):
+    """The build is not known, and the check bank says what this product shows. A read-only check of the flaw needs no build, so it is asked first; then
+    the read that states the build; with neither, the one sentence that says why, and what a person on the host runs."""
+    lead = f"It is not known yet: {fact['text']}."
+    if outside_checks.can_prove(known) and match.template_result != 'no_match':
+        return _flaw_fact(match, row, lead, template)
+    if known['read'] and fact['key'] == 'version' and not tried:
+        return _state(NEEDS_FACT, lead, [], fact, {'by': 'cvengine', 'text': f"A read of {known['read_label']}, on a Sentinel. A fixed build rules the host out. "
+                                                   'An affected one is not proof.'})
+    why = known['no_build'] or (f'{len(tried)} version read(s) answered and none states it: the host hides it.' if tried else 'It cannot be read from outside.')
+    prove = '' if outside_checks.can_prove(known) else f" The flaw cannot be proven from outside either. {known['why']}"
+    return _state(NOT_FROM_OUTSIDE, f"It is not known: {fact['text']}. {why}{prove}", [s.get('summary') for s in tried[-2:]], fact, _host_check(known))
+
+
 def _flaw_fact(match, row, in_range, template):
     """The version is in range and only the flaw itself is unanswered: which check asks, or why none does."""
     from cveFeed import validation
     cve_id = match.cve_entry.cve_id
     light = template is LIGHT
     fact = {'key': 'flaw', 'text': f'whether the flaw answers on this host ({cve_id})'}
+    known = outside_checks.for_match(match)
+    hopeless = known is not None and not outside_checks.can_prove(known)
+    if light and hopeless:
+        return _unprovable(match, known, in_range)
     if light:
         return _state(NEEDS_FACT, in_range, [], fact, {'by': 'cvengine', 'text': 'A check of the flaw itself; the finding names it, or says that none exists yet.'})
     path, why = template if template is not None else validation.resolve_template(cve_id)
@@ -228,12 +255,24 @@ def _flaw_fact(match, row, in_range, template):
                           {'key': 'installed_package', 'text': f'the installed {match.matched_product} build on the host'},
                           {'by': 'host', 'text': 'Someone on the host checks the installed build against the advisory.', 'command': _on_host(match, light)})
         return _state(NEEDS_FACT, in_range, [], fact, {'by': 'cvengine', 'text': f'The template check {name}, on a Sentinel.'})
-    if why.startswith(validation.HELD_TEMPLATE):
+    if hopeless:
+        return _unprovable(match, known, in_range)
+    outcome = check_outcome.of(match.cve_entry, (path, why))
+    held = why.startswith(validation.HELD_TEMPLATE)
+    if outcome['code'] in (check_outcome.WAITS, check_outcome.WRITING) and (known or not held):
+        return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
+                      {'by': 'setting' if outcome['code'] == check_outcome.WAITS else 'cvengine', 'text': 'Until it has run, someone on the host checks the installed '
+                       'build against the advisory.', 'command': known['on_host']['command'] if known else _on_host(match, light)})
+    if held:
         return _state(NEEDS_FACT, f'{in_range} {why[0].upper() + why[1:]}.', [], fact,
                       {'by': 'owner', 'text': 'A read-only check for this CVE, or the owner\'s decision to run the installed one on the built-in scanner.'})
-    return _state(NEEDS_FACT, f'{in_range} No check that shows this flaw exists on this server yet.', [], fact,
-                  {'by': 'host', 'text': 'Until a check exists, someone on the host checks the installed build against the advisory.',
-                   'command': _on_host(match, light)})
+    return _state(NOT_FROM_OUTSIDE, f"{in_range} {outcome['text']}", [], {'key': 'installed_package', 'text': f'the installed {match.matched_product} build on the host'},
+                  {'by': 'host', 'text': 'Someone on the host checks the installed build against the advisory.', 'command': _on_host(match, light)})
+
+
+def _unprovable(match, known, in_range):
+    return _state(NOT_FROM_OUTSIDE, f"{in_range} It cannot be proven from outside. {known['why']}", [],
+                  {'key': 'installed_package', 'text': f"the installed {known['label']} build on the host"}, _host_check(known))
 
 
 def _iso(value):
@@ -341,7 +380,7 @@ def _named(index):
 def survey(cve, project_id):
     """``{host: (kind, product, version)}`` for the current hosts of a project that run a product ``cve`` names, read from the stored inventory:
     ``outside`` (a version outside the range), ``hidden`` (no version shown), ``unplaced`` (a version the advisory's ranges cannot place, or one in
-    range whose match is not made yet). A version that was read decides for its host, as correlation reads it; most of these hosts have no match.
+    range whose match is not made yet), ``elsewhere`` (its own banner names a distribution the flaw does not reach). A version that was read decides for its host, as correlation reads it; most of these hosts have no match.
 
     The names are matched first (``_named``), and only the hosts that carry one of them are read, through the technology and product indexes: the cost is
     that of the hosts that run the product, not of the inventory. A fixed number of statements, at most ``MAX_SURVEY_ROWS`` readings of each kind."""
@@ -360,30 +399,36 @@ def survey(cve, project_id):
         out.cut |= len(found) > MAX_SURVEY_ROWS
         for host, stored in found[:MAX_SURVEY_ROWS]:
             name, version = correlation.read_technology(stored)
-            seen.setdefault((name, version or '', ''), set()).add(host)
+            seen.setdefault((name, version or '', '', ''), set()).add(host)
     if products:
         links = IpAddress.ports.through.objects.filter(port__in=Port.objects.filter(product__in=products, state='open'))
         carry = Subdomain.ip_addresses.through.objects.filter(ipaddress_id__in=links.values('ipaddress_id'), subdomain__target_domain__project_id=project_id)
         found = list(rows.filter(id__in=carry.values('subdomain_id'), ip_addresses__ports__product__in=products, ip_addresses__ports__state='open').order_by('id')
-                     .values_list('name', 'ip_addresses__ports__product', 'ip_addresses__ports__version', 'ip_addresses__ports__cpe')[:MAX_SURVEY_ROWS + 1])
+                     .values_list('name', 'ip_addresses__ports__product', 'ip_addresses__ports__version', 'ip_addresses__ports__cpe', 'ip_addresses__ports__distro')[:MAX_SURVEY_ROWS + 1])
         out.cut |= len(found) > MAX_SURVEY_ROWS
-        for host, product, version, cpe in found[:MAX_SURVEY_ROWS]:
+        for host, product, version, cpe, distro in found[:MAX_SURVEY_ROWS]:
             name, version, _rest = correlation.split_port_product(product, version or '')
-            seen.setdefault((name, version or '', cpe or ''), set()).add(host)
-    rank = {'hidden': 0, 'outside': 1, 'unplaced': 2}
-    for (name, version, cpe), hosts in seen.items():
+            seen.setdefault((name, version or '', cpe or '', outside_checks.elsewhere(cve.cve_id, {'distro': distro})), set()).add(host)
+    rank = {'hidden': 0, 'elsewhere': 1, 'outside': 1, 'unplaced': 2}
+    for (name, version, cpe, distro), hosts in seen.items():
         token = correlation._norm(name)
         ver = correlation.parse_version(correlation.stated_version(name, version))
         for _cve, product, in_range in correlation._match_candidates(name, ver, token, index, by_id, cpe=cpe, raw=version or None):
-            kind = 'hidden' if ver is None else 'outside' if in_range is False else 'unplaced'
+            kind = 'elsewhere' if distro else 'hidden' if ver is None else 'outside' if in_range is False else 'unplaced'
             for host in hosts:
                 if host not in out or rank[kind] > rank[out[host][0]]:
-                    out[host] = (kind, product, version if ver is not None else '')
+                    out[host] = (kind, product, distro or (version if ver is not None else ''))
     return out
 
 
-def _surveyed(kind, product, version):
+def _surveyed(cve, kind, product, version):
     """The decision on a host ``survey`` found that has no match."""
+    known = outside_checks.entry(cve.cve_id, product)
+    if kind == 'elsewhere':
+        return _state(RULED_OUT, outside_checks.elsewhere_text(cve.cve_id, version), [])
+    if kind == 'hidden' and known and not known['read'] and not outside_checks.can_prove(known):
+        return _state(NOT_FROM_OUTSIDE, f"It is not known: the {product} version. {known['no_build']} The flaw cannot be proven from outside either. {known['why']}", [],
+                      {'key': 'version', 'text': f'the {product} version'}, _host_check(known))
     if kind == 'outside':
         return _state(RULED_OUT, f'{product} {version} is outside the affected range.', [f'{product} {version}'])
     if kind == 'hidden':
@@ -421,7 +466,7 @@ def cve_path(cve, project_id, now=None):
     surveyed = survey(cve, project_id)
     partial = surveyed.cut or len(loaded) > MAX_PATH_MATCHES  # more than one answer reads: the counts are a floor then, and the answer says so
     for name, (found, product, version) in surveyed.items():
-        hosts.setdefault(name, {**_surveyed(found, product, version), 'match_id': None, 'product': product, 'version': version})
+        hosts.setdefault(name, {**_surveyed(cve, found, product, version), 'match_id': None, 'product': product, 'version': version})
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))
@@ -433,6 +478,7 @@ def cve_path(cve, project_id, now=None):
             'matched': _iso(first), 'last_checked': _iso(max(stamps, default=None)), 'decide_by': _iso(due),
             'considered': len(rows), 'proven': counts[PROVEN], 'might_be_affected': counts[NEEDS_FACT] + counts[NOT_FROM_OUTSIDE],
             'ruled_out': counts[RULED_OUT], 'undecided': len(waiting), 'overdue': len(waiting) if now > due else 0,
+            'check': check_outcome.of(cve, template), 'waiting_for_setting': check_outcome.waiting([project_id]),
             'hosts': rows[:MAX_PATH_HOSTS], 'hosts_cut': max(0, len(rows) - MAX_PATH_HOSTS), 'partial': partial}
 
 
@@ -503,14 +549,23 @@ def check_work():
     """The two steps of the proof queue that work on checks and touch no host: refused drafts get another try first (``templatevalidate.repair_drafts``),
     then a CVE with an undecided host and no check gets a draft. Never fails the sweep it runs in."""
     from cveFeed import templatevalidate
-    out = {'drafts_repaired': 0, 'checks_asked': 0}
+    out = {'drafts_repaired': 0, 'checks_asked': 0, 'drafts_stored': 0}
     try:
+        out['drafts_stored'] = store_bank_drafts()
         if templatevalidate.enabled():  # a draft nothing would judge is neither repaired nor asked for
             out['drafts_repaired'] = sum(templatevalidate.repair_drafts().values())
             out['checks_asked'] = 0 if out['drafts_repaired'] else fill_check_gaps()
     except Exception:  # noqa: BLE001 - the findings behind it still get their validation
         logger.exception('the check work of the proof queue failed')
     return out
+
+
+def store_bank_drafts():
+    """The read-only checks the release ships (``outside_checks``) become drafts for the CVEs that have a match here. Costs no model call, so it does not
+    wait for the setting that lets a draft be validated: the drafts do."""
+    from cveFeed.models import CVEEntry, CVEMatch
+    cves = CVEEntry.objects.filter(cve_id__in=list(outside_checks.templates()))
+    return outside_checks.ensure_drafts(cves.filter(pk__in=CVEMatch.objects.filter(cve_entry__in=cves).values('cve_entry_id')))
 
 
 def fill_check_gaps(limit=1):

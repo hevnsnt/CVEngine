@@ -1309,6 +1309,17 @@ def _skip_on_demand_validation(job, progress, cve_id, reason):
     return result
 
 
+def _draft_check(job, cve, provider, detail):
+    """Ask for a draft check of a validation request (``validation_plan.generate_candidate``) and log it. A check that cannot exist, or that waits for the
+    person-only setting, was said once already (``check_outcome.say``): the request's result carries it, and no line is written for each request."""
+    from cveFeed import activity, validation_plan
+    candidate = validation_plan.generate_candidate(job.project_id, cve, provider)
+    if candidate['status'] not in ('not_needed', 'waiting'):
+        activity.log('write_check', f'Validation request #{job.pk}: template candidate {candidate["status"]}; not run on the host', project=job.project_id,
+                     cve_id=cve.cve_id, status='failed' if candidate['status'] in ('invalid', 'failed') else 'done', candidate_id=candidate.get('id'), **detail)
+    return candidate
+
+
 def _park_on_demand(job, done_before, plan, round_number, line):
     """The request waits for its AI plan (``validation_plan.park``): it goes back to the queue and is sent on when the answer, or the job's
     failure, is in (or by the nudge after ``validation_plan.PLAN_WAIT``). Nothing is spent while it waits: no attempt, no check."""
@@ -1405,14 +1416,10 @@ def validate_match_on_demand(request_id):
                 return _skip_on_demand_validation(job, progress, cve_id, 'historical')
             candidate = None
             if plan['generate_template']:
-                draft_step = activity.log('write_check', f'Validation request #{job.pk}: testing an AI-written template draft for {cve_id}',
-                                          project=job.project_id, cve_id=cve_id, status='running', **detail)
-                candidate = validation_plan.generate_candidate(job.project_id, match.cve_entry, provider)
-                activity.settle(draft_step, 'failed' if candidate['status'] in ('invalid', 'failed') else 'done',
-                                f'Validation request #{job.pk}: template candidate {candidate["status"]}; '
-                                'not run on the host', candidate_id=candidate.get('id'))
+                candidate = _draft_check(job, match.cve_entry, provider, detail)
             if not checks and template[1] == 'no template covers this CVE':
-                plan_notes.append('No permitted template covers this CVE; an AI draft runs on a host only after it passes the automatic fixture test and second-pass review.')
+                from cveFeed import check_outcome
+                plan_notes.append('No permitted template covers this CVE. ' + check_outcome.of(match.cve_entry, template)['text'])
             if not checks:
                 plan_notes.append(plan['reason'])
             if not any(check['kind'] in ('fact_probe', 'script_read') for check in available_checks):
@@ -1471,12 +1478,7 @@ def validate_match_on_demand(request_id):
             activity.settle(second_step, 'done', f'Validation request #{job.pk}: {second["reason"]}',
                             check_kinds=second['check_kinds'], plan_source=second['source'])
             if second['generate_template'] and candidate is None:
-                draft_step = activity.log('write_check', f'Validation request #{job.pk}: testing an AI-written template draft for {cve_id}',
-                                          project=job.project_id, cve_id=cve_id, status='running', **detail)
-                candidate = validation_plan.generate_candidate(job.project_id, match.cve_entry, provider)
-                activity.settle(draft_step, 'failed' if candidate['status'] in ('invalid', 'failed') else 'done',
-                                f'Validation request #{job.pk}: template candidate {candidate["status"]}; not run on the host',
-                                candidate_id=candidate.get('id'))
+                candidate = _draft_check(job, match.cve_entry, provider, detail)
             for check in remaining:
                 if check['kind'] in next_kinds and job.source == 'manual':
                     ServiceRun.objects.filter(project_id=job.project_id, service=check['service'], asset=check['asset']).delete()

@@ -1,0 +1,121 @@
+"""The checks from outside that ship with a release: for the internet-facing products of the CISA KEV list, what an answer that changes nothing can say.
+
+One entry per CVE (``data/outside_checks.json``, docs/CHECK-BANK.md), over what all CVEs of its product share:
+
+* ``read``: the read that states the product's build, by a version source or probe that already exists. It sends nothing new.
+* ``fixed`` (the first fixed build per release branch) or ``only`` (the vendor's whole list of affected releases): what such a build RULES OUT
+  (``place``). A build inside the affected range proves nothing: it is never said to be more than a version in range.
+* ``installed``: the pinned templates already hold a read-only check of the flaw. ``template``: a read-only check written here
+  (``data/outside_templates.json``, with the answer of an affected and of a fixed host). It is a DRAFT like any AI-written check: it runs nowhere until
+  every gate has passed it, and no gate runs while a person has not turned that on (``ReviewerSettings.template_validation_enabled``).
+* ``why``: when neither exists, why no read-only answer can prove the flaw, in one sentence.
+* ``on_host``: what a person on the host runs instead. It only reads.
+
+A fix a distribution ported back keeps an old version, so a build below the fix is left undecided here; the distribution's own tracker decides it.
+"""
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+
+DATA = Path(__file__).with_name('data')
+# the products an entry speaks for, by the name a match carries: a CVE on this list can also match another product (HTTP/2 rapid reset), which it is not about
+_NAMES = {
+    'bigip': r'big.?ip', 'tomcat': r'tomcat|coyote', 'httpd': r'^(?!.*(?:tomcat|coyote)).*(?:apache|httpd|http server)', 'confluence': r'confluence',
+    'dotnet': r'\.net\b|asp\.?net', 'httpsys': r'http\.sys|httpapi|\biis\b|windows', 'openssh': r'openssh', 'nginx': r'nginx', 'exchange': r'exchange|\bowa\b',
+    'netscaler': r'netscaler|citrix', 'panos': r'pan-?os|palo ?alto|globalprotect', 'fortios': r'forti(?!web)', 'fortiweb': r'fortiweb',
+    'connect-secure': r'connect.?secure', 'vcenter': r'vcenter|vsphere',
+}
+
+
+@lru_cache(maxsize=1)
+def bank():
+    """``{CVE id: entry}``: each check with its product's shared facts filled in."""
+    data = json.loads((DATA / 'outside_checks.json').read_text(encoding='utf-8'))
+    out = {}
+    for check in data['checks']:
+        product = data['products'][check['product']]
+        read = check.get('read', product['read'])
+        out[check['cve']] = {'no_build': '', 'on_host': {'command': '', 'text': ''}, 'template': '', 'installed': False, 'fixed': {}, 'only': [], 'not_on': [],
+                             **product, **check, 'read': read, 'read_label': data['reads'][read]['label'] if read else '',
+                             'sources': data['reads'][read]['sources'] if read else []}
+    return out
+
+
+@lru_cache(maxsize=1)
+def templates():
+    """``{CVE id: {id, yaml, vulnerable, not_affected, basis, basis_text}}``: the read-only checks written here."""
+    return {row['cve']: row for row in json.loads((DATA / 'outside_templates.json').read_text(encoding='utf-8'))}
+
+
+def entry(cve_id, product=''):
+    """The entry of a CVE for the product a match names, or None."""
+    found = bank().get(str(cve_id or '').upper())
+    if found is None or (product and not re.search(_NAMES[found['product']], str(product).lower())):
+        return None
+    return found
+
+
+def for_match(match):
+    return entry(match.cve_entry.cve_id, match.matched_product or '-')
+
+
+def _numbers(version):
+    """The numbers of a build in order: ``13.1-49.15`` is (13, 1, 49, 15), ``10.2.9-h1`` (10, 2, 9, 1), ``15.02.0792.010`` (15, 2, 792, 10)."""
+    return tuple(int(n) for n in re.findall(r'\d{1,9}', re.sub(r'^\s*\d+:', '', str(version or '')[:100]))[:8])  # a package epoch (1:9.9p1) is no part of it
+
+
+def place(cve_id, version, product=''):
+    """False when ``version`` is one the vendor lists as not affected (at or past the fix of its own branch, or off the whole list of affected releases), else
+    None. Never True: this decides for ruling out only."""
+    found, have = entry(cve_id, product), _numbers(version)
+    if found is None or not have:
+        return None
+    if found['only']:
+        listed = [_numbers(v) for v in found['only']]
+        if any(len(have) < len(v) for v in listed):
+            return None  # not the whole version: it may be a listed one
+        return None if any(have[:len(v)] == v for v in listed) else False
+    branches = [(b, _numbers(first)) for b, first in ((_numbers(b), first) for b, first in found['fixed'].items()) if have[:len(b)] == b]
+    if not branches:
+        return None
+    return False if have >= max(branches, key=lambda row: len(row[0]))[1] else None
+
+
+def elsewhere(cve_id, distro):
+    """The distribution that rules a service out of a CVE whose flaw needs another platform, or ''. ``distro`` is the reading of the service's OWN
+    banner (``distro.parse_distro``); what is only guessed from the rest of the host decides nothing."""
+    found = bank().get(str(cve_id or '').upper())
+    if not found or not found['not_on'] or not isinstance(distro, dict) or distro.get('hint') or distro.get('basis') == 'host':
+        return ''
+    return distro.get('distro') if distro.get('distro') in found['not_on'] else ''
+
+
+def elsewhere_text(cve_id, distro):
+    return f"{bank()[cve_id.upper()]['not_on_why']}, and the banner names {distro}, which does not use it."
+
+
+def can_prove(found):
+    """Whether a read-only check of the flaw itself exists for the entry, installed or as a draft."""
+    return bool(found and (found['installed'] or found['template']))
+
+
+def ensure_drafts(cves):
+    """Store the checks written here as drafts for the ``cves`` that have none, so they wait where every draft waits. One row per check, ever: a draft that was
+    refused, expired or retired is not put back. Asks no model and runs nothing. Returns how many were stored."""
+    from cveFeed import templatefixture, templategen
+    from cveFeed.models import GeneratedTemplate
+    wanted = {cve.cve_id: cve for cve in cves if cve.cve_id in templates()}
+    if not wanted:
+        return 0
+    known = set(GeneratedTemplate.objects.filter(template_id__in=[templates()[c]['id'] for c in wanted]).values_list('template_id', flat=True))
+    stored = 0
+    for cve_id, cve in sorted(wanted.items()):
+        row = templates()[cve_id]
+        if row['id'] in known or templategen.gate_problem(row['yaml'], cve_id):
+            continue
+        GeneratedTemplate.objects.create(
+            cve_entry=cve, template_id=row['id'], yaml=row['yaml'], status=GeneratedTemplate.STATUS_DRAFT, ai_model=templategen.BANK_WRITER,
+            submitted_fixture={k: templatefixture.clean_fixture(row[k]) for k in ('vulnerable', 'not_affected')}, validation_output=row['basis_text'])
+        stored += 1
+    return stored

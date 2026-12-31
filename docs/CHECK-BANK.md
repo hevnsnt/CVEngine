@@ -124,6 +124,28 @@ Settings, AI model says how many name mappings in use came from the shared bank.
 A server on a release from before name mappings (1.5.4) reads only detection lines: an alias line has no `cve_id` and no `source`, so
 that release counts it as invalid and goes on, and imports the detection records of the same file as before.
 
+## Checks from outside that ship with a release
+
+The published bank holds what a model wrote about each CVE. For the internet-facing products of the CISA KEV list, cvENGINE also ships what an answer
+that changes nothing can say (`web/cveFeed/data/outside_checks.json`, read by `cveFeed/outside_checks.py`). It covers BIG-IP, Tomcat, Apache HTTP
+Server, Confluence, .NET Framework, HTTP.sys, OpenSSH, nginx, Exchange, NetScaler, PAN-OS, FortiOS, FortiWeb, Ivanti Connect Secure and vCenter.
+`proof.decide` reads it for every match of these CVEs. An entry says:
+
+* **What can rule a host out.** `read` names a read cvENGINE already makes (an error page, a manifest, the build time in a static file). `fixed`
+  holds the first fixed build of each release branch, or `only` the vendor's whole list of affected releases. A build at or past the fix of its own
+  branch is ruled out. A build below it proves nothing: it stays a version in range. A branch that is not listed is left undecided.
+* **What can prove the flaw.** `installed` means the pinned templates already hold a read-only check. `template` names a read-only check written
+  for this bank (`outside_templates.json`), with the answer of an affected and of a fixed host. `basis` says whether those answers were recorded from
+  a running server (`live`) or written from a public source (`published`).
+* **Why nothing can.** `why` is the reason no read-only answer proves the flaw, in one sentence. The finding shows it with `on_host`: what a person
+  on the host runs, which only reads.
+
+A check written for this bank is an AI-written check like any other. It is stored as a draft when a host matches its CVE, it uses no AI call to write,
+and it runs on no host until it has passed every gate. No gate runs until a person turns on **Validate AI-written checks automatically** in Settings,
+AI model. A draft that was refused, expired or retired is not stored again.
+
+To add an entry, add its fixtures too: `tests/test_outside_checks.py` runs the read on both builds and the template on both answers.
+
 ## Building the published bank
 
 `manage.py build_detection_bank --out detection-bank.jsonl.gz EXPORT [EXPORT ...]` merges exports from several servers (each with its
