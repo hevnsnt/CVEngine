@@ -56,6 +56,8 @@ class Base(TestCase):
 
     def match(self, sub, version='1.18.0', in_range=True, cve=None, ip=None, **kw):
         address = ip or sub.ip_addresses.first().address
+        if kw.get('template_result') == 'vulnerable':  # a confirmation keeps what the host answered
+            kw['evidence'] = {'result': MARKER, **kw.get('evidence', {})}
         evidence = {'source': 'port', 'ip': address, 'port': 443, 'range': {'introduced': '1.0.0', 'fixed': '1.20.0'}, **kw.pop('evidence', {})}
         return CVEMatch.objects.create(cve_entry=cve or self.cve, subdomain=sub, scan_history=self.scan, matched_product='nginx', matched_version=version,
                                        version_in_range=in_range, source='port', evidence=evidence, **kw)
@@ -165,7 +167,7 @@ class FullPathTests(Base):
         path = svc.get_cve_path(ctx, 'proof', 'cve-2099-7001')
         self.assertEqual(path['considered'], 4)  # the new host runs nginx too
         detail = svc.finding_detail(ctx, 'proof', 'match', proven.pk)
-        self.assertEqual((detail['proof']['state'], detail['proof']['proof']['complete']), ('proven', False))  # no exchange was kept: said, not dressed up
+        self.assertEqual((detail['proof']['state'], detail['proof']['proof']['complete']), ('proven', True))  # no finding is proven without a stored answer
 
 
 class DecisionTests(Base):

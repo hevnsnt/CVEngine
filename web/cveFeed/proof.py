@@ -2,7 +2,7 @@
 
 A CVE match ends in one of four states (``decide``), and the text beside it always says on what:
 
-* ``proven``: a check showed the flaw itself on this host, at an address the host has now (``shown_q``). The proof record (``record``) keeps what was
+* ``proven``: a check showed the flaw itself on this host, at an address the host has now, and its answer is stored (``shown_q``). The proof record (``record``) keeps what was
   sent, what came back, why that proves it, when, on which address, by which check and version, and a command a person can run to repeat it. A version
   in the affected range is never proof, however well it was read, and a check that is not known to show the flaw proves nothing (``template_proof``).
 * ``ruled_out``: a reading of the matched service itself says it is not affected (``ruled_q``): a version outside the range, a distribution's fixed
@@ -101,6 +101,8 @@ def _one(prefix):
         made_on=Case(When(~Q(template_address=''), then=Cast('template_address', text)), default=_text('evidence', 'ip'), output_field=text),
         qod_type=_text('evidence', 'qod_type'),
         kept_on=_text('triage__validation_evidence', 'last_hit', 'address'), kept_by=_text('triage__validation_evidence', 'last_hit', 'check_id'),
+        kept_answer=_text('triage__validation_evidence', 'last_hit', 'kept'), once_answer=_text('triage__validation_evidence', 'nuclei_template', 'response'),
+        result=_text('evidence', 'result'),  # what OpenVAS and testssl.sh print is kept with the match
         once_by=_text('triage__validation_evidence', 'nuclei_template', 'check_id'),  # a hit from before ``last_hit`` was kept
         read_on=_text('triage__validation_evidence', 'ruled_out', 'ip'), read_version=_text('triage__validation_evidence', 'ruled_out', 'matched'),
         read_at=Cast(NullIf(_text('triage__validation_evidence', 'ruled_out', 'at'), Value('')), DateTimeField())).alias(
@@ -118,11 +120,15 @@ def shown_q(prefix=''):
     model). Not ``match_policy.has_hard_evidence``: a distribution's tracker, an inventory report, an installed package that was read and another tool's word
     are strong evidence that the version is affected, and none of them is the flaw answering. A hit does not count when its template is known to show no
     flaw (``template_proof``), when an AI-written check made it that is not known to show the flaw (``GeneratedTemplate.shows_flaw``), when it is an OpenVAS
-    result that compares a version, or when the host left the address it was made on."""
+    result that compares a version, when the answer was not kept, or when the host left the address it was made on."""
     from django.db.models import Exists, OuterRef
 
     from cveFeed import template_proof
     from cveFeed.models import GeneratedTemplate
+    from startScan.models import Vulnerability
+    filed = Exists(Vulnerability._base_manager.filter(source='nuclei-cve', template_id=OuterRef('template_id'), subdomain__name=OuterRef('subdomain__name'),
+                                                      target_domain_id=OuterRef('subdomain__target_domain_id'), cve_ids__name__iexact=OuterRef('cve_entry__cve_id'))
+                   .exclude(response__isnull=True).exclude(response=''))
 
     def written(alias):  # the text of an AI-written check by that id is not known to show the flaw
         return Exists(GeneratedTemplate.objects.filter(template_id=OuterRef(alias)).exclude(shows_flaw=True))
@@ -131,8 +137,10 @@ def shown_q(prefix=''):
     def judged(alias, kept):  # an installed template that is not on the list counts only when its text was judged as it ran, which keeps the address too
         return ~Q(**{alias + '__startswith': 'CVE-'}) | Q(**{alias + '__in': known}) | ~Q(**{kept: ''})
     tested = ~Q(template_id__startswith='openvas:') | Q(qod_type__in=PROVING_QOD) | Q(qod_type='', evidence__qod__gte=PROVING_QOD_LEAST)
-    by_check = Q(template_result='vulnerable') & ~Q(template_id__in=unfit) & judged('template_id', 'template_address') & ~written('template_id') & tested & _present('made_on')
-    by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in=unfit) & judged('hit_by', 'kept_by') & ~written('hit_by') & _present('hit_on')
+    by_check = Q(template_result='vulnerable') & ~Q(template_id__in=unfit) & judged('template_id', 'template_address') & ~written('template_id') & tested & _present('made_on') \
+        & (~Q(result='') | ~Q(once_answer='') | Q(filed))
+    by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in=unfit) & judged('hit_by', 'kept_by') & ~written('hit_by') & _present('hit_on') \
+        & (Q(kept_answer='true') | ~Q(once_answer=''))
     return _flagged(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
 
 
@@ -180,8 +188,7 @@ def flagged(match, row=None):
 
 
 def record(match, row=None):
-    """The proof record of a match a check confirmed, or None. ``complete`` is False when the exchange was not kept (a confirmation from before proof
-    records, or from a tool that keeps none): it is still said which check confirmed it and when, and never dressed up as more."""
+    """The proof record of a proven match, or None. ``complete``: the answer of the host is part of it."""
     if facet_of(match) != 'proven':
         return None
     return _exchange(match, row)
@@ -202,7 +209,7 @@ def _exchange(match, row):
     check_id = str(seen.get('check_id') or match.template_id or kind or 'check')[:128]
     found = [str(x)[:200] for x in (seen.get('extracted_results') or [])[:5]]
     what = ', '.join(filter(None, [str(seen.get('matcher_name') or '')[:120], *[_clip(x, 200) for x in found]]))
-    sent, back = _clip(seen.get('request'), REQUEST_CAP), _clip(seen.get('response') or seen.get('reply'), RESPONSE_CAP)
+    sent, back = _clip(seen.get('request'), REQUEST_CAP), _clip(seen.get('response') or seen.get('reply') or (match.evidence or {}).get('result'), RESPONSE_CAP)
     reason = template_proof.reason_of(check_id)
     if kind == 'db_probe':
         why = 'The database answered a request that carried no credentials.'
@@ -401,7 +408,12 @@ def _not_shown(match, row, template, light, product, cve_id, match_explain):
     elif name in _unfit() or known is False:
         said = f'The check {name} matched, and a patched host can give the same answer.'
     else:
-        said = (f'A check matched at {address}, and the host moved since.' if address else 'A check matched, and the address it was made on was not kept.')
+        here = {ip.address for ip in match.subdomain.ip_addresses.all()} if match.subdomain_id and address and not light else set()
+        if address in here:
+            return _state(NEEDS_FACT, 'A check matched, and the answer of the host was not kept, so nothing shows the flaw.', [found['summary']],
+                          {'key': 'flaw', 'text': 'what the host answers to the check'}, {'by': 'cvengine', 'text': 'The same check again, on a Sentinel.'})
+        said = (f'A check matched at {address}, and the host moved since.' if address and not light else 'A check matched, and the answer or the address it was made on '
+                'is not one the host is known by now.' if light else 'A check matched, and the address it was made on was not kept.')
         return _state(NEEDS_FACT, f'{said} That proves nothing about the host as it is now.', [found['summary']],
                       {'key': 'address', 'text': 'whether the flaw answers at the address the host has now'},
                       {'by': 'cvengine', 'text': 'The same check again, at the address the host has now, on a Sentinel.'})

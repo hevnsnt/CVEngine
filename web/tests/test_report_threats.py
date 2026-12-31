@@ -185,7 +185,7 @@ class ImpactTests(ThreatBase):
         alias.ip_addresses.add(*self.www.ip_addresses.all())
         for sub in (self.www, alias):
             CVEMatch.objects.create(cve_entry=cve, subdomain=sub, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9, source='port',
-                                    template_result='vulnerable' if sub == self.www else '')
+                                    template_result='vulnerable' if sub == self.www else '', evidence={'result': 'what the host answered'})
         row = self.impact(cve)
         self.assertEqual((len(row['matched']), len(row['confirmed'])), (1, 1))
 
@@ -263,7 +263,8 @@ class WordingAndRankingTests(ThreatBase):
 class BriefingTests(ThreatBase):
     def test_a_briefing_that_names_cves_we_hold_is_counted_through_them_and_they_are_not_listed_twice(self):
         cve = self.kev('CVE-2099-3301')
-        CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9, template_result='vulnerable')
+        CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True, confidence=.9, template_result='vulnerable',
+                                evidence={'result': 'what the host answered'})
         self.briefing(cve_ids=['CVE-2099-3301', 'CVE-2099-0001'])
         entries, note = report_threats.top(self.scope(), START, END)
         self.assertEqual([e['source'] for e in entries], ['zero_wire'])  # the CVE is covered by the briefing
@@ -471,7 +472,7 @@ class OnlyWhatAffectsTests(ThreatBase):
         critical = self.kev('CVE-2099-6010', kev=None, cvss=10.0, published_at=NOW - timedelta(days=1), exploit_db=True, intel={})
         kev = self.kev('CVE-2099-6011', cvss=9.0)
         proven = self.kev('CVE-2099-6012', cvss=7.2)
-        self.hit(critical), self.hit(kev), self.hit(proven, template_result='vulnerable')
+        self.hit(critical), self.hit(kev), self.hit(proven, template_result='vulnerable', evidence={'result': 'what the host answered'})
         entries, _ = report_threats.top(self.scope(), START, END)
         self.assertEqual([(e['cve_ids'][0], e['tier']) for e in entries],
                          [('CVE-2099-6012', 'confirmed'), ('CVE-2099-6011', 'kev'), ('CVE-2099-6010', 'critical')])
@@ -522,7 +523,7 @@ class OnlyWhatAffectsTests(ThreatBase):
         kev = self.kev('CVE-2099-6040', cvss=9.0, affected=[{'product': 'OpenSSH', 'ranges': [{'fixed': '9.8'}]}],
                        intel={'kev': {'cisa_kev': {'added': (NOW - timedelta(days=2)).date().isoformat(), 'product': 'OpenSSH'}}})
         proven = self.kev('CVE-2099-6041', cvss=7.2)
-        self.hit(kev), self.hit(proven, template_result='vulnerable')
+        self.hit(kev), self.hit(proven, template_result='vulnerable', evidence={'result': 'what the host answered'})
         body = call(self.org_admin, 'GET', '/api/v1/reporting/threats?project=acme-web')[1]
         from django.core.cache import cache
         cache.clear()  # the ranking is a shared snapshot of a few seconds: read the matches made above, not a copy from before them

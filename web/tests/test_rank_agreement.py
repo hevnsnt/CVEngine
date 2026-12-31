@@ -139,6 +139,8 @@ class ReproducedIsProvenTests(AgreementScene):
         from cveFeed.models import Triage
         Triage.objects.filter(match=self.proven).update(validation_status='none')
         self.proven.template_result = 'vulnerable'
+        self.proven.template_address = '203.0.113.5'  # where the check found it: the address www has
+        self.proven.evidence = {'result': 'what the host answered'}
         self.proven.save()
         issues, email, found = self.surfaces()
         self.assertEqual(found[('match', self.proven.pk)][0], 'proven')

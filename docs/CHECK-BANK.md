@@ -148,7 +148,9 @@ AI model. A draft that was refused, expired or retired is not stored again.
 
 **Checks only the owner can allow.** Two kinds of check go further than a read and are off as shipped: the draft for CVE-2020-5902, which reads a file of
 the device through the flaw itself, and every check that sends the PAN-OS header `X-PAN-AUTHCHECK` (the installed ones for CVE-2024-0012, CVE-2024-9474 and
-CVE-2025-0108). `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows them. A draft still has to pass its gates.
+CVE-2025-0108). `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows them. A draft still has to pass its gates. The flag covers the checks this server picks for a
+CVE. A template sweep is chosen by tag on the Sentinel, which takes no list of single templates to leave out, so a sweep of a Palo Alto host can still run
+the two read-only ones (CVE-2024-0012 and CVE-2025-0108).
 
 To add an entry, add its fixtures too: `tests/test_outside_checks.py` runs the read on both builds and the template on both answers.
 

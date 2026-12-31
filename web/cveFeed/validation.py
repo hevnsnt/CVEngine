@@ -1498,7 +1498,8 @@ def apply_validation(row, check, result, now=None, save=True):
         identity = check_identity(check)
         address = _hit_address(row, check, result)
         row.validation_evidence = {**(row.validation_evidence or {}), check['kind']: {**(result.get('evidence') or {}), **identity, 'address': address},
-                                   'last_hit': {'address': address, 'check_id': identity['check_id'], 'at': step['ran_at']}}  # what cveFeed.proof.shown_q asks
+                                   'last_hit': {'address': address, 'check_id': identity['check_id'], 'at': step['ran_at'],
+                                                'kept': any((result.get('evidence') or {}).get(k) for k in ('response', 'reply'))}}  # what cveFeed.proof.shown_q asks
         if check['kind'] == 'nuclei_template' and row.match_id:
             _record_template_hit(row, check, result)
     elif status == 'failed':

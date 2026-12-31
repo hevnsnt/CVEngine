@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from cveFeed import emergency_email, emergency_rule, exposure_alerts, needs_now, overview, situations
 from cveFeed.dangling_dns import NOTE_MARKER
-from cveFeed.models import CVEEntry, CVEMatch, EmergencyAlert, FindingReview, HygieneFinding, SecretFinding, SecretOccurrence, Triage
+from cveFeed.models import CVEEntry, CVEMatch, EmergencyAlert, FindingReview, HygieneFinding, SecretFinding, SecretOccurrence, Triage, sole_address
 from startScan.models import Port, ScanHistory
 from targetApp.models import Domain
 from tests import test_alert_links, test_hygiene_cleartext
@@ -103,7 +103,7 @@ class GateTests(test_alert_links.Base):
     def match(self, host, cve='CVE-2099-7101', kev=True, exploit=False, reproduced=True):
         entry = CVEEntry.objects.get_or_create(cve_id=cve, defaults=dict(cvss=9.8, kev=kev, exploit_db=exploit, published_at=timezone.now(), affected=[]))[0]
         return CVEMatch.objects.create(cve_entry=entry, subdomain=self.host(host), scan_history=self.scan, confidence=0.9, version_in_range=True,
-                                       template_result='vulnerable' if reproduced else '')
+                                       template_result='vulnerable' if reproduced else '', evidence={'result': 'what the host answered'})
 
     def send(self, later=timedelta(minutes=5)):
         EmergencyAlert.objects.filter(status='pending').update(created_at=timezone.now() - later)
@@ -155,7 +155,7 @@ class GateTests(test_alert_links.Base):
         m = self.match('soon.al.test', 'CVE-2099-7107', reproduced=False)
         emergency_email.record('new', [m.pk])
         self.assertEqual(self.send()['waiting'], 1)
-        CVEMatch.objects.filter(pk=m.pk).update(template_result='vulnerable')  # the verification pass reproduced it
+        CVEMatch.objects.filter(pk=m.pk).update(template_result='vulnerable', template_address=sole_address(m.subdomain))  # the verification pass reproduced it
         self.assertEqual(self.send()['sent'], 1)
 
     def test_a_finding_that_closed_before_sending_sends_nothing(self):
@@ -280,7 +280,7 @@ class DanglingRecordTests(test_alert_links.Base):
         self.db = self.vuln(host='db.example.test', scan=self.ex_scan)
         entry = CVEEntry.objects.create(cve_id='CVE-2099-7120', cvss=9.8, kev=True, published_at=timezone.now(), affected=[])
         self.exploit = CVEMatch.objects.create(cve_entry=entry, subdomain=self.host('exploit.example.test', self.ex_scan), scan_history=self.ex_scan,
-                                               confidence=0.9, version_in_range=True, template_result='vulnerable')
+                                               confidence=0.9, version_in_range=True, template_result='vulnerable', evidence={'result': 'what the host answered'})
         guess = CVEEntry.objects.create(cve_id='CVE-2099-7121', cvss=9.8, kev=True, published_at=timezone.now(), affected=[])
         CVEMatch.objects.create(cve_entry=guess, subdomain=self.host('guess.example.test', self.ex_scan), scan_history=self.ex_scan, confidence=0.9,
                                 version_in_range=True)  # a version match on the KEV: likely

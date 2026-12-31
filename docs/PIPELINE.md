@@ -82,7 +82,7 @@ Every CVE match is in one of four states (`cveFeed/proof.py`), shown on its row 
 
 | State | Shown as | Meaning |
 | --- | --- | --- |
-| `proven` | Proven | A check showed the flaw itself on this host, at an address the host has now. The proof record holds what was sent, what came back (cut to size, credentials removed), why that proves it, when, on which address, which check and version, and a command that repeats it. |
+| `proven` | Proven | A check showed the flaw itself on this host, at an address the host has now, and the answer is stored. The proof record holds what was sent, what came back (cut to size, credentials removed), why that proves it, when, on which address, which check and version, and a command that repeats it. |
 | `ruled_out` | Ruled out | A reading of the matched service itself says it is not affected: a version outside the range, a distribution's fixed build, a needed feature that is off. Or a person decided it. The reason is shown. |
 | `needs_fact` | Might be affected | One fact is missing. It is named (the nginx version, whether HTTP/2 is on, whether the flaw answers) with the check that would get it. |
 | `not_from_outside` | Might be affected | The same, and no check from outside can settle it. It says so, and gives a read-only command for someone on the host. |

@@ -14,8 +14,7 @@ from unittest import mock
 from django.core.cache import cache
 
 from cveFeed import overview, report_brief, report_data, report_digest, report_digests, situations, whats_new
-from cveFeed.models import sole_address
-from cveFeed.models import CVEEntry, CVEMatch, HygieneFinding, ReportDelivery, ReportSubscription, Triage
+from cveFeed.models import CVEEntry, CVEMatch, HygieneFinding, ReportDelivery, ReportSubscription, Triage, sole_address
 from startScan.models import Vulnerability
 from tests.test_report_email_digest import END, NOW, START, Base
 
@@ -40,7 +39,7 @@ class Scene(Base):
                                              version_in_range=True)
         Triage.objects.create(project=self.web, domain=dom, host=self.shop.name, kind='cve_match', match=self.match, status='triaged', validation_status='hit',
                               validation_steps=_proof('template check for CVE-2099-42530'),
-                              validation_evidence={'last_hit': {'address': sole_address(self.shop), 'check_id': 'cve-2099-42530'}})
+                              validation_evidence={'last_hit': {'address': sole_address(self.shop), 'check_id': 'cve-2099-42530', 'kept': True}})
         self.vuln = Vulnerability.objects.create(subdomain=self.shop, target_domain=dom, scan_history=scan, name='CVE-2099-42530 on shop.example.test', severity=3,
                                                  source='nuclei', http_url='https://shop.example.test/', discovered_date=NOW)
         Triage.objects.create(project=self.web, domain=dom, host=self.shop.name, kind='nuclei', vulnerability=self.vuln, status='triaged', validation_status='hit',

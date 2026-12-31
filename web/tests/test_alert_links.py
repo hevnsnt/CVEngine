@@ -16,7 +16,7 @@ from cveFeed import alert_links, emergency_email, exposure_alerts, mailer, notif
 from cveFeed.models import AlertLink, CVEEntry, CVEMatch, EmergencyAlert, ExposureAnnounced, HygieneFinding, SmtpSettings
 from dashboard.models import Org, Project, ProjectMembership
 from scanEngine.models import EngineType, Notification
-from startScan.models import ScanHistory, Subdomain, Vulnerability
+from startScan.models import IpAddress, ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
 from tests.test_emergency_email import Outbox
 
@@ -50,12 +50,15 @@ class Base(TestCase):
 
     def host(self, name, scan=None):
         scan = scan or self.scan
-        return Subdomain.objects.get_or_create(scan_history=scan, target_domain=scan.domain, name=name)[0]
+        sub, made = Subdomain.objects.get_or_create(scan_history=scan, target_domain=scan.domain, name=name)
+        if made:  # a confirmation holds for the address the host has
+            sub.ip_addresses.add(IpAddress.objects.create(address=f'192.0.2.{1 + sub.pk % 250}'))
+        return sub
 
     def matches(self, count, cve='CVE-2099-7001', scan=None):
         entry = CVEEntry.objects.get_or_create(cve_id=cve, defaults=dict(cvss=9.8, kev=True, published_at=timezone.now(), affected=[]))[0]
         return [CVEMatch.objects.create(cve_entry=entry, subdomain=self.host(f'h{i}.al.test', scan), scan_history=scan or self.scan, confidence=0.9,
-                                        version_in_range=True, template_result='vulnerable').pk for i in range(count)]
+                                        version_in_range=True, template_result='vulnerable', evidence={'result': 'what the host answered'}).pk for i in range(count)]
 
     def vuln(self, name='Open MongoDB without authentication', source='db_exposure', severity=4, host='db.al.test', scan=None, **kw):
         sub = self.host(host, scan)

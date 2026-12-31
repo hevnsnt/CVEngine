@@ -7,12 +7,15 @@ from pathlib import Path
 from unittest import mock
 
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.core.management import call_command
+from django.db import connection
 from django.test import SimpleTestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from agentapi import services
-from cveFeed import exclusions, fp_rules, hot_validation, outside_checks, proof, tasks, template_proof, templatefixture, templategen, validation, validation_gate
+from cveFeed import check_outcome, exclusions, fp_rules, hot_validation, outside_checks, proof, tasks, template_proof, templatefixture, templategen, validation, validation_gate
 from cveFeed.models import AgentActivity, CVEEntry, CVEMatch, ExcludedAddress, FindingComment, GeneratedTemplate, OnDemandValidation, ServiceRun, Triage
 from cvengine_scanner import template_index
 from startScan.models import IpAddress, Port, Vulnerability
@@ -310,6 +313,14 @@ class MovedHostTests(Work):
         DnsReading.objects.create(project=self.project, name='www.example.com', address='192.0.2.10', status='seen', first_seen=now, last_seen=now)
         self.assertEqual(self.decide(match, CHECK)['state'], proof.PROVEN)
 
+    def test_a_confirmation_whose_answer_was_not_kept_proves_nothing(self):
+        match = self.match(self.host('www.example.com', '1.18.0', '192.0.2.10'), template_result='vulnerable', template_id='cve-2099-7001')
+        self.assertEqual(self.decide(match, CHECK)['state'], proof.PROVEN)
+        CVEMatch.objects.filter(pk=match.pk).update(evidence={k: v for k, v in match.evidence.items() if k != 'result'})
+        found = self.decide(match, CHECK)
+        self.assertEqual(found['state'], proof.NEEDS_FACT)
+        self.assertIn('not kept', found['summary'])
+
     def test_a_hit_that_shows_no_flaw_is_recorded_and_proves_nothing(self):
         sub = self.host('www.example.com', '1.18.0', '192.0.2.10')
         match, row = self.found(sub)
@@ -338,7 +349,8 @@ class NothingRealIsClosedTests(Work):
         self.track(*made.values())
         CVEMatch.objects.filter(pk=made['owned'].pk).update(assignee=user)
         FindingComment.objects.create(project=self.project, finding_kind='match', finding_id=made['commented'].pk, author=user, text='I am on it')
-        Triage.objects.filter(match=made['proven']).update(validation_status='hit', validation_steps=[{'kind': 'db_probe', 'result': 'hit', 'ran_at': timezone.now().isoformat()}])
+        Triage.objects.filter(match=made['proven']).update(validation_status='hit', validation_steps=[{'kind': 'db_probe', 'result': 'hit', 'ran_at': timezone.now().isoformat()}],
+                                                               validation_evidence={'last_hit': {'address': '192.0.2.33', 'check_id': 'redis', 'kept': True}})
         out = io.StringIO()
         call_command('recheck_installed_version_hits', stdout=out)
         self.assertIn('would correct 2 confirmation(s)', out.getvalue())
@@ -396,6 +408,22 @@ class HeldProjectTests(Work):
             with mock.patch.object(validation_gate, 'scanner_ready', return_value=ready):
                 self.sweep()
             self.assertEqual(lines.count(), count)
+
+
+class WaitingNoticeCostTests(Work):
+    def test_the_notice_of_waiting_checks_costs_the_same_for_one_cve_and_for_many(self):
+        def cost():
+            cache.clear()
+            with CaptureQueriesContext(connection) as seen:
+                check_outcome.waiting([self.project.pk])
+            return len(seen)
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.10')
+        self.match(sub)
+        few = cost()
+        for n in range(12):
+            self.match(sub, cve=CVEEntry.objects.create(cve_id=f'CVE-2099-76{n:02}', cvss=9.8, kev=True, affected=RANGE, published_at=timezone.now()))
+        self.assertLessEqual(cost(), few)
+        self.assertLessEqual(few, 9)
 
 
 class WholePathTests(Work):
