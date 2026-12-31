@@ -885,8 +885,8 @@ def _without_superseded(sub, found, now, rows=None):
     return [item for item in found if not any(item is d or item == d for d in drop)] if drop else found
 
 
-def _as_stored(found, held):
-    """Whether ``found`` (``_dated``) is what the rows ``held`` of the probe already say, dates included: nothing to write."""
+def _as_stored(found, held, now):
+    """Whether ``found`` (``_dated``) is what the rows ``held`` of the probe already say, dates included (``now``: a text of no known date): nothing to write."""
     from cveFeed import probes
     readings = [(port, r) for port, own in found for r in expand([own])]
     if any(r['kind'] == 'java' for _port, r in readings):
@@ -900,7 +900,7 @@ def _as_stored(found, held):
         if row is None or not isinstance(row.evidence, dict):
             return False
         ev = {k: v for k, v in row.evidence.items() if k != 'earlier'}
-        if (row.version, row.outcome, ev) != (o['version'], o['outcome'], o['evidence']) or (o['observed_at'] and row.observed_at != o['observed_at']):
+        if (row.version, row.outcome, ev) != (o['version'], o['outcome'], o['evidence']) or o['observed_at'] not in (row.observed_at, now):
             return False
     return True
 
@@ -917,7 +917,7 @@ def _store_derived(sub, probe_id, found, now, held=None, later=None):
         known.add(probe_id)  # rows of the probe may exist from here on
     by_port, kept, changed, gone = {}, set(), False, []
     found = _without_superseded(sub, _dated(sub, found, now), now, rows=later)
-    if held is not None and _as_stored(found, held):
+    if held is not None and _as_stored(found, held, now):
         return False
     for port, r in found:
         by_port.setdefault(port, []).append(r)

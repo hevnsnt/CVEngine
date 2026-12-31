@@ -10,7 +10,9 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 ## Unreleased
 
-**Products and versions in stored port text are read (`backfill_port_texts`).** Page titles, `Server` headers, greetings and unmatched service fingerprints that ports already hold become readings. Each host's web server field is filled from the answers stored for its web ports. The hosts that moved are correlated again, with those whose port states only a range of versions. It runs once, by itself, and makes no request. By hand: `python3 manage.py backfill_port_texts [--apply]`. No migration, no new variable.
+**Products and versions in stored port text are read (`backfill_port_texts`).** Page titles, `Server` headers, greetings and unmatched service fingerprints that ports already hold become readings. Each host's web server field is filled from the answers stored for its web ports. The hosts that moved are correlated again, with those whose port states only a range of versions. It runs once, by itself, and makes no request. It works in batches and keeps its place: a run stops after 40 minutes, or at a restart, and the next goes on from there. A CVE that affects only part of a port's stated range becomes needs validation. It is not closed. By hand: `python3 manage.py backfill_port_texts [--apply]`. No migration, no new variable.
+
+**Update the Sentinels for full version coverage.** Until a Sentinel says which port answered (`own_port`), the server takes a version from a web port only where the web route check saw that port answer for itself. Other web ports show no version from those reads, with the reason. Nothing else depends on it.
 
 **In the first day after the update every web port is asked who it is**: two GETs each, or one where the web route check read the front page that day. After that, weekly.
 

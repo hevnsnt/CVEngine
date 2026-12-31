@@ -14,6 +14,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **One host is no longer asked for the same error page twice in a day.** The error page probe and the web identity read share one answer.
 - **VMware ESXi builds are read again from stored scans.** The build line was lost when the scanner trimmed the script text, so only the release was known.
 - **The number in Cisco's SSH banner is no longer shown as a version.** `SSH-2.0-Cisco-1.25` is the same on every release.
+- **A version is shown only where it was read, whole and lately.** A version cut by a read limit is no longer stored (Tomcat 9.0.30 was read as 9.0.3). The version of port 443 is no longer stored on a port 80 that redirects to it, nor one address's version shown on another address of the same name. A page that only mentions a product no longer gives the port that version. When the software on a port changes, its old titles, headers and versions go with it. Where cvENGINE cannot be sure, it shows no version and says why. Update the Sentinels for full coverage: an older one cannot say which port answered.
+- **A CVE that may affect a host is no longer closed as not affected.** Where a service states only a range such as "9.6.0 or later", a CVE that affects part of it is kept as needs validation and counted on the host. An exact version read on the same port decides before the range.
+- **An Ubuntu or Debian build read from a page keeps its distribution.** `Apache/2.4.41 (Ubuntu)` at the foot of a page is judged by Ubuntu's own fixes.
+- **The service list is quick on large projects.** The API reads the records of one page, not of every service, and raw answers no longer show cookie values.
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).
 - **The invitation page works in Firefox.** Choosing a password from an invitation or reset email failed with "Could not verify this request" in Firefox, because the page told the browser to send no origin with its form.
 

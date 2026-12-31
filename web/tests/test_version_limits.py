@@ -55,14 +55,14 @@ class LimitTests(VersionFixture, TestCase):
         Port.objects.update(extra={'method': 'probed'}, product='')
         web_identity.store(fresh(sub), 443, answers('nginx/1.18.0'))
         self.assertEqual(records(sub)[(self.ADDRESS, 443, 'tcp')]['version'], '1.18.0')
-        ProbeObservation.objects.update(observed_at=timezone.now() - timedelta(days=service_records.STALE_DAYS + 1))
+        ProbeObservation.objects.update(observed_at=timezone.now() - timedelta(days=91))
         record = records(sub)[(self.ADDRESS, 443, 'tcp')]
         self.assertEqual((record['product'], record['version'], record['outcome']), ('', '', 'unidentified'))
 
     def test_an_address_that_answers_on_every_port_lists_only_the_ports_that_said_something(self):
         scan = self.host_scan(ports=((22, 'ssh', 'OpenSSH', '9.6p1', {'method': 'probed'}),), web=False)
         ip = scan.subdomain_set.get().ip_addresses.get()
-        silent = Port.objects.bulk_create([Port(number=n, protocol='tcp', state='open', extra={}) for n in range(1000, 1000 + service_records.FLOOD + 5)])
+        silent = Port.objects.bulk_create([Port(number=n, protocol='tcp', state='open', extra={}) for n in range(1000, 1055)])
         ip.ports.add(*silent[:10])
         self.assertEqual(len(records(scan.subdomain_set.get())), 11)
         ip.ports.add(*silent)

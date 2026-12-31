@@ -253,20 +253,31 @@ Every stage writes what it read where it always did, and `cveFeed/service_record
 | `range` | It states no exact version, and what it serves comes from known releases only (a build table, a release line such as `2.4.x`, or nmap's `9.6.0 or later`) |
 | `hidden` | The product is known, it answered every read of the port and states no version |
 | `pending` | The product is known and a read that could tell was not made yet |
-| `edge` | Only a CDN or load balancer answers |
+| `edge` | Only someone else's CDN or load balancer answers. A BIG-IP, HAProxy, Varnish or Envoy on the host's own address counts as a product of its own |
 | `unidentified` | Nothing names the software yet |
 
-Every outcome but `version` carries a reason, and a next check where one could tell. The host page shows the record on each service. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` give the project's measure over distinct address, port and transport.
+Every outcome but `version` carries a reason, and a next check where one could tell. A product whose own version read was not made yet is `pending`, never `hidden`. The host page shows the record on each service. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` give the project's measure over distinct address, port and transport. What is kept for five minutes is the measure and a packed index. The records of a page are worked out for that page.
+
+A wrong version is worse than none, so a record leaves a version out and says why when it cannot be sure:
+
+- **Cut text** (`cveFeed/whole_text.py`). Every text a scanner returns has a limit (1,024 characters of a page, 200 of a header, 4,000 of a script). A text as long as its limit loses its last word before anything reads it, so `Apache Tomcat/9.0.30` cut short is no 9.0.3.
+- **Another port.** See "Whose answer it is" below.
+- **Another address.** Where a name has several addresses with the port, a read by name reached one of them and does not say which. Each address then shows only what its own port row and its own stored text state.
+- **No port.** A reading that names no port (a technology template, a host-wide OpenVAS product) is listed beside the software of the first web port. It never leads a record and never gives its version.
+- **Old versions.** Stored text keeps the date it was read, however often it is read again (`Port.extra.text_at`). When another product answers on a port, its stored script output, titles and fingerprint go with the old one. A version that nothing repeated for 14 days, while newer answers name the same product without it, becomes `earlier`. A server not read for 14 days while newer answers name another one is left out. The technology a version gave the host goes with it.
+- **Shown text.** The raw answer hides the values of cookies and internal addresses.
 
 ### Web identity read
 
 The port scan asks an address, so a server that chooses its site by name answers it with a default page or a refused handshake. `cveFeed/web_identity.py` asks every web port of a host (only 80 and 443 where an address has more than 50 open ports) by the host's own name, in SNI and `Host`: two GETs, the front page and `/.cvengine-probe/404`, once a week with the version sources. It is a `version_read` entry, so any Sentinel in service can take it. It reads the `Server` and `X-` headers and the signature of the server's own error page. The raw answer is kept (`web-answer`) even when nothing in it names a product. A page's shape names a product and never a version. A product found this way that has a version source of its own is asked for it in the same pass.
 
+Whose answer it is. Port 80 often sends every visitor to 443. A Sentinel that says `own_port` follows a redirect only inside the scheme, host and port it asked, so its answers belong to that port. One without that word may hand back what 443 said as the answer of port 80. The server then believes an answer only where the web route check, which follows no redirect, saw the port answer for itself with the same `Server` header (`web_answers.placed`). Otherwise it stores no version, and the record says so. A port the route check saw redirect to another port is not asked at all.
+
 Schedule. Each web port has its own ledger row (`web-identity`, asset `host|base`), so neither the 60 hosts a scan sends version source entries to nor the five probes a host takes hold it back: a scan sends every due port in tasks of 100 reads, side by side, and the work planner lists a host as due as soon as one of its web ports has no read. A port that answers nothing is asked again after a day, then weekly.
 
-One answer for every check (`cveFeed/web_answers.py`). The error page probe leaves its page to this read and applies its own rules to the answer (`probes.read_error_page`). It asks for itself only a day later or more, when the page was longer than the 1,024 characters a read returns and no version was in them. A port the probe asked itself waits a day for its identity read. The front page the web route check read in the last day (status, kept headers, title) is not asked again. The `Server` header also fills the host's `webserver` field.
+One answer for every check (`cveFeed/web_answers.py`). An error page is read as one only when its status is an error, and each rule matches the server's own markup, so an article about a server names nothing. A version probe of the front page and this read do not ask it on the same day, and a version source entry that wants the front page (an AI server's title) takes this read's answer of that day. Where the entry needs a header this read did not ask (SharePoint, FortiOS), it asks a day later. The error page probe leaves its page to this read and applies its own rules to the answer (`probes.read_error_page`). It asks for itself only a day later or more, when the page was longer than the 1,024 characters a read returns and no version was in them. A port the probe asked itself waits a day for its identity read. The front page the web route check read in the last day (status, kept headers, title) is not asked again. The `Server` header also fills the host's `webserver` field.
 
-When the pages name nothing. A web port with no product after this read is asked for `/favicon.ico`, headers only: the shape of a static file's `ETag` names nginx (the file's own time in hexadecimal, checked against `Last-Modified`), Apache or IIS, never a version. An Apache with no known version is asked for two directories its packages serve: the `/icons/` listing, which can carry the full signature where the site's own pages do not, and `/manual/`, which states the release line (kept as a range).
+When the pages name nothing. The port is a lead for the full nmap version scan, at most every 14 days. A web port with no product after this read is asked for `/favicon.ico`, headers only: the shape of a static file's `ETag` names nginx (the file's own time in hexadecimal, checked against `Last-Modified`), Apache or IIS, never a version. An Apache with no known version is asked for two directories its packages serve: the `/icons/` listing, which can carry the full signature where the site's own pages do not, and `/manual/`, which states the release line (kept as a range).
 
 ### What stored text names
 
@@ -278,7 +289,7 @@ The light nuclei pass already hashes the icon of each web port (`favicon-detect`
 
 ### Versions known only as a range
 
-`cveFeed/version_spans.py` reads `9.6.0 or later`, `8.3.0 - 8.3.7`, `3.X - 4.X` and `2.4.x` as ranges and compares each with a CVE as one. Affected: one affected range covers every release and no fix lies inside. Not affected: no release can be. Anything else needs the exact version: a CVE on the KEV, a critical one or a high one with a public exploit is kept as needs validation (`evidence.range_read`), any other is a lead.
+`cveFeed/version_spans.py` reads `9.6.0 or later`, `8.3.0 - 8.3.7`, `3.X - 4.X` and `2.4.x` as ranges and compares each with a CVE as one. Affected: one affected range covers every release and no fix lies inside. Not affected: no release can be. Anything else needs the exact version: the CVE is kept as needs validation at confidence 0.4 (`evidence.range_read`), it counts in the host's likely matches, and an open match is never closed for it. An exact version of the same product read on the same port decides instead of the range.
 
 ### Version sources
 
