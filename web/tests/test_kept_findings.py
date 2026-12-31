@@ -13,7 +13,7 @@ from agentapi import services as svc
 from agentapi.auth import create_token
 from agentapi.models import Agent
 from agentapi.services import Ctx
-from cveFeed import check_coverage, held_templates, kept_findings, node2shell_scan, nuclei_scan, port_ask, safe_tools, ssh_scan, udp_scan, validation, wpscan_scan
+from cveFeed import check_coverage, held_templates, kept_findings, node2shell_scan, nuclei_scan, port_ask, port_inventory, safe_tools, ssh_scan, udp_scan, validation, wpscan_scan
 from cveFeed.models import HygieneFinding
 from startScan.models import Port, ScanHistory, Subdomain, Vulnerability
 from tests.fake_scanner import safe_info
@@ -130,34 +130,63 @@ class SnmpTests(Shipped, UdpBase):
         self.assertEqual(HygieneFinding.objects.get(check_name='udp_snmp_public').resolved_at, None)
 
 
+class IndustrialUdpTests(Shipped, UdpBase):
+    def test_a_sweep_without_the_controllers_resolves_no_finding_of_one(self):
+        ip = self.ip('192.0.2.41')
+        for number, script, said in ((47808, 'bacnet-info', 'Vendor ID: Siemens (7)'), (9600, 'omron-info', 'Controller Model: CJ2M-CPU32')):
+            ip.ports.add(Port.objects.create(number=number, protocol='udp', state='open', extra={'scripts': {script: said}}))
+        udp_scan.store_findings(ip)
+        swept = {'ip': '192.0.2.41', 'status': 'up', 'scanned_udp': set(udp_scan.ports()), 'extraports': ['closed'], 'ports': []}  # everything it asked is closed
+        udp_scan.record_run(ip, swept)
+        udp_scan.store_findings(ip)
+        self.assertEqual(set(ip.ports.filter(protocol='udp', state='open').values_list('number', flat=True)), {9600, 47808})
+        self.assertEqual(set(HygieneFinding.objects.filter(resolved_at=None).values_list('check_name', flat=True)), {'udp_bacnet', 'udp_omron'})
+        with mock.patch.dict(os.environ, {safe_tools.NMAP_INDUSTRIAL: '1'}):  # asked again and closed: now it is an answer
+            udp_scan.record_run(ip, {**swept, 'scanned_udp': set(udp_scan.ports())})
+            udp_scan.store_findings(ip)
+        self.assertFalse(HygieneFinding.objects.filter(resolved_at=None).exists())
+
+
 class IndustrialPortTests(KeptBase):
+    PORTS = tuple(sorted(safe_tools.INDUSTRIAL_PORTS))
+
     def setUp(self):
         super().setUp()
         self.ip = self.sub.ip_addresses.get()
-        for number in (502, 8123):
+        for number in (*self.PORTS, 8123):
             self.ip.ports.add(Port.objects.create(number=number, state='open', protocol='tcp', last_seen=timezone.now() - timedelta(days=1)))
 
     def test_no_probe_and_no_template_is_sent_to_an_industrial_port(self):
         with mock.patch('agentapi.sentinel_dispatch._hosts_of_task', return_value=[]) as sent:
-            dispatch.try_nmap_verify(self.project, dispatch.nmap_verify_target('192.0.2.10', [502, 8123]))
+            dispatch.try_nmap_verify(self.project, dispatch.nmap_verify_target('192.0.2.10', [*self.PORTS, 8123]))
             self.assertEqual(sent.call_args.args[2]['ports'], [8123])
-            with self.assertRaises(ValueError):
-                dispatch.try_nmap_verify(self.project, dispatch.nmap_verify_target('192.0.2.10', [502]))
+            for port in self.PORTS:
+                with self.assertRaises(ValueError):
+                    dispatch.try_nmap_verify(self.project, dispatch.nmap_verify_target('192.0.2.10', [port]))
+                said = validation.run_nmap_sv({'params': {'ip': '192.0.2.10', 'port': port, 'project_id': self.project.pk}})
+                self.assertEqual(said['status'], 'failed')  # never a miss: nobody looked
+                self.assertIn(safe_tools.NMAP_INDUSTRIAL, said['summary'])
+                self.assertNotEqual(safe_tools.no_longer_allowed('nmap_verify', {'address': '192.0.2.10', 'ports': [port, 8123]}), '')  # one queued before the update
             self.assertEqual(sent.call_count, 1)
-            said = validation.run_nmap_sv({'params': {'ip': '192.0.2.10', 'port': 502, 'project_id': self.project.pk}})
-            self.assertEqual(sent.call_count, 1)
-        self.assertEqual(said['status'], 'failed')  # never a miss: nobody looked
-        self.assertIn(safe_tools.NMAP_INDUSTRIAL, said['summary'])
         numbers = {number for _host, number in nuclei_scan.scan_targets(self.scan)[2]}
-        self.assertEqual(numbers & {502, 8123}, {8123})
-        self.assertEqual(set(port_ask._due_ports().values_list('number', flat=True)) & {502, 8123}, {8123})
-        self.assertNotEqual(safe_tools.no_longer_allowed('nmap_verify', {'address': '192.0.2.10', 'ports': [502, 8123]}), '')  # one queued before the update
+        self.assertEqual(numbers & {*self.PORTS, 8123}, {8123})
+        self.assertEqual(set(port_ask._due_ports().values_list('number', flat=True)) & {*self.PORTS, 8123}, {8123})
 
     def test_the_switch_brings_the_probe_back(self):
         with mock.patch.dict(os.environ, {safe_tools.NMAP_INDUSTRIAL: '1'}):
-            self.assertIn(502, {number for _host, number in nuclei_scan.scan_targets(self.scan)[2]})
-            self.assertIn(502, set(port_ask._due_ports().values_list('number', flat=True)))
-            self.assertEqual(safe_tools.no_longer_allowed('nmap_verify', {'address': '192.0.2.10', 'ports': [502]}), '')
+            self.assertLessEqual({*self.PORTS}, {number for _host, number in nuclei_scan.scan_targets(self.scan)[2]})
+            self.assertLessEqual({*self.PORTS}, set(port_ask._due_ports().values_list('number', flat=True)))
+            self.assertEqual(safe_tools.no_longer_allowed('nmap_verify', {'address': '192.0.2.10', 'ports': [*self.PORTS]}), '')
+
+    def test_a_web_page_an_earlier_scan_named_on_9600_keeps_its_name(self):
+        """9600 is an ordinary web port on some hosts. The SYN pass only knows nmap's port table, and that never replaces what a probe read."""
+        page = self.ip.ports.get(number=9600)
+        Port.objects.filter(pk=page.pk).update(service_name='http', product='nginx', version='1.26.1', extra={'method': 'probed'})
+        port_inventory.persist_inventory([{'ip': '192.0.2.10', 'scanned': None, 'os_guess': '', 'ports': [
+            {'number': n, 'protocol': 'tcp', 'state': 'open', 'service_name': name, 'method': 'table'} for n, name in ((9600, 'micromuse-ncpw'), (4911, 'unknown'))]}])
+        page.refresh_from_db()
+        self.assertEqual((page.service_name, page.product, page.version, page.state), ('http', 'nginx', '1.26.1', 'open'))
+        self.assertEqual(self.ip.ports.get(number=4911).state, 'open')
 
 
 class CoverageTests(KeptBase):
