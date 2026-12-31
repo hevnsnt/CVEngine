@@ -363,6 +363,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2021-43421 | It creates a file on the server. |
 | CVE-2021-44139 | It registers a made-up machine with the server. |
 | CVE-2021-44528 | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
+| CVE-2021-46379 | It calls a form of the router that also picks which radio the settings pages work on. Not certain, so it is held. |
 | CVE-2022-0271 | It marks a made-up notice of a plugin as read, which the site may store. Not certain, so it is held. |
 | CVE-2022-0412 | It calls the function that removes a product from a wish list. Not certain, so it is held. |
 | CVE-2022-0434 | It calls the counter of page views. Not certain, so it is held. |
