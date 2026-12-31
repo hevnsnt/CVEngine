@@ -115,9 +115,19 @@ class Fixture(TestCase):
         """Some of these tests store hundreds of thousands of ports. Rolled back, the dead rows stay in the tables, and every read of the test classes that
         follow in the same database goes over them: one test that takes a second took four minutes on CI, longer than its fake Sentinel counts as live."""
         super().tearDownClass()
+        cls.on_tables('VACUUM')
+
+    @staticmethod
+    def on_tables(command):
         tables = [model._meta.db_table for model in (Port, IpAddress, IpAddress.ports.through, Subdomain, Subdomain.ip_addresses.through)]
         with connection.cursor() as cursor:
-            cursor.execute('VACUUM ' + ', '.join(f'"{table}"' for table in tables))
+            cursor.execute(f'{command} ' + ', '.join(f'"{table}"' for table in tables))
+
+    def counted(self):
+        """Give the database the real size of what a test just stored. Its own background ANALYZE does not see the rows of a test's transaction: when it ran in
+        the middle it wrote down empty tables, and one read of 17,000 ports then took over a minute for one second (the part of a CI run that never ended).
+        This one sees them, and holds the background one off until the test is over."""
+        self.on_tables('ANALYZE')
 
     def setUp(self):
         now = timezone.now()
@@ -194,6 +204,7 @@ class TargetTests(Fixture):
     def test_an_inventory_of_the_measured_shape_loses_its_port_targets(self):
         for n in range(1, 6):
             self.host(f'edge{n}.example.com', f'192.0.2.{100 + n}', front_end(asked=True))
+        self.counted()
         every = {(s.name, p.number) for s in Subdomain.objects.all() for ip in s.ip_addresses.all() for p in ip.ports.all()}
         names, ips, ports = nuclei_scan.scan_targets(self.scan)
         before, after = len(nuclei_scan.build_targets(names, ips, every)), len(nuclei_scan.build_targets(names, ips, ports))

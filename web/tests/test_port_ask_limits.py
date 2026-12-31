@@ -153,6 +153,7 @@ class HeldLineTests(AskBase):
         """30 front ends, 64 ports each that all hold the line. A firing every ten minutes, 165 seconds for a batch that ends and 241 for one that does not."""
         for n in range(30):
             self.host(f'f{n}.example.com', f'192.0.2.{100 + n}', front_end())
+        self.counted()
         now = int(timezone.now().timestamp())
         for port in Port.objects.filter(service_name='tcpwrapped'):
             port.extra = {**port.extra, 'asked': now}
@@ -193,6 +194,7 @@ class LoadTests(AskBase):
             self.host(f'f{n}.example.com', f'192.0.2.{100 + n}', front())
         for n in range(650):
             self.host(f'n{n}.example.com', f'198.51.{100 + n // 250}.{1 + n % 250}', [quiet(443, product='nginx', extra={'asked': 1}), quiet(40001)])
+        self.counted()
         port_trim.settle()
         sent = []
 

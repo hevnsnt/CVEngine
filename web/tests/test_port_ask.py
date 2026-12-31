@@ -50,6 +50,7 @@ class LifeBase(AskBase):
         self.net[address] = services
         port_stage.persist_open_ports({address: sorted(services)}, self.org.pk)
         Port.objects.filter(ports=ip).update(last_seen=timezone.now() - timedelta(hours=2))
+        self.counted()
         return ip, sub
 
     def pass_over(self, address):
@@ -250,6 +251,7 @@ class UpgradeTests(Fixture):
         """30 front ends of the measured shape: the ports a template pass was aimed at before the rule, right after the update, and once all were asked."""
         for n in range(1, 31):
             self.host(f'f{n}.example.com', f'192.0.2.{100 + n}', front_end())
+        self.counted()
         before = Port.objects.filter(ports__address__in=[f'192.0.2.{100 + n}' for n in range(1, 31)]).exclude(number__in=(80, 443)).count()
 
         def aimed():
