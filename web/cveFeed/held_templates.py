@@ -8,9 +8,11 @@ pinned release (``state``):
   text that was judged. ``changes`` and ``unsure`` are held. A verdict holds for that text only: a template whose text changed is not judged any more.
 * A template without a verdict was NOT READ. It runs when what it names can only read: the scanner library calls it read-only, or ``data/template_reads.json``
   lists it with its sha256 (made by ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or
-  it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict: a GET can change
-  something too, so the ones whose address or payload looks like a change were read and judged.
-* Every other template is NOT JUDGED YET and held: it sends another method, runs code, speaks a raw protocol, or is new in a release that was not looked at.
+  it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict, and a GET can change
+  something too. So one that sends a query, a body, a cookie or a header of its own waits until it is read (``data/template_unread.json``, made by the same
+  script), except in the folders that look for a page or a product (``DETECTION``).
+* Every other template is NOT JUDGED YET and held: it waits to be read, sends another method, runs code, speaks a raw protocol, or is new in a release that was
+  not looked at.
 
 ``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones not judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
 list of known changes has not accepted what is not known. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list.
@@ -36,6 +38,8 @@ from cveFeed import outside_checks
 DATA = Path(__file__).with_name('data')
 CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
+UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/', 'http/osint/', 'http/token-spray/')  # they look for a page or a product
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
 
@@ -84,7 +88,7 @@ def _only_read():
 @lru_cache(maxsize=1)
 def revision():
     """A short name of what is judged now: part of what a sweep is remembered by, so hosts are due again when a verdict changes."""
-    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json'))).hexdigest()[:8]
+    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json', 'template_unread.json'))).hexdigest()[:8]
 
 
 def _entry(path):
@@ -101,6 +105,22 @@ def _reads(path, entry):
     return 'refuse' not in entry and ('ro' not in entry or (bool(_short(path)) and _only_read().get(path) == _short(path)))
 
 
+@lru_cache(maxsize=1)
+def _unread():
+    """``{nuclei_templates, templates: {path: [sha, severity]}}``: the templates that name only reads, send something of their own and were not read
+    (``data/template_unread.json``)."""
+    return json.loads((DATA / 'template_unread.json').read_text(encoding='utf-8'))
+
+
+def _waits_to_be_read(path):
+    """Whether the template at ``path`` only names reads and still waits to be read. The list is about one release: under another one nobody can say which
+    templates send something of their own, so each of them waits, except those in the folders that look for a page or a product."""
+    from cvengine_scanner import template_index
+    if template_index.release() != _unread()['nuclei_templates']:
+        return path.startswith(('http/', 'javascript/')) and not path.startswith(DETECTION)
+    return path in _unread()['templates']
+
+
 def _listed_for_services(entry):
     """Whether the scanner library's reviewed list for ports that are not web holds exactly this template."""
     from cvengine_scanner import nuclei_allowlist
@@ -114,8 +134,11 @@ def state(relative):
     entry, row = _entry(relative), judgments().get(relative)
     if row and row['sha256'] == entry.get('sha256'):
         return row['verdict'], row['why']
-    if entry and not (row and row['verdict'] != SAFE) and (_reads(relative, entry) or _listed_for_services(entry)):
-        return NOT_READ, ''
+    if entry and not (row and row['verdict'] != SAFE):
+        if _listed_for_services(entry):
+            return NOT_READ, ''
+        if _reads(relative, entry):
+            return (UNJUDGED, UNREAD_WHY) if _waits_to_be_read(relative) else (NOT_READ, '')
     return UNJUDGED, UNJUDGED_WHY  # also one that was held and whose new text was not read
 
 
@@ -136,12 +159,12 @@ def _held(owner, unjudged, _index):
     for path in template_index.load()['templates']:
         verdict = state(path)[0]
         if (verdict == UNJUDGED and not unjudged) or ((verdict in (CHANGES, UNSURE) or path in outside_checks.OWNER_HELD) and not owner):
-            out[path] = (judgments().get(path) or {}).get('severity', '')
+            out[path] = (judgments().get(path) or {}).get('severity') or (_unread()['templates'].get(path) or ('', ''))[1]
     return out
 
 
 def held_paths():
-    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one that was not judged."""
+    """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one that can do more than read and was not judged."""
     from cvengine_scanner import template_index
     return _held(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
 
