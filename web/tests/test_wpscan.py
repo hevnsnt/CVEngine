@@ -212,7 +212,7 @@ class SentinelDispatchTests(StageTests):
 
     def start_scanner(self):
         result = {'outcome': 'done', 'report': REPORT, 'returncode': 0, 'stderr_tail': ''}
-        return probe_scanner.start(self, kinds=['wpscan'], responders={'wpscan': result}, modes=self.scan_modes)
+        return probe_scanner.start(self, kinds=['wpscan'], safe_tools=True, responders={'wpscan': result}, modes=self.scan_modes)
 
     def test_no_runner_passed_in_dispatches_to_a_live_sentinel_and_findings_are_saved_the_same_way(self):
         ApiCredential.objects.create(project=self.project, service='wpscan', value={'api_key': 'secret-token'})
@@ -228,7 +228,7 @@ class SentinelDispatchTests(StageTests):
 
     def test_no_runner_passed_in_waits_and_never_runs_locally_when_no_sentinel_claims_in_time(self):
         self.scanner.stop()
-        self.scanner = probe_scanner.start(self, kinds=['wpscan'], modes={'wpscan': 'idle'})
+        self.scanner = probe_scanner.start(self, kinds=['wpscan'], safe_tools=True, modes={'wpscan': 'idle'})
         LocalFallback('none').apply(self)
         guard = assert_ran_nowhere_locally(self, 'wpscan')
         with mock.patch.dict('os.environ', {'CVENGINE_SENTINEL_CLAIM_TIMEOUT': '0.2'}), mock.patch('cveFeed.wpscan_scan.queue_quick', return_value=[]):  # the retry job would go to the real broker

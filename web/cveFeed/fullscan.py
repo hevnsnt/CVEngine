@@ -303,8 +303,9 @@ def investigate(ip, new_ports, project, pipeline=None):
     from datetime import timedelta
     ports = sorted(set(new_ports))[:investigate_max()]
     out = {'ports': ports, 'capped': len(set(new_ports)) > len(ports)}
-    for start in range(0, len(ports), port_ask.BATCH):  # no more at once than a task can finish when they all hold the line
-        batch = ports[start:start + port_ask.BATCH]
+    asked = [p for p in ports if not port_ask.never_asked(p)]
+    for start in range(0, len(asked), port_ask.BATCH):  # no more at once than a task can finish when they all hold the line
+        batch = asked[start:start + port_ask.BATCH]
         try:
             hosts = _sentinel_fingerprint(ip, project, batch)
             out['fingerprinted'] = out.get('fingerprinted', 0) + port_inventory.persist_inventory(hosts, org_id=ip.org_id).get('ports', 0)

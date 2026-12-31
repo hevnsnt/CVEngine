@@ -243,6 +243,7 @@ ALLOWED = {
         'agentapi/rest.py',  # capability and task kind lists in the route help name the kind, runs nothing
         'agentapi/sentinel_broker.py',  # the kind name as a data value: result cleaner and token scrub, runs nothing
         'agentapi/sentinel_dispatch.py',  # the kind name as a data value (NEVER_LOCAL, ceilings, dispatch of the task), runs nothing
+        'agentapi/sentinel_settings.py',  # a comment naming the work an older Sentinel is not given, runs nothing
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'cveFeed/api_credentials.py',  # the stored credential service key is the kind name, a data value
         'cveFeed/check_coverage.py',  # ledger kinds and the check id are data values, runs nothing
@@ -252,6 +253,7 @@ ALLOWED = {
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
         'cveFeed/finding_lifecycle.py',  # finding source and template id prefix stored in the database, runs nothing
         'cveFeed/host_context.py',  # reads the stored probe name, runs nothing
+        'cveFeed/kept_findings.py',  # finding source and probe name stored in the database, runs nothing
         'cveFeed/ledger.py',  # ledger kind names (freshness windows) are data values, runs nothing
         'cveFeed/management/commands/close_fixed_findings.py',  # reads stored probe rows by source, runs nothing
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool

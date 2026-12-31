@@ -172,6 +172,8 @@ def scope_of(kind, target, secret_ref=None):
         said = [bool(target.get('token'))]  # with a token the scanner also names the known vulnerabilities
     else:
         said = []
+    from cveFeed import safe_tools
+    said += safe_tools.options_in(kind, target)  # a result without the risky part does not answer for it; with every switch off the hash is what it always was
     return hashlib.sha256(json.dumps([said, secret_ref or ''], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

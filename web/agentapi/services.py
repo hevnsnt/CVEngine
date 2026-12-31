@@ -1745,7 +1745,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
     host_key = (sub.target_domain.project_id if sub.target_domain else None, sub.name.lower())
     rdp_shots_by_port = ((shared or {}).get('rdp_shots') or {}).get(host_key) or {}
     static_rdp = {r.port: r for r in ((shared or {}).get('shots') or {}).get(host_key, []) if r.scheme == 'rdp'}  # an RDP port that requires NLA: the outcome, not nothing
-    from cveFeed import host_context, subdir_apps
+    from cveFeed import host_context, kept_findings, subdir_apps
     probe_rows = ((shared or {}).get('probes') or {}).get(host_key) or []
     unverified = _unverified_products(sub, others, ips)
     from cveFeed import internal_view
@@ -1818,7 +1818,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
                  'record': records.get((addr, p.number, p.protocol or 'tcp')),
                  'rdp_screenshot': _rdp_screenshot_field(sub, rdp_shots_by_port.get(p.number), static_rdp.get(p.number))} for p in e['ports']]} for addr, e in ips.items()],
             'vulns': [{'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)), 'url': v.http_url,
-                       'classification': _classification_of(v)} for v in vulns][:15],
+                       'classification': _classification_of(v), 'kept': kept_findings.note_of(v.description)} for v in vulns][:15],
             # the list above is capped and includes informational detections; these are the real counts, split the way the Scanner
             # findings page and the dashboard split them: findings (low or worse) and informational detections
             # a finding the triage dismissed (``counts.dismissed_q``) stays in the list above with its classification but is not counted, as on every other surface

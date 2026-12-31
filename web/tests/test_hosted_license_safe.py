@@ -86,12 +86,12 @@ class PolicyTests(PolicyBase):
 class DiscoveryTargetTests(StreamBase):
     def test_a_hosted_discovery_leaves_the_non_commercial_modules_out(self):
         with off_env():
-            self.assertEqual(stream.bbot_target(self.da, 'standard', 3600)['exclude_modules'], ['trufflehog', 'fingerprintx', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']])
+            self.assertEqual(stream.bbot_target(self.da, 'standard', 3600)['exclude_modules'], ['trufflehog', 'fingerprintx', 'oauth', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']])
         with mock.patch.dict(os.environ, ON):
             target = stream.bbot_target(self.da, 'standard', 3600)
             deep = stream.bbot_target(self.da, 'deep', 3600, trufflehog=True)
-        self.assertEqual(target['exclude_modules'], ['trufflehog', 'certspotter', 'shodan_idb', 'wayback', 'fingerprintx', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']])
-        self.assertEqual(deep['exclude_modules'], ['certspotter', 'shodan_idb', 'wayback', 'fingerprintx', *safe_tools.PARAMETER_MODULES])
+        self.assertEqual(target['exclude_modules'], ['trufflehog', 'certspotter', 'shodan_idb', 'wayback', 'fingerprintx', 'oauth', *['dnsbrute_mutations', 'iis_shortnames', 'ipneighbor', 'webbrute_shortnames', 'js_unpacker']])
+        self.assertEqual(deep['exclude_modules'], ['certspotter', 'shodan_idb', 'wayback', 'fingerprintx', 'oauth', *safe_tools.PARAMETER_MODULES, *safe_tools.FOLDER_MODULES])
         self.assertEqual(list(Draft202012Validator(contract.target_schema('bbot_discovery')).iter_errors(target)), [])
 
 

@@ -26,7 +26,8 @@ from cveFeed.models import HostAssessment, HostState, OpenvasRun, ServiceRun
 from dashboard.models import Project
 from startScan.models import Subdomain
 from tests.test_openvas import Fixture
-from tests.test_sentinel_dispatch import CURRENT_CONTRACT, DispatchBase, _answer_queued_task
+from tests.fake_scanner import safe_info
+from tests.test_sentinel_dispatch import DispatchBase, _answer_queued_task
 from tests.test_sentinels import SentinelBase, register_sentinel
 
 
@@ -45,9 +46,9 @@ class LightNucleiPolicyTests(DispatchBase):
         from dashboard.models import ScanPolicy
         ScanPolicy.objects.create(allow_credential_checks=False)  # these tests start with credential checks off (on by default since dashboard 0042)
 
-    def dispatched(self, kind, contract=CURRENT_CONTRACT, **kwargs):
+    def dispatched(self, kind, contract=None, **kwargs):
         agent = self.make_sentinel([kind])
-        agent.info = {**agent.info, 'contract_version': contract}
+        agent.info = {**agent.info, **({'contract_version': contract} if contract else {})}
         agent.save(update_fields=['info'])
         stream = dispatch.wrap_nuclei_stream(self.scan, kind, timeout=5)
         with mock.patch('agentapi.sentinel_dispatch.time.sleep', side_effect=_answer_queued_task({'outcome': 'done', 'findings': []})):
@@ -556,7 +557,7 @@ class OpenvasQueuedTaskTests(Fixture, TestCase):
         user = User.objects.create_user('sentinel-owner-q', password='x')
         token, _raw = create_token(user, 'sentinel-token-q')
         return Agent.objects.create(token=token, name='gvm-queued', kind='scanner', status='active', capabilities=['openvas'], last_seen=timezone.now(),
-                                    info={'contract_version': CURRENT_CONTRACT},
+                                    info=safe_info(),
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []})
 
     def dispatched(self):

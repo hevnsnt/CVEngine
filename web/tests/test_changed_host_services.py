@@ -26,6 +26,10 @@ HANDED_OVER = {
     ('cveFeed/nuclei_scan.py', 'service'): {'nuclei', 'nuclei-light', 'nuclei-cve', 'nuclei-deep-target', 'nuclei-netdetect'},
     ('cveFeed/nuclei_scan.py', 'ledger.nocheck_service(service)'): {'nuclei-nocheck', 'nuclei-netdetect-nocheck'},
     ('cveFeed/nuclei_scan.py', 'ledger.failed_service(service)'): {'nuclei-failed', 'nuclei-netdetect-failed'},
+    # the same service with the owner's switch after a colon (safe_tools.done_with): it only narrows the row beside it, which a change reopens
+    ('cveFeed/ssh_scan.py', 'safe_tools.done_with(SERVICE, KIND)'): {'ssh-probe'},
+    ('cveFeed/wpscan_scan.py', 'with_active'): {'wpscan'},
+    ('cveFeed/wpscan_scan.py', "safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough')"): {'wpscan-thorough'},
 }
 FORCED_BY_A_RETEST = re.compile(r'(\w+)\.\w+\(scan_id[^()]*(?:force=again|\*\*(?:rdp|waf|route|probe|wp|n2s)_kwargs)')
 # written by a module a re-test forces, by another path of it that no re-test runs

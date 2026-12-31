@@ -1582,6 +1582,18 @@ def explain_none(project, kind, internal=False, now=None, builtin_only=False):
     return _none_answer(kind, reason, clauses, bool(agents), offered)
 
 
+def too_old_for(project, now=None):
+    """The kinds that wait only because every live Sentinel of ``project`` that has them cannot leave their risky part out (``safe_tools.withheld``): the reason a
+    host page gives for a check that is due and does not run. No Sentinel is named, so anyone who sees the host may read it."""
+    from cveFeed import safe_tools
+    can, waits = set(), set()
+    for e in _live_for(project, now or timezone.now()):
+        held = safe_tools.withheld(e.agent.info) & set(e.agent.capabilities or [])
+        waits |= held
+        can |= set(e.caps)
+    return frozenset(waits - can)
+
+
 def _builtin_last(agents, own=None):
     """``agents`` with the built-in scanner moved to the end (the order is otherwise kept): it is the path of last resort, so no list the server writes names it first.
     ``own`` is the built-in scanner's id when the caller has read it already."""
@@ -2640,6 +2652,12 @@ def accept_task(ctx, task_id):
         if held_templates.task_runs(task.target):  # held since it was handed out, and nothing ran yet: the stage hears it and asks again
             expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
             raise ApiError(409, f'the task was cancelled: {held_templates.TASK_HELD}')
+    if task.status == 'claimed':
+        from cveFeed import safe_tools
+        why = safe_tools.no_longer_allowed(task.kind, task.target)
+        if why:  # switched off since it was handed out, or handed out by the version before this one: nothing ran yet
+            expire(task, reason=f'cancelled: {why}')
+            raise ApiError(409, f'the task was cancelled: {why}')
     won = SentinelTask.objects.filter(pk=task.pk, agent=agent, status='claimed', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:

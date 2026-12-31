@@ -76,6 +76,7 @@ class Base(TestCase):
 
     def fake(self, **kw):
         kw.setdefault('responders', RESPONDERS)
+        kw.setdefault('safe_tools', True)  # the kinds with a risky part (WPScan, SSH, OpenVAS, UDP) are among those these tests run
         return FakeScanner(**kw)
 
     def sent(self, kind):

@@ -212,6 +212,7 @@ def build_census(now=None):
 
         def check_page(page):  # its own scope: what a page read (evidence, addresses, ports) is let go of when it returns, before the next page is read
             ev = cc.load([(s, [], project.pk) for s in page])
+            ev.explain = False  # the census reads the states only, not why a due check waits
             for sub in page:
                 h = ev.facts[sub.id]
                 h.excluded = exclusions.normalize(h.name) in banned

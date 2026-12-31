@@ -788,8 +788,11 @@ def run_nmap_sv(check):
     the check ``failed`` (retried later, never read as clean): it never runs here."""
     from agentapi import sentinel_dispatch
     from cvengine.resources import ScannerUnavailable
+    from cveFeed import safe_tools
     params = check['params']
     port = params['port']
+    if safe_tools.syn_only(port):  # nothing was sent, so it says nothing about the finding: never a miss
+        return {'status': 'failed', 'ours': True, 'error': safe_tools.INDUSTRIAL_OFF, 'summary': f'not run: {safe_tools.INDUSTRIAL_OFF}'}
     try:
         target = sentinel_dispatch.nmap_verify_target(params['ip'], [port], intensity=5, host_timeout=60)
         hosts = sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(params.get('project_id')), target)

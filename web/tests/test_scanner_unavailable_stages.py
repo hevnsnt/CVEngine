@@ -13,9 +13,9 @@ from cveFeed import discovery, ledger, nuclei_scan, performance_review, port_sta
 from cveFeed.models import AgentActivity, BackgroundCursor, ServiceRun
 from cvengine import resources
 from startScan.models import ScanActivity, ScanHistory, Subdomain, Technology
-from tests.fake_scanner import assert_ran_nowhere_locally
+from tests.fake_scanner import assert_ran_nowhere_locally, safe_info
 from tests.test_route_auth import RouteFixture
-from tests.test_sentinel_dispatch import CURRENT_CONTRACT, DispatchBase
+from tests.test_sentinel_dispatch import DispatchBase
 from tests.test_udp_scan import UdpBase
 
 ENV = 'CVENGINE_LOCAL_FALLBACK'  # ignored since 1.4
@@ -321,7 +321,7 @@ class WpscanTests(WaitsMixin, RouteFixture, TestCase):
         token, _raw = create_token(user, 'wpscan-wait-token')
         Agent.objects.create(token=token, name='live-wpscan-sentinel', kind='scanner', status='active',
                              scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []}, capabilities=['wpscan'], last_seen=timezone.now(),
-                             info={'contract_version': CURRENT_CONTRACT})
+                             info=safe_info())
         guard = assert_ran_nowhere_locally(self, 'wpscan')
         with mock.patch('agentapi.sentinel_dispatch._claim_timeout', return_value=0.2), \
                 mock.patch('cveFeed.wpscan_scan.queue_quick', return_value=[]):  # the retry job would go to the real broker

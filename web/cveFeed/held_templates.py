@@ -14,6 +14,8 @@ pinned release (``state``):
   secrets scan already checks a found key with its provider, with a pace and a log and never for a bug bounty project (docs/SECRETS.md), and a template has none of the three.
 * Every other template is NOT JUDGED YET and held: it waits to be read, sends another method, runs code, speaks a raw protocol, or is new in a release that was
   not looked at.
+* A template that signs in on a host, with a vendor's password, a built-in account or a made-up name and password, is held whatever its verdict
+  (``data/template_logins.json``, ``LOGIN``). ``safe_tools.TEMPLATE_LOGINS`` is the owner's switch for these.
 
 ``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones not judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
 list of known changes has not accepted what is not known. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list.
@@ -34,10 +36,12 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
-from cveFeed import outside_checks
+from cveFeed import outside_checks, safe_tools
 
 DATA = Path(__file__).with_name('data')
 CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
+LOGIN = 'signs in'  # it changes nothing, but it tries to sign in
+LOGIN_TEXT = f'the owner of this server has not allowed it ({safe_tools.TEMPLATE_LOGINS} is off)'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
 UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
 KEY_WHY = 'it tries a key or a token with the company that issued it, outside the limits and the log of the secrets scan'
@@ -123,9 +127,20 @@ def _only_read():
 
 
 @lru_cache(maxsize=1)
+def logins():
+    """``{path: {sha256, why}}``: the templates that sign in on a host (``data/template_logins.json``)."""
+    return json.loads((DATA / 'template_logins.json').read_text(encoding='utf-8'))['templates']
+
+
+def logins_allowed():
+    """Whether the owner of the server lets templates sign in: by their own switch, or by allowing every template there is."""
+    return safe_tools.allowed(safe_tools.TEMPLATE_LOGINS) or outside_checks.unjudged_allowed()
+
+
+@lru_cache(maxsize=1)
 def revision():
     """A short name of what is judged now: part of what a sweep is remembered by, so hosts are due again when a verdict changes."""
-    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json', 'template_unread.json'))).hexdigest()[:8]
+    return hashlib.sha256(b''.join((DATA / name).read_bytes() for name in ('template_judgments.json', 'template_reads.json', 'template_unread.json', 'template_logins.json'))).hexdigest()[:8]
 
 
 def _entry(path):
@@ -171,10 +186,13 @@ def _listed_for_services(entry):
 
 
 def state(relative):
-    """``(verdict, why)`` of the installed template at ``relative``: ``CHANGES``, ``UNSURE`` or ``SAFE`` as this very text was judged, ``NOT_READ`` for one
+    """``(verdict, why)`` of the installed template at ``relative``: ``CHANGES``, ``UNSURE`` or ``SAFE`` as this very text was judged, ``LOGIN`` for one that signs in, ``NOT_READ`` for one
     without a verdict that names nothing but reads (it runs, by the rule and not by a verdict), else ``UNJUDGED``. A path the release does not have is not judged."""
-    entry, row = _entry(relative), judgments().get(relative)
-    if row and row['sha256'] == entry.get('sha256'):
+    entry, row, login = _entry(relative), judgments().get(relative), logins().get(relative)
+    judged = row and row['sha256'] == entry.get('sha256')
+    if login and not (judged and row['verdict'] != SAFE):
+        return (LOGIN, login['why']) if login['sha256'] == entry.get('sha256') else (UNJUDGED, UNJUDGED_WHY)
+    if judged:
         return row['verdict'], row['why']
     if entry and not (row and row['verdict'] != SAFE):
         if _listed_for_services(entry):
@@ -191,16 +209,18 @@ def held(relative):
         return '' if outside_checks.unjudged_allowed() else f'{why}, and {outside_checks.UNJUDGED_TEXT}'
     if verdict in (CHANGES, UNSURE) and not outside_checks.owner_allows():
         return f'{why}, and {outside_checks.OWNER_TEXT}'
+    if verdict == LOGIN and not logins_allowed():
+        return f'{why}, and {LOGIN_TEXT}'
     return ''
 
 
 @lru_cache(maxsize=8)
-def _held(owner, unjudged, _index):
+def _held(owner, unjudged, login, _index):
     from cvengine_scanner import template_index
     out = {}
     for path in template_index.load()['templates']:
         verdict = state(path)[0]
-        if (verdict == UNJUDGED and not unjudged) or ((verdict in (CHANGES, UNSURE) or path in outside_checks.OWNER_HELD) and not owner):
+        if (verdict == UNJUDGED and not unjudged) or (verdict == LOGIN and not login) or ((verdict in (CHANGES, UNSURE) or path in outside_checks.OWNER_HELD) and not owner):
             out[path] = (judgments().get(path) or {}).get('severity') or (_unread()['templates'].get(path) or ('', ''))[1]
     return out
 
@@ -208,13 +228,13 @@ def _held(owner, unjudged, _index):
 def held_paths():
     """``{path: severity}`` of every installed template that is held now, judged or not; the severity is '' for one that can do more than read and was not judged."""
     from cvengine_scanner import template_index
-    return _held(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
+    return _held(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), logins_allowed(), template_index.digest())
 
 
 def counts():
-    """``{changes, unsure, unjudged}``: how many installed templates are held now, by why, for the Settings page. ``owner`` and ``unjudged_on``: the two flags."""
+    """``{changes, unsure, unjudged, logins}``: how many installed templates are held now, by why, for the Settings page. ``owner`` and ``unjudged_on``: the two flags."""
     found = [state(path)[0] for path in held_paths()]
-    return {'changes': found.count(CHANGES), 'unsure': found.count(UNSURE), 'unjudged': found.count(UNJUDGED),
+    return {'changes': found.count(CHANGES), 'unsure': found.count(UNSURE), 'unjudged': found.count(UNJUDGED), 'logins': found.count(LOGIN),
             'owner': outside_checks.owner_allows(), 'unjudged_on': outside_checks.unjudged_allowed()}
 
 
@@ -334,7 +354,7 @@ def _approved(read_only, credentials):
 
 
 @lru_cache(maxsize=512)
-def _plan(tags, severities, read_only, credentials, _owner, _unjudged, _index):
+def _plan(tags, severities, read_only, credentials, _owner, _unjudged, _logins, _index):
     """``(held paths the pass would run, tags to send instead, wanted templates those leave out)``. A held template without a verdict has no severity here, so it counts
     for every severity."""
     run, stopped = _approved(read_only, credentials), held_paths()
@@ -362,7 +382,7 @@ def _plan(tags, severities, read_only, credentials, _owner, _unjudged, _index):
 def _planned(tags, severities, read_only, credentials):
     from cvengine_scanner import template_index
     return _plan(frozenset(str(t).lower() for t in tags or ()), frozenset(severities or ()), bool(read_only), bool(credentials),
-                 outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
+                 outside_checks.owner_allows(), outside_checks.unjudged_allowed(), logins_allowed(), template_index.digest())
 
 
 def selected(tags, severities, read_only=True, credentials=False):
@@ -383,7 +403,7 @@ def lost(tags, severities, read_only=True, credentials=False):
 
 
 @lru_cache(maxsize=8)
-def _reviewed(_owner, _unjudged, _index):
+def _reviewed(_owner, _unjudged, _logins, _index):
     from cvengine_scanner import template_index
     index, stopped = template_index.load()['templates'], held_paths()
     writing = {_short(path) for path in judgments() if path in index and path not in stopped and state(path)[0] != UNJUDGED and not _reads(path, index[path])}
@@ -398,7 +418,7 @@ def reviewed(read_only):
     held templates that look like plain reads, which it leaves out by path and by the first 16 characters of the sha256
     (``template_index.reviewed_allows`` of the library compares both)."""
     from cvengine_scanner import template_index
-    writing, leave_out = _reviewed(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
+    writing, leave_out = _reviewed(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), logins_allowed(), template_index.digest())
     return {'set': 'read_only' if read_only else 'all', 'writing': [] if read_only else list(writing), 'leave_out': list(leave_out)}
 
 

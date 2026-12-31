@@ -82,6 +82,9 @@ OK_EXIT_CODES = (0, 5)  # 5 means "vulnerabilities found"; 1 bad option, 2 inter
 # severity of the scan's "interesting findings" by their type; unlisted types are informational
 INTERESTING_SEVERITY = {'config_backup': 3, 'db_export': 3, 'debug_log': 2, 'upload_directory_listing': 1, 'multisite': 0, 'xmlrpc': 1,
                         'registration': 1, 'search_replace_db2': 3, 'full_path_disclosure': 1}
+# what WPScan finds only with a direct request of its own, which is off until CVENGINE_WPSCAN_ACTIVE=1 (cveFeed.safe_tools): a scan without it says nothing
+# about an earlier finding of these kinds
+ACTIVE_ONLY = frozenset({'debug_log', 'upload_directory_listing', 'multisite', 'xmlrpc', 'registration', 'search_replace_db2', 'full_path_disclosure', 'users'})
 CVE_PART = re.compile(r'^(?:CVE-)?(\d{4}-\d{4,})$', re.I)
 NOT_WORDPRESS = re.compile(r'not seem to be running wordpress', re.I)
 BLOCKED = re.compile(r'\b(?:403|429|503|forbidden|blocked|waf|firewall|captcha|challenge|access denied|too many requests)\b', re.I)
@@ -477,6 +480,11 @@ def vulnerability_data(report, token):
     return 'checked'
 
 
+def kind_of(vuln):
+    """What a stored WordPress finding is about (``persist_report``): a component, or the kind of an interesting finding (``debug_log``)."""
+    return (vuln.template_id or '').removeprefix('wpscan:')
+
+
 def persist_report(scan, sub, url, report):
     """Save one site's report; returns ``(new findings, technologies added)``. The open rows of this host that the versions it read are past
     the fix of are closed as fixed (cveFeed.finding_lifecycle.close_fixed_wpscan_rows)."""
@@ -496,6 +504,10 @@ def persist_report(scan, sub, url, report):
         finding_lifecycle.close_fixed_wpscan_rows(scan, sub, report, seen)
     except Exception:  # noqa: BLE001 - closing what a newer version fixed never fails the stage; the next scan tries again
         logger.exception('could not close the fixed WordPress scan findings of %s', getattr(sub, 'name', ''))
+    from cveFeed import kept_findings, safe_tools
+    if not safe_tools.allowed(safe_tools.WPSCAN):  # what this scan did not ask for stays on the host, with the day it was found
+        filed = set(seen.values())
+        kept_findings.carry(scan, [sub], ('wpscan',), here=True, wanted=lambda v: v.pk not in filed and kind_of(v) in ACTIVE_ONLY)
     from cveFeed import tech_links
     # one row per spelling (cveFeed.tech_rows); a technology the host already has is confirmed (its link's time)
     added = tech_links.link_host(sub, [tech_rows.technology(name) for name in _technologies(report)], tech_links.WPSCAN)
@@ -860,6 +872,11 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
                                 | ledger.fresh(REDIRECT_SERVICE, wanted, project) | ledger.fresh(NOT_SCANNABLE_SERVICE, wanted, project))
     if token and fresh:  # a site last scanned without a token is due again once there is one: its plugins and themes were never checked
         fresh -= _scanned_without_token(project, fresh)
+    from cveFeed import safe_tools
+    with_active = safe_tools.done_with(SERVICE, 'wpscan')
+    if with_active and fresh:  # the owner switched the active checks on: a site last scanned without them is due again
+        scanned_before = ledger.fresh(SERVICE, fresh, project) | ledger.fresh(PARTIAL_SERVICE, fresh, project)
+        fresh -= scanned_before - ledger.fresh(with_active, scanned_before, project)
     summary['reused'] = len([h for h in wanted if h in fresh])
     if fresh:  # not scanned again inside the window: the core, plugin and theme versions its last run read stay on this scan's rows
         from cveFeed import tech_carry
@@ -917,6 +934,8 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
                 errors.append(f'{host}: the scan could not see WordPress')
                 continue
             ledger.record(SERVICE, [host], project, scan)
+            if with_active:
+                ledger.record(with_active, [host], project, scan)
             record_state(project, domain.id, host, 'not_wordpress', exc.reason if isinstance(exc, NotWordPress) else NOT_WORDPRESS_REASON)
             notes.append(f'{host}: not running WordPress')
             continue
@@ -980,6 +999,8 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
         partial = data in ('exhausted', 'error') or bool(report.get('cvengine_partial'))
         service = PARTIAL_SERVICE if partial else SERVICE
         not_read = ledger.record(service, [host], project, scan)  # answered from a read before the host changed: it is read again tomorrow, not in a week
+        if with_active:
+            ledger.record(with_active, [host], project, scan)
         record_state(project, domain.id, host, 'scanned', '', version=(report.get('version') or {}).get('number') or '',
                      findings=len(_vuln_rows(report, url)), new_findings=new, plugins=versioned, vulnerability_data=VULN_DATA[data],
                      **({'cut_short': report['cvengine_partial']} if report.get('cvengine_partial') else {}),
@@ -1091,8 +1112,9 @@ def _quick(scan, only, attempt, runner=None):
 def queue_thorough(project_id, hosts, domain_id, dispatch=True):
     """Mark the hosts the quick pass scanned as waiting for the thorough pass (unless one finished inside its window) and start the
     background task. Returns how many were queued."""
-    from cveFeed import ledger
-    due = [h for h in hosts if h not in ledger.fresh(THOROUGH_SERVICE, [h], project_id)]
+    from cveFeed import ledger, safe_tools
+    wanted = [safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough') or THOROUGH_SERVICE, THOROUGH_SERVICE]  # a pass without the active checks does not answer for them
+    due = [h for h in hosts if not all(ledger.fresh(service, [h], project_id) for service in wanted)]
     for host in due:
         record_thorough(project_id, domain_id, host, 'pending', 'queued after the quick pass; it takes hours and runs in the background')
     if due and dispatch:
@@ -1132,7 +1154,7 @@ def run_thorough(project_id, runner=None):
     one that did not finish it in time, the host stays ``pending`` and nothing is recorded as done, so a later pass asks again. The report is
     classified by ``_classify`` and stored exactly like the quick pass's, nothing in it is trusted or executed. ``runner`` is the seam the tests use
     (``runner(url, token, timeout) -> report``)."""
-    from cveFeed import activity, exclusions, ledger, license_safe, wp_correlation
+    from cveFeed import activity, exclusions, ledger, license_safe, safe_tools, wp_correlation
     from cvengine import resources
     summary = {'done': 0, 'partial': 0, 'blocked': 0, 'failed': 0}
     if runner is None and license_safe.enabled():  # a hosted install sends a WPScan task only under the project's own token
@@ -1213,6 +1235,8 @@ def run_thorough(project_id, runner=None):
             state = 'partial' if cut else 'done'
             service = THOROUGH_SERVICE + ('-partial' if cut else '')
             ledger.record(service, [host], project_id, scan)
+            if not cut and safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough'):
+                ledger.record(safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough'), [host], project_id, scan)
             record_thorough(project_id, domain_id, host, state, cut and 'the scan stopped before it finished; what it read is kept and it runs again tomorrow',
                             plugins=versioned, new_findings=new, **({'cut_short': cut} if cut else {}))
             summary[state] += 1

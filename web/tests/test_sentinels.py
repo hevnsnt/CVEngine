@@ -331,8 +331,8 @@ class ScopeAndClaimTests(SentinelBase):
         super().setUp()
         _, self.agent = register_sentinel(self.t['dana'], name='scoped-sentinel',
                                           capabilities=['nmap', 'naabu', 'nuclei_light', 'nuclei_targeted', 'wpscan'])
-        from tests.fake_scanner import current_contract
-        Agent.objects.filter(pk=self.agent['id']).update(info={'contract_version': current_contract()})  # an older one is given no WPScan work
+        from tests.fake_scanner import safe_info
+        Agent.objects.filter(pk=self.agent['id']).update(info=safe_info())  # an older one is given no WPScan work
 
     def _queue(self, project_slug='sen-a', kind='nmap', target=None):
         project = Project.objects.get(slug=project_slug)

@@ -263,7 +263,7 @@ def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PR
     address and port (none when an edge answers there: an edge's own software is not the host's. ``edge_verified`` False says that only a header or
     a WAF fingerprint names the edge, which speaks for the web ports alone: a mail or SSH port of that host is still probed). ``wanted`` limits it to probe ids. The leads are the unversioned products and then the unidentified ports; the products'
     probes come first (at most MAX_PROBES_PER_HOST of them, as before) and an unidentified port's probe only takes a place they leave."""
-    from cveFeed import route_auth
+    from cveFeed import route_auth, safe_tools
     leads = leads_for(sub) + unidentified_port_leads(sub) if leads is None else leads
     bases = route_auth.web_bases(sub, limit=None)
     edge_everywhere = edge_fronted if edge_verified is None else edge_fronted and edge_verified
@@ -278,7 +278,7 @@ def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PR
                 target = {'base': _base_for(bases, lead.get('port')) or bases[0]} if bases else None
             else:
                 on_edge = edge_everywhere or (edge_fronted and bool(_base_for(bases, lead.get('port'))))
-                target = None if on_edge else {'ip': lead.get('ip'), 'port': lead.get('port'), 'service': lead.get('service', '')}
+                target = None if on_edge or safe_tools.syn_only(lead.get('port')) else {'ip': lead.get('ip'), 'port': lead.get('port'), 'service': lead.get('service', '')}
             if target:
                 key = (probe['id'], tuple(sorted(target.items())))
                 entry = plan.setdefault(key, {'probe': probe['id'], 'label': probe['label'], 'family': probe['family'], 'target': target, 'for': []})

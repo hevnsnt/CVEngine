@@ -1410,7 +1410,7 @@ const sections = {
         "note",
         held.unjudged_on
           ? "The owner of this server allowed every template, also the ones that change something on a host and the ones that were not judged."
-          : `Whatever is set here, ${held.owner ? "" : `${held.changes || 0} templates that change something on a host, ${held.unsure || 0} that may, and `}${held.unjudged || 0} that were not judged yet do not run by themselves. Only the owner of the server can allow them, in the server's environment (see CHECK-BANK.md in the docs).`,
+          : `Whatever is set here, ${held.owner ? "" : `${held.changes || 0} templates that change something on a host, ${held.unsure || 0} that may, and `}${held.unjudged || 0} that were not judged yet do not run by themselves. Only the owner of the server can allow them, in the server's environment (see CHECK-BANK.md in the docs).${held.logins ? ` ${held.logins} more that sign in with a vendor's password, a built-in account or a made-up name wait for CVENGINE_TEMPLATE_LOGINS=1.` : ""}`,
       ),
       old.length
         ? el(

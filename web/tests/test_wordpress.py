@@ -36,7 +36,7 @@ class WordPressFixture(RouteFixture):
     def start_scanner(self):
         """The Sentinel that answers the WordPress probe (``http_probe``) with what ``self.table`` says each page is (``probe_get``). It declares ``wpscan``
         too, so a quick pass is not held back for want of a scanner for that kind (the tests give the pass its own runner)."""
-        return probe_scanner.start(self, get=self.probe_get, kinds=['wpscan'])
+        return probe_scanner.start(self, get=self.probe_get, kinds=['wpscan'], safe_tools=True)
 
     def clear_claims(self):
         """The WordPress scan passes hold a Redis claim per project id (``cvengine:wpscan:thorough:<id>``, ``cvengine:wpscan:quick:<id>``, 5 to 10 minutes). A

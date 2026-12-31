@@ -87,7 +87,7 @@ class ListTests(SimpleTestCase):
         held = held_templates.held_paths()
         for path in template_index.load()['templates']:
             verdict = held_templates.state(path)[0]
-            self.assertEqual(path in held, verdict in (held_templates.CHANGES, held_templates.UNSURE, held_templates.UNJUDGED) or path in outside_checks.OWNER_HELD, path)
+            self.assertEqual(path in held, verdict in (held_templates.CHANGES, held_templates.UNSURE, held_templates.UNJUDGED, held_templates.LOGIN) or path in outside_checks.OWNER_HELD, path)
         self.assertLessEqual(set(NAMED), set(held))
         counts = held_templates.counts()
         self.assertGreater(counts['unjudged'], 4000)
@@ -199,7 +199,7 @@ class ByPathTests(Base):
 
     def test_a_writing_template_judged_to_change_nothing_runs_on_the_builtin_scanner(self):
         with mock.patch.object(ai_checks, 'builtin_in_use', return_value=True):
-            for cve_id in ('CVE-2024-24919', 'CVE-2022-1388'):
+            for cve_id in ('CVE-2024-24919', 'CVE-2019-19781'):
                 path, why = validation.resolve_template(cve_id)
                 self.assertTrue(path.endswith(f'{cve_id}.yaml'), why)
 
@@ -377,8 +377,9 @@ class ByTagTests(Base):
 
     def test_the_judged_set_wins_back_the_harmless_writing_templates(self):
         run = picked(self.sent('nuclei_deep', new=True)[0])
-        for name in ('2024/CVE-2024-24919', '2019/CVE-2019-19781', '2022/CVE-2022-1388'):
+        for name in ('2024/CVE-2024-24919', '2019/CVE-2019-19781'):
             self.assertIn(C + name + '.yaml', run)
+        self.assertNotIn(C + '2022/CVE-2022-1388.yaml', run)  # it changes nothing, but it signs in as admin
         self.assertGreater(len(run), 7000)
         old = picked(self.sent('nuclei_deep')[0])
         self.assertLess(old, run)

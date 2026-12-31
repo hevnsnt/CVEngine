@@ -21,6 +21,7 @@ that batch only, and the run goes on with the next. No free scanner, or none at 
 hidden because of silence here: only an open port that answered or stayed silent under the probe, and a closed one the host itself refused, are written.
 
 The scope of an address is read again before each batch (``fullscan._require_current_scope``). A raw print port is never asked: it prints what it is sent.
+Nor is a port of industrial controllers, until the owner of the server allows it (``cveFeed.safe_tools``): a fragile controller can hang on the question.
 ``CVENGINE_PORT_ASK=0`` turns the background run off.
 """
 import logging
@@ -31,6 +32,8 @@ from datetime import timedelta
 
 from cvengine_scanner.printers import PRINT_PORTS, is_print_port
 from django.utils import timezone
+
+from cveFeed import safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,11 @@ def enabled():
 
 # ----------------------------------------------------------------------------- asking
 
+def never_asked(number):
+    """A port that gets no service probe: a raw print port, and an industrial one while the owner of the server has not allowed it (``safe_tools``)."""
+    return is_print_port(number) or safe_tools.syn_only(number)
+
+
 def _tries(port):
     """``(how often a batch got no word about the port, when it may be tried again)``."""
     row = (port.extra or {}).get('ask') if isinstance(port.extra, dict) else None
@@ -111,7 +119,7 @@ def ask(ip, project, ports):
     from cveFeed import fullscan, port_inventory
     from cveFeed.port_flood import proven_record
     from cvengine import resources
-    wanted = {int(n) for n in ports if not is_print_port(n)}
+    wanted = {int(n) for n in ports if not never_asked(n)}
     if not wanted:
         return set()
     hosts = []
@@ -166,7 +174,7 @@ def after_sweep(ip, project, found):
     try:
         now = timezone.now().timestamp()
         waiting = [p.number for p in ip.ports.filter(number__in=found, state__in=OPEN_PORT_STATES, protocol__in=TCP_PROTOCOLS).order_by('number')
-                   if unasked(p) and _tries(p)[1] <= now and not is_print_port(p.number)]
+                   if unasked(p) and _tries(p)[1] <= now and not never_asked(p.number)]
         for start in range(0, min(len(waiting), SWEEP_BATCHES * BATCH), BATCH):
             asked += len(ask(ip, project, waiting[start:start + BATCH]))
     except Exception:  # noqa: BLE001 - no scanner, a stop, a fault: the ports stay due for the background run
@@ -199,7 +207,7 @@ def _due_ports():
                 | (undated & Q(state__in=OPEN_PORT_STATES) & (Q(last_seen__isnull=True) | Q(last_seen__lt=now - SETTLED_FOR)))))
     return (Port.objects.filter(silent, other | usual, Q(extra__ask__next__isnull=True) | Q(extra__ask__next__lte=at),
                                 state__in=LISTENING_STATES, protocol__in=TCP_PROTOCOLS)
-            .exclude(number__in=PRINT_PORTS)
+            .exclude(number__in=[*PRINT_PORTS, *(p for p in safe_tools.INDUSTRIAL_PORTS if safe_tools.syn_only(p))])
             .annotate(later=Case(When(asked, then=Value(1)), default=Value(0), output_field=IntegerField())))
 
 

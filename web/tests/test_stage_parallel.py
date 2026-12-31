@@ -20,7 +20,8 @@ from agentapi.models import Agent, SentinelTask
 from cveFeed import nuclei_scan
 from cvengine import resources
 from startScan.models import ScanHistory, Subdomain
-from tests.test_sentinel_dispatch import CURRENT_CONTRACT, DispatchBase
+from tests.fake_scanner import safe_info
+from tests.test_sentinel_dispatch import DispatchBase
 
 ACTIVE = ('queued', 'claimed', 'running')
 OTHER_KINDS = ('testssl', 'nuclei_deep')  # tasks a test plants as other work: the harness never claims or counts them
@@ -125,7 +126,7 @@ class StageBase(DispatchBase):
         return Agent.objects.create(token=token, name=name, kind='scanner', status='active', max_concurrent=slots,
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
                                     capabilities=list(capabilities), last_seen=timezone.now(),
-                                    network='internal' if 'network:internal' in capabilities else 'external', info={'features': ['credential_filter'], 'contract_version': CURRENT_CONTRACT})
+                                    network='internal' if 'network:internal' in capabilities else 'external', info=safe_info())
 
     def two_agents(self, slots=2):
         return [self.agent('sentinel-a', slots=slots), self.agent('sentinel-b', slots=slots)]

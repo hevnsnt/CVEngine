@@ -173,12 +173,13 @@ template, its verdict no longer counts. In nuclei-templates v10.5.4:
 | --- | --- | --- |
 | Changes something, or can crash the service | 230 | No |
 | Unsure | 260 | No |
-| Changes nothing | 2,696 | Yes |
+| Changes nothing | 2,641 | Yes |
+| Changes nothing, but signs in on the host (55 of these, and 2 more without a verdict). Held by `web/cveFeed/data/template_logins.json` | 57 | No, until `CVENGINE_TEMPLATE_LOGINS=1` |
 | Not judged yet, and can do more than read | 4,658 | No |
 | No verdict: names only reads, but sends something of its own or tries a key | 482 | No |
-| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,308 | Yes |
+| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,306 | Yes |
 
-The last row is a rule about methods, not a verdict. A GET request can change something too. None of the web templates among these 6,308 sends a
+The last row is a rule about methods, not a verdict. A GET request can change something too. None of the web templates among these 6,306 sends a
 query, a body, a cookie or an unusual header: they ask for a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
 yet, 2,639 are web templates that send another method. Most of the others
 (files, cloud, code, workflows) run in no pass anyway. All templates in the `http` folder that send another method and are for a known exploited CVE
@@ -693,9 +694,12 @@ Web templates each pass selects in nuclei-templates v10.5.4 with the settings as
 
 | Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
 | --- | --- | --- | --- |
-| Weekly and signed in | 12,248 (543 known exploited) | 8,668 (354) | 5,971 (117) |
-| Targeted, high and critical | 4,724 (503) | 2,330 (324) | 1,398 (101) |
-| Check of one CVE, built-in scanner, known exploited | 544 | 355 | does not apply |
+| Weekly and signed in | 12,248 (543 known exploited) | 8,612 (339) | 5,929 (112) |
+| Targeted, high and critical | 4,724 (503) | 2,277 (309) | 1,378 (96) |
+| Check of one CVE, built-in scanner, known exploited | 544 | 340 | does not apply |
+
+The templates that sign in are counted as held here. `CVENGINE_TEMPLATE_LOGINS=1` brings back 56 web templates and 15 known exploited CVEs, among them CVE-2022-1388
+(F5 BIG-IP), CVE-2024-3272 and CVE-2024-3273 (D-Link) and CVE-2024-20439 (Cisco).
 
 This table counts web templates only. For 36 more known exploited CVEs the release has only a template that speaks another protocol (the `network` and `javascript`
 folders). The passes run one of them, for CVE-2021-35211, because it is on the scanner's own list for ports that are not web. The other 35 are not covered by any pass:

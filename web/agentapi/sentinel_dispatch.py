@@ -362,12 +362,12 @@ class _Dispatch:
         _refuse(project, kind, target, host, ips, scan)  # every task is made here: nothing is created for an address on the do-not-scan list
         priority = person_priority(scan, priority)
         from agentapi import once_a_day
+        from cveFeed import safe_tools
+        if isinstance(target, dict):
+            target = {**target, **safe_tools.task_options(kind)}  # nothing as shipped: only what the owner of the server switched on. Before the plan: it is other work
         self.plan = once_a_day.plan(project, kind, target, ips, scan=scan, created_by=created_by, internal=internal, secret_ref=secret_ref,
                                     free=capacity.get('state') == 'free')
         target, ips = self.plan.target, self.plan.ips
-        from cveFeed import safe_tools
-        if isinstance(target, dict):
-            target = {**target, **safe_tools.task_options(kind)}  # nothing as shipped: only what the owner of the server switched on
         self.reused, self.again, self.waiting = self.plan.reused, self.plan.again, self.plan.waiting
         self.answered = self.plan.nothing_to_send  # no task is made: a stored result answers it, or it must wait
         self.project, self.kind, self.scan, self.internal = project, kind, scan, internal
@@ -1928,7 +1928,13 @@ def nmap_verify_target(address, ports, version_all=False, intensity=None, script
 
 def try_nmap_verify(project, target, scan=None):
     """The host records (``nmap_hosts``) of an ``nmap_verify`` task on a Sentinel. Raises ``ScannerUnavailable`` when no scanner can take it. Each says
-    ``service_probe``: the run asked every port it lists what runs there (cveFeed.port_flood)."""
+    ``service_probe``: the run asked every port it lists what runs there (cveFeed.port_flood). An industrial port is taken out of the task while the owner of
+    the server has not allowed probes there, and a task of such ports only is refused (``ValueError``): its callers leave them out themselves."""
+    from cveFeed import safe_tools
+    ports = [p for p in target['ports'] if not safe_tools.syn_only(p)]
+    if not ports:
+        raise ValueError(safe_tools.INDUSTRIAL_OFF)
+    target = {**target, 'ports': ports}
     return [{**host, 'service_probe': True} for host in _hosts_of_task(project, 'nmap_verify', target, target['address'], scan)]
 
 

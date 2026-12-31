@@ -163,7 +163,7 @@ def stored_fingerprints(project_id, hosts):
 def due(project_id, found, force=False):
     """The endpoints of ``found`` (``candidates``) to ask now, in a stable order, at most ``max_per_scan``: those with no inspection inside the week, no
     incomplete one inside the day, or whose banner changed since the last. ``force`` (a retest) asks every one."""
-    from cveFeed import ledger
+    from cveFeed import ledger, safe_tools
     keys = sorted(found)
     if not keys:
         return []
@@ -171,6 +171,9 @@ def due(project_id, found, force=False):
         return keys[:max_per_scan()]
     assets = [asset(*k) for k in keys]
     done = ledger.fresh(SERVICE, assets, project_id)
+    with_logins = safe_tools.done_with(SERVICE, KIND)
+    if with_logins:  # the owner switched the login checks on: an inspection without them is not a whole one
+        done &= ledger.fresh(with_logins, assets, project_id)
     retry_later = ledger.fresh(FAILED_SERVICE, assets, project_id)
     known = stored_fingerprints(project_id, {s.name.lower() for k in keys for s in found[k]['subs']})
     out = []
@@ -228,7 +231,7 @@ def run_for_scan(scan_id, force=False, dispatch=None):
 def _inspect(project, keys, found, scan_for, send, summary):
     """Claim ``keys`` (the endpoints to ask), send them in tasks of ``MAX_TARGETS_PER_TASK`` through ``send(project, chunk)`` and file every answer under
     ``scan_for(key)`` (the scan a finding and the ledger row belong to). Adds to ``summary``; what no Sentinel answered is counted as waiting."""
-    from cveFeed import ledger
+    from cveFeed import ledger, safe_tools
     with ledger.claim_many(f'{SERVICE}@{project.pk}', [asset(*k) for k in keys]) as won:
         won = set(won)
         keys = [k for k in keys if ledger._norm(asset(*k)) in won]
@@ -250,6 +253,8 @@ def _inspect(project, keys, found, scan_for, send, summary):
                 if complete:
                     summary['inspected'] += 1
                     ledger.record(SERVICE, [asset(*key)], project.pk, scan)
+                    if safe_tools.done_with(SERVICE, KIND):
+                        ledger.record(safe_tools.done_with(SERVICE, KIND), [asset(*key)], project.pk, scan)
                 else:
                     summary['incomplete'] += 1
                     ledger.record(FAILED_SERVICE, [asset(*key)], project.pk, scan)
@@ -333,6 +338,7 @@ def key_checked(row):
 def store_row(project_id, scan, subs, address, port, row, fp=''):
     """File one cleaned host entry for every name in ``subs``. Returns ``(complete, findings)``: ``complete`` is true when the host was reached and the
     blocklist check ran (so the weekly window applies); anything less is asked again after a day."""
+    from cveFeed import kept_findings
     from cveFeed.models import ProbeObservation
     now = timezone.now()
     verdict = compromised(row) or key_checked(row)
@@ -360,6 +366,8 @@ def store_row(project_id, scan, subs, address, port, row, fp=''):
             filed += _file_bypass(scan, sub, address, port, row)
         elif bypass_clear(row):
             _close_finding(scan, sub, address, port, BYPASS_TEMPLATE_ID, ran=checks_run(row))
+            # proven by a check that is off: it stays open, and on the host of this scan
+            kept_findings.carry(scan, [sub], (SOURCE,), here=True, wanted=lambda v: v.template_id == BYPASS_TEMPLATE_ID and v.http_url == f'ssh://{address}:{port}')
     _store_features(project_id, subs, address, row)
     return bool(row['reached'] and verdict), filed
 
@@ -414,12 +422,33 @@ def _file_finding(scan, sub, address, port, row):
     return 1 if created else 0
 
 
+def _check_of(line):
+    """The check a stored proof line names (``_file_bypass``: ``vuln-sshhole: <what it printed>``)."""
+    return str(line).partition(':')[0].strip()
+
+
+def _open_rows(scan, sub, address, port, template_id):
+    from startScan.models import Vulnerability
+    return Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source=SOURCE, template_id=template_id,
+                                        http_url=f'ssh://{address}:{port}', open_status=True)
+
+
+def _proved_by_login_checks(scan, sub, address, port, hit):
+    """The stored proof lines of the login checks that are not in ``hit`` while those checks are off: nobody looked again, so the proof stays with the finding."""
+    from cveFeed import safe_tools
+    if safe_tools.allowed(safe_tools.SSH):
+        return []
+    lines = [line for v in _open_rows(scan, sub, address, port, BYPASS_TEMPLATE_ID).only('extracted_results') for line in v.extracted_results or ()]
+    return [line for line in dict.fromkeys(lines) if _check_of(line) in LOGIN_CHECKS - hit][:5]
+
+
 def _file_bypass(scan, sub, address, port, row):
     """The SSH authentication bypass finding: a Sentinel's bypass check opened a session without valid credentials. Critical, decided here; the
     proof is what the check recorded (the session's printed text, or the vuln check's own proof)."""
     from cvengine.tasks import save_vulnerability
     hits = bypass_hits(row)[:5]
     lines = [f"{h['id']}: {h['proof']}" if h['proof'] else h['id'] for h in hits]
+    lines += _proved_by_login_checks(scan, sub, address, port, {h['id'] for h in bypass_hits(row)})
     refs = [h['ref'] for h in hits if h.get('ref', '').startswith('http')]
     _vuln, created = save_vulnerability(
         target_domain=scan.domain, scan_history=scan, subdomain=sub, source=SOURCE, template_id=BYPASS_TEMPLATE_ID, name=BYPASS_NAME,
@@ -443,9 +472,8 @@ def _close_finding(scan, sub, address, port, template_id=None, ran=None):
     status a person set is theirs and is kept. ``ran`` (an authentication bypass): the checks that ran now. A finding of a check that did not run, because it
     is off by default (``cveFeed.safe_tools``), was not looked at and stays open."""
     from startScan.models import Vulnerability
-    rows = Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source=SOURCE, template_id=template_id or TEMPLATE_ID,
-                                        http_url=f'ssh://{address}:{port}', open_status=True)
+    rows = _open_rows(scan, sub, address, port, template_id or TEMPLATE_ID)
     if ran is not None:  # each proof line starts with the check that opened the session (``_file_bypass``)
-        rows = [v.pk for v in rows.only('pk', 'extracted_results') if not {str(line).partition(':')[0].strip() for line in v.extracted_results or ()} & (LOGIN_CHECKS - ran)]
+        rows = [v.pk for v in rows.only('pk', 'extracted_results') if not {_check_of(line) for line in v.extracted_results or ()} & (LOGIN_CHECKS - ran)]
         rows = Vulnerability.objects.filter(pk__in=rows)
     rows.update(open_status=False)
