@@ -171,7 +171,8 @@ def promote(tmpl, job, now=None):
         if not same:
             return reject(tmpl, 'a different check with the same id is already installed for this CVE')
     except (OSError, RuntimeError, ValueError) as exc:
-        return _retry(tmpl, f'the validated check could not be saved ({exc})', now)
+        # the error of a full or read-only disk names a path of this server: it goes to the worker log, and the reason a person reads names the entry
+        return _retry(tmpl, activity.diagnostic(f'Saving the validated check for {tmpl.cve_entry.cve_id}', exc, type(exc).__name__), now)
     source = (f'AI fixture and offline matcher test, benign controls, the syntax check on a Sentinel, second-pass critique by {_model(job)}'
               + (f'; revision #{tmpl.pk} of #{tmpl.supersedes_id}' + (', with the reviser\'s own fixture' if tmpl.submitted_fixture else '')
                  if tmpl.supersedes_id else ''))[:300]
@@ -230,7 +231,7 @@ def _ask(tmpl, phase, now):
         ai_jobs.enqueue('template_validation', 'template_validation', system=system, parts=parts, options={'redact_reply': False},
                         context={'template': tmpl.pk, 'phase': phase}, dedupe=f'tmplval:{tmpl.pk}:{phase}', priority=ai_value.REPAIR)
     except ValueError as exc:
-        return _retry(tmpl, f'the AI question could not be queued ({exc})', now)
+        return _retry(tmpl, activity.diagnostic(f'Queueing the AI question for {tmpl.cve_entry.cve_id}', exc, type(exc).__name__), now)
     _save(tmpl, validation_stage=f'waiting:{phase}', validation_next_at=None, validation_reason=f'waiting for the AI ({phase})')
     return 'asked'
 

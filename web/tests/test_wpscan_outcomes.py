@@ -229,6 +229,28 @@ class OutcomeStageTests(StageBase):
         out = self.go(mock.Mock(side_effect=RuntimeError('boom')))
         self.assertIn('the scan failed', out['error'])
 
+    def test_the_text_of_an_unexpected_exception_is_in_the_log_and_not_on_the_host_page(self):
+        with self.assertLogs('cveFeed.activity', 'WARNING') as logged:
+            self.go(mock.Mock(side_effect=OSError(5, 'Input/output error', '/srv/cvengine/private')))
+        state = self.state()
+        self.assertEqual(state['state'], 'failed')
+        self.assertIn('WordPress scan on www.rt.test failed (OSError); diagnostic', state['reason'])
+        self.assertNotIn('/srv/cvengine/private', state['reason'])
+        self.assertIn('/srv/cvengine/private', '\n'.join(logged.output))
+
+    def test_a_value_error_that_is_not_our_own_shows_the_fixed_sentence(self):
+        self.go(mock.Mock(side_effect=ValueError('invalid literal for int(): /srv/cvengine/private')))
+        self.assertEqual((self.state()['state'], self.state()['reason']), ('not_wordpress', 'the scan says the site is up and is not running WordPress'))
+
+    def test_our_own_words_and_the_tools_stay_on_the_host_page(self):
+        for error, words in ((wpscan_scan.ToolFailure('the scan hit an unexpected error', 'last words of the tool'), 'last words of the tool'),
+                             (wpscan_scan.Unfinished('no Sentinel finished the WordPress scan'), 'no Sentinel finished the WordPress scan'),
+                             (wpscan_scan.SiteUnreachable('the site did not answer the scan (Could not connect to server)'), 'Could not connect to server')):
+            with self.subTest(words):
+                self.go(mock.Mock(side_effect=error))
+                self.assertIn(words, self.state()['reason'])
+                ServiceRun.objects.all().delete()
+
     def test_one_site_down_among_scanned_sites_is_not_a_problem_either(self):
         other = Subdomain.objects.create(name='blog.rt.test', target_domain=self.domain, scan_history=self.scan_obj)
         other.technologies.add(Technology.objects.get(name='WordPress'))

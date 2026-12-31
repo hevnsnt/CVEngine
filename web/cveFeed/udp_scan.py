@@ -419,8 +419,9 @@ def forget_ipv6_state():
 
 
 def _addr_digest(address):
+    """The part of a stored flag's key that names the address: a lookup key, not a protection. Another digest would lose the stored flags."""
     import hashlib
-    return hashlib.sha1(normalize_address(address).encode()).hexdigest()[:20]
+    return hashlib.sha1(normalize_address(address).encode(), usedforsecurity=False).hexdigest()[:20]
 
 
 def _is_global_unicast(address):

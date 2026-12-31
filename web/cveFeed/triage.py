@@ -648,7 +648,7 @@ def describe_cve_match(m):
               'source': m.source, 'distro': facts['distro_status'], 'template_vulnerable': facts['template_result'] == 'vulnerable',
               **({'version_unknown': True} if facts['version_unknown'] else {}),
               **({'preconditions': facts['preconditions']} if preconditions else {}),  # a new reading of a needed feature asks again
-              **({'library': hashlib.sha1(json.dumps(library, sort_keys=True).encode()).hexdigest()[:16]} if library else {}),
+              **({'library': library_key(library)} if library else {}),
               **({'openvas': [scanner.get('qod'), scanner.get('qod_type'), scanner.get('fixed_version', '')]} if scanner else {}),
               'intelligence': intelligence_key(cve)}
     cvss = cve.cvss
@@ -741,6 +741,12 @@ LIBRARY_SOURCES = {'body': 'stated by the script file itself (its banner or its 
                    'filename': 'only the script\'s file name or CDN path; the file could not be read or states no version',
                    'other': ('another fingerprinting tool, not the script file: no more than a file-name hint; any copies list what the '
                              'page\'s files state')}
+
+
+def library_key(library):
+    """The short key of a ``library_brief`` in a question's signature: a changed brief asks again. A lookup key, not a protection. Every stored answer
+    holds one, so another digest would ask every library question again."""
+    return hashlib.sha1(json.dumps(library, sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def library_brief(evidence, names=()):
