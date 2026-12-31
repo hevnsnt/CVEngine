@@ -13,6 +13,7 @@ from agentapi import sentinel_dispatch as dispatch
 from agentapi.models import ScannerWork, SentinelTask
 from cveFeed import ledger, network_detection, node2shell_scan, nuclei_scan, probes, retest, scanner_wait, ssh_scan, waf_fingerprint, wpscan_scan
 from cveFeed.models import AutomaticValidation, DeferredRetest, ServiceRun, Triage
+from cvengine import resources
 from startScan.models import Port, ScanHistory, Subdomain, Technology, Vulnerability
 from tests.fake_scanner import fixture
 from tests.test_once_a_day import RESPONDERS
@@ -313,6 +314,38 @@ class ReopenTests(Aged):
         self.assertEqual(set(ServiceRun.objects.filter(status='due').values_list('asset', flat=True)), set(mine))
         self.assertEqual(set(ServiceRun.objects.filter(status='failed').values_list('asset', flat=True)), {'h1.example.com'})
         self.assertEqual(ledger.reopen(scan, timezone.now(), everything=True), 2)  # a person's Rescan: the port scan and the fingerprint too
+
+
+class ScopeOfForceTests(Aged):
+    def test_the_secrets_read_of_a_changed_host_does_not_read_the_whole_target_again(self):
+        from cveFeed import secrets_scan
+        from cveFeed.models import RouteAuth
+        scan, _sub = self.new_scan()  # the re-test: h0 alone
+        for host in (HOST, 'h1.example.com'):
+            RouteAuth.objects.create(project=self.project, domain=self.domain, url=f'https://{host}/', host=host, path='/', auth_state='open', http_status=200,
+                                     content_type='text/html', checked_at=self.now, evidence={})
+        ledger.record(secrets_scan.SERVICE, [HOST, 'h1.example.com'], self.project.pk)
+        asked = []
+
+        def send(project, target, hosts, scan):
+            asked.extend(hosts)
+        self.start(mock.patch('cveFeed.route_auth.host_allowed', return_value=True))
+        for force in (False, True):
+            with contextlib.suppress(resources.ScannerUnavailable):
+                secrets_scan.run_for_scan(scan.pk, force=force, dispatch=send)
+            self.assertEqual(asked, [HOST] if force else [])
+
+    def test_a_database_that_answered_today_is_not_asked_again_while_its_host_waits_for_another_scanner(self):
+        from cveFeed import db_exposure
+        scan, sub = self.new_scan()
+        sub.ip_addresses.get().ports.add(Port.objects.create(number=6379, service_name='redis', product='Redis', state='open', protocol='tcp'))
+        with self.fake(kinds=['db_probe'], responders={'db_probe': {'outcome': 'done', 'open': True, 'evidence': 'redis 7.2.4'}}):
+            with ledger.only_due():
+                for _ in range(13):
+                    db_exposure.run_db_exposure_checks(scan.pk)
+            self.assertEqual((len(self.sent('db_probe')), Vulnerability.objects.count()), (1, 1))
+            db_exposure.run_db_exposure_checks(scan.pk)  # an ordinary run, and a changed host's: asked as before
+        self.assertEqual(len(self.sent('db_probe')), 2)
 
 
 class BatchTests(Aged):
