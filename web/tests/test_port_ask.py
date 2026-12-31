@@ -230,7 +230,7 @@ class ByNameTests(LifeBase):
 
 class UpgradeTests(Fixture):
     def test_a_port_set_aside_from_older_rows_is_due_a_week_after_it_was_last_seen(self):
-        seen = timezone.now() - timedelta(days=3)
+        seen = timezone.now().replace(microsecond=0) - timedelta(days=3)
         port, unseen = self.flooded.ports.filter(service_name='tcpwrapped')[:2]
         Port.objects.filter(pk=port.pk).update(last_seen=seen)
         Port.objects.filter(pk=unseen.pk).update(last_seen=None)
