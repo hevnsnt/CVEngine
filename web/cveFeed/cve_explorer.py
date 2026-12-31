@@ -199,12 +199,14 @@ def _patch_unknown(match):
 
 
 def _approved_check(cve_id):
+    """``(path, held)``: the approved installed check of the CVE, or why the one there is is held (``cveFeed.held_templates``)."""
+    from cveFeed import held_templates
     from cveFeed.validation import resolve_template
     try:
-        path, _reason = resolve_template(cve_id)
+        path, reason = resolve_template(cve_id)
     except Exception:  # noqa: BLE001 - the template index unreadable: the panel says no check rather than failing
-        return ''
-    return path
+        return '', ''
+    return path, reason if held_templates.is_held(reason) else ''
 
 
 def name_mapping(entry):
@@ -237,7 +239,8 @@ def coverage(entry, host_count, unknown=0):
     profile = strategy.get('validation') if isinstance(strategy, dict) and isinstance(strategy.get('validation'), dict) else {}
     decidable = str(profile.get('remote_determinable') or '')
     draft = GeneratedTemplate.objects.filter(cve_entry=entry).order_by('-created_at').only('status', 'validation_reason', 'created_at').first()
-    approved = bool(_approved_check(entry.cve_id)) or (draft is not None and draft.status == GeneratedTemplate.STATUS_VALID)
+    path, held = _approved_check(entry.cve_id)
+    approved = bool(path) or (draft is not None and draft.status == GeneratedTemplate.STATUS_VALID)
     state = ('check' if approved else 'unknown' if record is None or not decidable else 'decidable' if decidable == 'yes' else 'outside_limit')
     out = {'state': state, 'decidable': decidable, 'max_state': str(profile.get('max_remote_state') or ''),
            'needs': [str(n)[:240] for n in (profile.get('needs_validation_when') or [])[:4]], 'host_count': host_count, 'patch_unknown': unknown}
@@ -277,7 +280,9 @@ def coverage(entry, host_count, unknown=0):
                           'at': draft.created_at.isoformat() if draft.created_at else None}
         if not approved and draft.status == GeneratedTemplate.STATUS_INVALID and draft.validation_reason == templategen.FIXTURE_UNKNOWN_REASON:
             out['drafted']['reason'] += '; it is asked again only when the CVE data, its references or its detection record change'
-    elif not approved and 'no_template' not in out:
+    if held and not approved:
+        out['draft_note'] = f'{held[0].upper()}{held[1:]}. A match of this CVE stays open until another check or a person decides it.'
+    elif draft is None and not approved and 'no_template' not in out:
         out['draft_note'] = ('No AI-written check was drafted. One is drafted when a host matches this CVE and no approved check covers it'
                              + (', and no host matches it.' if not host_count else '; it waits for the next automatic pass or a validation request.'))
     return out

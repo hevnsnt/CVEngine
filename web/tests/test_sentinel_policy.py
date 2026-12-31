@@ -57,10 +57,12 @@ class LightNucleiPolicyTests(DispatchBase):
         self.assertEqual((target['tags'], target['severities']), (['tech'], ['info']))
         self.assertEqual(target['targets'], ['www.example.test'])
 
+    @mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'})  # without the owner's switch the setting waits (tests.test_held_checks)
     def test_a_targeted_pass_keeps_its_own_tags_and_severities(self):
         target = self.dispatched('nuclei_targeted', tags=['wordpress', 'cms'], severities=['high', 'critical'])
         self.assertEqual((target['tags'], target['severities']), (['cms', 'wordpress'], ['high', 'critical']))
 
+    @mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'})  # without the owner's switch the setting waits (tests.test_held_checks)
     def test_a_pass_with_no_severities_sends_the_local_default_not_an_empty_list(self):
         # An empty list makes the client run every severity, ``unknown`` included; the local run's default is info to critical.
         self.assertEqual(scan_flags.NUCLEI_SEVERITIES, 'info,low,medium,high,critical')

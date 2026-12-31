@@ -2418,6 +2418,11 @@ def _claim(agent, kinds, now):
                     audit.record(agent.token.user, 'sentinel.check.refused', _target(task), org=task.project.org_id, task_id=task.pk, agent_id=agent.pk,
                                  agent=agent.name, reason=why[:300])
                     continue
+            if task.kind in TEMPLATE_INDEX_KINDS:
+                from cveFeed import held_templates
+                if held_templates.task_held(task.target):  # made before the update, or while the owner allowed it: the stage hears it and asks again
+                    expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
+                    continue
             if task.kind == 'nmap_udp':
                 from cveFeed import udp_scan
                 if udp_scan.claim_skips(agent.pk, task):
@@ -2567,6 +2572,11 @@ def accept_task(ctx, task_id):
     _ensure_eligible(agent, task)
     if task.status == 'running':
         return {'task': task_payload(task), 'accepted': True}
+    if task.status == 'claimed' and task.kind in TEMPLATE_INDEX_KINDS:
+        from cveFeed import held_templates
+        if held_templates.task_held(task.target):  # handed out before the update and not started yet: the last call where it can be stopped
+            expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
+            raise ApiError(409, f'the task was canceled: {held_templates.TASK_HELD}')
     won = SentinelTask.objects.filter(pk=task.pk, agent=agent, status='claimed', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:

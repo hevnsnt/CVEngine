@@ -256,6 +256,7 @@ class SetupWizard(models.Model):
 class ScanPolicy(models.Model):
 	"""Single-row App Admin setting for what the scanners may run (Settings > Scan engines)."""
 	id = models.AutoField(primary_key=True)
+	# Only with the owner's switch CVENGINE_ALLOW_OWNER_HELD_CHECKS (cveFeed.held_templates); without it only read-only templates run, whatever is stored.
 	# On (the default): every template Nuclei ships may run (the AI-written ones always stay read-only). Off: only Nuclei templates
 	# whose own text is a read-only check run.
 	nuclei_all_templates = models.BooleanField(default=True, db_default=True)

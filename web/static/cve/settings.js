@@ -1387,8 +1387,11 @@ const sections = {
 
   async scan_policy(m) {
     const policy = await api("GET", "scan_policy");
+    const held = !policy.owner_allows;
     const everything = check(
-      "Let scans run every Nuclei template that is installed (turn off to run only the read-only ones)",
+      held
+        ? "Let scans run Nuclei templates that are not read-only, once the owner of this server allows it (now held)"
+        : "Let scans run every Nuclei template that is installed (turn off to run only the read-only ones)",
       policy.nuclei_all_templates,
     );
     const credentials = check(
@@ -1400,13 +1403,17 @@ const sections = {
       el(
         "p",
         "note",
-        "By default scans run the whole template library Nuclei ships, including checks that send requests other than plain reads. Turn this off to run only templates that read (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
+        held
+          ? `Scans run only templates that read (plain GET, HEAD or OPTIONS requests to the scanned host). Checks that can change something on a host, such as one that sets a password or uploads a file, are held whatever this setting says, until the owner of the server sets ${policy.owner_flag}=1 in the .env file. A few read requests that change something all the same are held with them. Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.`
+          : `The owner of this server allows checks that change something on a host (${policy.owner_flag}). With this setting on, scans run every template Nuclei ships, including checks that set a password, upload a file or wipe data on an affected host. Turn it off to run only templates that read. Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.`,
       ),
       everything.wrap,
       el(
         "p",
         "note",
-        "On by default. Some templates try a product's vendor default username and password against its login form, so a panel, router or console still on its factory login is found. Turn this off and scans never run them, and the targeted pass never picks them.",
+        held
+          ? "On by default. Some templates try a product's vendor default username and password. Most of them send it to a login form, which is not a plain read, so they are held too. The few that sign in with a plain read still run while this is on."
+          : "On by default. Some templates try a product's vendor default username and password against its login form, so a panel, router or console still on its factory login is found. Turn this off and scans never run them, and the targeted pass never picks them.",
       ),
       credentials.wrap,
       button("Save", async () => {

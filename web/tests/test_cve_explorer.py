@@ -1,6 +1,7 @@
 """The CVE explorer (/cve/cves/ and /cve/api/cves): search the whole catalog by CVE id, part of one, or a technology, and see how many of
 your own hosts each CVE matches. The catalog is shared; the host counts and the matching hosts are only ever from projects the caller can see."""
 from datetime import timedelta
+from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase
@@ -268,6 +269,7 @@ class CoverageTests(ExplorerBase):
 		self.assertEqual((c['drafted']['status'], c['drafted']['reason']), ('invalid', "static check: forbidden key 'redirects'"))
 		self.assertNotIn('draft_note', c)
 
+	@mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'})  # without the owner's switch the setting waits (tests.test_held_checks)
 	def test_states_without_a_record_and_with_a_deciding_check(self):
 		self.assertEqual(self.detail('CVE-2024-63870')['state'], 'unknown')
 		self.record(self.ssh_title, 'yes', 'confirmed')

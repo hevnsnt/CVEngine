@@ -102,7 +102,11 @@ def credential_checks_allowed():
 
 
 def all_templates_allowed():
-    """True when Settings > Scan engines lets every installed Nuclei template run. Fails closed: any doubt is the read-only policy."""
+    """True when the owner of the server allows checks that change something on a host (``held_templates.owner_allows``, off as shipped) and Settings >
+    Scan policy lets every installed Nuclei template run. Fails closed: any doubt is the read-only policy."""
+    from cveFeed import held_templates
+    if not held_templates.owner_allows():
+        return False
     try:
         from dashboard.models import ScanPolicy
         return bool(ScanPolicy.current().nuclei_all_templates)
@@ -396,12 +400,15 @@ def installed_approval(relative):
     library's rules (``cvengine_scanner.template_index``: the rule ``installed_template_problem`` applies to a text, composed the same way), and the Sentinel
     runs only a file whose bytes hash to that sha256."""
     from cvengine_scanner import template_index
-    from cveFeed import nuclei_scan
+    from cveFeed import held_templates, nuclei_scan
     entry = template_index.entry_for(relative)
     if entry is None:
         return None, 'template not validated: not a template of the pinned release (the template index does not record it)'
     read_only, credentials = nuclei_scan.policy_flags()
-    return entry, template_index.policy_problem(entry, read_only, credentials)
+    problem = template_index.policy_problem(entry, read_only, credentials)
+    if problem and not template_index.policy_problem(entry, False, credentials):  # only the read-only policy refuses it, which the owner's switch lifts
+        problem = held_templates.writing_problem(problem)
+    return entry, problem or held_templates.path_problem(relative)
 
 
 def template_fingerprint(path):
@@ -428,7 +435,7 @@ def approved_template(path, cve_id=None):
     (``templategen.INSTALLED_PREFIX``) is judged from the template index (``installed_approval``); its text is not on this server (a Sentinel reads it
     from its own image), so an approved one returns '' with no problem.
     """
-    from cveFeed import templategen
+    from cveFeed import held_templates, templategen
     from cveFeed.models import GeneratedTemplate
     relative = templategen.installed_relative(path)
     if relative is not None:
@@ -454,7 +461,7 @@ def approved_template(path, cve_id=None):
     if row is None or row.yaml != text:
         return '', 'template not validated: not an unchanged valid generated template with a reviewed positive fixture'
     ok, why = templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)
-    problem = '' if ok else f'template not validated: {why}'
+    problem = held_templates.text_problem(text) if ok else f'template not validated: {why}'
     return ('', problem) if problem else (text, '')
 
 
@@ -1840,7 +1847,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
     A batch is up to 200 findings of network checks, minutes of one worker slot; the sweep's batches filled every slot of the CVE-feed lane while the
     scheduler's own ticks waited behind them (11/10). The task re-queues what was left at the back of the queue, so a tick runs between slices."""
     import time as _time
-    from cveFeed import ledger, notify
+    from cveFeed import held_templates, ledger, notify
     from cveFeed.models import Triage
     from cvengine import resources
     from startScan.models import Subdomain
@@ -1899,6 +1906,11 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
             # the read of a library's served file that proved its version is cvENGINE's own check: recorded beside the others, never
             # run again here, and never part of the status or the schedule (rollup)
             library = library_step(finding, library_reading(finding)) if row.kind == 'cve_match' else None
+            if held_templates.is_held(template[1]) and _hold_steps(row, template[1], now, alone=not checks):
+                put_library_step(row, library)
+                row.save(update_fields=['validation_status', 'validation_steps', 'next_attempt_at', 'updated_at'])
+                stats['no_check'] += 1
+                continue
             if not checks:
                 row.validation_status = 'no_check'
                 row.validation_steps = ([{'kind': 'none', 'label': n, 'display': '', 'target': row.host, 'ran_at': now.isoformat(),
@@ -1976,6 +1988,21 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
     if hits:
         notify.template_hits(hits, project=project_id)  # one message per run, however many hosts
     return stats
+
+
+def _hold_steps(row, why, now, alone):
+    """The stored steps of a row whose installed check is held (``held_templates``). What the check proved while it ran stays: a check that is not run
+    disproves nothing. Its "did not reproduce" goes, so the finding never reads as checked and clean by a check that no longer runs, and a step says why.
+    True when nothing else is planned (``alone``) and the row is settled here because it keeps such a proof: it is looked at again after the usual window."""
+    steps = [s for s in (row.validation_steps or []) if s.get('kind') not in ('nuclei_template', 'none') or s.get('result') in ('hit', 'reaffirmed')]
+    proven = any(s.get('kind') == 'nuclei_template' for s in steps)
+    if alone and not proven:
+        return False  # the ordinary "no check" answer below, which names the reason
+    row.validation_steps = steps + [{'kind': 'none', 'label': why, 'display': '', 'target': row.host, 'ran_at': now.isoformat(),
+                                     'result': 'blocked', 'summary': why, 'output_excerpt': '', 'error': ''}]
+    if alone:
+        row.validation_status, row.next_attempt_at = rollup(row.validation_steps), now + timedelta(seconds=ledger_ttl())
+    return alone
 
 
 def due_ids(project_id, limit=None):
