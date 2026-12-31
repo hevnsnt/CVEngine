@@ -13,12 +13,12 @@ PAGE = 1024          # the excerpt of a page a version read hands back (cvengine
 HEADER = 200         # a response header a version read or the web route check hands back (MAX_VALUE, versions.HEADER_CLIP)
 ROUTE_FIELD = 100    # the route check's own ``server`` and ``powered_by`` fields (agentapi.probe_results._route_evidence)
 LINE = 400           # a metrics line of a version read
-SCRIPT = 4000        # the output of one reviewed script (cvengine_scanner.nmap.SCRIPT_OUTPUT_CAP)
+SCRIPT = 4000        # the output of one reviewed script (the scanner library's SCRIPT_OUTPUT_CAP)
 SCRIPTS = 16000      # every reviewed script of a port together (parsers.PORT_SCRIPT_CAP)
 VERSION_SCRIPT = 2000    # the output of one version category script (VERSION_SCRIPT_CAP)
 VERSION_SCRIPTS = 8000   # every one of a port together (VERSION_SCRIPT_TOTAL)
-BANNER = 1024        # a greeting (nmap.BANNER_CAP)
-EXTRA = 200          # nmap's extrainfo (agentapi.sentinel_broker._PORT_TEXT)
+BANNER = 1024        # a greeting (the scanner library's BANNER_CAP)
+EXTRA = 200          # what the port scan says beside product and version (agentapi.sentinel_broker._PORT_TEXT)
 _LAST_WORD = re.compile(r'[^\s<>"\'()\[\]{},;=]*$')
 
 
