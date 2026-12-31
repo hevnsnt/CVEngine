@@ -946,7 +946,7 @@ def _writeup(issue, caps):
         # the generic upgrade line, unless the remediation text already names a fixed release
         named = any(v and v in out['remediation'] for v in entry['fixed_in'])
         out['upgrade'] = '' if named else _upgrade_text(product, entry['fixed_in'])
-        unconfirmed = next((m for m in members if not m['confirmed']), None)
+        unconfirmed = next((m for m in members if m['kind'] == 'cve' and not m['confirmed']), None)  # the guide is one of a CVE match, not of a scanner finding folded in
         if unconfirmed is not None:
             out['confirm'] = _confirm(unconfirmed['_obj']) if unconfirmed is not rep else entry['confirm']
     elif kind == 'scanner':

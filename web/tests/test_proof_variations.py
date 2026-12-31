@@ -234,6 +234,17 @@ class ScannerFindings(Stored):
         v.tags.add(VulnerabilityTags.objects.create(name='unscreened-same-body'))
         self.assertFalse(self.proven(v))
 
+    def test_a_scanner_finding_folded_into_the_issue_of_a_cve_asks_for_no_guide_of_a_match(self):
+        proven = next(i for i in template_proof.proof_ids() if i.startswith('CVE-') and i not in template_proof.marks())
+        _m, first = self.stored(proven, 'GET / HTTP/1.1', 'an answer', source='nuclei')
+        self.assertTrue(self.proven(first))
+        other, _v = self.stored(proven, 'GET / HTTP/1.1', '', host='b.example.com', address='192.0.2.11', source='nuclei')
+        other.delete()  # the second host has the scanner finding alone, and its answer was not kept
+        with mock.patch('agentapi.services._confirm_guide', return_value=None) as guide:
+            issue = next(i for i in report_data.collect(self.project)['issues'] if proven in i['title'])
+        self.assertEqual({m['kind'] for m in issue['members']}, {'cve', 'scanner'})  # precondition: they are one issue
+        self.assertEqual([c.args[0] for c in guide.call_args_list if not isinstance(c.args[0], CVEMatch)], [])
+
     def test_a_validation_hit_of_a_refused_template_is_not_proof(self):
         for n, (cve_id, want) in enumerate((('CVE-2020-2551', False), ('CVE-2099-7001', True))):
             _m, v = self.stored(cve_id, 'GET /', 'x', host=f'v{n}.example.com', address=f'192.0.2.{60 + n}', source='nuclei')
