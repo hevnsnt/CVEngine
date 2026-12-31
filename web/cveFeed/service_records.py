@@ -149,7 +149,8 @@ PROBE_LABELS = {
     'vsrc:web-identity': 'web identity read', 'headers-root': 'front page headers', 'error-page': 'server error page', 'nmap-version-all': 'full port version scan',
     'vsrc:nmap': 'port scan output', 'vsrc:webserver': 'stored Server header', 'vsrc:recog': 'banner fingerprint (Recog)', 'vsrc:ssh': 'SSH inspection',
     'vsrc:testssl': 'TLS audit', 'vsrc:db-probe': 'database greeting', 'vsrc:panel': 'panel template', 'vsrc:nuclei': 'network detection template',
-    'vsrc:openvas': 'OpenVAS', 'vsrc:wpscan': 'WordPress scan', 'vsrc:passive': 'stored headers', 'vsrc:snmp': 'SNMP agent', 'wordpress-detect': 'WordPress probe'}
+    'vsrc:favicon': 'favicon hash', 'vsrc:openvas': 'OpenVAS', 'vsrc:wpscan': 'WordPress scan', 'vsrc:passive': 'stored headers',
+    'vsrc:snmp': 'SNMP agent', 'wordpress-detect': 'WordPress probe'}
 
 
 def _probe_label(probe):

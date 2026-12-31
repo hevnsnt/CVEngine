@@ -118,6 +118,9 @@ NUCLEI_PROBE = 'vsrc:nuclei'  # cveFeed.network_detection: a versioned product a
 SSH_PROBE = 'vsrc:ssh'  # cveFeed.ssh_scan: the SSH banner the Sentinel's SSH inspection read, through Recog and the OpenSSH reader
 OPENVAS_PROBE = 'vsrc:openvas'  # cveFeed.openvas_scan.store_host_details: the application CPEs in gvmd's Host Details
 WEB_IDENTITY_PROBE = 'vsrc:web-identity'  # cveFeed.web_identity: what a web port's front page and error page state, asked by the host's name
+# cveFeed.nuclei_scan.TechLinks: the product a web port's favicon hash names. For the service record only: the same match is already a technology of the host,
+# which correlation reads, so the probe is not one of PROBES
+FAVICON_PROBE = 'vsrc:favicon'
 FIRST_PARTY_PROBES = (WEB_IDENTITY_PROBE, NMAP_PROBE, WEBSERVER_PROBE, TESTSSL_PROBE, WPSCAN_PROBE, DB_PROBE, PANEL_PROBE, RECOG_PROBE, NUCLEI_PROBE, SSH_PROBE,
                       OPENVAS_PROBE)
 REPORTED_PROBES = (SHODAN_PROBE, RUNZERO_PROBE)

@@ -15,8 +15,8 @@ from django.utils import timezone
 
 from agentapi import sentinel_adopt
 from cveFeed import nuclei_scan, probes, source_versions, tech_links, tech_rows, waf_fingerprint
-from cveFeed.models import CVEMatch
-from startScan.models import Subdomain, SubdomainTechnology, Technology
+from cveFeed.models import CVEMatch, ProbeObservation
+from startScan.models import Port, Subdomain, SubdomainTechnology, Technology
 from tests.test_template_identity import HOST, TOMCAT, Base, cve, line
 
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -117,6 +117,35 @@ class LightPassTests(Base):
         matches = {m.cve_entry_id: m for m in CVEMatch.objects.filter(subdomain=self.sub)}
         self.assertEqual(set(matches), {own.id, other.id})
         self.assertEqual((matches[own.id].evidence['cpe'], matches[own.id].evidence.get('cpe_derived')), ('cpe:2.3:a:wordpress:wordpress', True))
+
+
+class FaviconTests(Base):
+    """A Sentinel's favicon match (nuclei's ``favicon-detect``) names the product of the port that served the icon, not only of the host."""
+
+    def icon(self, matcher, port=8443):
+        return line('favicon-detect', 'favicon-detection', ['tech', 'favicon', 'discovery'], ['1234567890'], f'https://{HOST}:{port}/favicon.ico', matcher)
+
+    def rows(self):
+        return sorted(ProbeObservation.objects.filter(probe=source_versions.FAVICON_PROBE).values_list('port', 'product', 'version', 'outcome'))
+
+    def test_the_port_that_served_the_icon_is_named_and_never_a_version(self):
+        ip = self.sub.ip_addresses.get()
+        for number in (443, 8443):
+            ip.ports.add(Port.objects.create(number=number, protocol='tcp', state='open', service_name='https', extra={}))
+        self.light([self.icon('Jenkins')])
+        self.assertEqual(self.rows(), [(8443, 'Jenkins', '', 'hidden')])
+        self.assertIn('Jenkins', self.techs())  # the host's technology, as before
+        from cveFeed import service_records
+        subs = list(Subdomain.objects.filter(pk=self.sub.pk).select_related('target_domain').prefetch_related('ip_addresses__ports'))
+        records = service_records.load(subs)[self.sub.pk]
+        named = records[('192.0.2.70', 8443, 'tcp')]
+        self.assertEqual((named['product'], named['version']), ('Jenkins', ''))
+        self.light([self.icon('Jenkins')])
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_an_icon_that_says_no_one_product_names_none(self):
+        self.light([self.icon('Jenkins'), self.icon('wordpress'), self.icon('possibly-dvr', 9443), detect('Jenkins')])
+        self.assertEqual(self.rows(), [])
 
 
 class AdoptionTests(Base):

@@ -272,6 +272,10 @@ When the pages name nothing. A web port with no product after this read is asked
 
 `cveFeed/service_signatures.py` holds the products' own page titles, greetings and refusals (`Apache Tomcat/11.0.25`, `IIS Windows Server`, `220 ... ESMTP Haraka/2.8.28 ready`, a MySQL server that refuses the client). They are read in what the port scan stored: the `http-title`, `http-server-header` and `http-headers` output, the greeting, and the replies in nmap's fingerprint of a service it could not match. Each pattern is anchored to the product's words, so a site's own title matches nothing, and a protocol's number (`RFB 003.008`) is never a version. The upgrade step `backfill_port_texts` reads the rows already stored, makes no request and can run again without a change.
 
+### What a favicon names
+
+The light nuclei pass already hashes the icon of each web port (`favicon-detect`). Its match used to become a technology of the host only. It is now also kept on the port that served the icon (`vsrc:favicon`), for the service record. An icon that two products share names neither, a name with no known CPE is left out, and a favicon never gives a version.
+
 ### Versions known only as a range
 
 `cveFeed/version_spans.py` reads `9.6.0 or later`, `8.3.0 - 8.3.7`, `3.X - 4.X` and `2.4.x` as ranges and compares each with a CVE as one. Affected: one affected range covers every release and no fix lies inside. Not affected: no release can be. Anything else needs the exact version: a CVE on the KEV, a critical one or a high one with a public exploit is kept as needs validation (`evidence.range_read`), any other is a lead.
