@@ -186,6 +186,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2013-4625 | It calls the page that deletes the installer files of the site. |
 | CVE-2014-3206 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2015-1427 | It stores a new document in the search server. |
+| CVE-2015-4694 | It calls the download of a packed file, which may delete the file once it is sent. Not certain, so it is held. |
 | CVE-2016-1000154 | It calls the page that deletes a plugin. Not certain, so it is held. |
 | CVE-2016-10033 | It asks for a password reset of an account, which stores a reset key and sends a mail. |
 | CVE-2016-10134 | It opens a graph with a setting that the server stores for the guest user. Not certain, so it is held. |
@@ -527,9 +528,11 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-96652 | It registers a made-up player with the media server. Not certain, so it is held. |
 | CVE-2026-96654 | It registers a made-up player with the media server. Not certain, so it is held. |
 | CVE-2026-96656 | It changes a setting of the media server and writes a text file. |
+| acti-web-configurator-default-login | It signs in with a default password, which opens a signed-in session on an affected server. Not certain, so it is held. |
 | aem-cached-pages | It empties the page cache of the site. |
 | arcade-php-sqli | It calls the page that stores a comment on a score. Not certain, so it is held. |
 | cache-poisoning-fuzz | It can leave answers in a cache under addresses of its own. Not certain, so it is held. |
+| cache-poisoning-xss | It can leave an answer with a script in a cache under an address of its own. Not certain, so it is held. |
 | cacti-weathermap-file-write | It writes a configuration file into the plugin folder. |
 | chanjet-tplus-unauth-passreset | It calls the function that sets a new password, without a password. Not certain, so it is held. |
 | dedecms-rce | It leaves a cache file on the server that runs the command it is sent. |
@@ -541,7 +544,12 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | idocview-lfi | It stores a copy of a file as a document. |
 | jeeplus-cms-resetpassword-sqli | It calls the page that resets a password. Not certain, so it is held. |
 | knr-widget-xss | It saves the sort order of the authors in a widget. |
+| magicflow-lfi | It calls a download with the mark that deletes the file once it is sent, with the list of accounts of the server as that file. |
+| next-js-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
+| nextjs-middleware-cache | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
+| nextjs-rsc-cache | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | nocodb-public-registration-enabled | It registers an account. |
+| nsfocus-auth-bypass | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | oob-header-based-interaction | It asks for the front page with a made-up host name in its headers, which a cache can keep for other visitors. Not certain, so it is held. |
 | opensns-rce | It runs a planned task of the site, which may write a log of its own. Not certain, so it is held. |
 | panabit-ixcache-rce | It signs in with the default password and calls the page that sets the clock. Not certain, so it is held. |
@@ -550,6 +558,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | pmb-sqli | It calls the function that saves a storage entry. Not certain, so it is held. |
 | raisecom-rce | It writes a file into the web folder. |
 | ruijie-nmc-sync-rce | It writes a file into the web folder and deletes it. |
+| sangfor-edr-auth-bypass | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | springboot-actuators-jolokia-xxe | It resets the logging of the application by loading a configuration from an address that does not answer. |
 | springboot-heapdump | It has the server write its whole memory to a file, which stops the server meanwhile. |
 | sslvpn-client-rce | It writes a file into the web folder. |
@@ -559,11 +568,14 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | thinkcmf-lfi | It has the site compile one of its text files as a page, which stays in the cache. |
 | thinkcmf-rce | It writes a PHP file into the web folder. |
 | thinkphp6-arbitrary-write | It writes a session file with a name that ends in .php into the web folder. |
+| timekeeper-default-login | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| tongda-auth-bypass | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | topsec-topacm-rce | It writes a file into the web folder. |
 | tplink-wR940n-default-login | It signs in with the default password, which opens a session on the router. Not certain, so it is held. |
 | weaver-ebridge-lfi | It stores a copy of a file on the server. |
 | weaver-group-xml-sqli | It writes a script file into the web folder through the database. |
 | wordpress-wp-cron | It starts the scheduled jobs of the site. |
+| wp-flagem-xss | It calls the page that flags a comment. Not certain, so it is held. |
 | wp-woocommerce-email-verification | It activates an account and signs in to it. |
 | yonyou-u8-crm-tb-sqli | It calls the page that deletes a setting, with a number that does not exist. Not certain, so it is held. |
 | zcms-v3-sqli | It calls the page that deletes a channel, with a made-up number. Not certain, so it is held. |
