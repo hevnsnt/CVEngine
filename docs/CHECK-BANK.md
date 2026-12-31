@@ -483,6 +483,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2024-5276 | It adds an administrator to the database. |
 | CVE-2024-53704 | It takes over the session of a user who is signed in. Not certain, so it is held. |
 | CVE-2024-55956 | It uploads files that the server runs by itself. |
+| CVE-2024-57241 | It calls a download counter, which may store a row for the link it is given. Not certain, so it is held. |
 | CVE-2024-5910 | It resets the administrator password of an affected server. |
 | CVE-2024-6205 | It calls the page that takes the result of a payment. Not certain, so it is held. |
 | CVE-2024-6265 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
