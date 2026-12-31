@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from agentapi.auth import create_token
 from cveFeed import counts, situations
+from cveFeed.models import sole_address
 from cveFeed.models import CVEEntry, CVEMatch, HygieneFinding, SecretFinding, SecretOccurrence, Triage
 from dashboard.models import Org, Project, ProjectMembership
 from scanEngine.models import EngineType
@@ -70,7 +71,8 @@ class Fixture(TestCase):
 		m = CVEMatch.objects.create(cve_entry=cve, subdomain=sub, matched_product='nginx', matched_version='1.0', confidence=.8, remediation_status=status, ai_verdict=verdict)
 		Triage.objects.create(project=sub.target_domain.project, domain=sub.target_domain, host=sub.name, kind='match', match=m, status='triaged',
 							classification='confirmed' if validation == 'hit' else 'likely', validation_status=validation, validation_steps=steps or [],
-							heat_override=heat, first_seen=cls.now - timedelta(days=20))
+							heat_override=heat, first_seen=cls.now - timedelta(days=20),
+							validation_evidence={'last_hit': {'address': sole_address(sub), 'check_id': 'cve-check'}} if validation == 'hit' else {})
 		return m
 
 	@classmethod

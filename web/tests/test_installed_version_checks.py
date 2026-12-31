@@ -10,7 +10,7 @@ from cveFeed import check_outcome, proof, templategen, validation
 from cveFeed.models import CVEEntry, CVEMatch
 from tests.test_proof_path import Base
 
-VERSION, BEHAVIOR = templategen.VERSION_EVIDENCE, templategen.BEHAVIOR_EVIDENCE
+VERSION, PRESENCE = templategen.VERSION_EVIDENCE, templategen.PRESENCE_EVIDENCE
 TOMCAT = 'http/cves/2023/CVE-2023-45648.yaml'
 
 
@@ -36,19 +36,19 @@ class EvidenceTests(SimpleTestCase):
     def test_a_check_upstream_tags_as_a_version_check_is_one(self):
         for tag in ('passive', 'vd', 'version-detect'):
             self.assertEqual(templategen.installed_evidence(template(f'cve,{tag},kev', matchers=WORD)), VERSION)
-        self.assertEqual(templategen.installed_evidence(template('cve,kev', matchers=WORD)), BEHAVIOR)
+        self.assertEqual(templategen.installed_evidence(template('cve,kev', matchers=WORD)), PRESENCE)  # a word of a page: nobody judged that only the flaw shows it
 
     def test_a_check_that_cannot_match_without_a_version_is_one(self):
         for text in (template(matchers=WORD + COMPARE), template(path='/get?comp=a&code=en-us', matchers=WORD + COMPARE),
                      template(matchers=COMPARE, condition='or')):
             self.assertEqual(templategen.installed_evidence(text), VERSION)
 
-    def test_a_check_that_may_show_the_flaw_stays_behaviour(self):
+    def test_a_check_nothing_is_known_of_is_no_version_read_and_no_proof(self):
         either = '''      - {type: dsl, dsl: ["compare_versions(version, '< 2.0')", "contains(body, 'root:')"]}\n'''
         for text in (template(matchers=WORD + COMPARE, condition='or'), template(matchers=either),
                      template(path='/index.php/%0a', matchers=WORD + COMPARE), template(path='/a/../b', matchers=WORD + COMPARE),
                      template(matchers=WORD + COMPARE, extra='    headers: {X-Test: "1"}\n'), template(matchers=WORD + COMPARE, top='flow: http(1)\n'), '', None, '- x'):
-            self.assertEqual(templategen.installed_evidence(text), BEHAVIOR, text)
+            self.assertEqual(templategen.installed_evidence(text), PRESENCE, text)
 
     def test_the_index_names_the_tagged_ones(self):
         self.assertTrue(templategen.installed_version_only(templategen.INSTALLED_PREFIX + TOMCAT))
@@ -58,11 +58,11 @@ class EvidenceTests(SimpleTestCase):
 
     def test_a_hit_of_one_is_recorded_as_a_version_read(self):
         hit = [{'host': 'www.example.com', 'vulnerable': True, 'output': 'x', 'hit': {'response': 'HTTP/1.1 200 OK\r\n\r\nWelcome to this page'}}]
-        for tags, evidence in (('cve,passive', VERSION), ('cve,kev', BEHAVIOR)):
+        for tags, evidence in (('cve,passive', VERSION), ('cve,kev', PRESENCE)):
             with mock.patch.object(validation, 'installed_approval', return_value=({'sha256': 'a' * 64}, '')), \
                     mock.patch('agentapi.sentinel_dispatch.try_installed_template_test', return_value=([dict(hit[0])], template(tags, matchers=WORD))):
                 out = templategen._run_on_scanner(templategen.INSTALLED_PREFIX + TOMCAT, ['www.example.com'], 1)[0]
-            self.assertEqual((out['template_evidence'], templategen.is_confirmed(out)), (evidence, evidence == BEHAVIOR))
+            self.assertEqual((out['template_evidence'], templategen.is_confirmed(out)), (evidence, False))
 
 
 class StoredHitTests(Base):
@@ -75,7 +75,7 @@ class StoredHitTests(Base):
         self.m.refresh_from_db()
 
     def test_a_stored_confirmation_becomes_a_version_read_and_stays_open(self):
-        self.assertEqual(self.decide(self.m)['state'], proof.PROVEN)
+        self.assertNotEqual(self.decide(self.m)['state'], proof.PROVEN)  # read right before the step ran, too
         out = io.StringIO()
         call_command('recheck_installed_version_hits', stdout=out)
         self.assertIn('would correct 1', out.getvalue())
@@ -97,9 +97,9 @@ class StoredHitTests(Base):
         path = (templategen.INSTALLED_PREFIX + TOMCAT, '')
         outcome = check_outcome.of(CVEEntry.objects.get(pk=self.tomcat.pk), path)
         self.assertEqual(outcome['code'], 'cannot')
-        self.assertIn('only reads the version', outcome['text'])
+        self.assertIn('cannot prove the flaw', outcome['text'])
         zimbra = CVEEntry.objects.create(cve_id='CVE-2022-27924', cvss=7.5, kev=True, affected=[], published_at=timezone.now())
         other = self.match(self.host('mail.example.com', '8.8.15', '192.0.2.11'), cve=zimbra, version='8.8.15')
         found = self.decide(other, (templategen.INSTALLED_PREFIX + 'http/cves/2022/CVE-2022-27924.yaml', ''))
         self.assertEqual(found['state'], proof.NOT_FROM_OUTSIDE)
-        self.assertIn('only reads the version', found['summary'])
+        self.assertIn('cannot prove the flaw', found['summary'])

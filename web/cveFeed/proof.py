@@ -126,10 +126,13 @@ def shown_q(prefix=''):
 
     def written(alias):  # the text of an AI-written check by that id is not known to show the flaw
         return Exists(GeneratedTemplate.objects.filter(template_id=OuterRef(alias)).exclude(shows_flaw=True))
-    unfit = template_proof.never_proof_ids()
+    unfit, known = template_proof.never_proof_ids(), template_proof.proof_ids()
+
+    def judged(alias, kept):  # an installed template that is not on the list counts only when its text was judged as it ran, which keeps the address too
+        return ~Q(**{alias + '__startswith': 'CVE-'}) | Q(**{alias + '__in': known}) | ~Q(**{kept: ''})
     tested = ~Q(template_id__startswith='openvas:') | Q(qod_type__in=PROVING_QOD) | Q(qod_type='', evidence__qod__gte=PROVING_QOD_LEAST)
-    by_check = Q(template_result='vulnerable') & ~Q(template_id__in=unfit) & ~written('template_id') & tested & _present('made_on')
-    by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in=unfit) & ~written('hit_by') & _present('hit_on')
+    by_check = Q(template_result='vulnerable') & ~Q(template_id__in=unfit) & judged('template_id', 'template_address') & ~written('template_id') & tested & _present('made_on')
+    by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in=unfit) & judged('hit_by', 'kept_by') & ~written('hit_by') & _present('hit_on')
     return _flagged(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
 
 
@@ -679,10 +682,11 @@ def survey(cve, project_id):
 def reads_outside(matches):
     """The pks of ``matches`` (closed because correlation does not make them any more) whose own service was read with a version outside the range: the
     port the match was made on, or the technology. Not one of a host that also runs a copy of the product with no version, or one that is not outside."""
-    from cveFeed import correlation
+    from cveFeed import correlation, js_libraries
     from cveFeed.models import CVEEntry
     from startScan.models import Subdomain
-    matches = [m for m in matches if m.source in ('port', 'tech') and m.subdomain_id]
+    # a script library is left out: a page can load another copy of it at run time, which no read of the page sees (``validation.library_outcome``)
+    matches = [m for m in matches if m.source in ('port', 'tech') and m.subdomain_id and not js_libraries.is_library(m.matched_product)]
     if not matches:
         return set()
     by_id = {c.pk: c for c in CVEEntry.objects.filter(pk__in={m.cve_entry_id for m in matches})}

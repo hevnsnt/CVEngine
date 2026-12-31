@@ -117,7 +117,7 @@ class MatchExplainTests(Base):
 	def test_a_template_confirmed_match_says_it_was_confirmed(self):
 		sub = self.host()
 		match = self.tech(sub, self.cve('CVE-2021-41773', APACHE), 'Apache HTTP Server', '2.4.49', {'fixed': '2.4.51'},
-						  template_result='vulnerable', template_id='CVE-2021-41773')
+						  template_result='vulnerable', template_id='cve-2021-41773-bank')
 		out = self.explain(match)
 		self.assertEqual((out['confidence'], out['basis']), ('confirmed', 'template'))
 		self.assertIn('tested the host and the flaw answered', out['why'])

@@ -673,6 +673,9 @@ def installed_evidence(text):
         return VERSION_EVIDENCE
     try:
         doc = load_template(text)
+        tags = (doc.get("info") or {}).get("tags") or ""
+        if VERSION_TAGS & {t.strip().lower() for t in (tags if isinstance(tags, list) else str(tags).split(","))}:
+            return VERSION_EVIDENCE  # upstream itself calls it a version check
         blocks = doc.get("http") or doc.get("requests") or []
         if blocks and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks)):
             return VERSION_EVIDENCE

@@ -249,6 +249,12 @@ def _backport_state(match):
 
 # --- why it is shown, and how sure cvENGINE is --------------------------------------------------------------------------------------------
 
+def _shown(match):
+    """Whether a check showed the flaw itself on the host as it is now (``cveFeed.proof``). True for a match that is not stored: it is judged on its fields."""
+    from cveFeed import proof
+    return not match.pk or proof.facet_of(match) == 'proven'
+
+
 def _validation_status(match):
     from cveFeed.match_policy import _validation_status
     return _validation_status(match)
@@ -639,14 +645,20 @@ def _assessment(match, family, key, package):
             return ('generic_check', NOT_CONFIRMED, f'The OpenVAS check saw a behavior{quality}, not the product: it identified no product or '
                                                     f'version, and the advisories it lists belong to several vendors. It does not show that {cve_id} '
                                                     'applies to this host. Not confirmed.')
+        if match.template_result == 'vulnerable' and not _shown(match):
+            return ('openvas_version', LIKELY, f'OpenVAS read the installed version or saw the product{quality}. It did not see the flaw itself on the host as '
+                                               'it is now. Not confirmed.')
         if match.template_result == 'vulnerable':
             return ('openvas_confirmed', CONFIRMED, f'OpenVAS tested the host directly{quality}: an active or authenticated check saw the flaw, '
                                                     'not only a version. Confirmed by a check.')
         backport = _backport_words(family, key)
         return ('openvas_version', NOT_CONFIRMED, f'OpenVAS inferred this from the version it read{quality}, not from a test of the flaw. '
                                                   + (backport + ' ' if backport else '') + 'Not confirmed: nothing tested for the flaw itself.')
-    if match.source == 'testssl':
+    if match.source == 'testssl' and _shown(match):
         return ('tls_check', CONFIRMED, 'testssl.sh saw the weakness in this service\'s TLS handshake. Confirmed by a check, not just a version.')
+    if (match.template_result == 'vulnerable' or _validation_status(match) == 'hit') and not _shown(match):
+        return ('version_only', NOT_CONFIRMED, 'A check matched, but it is not known to show the flaw, or the host has another address since. Not confirmed on '
+                                               'the host as it is now.')
     if match.template_result == 'vulnerable':
         template = str(match.template_id or '')
         named = f' (template {template})' if template and confirm_guide._TEMPLATE.match(template) else ''

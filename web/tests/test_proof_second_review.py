@@ -32,7 +32,7 @@ def template(*matchers, path='/x', condition='or', more=''):
             f'    matchers:{listed}\n{more}')
 
 
-PASSWD = "{type: regex, regex: ['root:.*:0:0:']}"
+ROOT_LINE = "{type: regex, regex: ['root:.*:0:0:']}"
 
 
 class KnownTemplatesTests(SimpleTestCase):
@@ -79,10 +79,10 @@ class KnownTemplatesTests(SimpleTestCase):
 
     def test_the_rule_needs_the_flaws_own_answer_in_every_way_to_match(self):
         climb = '/..%2f..%2fetc/passwd'
-        yes = {'a system file it asked for': template(PASSWD, path=climb), 'and a status': template(PASSWD, '{type: status, status: [200]}', path=climb, condition='and')}
-        no = {'a file it never asked for': template(PASSWD), 'or a status alone': template(PASSWD, '{type: status, status: [200]}', path=climb),
+        yes = {'a system file it asked for': template(ROOT_LINE, path=climb), 'and a status': template(ROOT_LINE, '{type: status, status: [200]}', path=climb, condition='and')}
+        no = {'a file it never asked for': template(ROOT_LINE), 'or a status alone': template(ROOT_LINE, '{type: status, status: [200]}', path=climb),
               'a word of a page': template("{type: word, words: ['Widget 3000']}", path=climb), 'not there': template('{type: regex, negative: true, regex: ["root:.*:0:0:"]}', path=climb),
-              'a script this does not read': template(PASSWD, path=climb, more='code:\n  - engine: [sh]\n    source: id\n'),
+              'a script this does not read': template(ROOT_LINE, path=climb, more='code:\n  - engine: [sh]\n    source: id\n'),
               'its own request echoed': template("{type: word, words: ['root:x:0:0:root']}", path='/?q=root:x:0:0:root&f=/etc/passwd'), 'no text at all': ''}
         for name, yaml in yes.items():
             self.assertTrue(template_proof.rule_reason(yaml), name)
@@ -228,6 +228,18 @@ class MatchedReadingTests(Work):
                 self.validate(row, self.reads({first: '1.18.0', second: '1.24.0'}))
                 self.assertNotEqual(self.decide(match)['state'], proof.RULED_OUT)
 
+    def test_a_fixed_build_on_the_only_port_that_answered_says_nothing_about_the_matched_one(self):
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.10')
+        self.port(sub, 8443, '1.24.0')
+        match, row = self.found(sub)
+        steps = [{'kind': 'nmap_sv', 'target': '192.0.2.10:8443', 'result': 'version_changed', 'ran_at': timezone.now().isoformat(), 'summary': 'nginx 1.24.0', 'ip': '192.0.2.10'}]
+        row.validation_steps = steps
+        proof.note_reading(row)
+        self.assertNotIn('ruled_out', row.validation_evidence)
+        row.validation_steps = [{**steps[0], 'target': '192.0.2.10:443'}]
+        proof.note_reading(row)
+        self.assertEqual(row.validation_evidence['ruled_out']['ip'], '192.0.2.10')
+
     def test_a_reading_older_than_the_match_or_of_an_address_it_left_decides_nothing(self):
         sub = self.host('www.example.com', '1.18.0', '192.0.2.10')
         match, row = self.found(sub)
@@ -343,7 +355,7 @@ class NothingRealIsClosedTests(Work):
         self.assertNotEqual(self.decide(match)['state'], proof.PROVEN)
         GeneratedTemplate.objects.update(shows_flaw=None)  # a row from before the column
         self.assertNotEqual(self.decide(match)['state'], proof.PROVEN)
-        weak.yaml = template(PASSWD, path='/..%2f..%2fetc/passwd')
+        weak.yaml = template(ROOT_LINE, path='/..%2f..%2fetc/passwd')
         weak.save()
         self.assertEqual(self.decide(match)['state'], proof.PROVEN)
 

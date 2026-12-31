@@ -214,6 +214,7 @@ def impact(ids, cves, sightings=None, machines=None):
     """``{CVE id (the CVEEntry pk): {'matched': {host key}, 'confirmed': {host key}, 'product_only': {host key}}}`` for the scope's project ids (see the module text).
     A host key is a machine of ``counts.machines`` (``machines`` when the caller has it): the matches on two names of one machine, or on two copies of one name, are
     one host."""
+    from cveFeed import proof
     from cveFeed.models import CVEMatch
     cves = list(cves)
     out = {c.id: {'matched': set(), 'confirmed': set(), 'product_only': set()} for c in cves}
@@ -222,16 +223,17 @@ def impact(ids, cves, sightings=None, machines=None):
     rows = list(CVEMatch._base_manager.filter(cve_entry_id__in=list(out), subdomain__target_domain__project_id__in=list(ids)).filter(correlation.latest_scan_q('subdomain__'))
                 .exclude(ai_verdict='not_affected').exclude(remediation_status__in=closure.CLOSED).exclude(triage__classification__in=FALSE_POSITIVES)
                 .exclude(Q(evidence__has_key='reported_by') & Q(evidence__reported_by=SHODAN_PROVIDER))  # a Shodan InternetDB reading is a lead, never a host that matches (cveFeed.source_versions)
-                .values_list('cve_entry_id', 'subdomain_id', 'template_result', 'triage__validation_status', 'id', 'evidence', 'version_in_range', 'distro_status',
+                .annotate(shown=proof.facet_expr())
+                .values_list('cve_entry_id', 'subdomain_id', 'template_result', 'shown', 'id', 'evidence', 'version_in_range', 'distro_status',
                              'source', 'matched_product'))
     if machines is None and (rows or sightings is None):
         machines = counts.machines(ids)
-    for cve_id, sub_id, result, validation, match_id, evidence, in_range, distro, source, product in rows:
+    for cve_id, sub_id, result, shown, match_id, evidence, in_range, distro, source, product in rows:
         key = machines.of_row(sub_id)
         if key is None:
             continue
         out[cve_id]['matched'].add(key)
-        proven = result == 'vulnerable' or validation == 'hit'
+        proven = shown == 'proven'
         if proven:
             out[cve_id]['confirmed'].add(key)
         _note_match(out[cve_id].setdefault('detail', {}), key, match_id, proven, evidence, in_range, result, distro, source, product)

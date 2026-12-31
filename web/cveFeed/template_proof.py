@@ -28,11 +28,11 @@ READS_VERSION = 'It only reads a version or a page that names the product.'
 _HTTP, _NETWORK = ('http', 'requests'), ('network', 'tcp')
 _KNOWN_KEYS = {'id', 'info', 'variables', 'constants', 'stop-at-first-match', 'self-contained', 'flow', *_HTTP, *_NETWORK}
 # a line of a password file, of win.ini or of wp-config.php, and what ``id`` prints: no page of a product holds one
-_PASSWD = re.compile(r'^(?:\(\?[a-z]+\))?\^?root:(?:\.\*|\.\+|\.\*\?|\[[^\]]{1,12}\][*+]?|x|\*|!|\[\^:\][*+]?|\\w[*+]?|\\S[*+]?){0,2}:0:0')
+_ROOT_LINE = re.compile(r'^(?:\(\?[a-z]+\))?\^?root:(?:\.\*|\.\+|\.\*\?|\[[^\]]{1,12}\][*+]?|x|\*|!|\[\^:\][*+]?|\\w[*+]?|\\S[*+]?){0,2}:0:0')
 _WIN_INI = re.compile(r'^\\?\[\(?(?:font|extension|file|mci extension)|^(?:; ?)?for 16-bit app support|^bit app support')
 _WP_CONFIG = re.compile(r'^define\\?\([\'"]DB_')
 _ID_OUTPUT = re.compile(r'^(?:\(\?[a-z]+\))?\(?\(?uid=(?:\\d|\[0-9|\(\[0-9|\(\\d|0\\?\(root|\.\*).*gid=')
-_FILES = ((_PASSWD, 'passwd', 'a password file'), (_WIN_INI, 'win.ini', 'win.ini'), (_WP_CONFIG, 'wp-config', 'the configuration of WordPress'))
+_FILES = ((_ROOT_LINE, 'passwd', 'a password file'), (_WIN_INI, 'win.ini', 'win.ini'), (_WP_CONFIG, 'wp-config', 'the configuration of WordPress'))
 _ID_COMMAND = re.compile(r'(?<![a-z0-9_.-])id(?![a-z0-9_=:-])')
 _CALL = re.compile(r'\b(contains|contains_all|contains_any|regex)\s*\(', re.I)
 _STRING = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
@@ -83,6 +83,12 @@ def never_proof_ids():
     """The ids of the installed known exploited templates whose hit is not proof (as a match stores them): a confirmation one of them recorded before
     this list existed is not proof either (``cveFeed.proof.shown_q``)."""
     return tuple(sorted(row['id'] for row in _data()['templates'] if not row['proof']))
+
+
+@lru_cache(maxsize=1)
+def proof_ids():
+    """The ids of the installed templates on the list whose hit is proof."""
+    return tuple(sorted(row['id'] for row in _data()['templates'] if row['proof']))
 
 
 @lru_cache(maxsize=1)

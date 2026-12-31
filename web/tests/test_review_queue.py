@@ -46,8 +46,11 @@ class ReviewQueueTests(TestCase):
         self.assertEqual(counts.UNSCREENED_TAG, nuclei_fp.UNSCREENED_TAG)
 
     def test_held_items_leave_the_actionable_list_and_are_listed_for_review(self):
-        self.assertEqual(self.listed('actionable', 'cve'), {self.ranged.pk})
         self.assertEqual(self.listed('review', 'cve'), {self.unknown.pk})
+        self.assertEqual(self.listed('actionable', 'cve'), {self.ranged.pk, self.unknown.pk})  # a known exploited CVE is in the default list as well
+        self.unknown.cve_entry.kev = False
+        self.unknown.cve_entry.save()
+        self.assertEqual(self.listed('actionable', 'cve'), {self.ranged.pk})
         self.assertEqual(self.listed('actionable', 'scanner'), {self.screened.pk})
         self.assertEqual(self.listed('review', 'scanner'), {self.unscreened.pk})
         self.assertIn(self.unknown.pk, self.listed('all', 'cve'))  # still in the history of everything
