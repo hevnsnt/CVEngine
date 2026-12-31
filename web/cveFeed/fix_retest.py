@@ -301,6 +301,8 @@ def _planned(row, finding, wanted):
     subject = validation.subject_for(row, finding, unattended=False)
     template = validation.resolve_template(subject['cve_id']) if row.kind == 'cve_match' else ('', '')
     checks, _notes = validation.plan_checks(subject, row.signature, template)
+    from cveFeed import held_templates
+    subject['held'] = template[1] if held_templates.is_held(template[1]) else ''
     keys = {(w['kind'], w['target']) for w in wanted}
     chosen = [c for c in checks if c and (c['kind'], c['target']) in keys]
     have = {(c['kind'], c['target']) for c in chosen}
@@ -396,7 +398,7 @@ def run(job_id):
         with recording_sentinels() as seen:
             subject, chosen, missing = _planned(row, finding, wanted)
             if missing or not chosen:
-                outcome, reason = NOT_VERIFIED, 'the check that proved it is no longer available'
+                outcome, reason = NOT_VERIFIED, subject.get('held') or 'the check that proved it is no longer available'
             else:
                 project = _project_of(job.project_id)
                 for check in chosen:

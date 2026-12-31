@@ -100,7 +100,8 @@ class DeepBase(DispatchBase):
             return (x for x in ())
         with tempfile.NamedTemporaryFile('w', suffix='.txt') as handle, mock.patch('agentapi.sentinel_dispatch.any_scanner_for', return_value=True), \
                 mock.patch('agentapi.sentinel_dispatch.dispatch_many', side_effect=capture), \
-                mock.patch('cveFeed.validation.all_templates_allowed', return_value=False):
+                mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'}), \
+                mock.patch('cveFeed.validation.all_templates_allowed', return_value=False):  # nothing held: tests.test_held_checks has the pass as shipped
             handle.write('\n'.join(targets) + '\n')
             handle.flush()
             with contextlib.closing(dispatch.wrap_nuclei_stream(self.scan, kind)(handle.name, **kwargs)) as lines:
@@ -316,7 +317,8 @@ class NoCheckExistsTests(DispatchBase):
             return (row for row in [(0, result)])
         with mock.patch.object(dispatch, 'any_scanner_for', return_value=True), mock.patch.object(dispatch, 'dispatch_many', fake_many), \
                 mock.patch.object(nuclei_services, 'labels_for', return_value=labels), \
-                mock.patch.object(dispatch, 'signed_in_stream', return_value=None):
+                mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'}), \
+                mock.patch.object(dispatch, 'signed_in_stream', return_value=None):  # nothing held: one task, as the one stored answer here needs
             stream = dispatch.wrap_nuclei_stream(self.scan, kind)
             found = list(stream(handle.name, **kwargs))
         stream.calls, stream.found = calls, found

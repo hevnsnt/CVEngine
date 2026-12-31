@@ -27,7 +27,8 @@ ALL_TEMPLATES_REV = 'all-5'  # all-5 also reads a pw field, a multipart password
 
 
 def policy_rev():
-    """The template policy in force: part of every coverage key, so changing the setting makes hosts due for the other set."""
+    """The template policy in force: part of every coverage key, so changing the setting makes hosts due for the other set. The read-only one while the owner
+    of the server has not allowed checks that change something on a host (``cveFeed.held_templates``), whatever the setting says."""
     from cveFeed import validation
     if validation.all_templates_allowed():
         return f'{ALL_TEMPLATES_REV}-cred' if validation.credential_checks_allowed() else ALL_TEMPLATES_REV

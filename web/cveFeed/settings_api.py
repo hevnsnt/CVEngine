@@ -483,8 +483,11 @@ def cve_seed_import(request):
 
 def scan_policy_get(request):
     from dashboard.models import ScanPolicy
+    from cveFeed import held_templates
     row = ScanPolicy.current()
-    return {'nuclei_all_templates': row.nuclei_all_templates, 'allow_credential_checks': row.allow_credential_checks}
+    # ``owner_allows``: whether the owner's switch lets a check that changes something on a host run; while it does not, the first setting is stored and waits
+    return {'nuclei_all_templates': row.nuclei_all_templates, 'allow_credential_checks': row.allow_credential_checks,
+            'owner_allows': held_templates.owner_allows(), 'owner_flag': held_templates.OWNER_FLAG}
 
 
 def scan_policy_put(request):

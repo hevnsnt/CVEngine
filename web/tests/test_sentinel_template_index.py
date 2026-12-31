@@ -52,12 +52,14 @@ class TaskTargetTests(TestCase):
         from jsonschema import Draft202012Validator
         Draft202012Validator(contract.target_schema('nuclei_targeted')).validate(target)
 
+    @mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'})  # without the owner's switch the setting waits (tests.test_held_checks)
     def test_the_policy_follows_the_setting(self):
         ScanPolicy.objects.update(nuclei_all_templates=True)
         target = dispatch._nuclei_target('nuclei_deep', ['www.example.com'], {})
         self.assertFalse(target['template_policy']['read_only'])
         self.assertEqual(nuclei_scan.policy_flags()[0], False)
 
+    @mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1'})  # without the owner's switch the setting waits (tests.test_held_checks)
     def test_the_approved_revision_moves_with_the_policy_and_the_index(self):
         first = nuclei_scan.approved_revision()
         ScanPolicy.objects.update(nuclei_all_templates=True)
