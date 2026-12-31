@@ -485,8 +485,8 @@ class TwoDaysTests(Base):
         self.assertLessEqual(per_host, 2 + 1)
         starts = self.starts[self.domain.pk]
         self.assertGreaterEqual(HostAssessment.objects.count(), self.HOSTS)
-        self.assertEqual(len(starts), 2)  # the target is discovered once a day too
-        self.assertGreaterEqual(starts[1] - starts[0], timedelta(hours=24))
+        self.assertEqual(len(starts), 1)  # the target is discovered once a day too: the first time a day after the scan the inventory came from
+        self.assertGreaterEqual(starts[0] - self.now, timedelta(hours=24))
 
     def test_a_persons_rescan_still_runs_every_scanner_on_a_host_scanned_today(self):
         kinds = ['dns_resolve', 'nmap', 'naabu', 'nuclei_light', 'nuclei_targeted']
