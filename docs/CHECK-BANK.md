@@ -186,7 +186,9 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2013-4625 | It calls the page that deletes the installer files of the site. |
 | CVE-2014-3206 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2015-1427 | It stores a new document in the search server. |
+| CVE-2015-1503 | It calls the page that packs style files, which may keep the packed copy. Not certain, so it is held. |
 | CVE-2015-4694 | It calls the download of a packed file, which may delete the file once it is sent. Not certain, so it is held. |
+| CVE-2015-9415 | It has the site fetch a picture and keep it in its cache folder. |
 | CVE-2016-1000154 | It calls the page that deletes a plugin. Not certain, so it is held. |
 | CVE-2016-10033 | It asks for a password reset of an account, which stores a reset key and sends a mail. |
 | CVE-2016-10134 | It opens a graph with a setting that the server stores for the guest user. Not certain, so it is held. |
@@ -203,6 +205,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2017-17562 | It calls 65 programs by name, some of which apply settings, such as set_new_config. Not certain, so it is held. |
 | CVE-2017-18638 | It asks the server to send a mail to a made-up address. Not certain, so it is held. |
 | CVE-2017-5638 | It empties a protection list of the application, which stays empty until the application restarts. |
+| CVE-2017-7615 | It signs in as the first user and has the site store a token for changing that account. |
 | CVE-2017-9791 | It empties a protection list of the application, which stays empty until the application restarts. |
 | CVE-2017-9805 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2018-1000600 | It calls the function that creates a stored token, with an address outside. Not certain, so it is held. |
@@ -225,6 +228,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2019-10068 | It runs a command that writes a program file on the server. |
 | CVE-2019-10232 | It runs the script that unlocks tasks. Not certain, so it is held. |
 | CVE-2019-11580 | It installs a plugin on the server. |
+| CVE-2019-12593 | It calls the page that packs style files, which may keep the packed copy. Not certain, so it is held. |
 | CVE-2019-12987 | It stores a storage setting on the appliance and runs wget. |
 | CVE-2019-12988 | It stores proxy settings on the appliance and runs wget. |
 | CVE-2019-13462 | It calls the function that moves a widget on the page of a user. Not certain, so it is held. |
@@ -318,6 +322,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2021-41460 | It calls the page that deletes goods from a cart. Not certain, so it is held. |
 | CVE-2021-41749 | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
 | CVE-2021-43421 | It creates a file on the server. |
+| CVE-2021-44139 | It registers a made-up machine with the server. |
 | CVE-2022-0412 | It calls the function that removes a product from a wish list. Not certain, so it is held. |
 | CVE-2022-0434 | It calls the counter of page views. Not certain, so it is held. |
 | CVE-2022-0693 | It calls the function that removes conditions of a post. Not certain, so it is held. |
@@ -358,12 +363,15 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2023-22515 | It sets the server back to the setup state and creates an administrator. |
 | CVE-2023-22518 | It hands the server a broken backup to restore, and a restore replaces all content. Not certain, so it is held. |
 | CVE-2023-22952 | It uploads a file with PHP code to the server. |
+| CVE-2023-23492 | It calls the page that starts the change of a forgotten password. Not certain, so it is held. |
 | CVE-2023-24489 | It uploads a web page file to the server. |
 | CVE-2023-25280 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2023-26802 | It writes a file into the web folder. |
+| CVE-2023-27159 | It has the server fetch a picture, which it may keep in its cache. Not certain, so it is held. |
 | CVE-2023-2732 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2023-27350 | It switches scripts on for a printer and saves a script that runs a command. |
 | CVE-2023-27351 | It creates a user account. |
+| CVE-2023-27638 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2023-29827 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2023-30258 | It calls the page that creates an empty file with the name it is given. |
 | CVE-2023-3077 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
@@ -411,6 +419,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2024-4358 | It registers an administrator account. |
 | CVE-2024-45195 | It writes an export file into the web folder. |
 | CVE-2024-4885 | It asks for a test report that the server may store as a file. Not certain, so it is held. |
+| CVE-2024-50340 | It starts the site in development mode, which can write a cache for that mode. Not certain, so it is held. |
 | CVE-2024-5057 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2024-51211 | It calls the page that resets a user. Not certain, so it is held. |
 | CVE-2024-5276 | It adds an administrator to the database. |
@@ -425,6 +434,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2024-7399 | It uploads a JSP file to the server. |
 | CVE-2024-7593 | It creates an administrator account. |
 | CVE-2024-7714 | It removes the stored key of the plugin, which stops working. |
+| CVE-2024-9186 | It calls the address that counts a click in a mailing. Not certain, so it is held. |
 | CVE-2024-9465 | It creates a table in the database. |
 | CVE-2024-9474 | It creates a session of an administrator on the firewall and runs a command. |
 | CVE-2024-9989 | It signs in as the administrator or registers the name. Not certain, so it is held. |
@@ -443,6 +453,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2025-34030 | It runs wget on the host, which can leave the fetched page there as a file. Not certain, so it is held. |
 | CVE-2025-34033 | It signs in with the default password and calls the ping test. Not certain, so it is held. |
 | CVE-2025-4009 | It opens a signed-in session on an affected server. Not certain, so it is held. |
+| CVE-2025-4396 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2025-4632 | It uploads a file into the web folder. |
 | CVE-2025-47812 | It stores a command in a session file of the server and has it run. |
 | CVE-2025-47813 | It opens a signed-in session on an affected server. Not certain, so it is held. |
@@ -452,6 +463,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2025-52691 | It uploads a file to the server. |
 | CVE-2025-52970 | It creates and fills tables in the database of the firewall. |
 | CVE-2025-54236 | It uploads a file to the shop. |
+| CVE-2025-54726 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2025-57819 | It adds a scheduled job to the database, which writes a PHP file, and deletes the job. |
 | CVE-2025-59287 | It registers a made-up computer and stores an event for it. |
 | CVE-2025-5947 | It opens a signed-in session on an affected server. Not certain, so it is held. |
@@ -472,6 +484,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-110447 | It asks for the state of the document server, which can start that server when it is not running. Not certain, so it is held. |
 | CVE-2026-110706 | It makes the site fetch its mail and publish it as posts. |
 | CVE-2026-111497 | It sends a large packed request that puts pressure on the memory of the server. Not certain, so it is held. |
+| CVE-2026-116207 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2026-116606 | It sets a new password for the administrator. |
 | CVE-2026-123903 | It signs in to the directory of the server as an administrator without a password, which can open a session. Not certain, so it is held. |
 | CVE-2026-126752 | It creates and starts a job on the server. |
@@ -518,6 +531,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-60004 | It registers an account, creates a repository and commits a script. |
 | CVE-2026-63077 | It registers a build agent and writes a file on the server. |
 | CVE-2026-64849 | It creates a webhook, fires it and deletes it. |
+| CVE-2026-6854 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2026-6875 | It replaces functions of the script engine of the server. Not certain, so it is held. |
 | CVE-2026-71362 | It creates a customer account in the shop. |
 | CVE-2026-75650 | It creates a cart and writes code into a log file of the shop. |
@@ -530,6 +544,7 @@ except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
 | CVE-2026-96656 | It changes a setting of the media server and writes a text file. |
 | acti-web-configurator-default-login | It signs in with a default password, which opens a signed-in session on an affected server. Not certain, so it is held. |
 | aem-cached-pages | It empties the page cache of the site. |
+| akamai-s3-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | arcade-php-sqli | It calls the page that stores a comment on a score. Not certain, so it is held. |
 | cache-poisoning-fuzz | It can leave answers in a cache under addresses of its own. Not certain, so it is held. |
 | cache-poisoning-xss | It can leave an answer with a script in a cache under an address of its own. Not certain, so it is held. |
