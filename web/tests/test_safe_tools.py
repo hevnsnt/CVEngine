@@ -2,6 +2,7 @@
 each task says, which Sentinel is given it, and what a finding and a host say while a check is off."""
 import os
 import re
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -10,7 +11,7 @@ from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from agentapi import sentinel_broker, sentinel_stream
+from agentapi import once_a_day, sentinel_broker, sentinel_stream
 from agentapi import sentinel_dispatch as dispatch
 from agentapi.auth import create_token
 from agentapi.models import Agent, SentinelTask
@@ -18,6 +19,8 @@ from agentapi.services import Ctx
 from cveFeed import check_outcome, node2shell_scan, proof, safe_tools, ssh_scan
 from cveFeed.models import CVEDetection, CVEEntry, CVEMatch, ProbeObservation
 from cvengine.discovery_events import MODES
+from cvengine_scanner import contract as scanner_contract
+from cvengine_scanner import flags as scan_flags
 from startScan.models import Vulnerability
 from tests.test_openvas import APACHE
 from tests.test_openvas import Fixture as OpenvasFixture
@@ -70,6 +73,47 @@ class SwitchTests(Shipped, SimpleTestCase):
         for path in (root / 'THIRD-PARTY.md', root / 'README.md', *DOCS.glob('*.md'), root / 'web/cveFeed/node2shell_scan.py', root / 'web/cveFeed/software.py'):
             for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
                 self.assertIsNone(near.search(line.lower()), f'{path.name}:{number}')
+
+
+class IndustrialPortListTests(Shipped, SimpleTestCase):
+    """The ports of industrial and building controllers: one list here (cveFeed.safe_tools) and one in the scanner library, which builds the command."""
+
+    def test_the_lists(self):
+        self.assertEqual(safe_tools.INDUSTRIAL_PORTS, {102, 502, 1911, 1962, 2404, 4911, 5094, 9600, 20000, 44818})
+        self.assertEqual(safe_tools.INDUSTRIAL_UDP_PORTS, {3671, 9600, 44818, 47808})
+
+    @unittest.skipIf(scanner_contract.version() < safe_tools.SINCE, 'the pinned scanner library is older than the lists: they are compared as soon as the pin moves')
+    def test_the_scanner_library_has_the_same_lists(self):
+        self.assertEqual(set(scan_flags.INDUSTRIAL_PORTS), safe_tools.INDUSTRIAL_PORTS)
+        self.assertEqual(set(scan_flags.INDUSTRIAL_UDP_PORTS), safe_tools.INDUSTRIAL_UDP_PORTS)
+        self.assertEqual(scan_flags.SNMP_PORT, safe_tools.SNMP_PORT)
+        self.assertFalse(set(scan_flags.UDP_PORTS) & safe_tools.udp_left_out())
+
+    def test_the_docs_name_every_port(self):
+        rows = [line for line in (DOCS / 'CONFIGURATION.md').read_text(encoding='utf-8').splitlines() if line.startswith(f'| `{safe_tools.NMAP_INDUSTRIAL}`')]
+        self.assertEqual(len(rows), 1)
+        tcp, udp = re.search(r'TCP ports of industrial controllers: ([^.]*)\..*? UDP ports ([^.]*)\.', rows[0]).groups()
+        self.assertEqual({int(n) for n in re.findall(r'\d+', re.sub(r'\([^)]*\)', '', tcp))}, safe_tools.INDUSTRIAL_PORTS)
+        self.assertEqual({int(n) for n in re.findall(r'\d+', re.sub(r'\([^)]*\)', '', udp))}, safe_tools.INDUSTRIAL_UDP_PORTS)
+
+    def test_only_the_switch_ends_the_rule(self):
+        for port in safe_tools.INDUSTRIAL_PORTS:
+            self.assertTrue(safe_tools.syn_only(port), port)
+        self.assertFalse(safe_tools.syn_only(3671))  # a UDP port: TCP 3671 is a port like any other
+        self.assertEqual(safe_tools.udp_left_out(), {161, 3671, 9600, 44818, 47808})
+        with mock.patch.dict(os.environ, {safe_tools.NMAP_INDUSTRIAL: '1'}):
+            self.assertFalse([port for port in safe_tools.INDUSTRIAL_PORTS if safe_tools.syn_only(port)])
+            self.assertEqual(safe_tools.udp_left_out(), {161})
+
+    def test_the_coverage_table_names_what_the_udp_sweep_left_out(self):
+        both = safe_tools.part_off('nmap_udp')
+        self.assertIn('SNMP on port 161 (CVENGINE_SNMP_PUBLIC is off)', both)
+        self.assertIn('industrial and building controllers on ports 3671, 9600, 44818, 47808 (CVENGINE_NMAP_INDUSTRIAL_SCRIPTS is off)', both)
+        with mock.patch.dict(os.environ, {safe_tools.SNMP: '1'}):
+            self.assertNotIn('SNMP on', safe_tools.part_off('nmap_udp'))
+            self.assertIn('controllers', safe_tools.part_off('nmap_udp'))
+            with mock.patch.dict(os.environ, {safe_tools.NMAP_INDUSTRIAL: '1'}):
+                self.assertEqual(safe_tools.part_off('nmap_udp'), '')
 
 
 class BbotTests(Shipped, SimpleTestCase):
@@ -142,6 +186,34 @@ class TaskTests(Shipped, Base):
                 with mock.patch.dict(os.environ, {switch: '1'}):
                     self.assertEqual(self.sent(kind), {**TARGETS[kind], field: True})
 
+    def test_the_udp_sweep_has_two_switches_and_the_task_carries_each_by_itself(self):
+        self.sentinel('new', 16)
+        plain = TARGETS['nmap_udp']
+        with mock.patch.dict(os.environ, {safe_tools.NMAP_INDUSTRIAL: '1'}):
+            self.assertEqual(self.sent('nmap_udp'), {**plain, 'industrial_scripts': True})
+            with mock.patch.dict(os.environ, {safe_tools.SNMP: '1'}):
+                self.assertEqual(self.sent('nmap_udp'), {**plain, 'snmp_public': True, 'industrial_scripts': True})
+        scopes = {once_a_day.scope_of('nmap_udp', {**plain, **more}) for more in ({}, {'snmp_public': True}, {'industrial_scripts': True},
+                                                                               {'snmp_public': True, 'industrial_scripts': True})}
+        self.assertEqual(len(scopes), 4)  # a sweep without a part does not answer for one with it
+
+    def test_an_older_sentinel_gets_the_udp_sweep_only_when_the_owner_allowed_both_parts(self):
+        """It asks SNMP and the controllers, whatever the task says."""
+        old = self.sentinel('old', 15)
+        for on in ({}, {safe_tools.SNMP: '1'}, {safe_tools.NMAP_INDUSTRIAL: '1'}):
+            with self.subTest(on=on), mock.patch.dict(os.environ, on):
+                task = self.queue('nmap_udp')
+                self.assertIsNone(self.claim(old, 'nmap_udp'))
+                task.refresh_from_db()
+                self.assertEqual(task.status, 'queued')
+                note = sentinel_broker.kind_report(old)['nmap_udp']['note']
+                self.assertIs('the community "public"' in note, safe_tools.SNMP not in on)
+                self.assertIs('industrial and building controllers' in note, safe_tools.NMAP_INDUSTRIAL not in on)
+                SentinelTask.objects.all().delete()
+        with mock.patch.dict(os.environ, {safe_tools.SNMP: '1', safe_tools.NMAP_INDUSTRIAL: '1'}):
+            task = self.queue('nmap_udp', snmp_public=True, industrial_scripts=True)
+            self.assertEqual(self.claim(old, 'nmap_udp')['id'], task.pk)
+
     def test_a_sentinel_that_cannot_be_told_is_not_given_the_work_and_a_current_one_is(self):
         old, silent, new = self.sentinel('old', 15), self.sentinel('silent', None), self.sentinel('new', 16)
         number_only = self.sentinel('number-only', 16, feature=False)  # a build of contract 16 without the switches: the number proves nothing
@@ -181,8 +253,8 @@ class TaskTests(Shipped, Base):
         SentinelTask.objects.create(project=self.project, kind='node2shell', scan=self.scan, target={'url': 'https://www.example.com'}, ips=['192.0.2.10'])
         self.assertIsNone(self.claim(new, 'node2shell'))
         self.assertEqual(SentinelTask.objects.get(kind='node2shell').status, 'expired')
-        for kind in ('wpscan', 'ssh_probe', 'nmap', 'openvas'):
-            task = self.queue(kind, **{FIELDS[kind][1]: True})  # the owner turned the switch off while it waited
+        for kind, field in (*((kind, FIELDS[kind][1]) for kind in ('wpscan', 'ssh_probe', 'nmap', 'openvas', 'nmap_udp')), ('nmap_udp', 'industrial_scripts')):
+            task = self.queue(kind, **{field: True})  # the owner turned the switch off while it waited
             self.assertIsNone(self.claim(new, kind), kind)
             task.refresh_from_db()
             self.assertEqual(task.status, 'expired', kind)

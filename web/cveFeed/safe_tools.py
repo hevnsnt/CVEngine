@@ -39,17 +39,20 @@ DOES = {
     BBOT_SERVICES: 'lets discovery send data of many protocols to every open port, which can make a printer print',
     BBOT_PARAMETERS: 'lets discovery send made-up values to the forms, parameters, headers and cookies of a site, and a made-up secret to its sign-in service',
     BBOT_FOLDERS: 'lets the deep discovery ask every site for about 1,000 guessed folders, such as /cron, /update and /install, which can start a job',
-    NMAP_INDUSTRIAL: 'lets nmap send service probes to industrial controllers and run four scripts that nmap itself files as intrusive: a fragile controller can hang',
+    NMAP_INDUSTRIAL: 'lets nmap and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap run '
+                     'four scripts that nmap itself files as intrusive: a fragile controller can hang',
     SNMP: 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
     OPENVAS: 'lets OpenVAS try default passwords and write test files to web servers',
     TEMPLATE_LOGINS: 'lets nuclei templates sign in with the passwords vendors ship and with built-in accounts, and hand made-up names and passwords to sign-in forms',
 }
-# the task kinds whose command an older Sentinel builds with the risky part in it, and the switch that allows it
-_OLD_BUILDS = {'wpscan': WPSCAN, 'wpscan_thorough': WPSCAN, 'ssh_probe': SSH, 'openvas': OPENVAS, 'nmap_udp': SNMP}
+# the task kinds whose command the Sentinel builds with a risky part in it: each switch that allows such a part, and the field of the task that says so
+_SWITCHES = {
+    'wpscan': ((WPSCAN, 'active_checks'),), 'wpscan_thorough': ((WPSCAN, 'active_checks'),), 'ssh_probe': ((SSH, 'login_checks'),),
+    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),), 'openvas': ((OPENVAS, 'login_and_write_checks'),),
+    'nmap_udp': ((SNMP, 'snmp_public'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
+}
 FOLLOWS_WITHOUT_BEING_TOLD = ('nmap',)  # an older Sentinel still probes industrial ports: only its update ends that
-_OPTION = {'wpscan': 'active_checks', 'wpscan_thorough': 'active_checks', 'ssh_probe': 'login_checks', 'nmap': 'industrial_scripts', 'nmap_udp': 'snmp_public',
-           'openvas': 'login_and_write_checks'}
-_SWITCH = {**_OLD_BUILDS, 'nmap': NMAP_INDUSTRIAL}
+_WORDS = {('nmap_udp', NMAP_INDUSTRIAL): 'lets the UDP sweep send requests to industrial and building controllers, which can hang a fragile one'}  # DOES, of one kind
 
 NMAP_NOTE = ('This Sentinel is too old to leave industrial controllers alone: it sends them service probes and runs four nmap scripts that can hang a fragile one. '
              'Update it.')
@@ -59,12 +62,23 @@ NODE2SHELL_OFF = (f'the active check for {NODE2SHELL_CVE} is off, because it tri
 SSH_OFF = f'the active check for it is off, because it tries passwords or runs a command on the host ({SSH}=1 switches it on)'
 # the CVEs whose only active check is off as shipped: (the switch, the sentence)
 _ONLY_CHECK = {NODE2SHELL_CVE: (NODE2SHELL, NODE2SHELL_OFF), 'CVE-2016-4455': (SSH, SSH_OFF), 'CVE-2026-67279': (SSH, SSH_OFF), 'CVE-2026-86060': (SSH, SSH_OFF)}
+
+# The ports of industrial and building controllers: the one list of this repository. The scanner library has its own (cvengine_scanner.flags, the same two names),
+# because it builds the command, and tests.test_safe_tools holds the two equal.
+# TCP: Siemens S7 and IEC 61850, Modbus, Niagara Fox (1911, and 4911 over TLS), PC Worx, IEC 60870-5-104, HART-IP, Omron FINS, DNP3, EtherNet/IP. 9600 is an
+# ordinary web port on some hosts: the port scan does not name or read such a page while the switch is off.
+INDUSTRIAL_PORTS = frozenset((102, 502, 1911, 1962, 2404, 4911, 5094, 9600, 20000, 44818))
+# UDP: KNX/IP, Omron FINS, EtherNet/IP, BACnet. UDP has no SYN, so the sweep can see such a port only by sending it a request: they are out of it whole.
+INDUSTRIAL_UDP_PORTS = frozenset((3671, 9600, 44818, 47808))
+SNMP_PORT = 161
+
 # what a check that did run left out while its switch is off, for the coverage table
 _PARTS_OFF = {
-    'ssh_probe': (SSH, 'the checks that try passwords or run a command'),
-    'wpscan': (WPSCAN, 'the active search for user names, debug logs, open registration and folder listings'),
-    'openvas': (OPENVAS, 'the default password tests and the test that writes a file'),
-    'nmap_udp': (SNMP, 'SNMP on port 161'),
+    'ssh_probe': ((SSH, 'the checks that try passwords or run a command'),),
+    'wpscan': ((WPSCAN, 'the active search for user names, debug logs, open registration and folder listings'),),
+    'openvas': ((OPENVAS, 'the default password tests and the test that writes a file'),),
+    'nmap_udp': ((SNMP, f'SNMP on port {SNMP_PORT}'),
+                 (NMAP_INDUSTRIAL, 'industrial and building controllers on ports ' + ', '.join(map(str, sorted(INDUSTRIAL_UDP_PORTS))))),
 }
 
 
@@ -81,12 +95,10 @@ def off_for_cve(cve_id):
 
 def part_off(kind):
     """What the check ``kind`` leaves out now, for the coverage table, or ''."""
-    switch, what = _PARTS_OFF.get(kind, ('', ''))
-    return f'Not looked at: {what} ({switch} is off).' if switch and not allowed(switch) else ''
+    off = [f'{what} ({switch} is off)' for switch, what in _PARTS_OFF.get(kind, ()) if not allowed(switch)]
+    return f'Not looked at: {"; ".join(off)}.' if off else ''
 
 
-# Siemens S7 and IEC 61850, Modbus, Niagara Fox, PC Worx, IEC 60870-5-104, HART-IP, DNP3, EtherNet/IP: the scanner library's INDUSTRIAL_PORTS
-INDUSTRIAL_PORTS = frozenset((102, 502, 1911, 1962, 2404, 5094, 20000, 44818))
 INDUSTRIAL_OFF = (f'this is a port of industrial controllers, and a fragile one can hang on a service probe: it is only looked at for being open '
                   f'({NMAP_INDUSTRIAL}=1 allows the probe)')
 
@@ -94,6 +106,11 @@ INDUSTRIAL_OFF = (f'this is a port of industrial controllers, and a fragile one 
 def syn_only(port):
     """Whether TCP ``port`` is only looked at for being open: no service probe, no script and no template is sent to it."""
     return str(port).isdigit() and int(port) in INDUSTRIAL_PORTS and not allowed(NMAP_INDUSTRIAL)
+
+
+def udp_left_out():
+    """The UDP ports the sweep does not ask now."""
+    return (frozenset() if allowed(SNMP) else frozenset((SNMP_PORT,))) | (frozenset() if allowed(NMAP_INDUSTRIAL) else INDUSTRIAL_UDP_PORTS)
 
 
 def reported(info):
@@ -110,31 +127,33 @@ def can_be_told(info):
 
 
 def withheld(info):
-    """The task kinds a Sentinel with this ``info`` is not given: it cannot leave the risky part out, and the owner did not allow that part."""
-    return frozenset() if can_be_told(info) else frozenset(kind for kind, switch in _OLD_BUILDS.items() if not allowed(switch))
+    """The task kinds a Sentinel with this ``info`` is not given: it cannot leave the risky parts out, and the owner did not allow each of them."""
+    return frozenset() if can_be_told(info) else frozenset(kind for kind in _SWITCHES if kind not in FOLLOWS_WITHOUT_BEING_TOLD and _not_allowed(kind))
+
+
+def _not_allowed(kind):
+    return [switch for switch, _field in _SWITCHES.get(kind, ()) if not allowed(switch)]
 
 
 def withheld_reason(kind):
     """Why a Sentinel that is too old is not given ``kind``, for a sentence that names the Sentinel."""
-    return f'is too old to leave out the part that {DOES[_OLD_BUILDS[kind]].removeprefix("lets ")}'
+    return 'is too old to leave out ' + ', and '.join(f'the part that {_WORDS.get((kind, switch), DOES[switch])}' for switch in _not_allowed(kind))
 
 
 def task_options(kind):
-    """The fields a task of ``kind`` carries: ``{}`` as shipped, or the one switch the owner turned on. An older Sentinel ignores the field, and does that part."""
-    switch = _SWITCH.get(kind)
-    return {_OPTION[kind]: True} if switch and allowed(switch) else {}
+    """The fields a task of ``kind`` carries: ``{}`` as shipped, or each switch the owner turned on. An older Sentinel ignores the field, and does that part."""
+    return {field: True for switch, field in _SWITCHES.get(kind, ()) if allowed(switch)}
 
 
 def options_in(kind, target):
-    """The switch the task ``target`` of ``kind`` carries, as ``[name]``, or ``[]``: work with the risky part is other work than the same without it."""
-    option = _OPTION.get(kind)
-    return [option] if option and isinstance(target, dict) and target.get(option) is True else []
+    """The switches the task ``target`` of ``kind`` carries, by name, or ``[]``: work with a risky part is other work than the same without it."""
+    return [field for _switch, field in _SWITCHES.get(kind, ()) if isinstance(target, dict) and target.get(field) is True]
 
 
 def done_with(service, kind):
     """The ledger service that remembers the runs of ``kind`` made with its switch on, or '' while the switch is off. While it is on, only such a run counts as
     done, so a switch that was just turned on is not answered by last week's run without the risky part."""
-    return f'{service}:{_OPTION[kind]}' if task_options(kind) else ''
+    return ':'.join((service, *task_options(kind))) if task_options(kind) else ''
 
 
 def no_longer_allowed(kind, target):
@@ -142,9 +161,9 @@ def no_longer_allowed(kind, target):
     target = target if isinstance(target, dict) else {}
     if kind == 'node2shell' and not allowed(NODE2SHELL):
         return NODE2SHELL_OFF
-    switch = _SWITCH.get(kind)
-    if switch and target.get(_OPTION[kind]) and not allowed(switch):
-        return f'{switch} is off now'
+    for switch, field in _SWITCHES.get(kind, ()):
+        if target.get(field) and not allowed(switch):
+            return f'{switch} is off now'
     if kind == 'nmap_verify' and any(syn_only(port) for port in target.get('ports') or ()):
         return INDUSTRIAL_OFF
     if kind == 'bbot_discovery':

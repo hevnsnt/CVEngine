@@ -14,7 +14,7 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 This server asks for a Sentinel that can leave the risky checks out (contract 16, `safe_tools`). The Sentinel pinned now cannot (contract 15). Released with that pin, a default install would get no WPScan, SSH, OpenVAS or UDP work, and its built-in scanner would still probe industrial ports. So the order is:
 
-1. In cvENGINE-sentinel, merge pull request 167. It contains pull requests 165 and 166: close both. Rebuild any test Sentinel that was built from 166 alone. It says contract 16 and does not have the switches.
+1. In cvENGINE-sentinel, merge pull request 167. It contains pull requests 165 and 166: close both. Rebuild any test Sentinel that was built from 166 alone. It says contract 16 and does not have the switches. Rebuild one that was built from 167 before commit f59f5f331138 too. It says that it has the switches, and still sends requests to TCP 4911 and 9600 and to UDP 3671, 9600, 44818 and 47808.
 2. Release the Sentinel from that commit. Its publish workflow pushes the image `ghcr.io/hevnsnt/cvengine-sentinel` with the tag `sha-` and the first 12 characters of the commit.
 3. In this repository, run `python3 scripts/scanner_lock.py bump --commit <that commit> --contract 16`. It writes the pin in its three places, which must always agree:
    - `scanner.lock.json`: the commit, version, contract and image digest under `floor`.
@@ -58,7 +58,7 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 - `CVENGINE_BBOT_SERVICE_PROBES`: discovery data sent to every open port.
 - `CVENGINE_BBOT_PARAMETER_TESTS`: made-up values sent to forms and parameters, and a made-up secret sent to a sign-in service.
 - `CVENGINE_BBOT_FOLDER_GUESSES`: guessed folders such as `/cron` and `/update` in the weekly deep discovery.
-- `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: service probes, scripts and templates on eight ports of industrial controllers. The ports are still reported as open.
+- `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: service probes, scripts and templates on ten TCP ports of industrial controllers (102, 502, 1911, 1962, 2404, 4911, 5094, 9600, 20000 and 44818), and the UDP ports 3671 (KNX), 9600 (Omron FINS), 44818 (EtherNet/IP) and 47808 (BACnet). An open TCP port is still reported. The UDP ports are not looked at. TCP 9600 is an ordinary web port on some hosts: a web page there is listed as an open port, with no product or version, and is not tested.
 - `CVENGINE_SNMP_PUBLIC`: SNMP with the community `public`.
 - `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords and its test that writes a file.
 - `CVENGINE_TEMPLATE_LOGINS`: 57 nuclei templates that sign in with a vendor's password, a built-in account or a made-up name.
