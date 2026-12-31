@@ -3,14 +3,113 @@
 ``log`` records a finished fact; ``step`` records a running step and settles it
 as done or failed with its duration. Logging never raises: telemetry must not
 break the work it describes.
+
+The feed is for what happened. Lines that say nothing happened (waiting for a scanner, skipped, nothing due, no check worth writing) and the "Sentinel X finished
+..." line of every single task are folded: one line per project, kind of line and hour, with a count and the last of them (``_fold_of``, ``_fold``). An error,
+a finding and any line that carries a refused address are never folded.
 """
 import contextlib
+import contextvars
 import logging
+import re
 
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 REPEAT_WINDOW = 600  # seconds: the same line again within this long counts as a repeat of the newest one, not a new entry
+
+
+FOLD_SECONDS = 3600  # the folded lines of one hour are one row
+_FOLDS = (  # (name, what a line of it looks like, how the folded line begins)
+    ('waiting', re.compile(r'(?:\bwait(?:s|ing|ed) (?:for|:)|\b(?:is|are) waiting\b).*(?:scanner|sentinel|due)|\bstays? due\b', re.I | re.S),
+     'steps waited for a scanner in the last hour'),
+    ('no_check', re.compile(r'^Not writing a nuclei check for ', re.I), 'CVEs needed no new check in the last hour'),
+    ('skipped', re.compile(r'^Skipped |\bskipped(?: for |: | on )|\bnothing (?:is due|identified|to scan)\b|\balready being discovered\b', re.I),
+     'steps were skipped or had nothing due in the last hour'),
+)
+_TASK_DONE = re.compile(r'^((?:A Sentinel|Sentinel .+?) finished (.+?)) for (.+)$', re.S)
+_NEVER_FOLDED = ('failed', 'notice', 'running', 'queued')
+
+_muted = contextvars.ContextVar('cvengine_activity_muted', default=False)
+
+
+@contextlib.contextmanager
+def muted():
+    """No line is written inside (except a failure): for a look before the work, which is only worth a line when the work follows."""
+    token = _muted.set(True)
+    try:
+        yield
+    finally:
+        _muted.reset(token)
+
+
+def _fold_of(message, status, detail):
+    """``(key, how the folded line begins, what the last one was)`` of a line that is folded, else None."""
+    if status in _NEVER_FOLDED or detail.get('address_excluded') or detail.get('rollup'):
+        return None
+    for name, pattern, text in _FOLDS:
+        if pattern.search(message):
+            return name, text, message
+    done = _TASK_DONE.match(message)
+    return (done.group(1), f'times in the last hour: {done.group(1)}', done.group(3)) if done else None
+
+
+def _cache_key(project_id, kind, key):
+    import hashlib
+    return 'cve:activity:fold:' + hashlib.sha256(f'{project_id}|{kind}|{key}'.encode()).hexdigest()[:32]
+
+
+def _open_fold(project_id, kind, key):
+    """The row this hour's lines of ``key`` are folded into, locked, or None. Asked inside a transaction."""
+    from django.core.cache import cache
+    from cveFeed.models import AgentActivity
+    pk = cache.get(_cache_key(project_id, kind, key))
+    row = AgentActivity.objects.select_for_update().filter(pk=pk, project_id=project_id, kind=kind).first() if pk else None
+    return row if row is not None and (row.detail or {}).get('fold') == key[:80] else None
+
+
+def _remember_fold(row, key):
+    from django.core.cache import cache
+    cache.set(_cache_key(row.project_id, row.kind, key), row.pk, FOLD_SECONDS)
+
+
+def _fold(kind, project_id, fold, detail):
+    """Count one more line of ``fold`` on this hour's row and return it, or None when there is no row yet (the caller writes the line as it is)."""
+    from django.db import transaction
+    key, text, last = fold
+    with transaction.atomic():
+        row = _open_fold(project_id, kind, key)
+        if row is None:
+            return None
+        count = int((row.detail or {}).get('count') or 1) + 1
+        row.message, row.finished_at = f'{count:,} {text}; last: {last}'[:500], timezone.now()
+        row.detail = {**(row.detail or {}), **detail, 'fold': key[:80], 'count': count}
+        row.save(update_fields=['message', 'detail', 'finished_at'])
+        return row
+
+
+def rollup(kind, key, counts, text, project=None):
+    """Add ``counts`` (``{name: number}``) to this hour's one line ``key`` of ``project`` and write it again with ``text(totals)``. For a pass whose per-host
+    outcomes are counted, not listed. Never raises."""
+    try:
+        from django.db import transaction
+        from cveFeed.models import AgentActivity
+        project_id, key = _project_id(project), f'rollup:{key}'
+        with transaction.atomic():
+            row = _open_fold(project_id, kind, key)
+            totals = dict((row.detail or {}).get('rollup') or {}) if row is not None else {}
+            for name, number in counts.items():
+                totals[name] = totals.get(name, 0) + number
+            now, message, detail = timezone.now(), text(totals)[:500], {'fold': key[:80], 'rollup': totals}
+            if row is not None:
+                AgentActivity.objects.filter(pk=row.pk).update(message=message, detail=detail, finished_at=now)
+                return row
+            row = AgentActivity.objects.create(kind=kind, message=message, status='done', project_id=project_id, detail=detail, finished_at=now)
+        _remember_fold(row, key)
+        return row
+    except Exception:  # noqa: BLE001
+        logger.warning('could not record a %s activity total', kind, exc_info=True)
+        return None
 
 
 def _project_id(project):
@@ -60,6 +159,8 @@ def log(kind, message, project=None, cve_id='', status='done', **detail):
         from django.db.models import F
         from cveFeed.models import AgentActivity
         message = message[:500]
+        if status != 'failed' and _muted.get():
+            return None
         from agentapi import stage_runs
         run = stage_runs.current()
         if run is not None:  # a stage continued by a later pass says again what its first pass said: the line it wrote then stands
@@ -71,10 +172,16 @@ def log(kind, message, project=None, cve_id='', status='done', **detail):
             AgentActivity.objects.filter(pk=same.pk).update(repeat=F('repeat') + 1, created_at=timezone.now(), finished_at=timezone.now())
             same.refresh_from_db()
             return same
+        fold = _fold_of(message, status, detail)
+        folded = _fold(kind, _project_id(project), fold, detail) if fold else None
+        if folded is not None:
+            return folded
         entry = AgentActivity.objects.create(
             kind=kind, message=message, status=status, project_id=_project_id(project),
-            cve_id=cve_id or '', detail=detail,
+            cve_id=cve_id or '', detail={**detail, 'fold': fold[0][:80]} if fold else detail,
             finished_at=None if status == 'running' else timezone.now())
+        if fold:
+            _remember_fold(entry, fold[0])
         if run is not None:
             run.note_activity(entry)
         return entry
@@ -89,6 +196,13 @@ def settle(entry, status='done', message=None, **detail):
     try:
         if message:
             entry.message = message[:500]
+        fold = _fold_of(entry.message, status, detail) if message and entry.status == 'running' else None
+        if fold:
+            if _fold(entry.kind, entry.project_id, fold, detail) is not None:
+                discard(entry)
+                return
+            detail = {**detail, 'fold': fold[0][:80]}
+            _remember_fold(entry, fold[0])
         entry.status = status
         entry.detail = {**(entry.detail or {}), **detail}
         entry.finished_at = timezone.now()

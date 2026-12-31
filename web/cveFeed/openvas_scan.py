@@ -1102,7 +1102,11 @@ def dispatch_to_sentinel(link, batch):
     from cveFeed import activity
     from cveFeed.models import OpenvasRun
     batch = batch[:MAX_HOSTS_PER_TASK]  # a Sentinel refuses more; ``max_hosts`` already holds a batch to this, and the rest would stay due for the next tick
-    hosts = {ip: host for host, ip, _domain in batch}
+    from agentapi import once_a_day
+    made = once_a_day.plan(link.project, 'openvas', {'hosts': {ip: host for host, ip, _domain in batch}})  # never the same address twice in a day
+    if made.nothing_to_send:
+        return None
+    hosts = made.target['hosts']
     task = SentinelTask.objects.create(project=link.project, kind='openvas', ips=sorted(hosts), host=', '.join(sorted(set(hosts.values())))[:500],
                                        target={'hosts': hosts, 'excluded_families': list(EXCLUDED_FAMILIES), 'max_hours': budget_hours(len(hosts)),
                                     'preferences': task_preferences()})
@@ -1112,6 +1116,7 @@ def dispatch_to_sentinel(link, batch):
     except IntegrityError:
         task.delete()
         return None
+    once_a_day.opened(task, made)
     activity.log('run_check', f'Handed {run_label(run)} to a Sentinel', project=link.project_id, sentinel_task_id=task.pk,
                  trace_id=task.trace_id, **run_detail(run))
     log_started(run, via='sentinel')

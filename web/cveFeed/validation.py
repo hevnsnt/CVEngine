@@ -48,6 +48,7 @@ from urllib.parse import unquote, urljoin, urlparse
 import yaml
 from django.utils import timezone
 
+from agentapi import once_a_day
 from cveFeed import triage
 from cveFeed.safeyaml import load_template
 
@@ -1827,6 +1828,7 @@ def _read_finding(row, unattended=True):
         triage._CONTEXT_MEMO.reset(token)
 
 
+@once_a_day.attended
 def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_for=None, selected_kinds=None, unattended=True, budget_seconds=None):
     """Plan and run the checks for ``triage_ids`` (rows of ``project_id`` only: a row of another project is never touched), within the
     per-run, per-project and per-day caps and the ledger TTL, honouring the stop flag of ``scan_id``. Returns the counts. Never raises

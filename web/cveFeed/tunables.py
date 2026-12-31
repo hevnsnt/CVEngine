@@ -46,10 +46,12 @@ Group = namedtuple('Group', 'id title intro')
 # ``low``..``high`` where that is safer) by ``auto_step``. ``auto_sense``: ``more`` (a higher number does more work at once) or ``gap`` (a
 # higher number waits longer between runs, so does less). ``auto_optimistic``: the tuner's target when the facts it sizes from are not reported yet
 # (cveFeed.autotune_policy.size_for).
+# ``floor``: the least number other than 0 that is acted on, wherever it comes from: a smaller one saved, tuned or set in ``.env`` before the floor existed is
+# read as the floor (``_floored``), so an existing install follows it with no migration; the page and the API refuse a new one.
 # ``env_choices``: words the environment variable may hold instead of a number (``{'kev': 1, 'legacy': 0}``), each read as its number.
 Tunable = namedtuple('Tunable', 'key label help group env default low high unit applies env_float caution window note '
-                     'auto_tunable auto_min auto_max auto_step auto_sense auto_optimistic env_choices',
-                     defaults=(LIVE, False, None, None, None, None, None, None, 1, 'more', None, None))
+                     'auto_tunable auto_min auto_max auto_step auto_sense auto_optimistic env_choices floor',
+                     defaults=(LIVE, False, None, None, None, None, None, None, 1, 'more', None, None, None))
 HOURS_CEILING = 24 * 365 * 10  # an environment value in hours is held to ten years before it reaches a timedelta
 USED_SINCE = {'utc_day': 'since UTC midnight', 'rolling_day': 'in the last 24 hours', 'utc_hour': 'this hour'}
 WINDOW_TEXT = {'run': 'at the next run', 'utc_day': 'at the next UTC midnight', 'rolling_day': 'as the oldest of the last 24 hours ages out',
@@ -128,15 +130,16 @@ TUNABLES = [
             note='Applies from the next stage that starts; a stage already running keeps the number it started with',
             auto_tunable=True, auto_min=2, auto_max=16, auto_step=1, auto_optimistic=6),
     Tunable('work_min_gap_hours', 'Hours before a target is scanned again by the conductor',
-            'The work conductor never starts a discovery scan of a target scanned inside this many hours. Lower rescans sooner and costs more scanning. '
-            'How many scans it keeps running is under Scan concurrency.',
-            'throughput', 'CVENGINE_WORK_MIN_GAP_HOURS', 2, 0, 168, 'hours', caution='rescan',
-            auto_tunable=True, auto_min=1, auto_max=12, auto_step=1, auto_sense='gap', auto_optimistic=1),
-    Tunable('sentinel_refresh_gap_hours', 'Hours before a host is assessed again by the refresh',
-            'When no host is missing its first pass, a live Sentinel is kept busy by assessing the hosts assessed longest ago again, none sooner than this many hours '
-            'after its last assessment. 0 turns the refresh off.',
-            'throughput', 'CVENGINE_SENTINEL_REFRESH_GAP_HOURS', 6, 0, 720, 'hours', LIVE, True,
-            auto_tunable=True, auto_min=2, auto_max=24, auto_step=1, auto_sense='gap', auto_optimistic=3),
+            'The work conductor never starts a discovery scan of a target scanned inside this many hours. At least 24: a target is scanned at most once a day on its '
+            'own, and a smaller number saved earlier counts as 24. Your own Scan now always runs. How many scans it keeps running is under Scan concurrency.',
+            'throughput', 'CVENGINE_WORK_MIN_GAP_HOURS', 24, 24, 168, 'hours',
+            auto_tunable=True, auto_min=24, auto_max=48, auto_step=1, auto_sense='gap', auto_optimistic=24),
+    Tunable('sentinel_refresh_gap_hours', 'Hours before a host is assessed again',
+            'A host that had its first pass is assessed again only when one of its checks is due or its evidence changed, and never sooner than this many hours after '
+            'its last assessment. At least 24, and a smaller number saved earlier counts as 24. Your own Rescan host always runs. 0 turns repeat assessments off. '
+            'A Sentinel with nothing due is idle, and that is normal.',
+            'throughput', 'CVENGINE_SENTINEL_REFRESH_GAP_HOURS', 24, 0, 720, 'hours', LIVE, True,
+            auto_tunable=True, auto_min=24, auto_max=72, auto_step=1, auto_sense='gap', auto_optimistic=24, floor=24),
     Tunable('bulk_discover_now', 'Targets scanned at once when many are added',
             'How many of the targets one add (a paste of many names, the API or a tool) queues for discovery at once. The rest are created and left to the work '
             'conductor, one per project per minute, so one paste cannot push every other project\'s scans back.',
@@ -233,7 +236,12 @@ def env_value(tunable, environ=None):
         return None
     if tunable.unit == 'hours':
         number = min(number, HOURS_CEILING)
-    return max(tunable.low, number)
+    return _floored(tunable, max(tunable.low, number))
+
+
+def _floored(tunable, number):
+    """``number`` raised to the tunable's ``floor`` when it has one; 0 stays 0 (off)."""
+    return number if tunable.floor is None or not number else max(tunable.floor, number)
 
 
 def _valid_saved(tunable, saved):
@@ -270,14 +278,14 @@ def _resolve(key, stored, auto):
     values = stored_values() if stored is None else stored
     saved = values.get(key)
     if _valid_saved(tunable, saved):
-        return {'value': saved, 'source': 'admin'}
+        return {'value': _floored(tunable, saved), 'source': 'admin'}
     env = env_value(tunable)
     if env_pin(tunable, env):
         return {'value': env, 'source': 'environment'}  # an operator's own number in .env pins the key: the tuner never moves it
     if tunable.auto_tunable:
         tuned = (resources.auto_values() if auto is None else auto).get(key)
         if _valid_saved(tunable, tuned):
-            return {'value': tuned, 'source': 'auto'}
+            return {'value': _floored(tunable, tuned), 'source': 'auto'}
     if env is not None:
         return {'value': env, 'source': 'environment'}
     return {'value': tunable.default, 'source': 'default'}
@@ -450,6 +458,8 @@ def clean(key, raw):
         raw = int(raw)
     if isinstance(raw, bool) or not isinstance(raw, int) or not tunable.low <= raw <= tunable.high:
         raise ValueError(f'{tunable.label} must be a whole number from {tunable.low} to {tunable.high}')
+    if _floored(tunable, raw) != raw:
+        raise ValueError(f'{tunable.label} must be at least {tunable.floor}, or 0 to turn it off')
     return raw
 
 

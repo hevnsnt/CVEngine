@@ -223,7 +223,10 @@ class ValidationTests(Isolated, SimpleTestCase):
     def test_a_gap_may_be_zero_but_a_cap_may_not(self):
         self.assertEqual(tunables.clean('validate_min_gap_hours', 0), 0)
         self.assertEqual(tunables.clean('sentinel_refresh_gap_hours', 0), 0)
-        self.assertEqual(tunables.clean('work_min_gap_hours', 0), 0)
+        with self.assertRaises(ValueError):  # a target is scanned at most once a day on its own: there is no "at once" any more
+            tunables.clean('work_min_gap_hours', 0)
+        with self.assertRaisesRegex(ValueError, 'at least 24, or 0'):
+            tunables.clean('sentinel_refresh_gap_hours', 6)
         for key in ('triage_max_per_day', 'validate_max_per_day', 'stage_parallel', 'bulk_discover_now'):
             with self.assertRaises(ValueError):
                 tunables.clean(key, 0)
@@ -320,7 +323,7 @@ class SavingTests(Isolated, TestCase):
         self.assertFalse([t for t in mcp.TOOLS if 'tunable' in str(t).lower()] if hasattr(mcp, 'TOOLS') else [])
 
     def test_configmaxxing_lists_the_cards_and_reset_all_clears_every_group(self):
-        send(self.c, 'PUT', 'tunables', {'values': {'triage_max_per_day': 800, 'stage_parallel': 2, 'work_min_gap_hours': 5}})
+        send(self.c, 'PUT', 'tunables', {'values': {'triage_max_per_day': 800, 'stage_parallel': 2, 'work_min_gap_hours': 36}})
         listing = send(self.c, 'GET', 'config_maxxing')[1]
         self.assertEqual([c['id'] for c in listing['cards']], ['autotune', 'scan_concurrency', 'ai_spend', 'throughput', 'autotune_pace', 'retention', 'planner', 'heat', 'discovery_keys'])
         status, data = send(self.c, 'POST', 'config_maxxing/reset', {})
@@ -344,7 +347,7 @@ class SavingTests(Isolated, TestCase):
         self.assertIsNone(self.field(data, 'stage_parallel')['used_today'])
         self.assertEqual(self.field(data, 'stage_parallel')['applies_text'], tunables.BY_KEY['stage_parallel'].note)
         self.assertEqual(self.field(data, 'triage_max_per_run')['window_text'], 'at the next run')
-        self.assertEqual(self.field(data, 'work_min_gap_hours')['caution'], 'rescan')
+        self.assertEqual(self.field(data, 'work_min_gap_hours')['caution'], None)  # 0 is not allowed any more: nothing to warn about
         self.assertEqual(triage_day['applies_text'], 'Applies within a few seconds, with no restart')
 
     def test_a_counter_that_cannot_be_read_is_left_out_not_guessed(self):
@@ -545,11 +548,11 @@ class LivePropagationTests(Isolated, TestCase):
         from datetime import timedelta
 
         from cveFeed import conductor, coverage_topup
-        self.assertEqual((conductor.min_gap(), coverage_topup.refresh_gap()), (timedelta(hours=2), timedelta(hours=6)))
-        self.save(work_min_gap_hours=0, sentinel_refresh_gap_hours=0)
-        self.assertEqual((conductor.min_gap(), coverage_topup.refresh_gap()), (timedelta(0), None))  # 0 turns the refresh off
-        self.save(work_min_gap_hours=9, sentinel_refresh_gap_hours=48)
-        self.assertEqual((conductor.min_gap(), coverage_topup.refresh_gap()), (timedelta(hours=9), timedelta(hours=48)))
+        self.assertEqual((conductor.min_gap(), coverage_topup.refresh_gap()), (timedelta(hours=24), timedelta(hours=24)))
+        self.save(work_min_gap_hours=36, sentinel_refresh_gap_hours=0)
+        self.assertEqual((conductor.min_gap(), coverage_topup.refresh_gap()), (timedelta(hours=36), None))  # 0 turns the repeat assessments off
+        self.save(work_min_gap_hours=30, sentinel_refresh_gap_hours=48)
+        self.assertEqual((conductor.min_gap(), coverage_topup.refresh_gap()), (timedelta(hours=30), timedelta(hours=48)))
 
     def test_the_bulk_add_batch(self):
         from agentapi import services

@@ -1771,7 +1771,9 @@ def retest_fixed_finding(retest_id):
     stored retest, never from an argument."""
     from cveFeed import fix_retest
     try:
-        return fix_retest.run(retest_id)
+        from agentapi import once_a_day
+        with once_a_day.person():  # a person marked it fixed or pressed Retest: the answer must be from now, never the one stored before the fix
+            return fix_retest.run(retest_id)
     except Exception as exc:  # noqa: BLE001 - never a task failure; the sweep tries a retest that could not finish again
         logger.exception('retest %s failed', retest_id)
         from django.utils import timezone
@@ -2315,16 +2317,16 @@ def _finish_retest(outcome, domain_id, names, row_ids, deferred_ids):
     """What ``retest_hosts`` does with the pipeline's outcome (also its continuation when the stages waited on Sentinels)."""
     from datetime import timedelta
     from django.utils import timezone
-    from cveFeed.discovery import SUCCESS
+    from cveFeed.discovery import NOT_RUN, SUCCESS
     from cveFeed.models import DeferredRetest
     from cveFeed import ledger, retest
     from cveFeed import scanner_wait as retest_scanner_wait
     rows = list(DeferredRetest.objects.filter(pk__in=row_ids)) if row_ids else []
     if rows:
         good = outcome.get('status') == SUCCESS and not outcome.get('error')
-        waited = [r.pk for r in rows if r.signature == retest_scanner_wait.SIGNATURE] if outcome.get('scanner_waited') else []
+        waited = [r.pk for r in rows if outcome.get('status') == NOT_RUN or (outcome.get('scanner_waited') and r.signature == retest_scanner_wait.SIGNATURE)]
         if waited:  # hosts queued again because a scanner was missing, and it was missing again: they stay pending, without spending an attempt
-            DeferredRetest.objects.filter(pk__in=waited).update(status='pending', attempts=0, next_attempt_at=timezone.now() + retest_scanner_wait.delay(),
+            DeferredRetest.objects.filter(pk__in=waited).update(status='pending', attempts=0, next_attempt_at=retest.next_wait(rows),
                                                                 updated_at=timezone.now())
             rows = [r for r in rows if r.pk not in set(waited)]
         if not rows:
