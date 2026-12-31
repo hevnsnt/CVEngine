@@ -10,6 +10,21 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 ## Unreleased
 
+### Order of release (for the people who release cvENGINE)
+
+This server asks for a Sentinel that can leave the risky checks out (contract 16, `safe_tools`). The Sentinel pinned now cannot (contract 15). Released with that pin, a default install would get no WPScan, SSH, OpenVAS or UDP work, and its built-in scanner would still probe industrial ports. So the order is:
+
+1. In cvENGINE-sentinel, merge pull request 167. It contains pull requests 165 and 166: close both. Rebuild any test Sentinel that was built from 166 alone. It says contract 16 and does not have the switches.
+2. Release the Sentinel from that commit. Its publish workflow pushes the image `ghcr.io/hevnsnt/cvengine-sentinel` with the tag `sha-` and the first 12 characters of the commit.
+3. In this repository, run `python3 scripts/scanner_lock.py bump --commit <that commit> --contract 16`. It writes the pin in its three places, which must always agree:
+   - `scanner.lock.json`: the commit, version, contract and image digest under `floor`.
+   - `docker-compose.yml`: the image digest of the `scanner` service.
+   - `web/requirements.txt`: the commit of `cvengine-scanner`.
+4. Read the tool versions of that Sentinel again and move `SENTINEL_PINS_COMMIT` in `web/cveFeed/software.py`. A test holds it equal to the pin.
+5. Run the release gate: the tests in `tests.test_rt5_tools` with `CVENGINE_RELEASE_CHECKS=1`. Without that variable the test of the pin is skipped, and says so. It must pass before anything goes to staging.
+6. Stage and release the server.
+7. On each install, update your own Sentinels first, then the server (see below). The built-in scanner is updated with the server.
+
 **What you will see after the update.** All of it happens by itself.
 
 - **Far fewer listed ports, at once.** `migrate` itself sorts the stored ports, before the application starts. On an address that accepts every connection, the ports that were asked and said nothing are set aside. On a test inventory shaped like a large server, 15,000 of 17,632 listed open ports (85 percent) went, all on 30 addresses. They stay stored, the host page gives their number, and one that answers later comes back. A port nobody asked yet is never set aside.
@@ -35,19 +50,22 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 **Checks that change something on a host no longer run by themselves.** An installed template that can do more than read now runs only when it was judged to change nothing. 166 templates change something or can crash a service, such as the one for CVE-2024-5910, which resets an administrator password. 133 may, and 4,682 were not judged yet. All of them are held, also when **Settings, Scan policy, Nuclei templates** is on. The build judged the templates with an AI model, not a person. Scans cover less: the weekly pass selects 9,324 web templates instead of 12,248, and covers 362 known exploited CVEs instead of 543. With a Sentinel that does not know contract 16 it is 6,307 templates and 129 known exploited CVEs, so update the Sentinels. The Sentinels page names the ones that are too old. Tasks an older release had queued with every template are ended, and the hosts stay due. To run the ones known to change something, set `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1`. To run the ones not judged as well, also set `CVENGINE_ALLOW_UNJUDGED_CHECKS=1`. The list and the numbers are in [CHECK-BANK.md](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release). A server that ran the check for CVE-2024-5910 against an Expedition server before this update may have reset its administrator password: look for a proven CVE-2024-5910 finding and set a new password there.
 
-**Scanner tools no longer guess passwords, start jobs or risk a crash by themselves.** Seven parts of the bundled tools are off after the update. Each has a switch ([what each does and what you miss](CONFIGURATION.md#scanner-tools-what-is-off-until-you-switch-it-on)):
+**Scanner tools no longer guess passwords, start jobs or risk a crash by themselves.** Ten parts of the bundled tools are off after the update. Each has a switch ([what each does and what you miss](CONFIGURATION.md#scanner-tools-what-is-off-until-you-switch-it-on)):
 
 - `CVENGINE_NODE2SHELL`: the active test for CVE-2026-111497. It was on. If `.env` already says `1`, it stays on.
 - `CVENGINE_WPSCAN_ACTIVE`: WPScan's call to `wp-cron.php` and its login attempts.
 - `CVENGINE_SSH_LOGIN_CHECKS`: the SSH checks that send passwords or run a command.
 - `CVENGINE_BBOT_SERVICE_PROBES`: discovery data sent to every open port.
-- `CVENGINE_BBOT_PARAMETER_TESTS`: made-up values sent to forms and parameters.
-- `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: four nmap scripts for industrial controllers.
+- `CVENGINE_BBOT_PARAMETER_TESTS`: made-up values sent to forms and parameters, and a made-up secret sent to a sign-in service.
+- `CVENGINE_BBOT_FOLDER_GUESSES`: guessed folders such as `/cron` and `/update` in the weekly deep discovery.
+- `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: service probes, scripts and templates on eight ports of industrial controllers. The ports are still reported as open.
+- `CVENGINE_SNMP_PUBLIC`: SNMP with the community `public`.
 - `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords and its test that writes a file.
+- `CVENGINE_TEMPLATE_LOGINS`: 57 nuclei templates that sign in with a vendor's password, a built-in account or a made-up name.
 
-Findings these checks proved stay open. **WPScan, SSH and OpenVAS work waits until a Sentinel knows contract 16**, because an older one cannot leave those parts out. Update every Sentinel first, the built-in scanner included. An older Sentinel keeps running the four industrial scripts until it is updated.
+Findings these checks proved stay open and stay on the host page, with the day they were proven. **WPScan, SSH, OpenVAS and UDP work waits until a Sentinel knows contract 16 and says that it can leave these parts out**, because an older one cannot. This includes the built-in scanner, which comes with the update. An older Sentinel keeps probing industrial ports until it is updated.
 
-**Update the Sentinels first, then the server.** The new version reads need a Sentinel that says which port answered (`own_port`). The older server accepts results from the new Sentinel, so this order loses nothing. If you update the server first, it stores no version it cannot place:
+**Update the Sentinels first, then the server.** The new version reads need a Sentinel that says which port answered (`own_port`). The older server accepts results from the new Sentinel. The new Sentinel leaves the risky parts out whatever the older server asks, and tells it so in a way that closes nothing: it does not report that no SSH bypass was found, and it reports each OpenVAS scan as partial. Until the server is updated, that has a cost. A fixed SSH bypass or OpenVAS finding stays open, the older server shows OpenVAS scans as stopped early, and it still asks for node2shell and the discovery modules above, which run. If you update the server first, it stores no version it cannot place:
 
 - Still read with an older Sentinel: the front page of a port that the web route check saw answer for itself, every page of such a port when no redirect could lead from it to another web port, and the version of an application that the port scan itself named on that port (Docker on 2375, Grafana on 3000).
 - Not read until the Sentinel is updated: an error page or an API path on a plain HTTP port beside another web port, and any page of a web port the route check does not look at (it looks at two ports of a host, 443 and 80 first). The service then shows no version from that read, with the reason. Versions stored before stay until a newer answer replaces them.

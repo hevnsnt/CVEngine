@@ -1022,6 +1022,9 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         return gone
     from cveFeed import openvas_scan
     _once('openvas_carry', lambda: openvas_scan.carry_forward(scan))  # the optional OpenVAS add-on's findings are evidence on this scan's host rows too (a no-op while it is off)
+    from cveFeed import kept_findings
+    # what node2shell, the SSH inspection, WPScan and OpenVAS proved before and did not look for in this scan (off, or not due) stays on the host, with the day
+    _once('kept_findings', lambda: kept_findings.carry(scan))
 
     def run_targeted():
         try:

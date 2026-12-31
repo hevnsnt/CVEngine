@@ -96,6 +96,7 @@ def scan_targets(scan):
     """Hostnames, IPs and (host, port) pairs discovered for ``scan``."""
     from startScan.models import Subdomain, open_ports
     from targetApp.target_types import blocked_address, internal_scope_active, is_scannable_ip, sentinel_only_target
+    from cveFeed import safe_tools
     from cveFeed.exclusions import excluded_names, normalize
     hostnames, ips, ports = set(), set(), set()
     internal = internal_scope_active()  # an internal scan (cveFeed.internal_scan) may target the project's own internal addresses: its stream is a Sentinel's
@@ -123,7 +124,8 @@ def scan_targets(scan):
                 continue
             ips.add(ip.address)
             for port in open_ports(ip):
-                ports.add((sub.name, port.number))
+                if not safe_tools.syn_only(port.number):  # an industrial controller gets no request of any template either
+                    ports.add((sub.name, port.number))
     return hostnames, ips, ports
 
 

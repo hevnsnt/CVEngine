@@ -167,7 +167,7 @@ class SshFixture(RouteFixture):
         def answer(task):
             self.ssh_tasks.append(task)
             return responder(states)(task)
-        return FakeScanner(kinds=['ssh_probe'], responders={'ssh_probe': answer}, **kw)
+        return FakeScanner(safe_tools=True, kinds=['ssh_probe'], responders={'ssh_probe': answer}, **kw)
 
     def go(self, scan, fake=None, **kw):
         with (fake or self.sentinel()):
@@ -257,7 +257,7 @@ class StorageTests(SshFixture, TestCase):
             row = host_row(self.ADDRESS, 22, 'hit')
             row['observations'][-1]['severity'] = 0
             return {'outcome': 'done', 'hosts': [row], 'touched': [self.ADDRESS], 'refused': []}
-        with FakeScanner(kinds=['ssh_probe'], responders={'ssh_probe': answer}):
+        with FakeScanner(safe_tools=True, kinds=['ssh_probe'], responders={'ssh_probe': answer}):
             ssh_scan.run_for_scan(self.scan_obj.id)
         self.assertEqual(Vulnerability.objects.get(source='ssh-probe').severity, 3)
 
@@ -348,7 +348,7 @@ class UnansweredTests(SshFixture, TestCase):
     def test_an_endpoint_the_result_has_no_row_for_stays_due(self):
         def answer(task):
             return {'outcome': 'done', 'hosts': [], 'touched': [], 'refused': []}
-        with FakeScanner(kinds=['ssh_probe'], responders={'ssh_probe': answer}):
+        with FakeScanner(safe_tools=True, kinds=['ssh_probe'], responders={'ssh_probe': answer}):
             with self.assertRaises(ScannerUnavailable):
                 ssh_scan.run_for_scan(self.scan_obj.id)
         self.nothing_recorded()

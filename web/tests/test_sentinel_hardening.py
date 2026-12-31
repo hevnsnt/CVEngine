@@ -12,7 +12,7 @@ from agentapi.auth import create_token
 from agentapi.models import Agent, SentinelEnrollment, SentinelTask
 from cveFeed.models import InternalRange
 from dashboard.models import ApiToken, AuditLog, Org, OrgMembership, Project, ProjectMembership
-from tests.fake_scanner import current_contract
+from tests.fake_scanner import safe_info
 from tests.test_agentapi import call, rpc
 from tests.test_sentinels import SentinelBase, register_sentinel
 
@@ -279,7 +279,7 @@ class InternalOnlyClaimTests(SentinelBase):
         self.inside_token = create_token(self.dana, 'inside')[1]
         self.inside = register_sentinel(self.inside_token, name='inside', capabilities=['nmap', 'nuclei_light', 'wpscan', 'network:internal'])[1]
         Agent.objects.filter(pk=self.inside['id']).update(network='internal')  # granted by the server, not by what the Sentinel declares
-        Agent.objects.filter(pk__in=[self.external['id'], self.inside['id']]).update(info={'features': ['credential_filter'], 'contract_version': current_contract()})  # a current client: only one that leaves out credential checks is offered nuclei work while they are off
+        Agent.objects.filter(pk__in=[self.external['id'], self.inside['id']]).update(info=safe_info())  # a current client: only one that leaves out credential checks is offered nuclei work while they are off
 
     def _nuclei(self, targets):
         return SentinelTask.objects.create(project=self.pa, kind='nuclei_light', target={'targets': targets, 'tags': [], 'severities': []}, ips=[])
@@ -310,7 +310,7 @@ class HostScopeNarrowingTests(SentinelBase):
     def _sentinel(self, hosts):
         status, out = register_sentinel(self.t['dana'], name='narrow', capabilities=['nuclei_light', 'wpscan'], scope={'projects': ['sen-a'], 'hosts': hosts})
         self.assertEqual(status, 201, out)
-        Agent.objects.filter(pk=out['id']).update(info={'features': ['credential_filter'], 'contract_version': current_contract()})  # a current client (see InternalOnlyClaimTests)
+        Agent.objects.filter(pk=out['id']).update(info=safe_info())  # a current client (see InternalOnlyClaimTests)
 
     def test_a_nuclei_task_outside_the_declared_hosts_is_not_claimable(self):
         self._sentinel(['192.0.2.0/24'])
@@ -349,7 +349,7 @@ class WpscanTokenScrubTests(SentinelBase):
 
     def test_a_reported_result_removes_it_too(self):
         _, agent = register_sentinel(self.t['dana'], name='wp', capabilities=['wpscan'])
-        Agent.objects.filter(pk=agent['id']).update(info={'contract_version': current_contract()})
+        Agent.objects.filter(pk=agent['id']).update(info=safe_info())
         task = self._task()
         call(self.t['dana'], 'POST', '/api/v1/sentinel/tasks/next', {'wait': 0})
         call(self.t['dana'], 'POST', f'/api/v1/sentinel/tasks/{task.pk}/accept')
@@ -546,12 +546,12 @@ class NetworkAuthorityTests(SentinelBase):
     def test_an_external_sentinel_gets_no_internal_work_and_is_not_eligible(self):
         InternalRange.objects.create(project=self.pa, cidr='10.0.0.0/24')
         boot = self.boot('external')
-        Agent.objects.filter(pk=boot['id']).update(status='active', last_seen=timezone.now(), info={'features': ['credential_filter'], 'contract_version': current_contract()})
+        Agent.objects.filter(pk=boot['id']).update(status='active', last_seen=timezone.now(), info=safe_info())
         task = SentinelTask.objects.create(project=self.pa, kind='nuclei_light', target={'targets': ['10.0.0.5'], 'tags': [], 'severities': []}, ips=[])
         self.assertIsNone(call(boot['token'], 'POST', '/api/v1/sentinel/tasks/next', {'wait': 0})[1]['task'])
         self.assertEqual(sentinels.eligible_sentinels(self.pa, 'nuclei_light', internal=True), [])
         inside = self.boot('internal')
-        Agent.objects.filter(pk=inside['id']).update(status='active', last_seen=timezone.now(), info={'features': ['credential_filter'], 'contract_version': current_contract()})
+        Agent.objects.filter(pk=inside['id']).update(status='active', last_seen=timezone.now(), info=safe_info())
         self.assertEqual(call(inside['token'], 'POST', '/api/v1/sentinel/tasks/next', {'wait': 0})[1]['task']['id'], task.pk)
 
     def test_only_an_administrator_moves_a_sentinel_across_the_boundary(self):

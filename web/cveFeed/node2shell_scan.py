@@ -92,6 +92,10 @@ def run_for_scan(scan_id, force=False):
     from cvengine import resources
     from startScan.models import ScanHistory
     if not enabled():
+        from cveFeed import kept_findings
+        scan = ScanHistory.objects.select_related('domain').filter(pk=scan_id).first()
+        if scan is not None:  # what it proved before is still the last thing anyone knows of those hosts
+            kept_findings.carry(scan, sources=(kept_findings.NODE2SHELL,), here=True)
         return {'checked': 0, 'skipped': 'disabled'}
     scan = ScanHistory.objects.select_related('domain').get(pk=scan_id)
     project, domain = scan.domain.project, scan.domain
@@ -120,6 +124,8 @@ def run_for_scan(scan_id, force=False):
             _record_finding(scan, sub, url, result)
         elif result.get('vulnerable') is None:
             errors += 1
+        elif result.get('vulnerable') is False:
+            _close_finding(scan, sub)
     try:
         # the detector runs on a scanner; a host no Sentinel finished is not recorded (dispatch_each raises ScannerUnavailable once the others are in)
         for index, result in sentinel_dispatch.dispatch_each(project, 'node2shell', todo, lambda site: {'url': site[1]}, scan=scan,
@@ -137,6 +143,13 @@ def run_for_scan(scan_id, force=False):
         f'node2shell check for {domain.name}: {vulnerable} of {len(todo)} host(s) vulnerable to {CVE_ID}'
         + (f', {errors} inconclusive' if errors else '')))
     return {'checked': len(sites), 'tested': len(todo), 'vulnerable': vulnerable, 'errors': errors, 'reused': len(covered)}
+
+
+def _close_finding(scan, sub):
+    """The detector tested this host again and says it is not vulnerable: the earlier finding is gone. Only the liveness field changes, as in the SSH inspection;
+    the status a person set is kept."""
+    from startScan.models import Vulnerability
+    Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source='node2shell', open_status=True).update(open_status=False)
 
 
 def _record_finding(scan, sub, url, result):

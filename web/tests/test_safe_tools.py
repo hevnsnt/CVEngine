@@ -28,9 +28,11 @@ DOCS = Path(__file__).resolve().parents[2] / 'docs'
 WPSCAN = {'url': 'https://www.example.com', 'token': ''}
 SSH = {'targets': [{'address': '192.0.2.10', 'port': 22}], 'scope': {'hosts': ['192.0.2.10']}}
 OPENVAS = {'hosts': {'192.0.2.10': 'www.example.com'}, 'excluded_families': [], 'max_hours': 4, 'preferences': {}}
-TARGETS = {'wpscan': WPSCAN, 'wpscan_thorough': {**WPSCAN, 'timeout_seconds': 7200}, 'ssh_probe': SSH, 'nmap': {'addresses': ['192.0.2.10']}, 'openvas': OPENVAS}
+TARGETS = {'wpscan': WPSCAN, 'wpscan_thorough': {**WPSCAN, 'timeout_seconds': 7200}, 'ssh_probe': SSH, 'nmap': {'addresses': ['192.0.2.10']}, 'openvas': OPENVAS,
+           'nmap_udp': {'address': '192.0.2.10'}}
 FIELDS = {'wpscan': (safe_tools.WPSCAN, 'active_checks'), 'wpscan_thorough': (safe_tools.WPSCAN, 'active_checks'), 'ssh_probe': (safe_tools.SSH, 'login_checks'),
-          'nmap': (safe_tools.NMAP_INDUSTRIAL, 'industrial_scripts'), 'openvas': (safe_tools.OPENVAS, 'login_and_write_checks')}
+          'nmap': (safe_tools.NMAP_INDUSTRIAL, 'industrial_scripts'), 'openvas': (safe_tools.OPENVAS, 'login_and_write_checks'),
+          'nmap_udp': (safe_tools.SNMP, 'snmp_public')}
 
 
 def as_shipped():
@@ -83,8 +85,8 @@ class BbotTests(Shipped, SimpleTestCase):
             added, out = self.runs(mode)
             self.assertFalse(added & {'fingerprintx', *safe_tools.PARAMETER_MODULES}, mode)
             if mode != 'passive':
-                self.assertIn('fingerprintx', out, mode)
-        self.assertLessEqual(set(safe_tools.PARAMETER_MODULES), self.runs('deep')[1])  # its preset turns them on: only naming them takes them out
+                self.assertLessEqual({'fingerprintx', 'oauth'}, out, mode)
+        self.assertLessEqual({*safe_tools.PARAMETER_MODULES, *safe_tools.FOLDER_MODULES}, self.runs('deep')[1])  # its preset turns them on: only naming them takes them out
 
     def test_the_switches_bring_them_back(self):
         with mock.patch.dict(os.environ, {safe_tools.BBOT_SERVICES: '1'}):
@@ -93,6 +95,9 @@ class BbotTests(Shipped, SimpleTestCase):
         with mock.patch.dict(os.environ, {safe_tools.BBOT_PARAMETERS: '1'}):
             self.assertFalse(set(safe_tools.PARAMETER_MODULES) & self.runs('deep')[1])
             self.assertIn('fingerprintx', self.runs('deep')[1])
+        with mock.patch.dict(os.environ, {safe_tools.BBOT_FOLDERS: '1'}):
+            self.assertFalse(set(safe_tools.FOLDER_MODULES) & self.runs('deep')[1])
+            self.assertIn('reflected_parameters', self.runs('deep')[1])
 
 
 class TaskTests(Shipped, Base):
@@ -102,9 +107,10 @@ class TaskTests(Shipped, Base):
         super().setUp()
         self.sub = self.host('www.example.com', '1.18.0', '192.0.2.10')
 
-    def sentinel(self, name, contract, kinds=tuple(TARGETS)):
+    def sentinel(self, name, contract, kinds=tuple(TARGETS), feature=True):
         token, _raw = create_token(User.objects.create_superuser(f'o-{name}', f'{name}@example.test', 'x'), f't-{name}')
-        info = {'features': ['credential_filter'], **({'contract_version': contract} if contract is not None else {})}
+        said = ['credential_filter', *([safe_tools.FEATURE] if feature and contract == 16 else [])]
+        info = {'features': said, **({'contract_version': contract} if contract is not None else {})}
         return Agent.objects.create(token=token, name=name, kind='scanner', status='active', scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
                                     capabilities=list(kinds), last_seen=timezone.now(), info=info)
 
@@ -138,13 +144,15 @@ class TaskTests(Shipped, Base):
 
     def test_a_sentinel_that_cannot_be_told_is_not_given_the_work_and_a_current_one_is(self):
         old, silent, new = self.sentinel('old', 15), self.sentinel('silent', None), self.sentinel('new', 16)
-        for kind in ('wpscan', 'wpscan_thorough', 'ssh_probe', 'openvas'):
+        number_only = self.sentinel('number-only', 16, feature=False)  # a build of contract 16 without the switches: the number proves nothing
+        for kind in ('wpscan', 'wpscan_thorough', 'ssh_probe', 'openvas', 'nmap_udp'):
             with self.subTest(kind):
                 if kind == 'wpscan_thorough':
                     Agent.objects.filter(pk=silent.pk).update(info={'contract_version': 14})
                 task = self.queue(kind)
                 self.assertIsNone(self.claim(old, kind))
                 self.assertIsNone(self.claim(silent, kind))
+                self.assertIsNone(self.claim(number_only, kind))
                 task.refresh_from_db()
                 self.assertEqual(task.status, 'queued')  # it waits: nothing is lost and nothing reads as checked
                 self.assertEqual(self.claim(new, kind)['id'], task.pk)

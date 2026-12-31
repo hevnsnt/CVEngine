@@ -43,8 +43,7 @@ def _answer_queued_task(result, status='done'):
     return fake_sleep
 
 
-from tests.fake_scanner import current_contract  # noqa: E402
-CURRENT_CONTRACT = current_contract()  # what a current Sentinel declares: nuclei work needs 11 or later (the template index), WPScan and SSH work 16
+from tests.fake_scanner import safe_info  # noqa: E402
 
 
 class DispatchBase(TestCase):
@@ -64,7 +63,7 @@ class DispatchBase(TestCase):
         agent = Agent.objects.create(token=token, name='live-sentinel', kind='scanner', status='active',
                                      scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
                                      capabilities=capabilities, last_seen=timezone.now(),
-                                     info={'features': ['credential_filter'], 'contract_version': CURRENT_CONTRACT})  # a current client: it leaves out checks that send credentials and builds its template set from the index
+                                     info=safe_info())  # a current client: it leaves out checks that send credentials and builds its template set from the index
         return agent
 
 

@@ -21,7 +21,7 @@ from cveFeed.models import CVEEntry, CVEMatch, OpenvasOrg, OpenvasProject, Openv
 from dashboard.models import AuditLog, Org, OrgMembership, Project
 from startScan.models import ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
-from tests.fake_scanner import LocalFallback, assert_ran_nowhere_locally, current_contract
+from tests.fake_scanner import LocalFallback, assert_ran_nowhere_locally, safe_info
 from tests.test_route_auth import RouteFixture
 from tests.test_settings import send
 from tests.test_tenancy import client_for
@@ -121,7 +121,7 @@ class Fixture(RouteFixture):
             token, _raw = create_token(user, f'sentinel-token-ov-{Agent.objects.count()}')
             agent = Agent.objects.create(token=token, name=f'gvm-sentinel-{Agent.objects.count()}', kind='scanner', status='active',
                                          scope={'orgs': [], 'projects': [self.project.slug] if scope_project else [], 'hosts': []},
-                                         capabilities=list(capabilities), last_seen=timezone.now(), info={'contract_version': current_contract()})
+                                         capabilities=list(capabilities), last_seen=timezone.now(), info=safe_info())
             if capabilities == ('openvas',) and scope_project:
                 self._sentinel = agent
             return agent
@@ -1135,7 +1135,7 @@ class InternalNetworkTests(Fixture, TestCase):
         token, _raw = create_token(user, f'ov-token-{"-".join(capabilities)}')
         return Agent.objects.create(token=token, name='-'.join(capabilities), kind='scanner', status='active',
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    capabilities=list(capabilities), last_seen=timezone.now(), info={'contract_version': current_contract()},
+                                    capabilities=list(capabilities), last_seen=timezone.now(), info=safe_info(),
                                     network='internal' if 'network:internal' in capabilities else 'external')  # the server grants it, a Sentinel only claims it
 
     def test_the_internal_batch_holds_only_the_declared_internal_targets(self):
@@ -1500,7 +1500,7 @@ class SentinelViewTests(Fixture, TestCase):
     def agent(self, name, capabilities, info=None, status='active', seen=True):
         token, _raw = create_token(self.owner, f'tok-{name}')
         return Agent.objects.create(token=token, name=name, kind='scanner', status=status, scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    capabilities=capabilities, info={'contract_version': current_contract(), **(info or {})}, last_seen=timezone.now() if seen else None)
+                                    capabilities=capabilities, info={**safe_info(), **(info or {})}, last_seen=timezone.now() if seen else None)
 
     def page(self):
         r = client_for(self.root).get('/cve/api/settings/openvas')

@@ -421,7 +421,9 @@ UPDATE_STATUSES = ('idle', 'waiting', 'draining', 'updating', 'done', 'failed')
 # ``secret_read_external`` (a Sentinel that is not the built-in scanner): it reads a stored sign-in through the same single-use read, writes it only to a 0600
 # file in a 0700 temporary directory for the run (deleted afterwards) and masks it in everything it reports. Only such a client is ever sent a sign-in, and
 # only one whose owner allowed external Sentinels for it (``signin_delivery``).
-FEATURES = ('secret_read', 'vantage', 'bbot_keys', 'credential_filter', 'secret_read_external')
+# ``safe_tools`` (any Sentinel): it leaves out what logs in, writes, starts something or can crash a service unless the task carries the owner's switch
+# (``cveFeed.safe_tools``). One that does not say so is given no WPScan, SSH, OpenVAS or UDP work while that is off.
+FEATURES = ('secret_read', 'vantage', 'bbot_keys', 'credential_filter', 'secret_read_external', 'safe_tools')
 
 
 RELEASE_RE = re.compile(r'[0-9]+(\.[0-9]+){1,3}((a|b|rc)[0-9]+)?')  # 1.5.0, 1.5, 1.5.0rc1 (the tag without its v); a dev build or a commit is not a release number

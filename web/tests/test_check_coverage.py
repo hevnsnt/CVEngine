@@ -537,6 +537,7 @@ class FreshnessTests(SimpleTestCase):
 	def test_the_single_host_view_names_what_each_check_was_judged_on(self):
 		host = facts(addresses=[cc.Addr('203.0.113.10'), cc.Addr('203.0.113.11')])
 		ev = cc.Evidence(NOW)
+		ev.too_old[1] = frozenset()  # no check of this project waits for a newer Sentinel (read from the database otherwise)
 		ev.add_ledger('nmap-fast', 1, '203.0.113.10', ago(days=1))
 		rows = {c['id']: c for c in cc.coverage(host, ev, rich=True)['checks']}
 		self.assertEqual([(u['unit'], u['state']) for u in rows['nmap']['units']], [('203.0.113.10', 'done'), ('203.0.113.11', 'due')])
