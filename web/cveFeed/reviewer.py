@@ -343,7 +343,7 @@ def ranked(project_id, valued_only=False):
     (``ai_value``, the order of the proof queue), then the heat (``heat_rank_expr``), the kind (CVE matches first) and the newest. For each kind of
     finding: the ids of the open ones, then their Triage rows by those ids, ``RANK_CHUNK`` at a time, so the database reaches both by index."""
     from django.db.models import IntegerField, Value
-    from cveFeed import ai_value, threat
+    from cveFeed import ai_value
     from cveFeed.models import Triage
     found = []
     for name, ids in _open_ids(project_id, only_matches=valued_only).items():
