@@ -504,6 +504,24 @@ class SentinelAgeTests(Base):
         Agent.objects.filter(pk=new.pk).update(last_seen=timezone.now() - timezone.timedelta(days=1))
         self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
 
+    def test_a_current_sentinel_that_serves_some_hosts_only_does_not_count(self):
+        """It may never take the pass of another host of the project, which would wait for it instead of going to the older one."""
+        self.sentinel('old', 15)
+        some = self.sentinel('some', 16)
+        Agent.objects.filter(pk=some.pk).update(scope={**some.scope, 'hosts': ['www.example.com']})
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+        Agent.objects.filter(pk=some.pk).update(scope=some.scope)
+        self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+
+    def test_signed_in_work_counts_only_a_current_sentinel_that_reads_a_sign_in(self):
+        new = self.sentinel('new', 16)
+        self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))
+        Agent.objects.filter(pk=new.pk).update(info={**new.info, 'features': ['credential_filter', 'secret_read']})
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))  # only the built-in scanner is ever given a sign-in
+        with mock.patch.object(sentinel_broker, 'is_builtin', return_value=True):
+            self.assertTrue(dispatch._knows_reviewed(self.project, 'nuclei_deep', signed_in=True))
+
     def test_a_task_the_release_before_queued_is_ended_and_never_handed_out(self):
         new = self.sentinel('new', 16)
         target = {'targets': ['www.example.com'], 'tags': [], 'severities': SEVERITIES, 'etags': ['dos'], 'template_policy': {'rev': 'all-5', 'read_only': False, 'source': 'index'}}

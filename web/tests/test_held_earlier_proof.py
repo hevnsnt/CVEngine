@@ -124,7 +124,7 @@ class EarlierProofTests(Base):
             job, _state = fix_retest.request(Triage.objects.get(match=m))
         out = fix_retest.run(job.pk)
         self.assertEqual(out['outcome'], fix_retest.NOT_VERIFIED)
-        self.assertIn('is held: it has the device issue a sign-in token', out['reason'])
+        self.assertIn(f'is held: {held_templates.judgments()[f"http/cves/2021/{CVE}.yaml"]["why"]}', out['reason'])
 
     def test_one_closed_on_a_miss_of_a_check_that_is_held_now_opens_again(self):
         """An older release closed it as not reproduced. The host may have moved to another affected version since, and the check cannot say so any more."""
