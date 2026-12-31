@@ -1799,6 +1799,8 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
                      'full_scan_ports': e['ip'].full_scan_ports,
                      # UDP ports nothing answered on (open or filtered): shown as a note, never as a service
                      'udp_unanswered': sorted(p.number for p in e['ip'].ports.all() if p.state == 'open|filtered' and p.protocol == 'udp'),
+                     # an address that accepts connections on every port: ``ports`` holds its real services, the line says so and the raw count stays (cveFeed.port_flood)
+                     **_unproven_ports(e['ip']),
                      # what the last fingerprint pass cut for this address (a port list past its cap, a clipped banner, nmap's time limit), in words (cveFeed.result_cuts)
                      'cut_notes': [result_cuts.words(c) for c in result_cuts.clean(((e['ip'].fingerprint or {}).get('result_cuts') or {}).get('nmap'))],
                      'ports': [
@@ -1871,6 +1873,17 @@ def _attribution_block(sub, ips, shared, host_key):
                                  'webserver': sub.webserver or '', 'cdn_name': sub.cdn_name or '', 'is_cdn': bool(sub.is_cdn),
                                  'imported': bool(sub.is_imported_subdomain), 'discovered': sub.discovered_date, 'addresses': addresses,
                                  'certificates': certs, 'zombie': bool(lifecycle.get('zombie')), 'unresolved': bool(lifecycle.get('unresolved'))})
+
+
+def _unproven_ports(ip):
+    """``{'open_ports_total', 'unproven_ports', 'ports_note'}`` of an address: every TCP port that accepts a connection, how many of them nothing was ever
+    read from (0 for an ordinary address: a quiet port there is listed like any other), and the line that stands for those."""
+    from cveFeed import port_flood
+    from startScan.models import TCP_PROTOCOLS
+    rows = ip.ports.all()
+    services, unproven = port_flood.sort_ports(rows)
+    return {'open_ports_total': sum(p.protocol in TCP_PROTOCOLS for p in services) + len(unproven), 'unproven_ports': len(unproven),
+            'ports_note': port_flood.note_for(rows)}
 
 
 def _port_distro_field(port):

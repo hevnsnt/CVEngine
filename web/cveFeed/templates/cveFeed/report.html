@@ -159,7 +159,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <tbody>{% for h in r.hosts %}<!--cv:row-->
       <tr><td>{% if h.href %}<a class="host" href="{{ h.href }}">{{ h.host_label|default:h.host }}</a>{% else %}{{ h.host_label|default:h.host }}{% endif %}{% if h.alias %}<br><span class="mute small">{{ h.alias }}</span>{% endif %}{% if h.project %}<br><span class="mute small">{{ h.project }}</span>{% endif %}{% if h.technologies %}<br><span class="mute small">{{ h.technologies|join:", " }}</span>{% endif %}</td>
         <td><span class="chip c-{{ h.heat }}">{{ h.heat }}</span></td><td class="num">{{ h.score }}</td><td class="num">{{ h.findings }}</td>
-        <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}<br><span class="mute small">{{ h.addresses }} address{{ h.addresses|pluralize:"es" }}</span></td>
+        <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}{% for note in h.ports_notes %}<br><span class="mute small">{{ note }}</span>{% endfor %}<br><span class="mute small">{{ h.addresses }} address{{ h.addresses|pluralize:"es" }}</span></td>
         <td>{{ h.owner|default:"not set" }}{% if h.criticality and h.criticality != 'unknown' %}<br><span class="mute small">{{ h.criticality }} criticality</span>{% endif %}</td></tr>{% endfor %}
 <!--cv:end-->    </tbody>
   </table><!--cv:finish-->
@@ -362,7 +362,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
   <table class="grid compact">
     <thead><tr><th>Host</th>{% if r.scope_kind == 'org' %}<th>Project</th>{% endif %}<th>Heat</th><th>Open ports</th><th class="num">Findings</th></tr></thead>
     <tbody>{% for h in r.hosts %}<tr><td>{% if h.href %}<a class="host" href="{{ h.href }}">{{ h.host_label|default:h.host }}</a>{% else %}{{ h.host_label|default:h.host }}{% endif %}{% if h.alias %} ({{ h.alias }}){% endif %}</td>{% if r.scope_kind == 'org' %}<td>{{ h.project }}</td>{% endif %}<td>{{ h.heat }}</td>
-      <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}</td><td class="num">{{ h.findings }}</td></tr>{% endfor %}</tbody>
+      <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}{% for note in h.ports_notes %}<br><span class="mute small">{{ note }}</span>{% endfor %}</td><td class="num">{{ h.findings }}</td></tr>{% endfor %}</tbody>
   </table>
   {% else %}<p class="mute">No hosts in the current inventory.</p>{% endif %}{% endif %}
 </section>

@@ -1163,6 +1163,7 @@ def _host_row(h, findings_by_host, detail, everywhere=False):
     row = {'host': clean(h['host'], 200), 'host_label': clean(h.get('host_label') or h['host'], 300), 'alias': clean(h['alias'], ALIAS_MAX), 'heat': h['heat'] if h['heat'] in ('fire', 'smoke', 'ice', 'clean', 'unscanned') else 'unscanned',
            'score': int(h['score'] or 0), 'findings': sum(findings_by_host.get(name, 0) for name in names), 'addresses': len(h['ips']),
            'ports': [f'{n}/{proto}' if proto else str(n) for n, proto in ports][:14], 'port_count': len(ports), 'ports_more': max(0, len(ports) - 14),
+           'ports_notes': list(dict.fromkeys(ip['ports_note'] for ip in h['ips'] if ip.get('ports_note'))),  # an address that accepts everything (cveFeed.port_flood)
            'owner': clean(h['profile'].get('owner'), 80), 'criticality': clean(h['profile'].get('criticality'), 12),
            'technologies': [clean(t, 40) for t in h['technologies'][:6]]}
     if everywhere:

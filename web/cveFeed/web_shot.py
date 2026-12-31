@@ -189,10 +189,9 @@ def web_targets(sub, manual=False, raw=False):
         parts = urlsplit(sub.http_url)
         if parts.scheme in ('http', 'https') and parts.hostname:
             found.add((parts.scheme, parts.port or (443 if parts.scheme == 'https' else 80)))
+    from startScan.models import open_ports
     for ip in sub.ip_addresses.all():
-        for port in ip.ports.all():
-            if (port.state or '') not in ('', 'open') or (port.protocol or '') not in ('', 'tcp'):
-                continue
+        for port in open_ports(ip):
             service, product = (port.service_name or '').lower(), (port.product or '').lower()
             if port.number in KNOWN_WEB_PORTS or service in HTTP_SERVICE_NAMES or service.startswith(('http', 'ssl/http')) or 'http' in product:
                 tls = ('https' in service or 'ssl' in service or KNOWN_WEB_PORTS.get(port.number) == 'https' or (port.extra or {}).get('tunnel') == 'ssl')

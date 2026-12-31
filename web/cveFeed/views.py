@@ -20,7 +20,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET, require_POST
 from rolepermissions.decorators import has_permission_decorator
 
-from cveFeed import feed_notice, snapshot_cache
+from cveFeed import feed_notice, port_flood, snapshot_cache
 from cveFeed.discovery import NUCLEI_SCAN_ACTIVITY_NAMES
 from cveFeed.models import (AgentActivity, AutoFireRun, CVEEntry, CVEMatch, DiscoveryEvent, GeneratedTemplate, HygieneFinding,
                             TlsCertificate)
@@ -1478,6 +1478,7 @@ def node_detail(node_id):
              else ', '.join(ip.address for ip in s.ip_addresses.all())),
             ('Score', s.score),
             ('Open ports', ', '.join(ports)),
+            ('Other open ports', ' '.join(dict.fromkeys(note for ip in s.ip_addresses.all() if (note := port_flood.note_for(ip.ports.all()))))),
             ('HTTP', f'{s.http_status} {s.page_title or ""}'.strip() if s.http_status else ''),
             ('Web server', s.webserver), ('CDN', s.cdn_name if s.is_cdn else ''),
             ('Technologies', ', '.join(t.name for t in s.technologies.all() if t.name)),
@@ -1497,6 +1498,7 @@ def node_detail(node_id):
             ('Hosts', [(h.name, _host_href(h.target_domain.project.slug, h.name)) if h.target_domain_id and h.target_domain.project_id
                        else (h.name, '') for h in shown]),
             ('Open ports', ', '.join(f'{p.number}{"/udp" if p.protocol == "udp" else ""} {p.product}'.strip() for p in open_services(ip))),
+            ('Other open ports', port_flood.note_for(ip.ports.all())),
             ('OS guess', ip.os_guess), ('Reverse pointer', ip.reverse_pointer),
             ('Full port scan', f'{timezone.localtime(ip.full_scanned_at):%Y-%m-%d %H:%M} ({ip.full_scan_ports} open)'
              if ip.full_scanned_at else 'never'),

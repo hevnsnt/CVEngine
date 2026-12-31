@@ -210,6 +210,18 @@ def _save_ports(ports, subdomains, ctx, own_project, own_name, now):
 	# a port another writer stored meanwhile is used instead, and only the time it was seen is written onto it
 	create_ports(new, on_conflict=('last_seen',))
 	_write_changed(Port, dirty)
+	_settle_ports({ip_id for ip_id, _port in new})
+
+
+def _settle_ports(ip_ids):
+	"""Judge the addresses that got new ports again (``cveFeed.port_trim.settle``): a new port that says nothing, on an address that accepts connections on
+	every port, is no service. Only an address with that many ports is read; never fatal to the batch."""
+	from cveFeed import port_trim
+	try:
+		if ip_ids and (judge := port_trim.candidates(ip_ids)):
+			port_trim.settle(judge)
+	except Exception:  # noqa: BLE001 - every reader applies the rule itself until the next port scan settles the address
+		logger.exception('could not settle the ports of %d address(es)', len(ip_ids))
 
 
 def _write_changed(model, dirty):
@@ -338,6 +350,9 @@ def _persist_bbot_http(result, ctx, subdomains):
 			if root or not port.http:
 				if port.pk and port.http != summary:
 					port_dirty.setdefault(port.pk, (port, set()))[1].add('http')
+					if port.state == UNPROVEN:  # it answered: a proven service (cveFeed.port_flood)
+						port.state = 'open'
+						port_dirty[port.pk][1].add('state')
 				port.http = summary
 	create_ports(new_ports, on_conflict=('http',))  # a port another writer stored meanwhile is used instead, and gets the response summary
 	_write_changed(Port, port_dirty)

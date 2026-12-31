@@ -31,7 +31,7 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
     one update of the ports that changed (only the columns that changed) and one update of the ports it closed."""
     from django.db import transaction
 
-    from cveFeed import os_detection
+    from cveFeed import os_detection, port_trim
     from cveFeed.host_inventory import keeps_reported_os
     from startScan.models import TCP_PROTOCOLS
     from startScan.ip_rows import get_or_create_ip
@@ -40,7 +40,7 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
     from_here = os_reliable is None
     if from_here:
         os_reliable = not os_detection.unreliable()
-    hosts = [host for host in inventory if host.get('ip')]
+    hosts, judge = [host for host in inventory if host.get('ip')], []
     with transaction.atomic():
         known = _ips_of([host['ip'] for host in hosts], org_id)
         for host in hosts:
@@ -88,6 +88,13 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
             written, linked = _persist_ports(ip_obj, host, source, now, TCP_PROTOCOLS)
             ports_written += written
             close_unreported_ports(ip_obj, host, ports=linked)
+            if port_trim.unsettled(linked):
+                judge.append(ip_obj.pk)
+    if judge:  # an address that accepts everything has new ports, or one of them is proven now (cveFeed.port_flood)
+        try:
+            port_trim.settle(judge)
+        except DatabaseError:  # the inventory is stored, and every reader applies the rule itself until the next report settles it
+            logger.exception('could not settle the ports of %d address(es)', len(judge))
     return {'ports': ports_written, 'hosts_with_os': hosts_with_os}
 
 
@@ -123,7 +130,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
 
     from django.db import transaction
 
-    from startScan.models import IpAddress, Port
+    from cveFeed.port_flood import proven
+    from startScan.models import UNPROVEN, IpAddress, Port
     from startScan.port_rows import create_port, create_ports, release_ports
     through = IpAddress.ports.through
     linked = [] if getattr(ip_obj, '_created_now', False) else list(ip_obj.ports.order_by('id'))  # the IP's own ports, oldest first, as a lookup by number then id finds them
@@ -212,6 +220,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     changed, columns = [], set()
     for port in linked:
         if port.pk in before:
+            if before[port.pk]['state'] == UNPROVEN and port.state == 'open' and not proven(port):
+                port.state = UNPROVEN  # still open and still silent: nothing was learned, so nothing is written
             diff = {f for f in _PORT_FIELDS if getattr(port, f) != before[port.pk][f]}
             if diff:
                 changed.append(port)
@@ -357,16 +367,17 @@ def close_unreported_ports(ip_obj, host, ports=None):
     came back), and only for TCP ports inside the set the run probed, so a top-1000 run never closes 8443 it did not try and a
     silent or unreachable host (everything "filtered") does not wipe what was open last time. ``ports``: the IP's ports when the caller
     holds them already (else they are read). Returns the ports closed."""
-    from startScan.models import Port
+    from startScan.models import LISTENING_STATES, Port
     scanned = host.get('scanned')
-    if not scanned or host.get('timedout'):  # a host the scanner gave up on was not probed to the end: what it did not list is not closed
+    # a host the scanner gave up on was not probed to the end, and a list cut to its lowest ports leaves open ones out: what is not listed is not closed
+    if not scanned or host.get('timedout') or host.get('port_list_truncated'):
         return 0
     reported = {rec['number'] for rec in host.get('ports', []) if rec.get('number')}
     answered = any(rec.get('state') == 'open' for rec in host.get('ports', [])) or 'closed' in (host.get('extraports') or ())
     if host.get('status', 'up') != 'up' or not answered:
         return 0
     closing = [port for port in (ip_obj.ports.all() if ports is None else ports)
-               if port.number in scanned and port.number not in reported and port.protocol in ('', 'tcp') and port.state in ('', 'open')]
+               if port.number in scanned and port.number not in reported and port.protocol in ('', 'tcp') and port.state in LISTENING_STATES]
     if closing:
         Port.objects.filter(pk__in=[port.pk for port in closing]).update(state='closed')
         for port in closing:

@@ -39,11 +39,11 @@ def _plural(n, word):
 
 
 def known_open_ports(ips, org_id=None):
-    """``{ip: [ports]}`` the organization's inventory already holds as open for these addresses."""
-    from startScan.models import IpAddress
+    """``{ip: [ports]}`` the organization's inventory already holds as open for these addresses, proven services or not (``port_flood``)."""
+    from startScan.models import LISTENING_STATES, IpAddress
     out = {}
     for ip in IpAddress.objects.filter(address__in=list(ips), org_id=org_id).prefetch_related('ports'):
-        out[ip.address] = sorted({p.number for p in ip.ports.all() if p.state in ('', 'open') and p.protocol in ('', 'tcp')})
+        out[ip.address] = sorted({p.number for p in ip.ports.all() if p.state in LISTENING_STATES and p.protocol in ('', 'tcp')})
     return out
 
 

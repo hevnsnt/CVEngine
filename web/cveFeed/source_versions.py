@@ -1067,8 +1067,8 @@ def first_party(sub):
             cpes.add(parsed[1])
     for ip in sub.ip_addresses.all():
         for port in ip.ports.all():
-            if (port.source or '') == 'bbot' and not port.product:
-                continue  # an open port bbot reported (Shodan's InternetDB among its sources) is not a scan of the service
+            if port.state == 'unproven' or (port.source or '') == 'bbot' and not port.product:
+                continue  # a port nothing was read from (cveFeed.port_flood), or an open port bbot reported (Shodan's InternetDB among its sources) is not a scan of the service
             token = _norm(port.product or '')
             tokens.add(token)
             extra = port.extra if isinstance(port.extra, dict) else {}

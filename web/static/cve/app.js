@@ -11,6 +11,7 @@ import { attachRowMenu } from "/staticfiles/cve/rowmenu.js";
 import { fold, glance } from "/staticfiles/cve/finding-glance.js";
 import { fmtDateTime, fmtDay, fmtTime, zoneLabel } from "/staticfiles/cve/prefs.js";
 import { isNewSince, newTag, newToggle, sinceLastVisit } from "/staticfiles/cve/seen.js";
+import { serviceCount, unprovenLine } from "/staticfiles/cve/ports-logic.js";
 import { featureLine } from "/staticfiles/cve/service-features-logic.js";
 import { tldrcveConditions, tldrcveCredit, tldrcveFixed, tldrcveRows, tldrcveSummary } from "/staticfiles/cve/tldrcve-logic.js";
 import {
@@ -1100,7 +1101,8 @@ const surfaceCard = (h, openServices) => {
     [ip.os, ip.country, ip.is_cdn ? "CDN" : ""].filter(Boolean).forEach((t) => top.append(el("span", "chip", t)));
     row.append(top);
     const chips = el("div", "surface-ports");
-    if (!ip.ports.length) chips.append(el("span", "note", "No open ports recorded"));
+    const unproven = unprovenLine(ip);
+    if (!ip.ports.length && !unproven) chips.append(el("span", "note", "No open ports recorded"));
     ip.ports.forEach((p) => {
       const b = el("button", "svc-chip", null, { type: "button", title: "Open in Services" });
       b.append(el("b", "", p.protocol === "udp" ? `${p.number}/udp` : String(p.number)), el("span", "", [p.product || p.service, p.version].filter(Boolean).join(" ") || p.protocol || "tcp"));
@@ -1108,6 +1110,7 @@ const surfaceCard = (h, openServices) => {
       chips.append(b);
     });
     row.append(chips);
+    if (unproven) row.append(el("div", "note", unproven));
     box.append(row);
   });
   return box;
@@ -4086,7 +4089,7 @@ const pages = {
         h.labels.forEach((l) => chips.append(el("span", "chip", l.label, l.detail ? { title: l.detail } : {})));
         hdr.append(chips);
       }
-      const openPorts = h.ips.reduce((n, ip) => n + ip.ports.length, 0);
+      const openPorts = serviceCount(h);
       const stats = el("div", "tiles");
       stats.style.margin = "14px 0 0";
       stats.append(
@@ -4197,7 +4200,7 @@ const pages = {
         );
         S.services.append(el("p", "note", "Not added as targets: they may be out of scope."));
       }
-      const portTotal = h.ips.reduce((n, ip) => n + ip.ports.length, 0);
+      const portTotal = serviceCount(h);
       S.services.append(el("h3", "sec", `Services (${portTotal})`));
       if (!h.ips.length) S.services.append(el("p", "note", "No IP addresses resolved yet."));
       h.ips.forEach((ip) => {
@@ -4213,6 +4216,8 @@ const pages = {
         S.services.append(el("div", "note", `full port scan: ${fullScanAgo(ip.full_scanned_at)}${ip.full_scanned_at ? ` (${ip.full_scan_ports} open)` : ""}`));
         if ((ip.udp_unanswered || []).length)
           S.services.append(el("div", "note", `UDP ${ip.udp_unanswered.join(", ")}: no answer (open or filtered, not counted as open)`));
+        const unproven = unprovenLine(ip);
+        if (unproven) S.services.append(el("div", "note", unproven));
         (ip.cut_notes || []).forEach((note) => S.services.append(el("div", "note", `The scanner cut its report for this address: ${note}`)));
         ip.ports.forEach((p) => {
           const card = el("div", "svc");

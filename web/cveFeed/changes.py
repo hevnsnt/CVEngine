@@ -28,6 +28,7 @@ def host_state(sub):
     """The snapshot of one prefetched Subdomain (``ip_addresses__ports``, ``technologies``):
     ``{"ips": {ip: {"ports": {"443/tcp": {service, product, version}}}}, "techs": [...], "http": {status, title}}``.
     Only open ports count, and only addresses a scanner may touch."""
+    from cveFeed.port_flood import sort_ports
     from targetApp.target_types import is_scannable_ip
     ips, project = {}, None
     for ip in sub.ip_addresses.all():
@@ -39,9 +40,10 @@ def host_state(sub):
             if not project or not is_scannable_ip(address, project=project):  # a tailnet device of this host's own project
                 continue
         ports = ips.setdefault(address, {'ports': {}})['ports']
-        for port in ip.ports.all():
-            if (port.state or '') not in ('', 'open'):
-                continue
+        services, unproven = sort_ports(ip.ports.all())
+        if unproven:
+            ips[address]['accepts_all'] = True  # the ports nothing was read from are not in the snapshot (cveFeed.port_flood)
+        for port in services:
             ports[f'{port.number}/{port.protocol or "tcp"}'] = {
                 'service': port.service_name or '', 'product': port.product or '', 'version': port.version or ''}
     state = {'ips': ips, 'techs': sorted({t.name for t in sub.technologies.all() if t.name})}
@@ -93,6 +95,8 @@ def diff_states(before, after):
         for key in sorted(set(a_ports) - set(b_ports), key=lambda k: (_port_number(k) or 0, k)):
             out.append(('port_opened', ip, _port_number(key), None, {'port': key, **a_ports[key]}))
         for key in sorted(set(b_ports) - set(a_ports), key=lambda k: (_port_number(k) or 0, k)):
+            if (a_ips.get(ip) or {}).get('accepts_all') and key.endswith('/tcp') and not b_ports[key].get('product'):
+                continue  # still accepts connections, like every port of the address: found not to be a service, not closed
             out.append(('port_closed', ip, _port_number(key), {'port': key, **b_ports[key]}, None))
         for key in sorted(set(a_ports) & set(b_ports), key=lambda k: (_port_number(k) or 0, k)):
             was, now = b_ports[key], a_ports[key]

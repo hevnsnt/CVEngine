@@ -288,11 +288,11 @@ def _responders(ip_ids, rows=()):
     from django.db.models import Count, Q
 
     from cveFeed.port_flood import THRESHOLD
-    from startScan.models import OPEN_PORT_STATES, TCP_PROTOCOLS, IpAddress
+    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress
     out = {}
     if ip_ids:
         crowded = (IpAddress.objects.filter(pk__in=sorted(ip_ids))
-                   .annotate(n=Count('ports', filter=Q(ports__state__in=OPEN_PORT_STATES, ports__protocol__in=TCP_PROTOCOLS))).filter(n__gte=THRESHOLD))
+                   .annotate(n=Count('ports', filter=Q(ports__state__in=LISTENING_STATES, ports__protocol__in=TCP_PROTOCOLS))).filter(n__gte=THRESHOLD))
         out = {address: f'flood:{n}' for address, n in crowded.values_list('address', 'n')}
         for address in _accepting_everything(ip_ids) - set(out):
             out[address] = 'flood:many'
@@ -316,10 +316,10 @@ def _accepting_everything(ip_ids):
     product for: the control ports that show the address accepts a connection on any port."""
     from django.db.models import Count, Q
 
-    from startScan.models import OPEN_PORT_STATES, TCP_PROTOCOLS, IpAddress
+    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress
     if not ip_ids:
         return set()
-    silent = Q(ports__state__in=OPEN_PORT_STATES, ports__protocol__in=TCP_PROTOCOLS, ports__banner='', ports__product='')
+    silent = Q(ports__state__in=LISTENING_STATES, ports__protocol__in=TCP_PROTOCOLS, ports__banner='', ports__product='')
     rows = IpAddress.objects.filter(pk__in=ip_ids).annotate(silent=Count('ports', filter=silent)).filter(silent__gte=ACCEPT_ALL_PORTS)
     return set(rows.values_list('address', flat=True))
 
