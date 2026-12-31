@@ -458,7 +458,12 @@ class NucleiTargetedServedTests(StageBase, NoScannerBase):
         vuln = Vulnerability.objects.get(scan_history=self.scan)
         self.assertEqual((vuln.name, vuln.severity), ('Tech detect', 0))
         self.assertTrue(ServiceRun.objects.filter(service__startswith='nuclei', status='done').exists())
-        self.assertIn('wordpress', {tag.lower() for tag in fake.served[0]['target']['tags']})
+        # held templates carry the tag wordpress, so a scanner that cannot be told what to leave out gets the other tags of the WordPress templates
+        from cvengine_scanner import template_index
+        aimed = {tag for entry in template_index.approved(True, True).values() if 'wordpress' in (entry.get('tags') or ()) for tag in entry['tags']}
+        sent = {tag.lower() for tag in fake.served[0]['target']['tags']}
+        self.assertTrue(sent & aimed)
+        self.assertNotIn('wordpress', sent)
 
     def test_with_the_scanner_offline_the_pass_waits_and_the_targets_stay_due(self):
         self.arm('nuclei_targeted')
