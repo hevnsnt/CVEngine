@@ -7,7 +7,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from cveFeed import host_context, port_inventory, probes, triage, validation, validation_plan
+from cveFeed import host_context, port_inventory, probes, template_proof, triage, validation, validation_plan
 from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation, RouteAuth, Triage
 from startScan.models import IpAddress, Subdomain, Technology, Waf
 from tests.fake_scanner import FakeScanner, LocalFallback, assert_ran_nowhere_locally
@@ -253,12 +253,22 @@ class ClosureGroundsTests(ContextFixture, TestCase):
         self.observe('identity', 'nginx', variant='nginx', confidence=0.4)
         self.assertEqual(probes.lookalike_conflict(self.fresh(), self.match), '')
 
-    def test_a_template_hit_still_floors_the_finding_whatever_the_grounds(self):
+    def hit(self, template_id):
+        """A template hit on the address the host has now, its answer kept, on a host whose web fingerprint names Cloudflare."""
         self.sub.waf.add(Waf.objects.create(name='Cloudflare'))
-        CVEMatch.objects.filter(pk=self.match.pk).update(template_result='vulnerable')
+        CVEMatch.objects.filter(pk=self.match.pk).update(template_result='vulnerable', template_id=template_id, template_address=self.sub.ip_addresses.first().address,
+                                                         evidence={'result': 'what the host answered'})
         self.match.refresh_from_db()
-        row = self.judge()
+        return self.judge()
+
+    def test_a_template_hit_still_floors_the_finding_whatever_the_grounds(self):
+        row = self.hit('CVE-2021-41773')  # a template that is judged to show the flaw (cveFeed.template_proof)
         self.assertEqual(row.classification, 'confirmed')
+
+    def test_a_hit_of_a_template_nobody_judged_floors_it_at_likely(self):
+        row = self.hit(next(i for i in template_proof.unread_ids() if i.startswith('CVE-')))
+        self.assertEqual(row.classification, 'likely')
+        self.assertIn('a nuclei template check matched this host, and its answer is not known to show the flaw', row.hard_evidence)
 
     def test_a_new_probe_result_re_asks_without_erasing_the_record(self):
         row = self.judge()
