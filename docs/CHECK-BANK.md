@@ -165,8 +165,8 @@ template, its verdict no longer counts. In nuclei-templates v10.5.4:
 | Verdict | Templates | Runs by itself |
 | --- | --- | --- |
 | Changes something, or can crash the service | 166 | No |
-| Unsure | 132 | No |
-| Changes nothing | 879 | Yes |
+| Unsure | 133 | No |
+| Changes nothing | 878 | Yes |
 | Not judged yet, and can do more than read | 4,682 | No |
 | Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 8,775 | Yes |
 
@@ -432,6 +432,7 @@ and one that looks harmless and is not may remain. Of the templates that are not
 | CVE-2026-48907 | It uploads a PHP file to the site. |
 | CVE-2026-48939 | It uploads a file to the site. |
 | CVE-2026-50751 | It opens a VPN negotiation with a forged certificate, which can open a session. Not certain, so it is held. |
+| CVE-2026-52881 | It sends settings to a step of the installer, which may store them. Not certain, so it is held. |
 | CVE-2026-55450 | It uploads a file with a name that is too long. Not certain, so it is held. |
 | CVE-2026-56290 | It uploads a file to the site. |
 | CVE-2026-56291 | It uploads a file to the site. |
@@ -490,8 +491,8 @@ Web templates each pass selects in nuclei-templates v10.5.4 with the settings as
 
 | Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
 | --- | --- | --- | --- |
-| Weekly and signed in | 12,248 (543 known exploited) | 9,325 (362) | 6,309 (129) |
-| Targeted, high and critical | 4,724 (503) | 2,602 (330) | 1,533 (111) |
+| Weekly and signed in | 12,248 (543 known exploited) | 9,324 (362) | 6,307 (129) |
+| Targeted, high and critical | 4,724 (503) | 2,602 (330) | 1,532 (111) |
 | Check of one CVE, built-in scanner, known exploited | 544 | 363 | does not apply |
 
 Ports that are not web get no such template, and go in tasks of their own with the tags that were asked for. The templates are read from this server's template
