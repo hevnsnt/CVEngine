@@ -194,9 +194,9 @@ class SentinelTask(models.Model):
 
 class ScannerWork(models.Model):
     """When a scanner last finished one unit of work (``agentapi.once_a_day``): an address, a port, a target or a site, scanned in one particular way. ``key`` is
-    the hash of owner, kind, scope and unit; ``kind`` and ``unit`` are kept to read. ``task`` is the last task that finished it (its stored result answers the
+    ``owner|kind|scope|unit``; ``kind`` and ``unit`` (cut at 255) are kept to read. ``task`` is the last task that finished it (its stored result answers the
     same automatic work for a day), ``open_task`` the one doing it now, ``retry_at`` when work nobody finished may be sent again."""
-    key = models.CharField(max_length=40, unique=True)
+    key = models.CharField(max_length=1000, unique=True)
     kind = models.CharField(max_length=20)
     unit = models.CharField(max_length=255)
     task = models.ForeignKey(SentinelTask, on_delete=models.CASCADE, null=True, blank=True, related_name='+')

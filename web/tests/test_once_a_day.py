@@ -255,6 +255,12 @@ class GuardTests(Base):
         self.assertEqual(len(done), 3)
 
 
+    def test_a_unit_too_long_to_keep_is_sent_and_not_remembered(self):
+        from agentapi import once_a_day
+        made = once_a_day.plan(self.project, 'wpscan', {'url': 'https://www.example.com/' + 'a' * 1200})
+        self.assertEqual((made.nothing_to_send, made.rows), (False, []))
+
+
 class AssessmentTests(Base):
     def host(self, name='h1'):
         sub = Subdomain.objects.create(target_domain=self.domain, name=f'{name}.example.com', scan_history=self.scan())

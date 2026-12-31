@@ -16,7 +16,7 @@ class Migration(migrations.Migration):
             name='ScannerWork',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('key', models.CharField(max_length=40, unique=True)),
+                ('key', models.CharField(max_length=1000, unique=True)),
                 ('kind', models.CharField(max_length=20)),
                 ('unit', models.CharField(max_length=255)),
                 ('finished_at', models.DateTimeField(blank=True, null=True)),

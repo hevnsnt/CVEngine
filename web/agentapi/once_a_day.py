@@ -128,8 +128,11 @@ def owner_of(project, kind, internal=False):
     return f"p{getattr(project, 'pk', project)}{'i' if internal else ''}"  # the same internal address in two projects may be two machines
 
 
+MAX_KEY = 1000  # ``ScannerWork.key``; a unit is a host name, an address or a site's root, far below it
+
+
 def _key(owner, kind, scope, unit):
-    return hashlib.sha256(f'{owner}|{kind}|{scope}|{unit}'.encode()).hexdigest()[:40]
+    return f'{owner}|{kind}|{scope}|{unit}'
 
 
 # --- the decision ----------------------------------------------------------------------------------------------------------------------------
@@ -168,6 +171,8 @@ def _decide(out, project, units, by_person, internal, secret_ref):
     kind, now = out.kind, timezone.now()
     owner, scope = owner_of(project, kind, internal), scope_of(kind, out.target, secret_ref)
     keyed = [(_key(owner, kind, scope, unit), unit, item) for unit, item in units]
+    if any(len(key) > MAX_KEY for key, _unit, _item in keyed):
+        return  # cannot be kept: the task is sent and not remembered
     out.rows = [(key, unit) for key, unit, _item in keyed]
     if by_person:
         return

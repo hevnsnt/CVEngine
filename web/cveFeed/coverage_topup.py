@@ -420,8 +420,8 @@ def assess_due(now=None):
             except (ValueError, RuntimeError) as exc:
                 logger.info('could not queue the due hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
                 continue
-            for sub, why in skipped:
-                logger.info('could not queue the due host %s of project %s: %s', sub.pk, project.pk, why)
+            if skipped:
+                logger.info('project %s: the due hosts %s were not queued', project.pk, [sub.pk for sub, _why in skipped])
             if jobs:
                 out['refreshed'] += len(jobs)
                 budget -= 1

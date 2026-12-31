@@ -56,8 +56,7 @@ def _fold_of(message, status, detail):
 
 
 def _cache_key(project_id, kind, key):
-    import hashlib
-    return 'cve:activity:fold:' + hashlib.sha256(f'{project_id}|{kind}|{key}'.encode()).hexdigest()[:32]
+    return f'cve:activity:fold:{project_id}:{kind}:{key[:80]}'
 
 
 def _open_fold(project_id, kind, key):
