@@ -10,6 +10,7 @@ from django.utils import timezone
 from agentapi import mcp, secrets_api
 from agentapi.auth import create_token
 from agentapi.services import ApiError, Ctx, search_hosts
+from cveFeed import secret_rules
 from cveFeed import secrets_inventory as inv
 from cveFeed.models import SecretFinding
 from dashboard.models import AuditLog, Org, OrgMembership, Project, ProjectMembership
@@ -131,5 +132,6 @@ class RulesApiTests(Base):
         token, _raw = create_token(admin, 'sentinel', scope='sentinel')
         with mock.patch('agentapi.sentinel_broker._sentinel_agent'):
             answer = secrets_api.rules_bundle_response(Ctx(user=admin, token=token))
-        self.assertEqual(answer.content.decode(), good)
+        self.assertEqual(answer.content.decode(), secret_rules.merged(good))
+        self.assertEqual(out['builtin_rule_ids'], [rule['id'] for rule in secret_rules.BUILTIN_RULES])
         self.assertEqual(answer['ETag'], f'"{out["bundle_sha256"]}"')

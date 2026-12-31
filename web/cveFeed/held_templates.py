@@ -10,7 +10,8 @@ pinned release (``state``):
   lists it with its sha256 (made by ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or
   it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict, and a GET can change
   something too. So one that sends a query, a body, a cookie or a header of its own waits until it is read (``data/template_unread.json``, made by the same
-  script), except in the folders that look for a page or a product (``DETECTION``).
+  script). One that tries a key or a token with the company that issued it waits as well, whatever was read: the
+  secrets scan already checks a found key with its provider, with a pace and a log and never for a bug bounty project (docs/SECRETS.md), and a template has none of the three.
 * Every other template is NOT JUDGED YET and held: it waits to be read, sends another method, runs code, speaks a raw protocol, or is new in a release that was
   not looked at.
 * A template that signs in on a host, with a vendor's password, a built-in account or a made-up name and password, is held whatever its verdict
@@ -43,7 +44,8 @@ LOGIN = 'signs in'  # it changes nothing, but it tries to sign in
 LOGIN_TEXT = f'the owner of this server has not allowed it ({safe_tools.TEMPLATE_LOGINS} is off)'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
 UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
-DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/')  # they look for a page or a product
+KEY_WHY = 'it tries a key or a token with the company that issued it, outside the limits and the log of the secrets scan'
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/')  # they look for a page or a product: under a release the list is not about, these run
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
 
@@ -166,9 +168,14 @@ def _waits_to_be_read(path):
     """Whether the template at ``path`` only names reads and still waits to be read. The list is about one release: under another one nobody can say which
     templates send something of their own, so each of them waits, except those in the folders that look for a page or a product."""
     from cvengine_scanner import template_index
-    if template_index.release() != _unread()['nuclei_templates']:
-        return path.startswith(('http/', 'javascript/')) and not path.startswith(DETECTION)
-    return path in _unread()['templates']
+    if path in _unread()['templates'] or template_index.release() == _unread()['nuclei_templates']:
+        return path in _unread()['templates']
+    return path.startswith(('http/', 'javascript/')) and not path.startswith(DETECTION)
+
+
+def _tries_a_key(path):
+    """Whether the template sends a key or a token to the company it belongs to, which only the secrets scan does (docs/SECRETS.md)."""
+    return _unread()['templates'].get(path, ())[2:] == ['key']
 
 
 def _listed_for_services(entry):
@@ -191,7 +198,7 @@ def state(relative):
         if _listed_for_services(entry):
             return NOT_READ, ''
         if _reads(relative, entry):
-            return (UNJUDGED, UNREAD_WHY) if _waits_to_be_read(relative) else (NOT_READ, '')
+            return (UNJUDGED, KEY_WHY if _tries_a_key(relative) else UNREAD_WHY) if _waits_to_be_read(relative) else (NOT_READ, '')
     return UNJUDGED, UNJUDGED_WHY  # also one that was held and whose new text was not read
 
 
