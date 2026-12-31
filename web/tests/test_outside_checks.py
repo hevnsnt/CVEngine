@@ -162,6 +162,14 @@ class DecideTests(Base):
             self.assertIn('upload', found['summary'])
             self.assertIn('applinks', found['check']['command'])
 
+    def test_every_known_exploited_flaw_of_the_measured_products_has_an_answer(self):
+        for cve_id, product, command in (('CVE-2026-145705', 'Windows HTTP.sys', 'ver'), ('CVE-2025-53521', 'BIGIP', 'tmsh show sys version'),
+                                         ('CVE-2026-142748', '.NET Framework', 'Get-HotFix')):
+            found = self.decide(self.entry(cve_id, product, '', None, evidence={'windows_patch_unknown': True} if command == 'ver' else {}), ('', 'no template covers this CVE'))
+            self.assertEqual(found['state'], proof.NOT_FROM_OUTSIDE, cve_id)
+            self.assertIn(command, found['check']['command'])
+            self.assertIn(BANK[cve_id]['why'], found['summary'])
+
     def test_a_check_that_waits_for_the_setting_says_so(self):
         match = self.entry('CVE-2021-41773', 'Apache httpd', '2.4.49', True)
         self.assertEqual(proof.store_bank_drafts(), 1)

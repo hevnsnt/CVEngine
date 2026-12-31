@@ -102,12 +102,14 @@
     {"cve": "CVE-2019-0211", "product": "httpd", "why": "The flaw is reached by code that already runs on the host.", "fixed": {"2.4": "2.4.39"}, "fixtures": {"vulnerable": "2.4.38", "fixed": "2.4.39"}},
     {"cve": "CVE-2021-41773", "product": "httpd", "template": "cve-2021-41773-bank", "why": "Its installed check also sends a POST that runs a command.", "only": ["2.4.49"], "fixtures": {"vulnerable": "2.4.49", "fixed": "2.4.51"}},
     {"cve": "CVE-2021-42013", "product": "httpd", "template": "cve-2021-42013-bank", "why": "Its installed check also sends a POST that runs a command.", "only": ["2.4.49", "2.4.50"], "fixtures": {"vulnerable": "2.4.50", "fixed": "2.4.51"}},
+    {"cve": "CVE-2021-40438", "product": "httpd", "why": "Only a request that makes the server send a request to another host shows the flaw.", "fixed": {"2.4": "2.4.49"}, "fixtures": {"vulnerable": "2.4.48", "fixed": "2.4.49"}},
     {"cve": "CVE-2024-38474", "product": "httpd", "why": "The flaw depends on the rewrite rules of the site, which no answer shows.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
     {"cve": "CVE-2024-38475", "product": "httpd", "why": "The flaw depends on the rewrite rules of the site. The installed check knows the rules of one appliance only.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
 
     {"cve": "CVE-2019-3396", "product": "confluence", "why": "Only a POST that renders a macro shows the flaw.", "fixed": {"6.6": "6.6.12", "6.12": "6.12.3", "6.13": "6.13.3", "6.14": "6.14.2"}, "fixtures": {"vulnerable": "6.14.1", "fixed": "6.14.2"}},
     {"cve": "CVE-2019-3398", "product": "confluence", "why": "Only an upload after sign-in shows the flaw.", "fixed": {"6.6": "6.6.13", "6.12": "6.12.4", "6.13": "6.13.4", "6.14": "6.14.3", "6.15": "6.15.2"}, "fixtures": {"vulnerable": "6.15.1", "fixed": "6.15.2"}},
     {"cve": "CVE-2021-26084", "product": "confluence", "why": "Only a POST whose expression the server runs shows the flaw.", "fixed": {"6.13": "6.13.23", "7.4": "7.4.11", "7.11": "7.11.6", "7.12": "7.12.5"}, "fixtures": {"vulnerable": "7.12.4", "fixed": "7.12.5"}},
+    {"cve": "CVE-2026-21589", "product": "confluence", "installed": true, "why": "The installed read-only check asks for a protected file.", "fixed": {"9.2": "9.2.26", "10.2": "10.2.19"}, "fixtures": {"vulnerable": "10.2.18", "fixed": "10.2.19"}},
     {"cve": "CVE-2021-26085", "product": "confluence", "installed": true, "why": "The installed read-only check asks for a protected file.", "fixed": {"7.4": "7.4.10", "7.12": "7.12.3"}, "fixtures": {"vulnerable": "7.12.2", "fixed": "7.12.3"}},
     {"cve": "CVE-2022-26134", "product": "confluence", "why": "Only an expression in the address that the server runs shows the flaw, and running it is not a read.", "fixed": {"7.4": "7.4.17", "7.13": "7.13.7", "7.14": "7.14.3", "7.15": "7.15.2", "7.16": "7.16.4", "7.17": "7.17.4", "7.18": "7.18.1"}, "fixtures": {"vulnerable": "7.18.0", "fixed": "7.18.1"}},
     {"cve": "CVE-2022-26138", "product": "confluence", "read": "", "no_build": "The flaw is in the Questions for Confluence app, and Confluence does not state the version of an app without sign-in.", "why": "Only a sign-in with the app's built-in password shows the flaw, and a check never signs in.", "on_host": {"command": "", "text": "In Confluence administration, look for a user named disabledsystemuser and for the version of the Questions for Confluence app."}},
@@ -123,6 +125,9 @@
     {"cve": "CVE-2026-142748", "product": "dotnet", "why": "Only code that the server compiles shows the flaw."},
 
     {"cve": "CVE-2015-1635", "product": "httpsys", "installed": true, "why": "The installed read-only check sends one Range header and reads the answer."},
+    {"cve": "CVE-2026-145705", "product": "httpsys", "why": "Only a request that returns memory of the server shows the flaw, and it can stop Windows."},
+    {"cve": "CVE-2026-105519", "product": "httpsys", "label": "Microsoft IIS", "why": "Only a request that opens a page the site protects shows the flaw, and which page that is differs per site."},
+    {"cve": "CVE-2017-7269", "product": "httpsys", "label": "Microsoft IIS", "why": "Only a header that overflows a buffer shows the flaw. The installed check shows IIS 6.0 with WebDAV on, not whether the update is missing."},
     {"cve": "CVE-2021-31166", "product": "httpsys", "why": "Only a header that crashes Windows shows the flaw."},
 
     {"cve": "CVE-2026-123158", "product": "openssh", "why": "Only a sign-in with a long password shows the flaw, and a check never signs in.", "fixed": {"10.6": "10.6p2"}, "not_on": ["ubuntu", "debian", "rhel", "centos", "rocky", "alma", "amzn", "suse", "freebsd"], "not_on_why": "The flaw needs an OpenSSH built with musl", "fixtures": {"vulnerable": "9.9p2", "fixed": "10.6p2"}},

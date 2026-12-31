@@ -128,7 +128,7 @@ that release counts it as invalid and goes on, and imports the detection records
 
 The published bank holds what a model wrote about each CVE. For the internet-facing products of the CISA KEV list, cvENGINE also ships what an answer
 that changes nothing can say (`web/cveFeed/data/outside_checks.json`, read by `cveFeed/outside_checks.py`). It covers BIG-IP, Tomcat, Apache HTTP
-Server, Confluence, .NET Framework, HTTP.sys, OpenSSH, nginx, Exchange, NetScaler, PAN-OS, FortiOS, FortiWeb, Ivanti Connect Secure and vCenter.
+Server, Confluence, .NET Framework, HTTP.sys, IIS, OpenSSH, nginx, Exchange, NetScaler, PAN-OS, FortiOS, FortiWeb, Ivanti Connect Secure and vCenter.
 `proof.decide` reads it for every match of these CVEs. An entry says:
 
 * **What can rule a host out.** `read` names a read cvENGINE already makes (an error page, a manifest, the build time in a static file). `fixed`

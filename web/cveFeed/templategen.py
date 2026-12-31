@@ -630,6 +630,64 @@ def _template_evidence(text):
     return VERSION_EVIDENCE
 
 
+# what upstream tags a template that decides by the version it reads and never asks for the flaw
+VERSION_TAGS = frozenset({"passive", "vd", "version-detect"})
+# installed templates without that tag that show a version and a feature which a patched host shows too: IIS 6.0 with WebDAV on
+_SHOWS_NO_FLAW = frozenset({"CVE-2017-7269"})
+_PLAIN_QUERY_PATH = re.compile(r"^(?:\{\{(?:BaseURL|RootURL)\}\})?(?:/[A-Za-z0-9_.~+-]*)*(?:\?[A-Za-z0-9_.=&-]*)?$")
+
+
+def installed_version_only(path):
+    """Whether the installed template at ``path`` (a ``validation.resolve_template`` path) is one upstream itself tags as a version check. Read from the
+    template index: no text is on this server."""
+    from cvengine_scanner import template_index
+    relative = installed_relative(path)
+    entry = template_index.entry_for(relative) if relative is not None else None
+    return bool(entry and (VERSION_TAGS & set(entry.get("tags") or []) or entry.get("id") in _SHOWS_NO_FLAW))
+
+
+def installed_evidence(text):
+    """``template_evidence`` for an installed template, which was not written under this product's rules. VERSION_EVIDENCE also when upstream tags it as a
+    version check (``VERSION_TAGS``), or when it cannot match without a ``compare_versions`` and only reads plain paths: what it adds to the version
+    names the product, and a version in range is never proof. A path with an escape, a header or a body can show the flaw, so it stays behaviour."""
+    if template_evidence(text) == VERSION_EVIDENCE:
+        return VERSION_EVIDENCE
+    try:
+        doc = load_template(text)
+        tags = (doc.get("info") or {}).get("tags") or ""
+        if doc.get("id") in _SHOWS_NO_FLAW or VERSION_TAGS & {t.strip().lower() for t in (tags if isinstance(tags, list) else str(tags).split(","))}:
+            return VERSION_EVIDENCE
+        blocks = doc.get("http") or doc.get("requests") or []
+        if blocks and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks)):
+            return VERSION_EVIDENCE
+    except Exception:  # noqa: BLE001 - a field of an unexpected shape: never downgrade
+        logger.debug("could not read an installed template", exc_info=True)
+    return BEHAVIOR_EVIDENCE
+
+
+def _needs_version(block):
+    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version."""
+    if str(block.get("method", "GET")).upper() not in ("GET", "HEAD") or block.get("headers") or block.get("body"):
+        return False
+    sent = [str(p) for p in block.get("path") or []]
+    for raw in block.get("raw") or []:
+        lines = [x for x in str(raw).replace("\r\n", "\n").strip().split("\n") if x.strip()]
+        first = lines[0].split()
+        if len(first) != 3 or first[0] not in ("GET", "HEAD") or not all(_plain_header(*x.split(":", 1)) for x in lines[1:]):
+            return False
+        sent.append(first[1])
+    if not sent or not all(_PLAIN_QUERY_PATH.match(p.strip()) and ".." not in p for p in sent):
+        return False
+
+    def compares(matcher):
+        exprs = [str(e) for e in matcher.get("dsl") or []]
+        held = ["compare_versions(" in e and "||" not in _COMPARE.sub("", e) for e in exprs]
+        every = str(matcher.get("condition", "or")).lower() == "and"
+        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held))
+    needed = [compares(m) for m in block.get("matchers") or []]
+    return bool(needed) and (any(needed) if str(block.get("matchers-condition", "or")).lower() == "and" else all(needed))
+
+
 def approved_text(path):
     """The text of the approved template at ``path`` (``validation.approved_template``), or '' when it cannot be read or is not approved."""
     try:
@@ -936,7 +994,7 @@ def _run_on_scanner(path, hosts, project):
             return _not_tested(hosts, problem)
         outcomes = sentinel_dispatch.try_template_test(text, hosts, project)
     try:
-        static = template_evidence(text) if text else BEHAVIOR_EVIDENCE
+        static = (installed_evidence(text) if relative is not None else template_evidence(text)) if text else BEHAVIOR_EVIDENCE
     except Exception:  # noqa: BLE001 - never downgrade on a template this cannot read
         static = BEHAVIOR_EVIDENCE
     for outcome in outcomes:

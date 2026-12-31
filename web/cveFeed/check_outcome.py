@@ -39,8 +39,12 @@ def _work_out(cve, template, ai):
     from cveFeed import ai_jobs, outside_checks, templategen, templatevalidate, validation
     from cveFeed.models import AIJob, GeneratedTemplate
     path, _why = template if template is not None else validation.resolve_template(cve.cve_id)
+    found = outside_checks.entry(cve.cve_id)
     if path:
         name = path.rsplit('/', 1)[-1]
+        if templategen.installed_version_only(path):
+            why = found['why'] if found and not outside_checks.can_prove(found) else 'A version in range is not proof.'
+            return _out(CANNOT, f'The installed check {name} only reads the version. {why}', why, name)
         return _out(EXISTS, f'The check {name} runs on a Sentinel.', template=name)
     on = templatevalidate.enabled()
     rows = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id').values('status', 'template_id', 'validation_reason', 'input_hash', 'created_at')[:10])
@@ -50,7 +54,6 @@ def _work_out(cve, template, ai):
                 else _out(WAITS, WAITS_TEXT, templatevalidate.SWITCHED_OFF, draft['template_id']))
     if on and AIJob.objects.filter(kind='template_generation', dedupe=f'template:{cve.pk}', status__in=AIJob.OPEN).exists():
         return _out(WRITING, 'A check is being written.')
-    found = outside_checks.entry(cve.cve_id)
     if found and not outside_checks.can_prove(found):
         return _out(CANNOT, f"No check from outside can prove it. {found['why']}", found['why'])
     skip = templategen.skip_draft_reason(cve)

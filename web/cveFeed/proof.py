@@ -236,7 +236,7 @@ def _known_fact(match, row, known, fact, tried, template):
 
 def _flaw_fact(match, row, in_range, template):
     """The version is in range and only the flaw itself is unanswered: which check asks, or why none does."""
-    from cveFeed import validation
+    from cveFeed import templategen, validation
     cve_id = match.cve_entry.cve_id
     light = template is LIGHT
     fact = {'key': 'flaw', 'text': f'whether the flaw answers on this host ({cve_id})'}
@@ -247,6 +247,12 @@ def _flaw_fact(match, row, in_range, template):
     if light:
         return _state(NEEDS_FACT, in_range, [], fact, {'by': 'cvengine', 'text': 'A check of the flaw itself; the finding names it, or says that none exists yet.'})
     path, why = template if template is not None else validation.resolve_template(cve_id)
+    if hopeless and (not path or templategen.installed_relative(path) is not None):
+        return _unprovable(match, known, in_range)
+    if path and templategen.installed_version_only(path):  # its hit would be the version read once more
+        return _state(NOT_FROM_OUTSIDE, f"{in_range} The installed check {path.rsplit('/', 1)[-1]} only reads the version, so it cannot prove the flaw.", [],
+                      {'key': 'installed_package', 'text': f'the installed {match.matched_product} build on the host'},
+                      {'by': 'host', 'text': 'Someone on the host checks the installed build against the advisory.', 'command': _on_host(match, light)})
     if path:
         name = path.rsplit('/', 1)[-1]
         if match.template_result == 'no_match':
@@ -255,8 +261,6 @@ def _flaw_fact(match, row, in_range, template):
                           {'key': 'installed_package', 'text': f'the installed {match.matched_product} build on the host'},
                           {'by': 'host', 'text': 'Someone on the host checks the installed build against the advisory.', 'command': _on_host(match, light)})
         return _state(NEEDS_FACT, in_range, [], fact, {'by': 'cvengine', 'text': f'The template check {name}, on a Sentinel.'})
-    if hopeless:
-        return _unprovable(match, known, in_range)
     outcome = check_outcome.of(match.cve_entry, (path, why))
     held = why.startswith(validation.HELD_TEMPLATE)
     if outcome['code'] in (check_outcome.WAITS, check_outcome.WRITING) and (known or not held):
