@@ -1058,6 +1058,8 @@ def _said_nothing(project_id, host, entry):
     if re.match(r'^(?:ssl/)?https?$', (entry['target'].get('service') or '').lower()):
         from cveFeed import ledger
         asset = asset_key(host, entry)
+        if ledger.still_due(SERVICE, [asset], project_id):
+            return False  # the host changed after that run (``ledger.DUE``): the port is asked again, whatever it said before
         last = ledger.last_run(SERVICE, [asset], project_id).get(ledger._norm(asset))
         if last is not None and last >= timezone.now() - timedelta(days=HIDDEN_RETRY_DAYS):
             return True
