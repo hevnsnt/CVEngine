@@ -1,18 +1,15 @@
-"""Second review, second batch: cut texts at every offset, distributions, what the ranges add to a host, order in lists and reports, older Sentinels over days."""
-import json
-import random
-from datetime import timedelta
+"""From the second review of the version work: cut texts at every offset, distributions, what the ranges add to a host, order in lists and reports, older Sentinels over days."""
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from agentapi.auth import create_token
 from cveFeed import correlation, probes, source_versions, tech_links, version_sources, web_identity, whole_text
 from cveFeed.models import CVEMatch, ProbeObservation
 from dashboard.models import ProjectMembership
-from startScan.models import IpAddress, Port, Subdomain
+from startScan.models import Port, Subdomain
 from tests.service_lab import APACHE, HIDDEN, NGINX, STATED, UNNAMED_TLS, http, page, svc, web
 from tests.test_agentapi import call
 from tests.test_version_port_truth import NOT, Base, answers
@@ -154,7 +151,6 @@ class WhatRangesAdd(Base):
         sub = scan.subdomain_set.get()
         web_identity.store(fresh(sub), 443, answers('Apache/2.4.58 (Unix) PHP/8.1.27'))
         total, ranged = self.rows(sub, self.pool())
-        print(f'\nRV2 ROWS exact host: {total} rows, {ranged} from a range')
         self.assertEqual(ranged, 0)
 
     def test_one_release_line_adds_a_row_for_every_cve_of_the_line(self):
@@ -164,7 +160,6 @@ class WhatRangesAdd(Base):
         from cveFeed import version_catalogue
         source_versions.store_port(fresh(sub), 'vsrc:apache-files', 443, version_catalogue.read_apache_files([None, manual]))
         total, ranged = self.rows(sub, self.pool())
-        print(f'\nRV2 ROWS Apache 2.4.x host: {total} rows, {ranged} from a range')
         self.assertEqual(ranged, self.COUNT)
 
     def test_a_range_row_never_ranks_above_a_match_in_range(self):
@@ -189,8 +184,6 @@ class WhatRangesAdd(Base):
         report = report_data.collect(self.project)
         issues = report.get('issues') or report.get('findings') or []
         orders['report'] = [(i['title'][:24], i.get('level'), i.get('basis')) for i in issues]
-        print('\nRV2 ORDER', json.dumps(orders, default=str))
-        print('RV2 HOST KEYS', [k for k in data if 'reason' in k or 'cve' in k or 'likely' in k], data.get('cve_matches'), data.get('cve_likely'))
         for where, titles in orders.items():
             names = [t if isinstance(t, str) else t[0] for t in titles]
             names = [n[:13] for n in names if n.startswith('CVE-')]
@@ -226,19 +219,6 @@ class Taken(Base):
     def test_a_worked_kev_match_is_not_ruled_out_because_the_server_hides_its_version(self):
         self.assertNotEqual((self.go(retire=True) or ('gone',))[0], 'not_affected')
 
-    def test_a_name_that_moved_to_another_address(self):
-        scan = self.host_scan(web=True)
-        sub = scan.subdomain_set.get()
-        found = [probes._observation('version', 'nginx', '1.18.0', confidence=0.95, source='x', port=443)]
-        probes.record(self.project.pk, self.domain.pk, sub.name, 'headers-root', found)
-        self.age(10)
-        new = IpAddress.objects.create(address='203.0.113.9')
-        new.ports.add(Port.objects.create(number=443, protocol='tcp', state='open', service_name='https', product='nginx', extra={'method': 'probed'}, last_seen=timezone.now()))
-        sub.ip_addresses.set([new])
-        web_identity.store(fresh(sub), 443, answers('nginx', error=NOT.format('nginx')))
-        record = self.record(sub, address='203.0.113.9')
-        self.assertEqual((record['product'], record['version']), ('nginx', ''), (record['read_by'], record['read_at']))
-
     def test_samba_from_openvas(self):
         scan = self.host_scan(ports=((445, 'netbios-ssn', 'Samba smbd', '3.X - 4.X', {'method': 'probed'}),), web=False)
         sub = scan.subdomain_set.get()
@@ -263,5 +243,3 @@ class OldSentinelDays(_Days):
         rows = list(ProbeObservation.objects.filter(port=80).exclude(version='').values_list('probe', 'product', 'version'))
         self.assertEqual(rows, [])
 
-
-assert random and timedelta

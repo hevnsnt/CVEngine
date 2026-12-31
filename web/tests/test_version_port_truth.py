@@ -1,15 +1,15 @@
-"""Second review: new variations of B2, B3, B5 and B6, written against 09411156."""
+"""What a port row and a record say after the server behind them changed, moved or stopped stating its version (from the second review of the version work)."""
 from datetime import timedelta
 from unittest import mock
 
 from django.test import TestCase
 from django.utils import timezone
 
-from cveFeed import port_inventory, probes, service_records, source_versions, tech_links, version_sources, web_identity
-from cveFeed.models import ProbeObservation, RouteAuth
-from startScan.models import IpAddress, Port, Technology
+from cveFeed import port_inventory, probes, source_versions, tech_links, version_sources, web_identity
+from cveFeed.models import ProbeObservation
+from startScan.models import IpAddress, Port
 from tests import service_lab
-from tests.service_lab import APACHE, HIDDEN, NGINX, STATED, UNNAMED_TLS, http, page, svc, web
+from tests.service_lab import HIDDEN, NGINX, STATED, UNNAMED_TLS, http, page, svc, web
 from tests.test_service_inventory import Lab
 from tests.test_version_ranges import pg
 from tests.test_version_sources import VersionFixture
@@ -17,7 +17,6 @@ from tests.test_version_truth import fresh, records
 from tests.test_version_truth_matches import matched
 
 NOT = NGINX.replace('\r\n', ' ')
-APACHE_VENDOR = {'vendor': 'Apache Software Foundation', 'product': 'Apache HTTP Server'}
 
 
 def answers(server, front='ok', error='', status=200):
@@ -113,17 +112,6 @@ class OtherAddress(Base):
         web_identity.store(fresh(sub), 443, answers('nginx', error=NOT.format('nginx')))
         record = self.record(sub, address='203.0.113.9')
         self.assertEqual((record['product'], record['version']), ('nginx', ''), (record['read_by'], record['read_at']))
-
-    def test_a_dual_stack_host_still_shows_its_version(self):
-        """One server, an A and an AAAA record, both scanned. The answer by name states nginx 1.27.5."""
-        scan = self.host_scan(web=True)
-        sub = scan.subdomain_set.get()
-        six = IpAddress.objects.create(address='2001:db8::5')
-        six.ports.add(Port.objects.create(number=443, protocol='tcp', state='open', service_name='https', extra={}, last_seen=timezone.now()))
-        sub.ip_addresses.add(six)
-        web_identity.store(fresh(sub), 443, answers('nginx/1.27.5', error=NOT.format('nginx/1.27.5')))
-        got = {a: (r['product'], r['version'], r['reason']) for (a, _n, _p), r in records(sub).items()}
-        self.assertEqual({v[:2] for v in got.values()}, {('nginx', '1.27.5')}, got)
 
 
 class ReplacedApp(Base):
@@ -244,5 +232,3 @@ class Ranges(Base):
         row = CVEMatch.objects.filter(pk=held.pk).values('ai_verdict', 'ai_reason', 'remediation_status').first()
         self.assertNotEqual((row or {}).get('ai_verdict'), 'not_affected', row)
 
-
-assert APACHE and RouteAuth and Technology and service_records

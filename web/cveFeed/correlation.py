@@ -2687,7 +2687,7 @@ def close_stale(current, covered, undecided=()):
             continue
         if m.template_result == 'vulnerable':
             continue  # a template hit is evidence of the vulnerability itself: not seeing the product's banner again does not retire it
-        if m.remediation_status != 'open' and m.version_in_range is None:
+        if m.remediation_status != 'open' and m.version_in_range is None and not match_policy.evidence_flag(m.evidence, 'version_hidden'):
             continue  # worked by a person before the evidence policy, with no version behind it: their decision stands, it is not ours to close
         if m.remediation_status != 'open' and m.source == 'tech' and js_libraries.is_library(m.matched_product):
             continue  # a JavaScript library match a person worked: a script read differently (cveFeed.js_libraries) never closes it for them
@@ -2992,7 +2992,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
         if product_index:
             version_sources.prefetch_bundled(chunk)  # the hosts' bundled component readings in one query, not one per host
             source_versions.prefetch(chunk)  # their source readings (cveFeed.source_versions) in one query, not one per host
-            last_versions.prefetch(chunk)  # their earlier matches and version rows, two queries
+            last_versions.prefetch(chunk)  # their earlier matches and version rows, three queries
             version_sources.prefetch_readings(chunk, cve_by_id)  # their runtime, version range and Java runtime rows, one query each, not one per host
         for sub in chunk:
             hosts += 1

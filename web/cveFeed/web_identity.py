@@ -402,11 +402,11 @@ def retire_older(sub, port, found, now):
         row.version, row.outcome = '', 'hidden'
         row.save(update_fields=['version', 'outcome', 'evidence'])
     for row, (key, _name, _vendor, _cpe, role) in held:
-        if role not in ('server', 'app'):
+        if role not in ('server', 'app', 'service'):
             continue
         # read lately: gone only where another product of its kind answers that was not beside it: Tomcat stands behind the nginx that speaks for it
         lately = row.observed_at >= now - UNSAID_AFTER
-        if lately and (key in said or role not in roles or since[role] <= row.observed_at):
+        if lately and (key in said or role not in roles or since.get(role, now) <= row.observed_at):
             continue
         replaced = replaced or (role == 'server' and key not in said)
         take(row, key not in said)

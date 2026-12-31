@@ -38,8 +38,9 @@ def _key(name):
 
 def prefetch(subs):
     """Give each of ``subs`` its earlier matches on a version (``_last_matches``: its own, and those of its newest earlier copy that has any) and the version
-    rows of its ports (``_version_rows``). Two queries for a page of hosts."""
+    rows of its ports (``_version_rows``). Three queries for a page of hosts."""
     from cveFeed.models import CVEMatch, ProbeObservation
+    from targetApp.models import Domain
     subs = [s for s in subs if getattr(s, 'target_domain_id', None) is not None and s.pk]
     if not subs:
         return
@@ -49,14 +50,14 @@ def prefetch(subs):
             'subdomain__target_domain_id', 'subdomain__name', 'subdomain_id', 'cve_entry_id', 'source', 'matched_product', 'matched_version', 'version_in_range',
             'distro_status', 'evidence', 'ai_verdict', 'ai_reason', 'updated_at'):
         held.setdefault((row['subdomain__target_domain_id'], row['subdomain__name']), []).append(row)
-    rows = {}
-    for row in ProbeObservation.objects.filter(project_id__in={s.target_domain.project_id for s in subs}, host__in={_host(s) for s in subs}, kind='version', port__gt=0):
+    rows, project_of = {}, dict(Domain.objects.filter(id__in={s.target_domain_id for s in subs}).values_list('id', 'project_id'))
+    for row in ProbeObservation.objects.filter(project_id__in=set(project_of.values()), host__in={_host(s) for s in subs}, kind='version', port__gt=0):
         rows.setdefault((row.project_id, row.host), []).append(row)
     for sub in subs:
         mine = held.get((sub.target_domain_id, sub.name), [])
         before = max((r['subdomain_id'] for r in mine if r['subdomain_id'] < sub.pk), default=None)
         sub._last_matches = [r for r in mine if r['subdomain_id'] in (sub.pk, before)]
-        sub._version_rows = rows.get((sub.target_domain.project_id, _host(sub)), [])
+        sub._version_rows = rows.get((project_of.get(sub.target_domain_id), _host(sub)), [])
 
 
 class Seen:
@@ -137,7 +138,11 @@ def _last(match):
     held = ev.get(FLAG)
     if isinstance(held, dict) and held.get('version'):
         return str(held['version']), str(held.get('read_at') or '')
-    return (match['matched_version'], '') if match['version_in_range'] is True else ('', '')
+    from cveFeed import version_spans
+    version = match['matched_version']
+    # a range or a release line was no version then (an earlier build matched a connector's "1.1" of Tomcat as one)
+    exact = match['version_in_range'] is True and not version_spans.parse(version) and not version_spans.is_line(match['matched_product'], version)
+    return (version, '') if exact else ('', '')
 
 
 def _ports_of(match):

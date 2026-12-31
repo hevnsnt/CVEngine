@@ -1,9 +1,9 @@
-"""Second review: Rocky Linux and AlmaLinux builds (H3's fix), an old loose page rule, two versions of one runtime, a release line on a port."""
+"""From the second review of the version work: Rocky Linux and AlmaLinux builds (), an old loose page rule, two versions of one runtime, a release line on a port."""
 from unittest import mock
 
 from django.utils import timezone
 
-from cveFeed import correlation, distro, service_records, source_versions, web_answers, web_identity
+from cveFeed import correlation, source_versions, web_answers, web_identity
 from cveFeed.models import DistroFix
 from startScan.models import Port
 from tests.test_version_port_truth import Base, answers
@@ -75,5 +75,3 @@ class Pages(Base):
         self.assertIn('5.4.16', told)
         self.assertIn('7.4.33', told)
 
-
-assert distro and service_records

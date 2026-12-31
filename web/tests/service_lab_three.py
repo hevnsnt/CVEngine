@@ -90,7 +90,7 @@ FRESH = (
     svc('gitea', 3000, http(), (STATED, 'gitea', '1.21.4'), web(page('<title>Gitea: Git with a cup of tea</title><footer>Powered by Gitea Version: 1.21.4</footer>'), page('no', 404),
                                                               **{'/api/v1/version': (200, JSON, '{"version":"1.21.4"}')}), techs=('Gitea',)),
     svc('sonar', 9000, http(), (STATED, 'sonarqube', '9.9.4.87374'), web(page('<title>SonarQube</title>'), page('no', 404), **{'/api/server/version': (200, {'content-type': 'text/plain'}, '9.9.4.87374')}),
-        techs=('SonarQube',)),
+        techs=('SonarQube',), allowed=('9.9.4',)),  # the release without its build number, which the reader leaves out on purpose
     svc('elastic', 9200, http('Elasticsearch REST API'), (STATED, 'elasticsearch', '8.11.3'), web((200, JSON, ELASTIC), (400, JSON, '{"error":"no handler found"}')), allowed=('9.8.0',)),
     svc('docker', 2375, {'name': 'docker', 'method': 'probed', 'product': 'Docker'}, (STATED, 'docker', '24.0.7'), web((404, JSON, '{"message":"page not found"}'), **{'/version': (200, JSON, DOCKER)}),
         allowed=('1.20.10',)),

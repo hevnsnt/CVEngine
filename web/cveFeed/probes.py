@@ -62,13 +62,13 @@ PROBES = (
          # Apache's footer (ServerSignature On) is the whole server banner, modules included when ServerTokens allows them:
          # "<address>Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips PHP/7.4.33 Server at example.com Port 80</address>" (server/core.c
          # ap_psignature): the web server, and the OpenSSL, PHP and Python releases it lists
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/(\d+\.\d+\.\d+) (?:[^<>]{1,300}? )?Server at ', 'product': 'Apache HTTP Server',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/(\d+\.\d+\.\d+) (?:[^<>]{1,300}? )?Server at [^<>]{1,255} Port \d', 'product': 'Apache HTTP Server',
           'version': 1, 'kind': 'version', 'confidence': 0.9, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bOpenSSL/(\d+\.\d+\.\d+[a-z]{0,2})(?:-[A-Za-z0-9]{1,12})? [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bOpenSSL/(\d+\.\d+\.\d+[a-z]{0,2})(?:-[A-Za-z0-9]{1,12})? [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'OpenSSL', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPHP/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPHP/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'PHP', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPython/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPython/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'Python', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
          {'request': 0, 'where': 'body', 'regex': r'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>Apache Tomcat/(\d+\.\d+\.\d+[\w.-]*)</h3>', 'product': 'Apache Tomcat', 'version': 1,
           'kind': 'version', 'confidence': 0.9, 'source': 'body:tomcat-error-page'},
@@ -631,7 +631,7 @@ def best_of(observations):
     for o in observations:
         key = (int(o['port'] or 0), o['kind'], o['product'])
         held = out.get(key)
-        if held is None or (bool(o['version']), o['outcome'] == 'range', o['confidence']) > (bool(held['version']), held['outcome'] == 'range', held['confidence']):
+        if held is None or (bool(o['version']), o.get('outcome') == 'range', o['confidence']) > (bool(held['version']), held.get('outcome') == 'range', held['confidence']):
             out[key] = o
     return list(out.values())
 
@@ -1138,20 +1138,20 @@ def _on_port(project_id, host, entry, found):
 
 
 # what an error page rule of the Sentinel library read before it was anchored to the product's own page: an article could say the same words
-_LOOSE_RULES = frozenset({'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page'})
+_LOOSE_RULES = frozenset({'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:jbossweb-error-page', 'title:iis-detailed-error'})
 
 
 def own_observations(sub, entry, found, own_port=False):
     """``found`` (a Sentinel's observations of one http probe) less what cannot be the asked port's own. ``own_port``: the Sentinel says that it stayed on the
     port and read error pages only. Without that word a probe that names a port's software is believed where the web route check saw the port answer for
-    itself (``web_answers.placed``), and a version the old error page rules took from any words on a page only where another read of that port names the
-    same product. What belongs to the site of the name (WordPress, its script libraries) is kept."""
-    if own_port or entry['probe'] in web_answers.SITE_PROBES or not found:
+    itself (``web_answers.placed``). A version the library's error page rules took from words any page can hold is believed, whatever the Sentinel, only where
+    another read of that port names the same product: this server's own rules (``PROBES``) want the product's markup, the library's do not yet. What belongs to the site of the name (WordPress, its script libraries) is kept."""
+    if entry['probe'] in web_answers.SITE_PROBES or not found:
         return found
     base = entry['target'].get('base') or ''
-    if not web_answers.placed(sub, base):
+    if not own_port and not web_answers.placed(sub, base):
         return []
-    if any(path != '/' for _method, path in BY_ID[entry['probe']].get('requests', ())) and not web_answers.stays(sub, base):
+    if not own_port and any(path != '/' for _method, path in BY_ID[entry['probe']].get('requests', ())) and not web_answers.stays(sub, base):
         return []  # the route check saw "/" answered here, not the path this probe asked: port 80 may send it to 443
     if not any(o.get('source') in _LOOSE_RULES and o.get('version') for o in found):
         return found

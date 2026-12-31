@@ -119,6 +119,10 @@ def _stated(product, version):
         return '', False
     if OPEN_VERSION_RE.search(version):
         return version, True
+    from cveFeed import version_spans
+    line = version_spans.line_of(product, version)
+    if line is not None:
+        return line.text, True  # "2.4" of Apache is every 2.4 release
     return stated_version(product, version), False
 
 
@@ -322,7 +326,9 @@ def _product(facts):
 def _order(p):
     known = bool(p['version'] or p['range'] or p['line'])
     listens = p['role'] in ('server', 'app', 'service')
-    return (not p['port_bound'], not listens, not (known and listens), _ROLE_ORDER.get(p['role'], 9), _strength(p['lead']))
+    # of two servers with a version, the one the port's own Server header names listens there: nginx 1.25.3 in front of the Apache whose error page comes through
+    fronts = any(f['said'].lower().startswith('server: ') for f in p['facts'])
+    return (not p['port_bound'], not listens, not (known and listens), _ROLE_ORDER.get(p['role'], 9), not fronts, _strength(p['lead']))
 
 
 def _iso(value):

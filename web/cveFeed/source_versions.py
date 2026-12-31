@@ -1769,7 +1769,8 @@ def catch_up_port_texts(apply=False, batch=200, seconds=None):
     for start in range(0, len(ids), batch):
         if start and time.monotonic() >= until:
             return {**out, 'finished': False}
-        BackgroundCursor.objects.update_or_create(lane=CATCH_UP_CUT, defaults={'last_pk': max(cut, ids[min(start + batch, len(ids)) - 1])})
+        in_hand = BackgroundCursor(lane=CATCH_UP_CUT, last_pk=max(cut, ids[min(start + batch, len(ids)) - 1]), updated_at=timezone.now())
+        BackgroundCursor.objects.bulk_create([in_hand], update_conflicts=True, update_fields=['last_pk', 'updated_at'], unique_fields=['lane'])
         rows = Subdomain.objects.select_related('target_domain', 'scan_history').prefetch_related('technologies', 'ip_addresses__ports')
         subs = list(rows.filter(id__in=ids[start:start + batch]))
         moved, readings = _catch_up_batch(subs)

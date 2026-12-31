@@ -1,4 +1,4 @@
-"""Second review: a host over five weekly rounds of the real stages (port scan stored again, route check, version probes, version reads; the scanner library's own code
+"""A host over five weekly rounds of the real stages (port scan stored again, route check, version probes, version reads; the scanner library's own code
 over the lab's wire, a Sentinel that says ``own_port``). In week 0 one server answers, from week 1 on another."""
 from datetime import datetime, timedelta
 from unittest import mock
@@ -14,7 +14,7 @@ from scanEngine.models import EngineType
 from startScan.models import Port, SubdomainTechnology
 from targetApp.models import Domain
 from tests import service_lab
-from tests.service_lab import APACHE, HIDDEN, JSON, NGINX, STATED, UNNAMED_TLS, http, page, svc, web
+from tests.service_lab import APACHE, HIDDEN, JSON, NGINX, UNNAMED_TLS, http, page, svc, web
 from tests.test_version_ranges import pg
 from tests.fake_scanner import FakeScanner
 from tests.test_version_sources import DOCKER, GRAFANA as GRAFANA_API, VersionFixture, by_path, responder
@@ -79,8 +79,6 @@ class Weeks(TestCase):
                 scan, found = self.round(services, own_port, scan)
             row = next(iter(found.values()))
             out.append((row['product'], row['version']))
-            print(f'RV2 WEEK {label} {week}: {row["outcome"]} {row["product"]} {row["version"]} read {str(row["read_at"])[:10]} by {row["read_by"]}; '
-                  f'components {[(c["product"], c["version"]) for c in row["components"]]}; technologies {sorted(t.name for t in scan.subdomain_set.get().technologies.all())}')
             if week < count - 1:
                 self.later(4)
         return scan.subdomain_set.get(), out
@@ -135,5 +133,3 @@ class OldSentinelLoses(VersionFixture, TestCase):
     def test_with_the_sentinels_in_service(self):
         self.assertEqual(self.versions(False), [(2375, '24.0.7'), (3000, '10.2.3')])
 
-
-assert APACHE and STATED

@@ -100,9 +100,10 @@ def _parts_of(name, major):
 
 def line_of(name, version):
     """The ``Span`` of a version that names a release line of product ``name`` and no release ("2.4" of Apache: every 2.4 release), or None."""
+    from cveFeed.correlation import stated_version
     found = _PLAIN.match(str(version or '').strip())
-    if not found:
-        return None
+    if not found or not stated_version(name, found.group(1)):
+        return None  # no number, or a protocol's (Apache-Coyote/1.1)
     numbers = _numbers(found.group(1))
     parts = _parts_of(name, numbers[0])
     return _span(numbers, _next(numbers), None, f'{found.group(1)}.x') if parts and len(numbers) < parts else None
