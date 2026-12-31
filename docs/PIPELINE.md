@@ -250,7 +250,7 @@ Every stage writes what it read where it always did, and `cveFeed/service_record
 | Outcome | Means |
 | --- | --- |
 | `version` | The service or the application on it states its version |
-| `range` | It states none, and what it serves comes from known releases only (a build table, or nmap's `9.6.0 or later`) |
+| `range` | It states no exact version, and what it serves comes from known releases only (a build table, a release line such as `2.4.x`, or nmap's `9.6.0 or later`) |
 | `hidden` | The product is known, it answered every read of the port and states no version |
 | `pending` | The product is known and a read that could tell was not made yet |
 | `edge` | Only a CDN or load balancer answers |
@@ -260,7 +260,21 @@ Every outcome but `version` carries a reason, and a next check where one could t
 
 ### Web identity read
 
-The port scan asks an address, so a server that chooses its site by name answers it with a default page or a refused handshake. `cveFeed/web_identity.py` asks every web port of a host (at most eight; only 80 and 443 where an address has more than 50 open ports) by the host's own name, in SNI and `Host`: two GETs, the front page and `/.cvengine-probe/404`, once a week with the version sources. It is a `version_read` entry, so any Sentinel in service can take it. It reads the `Server` and `X-` headers and the signature of the server's own error page. The raw answer is kept (`web-answer`) even when nothing in it names a product. A page's shape names a product and never a version. A product found this way that has a version source of its own is asked the next day instead of a week later.
+The port scan asks an address, so a server that chooses its site by name answers it with a default page or a refused handshake. `cveFeed/web_identity.py` asks every web port of a host (only 80 and 443 where an address has more than 50 open ports) by the host's own name, in SNI and `Host`: two GETs, the front page and `/.cvengine-probe/404`, once a week with the version sources. It is a `version_read` entry, so any Sentinel in service can take it. It reads the `Server` and `X-` headers and the signature of the server's own error page. The raw answer is kept (`web-answer`) even when nothing in it names a product. A page's shape names a product and never a version. A product found this way that has a version source of its own is asked for it in the same pass.
+
+Schedule. Each web port has its own ledger row (`web-identity`, asset `host|base`), so neither the 60 hosts a scan sends version source entries to nor the five probes a host takes hold it back: a scan sends every due port in tasks of 100 reads, side by side, and the work planner lists a host as due as soon as one of its web ports has no read. A port that answers nothing is asked again after a day, then weekly.
+
+One answer for every check (`cveFeed/web_answers.py`). The error page probe leaves its page to this read and applies its own rules to the answer (`probes.read_error_page`). It asks for itself only a day later or more, when the page was longer than the 1,024 characters a read returns and no version was in them. A port the probe asked itself waits a day for its identity read. The front page the web route check read in the last day (status, kept headers, title) is not asked again. The `Server` header also fills the host's `webserver` field.
+
+When the pages name nothing. A web port with no product after this read is asked for `/favicon.ico`, headers only: the shape of a static file's `ETag` names nginx (the file's own time in hexadecimal, checked against `Last-Modified`), Apache or IIS, never a version. An Apache with no known version is asked for two directories its packages serve: the `/icons/` listing, which can carry the full signature where the site's own pages do not, and `/manual/`, which states the release line (kept as a range).
+
+### What stored text names
+
+`cveFeed/service_signatures.py` holds the products' own page titles, greetings and refusals (`Apache Tomcat/11.0.25`, `IIS Windows Server`, `220 ... ESMTP Haraka/2.8.28 ready`, a MySQL server that refuses the client). They are read in what the port scan stored: the `http-title`, `http-server-header` and `http-headers` output, the greeting, and the replies in nmap's fingerprint of a service it could not match. Each pattern is anchored to the product's words, so a site's own title matches nothing, and a protocol's number (`RFB 003.008`) is never a version. The upgrade step `backfill_port_texts` reads the rows already stored, makes no request and can run again without a change.
+
+### Versions known only as a range
+
+`cveFeed/version_spans.py` reads `9.6.0 or later`, `8.3.0 - 8.3.7`, `3.X - 4.X` and `2.4.x` as ranges and compares each with a CVE as one. Affected: one affected range covers every release and no fix lies inside. Not affected: no release can be. Anything else needs the exact version: a CVE on the KEV, a critical one or a high one with a public exploit is kept as needs validation (`evidence.range_read`), any other is a lead.
 
 ### Version sources
 
@@ -358,7 +372,7 @@ Why. Data cvENGINE already receives carried exact versions and CPEs that were dr
 | Source | Field read | Stored as |
 | --- | --- | --- |
 | nmap `-sV` (`vsrc:nmap`) | every application CPE in `extra.cpes` beyond `Port.cpe` (which the port itself is matched by), the CPE of a port nmap named no product for, the `Name/version` modules of `extrainfo`, the lines of `http-server-header`, `http-headers` (products; its runtimes are the stored-header readings above) and `http-generator`, and the `Version` lines of `mysql-info` (MariaDB's `5.5.5-` prefix removed), `redis-info`, `memcached-info`, `mongodb-info`, `ms-sql-info` and `ntp-info`; and what the scripts of nmap's version category print on their own (`extra.version_scripts`, [below](#version-category-scripts)): `vmware-version`'s VMware ESXi or vCenter release and build, `amqp-info`'s `product` and `version`, `docker-version`'s `Version` and `wdb-version`'s `VxWorks version` | first-party, exact: a product is a technology of the host (`OpenSSL:1.0.2k-fips`, `VMware ESXi:7.0.3-21930508`), a runtime (PHP, Python, Ruby) goes to the runtime rules above. A reading the port row already states (the same product at the same version) is not stored twice; an ESXi build the port row does not state is never dropped as its twin. Read from the stored ports with the other stored-data readings, so it is dropped when the port stops saying it |
-| The stored `Server` header (`vsrc:webserver`) | `Subdomain.webserver`, which bbot's HTTP pass and the web route check store (`Apache/2.4.37 (Red Hat Enterprise Linux) OpenSSL/1.1.1k`): the web server and its modules, less what a port of the host states at the same version | first-party, exact, derived like `vsrc:nmap` (its runtimes are the stored-header readings above) |
+| The stored `Server` header (`vsrc:webserver`) | `Subdomain.webserver`, which the web identity read and the web route check fill (`Apache/2.4.37 (Red Hat Enterprise Linux) OpenSSL/1.1.1k`): the web server and its modules, less what a port of the host states at the same version | first-party, exact, derived like `vsrc:nmap` (its runtimes are the stored-header readings above) |
 | testssl.sh (`vsrc:testssl`) | the `banner_server` and `banner_application` items (the `Server` and `X-Powered-By` lines it read), per tested port | first-party, exact; a later audit that reads no banner drops them |
 | WPScan (`vsrc:wpscan`) | the `headers` interesting finding's entries (`Server: Apache/2.4.29 (Ubuntu)`, `X-Powered-By: PHP/7.2.24`) | first-party, exact. The core, plugin and theme versions were already technologies |
 | Database probe (`vsrc:db-probe`) | the reply of an open database, read only in the exact form the Sentinel writes it: Redis `PONG (redis x)`, Memcached `VERSION x`, `PostgreSQL x`, Elasticsearch `cluster ..., version x`, `(MySQL x)` (MariaDB's prefixed form read as MariaDB) | first-party, exact, per port |

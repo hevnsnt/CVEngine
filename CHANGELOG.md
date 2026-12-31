@@ -6,10 +6,14 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Added
 
-- **A service inventory with a version, or the reason there is none, for every port.** Each open port now has one record that merges what every stage read: product, version or range, vendor, CPE, system, who read it and when, the raw answer and any conflict. Every web port is asked who it is by the host's own name (front page and error page, once a week), which names servers the port scan could not. A version one answer leaves out is no longer dropped at once, and nmap's "9.6.0 or later" is no longer matched as version 9.6.0. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` say how many services are identified, versioned, hidden by the service, behind an edge or not identified yet.
+- **A service inventory with a version, or the reason there is none, for every port.** Each open port now has one record that merges what every stage read: product, version or range, vendor, CPE, system, who read it and when, the raw answer and any conflict. Every web port is asked who it is by the host's own name (front page and error page, once a week, and a port found today is asked today), which names servers the port scan could not. Page titles, headers, greetings and unmatched service fingerprints the port scan stored are read for products and versions, also those already stored. A version one answer leaves out is no longer dropped at once, and nmap's "9.6.0 or later" is matched as the range it is: affected only when every release of it is, clear only when none is, and otherwise the exact version is needed. The Hosts page, `GET projects/{slug}/services` and the MCP tool `list_services` say how many services are identified, versioned, hidden by the service, behind an edge or not identified yet.
 
 ### Fixed
 
+- **The web server field of a host is filled again.** It was written only from discovery events that the discovery tool leaves out of its output, so it was empty on every host. It now comes from the web identity read and the web route check.
+- **One host is no longer asked for the same error page twice in a day.** The error page probe and the web identity read share one answer.
+- **VMware ESXi builds are read again from stored scans.** The build line was lost when the scanner trimmed the script text, so only the release was known.
+- **The number in Cisco's SSH banner is no longer shown as a version.** `SSH-2.0-Cisco-1.25` is the same on every release.
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).
 - **The invitation page works in Firefox.** Choosing a password from an invitation or reset email failed with "Could not verify this request" in Firefox, because the page told the browser to send no origin with its form.
 

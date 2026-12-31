@@ -8,6 +8,12 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Unreleased
+
+**Products and versions in stored port text are read (`backfill_port_texts`).** Page titles, `Server` headers, greetings and unmatched service fingerprints that ports already hold become readings. Each host's web server field is filled from the answers stored for its web ports. The hosts that moved are correlated again, with those whose port states only a range of versions. It runs once, by itself, and makes no request. By hand: `python3 manage.py backfill_port_texts [--apply]`. No migration, no new variable.
+
+**In the first day after the update every web port is asked who it is**: two GETs each, or one where the web route check read the front page that day. After that, weekly.
+
 ## Upgrading from 1.5.5 to 1.5.6
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:

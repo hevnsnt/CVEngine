@@ -286,7 +286,7 @@ REASON_PATCHED = "the host's distribution has patched it"
 REASON_VERSION_UNKNOWN = "the CVE publishes no affected version range: kept for review"
 REASON_JAVA_UNKNOWN = "the Java runtime's version could not be read from outside: kept for review"
 REASON_RUNTIME_UNKNOWN = "the language runtime's version could not be read from outside: kept for review"
-REASON_RANGE_READ = "only a range of the appliance's builds could be read from outside: kept for review"
+REASON_RANGE_READ = "only a range of releases could be read from outside: kept for review"
 REASON_BUNDLED = "the bundled component's version is only inferred from the product release: kept for review"
 REASON_WINDOWS_PATCH = "the Windows release is known, but its patch level cannot be read from outside: kept for review"
 REASON_PATCH_LEVEL = ("on the KEV or with a public exploit, and the product and its line are read from outside, but its patch level cannot be: "
@@ -335,7 +335,7 @@ def heat_reason(match, heat=None, person=True):
         if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG):
             return REASON_PRODUCT_UNVERSIONED_COLD
         if match_policy.evidence_flag(match.evidence, 'range_read'):
-            return REASON_RANGE_READ  # an edge appliance's build read only as a range (cveFeed.edge_builds)
+            return REASON_RANGE_READ  # a version read only as a range (cveFeed.version_spans, cveFeed.edge_builds)
         if match_policy.evidence_flag(match.evidence, 'windows_patch_unknown'):
             return REASON_WINDOWS_PATCH  # a Windows release with no update revision (cveFeed.windows_builds)
         if match_policy.evidence_flag(match.evidence, 'bundled_inferred'):

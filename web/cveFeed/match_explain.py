@@ -396,15 +396,15 @@ def _runtime_assessment(match):
 
 
 def _range_assessment(match):
-    """A CVE matched to an edge appliance's build RANGE (cveFeed.edge_builds): never more than a candidate."""
+    """A CVE matched to a RANGE of releases (cveFeed.version_spans, cveFeed.edge_builds): never more than a candidate."""
     ev = _ev(match)
     cve_id = _cve_id(match) or 'this CVE'
     rng = ev.get('build_range') if isinstance(ev.get('build_range'), dict) else {}
     candidates = ', '.join(_plain(c, 30) for c in (rng.get('candidates') or [])[:8])
     basis = _plain(rng.get('basis'), 200)
     why = (f'What an outside check read: {basis or "a range of builds"}' + (f' (the releases it can be: {candidates})' if candidates else '')
-           + f'. A release of that range is affected by {cve_id}, but which release this appliance runs was not read. Not confirmed, and it '
-           'never raises the host\'s heat on its own: the appliance\'s own version page or CLI decides it in a minute.')
+           + f'. A release of that range is affected by {cve_id}, but which release runs here was not read. Not confirmed, and it '
+           'never raises the host\'s heat on its own: the software\'s own version page or command line decides it in a minute.')
     return 'range_read', NOT_CONFIRMED, why
 
 

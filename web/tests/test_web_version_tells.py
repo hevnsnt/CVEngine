@@ -96,8 +96,8 @@ class EntryTests(SimpleTestCase):
     def test_server_status_is_asked_only_of_an_apache_host(self):
         wanted = version_sources.wanted
         bases = ['https://h.rt.test']
-        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache HTTP Server', '')], [], bases)], ['apache-server-status'])
-        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache', '2.4.57')], [], bases)], ['apache-server-status'])
+        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache HTTP Server', '')], [], bases)], ['apache-files', 'apache-server-status'])
+        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache', '2.4.57')], [], bases)], ['apache-server-status'])  # its own directories only while no version is known
         for other in ('Apache Tomcat', 'nginx', 'Apache Traffic Server', 'OpenResty', 'Microsoft IIS'):
             with self.subTest(other=other):
                 self.assertNotIn('apache-server-status', [s.id for s, _b in wanted('h.rt.test', [(other, '')], [], bases)])
@@ -162,7 +162,7 @@ class ReadTests(VersionFixture, TestCase):
             result = version_sources.run_for_scan(scan.id)
         self.assertEqual((result['asked'], result['exposed']), (1, 1))
         self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_read', 'version_rows'])  # version_read: who answers there
-        self.assertTrue(all('|web-identity|' in e['id'] for t in self.vtasks for e in t['target']['reads']))
+        self.assertEqual({e['id'].split('|')[2] for t in self.vtasks for e in t['target']['reads']}, {'web-identity', 'apache-files', 'static-file'})
         entry, = self.rtasks[0]['target']['reads']
         self.assertEqual([(r['path'], r['read'], r['fields']) for r in entry['requests']], [('/server-status?auto', 'rows', ['ServerVersion'])])
         names = set(scan.subdomain_set.get().technologies.values_list('name', flat=True))

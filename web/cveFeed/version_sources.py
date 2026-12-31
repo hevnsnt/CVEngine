@@ -40,7 +40,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from cveFeed import version_catalogue as catalogue
+from cveFeed import version_catalogue as catalogue, web_answers
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,8 @@ def wanted(host, products, ports, web_bases, pages=None):
             out += _at_pages(host, source, (pages or {}).get(source.id) or ())
             continue
         lead = source.lead_re()
+        if source.unversioned and any(version and lead.search(name or '') for name, version in products):
+            continue  # its version is known: the pages that only serve to find it are not asked
         bases = []
         if lead is not None:
             for port in tcp:
@@ -270,6 +272,7 @@ def plan(project_id, subdomains, unattended=False):
     subdomains = list(subdomains)
     from cveFeed import source_versions, web_identity
     source_versions.prefetch(subdomains)  # the hosts' stored readings (Shodan leads among them) in one query, not one per host
+    web_answers.prefetch(subdomains)  # and what any check already read from their web ports
     admitted = []
     for sub in subdomains:
         name = sub.name.lower().rstrip('.')
@@ -285,19 +288,18 @@ def plan(project_id, subdomains, unattended=False):
     for sub, name in admitted:
         ports = [p for _a, p in _ports(sub)]
         reads = wanted(name, host_products(sub, ports), ports, route_auth.web_bases(sub), pages[sub.pk])
-        identity = web_identity.reads(sub)  # every web port by the host's name, whatever product it shows: outside the cap of the products' entries
+        reads = (reads + web_identity.follow_ups(sub))[:MAX_ENTRIES_PER_HOST]
+        identity = web_identity.reads(sub)  # every web port by the host's name, whatever product it shows: apart from the products' entries and their cap
         if not reads and not identity:
             continue
-        entry = out.setdefault(name, {'subs': [], 'reads': []})
+        entry = out.setdefault(name, {'subs': [], 'reads': [], 'identity': []})
         entry['subs'].append(sub)
-        products = sum(1 for source, _b in entry['reads'] if source.id != web_identity.ID)
         for item in reads:
-            if item not in entry['reads'] and products < MAX_ENTRIES_PER_HOST:
+            if item not in entry['reads'] and len(entry['reads']) < MAX_ENTRIES_PER_HOST:
                 entry['reads'].append(item)
-                products += 1
         for item in identity:
-            if item not in entry['reads'] and len(entry['reads']) - products < web_identity.MAX_BASES:
-                entry['reads'].append(item)
+            if all(item[1] != base for _source, base in entry['identity']) and len(entry['identity']) < web_identity.MAX_BASES:
+                entry['identity'].append(item)
     return out
 
 
@@ -319,12 +321,27 @@ def candidates_for_hosts(project_id, names, unattended=True):
 def due(project_id, found, force=False, limit=MAX_PER_SCAN):
     """The hosts of ``found`` to ask now, in a stable order: no complete read inside the week and no failed one inside the day."""
     from cveFeed import ledger
-    names = sorted(found)
+    names = sorted(name for name in found if found[name]['reads'])
     if force or not names:
         return names[:limit]
     done = ledger.fresh(SERVICE, names, project_id)
     retry_later = ledger.fresh(FAILED_SERVICE, names, project_id)
     return [n for n in names if ledger._norm(n) not in done and ledger._norm(n) not in retry_later][:limit]
+
+
+def identity_due(project_id, found, force=False):
+    """``{host: [(source, base)]}``: the web ports of ``found`` whose identity read is due (``web_identity.SERVICE``, a row per host and port, a week). Every
+    one of them: no limit of hosts applies, so a port is asked the first time a scan or the work planner looks at its host, unless the error page probe
+    asked it the same page in the last day (``web_answers.asked_today``): then once that day is over."""
+    from cveFeed import ledger, web_identity
+    assets = {web_identity.asset(name, base): (name, (source, base)) for name in sorted(found) for source, base in found[name]['identity']
+              if force or not web_answers.asked_today(found[name]['subs'][0], base)}
+    done = set() if force or not assets else ledger.fresh(web_identity.SERVICE, assets, project_id) | ledger.fresh(web_identity.FAILED_SERVICE, assets, project_id)
+    out = {}
+    for asset, (name, item) in assets.items():
+        if ledger._norm(asset) not in done:
+            out.setdefault(name, []).append(item)
+    return out
 
 
 def control_token(ident):
@@ -356,6 +373,69 @@ def _entries(found, names):
     return out, owner
 
 
+def _identity_entries(found, due_reads):
+    """The identity reads of ``due_reads`` (``identity_due``) as task entries: ``([(sub, entry)], {entry id: (host, source, base)})``."""
+    from cveFeed import probes
+    out, owner = [], {}
+    for name, items in due_reads.items():
+        sub = found[name]['subs'][0]
+        allowed = sorted(probes.allowed_names(sub))[:20]
+        for source, base in items:
+            ident = read_id(name, source, base)
+            owner[ident] = (name, source, base)
+            out.append((sub, {'id': ident, 'host': name, 'base': base, 'allowed': allowed, 'requests': catalogue.request_specs(source, control_token(ident))}))
+    return out, owner
+
+
+def _ask_identity(project, found, scan_for, send, many, summary, asked, force=False):
+    """The identity read (``cveFeed.web_identity``) of every web port of ``found`` that is due, all of them in this pass: in tasks of ``MAX_READS_PER_TASK``
+    side by side (``many(project, chunks)``, ``probe_dispatch.version_read_many``) or, for a caller's own dispatch, one after another (``send``). Each port is
+    stored and recorded as its task ends, so a stage that stops half way asks only the rest. ``asked`` gets the names answered. Returns whether a port now
+    names something new: the host's other entries are planned from that."""
+    from cveFeed import ledger, probes, web_identity
+    from cveFeed.exclusions import excluded_names, normalize
+    due_reads = identity_due(project.pk, found, force=force)
+    if not due_reads:
+        return False
+    waiting, moved = set(), set()
+    assets = [web_identity.asset(name, base) for name, items in due_reads.items() for _s, base in items]
+    with ledger.claim_many(f'{web_identity.SERVICE}@{project.pk}', assets) as won:
+        won = {ledger._norm(a) for a in won}
+        banned = excluded_names(project.pk, strict=True)  # read again: a host excluded since the plan was made is not sent
+        due_reads = {name: [(s, b) for s, b in items if ledger._norm(web_identity.asset(name, b)) in won]
+                     for name, items in due_reads.items() if normalize(name) not in banned}
+        entries, owner = _identity_entries(found, due_reads)
+
+        def keep(ident, answers):
+            name, source, base = owner[ident]
+            settled = True
+            for sub in found[name]['subs']:
+                count, changed = web_identity.store(sub, _port_of(base), answers, source=source)
+                summary['readings'] += count
+                settled = settled and web_identity.settled(sub, _port_of(base))
+                if changed:
+                    moved.add(name)
+            ledger.record(web_identity.SERVICE if settled else web_identity.FAILED_SERVICE, [web_identity.asset(name, base)], project.pk, scan_for(name))
+            asked.add(name)
+        chunks = [entries[i:i + MAX_READS_PER_TASK] for i in range(0, len(entries), MAX_READS_PER_TASK)]
+        try:
+            for index, rows in (((i, send(project, chunk)) for i, chunk in enumerate(chunks)) if many is None else many(project, chunks)):
+                for _sub, entry in chunks[index]:
+                    row = (rows or {}).get(entry['id'])
+                    if row is None:
+                        waiting.add(entry['host'])  # no answer: unknown, still due
+                        continue
+                    keep(entry['id'], row['answers'] if isinstance(row.get('answers'), list) else [])
+        finally:  # also when a scanner went away half way: what was read is used
+            for name in sorted(moved):
+                for sub in found[name]['subs']:
+                    probes.recorrelate(sub)
+            web_answers.fill_webserver([sub for name in sorted(asked) for sub in found[name]['subs']], read=asked)
+    summary['asked'] = len(asked)
+    summary['waiting'] += len(waiting)
+    return bool(moved) or any(web_identity.follow_ups(sub) for name in asked for sub in found[name]['subs'])
+
+
 # ----------------------------------------------------------------------------- run
 
 def run_for_scan(scan_id, force=False, dispatch=None):
@@ -381,23 +461,29 @@ def run_for_scan(scan_id, force=False, dispatch=None):
             logger.exception('passive version readings of host %s failed', sub.pk)
     if not enabled():
         return {**summary, 'skipped': 'disabled'}
+    web_answers.fill_webserver(subs)
     found = candidates(scan)
+    summary['hosts'] = len(found)
+    asked = set()
+    many = None if dispatch is not None else lambda project_, chunks: probe_dispatch.version_read_many(project_, chunks, scan=scan, unattended=False)
+    if _ask_identity(project, found, lambda name: scan, dispatch, many, summary, asked, force=force):
+        found = candidates(scan)  # what the ports just named warrants entries of its own (a Tomcat's release notes, an Exchange build): asked in this pass
     send_digest = send_rows = None if dispatch is None else dispatch
     if _digest_ready(project, found, send_digest):
         summary['digest_waiting'] = True  # an edge digest read waits for a contract 8 Sentinel; the host's other reads go ahead
     if _kind_ready(project, found, send_rows, catalogue.ROWS_KIND):
         summary['rows_waiting'] = True  # a status page's rows read waits for a contract 9 Sentinel; the host's other reads go ahead
     names = due(project.pk, found, force=force)
-    summary['hosts'] = len(found)
-    if not names:
+    if not names and not asked and not summary['waiting']:
         return summary
-    if dispatch is None:
+    if names and dispatch is None:
         sentinel_dispatch.scanner_or_local(project, KIND)  # raises ScannerUnavailable when none can take it: the kind has no local path
         dispatch = lambda project_, reads: probe_dispatch.try_version_read(project_, reads, scan=scan, unattended=False)  # noqa: E731
         send_digest = lambda project_, reads: probe_dispatch.try_version_digest(project_, reads, scan=scan, unattended=False)  # noqa: E731
         send_rows = lambda project_, reads: probe_dispatch.try_version_rows(project_, reads, scan=scan, unattended=False)  # noqa: E731
-    _ask(project, names, found, lambda name: scan, dispatch, summary, send_digest=send_digest, send_rows=send_rows)
-    activity.log('run_check', f'Version source reads of {summary["asked"]} of {len(names)} host(s) of {scan.domain.name}: {summary["readings"]} reading(s)'
+    if names:
+        _ask(project, names, found, lambda name: scan, dispatch, summary, asked, send_digest=send_digest, send_rows=send_rows)
+    activity.log('run_check', f'Version source reads of {summary["asked"]} host(s) of {scan.domain.name}: {summary["readings"]} reading(s)'
                  + (f', {summary["exposed"]} exposure(s)' if summary['exposed'] else '')
                  + (f'; {summary["waiting"]} wait for a scanner' if summary['waiting'] else ''), project=project.pk, scan_id=scan.id)
     if summary['waiting']:
@@ -417,21 +503,25 @@ def run_for_hosts(project, host_names, dispatch=None, priority=1):
     for item in found.values():
         for sub in item['subs']:
             refresh_host(sub)
+    web_answers.fill_webserver([sub for item in found.values() for sub in item['subs']])
+    summary['hosts'] = len(found)
+    asked = set()
+    many = None if dispatch is not None else lambda project_, chunks: probe_dispatch.version_read_many(project_, chunks, priority=priority, unattended=True)
+    if _ask_identity(project, found, lambda name: found[name]['subs'][0].scan_history, dispatch, many, summary, asked):
+        found = candidates_for_hosts(project.pk, host_names, unattended=True)
     send_digest = send_rows = None if dispatch is None else dispatch
     if _digest_ready(project, found, send_digest):
         summary['digest_waiting'] = True  # an edge digest read waits for a contract 8 Sentinel; the host's other reads go ahead
     if _kind_ready(project, found, send_rows, catalogue.ROWS_KIND):
         summary['rows_waiting'] = True  # a status page's rows read waits for a contract 9 Sentinel; the host's other reads go ahead
     names = due(project.pk, found, limit=MAX_READS_PER_TASK)
-    summary['hosts'] = len(found)
-    if not names:
-        return summary
-    if dispatch is None:
+    if names and dispatch is None:
         sentinel_dispatch.scanner_or_local(project, KIND)
         dispatch = lambda project_, reads: probe_dispatch.try_version_read(project_, reads, priority=priority, unattended=True)  # noqa: E731
         send_digest = lambda project_, reads: probe_dispatch.try_version_digest(project_, reads, priority=priority, unattended=True)  # noqa: E731
         send_rows = lambda project_, reads: probe_dispatch.try_version_rows(project_, reads, priority=priority, unattended=True)  # noqa: E731
-    _ask(project, names, found, lambda name: found[name]['subs'][0].scan_history, dispatch, summary, send_digest=send_digest, send_rows=send_rows)
+    if names:
+        _ask(project, names, found, lambda name: found[name]['subs'][0].scan_history, dispatch, summary, asked, send_digest=send_digest, send_rows=send_rows)
     if summary['waiting']:
         raise ScannerUnavailable(KIND, f'a Sentinel returned no result for {summary["waiting"]} host(s): they stay due')
     return summary
@@ -463,15 +553,15 @@ def _kind_ready(project, found, sender, kind):
         if len(kept) != len(reads):
             dropped += 1
             found[name]['reads'] = kept
-            if not kept:
+            if not kept and not found[name].get('identity'):
                 del found[name]
     return dropped
 
 
-def _ask(project, names, found, scan_for, send, summary, send_digest=None, send_rows=None):
+def _ask(project, names, found, scan_for, send, summary, asked, send_digest=None, send_rows=None):
     """Claim ``names``, send them in tasks of at most ``MAX_READS_PER_TASK`` read entries through ``send(project, reads)`` (the entries with a
     digest read through ``send_digest``: the ``version_digest`` kind, contract 8; with a rows read through ``send_rows``: ``version_rows``,
-    contract 9) and store every answer."""
+    contract 9) and store every answer. ``asked`` holds the names the identity read answered in this pass (``_ask_identity``): a host is counted once."""
     from cveFeed import ledger
     from cveFeed.exclusions import excluded_names, normalize
     with ledger.claim_many(f'{SERVICE}@{project.pk}', names) as won:
@@ -513,29 +603,9 @@ def _ask(project, names, found, scan_for, send, summary, send_digest=None, send_
                 summary['readings'] += stored
                 summary['exposed'] += exposed
                 if answered and all(row is not None for _s, _b, row in answered):
-                    summary['asked'] += 1
-                    # a read that named a product with a version source of its own (a mail port's Exchange, a Tomcat behind an error page): that source is
-                    # asked tomorrow, not in a week
-                    complete = complete and not _warranted_since(project.pk, found[name])
+                    asked.add(name)
+                    summary['asked'] = len(asked)
                     ledger.record(SERVICE if complete else FAILED_SERVICE, [name], project.pk, scan_for(name))
-
-
-def _warranted_since(project_id, item):
-    """Whether the products read just now warrant an entry this pass did not ask of the host (``item``: its ``plan`` entry). Reads the host's rows again."""
-    from cveFeed import web_identity
-    from startScan.models import Subdomain
-    asked = {(source.id, base) for source, base in item['reads']}
-    if not any(ident == web_identity.ID for ident, _base in asked):
-        return False
-    rows = Subdomain.objects.filter(pk__in=[sub.pk for sub in item['subs']]).select_related('target_domain', 'scan_history') \
-        .prefetch_related('technologies', 'ip_addresses__ports')
-    try:
-        again = plan(project_id, rows)
-    except Exception:  # noqa: BLE001 - the answers are stored: without this look the entry is asked at the host's next weekly read
-        logger.exception('could not look for new version sources of a host')
-        return False
-    return any((source.id, base) not in asked for entry in again.values() for source, base in entry['reads']
-               if source.id != web_identity.ID and source.task_kind == KIND)
 
 
 # ----------------------------------------------------------------------------- store
@@ -627,16 +697,14 @@ def store_answers(project_id, scan, item, answered):
     """Store what one host's answered read entries say, for every name in ``item['subs']``; file or close the exposures; correlate the host
     again when a reading is new or changed. Returns ``(readings stored, exposures filed, complete)``: ``complete`` is False when an entry's
     answers could not be read (unknown), so the host is asked again after a day."""
-    from cveFeed import probes, web_identity
+    from cveFeed import probes
     stored = exposed = 0
     complete = True
     verdicts = []
     for source, base, row in answered:
         answers = row.get('answers') if isinstance(row.get('answers'), list) else []
         verdict = catalogue.read_entry(source, answers) if not row.get('error') else {'state': 'unknown', 'readings': [], 'exposed': None}
-        verdict['answers'] = answers
-        if source.id != web_identity.ID:  # a web port that answers nothing is a result (the service record says so), not a read to repeat every day
-            complete = complete and verdict['state'] != 'unknown'
+        complete = complete and verdict['state'] != 'unknown'
         heard = []
         for answer in answers[:len(source.requests)]:  # the headers of the entry's own answers: what the passive readers read anyway
             if isinstance(answer, dict) and isinstance(answer.get('headers'), dict) and not answer.get('error'):
@@ -646,12 +714,6 @@ def store_answers(project_id, scan, item, answered):
         changed = False
         for source, base, verdict, heard in verdicts:
             port = _port_of(base)
-            if source.id == web_identity.ID:
-                if verdict['answers']:
-                    count, moved = web_identity.store(sub, port, verdict['answers'])
-                    stored += count
-                    changed = changed or moved
-                continue
             if verdict['readings'] or heard:
                 count, moved = store_readings(sub, f'{PROBE_PREFIX}{source.id}'[:48], verdict['readings'] + heard, port=port)
                 stored += count
@@ -1122,7 +1184,7 @@ def prefetch_readings(subs, cve_by_id):
 
     from cveFeed import edge_builds, java_runtime
     from cveFeed.models import JavaRuntime, ProbeObservation
-    wanted = {'runtime': bool(runtime_cves(cve_by_id)), 'range': bool(edge_builds.range_cves(cve_by_id)), 'java': bool(java_runtime.java_cves(cve_by_id))}
+    wanted = {'runtime': bool(runtime_cves(cve_by_id)), 'range': bool(cve_by_id), 'java': bool(java_runtime.java_cves(cve_by_id))}
     subs = [s for s in subs if getattr(s, 'target_domain_id', None)]
     if not subs or not any(wanted.values()):
         return
