@@ -101,6 +101,39 @@ class ByPathTests(Base):
         self.assertIn('it replaces the payment account of the shop', held_templates.for_cve('CVE-2025-12841'))
 
 
+class WrittenCheckTests(SimpleTestCase):
+    """The gate for a check somebody wrote refuses the requests of these templates, however the address is spelled."""
+    requests = ('/sys/ui/sys_ui_component/sysUiComponent.do?method=delPreviewFile&directoryPath=../a/', '/wp-json/bookit/v1/commerce/stripe/return?stripe=e30=',
+                '/api/manager/submit?group=1&username=abcdef&password=abcdefghijkl', '/manager/db_mode?value=local', '/plus/flink.php?dopost=save&c=id',
+                '/wp-content/plugins/wp-mobile-detector/resize.php?src=http://192.0.2.1/a.php', '/actuator/heapdump', '/heapdump',
+                '/api/modular-connector/login/abc?origin=mo&type=x', '/OS/startup/restore/restoreAdmin.php', '/create_user/?username=a')
+
+    def refused(self, request):
+        """What the gate says to the shipped FortiOS check with ``request`` (YAML inside double quotes) as its address."""
+        good, address = outside_checks.templates()['CVE-2024-55591']['yaml'], '/service-worker.js?local_access_token=cvengine'
+        self.assertEqual(templategen.gate_problem(good, 'CVE-2024-55591'), '')
+        self.assertIn('"{{BaseURL}}' + address + '"', good)
+        return templategen.gate_problem(good.replace(address, request), 'CVE-2024-55591')
+
+    def test_a_harmless_address_passes(self):
+        for address in ('/service-worker.js?local_access_token=cvengine', '/a/../service-worker.js?local_access_token=cvengine', '/heap/status'):
+            self.assertEqual(self.refused(address), '')
+
+    def test_each_request_is_refused_as_written(self):
+        for request in self.requests:
+            self.assertNotEqual(self.refused(request), '', request)
+
+    def test_a_detour_or_an_escape_changes_nothing(self):
+        for request in self.requests:
+            path, mark, query = request.partition('?')
+            head, _slash, last = path.rstrip('/').rpartition('/')
+            code = ord(last[1])
+            for other in (f'x/../{last}', f'x/y/../../{last}', f'./{last}', f'/{last}', f'%78/%2e%2e/{last}', f'x;a=b/../{last}', *(
+                    last[0] + spelled + last[2:] for spelled in (f'%{code:02x}', f'%25{code:02x}', f'\\x{code:02x}', f'\\u{code:04x}'))):
+                self.assertNotEqual(self.refused(f'{head}/{other}{mark}{query}'), '', other)
+        self.assertNotEqual(self.refused('/wp-admin/admin-post.php?do_reset\\x5fwordpress=1'), '')
+
+
 class ClassTests(SimpleTestCase):
     """A template that names only reads and sends a query, a body, a cookie or a header of its own waits until it was read."""
 

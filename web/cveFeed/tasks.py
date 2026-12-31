@@ -2452,10 +2452,19 @@ def weekly_deep_nuclei():
             return {'status': 'failed', 'error': 'the installed Sentinel library has no nuclei template index'}
         host_service = f'nuclei-deep-host:{revision}'
         target_service = f'nuclei-deep-target:{revision}'
+        forms = {}  # project id -> whether a Sentinel of it can take the full judged set (else the pass is the smaller one every Sentinel can follow)
         for sub in rows:
             project_id = sub.target_domain.project_id
             if sub.name in ledger.fresh(host_service, [sub.name], project_id):
                 continue
+            # a pass with the smaller set covers the host until a Sentinel can take the full one: then it is due again, a day after that pass at the earliest
+            small = f'{host_service}:{nuclei_scan.SMALL_SET}'
+            if project_id not in forms:
+                forms[project_id] = nuclei_scan.full_set(sub.target_domain.project)
+            if sub.name in ledger.fresh(small, [sub.name], project_id):
+                ran = ledger.last_run(small, [sub.name], project_id).get(sub.name.lower())
+                if not forms[project_id] or (ran and ran > timezone.now() - timezone.timedelta(days=1)):
+                    continue
             if not scannable_hosts([sub.name], project=project_id) or gate.refusal(project_id, sub.name):
                 continue
             hostnames, _ips, ports = nuclei_scan.scan_targets(sub.scan_history)
@@ -2466,7 +2475,8 @@ def weekly_deep_nuclei():
             BackgroundCursor.objects.filter(lane='weekly_nuclei').update(last_pk=sub.pk, updated_at=timezone.now())
             from agentapi import stage_runs
             # the host's chunks wait on Sentinels without holding this worker (agentapi.stage_runs): the callback finishes the host
-            context = {'sub_id': sub.pk, 'targets': targets, 'host_service': host_service, 'target_service': target_service}
+            form = '' if forms[project_id] else f':{nuclei_scan.SMALL_SET}'
+            context = {'sub_id': sub.pk, 'targets': targets, 'host_service': host_service + form, 'target_service': target_service + form}
             return stage_runs.run('nuclei.weekly', context, first=lambda: _weekly_deep_host(context), project=project_id,
                                   scan=sub.scan_history_id)
         BackgroundCursor.objects.filter(lane='weekly_nuclei').update(last_pk=rows[-1].pk, updated_at=timezone.now())

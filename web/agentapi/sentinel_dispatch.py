@@ -340,6 +340,15 @@ def released_reason(task):
     return error[len(sentinel_broker.RELEASED):].lstrip(': ').strip()[:160]
 
 
+CANCELED = 'the task was canceled: '  # how ``ScannerUnavailable.why`` starts for a task this server ended with a reason
+
+
+def canceled_reason(task):
+    """The reason this server gave when it ended ``task`` itself (``cancelled: ...``: a template that is held now, a refused address), or ''."""
+    error = (getattr(task, 'error', '') or '').strip()
+    return error[len('cancelled:'):].strip()[:200] if getattr(task, 'status', '') == 'expired' and error.startswith('cancelled:') else ''
+
+
 class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
@@ -528,7 +537,10 @@ class _Dispatch:
                             else f'A Sentinel reported that {kind} failed for {label}: {reason}'), trace_id=task.trace_id)
         else:  # no Sentinel took it, or one did and never reported back: the ending is true for the kind's policy (it ran here, or the targets stay due)
             ending = STAY_DUE
-            if self.never_claimed and not self.vanished:  # back-pressure: one calm line per scan (the same line again counts up), amber, never red
+            stopped = canceled_reason(task)
+            if stopped:  # this server ended it: that is the reason, not a missing Sentinel
+                activity.settle(self.entry, 'expired', message=f'{_cap(kind)} for {label} was canceled: {stopped}; {ending}', trace_id=task.trace_id)
+            elif self.never_claimed and not self.vanished:  # back-pressure: one calm line per scan (the same line again counts up), amber, never red
                 scan_name = (self.scan.domain.name if getattr(self.scan, 'domain', None) else '') or label
                 activity.settle_waiting(self.entry, f'{_cap(kind)} for {scan_name} is waiting for a free Sentinel slot; {ending}' if busy
                                         else f'{_cap(kind)} for {scan_name} is waiting for a Sentinel to pick it up; {ending}',
@@ -555,6 +567,8 @@ class _Dispatch:
             why = f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}'
         elif released is not None:  # the Sentinel handed it back and said why: that is what the scan says, not a timeout
             why = f'the Sentinel handed it back: {released}' if released else 'the Sentinel handed it back without a reason'
+        elif canceled_reason(task):
+            why = f'{CANCELED}{canceled_reason(task)}'
         else:
             why = f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time'
         # a Sentinel that refused the target as outside the scope it may scan will refuse it again: the hosts are not queued again as waiting for a

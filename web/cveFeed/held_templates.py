@@ -55,6 +55,40 @@ _REQUESTS = (
     ('static_convert.php?blocks', 'http/vulnerabilities/topsec/topsec-topacm-rce.yaml'),
     ('spbc_remote_call_action=install_plugin', 'http/cves/2024/CVE-2024-10781.yaml'),
     ('action=createadministrator', 'http/cves/2022/CVE-2022-25369.yaml'),
+    # GETs that write, delete or create something, found by reading templates nobody had read
+    ('method=delpreviewfile', 'http/cves/2024/CVE-2024-11238.yaml'),
+    ('commerce/stripe/return', 'http/cves/2025/CVE-2025-12841.yaml'),
+    ('api/manager/submit', 'http/vulnerabilities/other/tamronos-user-creation.yaml'),
+    ('manager/db_mode', 'http/cves/2026/CVE-2026-22777.yaml'),
+    ('job-detail/tracer-behavior', 'http/cves/2026/CVE-2026-39808.yaml'),
+    ('wp-mobile-detector/resize.php', 'http/cves/2016/CVE-2016-15043.yaml'),
+    ('__document=', 'http/cves/2021/CVE-2021-34427.yaml'),
+    ('podlove_image_cache_url', 'http/cves/2026/CVE-2026-13001.yaml'),
+    ('group_xml.php', 'http/vulnerabilities/weaver/weaver-group-xml-sqli.yaml'),
+    ('option=com_splms&view=cart', 'javascript/cves/2026/CVE-2026-48909.yaml'),
+    ('phpsessid=../', 'http/vulnerabilities/thinkphp/thinkphp6-arbitrary-write.yaml'),
+    ('getimage.php?base64url', 'http/cves/2019/CVE-2019-5127.yaml'),
+    ('getimagemp4.php?base64url', 'http/cves/2019/CVE-2019-5128.yaml'),
+    ('getspiritsfromvideo.php?base64url', 'http/cves/2019/CVE-2019-5129.yaml'),
+    ('downloadflile.cgi', 'http/cves/2022/CVE-2022-25082.yaml'),
+    ('tools/unixlogin.php', 'http/cves/2020/CVE-2020-13167.yaml'),
+    ('flink.php', 'http/vulnerabilities/dedecms/dedecms-rce.yaml'),
+    ('/create_user', 'http/cves/2017/CVE-2017-12794.yaml'),
+    # the ones that open a signed-in session
+    ('_wplogin=', 'http/cves/2026/CVE-2026-18072.yaml'),
+    ('modular-connector/login', 'http/cves/2026/CVE-2026-23550.yaml'),
+    ('auto-login=1', 'http/cves/2025/CVE-2025-13390.yaml'),
+    ('service_finder_switch_back', 'http/cves/2025/CVE-2025-5947.yaml'),
+    ('loginas_return_admin', 'http/cves/2022/CVE-2022-4305.yaml'),
+    ('up_auto_log', 'http/cves/2017/CVE-2017-16562.yaml'),
+    ('api/v1/auto_login', 'http/cves/2026/CVE-2026-9198.yaml'),
+    ('guestlogin.html?guest', 'http/misconfiguration/teamcity/teamcity-guest-login-enabled.yaml'),
+    ('index_sso.php', 'http/cves/2022/CVE-2022-23131.yaml'),
+    ('saml/idpselection', 'http/cves/2020/CVE-2020-4427.yaml'),
+    # the ones that have the server write its memory to a file
+    ('/heapdump', 'http/misconfiguration/springboot/springboot-heapdump.yaml'),
+    ('com.sun.management:type=hotspotdiagnostic', 'http/misconfiguration/springboot/springboot-heapdump.yaml'),
+    ('pprof/heap?', 'http/cves/2025/CVE-2025-60021.yaml'),
 )
 # A written check only reads, so an address that names an action is not one it may send by itself: it was not judged what that action does.
 _LONG = ('reset', 'restore', 'delete', 'remove', 'create', 'update', 'insert', 'shutdown', 'restart', 'reboot', 'truncate', 'disable', 'enable', 'purge', 'subscribe',
@@ -64,6 +98,7 @@ _IN_QUERY = frozenset({'install', 'upload', 'register'})  # as the last part of 
 _WRITES_FILE = re.compile(r'\bwget\b|\bcertutil\b|file_put_contents|\btouch\s|(?:\becho\b|\bcat\b|\bprintf\b|\bid\b|\bls\b)[^\n<]{0,200}>\s*[\w./$]')
 _OVERRIDE = re.compile(r'x-(?:http-)?method(?:-override)?["\']?\s*:|__requestverb|[?&]_method=')
 _BUILT = re.compile(r'\{\{[^{}]*["\'][^{}]*\}\}')  # a placeholder that holds a literal text: the address is put together when it runs, so nobody can read it here
+MAX_FILLED = 500  # addresses made from the values of one list
 _TAG = re.compile(r'[a-z0-9][a-z0-9-]{0,39}')  # a tag a Sentinel accepts in a task; it drops any other
 # tags never added to a pass: nuclei leaves templates with the first five out unless a run names the tag, and the rest are not for a pass nobody asked for
 _NEVER_ADDED = frozenset({'dos', 'fuzz', 'local', 'bruteforce', 'txt-service', 'default-login', 'intrusive'})
@@ -201,8 +236,10 @@ def _decoded(text):
 
 
 def _plain(text):
-    """``text`` as a server would read it: percent codes decoded until none is left, small letters, no doubled slash, no ``/./`` and no ``/x/../``."""
-    text = re.sub(r'/{2,}', '/', re.sub(r'/(?:\./)+', '/', re.sub(r'/{2,}', '/', _decoded(text).lower())))
+    """``text`` as a server would read it: percent codes decoded until none is left, small letters, forward slashes, no ``;x`` at the end of a part of a path, no
+    doubled slash, no ``/./`` and no ``/x/../``."""
+    text = re.sub(r';[^/?\s&=]*(?==?[^/?\s&]*/)', '', _decoded(text).lower().replace('\\', '/'))
+    text = re.sub(r'/{2,}', '/', re.sub(r'/(?:\./)+', '/', re.sub(r'/{2,}', '/', text)))
     for _round in range(8):
         text, before = re.sub(r'/(?!\.\.?/)[^/\s?]+/\.\./', '/', text), text
         if text == before:
@@ -229,10 +266,14 @@ def _addresses(text):
     out = []
     for block in [b for key in ('http', 'requests') if isinstance(doc.get(key), list) for b in doc[key] if isinstance(b, dict)]:
         paths, raws = block.get('path') or [], block.get('raw') or []
-        out += [filled(str(p)) for p in (paths if isinstance(paths, list) else [paths])]
+        own = [filled(str(p)) for p in (paths if isinstance(paths, list) else [paths])]
         for raw in raws if isinstance(raws, list) else [raws]:
             lines = [line for line in filled(str(raw)).strip().splitlines() if not line.startswith('@')]
-            out.append((lines or [''])[0].partition(' ')[2])
+            own.append((lines or [''])[0].partition(' ')[2])
+        for name, values in (block.get('payloads') if isinstance(block.get('payloads'), dict) else {}).items():  # an address made from a list of values
+            mark = '{{%s}}' % name
+            own += [address.replace(mark, str(value)) for address in own if mark in address for value in (values if isinstance(values, list) else [])][:MAX_FILLED]
+        out += own
     return out, filled(text)
 
 
@@ -258,7 +299,8 @@ def change_of(text):
         return ''
     addresses, whole = _addresses(text)
     plain, sent = _plain(whole), _plain('\n'.join(addresses))
-    found = next((judgments()[path]['why'] for part, path in _REQUESTS if part in plain), '')
+    # the addresses as they are sent (YAML escapes read, variables and values put in, ``/x/../`` resolved), and the whole text for what a header or a body holds
+    found = next((judgments()[path]['why'] for part, path in _REQUESTS if part in sent or part in plain), '')
     if found:
         return found
     if _WRITES_FILE.search(sent):

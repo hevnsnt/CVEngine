@@ -27,6 +27,7 @@ class WeeklyDeepNucleiTests(TestCase):
 
     def run_sweep(self, result=None, allowed=True):
         with mock.patch('agentapi.sentinel_dispatch.wrap_nuclei_stream', return_value=self.stream) as self.wrapped, mock.patch('cveFeed.nuclei_scan.approved_revision', return_value='rev1'), \
+                mock.patch('cveFeed.nuclei_scan.full_set', return_value=True), \
                 mock.patch('targetApp.target_types.scannable_hosts', side_effect=lambda names, **kw: names if allowed else []), \
                 mock.patch('cveFeed.nuclei_scan.scan_targets', return_value=(
                     {self.first.name, self.second.name}, set(), {(self.first.name, 8443), (self.second.name, 9443)})), \

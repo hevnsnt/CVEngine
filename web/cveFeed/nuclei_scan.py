@@ -54,6 +54,17 @@ def approved_revision():
     return hashlib.sha256(f'{policy_rev()}:{index["sha256"]}{allowed}'.encode()).hexdigest()[:12]
 
 
+SMALL_SET = 'small'  # the end of a coverage key: the pass ran the read-only set an older Sentinel can follow, not the full judged one
+
+
+def full_set(project):
+    """Whether the weekly pass of ``project`` is sent with the full judged set now: a Sentinel that would take it can be told which templates to leave out
+    (``sentinel_broker.reviewed_scanner``), or the owner allowed every template."""
+    from agentapi import sentinel_dispatch
+    from cveFeed import outside_checks
+    return outside_checks.unjudged_allowed() or sentinel_dispatch._knows_reviewed(project, 'nuclei_deep')
+
+
 def cve_service(cve_id):
     """Coverage key changes when this CVE's selected template or execution policy changes."""
     from cveFeed.validation import resolve_template, template_fingerprint
@@ -156,8 +167,13 @@ def reuse_findings(scan, project, targets):
 
 
 def _waiting_message(exc, left):
-    """What a template stage says when no scanner could take its work: it names the scanner kind, never memory, and that the targets stay due."""
-    return f'no scanner could take this work ({exc.kind}); the {left} target{"s" if left != 1 else ""} stay{"" if left != 1 else "s"} due until one can'
+    """What a template stage says when no scanner could take its work: it names the scanner kind, never memory, and that the targets stay due. A task this
+    server ended itself says why instead."""
+    from agentapi.sentinel_dispatch import CANCELED
+    left_due = f'the {left} target{"s" if left != 1 else ""} stay{"" if left != 1 else "s"} due until one can'
+    if str(getattr(exc, 'why', '') or '').startswith(CANCELED):
+        return f'{exc.why}; {left_due[:-len(" until one can")]}'
+    return f'no scanner could take this work ({exc.kind}); {left_due}'
 
 
 def _echo_ports(subs):
