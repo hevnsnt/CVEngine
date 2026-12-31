@@ -4,6 +4,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ## Unreleased
 
+### Changed
+
+- **Every automatic scanner touches a host at most once in 24 hours, and only for a reason.** Hosts were assessed again every six hours to keep the Sentinels busy, and every automatic assessment ignored the results it already had. Now a host is assessed again only when one of its checks is due or its evidence changed, at most once a day, and only the stages that are due run. One guard in front of the Sentinels drops scanner work that was finished in the last 24 hours and hands back the stored result. A check for another CVE still runs on a host scanned today, and your own Rescan, scan, Validate now and Retest always run. A Sentinel with nothing due is idle, which is normal. The two pacing settings (hours before a target is scanned again, hours before a host is assessed again) are now at least 24: a smaller number you saved counts as 24. A host whose DNS lookup no Sentinel took leaves no scan, activity line or inconclusive assessment behind and is tried again after a growing rest. The activity feed folds waiting, skipped, nothing due and per-task lines into one line an hour with a count; errors and findings keep their own. Migration `agentapi` 0028 adds one table.
+
 ### Fixed
 
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).

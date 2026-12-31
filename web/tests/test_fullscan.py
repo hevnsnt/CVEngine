@@ -92,7 +92,7 @@ class InFlightTests(FullScanBase):
 		now = timezone.now()
 		# started a moment ago, never finished -> in flight -> must be skipped even though it is the oldest (null) sweep
 		self.ip('192.0.2.1', scanned=None, full_scan_started_at=now - timedelta(minutes=5))
-		other = self.ip('192.0.2.2', scanned=now - timedelta(days=1))
+		other = self.ip('192.0.2.2', scanned=now - timedelta(days=15))
 		self.assertEqual(fullscan.pick().pk, other.pk)
 
 	def test_a_stale_in_flight_mark_is_eligible_again(self):
@@ -109,12 +109,12 @@ class InFlightTests(FullScanBase):
 		ip = self.ip('192.0.2.1', scanned=None)
 		self.assertTrue(fullscan._claim_ip(ip))
 		fullscan._advance(ip, 3)  # completion stamps full_scanned_at after the start
-		self.assertEqual(fullscan.pick().pk, ip.pk)  # eligible again, and claimable
+		self.assertIsNone(fullscan.pick())  # swept inside its window: not due
 		self.assertTrue(fullscan._claim_ip(ip))
 
 	def test_run_skips_an_ip_already_being_swept(self):
 		busy = self.ip('192.0.2.1', scanned=None, full_scan_started_at=timezone.now() - timedelta(minutes=1))
-		fresh = self.ip('192.0.2.2', scanned=timezone.now() - timedelta(days=2))
+		due = self.ip('192.0.2.2', scanned=timezone.now() - timedelta(days=15))
 		seen = []
 		out = run_fullscan(runner=lambda t, f, h: seen.append(t[0]) or xml(t[0], []), fingerprint_runner=lambda *a: xml('x', []), pipeline=lambda d, n: None)
 		self.assertEqual(seen, ['192.0.2.2'])  # the in-flight one is never swept
@@ -124,8 +124,8 @@ class InFlightTests(FullScanBase):
 class SelectionTests(FullScanBase):
 	def test_oldest_sweep_first_and_never_swept_beats_any_timestamp(self):
 		now = timezone.now()
-		self.ip('192.0.2.1', scanned=now - timedelta(days=1))
-		b = self.ip('192.0.2.2', scanned=now - timedelta(days=9))
+		self.ip('192.0.2.1', scanned=now - timedelta(days=15))
+		b = self.ip('192.0.2.2', scanned=now - timedelta(days=19))
 		self.assertEqual(fullscan.pick().pk, b.pk)
 		c = self.ip('192.0.2.3', scanned=None)
 		self.assertEqual(fullscan.pick().pk, c.pk)
@@ -153,7 +153,7 @@ class SelectionTests(FullScanBase):
 
 	def test_a_host_that_resolves_somewhere_blocked_is_skipped(self):
 		self.ip('192.0.2.1', name='rebind.fs.test')
-		ok = self.ip('192.0.2.2', name='fine.fs.test', scanned=timezone.now())
+		ok = self.ip('192.0.2.2', name='fine.fs.test', scanned=timezone.now() - timedelta(days=15))
 		with mock.patch('targetApp.target_types.blocked_address', side_effect=lambda name, project=None: name == 'rebind.fs.test'):
 			self.assertEqual(fullscan.pick().pk, ok.pk)
 
@@ -189,10 +189,13 @@ class SweepTests(FullScanBase):
 		self.ip('192.0.2.1')
 		self.ip('192.0.2.2')
 		seen = []
-		for _ in range(3):
+		for swept in (1, 1, 0):  # the third firing finds both inside their window
 			out = run_fullscan(runner=lambda t, f, h: seen.append(t[0]) or xml(t[0], []), fingerprint_runner=self.runner(''))
-			self.assertEqual(len(out['swept']), 1)
-		self.assertEqual(seen, ['192.0.2.1', '192.0.2.2', '192.0.2.1'])
+			self.assertEqual(len(out.get('swept') or []), swept)
+		self.assertEqual(seen, ['192.0.2.1', '192.0.2.2'])
+		IpAddress.objects.update(full_scan_started_at=timezone.now() - timedelta(days=16), full_scanned_at=timezone.now() - timedelta(days=15))
+		run_fullscan(runner=lambda t, f, h: seen.append(t[0]) or xml(t[0], []), fingerprint_runner=self.runner(''))
+		self.assertEqual(len(seen), 3)  # due again
 
 	def test_batch_size_sweeps_several_in_one_firing(self):
 		self.ip('192.0.2.1')
@@ -257,7 +260,7 @@ class SweepTests(FullScanBase):
 		run_fullscan(runner=boom)
 		ip.refresh_from_db()
 		self.assertEqual(ip.full_scan_failures, 1)
-		self.assertAlmostEqual((ip.full_scan_retry_at - timezone.now()).total_seconds(), 6 * 3600, delta=60)
+		self.assertAlmostEqual((ip.full_scan_retry_at - timezone.now()).total_seconds(), 24 * 3600, delta=60)
 		message = AgentActivity.objects.filter(status='failed').latest('id').message
 		self.assertNotIn('/srv/private', message)
 		self.assertIn('next try after', message)
@@ -266,7 +269,7 @@ class SweepTests(FullScanBase):
 												 full_scan_retry_at=timezone.now() - timedelta(minutes=1))
 		clean = self.ip('192.0.2.9')
 		self.assertEqual(fullscan.pick().pk, clean.pk)
-		self.assertGreater(fullscan._back_off(ip) - timezone.now(), timedelta(hours=11))  # second failure: 12 hours
+		self.assertGreater(fullscan._back_off(ip) - timezone.now(), timedelta(hours=47))  # second failure: two days
 		for _ in range(10):
 			retry = fullscan._back_off(ip)
 		self.assertLessEqual((retry - timezone.now()).total_seconds(), 7 * 86400 + 60)  # capped at a week

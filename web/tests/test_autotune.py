@@ -736,7 +736,7 @@ class ReviewFixTests(Isolated, TestCase):
     run_with = RunTests.run_with
 
     def test_an_operator_environment_value_pins_the_setting_and_the_compose_default_does_not(self):
-        os.environ.update(CVENGINE_WORK_MIN_GAP_HOURS='24', CVENGINE_WORK_DEPTH='5', DISCOVERY_CONCURRENCY='4')
+        os.environ.update(CVENGINE_WORK_MIN_GAP_HOURS='36', CVENGINE_WORK_DEPTH='5', DISCOVERY_CONCURRENCY='4')
         summary = self.run_with({'conductor': {'state': 'idle'}, 'sentinel': {'live': 2, 'slots': 9}})
         moved = {c['setting'] for c in summary['changes']}
         self.assertFalse(moved & {'work_min_gap_hours', 'work_depth', 'discovery_concurrency'}, summary['changes'])
@@ -754,7 +754,7 @@ class ReviewFixTests(Isolated, TestCase):
         depth = next(f['autotune'] for f in data['fields'] if f['key'] == 'work_depth')
         self.assertEqual((depth['pinned'], depth['pinned_env'], depth['pinned_by']), (True, 'CVENGINE_WORK_DEPTH=5', None))
         gap = next(f['autotune'] for f in send(client_for(self.root), 'GET', 'tunables')[1]['fields'] if f['key'] == 'work_min_gap_hours')
-        self.assertEqual((gap['pinned'], gap['pinned_env']), (True, 'CVENGINE_WORK_MIN_GAP_HOURS=24'))
+        self.assertEqual((gap['pinned'], gap['pinned_env']), (True, 'CVENGINE_WORK_MIN_GAP_HOURS=36'))
 
     def test_apply_tuned_checks_mode_kill_switch_and_pins_under_the_lock(self):
         m = autotune.by_key()['work_depth']

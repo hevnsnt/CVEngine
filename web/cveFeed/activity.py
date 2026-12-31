@@ -47,8 +47,9 @@ def _fold_of(message, status, detail):
     """``(key, how the folded line begins, what the last one was)`` of a line that is folded, else None."""
     if status in _NEVER_FOLDED or detail.get('address_excluded') or detail.get('rollup'):
         return None
+    said = message.split(';', 1)[0]  # "3 sites scanned; 2 wait for a scanner" is a result: only what the line says first counts
     for name, pattern, text in _FOLDS:
-        if pattern.search(message):
+        if pattern.search(said):
             return name, text, message
     done = _TASK_DONE.match(message)
     return (done.group(1), f'times in the last hour: {done.group(1)}', done.group(3)) if done else None

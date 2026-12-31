@@ -99,7 +99,8 @@ def units_of(kind, target):
     if kind == 'openvas':
         return [(_text(a), a) for a in target.get('hosts') or ()]
     if kind in SITES:
-        return [('|'.join(_text(target.get(name)) for name in SITES[kind]), None)]
+        unit = '|'.join(_text(target.get(name)) for name in SITES[kind])
+        return [(unit, None)] if unit.strip('|') else []  # a target that names no site cannot be told from another
     return []
 
 

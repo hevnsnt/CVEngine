@@ -871,7 +871,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     shot_result = None
     if (screenshot_queuer or web_shot.has_work_for_scan(scan)):  # a web page to photograph: queued here, taken by a Sentinel (the screenshot drain hands it over; its own queue)
         shot_result = _stage(scan, 'Web screenshots', 'web_screenshot',
-                             lambda: (screenshot_queuer or web_shot.queue_for_scan)(scan_id, by_person=by_person or scan.initiated_by_id is not None, force=force),
+                             lambda: (screenshot_queuer or web_shot.queue_for_scan)(scan_id, by_person=by_person or scan.initiated_by_id is not None, force=retest or force),
                              fallback={'queued': 0})
         if stopped(scan_id):
             return gone
@@ -923,7 +923,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
             return gone
     from cveFeed import route_auth
     route_kwargs = {}
-    if force:
+    if retest or force:
         route_kwargs['force'] = True  # the re-tested hosts' routes are asked again now, not after the 24 hour ledger window
     route_result = _stage(scan, 'Web route auth check', 'route_auth_scan', lambda: route_auth.run_route_auth(scan_id, **route_kwargs),
                           fallback={'routes': 0})
@@ -1118,7 +1118,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
     correlation and the targeted nuclei pass. The ledger still dedupes each scanner per asset, so a host or IP covered
     recently is not scanned again. A ScanHistory carries the run (queued, then running) so it shows in Scans and can be
     stopped; the stop flag is honoured between stages. ``retest`` marks a run started because these hosts changed (see
-    cveFeed.retest): its CVE checks ignore the ledger, every other stage runs only what is due. ``force`` ignores the ledger everywhere and counts only
+    cveFeed.retest): its CVE checks, route checks and screenshots ignore the ledger, every other stage runs only what is due. ``force`` ignores the ledger everywhere and counts only
     with ``by_person``: an automatic run never repeats work inside its window. When no Sentinel takes the DNS lookup of an automatic assessment or re-test
     the answer is ``NOT_RUN`` and nothing at all is written. ``by_person`` marks a run a person asked for: any other run does nothing for a bug
     bounty project whose owner has not confirmed automated testing, and no run scans a host the program's scope does not name

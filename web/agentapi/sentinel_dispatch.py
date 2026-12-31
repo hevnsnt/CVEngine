@@ -343,6 +343,8 @@ class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
 
+    plan, answered, reused = None, False, {}  # what the once-a-day guard said (``agentapi.once_a_day``); a task that is waited for: nothing
+
     def __init__(self, project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, label=None, siblings=None,
                  secret_ref=None):
         from agentapi.models import SentinelTask

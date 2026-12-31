@@ -8,6 +8,7 @@ from unittest import mock
 from django.test import TestCase
 from django.utils import timezone
 
+from agentapi import once_a_day
 from agentapi import sentinel_broker as broker
 from cveFeed import waf_fingerprint
 from cveFeed.models import ServiceRun
@@ -72,7 +73,8 @@ class StageTests(NoRealSleep, RouteFixture, TestCase):
 			self.assertEqual(len(fake.served), 1)
 			again = waf_fingerprint.run_for_scan(scan.id)
 			self.assertEqual((len(fake.served), again['tested'], again['reused']), (1, 0, 1))
-			waf_fingerprint.run_for_scan(scan.id, force=True)
+			with once_a_day.person():  # force is only ever a person's: an automatic run is answered from the run above
+				waf_fingerprint.run_for_scan(scan.id, force=True)
 			self.assertEqual(len(fake.served), 2)
 
 	def test_with_no_scanner_the_hosts_stay_due_and_nothing_is_recorded(self):
@@ -94,6 +96,8 @@ class StageTests(NoRealSleep, RouteFixture, TestCase):
 		with mock.patch.dict('os.environ', {'CVENGINE_WAFW00F': '0'}):
 			self.assertEqual(waf_fingerprint.run_for_scan(scan.id), {'checked': 0, 'skipped': 'disabled'})
 		scan = self.scan_with_web_hosts('a.rt.test', 'b.rt.test', 'c.rt.test')
+		for sub in Subdomain.objects.filter(scan_history=scan):
+			Subdomain.objects.filter(pk=sub.pk).update(http_url=f'https://{sub.name}/')
 		with mock.patch.dict('os.environ', {'CVENGINE_WAFW00F_MAX_HOSTS': '2'}):
 			out, fake = self.run_it(scan)
 		self.assertEqual((out['tested'], len(fake.served)), (2, 2))

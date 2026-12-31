@@ -1312,7 +1312,8 @@ def tick(resolve=None, blocked=None):
             return {'skipped': 'scanning is paused'}
         if run is not None:
             if operator_pause_requested():
-                from agentapi import sentinel_broker
+                from agentapi import once_a_day, sentinel_broker
+                once_a_day.dropped(run.sentinel_task_id)  # a pause is not the work's fault: it does not rest afterwards
                 sentinel_broker.expire(run.sentinel_task, 'scanning is paused: the hosts stay due')  # an expired task marks no host failed
             return poll_sentinel(run)
         found_due = False
