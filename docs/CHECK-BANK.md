@@ -202,6 +202,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2015-1503 | It calls the page that packs style files, which may keep the packed copy. Not certain, so it is held. |
 | CVE-2015-3306 | It copies a file into the web folder. |
 | CVE-2015-4694 | It calls the download of a packed file, which may delete the file once it is sent. Not certain, so it is held. |
+| CVE-2015-5471 | It calls the download of a temporary file, which may delete the file once it is sent. Not certain, so it is held. |
 | CVE-2015-8562 | It has the site store a crafted session, which runs code when it is read. Not certain, so it is held. |
 | CVE-2015-9415 | It has the site fetch a picture and keep it in its cache folder. |
 | CVE-2016-1000154 | It calls the page that deletes a plugin. Not certain, so it is held. |
