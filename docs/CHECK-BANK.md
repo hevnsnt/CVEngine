@@ -683,7 +683,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 handed out. In a pass by tag or severity (light, targeted, weekly, signed in) the Sentinel picks the templates. What it is told depends on its age:
 
 * A Sentinel that knows contract 16 is told which templates that can write may run and which paths to leave out. It builds that set and runs nothing else. The server also
-  names each path to leave out by its SHA-256, for a newer release that moves a template to another path. A Sentinel whose version 16 compares only paths still needs the same release as the server.
+  names each path to leave out by its SHA-256, so a newer release on the Sentinel that moves a template to another path does not run it.
 * An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
   full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
 
