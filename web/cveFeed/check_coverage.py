@@ -1016,6 +1016,7 @@ EXCLUDED = {
         'distro-sync': 'a feed sync, not a check of a host',
         'triage': 'AI review of findings, not a check of a host',
         'validate': 'validation of CVE matches, recorded on the match',
+        'ai_outcomes': 'the hourly count of what was decided about findings (cveFeed.ai_outcomes): it reads stored rows and writes one activity line per project; it contacts no host',
         'rescore': 'recomputes host scores from stored data',
         'suppliers': 'third-party supplier host cards; suppliers are not owned hosts and are deliberately kept out of this registry',
         'screenshot-backfill': 'queues web screenshots for hosts that have none (cveFeed.web_shot); a picture is evidence for a person, not a check, and its own state (outcome and reason per page) is on the host page and in get_system_status',
