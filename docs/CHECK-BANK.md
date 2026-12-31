@@ -154,7 +154,7 @@ template that changes something on a host, may change something, or was not judg
 * the installed templates in the table below, and any written check that sends the same request;
 * every installed template that can do more than read and was not judged yet;
 * every installed template that names only reads, sends a query, a body, a cookie or a header of its own, and was not read yet. The folders that look for a page or a
-  product (`http/technologies`, `http/exposed-panels`, `http/exposures`, `http/osint`, `http/token-spray`) are left out of this.
+  product (`http/technologies`, `http/exposed-panels`, `http/exposures`) are left out of this.
 
 The same behavior gets the same verdict: a template that opens a signed-in session, or that makes a server write its memory to a file, is held.
 
@@ -162,8 +162,7 @@ The same behavior gets the same verdict: a template that opens a signed-in sessi
 still has to pass its gates, and an installed template still has to pass the template policy. While a check is held, the finding says so and says what the check
 would do, or that it was not judged yet. The finding stays undecided: a held check rules nothing out and proves nothing.
 
-**Who judged them.** The build of this release did, with an AI model that read the requests of each template. For 891 templates of medium
-and low severity it read the title, every request and what the answer is checked for, but not always the whole description. No person reviewed the verdicts, and none was
+**Who judged them.** The build of this release did, with an AI model that read the text of each template. No person reviewed the verdicts, and none was
 tested against a real product. They are in
 `web/cveFeed/data/template_judgments.json`, each with one sentence of why and the SHA-256 of the text that was judged. When a new release changes the text of a
 template, its verdict no longer counts. In nuclei-templates v10.5.4:
@@ -171,14 +170,14 @@ template, its verdict no longer counts. In nuclei-templates v10.5.4:
 | Verdict | Templates | Runs by itself |
 | --- | --- | --- |
 | Changes something, or can crash the service | 229 | No |
-| Unsure | 254 | No |
-| Changes nothing | 2,588 | Yes |
+| Unsure | 261 | No |
+| Changes nothing | 2,599 | Yes |
 | Not judged yet, and can do more than read | 4,658 | No |
-| Not judged yet: names only reads, but sends something of its own | 177 | No |
-| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,728 | Yes |
+| Not judged yet: names only reads, but sends something of its own | 465 | No |
+| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,422 | Yes |
 
-The last row is a rule about methods, not a verdict. A GET request can change something too. 417 of these 6,728 send a query, a cookie or a header of their own and are in
-the folders that look for a page or a product. The others send a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
+The last row is a rule about methods, not a verdict. A GET request can change something too. 111 of these 6,422 send a query or a header of their own and are in
+the folders that look for a page or a product. Their requests were read, not their whole text: they open sign-in pages, version pages and files. The others send a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
 yet, 2,639 are web templates that send another method. Most of the others
 (files, cloud, code, workflows) run in no pass anyway. All templates in the `http` folder that send another method and are for a known exploited CVE
 were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
@@ -655,6 +654,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | springboot-actuators-jolokia-xxe | It resets the logging of the application by loading a configuration from an address that does not answer. |
 | springboot-heapdump | It has the server write its whole memory to a file, which stops the server meanwhile. |
 | sslvpn-client-rce | It writes a file into the web folder. |
+| stackhawk-api | It signs in to StackHawk with a key it finds in the page, which opens a session there. Not certain, so it is held. |
 | symfony-conflicting-misconfig | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
 | tamronos-user-creation | It creates a user account. |
 | teamcity-guest-login-enabled | It opens a session as the guest user. Not certain, so it is held. |
@@ -683,7 +683,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 handed out. In a pass by tag or severity (light, targeted, weekly, signed in) the Sentinel picks the templates. What it is told depends on its age:
 
 * A Sentinel that knows contract 16 is told which templates that can write may run and which paths to leave out. It builds that set and runs nothing else. The server also
-  names each path to leave out by its SHA-256, for a newer release that moves a template. The Sentinel of today compares paths only, so keep both on one release.
+  names each path to leave out by its SHA-256, for a newer release that moves a template to another path. A Sentinel whose version 16 compares only paths still needs the same release as the server.
 * An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
   full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
 
@@ -691,8 +691,8 @@ Web templates each pass selects in nuclei-templates v10.5.4 with the settings as
 
 | Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
 | --- | --- | --- | --- |
-| Weekly and signed in | 12,248 (543 known exploited) | 8,980 (354) | 6,079 (117) |
-| Targeted, high and critical | 4,724 (503) | 2,342 (324) | 1,401 (101) |
+| Weekly and signed in | 12,248 (543 known exploited) | 8,685 (354) | 6,077 (117) |
+| Targeted, high and critical | 4,724 (503) | 2,341 (324) | 1,401 (101) |
 | Check of one CVE, built-in scanner, known exploited | 544 | 355 | does not apply |
 
 This table counts web templates only. For 36 more known exploited CVEs the release has only a template that speaks another protocol (the `network` and `javascript`

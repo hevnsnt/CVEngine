@@ -39,7 +39,7 @@ _OVERRIDE = re.compile(r'(?i)x-(?:http-)?method(?:-override)?["\']?\s*:|__reques
 # a second request inside the text of the first one (request smuggling, a pipeline)
 _INNER = re.compile(r'(?m)(?:^|\\r\\n|\\n)\s*([A-Z]{3,12})\s+\S+\s+HTTP/\d')
 # the folders whose templates look for a page, a product, a token or a name on another site: what they send of their own is not judged one by one
-DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/', 'http/osint/', 'http/token-spray/')
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/')
 _USUAL = {'host', 'connection', 'cache-control', 'pragma', 'upgrade-insecure-requests', 'dnt', 'te', 'priority', 'x-requested-with', 'content-type', 'content-length', ''}
 _PLAIN_VALUE = re.compile(r'[\w ./;:,()+-]*|\{\{(?:BaseURL|RootURL|Scheme|Hostname|Host|:|/)\}\}[\w/.{}:-]*')
 

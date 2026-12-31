@@ -39,7 +39,7 @@ DATA = Path(__file__).with_name('data')
 CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
 UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
-DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/', 'http/osint/', 'http/token-spray/')  # they look for a page or a product
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/')  # they look for a page or a product
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
 
