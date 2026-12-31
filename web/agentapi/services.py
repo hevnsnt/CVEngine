@@ -4468,11 +4468,9 @@ def _agent_task_annotations():
 
 
 def _proven_rank():
-    """1 for a CVE match a check proved (``cveFeed.proof.shown``), else 0: the first key of the default order of every finding list."""
-    from django.db.models import Case, IntegerField, Value, When
-
+    """The first key of the default order of every finding list: proven, then known exploited and undecided (``cveFeed.proof.lead_rank_expr``)."""
     from cveFeed import proof
-    return Case(When(proof.shown_q(), then=Value(1)), default=Value(0), output_field=IntegerField())
+    return proof.lead_rank_expr()
 
 
 def _matches_qs(project, current_ids=None, counting=False):
@@ -4547,7 +4545,7 @@ def list_matches(ctx, slug, params):
         return _grouped_matches(project, qs, params)
     # what each row's explanation reads about its host's distribution (match_explain.host_hint): a few queries for the page, none per row
     qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports').annotate(proven=_proven_rank()) \
-        .order_by('-proven', '-confidence', '-id')  # what a check proved leads the list
+        .order_by('-proven', '-confidence', '-id')  # what a check proved, then known exploited and undecided
     return paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
 
 
@@ -4580,7 +4578,7 @@ def _grouped_matches(project, qs, params):
     from cveFeed import version_groups
     from dashboard.models import Project
     page, size = page_args(params, zero_ok=True)
-    rows = list(version_groups.rows_of(version_groups.with_list_annotations(qs)).order_by('-id')[:version_groups.GROUP_SCAN_MAX])
+    rows = list(version_groups.rows_of(version_groups.with_list_annotations(qs.annotate(proven=_proven_rank()))).order_by('-id')[:version_groups.GROUP_SCAN_MAX])
     built = sorted(version_groups.build(rows, _version_sites(rows)), key=version_groups.sort_key)
     start = (page - 1) * size
     page_items = built[start:start + size] if size else []
@@ -6846,6 +6844,9 @@ def validate_match_now(ctx, slug, match_id):
         raise ApiError(404, 'match not found')
     if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith('Closed automatically:'):
         raise ApiError(409, 'this candidate correlation is closed; it will be reconsidered if the product evidence changes')
+    from cveFeed import validation_gate
+    if validation_gate.address_held(project.pk, [match.subdomain.name]):  # nobody's request goes to an address the organization does not scan
+        raise ApiError(409, "this host is on the organization's do-not-scan address list, so no validation is queued for it")
     with transaction.atomic():
         Project.objects.select_for_update().get(pk=project.pk)
         now = timezone.now()
