@@ -131,7 +131,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
 
     from django.db import transaction
 
-    from cveFeed.port_flood import proven
+    from cveFeed.port_flood import WRAPPED_PORTS, proven
     from cvengine_scanner.printers import is_print_port
     from startScan.models import LISTENING_STATES, UNPROVEN, IpAddress, Port
     from startScan.port_rows import create_port, create_ports, release_ports
@@ -279,6 +279,10 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
                     if new:
                         port.pk = port.id = None
                     failed.add(id(port))
+    if len(linked) >= WRAPPED_PORTS:  # port_trim.settle may have set a port aside between the read above and the write: what was read from it now decides
+        read = [port.pk for port in changed if port.state == 'open' and proven(port)]
+        if read:
+            Port.objects.filter(pk__in=read, state=UNPROVEN).update(state='open')
     linked = [port for port in linked if id(port) not in failed or port.pk]
     return sum(1 for port in stored if id(port) not in failed), linked
 

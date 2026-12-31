@@ -45,6 +45,7 @@ SILENT_PER_SERVICE = 4  # and the silent ports are at least this many times the 
 NAMELESS = ('', 'unknown', 'tcpwrapped')
 # what a check or a script read from the port, kept in Port.extra (``tunnel``: the TLS handshake the port scan made; ``read_by``: see port_trim.settle)
 _READ = ('tunnel', 'hostname', 'devicetype', 'version_scripts', 'servicefp', 'db', 'nuclei_detect', 'host_reported', 'read_by')
+READ_CHUNK = 5000  # port rows per read (``_ports_of``)
 OPEN_PORT_ROW = ('ipaddress_id', 'port_id', 'port__service_name')  # what open_port_ids reads of an address to port link
 
 
@@ -160,10 +161,14 @@ def enabled():
 
 
 def _ports_of(ip_ids):
-    """``[(address id, Port)]`` of the listening TCP ports of these addresses, one read."""
-    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress
-    links = IpAddress.ports.through.objects.filter(ipaddress_id__in=sorted(ip_ids), port__state__in=LISTENING_STATES, port__protocol__in=TCP_PROTOCOLS)
-    return [(link.ipaddress_id, link.port) for link in links.select_related('port').order_by('port__number', 'port_id')]
+    """``[(address id, Port)]`` of the listening TCP ports of these addresses, by number. Two reads by key, in bounded pieces: as one join the database read
+    both tables whole for 50 addresses when its statistics were behind (100 seconds of a settle of 300,000 ports)."""
+    from startScan.models import LISTENING_STATES, TCP_PROTOCOLS, IpAddress, Port
+    links = list(IpAddress.ports.through.objects.filter(ipaddress_id__in=sorted(ip_ids)).values_list('ipaddress_id', 'port_id'))
+    pks, ports = sorted({port_id for _ip_id, port_id in links}), {}
+    for start in range(0, len(pks), READ_CHUNK):
+        ports.update({port.pk: port for port in Port.objects.filter(pk__in=pks[start:start + READ_CHUNK], state__in=LISTENING_STATES, protocol__in=TCP_PROTOCOLS)})
+    return sorted(((ip_id, ports[pk]) for ip_id, pk in links if pk in ports), key=lambda row: (row[1].number, row[1].pk))
 
 
 def evaluate(name, counts, services=None):

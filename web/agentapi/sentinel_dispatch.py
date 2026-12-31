@@ -133,7 +133,7 @@ def scope_refused(reason):
     return bool(re.search(SCOPE_REFUSAL, str(reason), re.I))
 
 
-def _no_local(kind, why, waiting=False, note=True):
+def _no_local(kind, why, waiting=False, note=True, no_scanner=False):
     """Where a stage found no Sentinel that took (or finished) ``kind``: ``ScannerUnavailable``, always. The kind never runs on this server, so the targets
     stay due and nothing is recorded as done. The scan running in this context is told it waited for ``kind`` (``scanner_wait.noted``): its hosts are
     queued again for when a scanner is back. A kind the hosted license-safe switch turns off (``cveFeed.license_safe``) is not noted: no scanner will
@@ -143,7 +143,7 @@ def _no_local(kind, why, waiting=False, note=True):
     # a kind the install turns off comes back only with a token: nothing waits for it (the token is read only for those kinds)
     if note and not (kind in license_safe.licensed_kinds() and kind in license_safe.denied_kinds()):
         scanner_wait.noted(kind)
-    raise ScannerUnavailable(kind, why, waiting=waiting)
+    raise ScannerUnavailable(kind, why, waiting=waiting, no_scanner=no_scanner)
 
 
 def _no_scanner(kind, project, capacity=None):
@@ -154,7 +154,8 @@ def _no_scanner(kind, project, capacity=None):
     if capacity is None or 'reason' not in capacity:
         capacity = sentinel_broker.capacity_state(project, kind, why=True)
     waiting = bool(capacity.get('waiting'))  # every Sentinel that can run it is busy: back-pressure, said without Sentinel names (the line is read by project members)
-    _no_local(kind, (capacity.get('public') if waiting else capacity.get('message')) or 'no Sentinel is live for this project', waiting=waiting)
+    _no_local(kind, (capacity.get('public') if waiting else capacity.get('message')) or 'no Sentinel is live for this project', waiting=waiting,
+              no_scanner=True)
 
 
 def _dispatch_timeout(kind=None, targets=0):
@@ -559,7 +560,7 @@ class _Dispatch:
         # a Sentinel that refused the target as outside the scope it may scan will refuse it again: the hosts are not queued again as waiting for a
         # scanner (that re-test would only be refused again, and again), they stay due for their own schedule
         _no_local(self.kind, why, waiting=self.never_claimed and not self.vanished and task.status != 'failed',  # it never got a slot: back-pressure
-                  note=not scope_refused(released))
+                  note=not scope_refused(released), no_scanner=self.vanished)
 
     def cancel(self, reason):
         """Hand the task back unfinished (the stage was stopped, or its consumer went away): expired, so it is neither claimed nor left queued."""
@@ -752,16 +753,6 @@ def _guarded_prepare(project, kind, prepare, scan):
     return guarded
 
 
-def _address_target(project, kind, chunk):
-    """The target of a chunk of addresses. The fingerprint pass (``nmap``) also names its ports when these addresses have open ones outside the usual thousand
-    (``cveFeed.port_ask.pass_ports``: the usual ones and those): without them it asks only the usual thousand and a port discovery found above is never asked."""
-    if kind == 'nmap':
-        from cveFeed import port_ask
-        if ports := port_ask.pass_ports(project, chunk):
-            return {'addresses': chunk, 'ports': ports}
-    return {'addresses': chunk}
-
-
 def dispatch_many(project, kind, chunks, prepare=None, scan=None, timeout=None, created_by=None, priority=1, internal=False,
                   stop_on_none=False, labeler=None):
     """Send the chunks of one stage to Sentinels in parallel and yield ``(index, result)`` for each chunk as it finishes (``result`` is the task's
@@ -789,7 +780,7 @@ def dispatch_many(project, kind, chunks, prepare=None, scan=None, timeout=None, 
     chunks = [list(c) for c in chunks]
     if not chunks:
         return
-    prepare = _guarded_prepare(project, kind, prepare or (lambda chunk: (_address_target(project, kind, chunk), chunk)), scan)
+    prepare = _guarded_prepare(project, kind, prepare or (lambda chunk: ({'addresses': chunk}, chunk)), scan)
     from agentapi import stage_runs
     run = stage_runs.current()
     if run is not None:  # inside a StageRun: no wait loop here, the chunks are sent and the worker given back until they are over
@@ -1131,11 +1122,17 @@ def nmap_inventory(result, chunk):
     """The hosts of a Sentinel's ``nmap`` result that belong to ``chunk``, as the records ``cveFeed.port_inventory.persist_inventory`` reads (the same ones the
     library's ``extract_nmap_inventory`` makes from nmap's XML): the ports with all the detail the Sentinel sent, the OS guess with its accuracy and runner-ups,
     the closed port nmap used, the host scripts, and what the run probed (``scanned``) with the host's state, so a port probed and not open now is closed. A host nmap gave up on
-    (``timed_out``) is left out: it was not fingerprinted and stays due. A result of a contract 4 Sentinel has none of the new fields and reads as it always did."""
+    (``timed_out``) was not fingerprinted and stays due (``finished_addresses``): only its ports that said something are kept, marked ``timedout`` so that nothing it does not
+    list is closed or counted as silent, and it is left out when there are none. A result of a contract 4 Sentinel has none of the new fields and reads as it always did."""
     cuts = result_cuts.clean(result.get('cuts'))
+    from cveFeed.port_flood import proven_record
     inventory = []
     for host in result.get('hosts', []):
-        if host.get('ip') not in chunk or host.get('timed_out'):
+        if host.get('ip') not in chunk:
+            continue
+        if host.get('timed_out'):
+            if read := [p for p in host.get('ports') or [] if proven_record(p)]:
+                inventory.append({'ip': host['ip'], 'os_guess': '', 'ports': read, 'timedout': True})
             continue
         row = {'ip': host['ip'], 'os_guess': host.get('os_guess', ''), 'os_accuracy': host.get('os_accuracy'), 'ports': host.get('ports', []),
                'service_probe': True}  # the fingerprint pass is a -sV run: it asked every open port it lists (cveFeed.port_flood)
@@ -1148,6 +1145,11 @@ def nmap_inventory(result, chunk):
             row['cuts'] = [c for c in cuts if c.get('target') == host['ip']]
         inventory.append(row)
     return inventory
+
+
+def finished_addresses(inventory):
+    """The addresses of an ``nmap_inventory`` the run fingerprinted to the end: one nmap gave up on stays due, whatever was read from it."""
+    return [host['ip'] for host in inventory if not host.get('timedout')]
 
 
 def _store_nmap_features(project, result, addresses):
@@ -1188,9 +1190,9 @@ def try_nmap(project, scan, targets, org_id=None, timeout=None):
                 whole = True
                 for chunk, data, fresh in parts_of(result, chunks[index]):
                     inventory = nmap_inventory(data, chunk)
-                    found = [host['ip'] for host in inventory]
+                    found = finished_addresses(inventory)  # a host nmap gave up on stays due, whatever was read from it
                     if fresh:
-                        # a host nmap gave up on (``timed_out``) was not fingerprinted: it is stored as nothing and stays due (it is "missing" below)
+                        # a host nmap gave up on (``timed_out``) was not fingerprinted: what was read from it is stored, and it stays due (it is "missing" below)
                         # the Sentinel's own network, unless it says it sits behind Docker Desktop's; the built-in scanner's is this server's own (os_reliable None:
                         # judged and marked as a local scan, cveFeed.os_detection)
                         reliable = os_reliable(data)

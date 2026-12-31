@@ -270,7 +270,7 @@ def _sentinel_fingerprint(ip, project_id, ports):
     from agentapi import sentinel_dispatch
     _require_current_scope([ip.address], ip.org_id)
     target = sentinel_dispatch.nmap_verify_target(ip.address, ports, intensity=int(FINGERPRINT_FLAGS[FINGERPRINT_FLAGS.index('--version-intensity') + 1]),
-                                                  host_timeout=240)  # a port that holds the line is sent 48 probes: the 90 second default cut such a batch off
+                                                  host_timeout=240)  # port_ask.BATCH ports that all hold the line take about 165 seconds, the default is 90
     return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), target)
 
 
@@ -298,17 +298,19 @@ def investigate(ip, new_ports, project, pipeline=None):
        so findings have a scan to hang on, the per-scan dedupe works, and none of it passes for a full discovery. The re-test ledger
        (one per host per 24 hours) keeps a host that was just tested from being tested again.
     ``pipeline(domain_id, names)`` replaces the queueing of that task (tests run the pipeline inline)."""
-    from cveFeed import activity, ledger, port_inventory, retest
+    from cveFeed import activity, ledger, port_ask, port_inventory, retest
     from cveFeed.models import ServiceRun
     from datetime import timedelta
     ports = sorted(set(new_ports))[:investigate_max()]
     out = {'ports': ports, 'capped': len(set(new_ports)) > len(ports)}
-    try:
-        hosts = _sentinel_fingerprint(ip, project, ports)
-        out['fingerprinted'] = port_inventory.persist_inventory(hosts, org_id=ip.org_id).get('ports', 0)
-    except Exception as exc:  # noqa: BLE001 - the ports are recorded; their versions arrive with the next fingerprint
-        logger.warning('could not fingerprint new ports %s on %s', ports, ip.address, exc_info=True)
-        out['fingerprint_error'] = str(exc)[:200]
+    for start in range(0, len(ports), port_ask.BATCH):  # no more at once than a task can finish when they all hold the line
+        batch = ports[start:start + port_ask.BATCH]
+        try:
+            hosts = _sentinel_fingerprint(ip, project, batch)
+            out['fingerprinted'] = out.get('fingerprinted', 0) + port_inventory.persist_inventory(hosts, org_id=ip.org_id).get('ports', 0)
+        except Exception as exc:  # noqa: BLE001 - the ports are recorded; their versions arrive with the next fingerprint
+            logger.warning('could not fingerprint new ports %s on %s', batch, ip.address, exc_info=True)
+            out['fingerprint_error'] = str(exc)[:200]
     rows = active_attached(ip).values_list(
         'target_domain_id', 'name', 'target_domain__project_id')
     by_domain, projects = {}, {}

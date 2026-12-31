@@ -98,12 +98,13 @@ def _nmap(task, result, agent):
     inventory = sentinel_dispatch.nmap_inventory(result, chunk)
     reliable = sentinel_dispatch.os_reliable(sentinel_dispatch.Result(result, agent_id=getattr(agent, 'pk', None)))
     done = persist_inventory(inventory, org_id=org_id_of_project(task.project_id), os_reliable=reliable) if inventory else {}
-    if inventory:
-        features = sentinel_dispatch._store_nmap_features(task.project, result, [host['ip'] for host in inventory])
-        ledger.record(port_stage.FAST_SERVICE, [host['ip'] for host in inventory], task.project_id, task.scan)
+    finished = sentinel_dispatch.finished_addresses(inventory)  # a host the scanner gave up on stays due
+    if finished:
+        features = sentinel_dispatch._store_nmap_features(task.project, result, finished)
+        ledger.record(port_stage.FAST_SERVICE, finished, task.project_id, task.scan)
         if not features:
-            return {'hosts': len(inventory), 'ports': (done or {}).get('ports', 0), 'unfiled': 'service features'}
-    return {'hosts': len(inventory), 'ports': (done or {}).get('ports', 0)}
+            return {'hosts': len(finished), 'ports': (done or {}).get('ports', 0), 'unfiled': 'service features'}
+    return {'hosts': len(finished), 'ports': (done or {}).get('ports', 0)}
 
 
 @adopter('naabu')

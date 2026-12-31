@@ -1,10 +1,9 @@
 """What the real ports rule (cveFeed.port_flood) must never do: hide a real service or close a real finding. From the independent review of the change."""
-from unittest import mock
 
 from django.utils import timezone
 
 from agentapi import sentinel_dispatch as dispatch
-from cveFeed import changes, network_detection, port_inventory, port_stage, port_trim, probes
+from cveFeed import changes, network_detection, port_ask, port_inventory, port_stage, port_trim, probes
 from cveFeed.models import CVEEntry, CVEMatch, HygieneFinding, RouteAuth, Triage
 from startScan.models import IpAddress, Port, Vulnerability, open_ports, open_services
 from tests.test_fullscan import sweep_ip_with, xml
@@ -45,17 +44,14 @@ class RealServerTests(Fixture):
         self.assertTrue(out['ok'], out)
         self.assertTrue(fingerprinted, 'every one of them is "known" already, so nothing is fingerprinted')
 
-    def test_the_fingerprint_pass_is_told_the_ports(self):
-        """The Sentinel takes ``ports`` for an nmap task (client/daemon.py); the server never sends it."""
-        self.discovered()
-        sent = []
-
-        def answer(project, kind, target, **kw):
-            sent.append(target)
-            return dispatch.Result({'hosts': [{'ip': '192.0.2.77', 'os_guess': '', 'ports': []}]})
-        with mock.patch('agentapi.sentinel_dispatch.any_scanner_for', return_value=True), mock.patch('agentapi.sentinel_dispatch.dispatch_or_none', side_effect=answer):
-            dispatch.try_nmap(self.project, self.scan, ['192.0.2.77'], org_id=self.org.pk)
-        self.assertIn('ports', sent[0])
+    def test_the_ports_nobody_asked_are_asked_by_tasks_of_their_own(self):
+        """The first review wanted the fingerprint pass told these ports. The second one measured what that costs: the pass gives the address up and loses its
+        usual ports too (test_port_ask_limits). They are asked beside it, in batches that can finish."""
+        ip, _sub = self.discovered()
+        batches = [ports for ip_id, ports in port_ask.due() if ip_id == ip.pk]
+        self.assertTrue(batches)
+        self.assertLessEqual({n for ports in batches for n in ports}, set(NODE_PORTS))
+        self.assertLessEqual(max(map(len, batches)), 20)
 
     def test_sixty_new_ports_on_a_known_host_are_a_change(self):
         """Somebody published 60 services overnight. Nothing says so: no change, so no alert and no retest."""
