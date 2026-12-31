@@ -437,7 +437,7 @@ class TwoDaysTests(Base):
     def discovered(self, scan_id, mode=None):
         scan = ScanHistory.objects.get(pk=scan_id)
         self.starts[scan.domain_id].append(self.clock)
-        scan.delete()  # the inventory of the test stays the one it began with
+        ScanHistory.objects.filter(pk=scan_id).update(scan_status=0)  # ended without changing the inventory this test began with
 
     def work(self):
         while self.queue:
@@ -485,7 +485,8 @@ class TwoDaysTests(Base):
         self.assertLessEqual(per_host, 2 + 1)
         starts = self.starts[self.domain.pk]
         self.assertGreaterEqual(HostAssessment.objects.count(), self.HOSTS)
-        self.assertTrue(starts)
+        self.assertEqual(len(starts), 2)  # the target is discovered once a day too
+        self.assertGreaterEqual(starts[1] - starts[0], timedelta(hours=24))
 
     def test_a_persons_rescan_still_runs_every_scanner_on_a_host_scanned_today(self):
         kinds = ['dns_resolve', 'nmap', 'naabu', 'nuclei_light', 'nuclei_targeted']
