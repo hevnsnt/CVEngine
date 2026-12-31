@@ -1,5 +1,6 @@
 """The templates that take a key found on a page and try it with the company that issued it: held behind both switches of the owner, like the ones that try a list of
-keys (``http/token-spray``). The leak itself is still found: by Kingfisher's own rules in the secrets scan, and for some by a template that only reads the page."""
+keys (``http/token-spray``). The secrets scan checks a found key with its provider under its own limits and log (docs/SECRETS.md). It also finds the leak itself: by a rule
+of Kingfisher or a built-in one of cvENGINE; for some a template that only reads the page does too."""
 import re
 from pathlib import Path
 from unittest import mock
@@ -9,7 +10,7 @@ from django.test import SimpleTestCase
 
 from agentapi import ai_checks
 from agentapi import sentinel_dispatch as dispatch
-from cveFeed import held_templates, outside_checks, secrets_scan, templategen
+from cveFeed import held_templates, outside_checks, secret_rules, secrets_scan, templategen
 from cveFeed.models import SecretFinding, SecretOccurrence
 from tests import test_held_templates as held
 from tests.fake_scanner import FakeScanner
@@ -17,7 +18,8 @@ from tests.test_proof_path import Base
 from tests.test_secrets_scan import HOST, StageBase
 
 K = 'http/exposures/tokens/'
-# {template: the Kingfisher rule that finds the same key without using it}; '' = none does
+STACKHAWK, ZEN = 'custom.cvengine.stackhawk-api-key', 'custom.cvengine.zenscrape-zenserp-api-key'
+# {template: the rule of the secrets scan that finds the same key}
 KEYS = {
     K + 'github/github-personal-access.yaml': 'betterleaks.github-pat',
     K + 'gitlab/gitlab-personal-token.yaml': 'betterleaks.gitlab-pat',
@@ -29,13 +31,14 @@ KEYS = {
     K + 'square/square-access.yaml': 'betterleaks.square-access-token',
     K + 'stripe/stripe-secret-key.yaml': 'betterleaks.stripe-access-token',
     K + 'telegram/telegram-bot-token.yaml': 'betterleaks.telegram-bot-api-token',
-    K + 'stackhawk/stackhawk-api.yaml': '',
-    K + 'zenserp/zenscrape-api-key.yaml': '',
-    K + 'zenserp/zenserp-api-key.yaml': '',
+    K + 'stackhawk/stackhawk-api.yaml': STACKHAWK,
+    K + 'zenserp/zenscrape-api-key.yaml': ZEN,
+    K + 'zenserp/zenserp-api-key.yaml': ZEN,
 }
 ONLY_READ = [K + name for name in ('google/google-api-key.yaml', 'stripe/stripe-access-token.yaml', 'sonarqube/sonarqube-token.yaml')]
 RULES = Path(__file__).with_name('fixtures') / 'kingfisher_rule_ids.txt'
-VALUES = {'betterleaks.github-pat': 'ghp_' + 'a1B2' * 9, 'betterleaks.gitlab-pat': 'glpat-' + 'a1B2c' * 4, 'betterleaks.stripe-access-token': 'sk_' + 'live_' + 'a1B2' * 6}
+VALUES = {STACKHAWK: 'hawk.' + 'a1B2c' * 4 + '.' + 'd3E4f' * 4, ZEN: '3f9a1c7e-52b8-4d60-9e1f-7ab3c5d8e204',
+          'betterleaks.github-pat': 'ghp_' + 'a1B2' * 9, 'betterleaks.gitlab-pat': 'glpat-' + 'a1B2c' * 4, 'betterleaks.stripe-access-token': 'sk_' + 'live_' + 'a1B2' * 6}
 
 
 class HeldTests(SimpleTestCase):
@@ -82,10 +85,10 @@ class SentNowhereTests(Base):
 
 
 class LeakIsStillFoundTests(StageBase):
-    def test_kingfisher_has_a_rule_for_each_but_three(self):
+    def test_the_secrets_scan_has_a_rule_for_each(self):
         rules = set(re.findall(r'\S+', RULES.read_text(encoding='utf-8')))
-        self.assertLessEqual({rule for rule in KEYS.values() if rule}, rules)
-        self.assertEqual([r for r in rules if re.search('stackhawk|zenscrape|zenserp', r)], [])  # one of these has a rule now: name it in KEYS and in docs/SECRETS.md
+        self.assertLessEqual(set(KEYS.values()), rules | {rule['id'] for rule in secret_rules.BUILTIN_RULES})
+        self.assertEqual([r for r in rules if re.search('stackhawk|zenscrape|zenserp', r)], [])  # Kingfisher has its own now: the built-in rule can go
 
     def test_a_found_key_is_a_finding_without_being_tried(self):
         found = [{'rule_id': rule, 'url': f'https://{HOST}/static/app.js', 'secret': value, 'line': n, 'validation': {'outcome': 'not_attempted'}}
@@ -97,6 +100,15 @@ class LeakIsStillFoundTests(StageBase):
         self.assertEqual({rule for row in SecretFinding.objects.all() for rule in row.rule_ids}, set(VALUES))
         self.assertEqual(SecretOccurrence.objects.filter(retired_at__isnull=True).count(), len(VALUES))
         self.assertFalse(SecretFinding.objects.filter(validated_at__isnull=False).exists())
+        self.assertEqual(set(SecretFinding.objects.filter(kind__in=('stackhawk-api-key', 'zenscrape-zenserp-api-key')).values_list('klass', 'severity')), {('S', 3)})
+
+    def test_a_built_in_rule_never_counts_as_validated(self):
+        """Also when the pass validates and a Sentinel says it did: only Kingfisher's own rules have a reviewed validator."""
+        found = [{'rule_id': rule, 'url': f'https://{HOST}/static/app.js', 'secret': VALUES[rule], 'line': 1, 'validation': {'outcome': 'verified_active'}} for rule in (STACKHAWK, ZEN)]
+        with FakeScanner(kinds=['secrets_scan'], responders={'secrets_scan': self.responder(findings=found)}) as fake:
+            secrets_scan.run_for_scan(self.scan.id)
+        self.assertTrue(fake.served[0]['target']['validate'])
+        self.assertEqual(set(SecretFinding.objects.values_list('status', flat=True)), {'unverified'})
 
 
 class RuleTests(SimpleTestCase):

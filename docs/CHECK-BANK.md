@@ -154,8 +154,9 @@ template that changes something on a host, may change something, or was not judg
 * the installed templates in the table below, and any written check that sends the same request;
 * every installed template that can do more than read and was not judged yet;
 * every installed template that names only reads, sends a query, a body, a cookie or a header of its own, and was not read yet;
-* every installed template that tries a key or a token with the company that issued it, whether it found the key on a page or was given a list. Nobody gave cvENGINE
-  that key. [SECRETS.md](SECRETS.md) says which check still reports the leaked key.
+* every installed template that tries a key or a token with the company that issued it, whether it found the key on a page or was given a list. cvENGINE
+  does check a found key with its provider, but in the secrets scan: with reviewed read-only validators, one request a second, an audit log, and never for a bug bounty
+  project. A template would repeat that check without those limits and without the log. [SECRETS.md](SECRETS.md) has both, and says which check reports the leaked key.
 
 The same behavior gets the same verdict: a template that opens a signed-in session, or that makes a server write its memory to a file, is held.
 

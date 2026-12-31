@@ -10,7 +10,8 @@ pinned release (``state``):
   lists it with its sha256 (made by ``scripts/refresh_template_judgments.py``: it sends nothing but GET and HEAD requests, DNS questions and TLS handshakes), or
   it is on the library's own reviewed list for ports that are not web (``nuclei_allowlist``). That is a rule about methods, not a verdict, and a GET can change
   something too. So one that sends a query, a body, a cookie or a header of its own waits until it is read (``data/template_unread.json``, made by the same
-  script). One that tries a key or a token with the company that issued it waits as well, whatever was read: nobody gave cvENGINE that key.
+  script). One that tries a key or a token with the company that issued it waits as well, whatever was read: the
+  secrets scan already checks a found key with its provider, with a pace and a log and never for a bug bounty project (docs/SECRETS.md), and a template has none of the three.
 * Every other template is NOT JUDGED YET and held: it waits to be read, sends another method, runs code, speaks a raw protocol, or is new in a release that was
   not looked at.
 
@@ -39,7 +40,7 @@ DATA = Path(__file__).with_name('data')
 CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
 UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
-KEY_WHY = 'it tries a key or a token with the company that issued it, and nobody gave cvENGINE that key'
+KEY_WHY = 'it tries a key or a token with the company that issued it, outside the limits and the log of the secrets scan'
 DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/')  # they look for a page or a product: under a release the list is not about, these run
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
@@ -158,7 +159,7 @@ def _waits_to_be_read(path):
 
 
 def _tries_a_key(path):
-    """Whether the template sends a key or a token to the company it belongs to: a sign-in with a key nobody gave cvENGINE."""
+    """Whether the template sends a key or a token to the company it belongs to, which only the secrets scan does (docs/SECRETS.md)."""
     return _unread()['templates'].get(path, ())[2:] == ['key']
 
 

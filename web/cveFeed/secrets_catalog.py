@@ -107,6 +107,8 @@ CATALOG = (
     (r'twilio', None, Kind('Twilio', 'twilio-api-key', 'S', _ROTATE)),
     (r'anthropic', None, Kind('Anthropic', 'anthropic-api-key', 'S', _ROTATE)),
     (r'openai', None, Kind('OpenAI', 'openai-api-key', 'S', _ROTATE)),
+    (r'stackhawk', None, Kind('StackHawk', 'stackhawk-api-key', 'S', _ROTATE)),
+    (r'zenscrape-zenserp', None, Kind('Zenscrape or Zenserp', 'zenscrape-zenserp-api-key', 'S', _ROTATE)),
     # package registries
     (r'(npm)', None, Kind('npm', 'npm-token', 'S', _ROTATE)),
     (r'pypi', None, Kind('PyPI', 'pypi-token', 'S', _ROTATE)),

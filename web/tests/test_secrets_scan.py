@@ -2,9 +2,11 @@
 a scanner and never run here, the validation locks, the Firebase check the references lead to, and the custom rules."""
 import json
 import os
+import re
 from pathlib import Path
 from unittest import mock
 
+import yaml
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -335,6 +337,51 @@ class CustomRulesTests(SimpleTestCase):
         for why, text in refused.items():
             with self.assertRaises(secret_rules.RulesError, msg=why):
                 secret_rules.check_rules(text)
+
+    def test_the_built_in_rules_keep_to_the_subset_and_have_no_validator(self):
+        text = secret_rules.merged('')
+        self.assertEqual(secret_rules.check_rules(text), [rule['id'] for rule in secret_rules.BUILTIN_RULES])
+        self.assertNotIn('validation', text)
+        for rule in secret_rules.BUILTIN_RULES:
+            self.assertLessEqual(set(rule), set(secret_rules.RULE_KEYS))
+            self.assertEqual(secrets_validation.allowed_outcome(rule['id'], 'verified_active', True), 'not_attempted')
+
+    def test_a_zenscrape_or_zenserp_key_is_known_by_what_stands_beside_it(self):
+        rule = re.compile(next(r for r in secret_rules.BUILTIN_RULES if 'zenserp' in r['id'])['pattern'])
+        self.assertIn('<input', rule.pattern)  # without it Kingfisher drops a key in a fetch call of an HTML page (see BUILTIN_RULES)
+        key, far = '3f9a1c7e-52b8-4d60-9e1f-7ab3c5d8e204', 'other words ' * 20
+        for page in (f'var zenscrape_apikey = "{key}";', f"const zenserpApiKey = '{key}'", f'ZENSERP_KEY={key}', f'{{"zenscrape": "{key}"}}',
+                     f'fetch("https://app.zenserp.com/api/v2/search?q=a", {{\n  headers: {{\n    "apikey": "{key}"', f'x.open("GET", "https://app.zenscrape.com/a"); x.setRequestHeader("apikey", "{key}")',
+                     f'axios({{headers: {{apikey: "{key}"}}, url: "https://app.zenserp.com/a"}})', f'https://app.zenserp.com/api/v2/search?apikey={key}&q=a',
+                     f'https://app.zenscrape.com/api/v1/get?url=x&amp;apikey={key}', f'<input type="hidden" name="zenserp_key" value="{key}">'):
+            found = rule.search(page)
+            self.assertEqual([g for g in found.groups() if g] if found else None, [key], page)
+        for page in (key, f'apikey = "{key}"', f'fetch("https://api.example.com/v1?apikey={key}")', f'zenserp.com {far} apikey = "{key}"', f'apikey = "{key}" {far} zenserp.com',
+                     f'<p>We use zenserp.com</p><div id="{key}">', f'<input name="csrf" value="{key}">'):
+            self.assertIsNone(rule.search(page), page)
+
+    def test_the_custom_rules_go_out_beside_the_built_in_ones(self):
+        built_in = [rule['id'] for rule in secret_rules.BUILTIN_RULES]
+        sent = yaml.safe_load(secret_rules.merged(self.GOOD))['rules']
+        self.assertEqual(sent[0], yaml.safe_load(self.GOOD)['rules'][0])
+        self.assertEqual([rule['id'] for rule in sent], ['custom.example-token', *built_in])
+        own = self.GOOD.replace('custom.example-token', built_in[0])  # the same id: the App Admin's rule counts
+        self.assertEqual([(r['id'], r['name']) for r in yaml.safe_load(secret_rules.merged(own))['rules']][0], (built_in[0], 'Example token'))
+        self.assertEqual(len(yaml.safe_load(secret_rules.merged(own))['rules']), len(built_in))
+
+    def test_the_bundle_never_grows_over_what_a_sentinel_takes(self):
+        """64 KB is the cap of every Sentinel that knows the bundle, and a bundle over it fails the whole scan: then the custom rules go alone, as stored."""
+        def rules(count, size=0):
+            return 'rules:\n' + ''.join(f'- name: Own {n}\n  id: custom.own-{n}\n  pattern: own{n}_[a-z]{{20}}\n' for n in range(count)) + '#' * size
+        room = secret_rules.MAX_RULES - len(secret_rules.BUILTIN_RULES)
+        self.assertEqual(len(secret_rules.check_rules(secret_rules.merged(rules(room)))), secret_rules.MAX_RULES)
+        self.assertEqual(secret_rules.merged(rules(room + 1)), rules(room + 1))
+        long = 'rules:\n' + ''.join(f'- name: Own {n}\n  id: custom.own-{n}\n  pattern: {"a" * 1980}\n' for n in range(32))
+        self.assertEqual(len(secret_rules.check_rules(long)), 32)
+        self.assertEqual(secret_rules.merged(long), long)
+        for text in ('', self.GOOD, rules(room), rules(room + 1), long, 'rules: ['):  # the last: stored by an older version, no longer valid, sent as it is
+            self.assertLessEqual(len(secret_rules.merged(text).encode()), secret_rules.MAX_BYTES)
+        self.assertEqual(secret_rules.merged('rules: ['), 'rules: [')
 
     def test_skip_lists_are_cleaned(self):
         self.assertEqual(secret_rules.check_skip([' EXAMPLE ', 'EXAMPLE', ''], ['^x+$']), (['EXAMPLE'], ['^x+$']))

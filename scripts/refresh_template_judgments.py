@@ -105,8 +105,8 @@ def _own_header(name, value):
 
 
 def tries_a_key(text):
-    """Whether the template sends a key or a token to a company named in its own text: one it found on a page or one it was given. That is a sign-in with a
-    key nobody gave cvENGINE, whatever the request asks for, so a verdict about the host does not release it."""
+    """Whether the template sends a key or a token to a company named in its own text: one it found on a page or one it was given. The
+    secrets scan checks a found key with its provider under its own limits and log; a template has neither, so a verdict about the host does not release it."""
     for block in _blocks(_load(text) or {}):
         raws = block.get('raw') or []
         for raw in [raws] if isinstance(raws, str) else raws:
