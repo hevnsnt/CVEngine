@@ -49,6 +49,9 @@ _KNOWN = tuple((re.compile(pattern, re.I), key, name, vendor, cpe, role) for pat
     (r'^(?:microsoft[- ])?azure[- ]application[- ]gateway\b', 'azureappgateway', 'Azure Application Gateway', 'Microsoft', '', 'edge'),
     (r'^(?:sucuri|imperva|incapsula)\b', '', '', '', '', 'edge'),
     (r'^google (?:front ?end|web server)\b|^gws\b', 'gfe', 'Google Front End', 'Google', '', 'edge'),
+    (r'^(?:google cloud storage|uploadserver)\b', 'gcs', 'Google Cloud Storage', 'Google', '', 'edge'),
+    (r'^(?:salesforce|sfdcedge)\b', 'salesforce', 'Salesforce', 'Salesforce', '', 'edge'),
+    (r'^istio[- ]?(?:envoy|proxy)\b|^envoy\b', 'envoy', 'Envoy', 'Envoy', 'envoyproxy:envoy', 'edge'),
     (r'^(?:netlify|vercel|github pages|heroku|wix)\b', '', '', '', '', 'edge'),
     (r'^haproxy\b', 'haproxy', 'HAProxy', 'HAProxy', 'haproxy:haproxy', 'edge'),
     (r'^(?:f5 )?big-?ip\b', 'bigip', 'F5 BIG-IP', 'F5', 'f5:big-ip', 'edge'),
@@ -68,7 +71,7 @@ _KNOWN = tuple((re.compile(pattern, re.I), key, name, vendor, cpe, role) for pat
     (r'^(?:eclipse )?jetty\b', 'jetty', 'Jetty', 'Eclipse Foundation', 'eclipse:jetty', 'server'),
     (r'^lighttpd\b', 'lighttpd', 'lighttpd', 'lighttpd', 'lighttpd:lighttpd', 'server'),
     (r'^litespeed\b', 'litespeed', 'LiteSpeed', 'LiteSpeed Technologies', 'litespeedtech:litespeed_web_server', 'server'),
-    (r'^(?:envoy|traefik|kong gateway)\b', '', '', '', '', 'server'),
+    (r'^(?:traefik|kong gateway)\b', '', '', '', '', 'server'),
     (r'^(?:exim)\b', 'exim', 'Exim', 'Exim', 'exim:exim', 'server'), (r'^postfix\b', 'postfix', 'Postfix', 'Postfix', 'postfix:postfix', 'server'),
     (r'^dovecot\b', 'dovecot', 'Dovecot', 'Dovecot', 'dovecot:dovecot', 'server'), (r'^proftpd\b', 'proftpd', 'ProFTPD', 'ProFTPD', 'proftpd:proftpd', 'server'),
     (r'^pure-?ftpd\b', 'pureftpd', 'Pure-FTPd', 'Pure-FTPd', 'pureftpd:pure-ftpd', 'server'), (r'^vsftpd\b', 'vsftpd', 'vsftpd', 'vsftpd', 'vsftpd_project:vsftpd', 'server'),
@@ -78,6 +81,10 @@ _KNOWN = tuple((re.compile(pattern, re.I), key, name, vendor, cpe, role) for pat
     (r'^(?:php|python|perl|ruby|node\.?js|\.net framework(?: clr)?|asp\.net(?: mvc)?|java runtime|go|erlang/otp)$', '', '', '', '', 'runtime'),
     (r'^(?:openssl|mod_[a-z0-9_]+|modsecurity|phusion passenger|proxy_html)$', '', '', '', '', 'module'),
     (r'^(?:next\.js|express|nuxt\.js|laravel|django|spring boot|werkzeug|gunicorn|kestrel)$', '', '', '', '', 'framework'),
+    (r'^(?:cisco adaptive security appliance(?: software)?|cisco asa)\b', 'ciscoasa', 'Cisco Adaptive Security Appliance Software', 'Cisco',
+     'cisco:adaptive_security_appliance_software', 'app'),
+    (r'^vmware esxi?\b', 'esxi', 'VMware ESXi', 'VMware', '', 'server'),  # nmap's "VMware ESXi SOAP API" and vmware-version's "VMware ESXi" are one
+    (r'^vmware (?:vcenter|virtualcenter)\b', 'vcenter', 'VMware vCenter Server', 'VMware', 'vmware:vcenter_server', 'server'),
     # products a host-wide technology may name: only these are ever taken from a reading that names no port
     (r'^(?:wordpress|drupal|joomla!?|magento|grafana|kibana|jenkins|gitlab|gitea|forgejo|jira|confluence|bitbucket|sonarqube|nexus repository manager'
      r'|artifactory|vault|consul|keycloak|(?:citrix )?netscaler(?: adc)?|fortinet fortigate|fortios|pan-os|connect secure|pulse connect secure)$',
@@ -112,7 +119,7 @@ def _stated(product, version):
 
 def _versionless(role, key):
     """Whether what a reader calls this product's version is its own service's number (awselb/2.0, a gateway's v2), never a release of software."""
-    return role == 'edge' and key not in ('haproxy', 'bigip', 'varnish')
+    return role == 'edge' and key not in ('haproxy', 'bigip', 'varnish', 'envoy')
 
 
 def _cpe_of(prefix, version, stated):
@@ -142,7 +149,8 @@ PROBE_LABELS = {
     'vsrc:web-identity': 'web identity read', 'headers-root': 'front page headers', 'error-page': 'server error page', 'nmap-version-all': 'full port version scan',
     'vsrc:nmap': 'port scan output', 'vsrc:webserver': 'stored Server header', 'vsrc:recog': 'banner fingerprint (Recog)', 'vsrc:ssh': 'SSH inspection',
     'vsrc:testssl': 'TLS audit', 'vsrc:db-probe': 'database greeting', 'vsrc:panel': 'panel template', 'vsrc:nuclei': 'network detection template',
-    'vsrc:openvas': 'OpenVAS', 'vsrc:wpscan': 'WordPress scan', 'vsrc:passive': 'stored headers', 'vsrc:snmp': 'SNMP agent', 'wordpress-detect': 'WordPress probe'}
+    'vsrc:favicon': 'favicon hash', 'vsrc:openvas': 'OpenVAS', 'vsrc:wpscan': 'WordPress scan', 'vsrc:passive': 'stored headers',
+    'vsrc:snmp': 'SNMP agent', 'wordpress-detect': 'WordPress probe'}
 
 
 def _probe_label(probe):
@@ -433,17 +441,25 @@ def _distribution(port, facts):
 
 
 _WEB_FULL_READS = ('error-page', 'headers-root')
+# services that speak first, or answer a client they refuse with their own words: the stored greeting is all a plain connection tells
+_GREETS = re.compile(r'^(?:ssl/)?(?:smtps?|submission|pop3s?|imaps?|ftps?|ssh|telnet|vnc|rsync|mysql)$')
 
 
 def _asked(port, web, rows, answer):
     """What was tried on the port: ``web`` (it is a web port), ``web_asked`` and ``web_answered`` (by the host's name), ``full_scan`` (nmap with every probe),
     ``wrapped`` (it closes every connection) and ``complete`` (nothing a scanner may send is left for the version)."""
     extra = port.extra if isinstance(port.extra, dict) else {}
+    scripts = extra.get('scripts') if isinstance(extra.get('scripts'), dict) else {}
     full = port.source == 'nmap-probe' or any(r.probe == 'nmap-version-all' for r in rows)
     answered = (answer is not None and answer.outcome == 'found') or any(r.probe in _WEB_FULL_READS for r in rows)
     out = {'web': web, 'web_asked': answer is not None or answered, 'web_answered': answered, 'full_scan': full,
            'wrapped': (port.service_name or '').lower() == 'tcpwrapped'}
-    out['complete'] = answered if web else full or extra.get('method') == 'probed'
+    if web:  # a port that answers no one by the host's name but gave its page to the port scan was read there
+        out['complete'] = answered or (answer is not None and extra.get('method') == 'probed' and bool(
+            scripts.get('http-title') or scripts.get('http-server-header') or port.banner.startswith('SF-Port')))
+    else:
+        greeted = bool(port.banner) and not port.banner.startswith('SF-Port') and bool(_GREETS.match((port.service_name or '').lower()))
+        out['complete'] = full or extra.get('method') == 'probed' or greeted
     return out
 
 

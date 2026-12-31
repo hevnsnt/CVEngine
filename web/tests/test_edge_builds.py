@@ -214,11 +214,10 @@ class ReadTests(VersionFixture, TestCase):
         with self.scanner({'/vpn/js/rdx/core/lang/rdx_en.json.gz': GZIP_ANSWER}):
             result = version_sources.run_for_scan(scan.id)
         self.assertEqual(result['asked'], 1)
-        kinds = sorted(t.kind for t in SentinelTask.objects.all())
-        self.assertEqual(kinds, ['version_digest', 'version_read'])
+        self.assertEqual({t.kind for t in SentinelTask.objects.all()}, {'version_digest', 'version_read'})
         digest_task = SentinelTask.objects.get(kind='version_digest')
         self.assertEqual([r['read'] for r in digest_task.target['reads'][0]['requests']], ['digest', 'digest'])
-        self.assertFalse(any(r['read'] == 'digest' for e in SentinelTask.objects.get(kind='version_read').target['reads'] for r in e['requests']))
+        self.assertFalse(any(r['read'] == 'digest' for t in SentinelTask.objects.filter(kind='version_read') for e in t.target['reads'] for r in e['requests']))
         names = set(scan.subdomain_set.get().technologies.values_list('name', flat=True))
         self.assertTrue({'NetScaler ADC:13.1-48.47', 'NetScaler Gateway:13.1-48.47'} <= names)
 
@@ -229,7 +228,7 @@ class ReadTests(VersionFixture, TestCase):
         self.assertTrue(result.get('digest_waiting'))
         self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_read'])
         self.assertEqual([e['id'].split('|')[2] for t in SentinelTask.objects.all() for e in t.target['reads']
-                          if '|web-identity|' not in e['id']], ['netscaler-vhash'])  # every web port is also asked who it is
+                          if '|web-identity|' not in e['id'] and '|static-file|' not in e['id']], ['netscaler-vhash'])  # every web port is also asked who it is
 
     def test_a_soft_404_host_reads_nothing(self):
         scan = self.host_scan(techs=('Citrix NetScaler',))

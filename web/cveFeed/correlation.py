@@ -29,6 +29,7 @@ from cveFeed import match_policy
 from cveFeed import platform_precond
 from cveFeed import runzero
 from cveFeed import service_features
+from cveFeed import version_spans
 
 logger = logging.getLogger(__name__)
 
@@ -1264,6 +1265,8 @@ def item_verdict(ver, item, raw=None, branch_rule=True, extra=()):
     exact builds and no other range is a closed list: a version that is not on it is not in range (15.2(4)M8 against a list holding
     15.2(4)M7), whatever its numbers. A parenthesised build (``_Build``) is never read against a range: it is in range only as a listed build
     or a bound of exactly that build, and unknown against any other range. Without ``raw`` text an entry's ranges decide, as before."""
+    if isinstance(ver, version_spans.Span):
+        return version_spans.verdict(ver, item, extra=extra)  # a version read only as a range
     ranges = [r for r in item.get("ranges") or [] if isinstance(r, dict)]
     builds = item.get("builds") if isinstance(item.get("builds"), list) else []
     keys = build_keys(raw if raw is not None else getattr(ver, "text", None))
@@ -1777,16 +1780,19 @@ def tech_distro(host, name, version, raw=""):
 
 def _record_matches(subdomain, name, version, token, source, product_index,
                     cve_by_id, min_confidence, scan_history, rows=None, cpe="", distro=None, fix_lookup=None, evidence=None,
-                    corroborated=(), leads=None, confidence_cap=None, cpe_derived=False, unversioned=None):
+                    corroborated=(), leads=None, confidence_cap=None, cpe_derived=False, unversioned=None, span=None):
     """Work out the CVEMatch rows for one discovered product on a subdomain and append them to ``rows``
     (written in a batch by ``save_matches``). Returns the number of matches found. ``leads``, when given, is a dict that receives
     ``{cve.id: {(domain id, host name)}}`` for the CVEs a product seen without a version could be about. ``unversioned``, when given
     (``collect_subdomain_matches``), receives the product seen without a version (``pending``) and the products seen with one (``versioned``),
-    for ``_unversioned_rows``."""
-    if not version and cpe:  # nmap sometimes names the version only in the CPE
+    for ``_unversioned_rows``. ``span`` (``version_spans.Span``) is the version where only a range of releases was read ("9.6.0 or later"): a CVE that affects
+    all of them is in range, one that affects none is not a match, and for one that affects some the exact version decides: a KEV or critical CVE
+    (``match_policy.unversioned_cve``) is kept as needs validation (``evidence.range_read``), any other is a lead."""
+    if not version and cpe and span is None:  # nmap sometimes names the version only in the CPE
         version = (parse_cpe(cpe) or ("", "", ""))[2]
     version = stated_version(name, version)  # a protocol's version is no version of the product (Microsoft HTTPAPI httpd 2.0)
-    ver = parse_version(version)
+    ver = parse_version(version) if span is None else span
+    version = version if span is None else span.text
     if match_policy.is_os_sighting(name, cpe):
         return 0  # an operating system fingerprint is decided by the host's own report, not by its name
     if unversioned is not None and token in AI_ALIASES:
@@ -1822,7 +1828,13 @@ def _record_matches(subdomain, name, version, token, source, product_index,
             # after the CVE gains a range replaces this row's evidence, so the flag lifts and the match is judged on its version.
             if leads is not None:
                 leads.setdefault(cve.id, set()).add((subdomain.target_domain_id, subdomain.name))
-            if (details.get(cve.id) or {}).get("open_fix"):
+            if span is not None:
+                item = cve.affected[(details.get(cve.id) or {}).get("affected_index", 0)]
+                if not (cve.kev or (match_policy.unversioned_cve(cve) and prepared_ranges(item.get("ranges")))):
+                    continue
+                details[cve.id] = {**details.get(cve.id, {}), "range_read": True, "build_range": {
+                    "candidates": [span.text], "ranges": [], "basis": "the service was read only as a range of releases"}}
+            elif (details.get(cve.id) or {}).get("open_fix"):
                 pass  # the advisory names a fix on this open range's branch: kept as needs validation, never dropped (open_fix_verdict)
             elif not cve.kev:
                 continue
@@ -2804,6 +2816,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
         for port in open_services(ip):  # a UDP service that identified itself (SNMP, NTP, SSDP, memcached) is evidence like a TCP one
             # a Server-header token nmap stored whole ("nginx/1.28.3") is the product and its version
             name, version, _rest = split_port_product(port.product, port.version)
+            span = None if version else version_spans.parse(port.version)  # "9.6.0 or later": matched as the range it is
             token = _norm(name)
             if len(token) < _MIN_TOKEN:
                 continue
@@ -2820,7 +2833,9 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
                           # a vendor's own build: its banner states the version that runs (match_policy.vendor_built; a distribution-
                           # packaged, OS-serviced or unknown product's does not); always written, so a row without it predates the rule
                           "vendor_banner": match_policy.vendor_built(name)},
-                leads=leads, unversioned=unversioned)
+                leads=leads, unversioned=unversioned, span=span)
+    version_spans.collect(subdomain, product_index, cve_by_id, rows, scan_history=scan_history, min_confidence=min_confidence, leads=leads,
+                          unversioned=unversioned)  # a release line a page states (Apache's manual: 2.4)
 
     # The versions a third party reported for the host (cveFeed.source_versions: Shodan's InternetDB CPEs, runZero's operating system), under the
     # freshness rule: never when a first-party reading names the product, never older than REPORTED_MAX_AGE_DAYS; CPE first, confidence capped.

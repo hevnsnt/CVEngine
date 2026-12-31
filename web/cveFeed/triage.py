@@ -579,7 +579,7 @@ def describe_cve_match(m):
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'runtime_unknown'):
         facts['runtime_unknown'] = True  # a language runtime's version was not read from outside (cveFeed.version_sources)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'range_read'):
-        facts['range_read'] = True  # only a range of an edge appliance's builds was read from outside (cveFeed.edge_builds)
+        facts['range_read'] = True  # only a range of releases was read from outside (cveFeed.version_spans, cveFeed.edge_builds)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'windows_patch_unknown'):
         facts['windows_patch_unknown'] = True  # the Windows release is known, its update revision is not (cveFeed.windows_builds)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, match_policy.UNVERSIONED_FLAG):

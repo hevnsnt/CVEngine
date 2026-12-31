@@ -60,12 +60,13 @@ REASON_RUNTIME_UNKNOWN = ('Language runtime of unknown version: an outside check
                           'for review at very low priority and never fires on its own; it is decided at once when a version is read, and a host '
                           'owner can settle it in a minute with the runtime\'s own version command (python3 -VV, ruby -v, the .NET Framework '
                           'Release registry value, erl\'s otp_release).')
-# a CVE in an edge appliance whose build was read only as a RANGE from outside (cveFeed.edge_builds: evidence.range_read): PAN-OS releases of one
+# a CVE in a product whose version was read only as a RANGE from outside (evidence.range_read): a service that states a range or a release line
+# (cveFeed.version_spans: "9.6.0 or later", 2.4.x) or an edge appliance (cveFeed.edge_builds): PAN-OS releases of one
 # build date, FortiOS before 7.2.6, a Pulse Connect Secure release without its service release
-REASON_RANGE_READ = ('Build read only as a range: an outside check placed this appliance\'s software in a range of releases (the build date its '
-                     'static files carry, or a release without its service release), and a release of that range is affected, but which release '
+REASON_RANGE_READ = ('Version read only as a range: an outside check placed this software in a range of releases (what the service states, the build date '
+                     'its static files carry, or a release without its service release), and a release of that range is affected, but which release '
                      'it runs was not read. It is kept for review at very low priority and never fires on its own; it is decided at once when the '
-                     'exact build is read, and the appliance\'s owner can settle it in a minute from its administration page or CLI (show version, '
+                     'exact build is read, and the owner can settle it in a minute from its administration page or CLI (show version, '
                      'get system status, the About page).')
 # a component a vendor bundles with a product release the host states, inferred inside an affected range (cveFeed.version_sources:
 # evidence.bundled_inferred): the host runs it only if its owner kept the bundled one
@@ -132,7 +133,7 @@ def unknown_why(facts):
     if facts.get(UNVERSIONED_FLAG):
         return 'the product is seen, but its version cannot be read from outside'
     if facts.get('range_read'):
-        return 'only a range of the appliance\'s builds could be read from outside'
+        return 'only a range of releases could be read from outside'
     if facts.get('windows_patch_unknown'):
         return 'the Windows release is known, but its update revision (the patch level) cannot be read from outside'
     if facts.get('bundled_inferred'):

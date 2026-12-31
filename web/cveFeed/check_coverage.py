@@ -102,7 +102,7 @@ class HostFacts:
 
     def __init__(self, name, project_id, *, scan_id=None, target_name='', target_is_domain=False, addresses=(), techs=(), web_bases=(),
                  http_up=False, http_url='', excluded=False, shared_platform=False, hot_cves=(), unversioned=0, probe_rows=(), root=None,
-                 target=None, internal=''):
+                 target=None, internal='', identity_bases=None):
         self.name = (name or '').strip().lower().rstrip('.')
         self.project_id = project_id
         self.scan_id = scan_id
@@ -112,6 +112,7 @@ class HostFacts:
         self.addresses = {a.address: a for a in addresses}
         self.techs = set(techs)
         self.web_bases = list(web_bases)
+        self.identity_bases = self.web_bases if identity_bases is None else list(identity_bases)  # every web port cveFeed.web_identity asks
         self.http_up = bool(http_up)
         self.http_url = http_url or ''
         self.excluded = bool(excluded)
@@ -126,7 +127,7 @@ class HostFacts:
 
     @classmethod
     def from_rows(cls, sub, others, project_id):
-        from cveFeed import internal_view, route_auth
+        from cveFeed import internal_view, route_auth, web_identity
         from startScan.models import open_services
         from targetApp.target_types import DOMAIN, classify_target
         rows = [sub, *others]
@@ -153,7 +154,8 @@ class HostFacts:
                    target_is_domain=bool(domain) and classify_target(domain.name) == DOMAIN, addresses=addresses.values(),
                    techs={t.name for row in rows for t in row.technologies.all() if t.name}, web_bases=bases,
                    http_up=any((row.http_status or 0) > 0 for row in rows), http_url=sub.http_url or '',
-                   internal=internal_view.network_of(project_id, sub.name) or '')
+                   internal=internal_view.network_of(project_id, sub.name) or '',
+                   identity_bases=list(dict.fromkeys(b for row in rows for b in web_identity.bases(row))))
 
     @property
     def is_target(self):
@@ -326,6 +328,7 @@ def _credentials_for(h, ev):
 def load(entries, now=None):
     """``Evidence`` for a page of hosts. ``entries`` is ``[(Subdomain, [other current rows of the host], project id)]``. A fixed number of
     queries however many hosts or checks, every one limited to the page's own projects (and the ledger to the page's own assets)."""
+    from cveFeed import web_identity
     from cveFeed.conductor import bounty_blocked_projects
     from cveFeed.models import AuthCredential, HostState, OpenvasSettings, RouteAuth, ServiceRun, TlsCertificate
     from django.db.models import Max, Q
@@ -340,6 +343,7 @@ def load(entries, now=None):
         if h.target_name:
             assets.add(h.target_name)  # the whole-target hygiene run is recorded on the target
         heads.add(h.name)
+        assets.update(web_identity.asset(h.name, base) for base in h.identity_bases)
         if h.scan_id:
             scans.add(h.scan_id)
         for entry in h.addresses.values():
@@ -576,8 +580,8 @@ def plan_java(h, ev):
 
 def plan_versions(h, ev):
     """The version source reads (``cveFeed.version_sources``, the ``version_read`` kind): a catalogue entry the host's products warrant (its
-    technologies or port products), or a port of an entry's own (Docker's 2375, etcd's 2379, a Prometheus exporter's 9100 ...). One unit, the
-    host: the reads of a host go in one task."""
+    technologies or port products), or a port of an entry's own (Docker's 2375, etcd's 2379, a Prometheus exporter's 9100 ...): one unit, the
+    host, whose reads go in one task. And every web port of the host, a unit each: who it is."""
     from cveFeed import version_sources
     from cveFeed.correlation import split_name_version
     if not version_sources.enabled():
@@ -589,9 +593,14 @@ def plan_versions(h, ev):
     # (``source_versions.planner_leads``); Shodan's word alone is never a finding
     from cveFeed import source_versions
     products += source_versions.planner_leads(ev.leads.get((h.project_id, h.name), ()), h, ev.now)
-    if not h.web_bases and not version_sources.wanted(h.name, products, ports, h.web_bases):  # a web port is always asked who it is (cveFeed.web_identity)
-        return 'no product, platform or port with a known version source (Grafana, Jira, Vault, Docker, Kubernetes, a Prometheus exporter ...)'
-    return _targetable(h) or [Unit(h.name, ev.ledger_runs(('version-source', 'version-source-failed'), h.project_id, h.name))]
+    wanted = version_sources.wanted(h.name, products, ports, h.web_bases)
+    if not h.identity_bases and not wanted:
+        return 'no web port, and no product, platform or port with a known version source (Grafana, Jira, Vault, Docker, Kubernetes, a Prometheus exporter ...)'
+    from cveFeed import web_identity
+    units = [Unit(h.name, ev.ledger_runs(('version-source', 'version-source-failed'), h.project_id, h.name))] if wanted else []
+    # every web port is asked who it is (cveFeed.web_identity), each on its own row: a port found today is due today. The due ones are listed first
+    units += [Unit(b, ev.ledger_runs((web_identity.SERVICE, web_identity.FAILED_SERVICE), h.project_id, web_identity.asset(h.name, b))) for b in h.identity_bases]
+    return _targetable(h) or sorted(units, key=lambda u: u.fresh(ev.now))[:MAX_UNITS]
 
 
 def plan_db_exposure(h, ev):
@@ -965,7 +974,7 @@ CHECKS = (
     Check('java-runtime', 'Java runtime reads (actuator, Jolokia, status pages, JDWP; on a Sentinel)', plan_java,
           kinds=('java-runtime', 'java-runtime-failed'), stages=('java_runtime',), ttl_kind='java-runtime'),
     Check('version-sources', 'Version source reads (product version endpoints, platform APIs, metrics; on a Sentinel)', plan_versions,
-          kinds=('version-source', 'version-source-failed'), stages=('version_sources',), ttl_kind='version-source'),
+          kinds=('version-source', 'version-source-failed', 'web-identity', 'web-identity-failed'), stages=('version_sources',), ttl_kind='version-source'),
     Check('db-exposure', 'Unauthenticated database check', plan_db_exposure, stages=('db_exposure_scan',)),
     Check('nuclei-tech', 'Nuclei technology pass', plan_nuclei_tech, kinds=('nuclei-light',), stages=('nuclei_light_scan',)),
     Check('nuclei-netdetect', 'Nuclei network service detection (non-web ports, on a Sentinel)', plan_netdetect, kinds=NETDETECT_KINDS,

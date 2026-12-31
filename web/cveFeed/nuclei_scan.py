@@ -516,6 +516,17 @@ def link_technologies(links, source=TECH_SOURCE, now=None):
     return tech_links.link(links, source, now=now)
 
 
+def favicon_port(line):
+    """The web port whose favicon a ``favicon-detect`` result line is about (its ``matched-at`` URL), or 0 for any other line."""
+    if not str(line.get('template-id') or '').startswith('favicon-detect'):
+        return 0
+    try:
+        url = urlparse(str(line.get('matched-at') or ''))
+        return (url.port or {'http': 80, 'https': 443}.get(url.scheme, 0)) if url.hostname else 0
+    except ValueError:  # a port that is no number
+        return 0
+
+
 class TechLinks:
     """The technology links of the light pass's result lines, written when a chunk is in (``flush``); the stage and an adopted Sentinel result
     (``agentapi.sentinel_adopt``) both read their lines through it. Each line names a technology (``tech_name_from``) with the CPE its template
@@ -527,6 +538,7 @@ class TechLinks:
         self.products = nuclei_templates.technology_products() if products is None else products
         self.rows, self.derived_of = {}, {}  # one Technology lookup and one derivation per name per pass
         self.stated, self.derived = {}, {}  # {(host id, technology id): cpe}, by source
+        self.icons = {}  # {(host id, web port): (host row, {product names its favicon matched})}
         self.found = {}
 
     def offer(self, line, sub):
@@ -539,6 +551,9 @@ class TechLinks:
             self.rows[name] = tech_rows.technology(name)  # one row per spelling (cveFeed.tech_rows)
         key = (sub.pk, self.rows[name].pk)
         self.found.setdefault(sub.name, set()).add(name)
+        port = favicon_port(line)
+        if port:
+            self.icons.setdefault((sub.pk, port), (sub, set()))[1].add(name)
         cpe = tech_cpe_from(line, self.products)
         if not cpe and matcher_named(str(line.get('template-id') or '')) and not self.stated.get(key):
             if name not in self.derived_of:
@@ -560,6 +575,20 @@ class TechLinks:
             tech_links.link(self.derived, tech_links.NUCLEI_DERIVED)
         self.stated.clear()
         self.derived.clear()
+        self.store_icons()
+
+    def store_icons(self):
+        """Keep each favicon match on the port that served the icon (``vsrc:favicon``), for its service record: the technology link names the host only. An
+        icon that two products share names neither, and a name with no CPE (a vendor, a framework, "possibly-dvr") is no product. Never a version."""
+        from cveFeed import source_versions
+        for (_pk, port), (sub, names) in self.icons.items():
+            products = {tech_links.derived_cpe(n) for n in names}
+            if len(products) != 1 or not any(products):
+                continue
+            name = sorted(names)[0]
+            reading = source_versions.identity_reading(name, 'favicon-detect', evidence=f'favicon hash of {name}', url='/favicon.ico')
+            source_versions.store_port(sub, source_versions.FAVICON_PROBE, port, [reading])
+        self.icons.clear()
 
     def techs(self):
         return {h: sorted(v) for h, v in self.found.items()}

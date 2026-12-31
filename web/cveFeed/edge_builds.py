@@ -360,8 +360,8 @@ def range_cves(cve_by_id):
     return _POOL['cves']
 
 
-def range_readings(sub, now=None):
-    """The fresh range readings of a host: ``[(product, range dict, label, source, port, evidence text)]``."""
+def range_rows(sub, now=None):
+    """The fresh range rows (``RANGE_OUTCOME``) of a host, whatever product they name."""
     from django.utils import timezone
 
     from cveFeed import version_sources
@@ -373,11 +373,16 @@ def range_readings(sub, now=None):
         rows = list(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'),
                                                     probe__startswith=version_sources.PROBE_PREFIX, outcome=RANGE_OUTCOME))
     cutoff = (now or timezone.now()) - timedelta(days=version_sources.STALE_DAYS)
+    return [row for row in rows if row.observed_at and row.observed_at >= cutoff]
+
+
+def range_readings(sub, now=None):
+    """The fresh range readings of a host for the edge products: ``[(product, range dict, label, source, port, evidence text)]``."""
     out = []
-    for row in rows:
+    for row in range_rows(sub, now):
         ev = row.evidence if isinstance(row.evidence, dict) else {}
         rng = ev.get('range') if isinstance(ev.get('range'), dict) else None
-        if not rng or not row.observed_at or row.observed_at < cutoff or rng.get('product') not in product_names():
+        if not rng or rng.get('product') not in product_names():
             continue
         out.append((rng['product'], rng, row.product, ev.get('source') or '', row.port or 0, ev.get('said') or ''))
     return out

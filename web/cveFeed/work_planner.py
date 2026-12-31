@@ -235,7 +235,9 @@ def build_census(now=None):
                             continue
                         bucket['due'] += 1
                         if len(bucket['units']) < MAX_UNITS_PER_PROJECT_KIND:
-                            bucket['units'].append({'u': h.name, 'd': sub.target_domain_id, 's': _sort_key(h, check)})
+                            # ``w``: a web port of the host has no identity read (cveFeed.web_identity), whatever the host's own ledger row says
+                            port_due = kind == 'version_read' and any(u['state'] == 'due' and u['unit'] != h.name for u in check.get('units', []))
+                            bucket['units'].append({'u': h.name, 'd': sub.target_domain_id, 's': _sort_key(h, check), **({'w': 1} if port_due else {})})
                     else:
                         bucket['applicable'] += 1
                         if check['state'] != 'due':
@@ -570,7 +572,7 @@ def _ready_units(spec, project, entry, in_flight, limit, summary):
     if not units:
         return []
     fresh = ledger.fresh(spec.service, [u['u'] for u in units], project.pk)
-    units = [u for u in units if ledger._norm(u['u']) not in fresh]
+    units = [u for u in units if u.get('w') or ledger._norm(u['u']) not in fresh]
     if spec.kind == 'ssh_probe' and units:
         try:
             refused = exclusions.address_refusals(project.pk, [u['u'].rsplit(':', 1)[0] for u in units])

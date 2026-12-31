@@ -118,6 +118,9 @@ NUCLEI_PROBE = 'vsrc:nuclei'  # cveFeed.network_detection: a versioned product a
 SSH_PROBE = 'vsrc:ssh'  # cveFeed.ssh_scan: the SSH banner the Sentinel's SSH inspection read, through Recog and the OpenSSH reader
 OPENVAS_PROBE = 'vsrc:openvas'  # cveFeed.openvas_scan.store_host_details: the application CPEs in gvmd's Host Details
 WEB_IDENTITY_PROBE = 'vsrc:web-identity'  # cveFeed.web_identity: what a web port's front page and error page state, asked by the host's name
+# cveFeed.nuclei_scan.TechLinks: the product a web port's favicon hash names. For the service record only: the same match is already a technology of the host,
+# which correlation reads, so the probe is not one of PROBES
+FAVICON_PROBE = 'vsrc:favicon'
 FIRST_PARTY_PROBES = (WEB_IDENTITY_PROBE, NMAP_PROBE, WEBSERVER_PROBE, TESTSSL_PROBE, WPSCAN_PROBE, DB_PROBE, PANEL_PROBE, RECOG_PROBE, NUCLEI_PROBE, SSH_PROBE,
                       OPENVAS_PROBE)
 REPORTED_PROBES = (SHODAN_PROBE, RUNZERO_PROBE)
@@ -296,11 +299,13 @@ def script_readings(scripts):
         found = pattern.search(str(scripts.get(script) or '')[:4000])
         if found:
             out.append(product_reading(product, found.group(1), f'nse:{script}', evidence=f'{script}: {found.group(0).strip()}'))
+    from cveFeed import service_signatures, web_identity
     for line in str(scripts.get('http-server-header') or '').splitlines()[:4]:
-        out += header_readings({'server': line.strip()}, 'nse:http-server-header')
+        out += web_identity.header_statements({'server': line.strip()}, '/', 'nse:http-server-header')
     headers = catalogue.header_lines(scripts.get('http-headers') or '')
     if headers:  # the Server, X-Powered-By and version headers of the http-headers dump
-        out += [r for r in header_readings(headers, 'nse:http-headers') if r['kind'] != 'runtime']  # its runtimes: version_sources' vsrc:passive
+        out += [r for r in web_identity.header_statements(headers, '/', 'nse:http-headers') if r['kind'] != 'runtime']  # its runtimes: version_sources' vsrc:passive
+    out += service_signatures.title_readings(service_signatures.script_title(scripts.get('http-title')), 'nse:http-title')
     for line in str(scripts.get('http-generator') or '').splitlines()[:4]:
         got = versions.parse_generator(line)
         if got and got[1]:
@@ -319,15 +324,19 @@ _PRODUCT_NAME = re.compile(r'^[A-Za-z][A-Za-z0-9 ._+-]{1,40}$')
 def script_fields(text, script=''):
     """``{lower-case key: value}`` of the top-level ``Key: value`` lines one NSE script printed: its ``-oX`` ``output`` text (what a Sentinel sends)
     or the normal output's ``|`` gutter, the ``script:`` header line left out, the first value of a key kept. An indented line under a key with no
-    value (``capabilities:``, a table) is that table's, never a top-level field. At most 60 lines are read."""
-    out, indent = {}, None
+    value (``capabilities:``, a table) is that table's, never a top-level field. The scanner strips a script's text, which takes the indent of its first line
+    and leaves the others theirs: that line is then a field beside them, not their head. At most 60 lines are read."""
+    out, lines = {}, []
     for raw in str(text or '')[:4000].replace('\r', '').split('\n')[:60]:
         line = _GUTTER.sub('', raw, count=1) if raw.lstrip().startswith('|') else raw
         body = line.strip()
         if not body or (script and body.lower() == f'{script}:'):
             continue
-        depth = len(line) - len(line.lstrip(' '))
-        indent = depth if indent is None else min(indent, depth)
+        lines.append((len(line) - len(line.lstrip(' ')), body))
+    indent = min((depth for depth, _body in lines), default=0)
+    if len(lines) > 1 and lines[0][0] == 0 and lines[0][1].partition(':')[2].strip():
+        indent = min(depth for depth, _body in lines[1:])
+    for depth, body in lines:
         if depth > indent:
             continue  # a nested table's line
         key, sep, value = body.partition(':')
@@ -406,6 +415,25 @@ def version_script_readings(scripts):
     return out
 
 
+def reply_readings(port):
+    """What a port's stored words name: its greeting (``Port.banner``: mail, file transfer, a database that refuses the client) or, for a service nmap could
+    not match, the replies of its fingerprint (``cveFeed.servicefp``): the headers and the page of an HTTP reply, else a greeting. Recog reads the same
+    greetings (``recog_readings``); the signatures here (``cveFeed.service_signatures``) are the ones it lacks."""
+    from cveFeed import service_signatures, servicefp, web_identity
+    where, source = f'port {port.number}', 'nmap-servicefp'
+    replies = servicefp.decode(port.banner or '')
+    if not replies:
+        return service_signatures.greeting_readings(port.banner, 'banner', where)
+    out = [r for r in web_identity.header_statements(servicefp.http_headers(replies), where, source) if r['kind'] != 'runtime']
+    for probe, reply in replies:
+        if reply.startswith('HTTP/'):
+            if probe in servicefp.HTTP_PROBES:
+                out += web_identity.page_statements(re.sub(r'\s+', ' ', reply.replace('\r', '').partition('\n\n')[2]), where, source)
+        else:
+            out += service_signatures.greeting_readings(reply, source, where)
+    return out
+
+
 def port_readings(port):
     """What one stored port states beyond the product and version the port row itself is matched by: the other application CPEs, the CPE of
     a port with no product, the modules of ``extrainfo`` and the NSE script versions. The port's own reading is left out."""
@@ -421,10 +449,7 @@ def port_readings(port):
     out += _modules(port.service_extra, 'nmap-extrainfo')
     out += script_readings(extra.get('scripts'))
     out += version_script_readings(extra.get('version_scripts'))
-    from cveFeed import servicefp
-    replies = servicefp.decode(port.banner or '')
-    if replies:  # an unidentified service's fingerprint: the Server, X-Powered-By and version headers of the HTTP reply it got
-        out += [r for r in header_readings(servicefp.http_headers(replies), 'nmap-servicefp', url=f'port {port.number}') if r['kind'] != 'runtime']
+    out += reply_readings(port)
     for got in (cpe_reading(c, 'nmap-cpe', evidence=f'nmap CPE {c}') for c in cpes):
         if not got:
             continue
@@ -434,7 +459,10 @@ def port_readings(port):
         elif _same_version(got['version'], twin['version']):
             twin['cpe'] = got['cpe']  # the banner's spelling (1.0.2k-fips) with the CPE's product: one reading
     token, version = _norm(port.product or ''), (port.version or '').strip()
-    # a build the port row does not state (vmware-version's ESXi build) is what the reading adds: never dropped as the port's twin
+    # a build the port row does not state (vmware-version's ESXi build) is what the reading adds: never dropped as the port's twin. A name with no version adds
+    # nothing to a port row that names the product, nor beside a reading that states its version
+    versioned = {r['component'] for r in out if r['version']}
+    out = [r for r in out if r['version'] or not (r['component'] in versioned or (token and _names_port(r['label'], token)))]
     return [r for r in _unique(out) if not (version and _same_version(r['version'], version) and _names_port(r['label'], token)
                                             and not (r.get('build') and r['build'] not in version))][:MAX_READINGS_PER_PORT]
 
@@ -1647,6 +1675,47 @@ def catch_up_version_scripts(apply=False, batch=200):
             out['readings'] += sum(1 for _n, r in found if str(r.get('source') or '') in VERSION_SCRIPT_SOURCES)
             if changed:
                 moved.add(sub.pk)
+    if moved:
+        cve_by_id, index = correlation.cve_pool()
+        ordered = sorted(moved)
+        for start in range(0, len(ordered), batch):
+            subs = list(Subdomain.objects.filter(pk__in=ordered[start:start + batch]).select_related('target_domain', 'scan_history')
+                        .prefetch_related('technologies', 'ip_addresses__ports'))
+            out['matches'] += correlation.correlate_subdomains(subs, index, cve_by_id, min_confidence=0.4)[1]
+    return out
+
+
+def catch_up_port_texts(apply=False, batch=200):
+    """The one-time catch-up an update runs (``manage.py backfill_port_texts --apply``): read what the ports of every current host already store and an earlier
+    build did not read (``script_readings``: page titles and headers; ``reply_readings``: greetings and service fingerprints), fill the host's ``webserver``
+    field from the answers stored for its web ports (``web_answers.fill_webserver``), then correlate the hosts that moved and those with a port whose
+    version is a range (``version_spans``). No request is made. Idempotent. Returns ``{'hosts', 'readings', 'webservers', 'matches'}``."""
+    from cveFeed import correlation, version_sources, web_answers
+    from startScan.models import Subdomain
+    base = Subdomain.objects.filter(correlation.latest_scan_q()).filter(target_domain__isnull=False)
+    ids = sorted(set(base.filter(Q(ip_addresses__ports__extra__has_key='scripts') | Q(ip_addresses__ports__extra__has_key='version_scripts')
+                                 | Q(ip_addresses__ports__banner__gt='') | Q(ip_addresses__ports__service_name__startswith='http'),
+                                 ip_addresses__ports__isnull=False).values_list('id', flat=True)))
+    moved = set(base.filter(ip_addresses__ports__version__iregex=r'or (later|newer|earlier|older)|[0-9] +- +[0-9]|[0-9]\.x').values_list('id', flat=True))
+    out = {'hosts': len(set(ids) | moved), 'readings': 0, 'webservers': 0, 'matches': 0}
+    if not apply:
+        return out
+    for start in range(0, len(ids), batch):
+        subs = list(Subdomain.objects.filter(id__in=ids[start:start + batch]).select_related('target_domain', 'scan_history')
+                    .prefetch_related('technologies', 'ip_addresses__ports'))
+        for sub in subs:
+            try:
+                ports = version_sources._ports(sub)
+                found = nmap_readings(sub, ports)
+                changed = version_sources._store_derived(sub, NMAP_PROBE, found, timezone.now())
+                changed = refresh_recog(sub, ports)[1] or changed  # Recog gives way to the readings just stored
+            except Exception:  # noqa: BLE001 - one host's stored data never stops the catch-up
+                logger.exception('port text catch-up of host %s failed', sub.pk)
+                continue
+            out['readings'] += len(found)
+            if changed:
+                moved.add(sub.pk)
+        out['webservers'] += web_answers.fill_webserver(subs)
     if moved:
         cve_by_id, index = correlation.cve_pool()
         ordered = sorted(moved)

@@ -27,7 +27,7 @@ from django.utils import timezone
 from cvengine_scanner import cms, fingerprint, versions
 from cvengine_scanner.flags import probe_nmap_flags
 
-from cveFeed import js_libraries, php_tells
+from cveFeed import js_libraries, php_tells, web_answers
 
 logger = logging.getLogger(__name__)
 
@@ -779,6 +779,10 @@ def run_one(project_id, domain_id, sub, entry, scan=None):
     from agentapi import probe_dispatch
     from dashboard.models import Project
     asset = asset_key(sub.name, entry)
+    if probe_id == 'error-page':
+        held = web_answers.error_answer(project_id, sub.name, target['base'])
+        if held is not None:
+            return read_error_page(sub, target['base'], held, scan)  # the web identity read asked this page today
     answered = probe_dispatch.try_http_probes(Project.objects.get(pk=project_id), scan, [(sub, asset, entry)])
     found = answered.get(asset)
     if found is None or isinstance(found, Exception):
@@ -885,7 +889,11 @@ def run_for_scan(scan_id, force=False):
     subs = Subdomain.objects.filter(scan_history=scan, name__in=allowed).prefetch_related('technologies', 'ip_addresses__ports', 'waf')
     due = []
     needed = features_needed(project, set(subs.values_list('name', flat=True)))  # the names only: the loop below reads the rows and their prefetches once
-    for sub in subs.select_related('target_domain').order_by('name'):
+    identity_runs = _identity_reads_run(domain.project)
+    rows = list(subs.select_related('target_domain').order_by('name'))
+    if identity_runs:
+        web_answers.prefetch(rows)
+    for sub in rows:
         leads = leads_for(sub) + identity_leads(sub) + unidentified_port_leads(sub)
         todo = {}
         edge = host_context.edge_for(sub, project)
@@ -894,6 +902,7 @@ def run_for_scan(scan_id, force=False):
             plan = plan_for_host(sub, leads, edge_fronted=fronted, limit=None, edge_verified=edge['verified'])
             plan = plan if force else [e for e in plan if not _said_nothing(project, sub.name, e)]
             assets = {asset_key(sub.name, e): e for e in plan}
+            assets = without_shared_pages(sub, assets) if identity_runs else assets
             covered = set() if force else ledger.fresh(SERVICE, assets, project)
             # the cap counts what is due, in plan order: a port no product was named on is probed once the products' probes are fresh in the
             # ledger, never in their place
@@ -951,6 +960,58 @@ def run_for_scan(scan_id, force=False):
                                               f'{stats["versions"]} version(s) found' + ('; the web probes wait for a scanner' if waiting else '')),
                     **stats)
     return stats
+
+
+def _identity_reads_run(project):
+    """Whether the web identity read (``cveFeed.web_identity``) runs for ``project``: switched on, and a Sentinel can take its kind now."""
+    from agentapi import sentinel_dispatch
+    from cveFeed import version_sources
+    if not version_sources.enabled():
+        return False
+    try:
+        return bool(sentinel_dispatch.any_scanner_for(project, version_sources.KIND))
+    except Exception:  # noqa: BLE001 - no answer is no Sentinel for it: the probe asks its own page
+        logger.exception('could not look for a scanner of the web identity read')
+        return False
+
+
+def without_shared_pages(sub, assets):
+    """``assets`` (``{asset: plan entry}``) without the error page probes the web identity read answers: it asks every web port the same page and hands
+    its answer to this probe's rules (``read_error_page``), so one host is not asked the page twice in a day. A port it has not asked yet is left to it
+    (its stage follows this one); a port it asked in the last day is not asked again. One it asked longer ago is probed: its page was longer than the
+    excerpt that read keeps, and no version was in the excerpt."""
+    from cveFeed import web_identity
+    if not any(e['probe'] == 'error-page' for e in assets.values()):
+        return assets
+    covered, answers = {_port_of_base(b) for b in web_identity.bases(sub)}, web_answers.stored(sub)
+    since = timezone.now() - web_answers.SHARED_FOR
+
+    def shared(entry):
+        port = _port_of_base(entry['target'].get('base'))
+        return entry['probe'] == 'error-page' and port in covered and (port not in answers or answers[port].observed_at >= since)
+    return {asset: entry for asset, entry in assets.items() if not shared(entry)}
+
+
+def read_error_page(sub, base, answer, scan=None):
+    """Read the error page the web identity read got from ``base`` (``answer``: ``path``, ``status``, ``headers``, ``text``) with the error page probe's rules, and
+    store it as that probe's result. The probe is recorded as run, except when the excerpt was cut and no version was in it. Returns the observations."""
+    from cvengine_scanner.probes import version_probes
+
+    from cveFeed import ledger, service_signatures
+    text = str(answer.get('text') or '')
+    headers = {str(k).lower(): str(v) for k, v in (answer.get('headers') or {}).items()}
+    response = {'status': answer.get('status') or 0, 'headers': headers, 'body': text, 'title': service_signatures.title_of(text)}
+    entry = {'probe': 'error-page', 'target': {'base': base}}
+    edge = challenge_of(response)
+    if edge:
+        found = [_observation('edge', edge, outcome='challenged', confidence=0.8, source='edge-challenge', url=PROBE_PATH)]
+    else:
+        found = apply_rules(BY_ID['error-page'], [response]) + version_probes.java_observations(response, 'error_page', PROBE_PATH)
+    project_id = sub.target_domain.project_id
+    found = apply_remote(project_id, sub.target_domain_id, sub, entry, found)
+    if len(text) < web_answers.TEXT_CUT or any(o['version'] for o in found):
+        ledger.record(SERVICE, [asset_key(sub.name, entry)], project_id, scan)
+    return found
 
 
 def _said_nothing(project_id, host, entry):

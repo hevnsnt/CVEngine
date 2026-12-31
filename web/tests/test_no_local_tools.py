@@ -96,6 +96,7 @@ ALLOWED = {
         'cveFeed/runzero_sync.py',
         'cveFeed/service_intel.py',
         'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
+        'cveFeed/service_signatures.py',  # signatures over text a port scan already stored (titles, greetings, fingerprints): names the scan as their source, runs nothing
         'cveFeed/servicefp.py',  # decodes the service fingerprint a Sentinel's port scan stored as a port's banner (its format is the tool's), runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
@@ -108,6 +109,7 @@ ALLOWED = {
         'cveFeed/udp_scan.py',
         'cveFeed/validation.py',
         'cveFeed/validation_plan.py',
+        'cveFeed/version_spans.py',  # reads a version range a stored port states ("9.6.0 or later") and says who prints it, runs nothing
         'cveFeed/windows_builds.py',  # reads the NTLM and SMB script output the port scan stored (the Windows build) and says nmap's OS guess is never read, runs nothing
         'cveFeed/work_planner.py',  # 1.4 work planner: the check-to-tool table of the coverage rules, queues Sentinel tasks, runs nothing
         'cvengine/ai_providers.py',
@@ -321,6 +323,7 @@ ALLOWED = {
         'cveFeed/threat.py',  # 1.3.5 heat rules (develop): names the sources whose severity heat is not held back, runs nothing
         'cveFeed/triage.py',  # 1.4 T8: finding kind 'bbot' (a stored data value), runs nothing
         'cveFeed/upgrade_backfills.py',  # 1.4 secrets inventory: names the bbot findings it files and masks (rule ids, the finding's source), runs nothing
+        'cveFeed/web_answers.py',  # one stored answer per web port for every check; a docstring says why the discovery never filled the web server field, runs nothing
         'cvengine/resources.py',  # 1.4 T8: heavy-job kind names 'bbot-deep', 'bbot-standard', 'bbot-passive' now unused: lead decides with the tunables that name them (one-line tables shared with other tools), runs nothing
         'cvengine/tasks.py',  # 1.4 T8: stores a Sentinel's discovery results with source 'bbot' (a stored data value), runs nothing
         'dashboard/models.py',  # widened guard (targetApp, startScan, scanEngine, dashboard): the discovery settings: names the discovery tool in field help and choices, runs nothing
