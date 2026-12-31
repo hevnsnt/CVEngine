@@ -6,6 +6,7 @@ the real stages: the scanner library's own nmap parser, route check, version pro
 dispatcher, result cleaning and storage are untouched. Nothing here knows how the server reads an answer, so the same file measures any build of it:
 ``measure`` reads the port row where the build has no service record (``cveFeed.service_records``).
 """
+import contextlib
 import hashlib
 from unittest import mock
 from xml.sax.saxutils import quoteattr
@@ -13,6 +14,7 @@ from xml.sax.saxutils import quoteattr
 from django.utils import timezone
 
 EDGE, HIDDEN, STATED, RANGE, SILENT = 'edge', 'hidden', 'stated', 'range', 'silent'
+EXPECTED = {EDGE: 'edge', HIDDEN: 'hidden', STATED: 'version', RANGE: 'range', SILENT: 'unidentified'}  # the outcome a service record gives each
 NGINX = '<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>{}</center>\r\n</body>\r\n</html>\r\n'
 APACHE = ('<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML 2.0//EN">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n'
           '<p>The requested URL was not found on this server.</p>\n{}</body></html>\n')
@@ -169,6 +171,17 @@ SERVICES = (
 )
 
 
+@contextlib.contextmanager
+def using(services):
+    """The stages and the measure over another lab's ``services`` (tests.service_lab_two)."""
+    global SERVICES
+    held, SERVICES = SERVICES, services
+    try:
+        yield
+    finally:
+        SERVICES = held
+
+
 def ports():
     """``[(host name, port, service, truth, pages)]`` of every port of the lab."""
     out = []
@@ -181,9 +194,10 @@ def ports():
 def _xml(address, rows):
     body = ''
     for number, service in rows:
-        attrs = ' '.join(f'{k}={quoteattr(v)}' for k, v in service.items() if k not in ('cpe', 'banner') and v)
+        attrs = ' '.join(f'{k}={quoteattr(v)}' for k, v in service.items() if k not in ('cpe', 'banner', 'scripts') and v)
         cpe = f'<cpe>{service["cpe"]}</cpe>' if service.get('cpe') else ''
         banner = f'<script id="banner" output={quoteattr(service["banner"])}/>' if service.get('banner') else ''
+        banner += ''.join(f'<script id="{sid}" output={quoteattr(text)}/>' for sid, text in (service.get('scripts') or {}).items())
         body += f'<port protocol="tcp" portid="{number}"><state state="open"/><service {attrs} conf="10">{cpe}</service>{banner}</port>'
     return (f'<?xml version="1.0"?><nmaprun scanner="nmap"><host><status state="up"/><address addr="{address}" addrtype="ipv4"/><ports>{body}</ports></host>'
             '<runstats><finished exit="success"/></runstats></nmaprun>')
@@ -278,12 +292,19 @@ def inventory(scan):
 
 def measure(found):
     """What ``found`` (``inventory``) got right: counts over the lab's truth, and every version that is wrong."""
-    out = {'services': 0, 'identified': 0, 'disclosing': 0, 'version_right': 0, 'wrong': [], 'missed': [], 'blank': []}
+    out = {'services': 0, 'identified': 0, 'disclosing': 0, 'version_right': 0, 'outcome_right': 0, 'wrong': [], 'missed': [], 'blank': [],
+           'unnamed': [], 'outcome_wrong': []}
     for name, number, _service, (kind, product, version), _pages, row in ports():
         out['services'] += 1
         record = found.get((name, number)) or {'product': '', 'version': '', 'outcome': '', 'components': []}
         right = bool(product) and product in f'{record["product"]} {" ".join(c["product"] for c in record["components"])}'.lower()
         out['identified'] += right
+        if not right and product:
+            out['unnamed'].append(f'{name}:{number} {record["product"] or "nothing"}, is {product}')
+        if record['outcome'] == EXPECTED[kind]:
+            out['outcome_right'] += 1
+        else:
+            out['outcome_wrong'].append(f'{name}:{number} {record["product"] or "nothing"} {record["outcome"]}, is {EXPECTED[kind]}')
         if not record['outcome'] and not record['version']:
             out['blank'].append(f'{name}:{number}')
         stated = record['version'] or ''

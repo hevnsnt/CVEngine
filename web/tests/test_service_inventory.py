@@ -10,7 +10,7 @@ from django.utils import timezone
 from dashboard.models import Org, Project
 from scanEngine.models import EngineType
 from targetApp.models import Domain
-from tests import service_lab
+from tests import service_lab, service_lab_two
 
 try:
     from cveFeed import service_records
@@ -19,16 +19,19 @@ except ImportError:  # a build before the service record: measured, not held to 
 
 
 class Lab(TestCase):
+    services = service_lab.SERVICES
+
     @classmethod
     def setUpTestData(cls):
         org = Org.objects.create(name='Lab', slug='lab')
         cls.project = Project.objects.create(name='Lab', slug='lab', insert_date=timezone.now(), org=org)
         cls.domain = Domain.objects.create(name='example.com', project=cls.project, insert_date=timezone.now())
         cls.engine = EngineType.objects.create(engine_name='e', yaml_configuration='x', default_engine=True)
-        cls.scan = service_lab.store(cls.domain, cls.engine)
         cls.asked = []
-        service_lab.run(cls.scan, asked=cls.asked)
-        cls.found = service_lab.inventory(cls.scan)
+        with service_lab.using(cls.services):
+            cls.scan = service_lab.store(cls.domain, cls.engine)
+            service_lab.run(cls.scan, asked=cls.asked)
+            cls.found = service_lab.inventory(cls.scan)
 
 
 class MeasureTests(Lab):
@@ -52,3 +55,19 @@ class MeasureTests(Lab):
         got = [f'{name}:{number} {self.found[(name, number)]["outcome"]}, is {truth[0]}' for name, number, _s, truth, _p, _row in service_lab.ports()
                if self.found[(name, number)]['outcome'] != expected[truth[0]]]
         self.assertEqual(got, [])
+
+
+class SecondMeasureTests(Lab):
+    """The lab written before the code of the second round (tests.service_lab_two), its rates printed apart from the first's."""
+    services = service_lab_two.SERVICES
+
+    def test_measure(self):
+        with service_lab.using(self.services):
+            got = service_lab.measure(self.found)
+        print('\nSECOND', json.dumps({k: v if isinstance(v, int) else len(v) for k, v in got.items()}))
+        for key in ('wrong', 'missed', 'unnamed', 'outcome_wrong'):
+            print(f'SECOND {key}:', '; '.join(got[key]) or 'none')
+        self.assertEqual(got['wrong'], [])
+        self.assertEqual(got['missed'], [])
+        self.assertEqual(got['unnamed'], [])
+        self.assertEqual(got['outcome_wrong'], [])
