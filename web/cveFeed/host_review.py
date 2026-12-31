@@ -148,8 +148,8 @@ def _state_hash(digest, rows, policy, settled, intelligence=True):
 
 def same_state(state, rows, key, sub=None, at=None):
     """Whether ``key`` (a stored review's, made ``at``) is the key of the host's state now. A review from before the CVE feed's word was in the key (or
-    before ``NOT_A_RESULT`` was read) still counts, so an update does not ask every host again, but only while the feed has written nothing about
-    any of the open CVEs since."""
+    before ``NOT_A_RESULT`` was read) still counts, so an update does not ask every host again, unless the feed has written since about an open CVE
+    that matters (``reviewer.feed_matters``)."""
     from cveFeed import review_policy, reviewer
     digest = services_digest(sub if sub is not None else _load_sub(state))
     policy = review_policy.basis_for(state.project_id)

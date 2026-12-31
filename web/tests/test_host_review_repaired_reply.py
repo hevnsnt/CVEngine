@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from cveFeed import ai_jobs, host_review, reviewer, triage
+from cveFeed import ai_jobs, changes, host_review, reviewer, triage
 from cveFeed.models import AIJob, CVEEntry, CVEMatch, FindingReview, HostReview, HostState, Triage
 from dashboard.models import AIProviderSettings
 from startScan.models import Port
@@ -113,9 +113,13 @@ class EarlierVerdictTests(ReplyFixture):
         return reviewer.review_keys(self.row_of(m), reviewer._host_states({(self.proj.pk, HOST)}))
 
     def test_a_real_verdict_stored_under_a_key_of_an_earlier_version_is_not_undone(self):
+        state = {'ips': {'192.0.2.10': {'ports': {'22/tcp': {'service': 'ssh', 'product': 'OpenSSH', 'version': '8.9'}}}}, 'http': {'status': 200, 'title': 'Welcome'}}
+        HostState.objects.filter(project=self.proj, host=HOST).update(state=state, fingerprint=changes.fingerprint(state))
         for which in (0, 1):  # the host's facts alone, and the state with its addresses: the two keys earlier versions wrote
             m = self.match()
-            self.earlier(m, self.keys(m)[1][which])
+            now, before = self.keys(m)
+            self.assertEqual(len({k[:reviewer.SAME_EVIDENCE] for k in before}), 2)  # the older one shares nothing with the key as it is now
+            self.earlier(m, before[which])
             self.deliver(self.queue(), self.reply())
             self.assertEqual(self.status_of(m), 'open')
             CVEMatch.objects.all().delete()
