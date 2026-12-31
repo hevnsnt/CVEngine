@@ -80,7 +80,7 @@
     }
   },
   "checks": [
-    {"cve": "CVE-2020-5902", "product": "bigip", "template": "cve-2020-5902-bank", "why": "Its installed check also sends POST requests that run commands."},
+    {"cve": "CVE-2020-5902", "product": "bigip", "template": "cve-2020-5902-bank", "why": "Its installed check also sends POST requests that run commands, and the read-only one reads a file through the flaw, which only the owner of this server can allow."},
     {"cve": "CVE-2021-22986", "product": "bigip", "why": "Only a POST to the management API that signs in without a password shows the flaw."},
     {"cve": "CVE-2021-22991", "product": "bigip", "why": "Only a request that overflows a buffer in the traffic process shows the flaw, and it can restart the device."},
     {"cve": "CVE-2022-1388", "product": "bigip", "why": "Only a POST that runs a command through the management API shows the flaw."},
@@ -104,7 +104,7 @@
     {"cve": "CVE-2021-42013", "product": "httpd", "template": "cve-2021-42013-bank", "why": "Its installed check also sends a POST that runs a command.", "only": ["2.4.49", "2.4.50"], "fixtures": {"vulnerable": "2.4.50", "fixed": "2.4.51"}},
     {"cve": "CVE-2021-40438", "product": "httpd", "why": "Only a request that makes the server send a request to another host shows the flaw.", "fixed": {"2.4": "2.4.49"}, "fixtures": {"vulnerable": "2.4.48", "fixed": "2.4.49"}},
     {"cve": "CVE-2024-38474", "product": "httpd", "why": "The flaw depends on the rewrite rules of the site, which no answer shows.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
-    {"cve": "CVE-2024-38475", "product": "httpd", "why": "The flaw depends on the rewrite rules of the site. The installed check knows the rules of one appliance only.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
+    {"cve": "CVE-2024-38475", "product": "httpd", "installed": true, "why": "The flaw depends on the rewrite rules of the site. The installed check knows the rules of one appliance only.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
 
     {"cve": "CVE-2019-3396", "product": "confluence", "why": "Only a POST that renders a macro shows the flaw.", "fixed": {"6.6": "6.6.12", "6.12": "6.12.3", "6.13": "6.13.3", "6.14": "6.14.2"}, "fixtures": {"vulnerable": "6.14.1", "fixed": "6.14.2"}},
     {"cve": "CVE-2019-3398", "product": "confluence", "why": "Only an upload after sign-in shows the flaw.", "fixed": {"6.6": "6.6.13", "6.12": "6.12.4", "6.13": "6.13.4", "6.14": "6.14.3", "6.15": "6.15.2"}, "fixtures": {"vulnerable": "6.15.1", "fixed": "6.15.2"}},

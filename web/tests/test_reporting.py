@@ -87,7 +87,7 @@ class ReportingBase(TestCase):
         cve = CVEEntry.objects.create(cve_id='CVE-2099-2001', kev=True, cvss=9.8, title='nginx request smuggling', published_at=NOW,
                                       affected=[{'product': 'nginx', 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}])
         cls.match = CVEMatch.objects.create(cve_entry=cve, subdomain=cls.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True,
-                                            confidence=.9, source='port', template_result='vulnerable')  # a check reproduced it: fire
+                                            confidence=.9, source='port', template_result='vulnerable', evidence={'result': 'what the host answered'})  # a check reproduced it: fire
         cls.closed = CVEMatch.objects.create(cve_entry=CVEEntry.objects.create(cve_id='CVE-2099-2002', cvss=7.5, title='closed one', published_at=NOW, affected=[]),
                                              subdomain=cls.www, matched_product='nginx', matched_version='1.18.0', confidence=.8, remediation_status='fixed',
                                              remediation_updated_at=NOW)

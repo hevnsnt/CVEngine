@@ -260,10 +260,13 @@ class CVEMatch(models.Model):
 
     # What a nuclei template test said about this host for this CVE: vulnerable | no_match | error, or "" when untested. version_only: a
     # version-class template (cveFeed.templategen.template_evidence) matched, which reads the version again and is not hard evidence.
-    TEMPLATE_RESULTS = ("vulnerable", "no_match", "error", "version_only")
+    # presence: a template matched that is not known to show the flaw (cveFeed.template_proof): a page or a product is there, nothing more.
+    TEMPLATE_RESULTS = ("vulnerable", "no_match", "error", "version_only", "presence")
     template_result = models.CharField(max_length=12, blank=True, default="")
     template_id = models.CharField(max_length=128, blank=True, default="")
     template_tested_at = models.DateTimeField(null=True, blank=True)
+    # The address the host had when the check confirmed it (template_result vulnerable). A host that left it is not proven any more (cveFeed.proof)
+    template_address = models.CharField(max_length=64, blank=True, default="", db_default="")
 
     # What the distribution says about this host's package release (cveFeed.distro): patched | vulnerable | unknown | no_data, or backport
     # (Red Hat ships a fixed build for the host's release, and the installed build is not known: it needs validation, never proof).
@@ -321,6 +324,17 @@ class CVEMatch(models.Model):
 
     def __str__(self):
         return f"{self.cve_entry.cve_id} ~ {self.subdomain} ({self.confidence:.2f})"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.template_result == "vulnerable" and not self.template_address and self.subdomain_id:
+            self.template_address = sole_address(self.subdomain)
+        super().save(*args, **kwargs)
+
+
+def sole_address(subdomain):
+    """The one address the inventory holds for a host now, or '' when it holds none or several: which of them answered is not known then."""
+    found = {address for address in subdomain.ip_addresses.values_list("address", flat=True) if address}
+    return found.pop() if len(found) == 1 else ""
 
 
 class OnDemandValidation(models.Model):
@@ -506,12 +520,22 @@ class GeneratedTemplate(models.Model):
     # the hash of the CVE data and detection record it was written from (templategen.draft_input_hash): a draft refused because the CVE data does
     # not say what an affected host shows holds its CVE until that hash changes (templategen.fixture_hold_reason)
     input_hash = models.CharField(max_length=16, blank=True, db_default='', default='')
+    # whether a hit of this text is known to show the flaw (cveFeed.templategen.written_evidence): worked out whenever the row is saved. NULL: not worked
+    # out yet (a row from before the column), which reads as not known
+    shows_flaw = models.BooleanField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
 
     def __str__(self):
         return f"{self.template_id} [{self.status}]"
+
+    def save(self, *args, **kwargs):
+        from cveFeed import templategen
+        self.shows_flaw = bool(self.yaml) and templategen.written_evidence(self.yaml) == templategen.BEHAVIOR_EVIDENCE
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = {*kwargs["update_fields"], "shows_flaw"}
+        super().save(*args, **kwargs)
 
 
 class GeneratedTemplateReview(models.Model):

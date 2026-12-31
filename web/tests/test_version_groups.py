@@ -269,4 +269,4 @@ class GroupedListTests(TestCase):
 			self.grouped(host='stage.')
 		self.assertLessEqual(len(all_rows), len(one_host) + 1)  # the host filter adds its own reads; the groups add none
 		# access (3), the matches with the current-scan rule (2), the names' current rows and their fold (2), the page's affected ranges (1)
-		self.assertLessEqual(len(all_rows), 10, [q['sql'][:120] for q in all_rows.captured_queries])
+		self.assertLessEqual(len(all_rows), 11, [q['sql'][:120] for q in all_rows.captured_queries])

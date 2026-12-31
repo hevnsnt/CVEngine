@@ -231,7 +231,7 @@ class QueryCeilingTests(Rich):
 			self.finding(sub, 4, 'Dangling NS record', source='bbot')
 		self.assertEqual(count(), few, 'the number of queries must not grow with the number of hosts')
 		# the current scans, 2 inventory queries, the demotions, one per source, the proofs, the gone check at most
-		self.assertLessEqual(few, 10)
+		self.assertLessEqual(few, 11)  # one of them asks the proof rule for the confirmed matches
 
 	def test_new_worth_a_look_reads_the_demotions_once(self):
 		now = self.now

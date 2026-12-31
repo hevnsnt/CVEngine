@@ -166,7 +166,7 @@ class ListAndGetTests(World):
         self.assertEqual(data['count'], 1)
         row = data['results'][0]
         self.assertEqual((row['id'], row['cve_id'], row['template_id'], row['status']), (self.tmpl.pk, CVE_ID, TEMPLATE_ID, 'valid'))
-        self.assertEqual(row['matches'], {'vulnerable': 1, 'version_only': 0, 'no_match': 0, 'error': 0})  # A's only
+        self.assertEqual(row['matches'], {'vulnerable': 1, 'version_only': 0, 'presence': 0, 'no_match': 0, 'error': 0})  # A's only
         self.assertEqual((row['evidence'], row['superseded_by'], row['author']), (templategen.BEHAVIOR_EVIDENCE, None, 'ai'))
         error, mcp = tool_call(self.t_root, 'list_generated_templates', {'cve_id': CVE_ID})
         self.assertFalse(error, mcp)
@@ -451,7 +451,8 @@ class InFlightTests(World):
         check = validation._template_check(self.tmpl.path, HOST_A, CVE_ID, row.signature, project_id=self.projects['a'].pk)
         with self.retire_during_the_run():
             result = validation.run_nuclei_template(check)
-        self.assertEqual(result['status'], 'hit')  # what the scanner said
+        self.assertTrue(result['outcome']['vulnerable'])  # what the scanner said
+        result['status'] = 'hit'  # as for a check that is known to show the flaw
         validation.apply_validation(row, check, result)
         row.refresh_from_db()
         self.assertNotEqual(row.validation_status, 'hit')

@@ -49,7 +49,7 @@ import yaml
 from django.utils import timezone
 
 from agentapi import once_a_day
-from cveFeed import triage
+from cveFeed import outside_checks, proof, triage
 from cveFeed.safeyaml import load_template
 
 logger = logging.getLogger(__name__)
@@ -434,7 +434,8 @@ def approved_template(path, cve_id=None):
     relative = templategen.installed_relative(path)
     if relative is not None:
         _entry, problem = installed_approval(relative)
-        return '', problem
+        held = outside_checks.owner_hold(relative=relative)
+        return '', problem or (f'template not validated: {held}' if held else '')
     generated = _inside(path, templategen.GENERATED_DIR)
     if not generated:
         return '', 'template not validated: outside the template directories'
@@ -454,6 +455,9 @@ def approved_template(path, cve_id=None):
     row = rows.select_related('cve_entry').first()
     if row is None or row.yaml != text:
         return '', 'template not validated: not an unchanged valid generated template with a reviewed positive fixture'
+    held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id)
+    if held:
+        return '', f'template not validated: {held}'
     ok, why = templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)
     problem = '' if ok else f'template not validated: {why}'
     return ('', problem) if problem else (text, '')
@@ -932,6 +936,8 @@ def _keep_read(project_id, check, result):
     if check['kind'] not in SHARED_KINDS or result.get('status') not in ('observed', 'no_match'):
         return
     kept = {k: result[k] for k in ('status', 'summary', 'output_excerpt', 'observed', 'versions', 'probe') if k in result}
+    if check['kind'] in proof.VERSION_READS:
+        kept['ip'] = _read_on(project_id, check)  # another finding may take this read after the host moved
     key = _shared_key(project_id, check)
     try:
         cache.set(key, {**kept, 'read_at': timezone.now().isoformat()}, ledger.ttl(key))
@@ -1480,6 +1486,8 @@ def apply_validation(row, check, result, now=None, save=True):
         step['not_tested'], step['fault'] = True, 'cvengine' if result.get('ours') else 'check'
     if result.get('read_at'):  # the read another finding of this host made today (``_shared_read``): the time it was really made
         step['ran_at'], step['shared'] = result['read_at'], True
+    if check['kind'] in proof.VERSION_READS and status in ('reaffirmed', 'version_changed'):
+        step['ip'] = result.get('ip') or _read_on(row.project_id, check)  # a reading rules a host out only while it has this address
     if check['params'].get('equivalent'):
         step['note'] = 'the check runs in-process; the command shown is the equivalent a person can repeat'
     if isinstance(result.get('library'), dict):
@@ -1488,7 +1496,11 @@ def apply_validation(row, check, result, now=None, save=True):
                             if (s.get('kind'), s.get('target')) != (check['kind'], check['target'])] + [step]
     if status == 'hit':
         raise_class(row, 'confirmed', f'Validated: {step["summary"]}')
-        row.validation_evidence = {**(row.validation_evidence or {}), check['kind']: {**(result.get('evidence') or {}), **check_identity(check)}}
+        identity = check_identity(check)
+        address = _hit_address(row, check, result)
+        row.validation_evidence = {**(row.validation_evidence or {}), check['kind']: {**(result.get('evidence') or {}), **identity, 'address': address},
+                                   'last_hit': {'address': address, 'check_id': identity['check_id'], 'at': step['ran_at'],
+                                                'kept': any((result.get('evidence') or {}).get(k) for k in ('response', 'reply'))}}  # what cveFeed.proof.shown_q asks
         if check['kind'] == 'nuclei_template' and row.match_id:
             _record_template_hit(row, check, result)
     elif status == 'failed':
@@ -1512,6 +1524,8 @@ def apply_validation(row, check, result, now=None, save=True):
             row.reason = (f'{row.reason or ""} The {check["label"]} did not reproduce it ({step["summary"]}); the hard evidence '
                           f'({"; ".join(row.hard_evidence)}) stands.').strip()[:700]
     row.validation_status = rollup(row.validation_steps)
+    if row.match_id:
+        proof.note_reading(row)  # whether a reading of the matched service itself rules the match out now
     # A successful step cannot clear another step's failure. Keep the retry
     # date while the row is failed, and clear it once the failed step resolves.
     if row.validation_status != 'failed':
@@ -1530,7 +1544,7 @@ def apply_validation(row, check, result, now=None, save=True):
             match = row.match
             was_version_only = not hit_before and threat.unproven(match, validation_status='')
             scoring.evidence_arrived([row.match_id], confirmed=[row.match_id] if was_version_only else ())
-        elif status == 'reaffirmed' and row.match_id and check['kind'] == 'nuclei_template':
+        elif status in ('reaffirmed', 'observed') and row.match_id and check['kind'] == 'nuclei_template':
             _record_version_hit(row, check, result)
             # a version hit of the same check that confirmed the match before resets the row (templategen.record_outcomes): the caller goes
             # on with this object, so it is read again rather than saved back over the reset
@@ -1538,11 +1552,33 @@ def apply_validation(row, check, result, now=None, save=True):
         if close_reason:
             _close_on_script_read(row, close_reason)
         if row.match_id and 'clean' in (status_before, row.validation_status) and status_before != row.validation_status:
-            # a check that did not reproduce a version-only match closes it as not reproduced, and one that stops being clean reopens
-            # what that closed (cveFeed.fp_rules)
+            # a miss closes nothing, and what an older release closed on one opens again (cveFeed.fp_rules)
             from cveFeed import fp_rules
             fp_rules.apply_after_commit([row.match_id])
     return row
+
+
+def _read_on(project_id, check):
+    """The address a version read is made on: the one it is sent to, else the only one its host has now. '' when that is not known."""
+    from cveFeed import validation_gate
+    if _safe_ip(check['params'].get('ip')):
+        return str(check['params']['ip'])
+    try:
+        found, _moved = validation_gate.current_ips(project_id, check['params'].get('host') or check.get('asset') or '')
+    except Exception:  # noqa: BLE001 - not known: the reading decides nothing by itself then
+        logger.debug('no address for a read of %s', check.get('target'), exc_info=True)
+        return ''
+    return next(iter(found)) if len(found) == 1 else ''
+
+
+def _hit_address(row, check, result):
+    """The address a check confirmed the finding on: the one its answer names, the one the check was sent to, else the host's only one. '' when unknown."""
+    from cveFeed import templategen
+    from cveFeed.models import sole_address
+    named = templategen.hit_address(result.get('outcome') or {})
+    if named or _safe_ip(check['params'].get('ip')):
+        return named or str(check['params']['ip'])
+    return sole_address(row.match.subdomain) if row.match_id and row.match.subdomain_id else ''
 
 
 def _closure_refusal(row):
@@ -1624,7 +1660,7 @@ def _record_version_hit(row, check, result):
     from cveFeed import templategen
     from cveFeed.models import CVEEntry, CVEMatch
     outcome = result.get('outcome')
-    if result.get('recorded') or not outcome or not templategen.is_version_hit(outcome):
+    if result.get('recorded') or not outcome or not (templategen.is_version_hit(outcome) or templategen.is_presence_hit(outcome)):
         return
     try:
         cve = CVEEntry.objects.get(pk=CVEMatch.objects.filter(pk=row.match_id).values_list('cve_entry_id', flat=True)[0])
@@ -1731,6 +1767,9 @@ def _result_from_outcome(outcome):
         if templategen.is_version_hit(outcome):
             return {'status': 'reaffirmed', 'summary': 'the template matched a version string only; that version is inside the affected '
                                                        'range, and the flaw itself was not shown',
+                    'output_excerpt': _trim(f'matched at {evidence["matched_at"]}', OUTPUT_CAP), 'outcome': outcome}
+        if templategen.is_presence_hit(outcome):
+            return {'status': 'observed', 'summary': 'the template matched, and a patched host can give the same answer: the flaw itself was not shown',
                     'output_excerpt': _trim(f'matched at {evidence["matched_at"]}', OUTPUT_CAP), 'outcome': outcome}
         return {'status': 'hit', 'summary': f'the template matched ({evidence["matcher_name"] or "matcher"})',
                 'output_excerpt': _trim(f'matched at {evidence["matched_at"]}', OUTPUT_CAP), 'evidence': evidence, 'outcome': outcome}

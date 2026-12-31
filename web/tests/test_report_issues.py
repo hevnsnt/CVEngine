@@ -93,7 +93,7 @@ class IssueBase(TestCase):
         # one PHP CVE on four hosts in two projects: version only on three, a template confirmed it on one
         for name in ('web0.north.test', 'web1.north.test', 'web2.north.test', 'web0.south.test'):
             CVEMatch.objects.create(cve_entry=cls.php, subdomain=cls.hosts[name], matched_product='PHP', matched_version='8.1.2', version_in_range=True,
-                                    confidence=.8, source='port', evidence={'ip': '198.51.100.10', 'port': 443},
+                                    confidence=.8, source='port', evidence={'ip': '198.51.100.10', 'port': 443, 'result': 'what the host answered'},
                                     template_result='vulnerable' if name == 'web0.south.test' else '')
         CVEMatch.objects.create(cve_entry=cls.tail, subdomain=cls.hosts['web1.north.test'], matched_product='OpenSSH', matched_version='7.4',
                                 version_in_range=True, confidence=.6, source='port')

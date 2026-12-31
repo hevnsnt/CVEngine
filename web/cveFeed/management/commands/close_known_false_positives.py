@@ -30,8 +30,8 @@ class Command(BaseCommand):
         apply = bool(opts['apply'])
         chosen = [p.pk for p in projects(opts)] if opts.get('project') else None
         out = fp_rules.sweep(apply_changes=apply, project_ids=chosen)
-        parts = ', '.join(f'{fp_rules.LABELS[rule]} {out[rule]}' for rule in fp_rules.RULES)
-        total = sum(out[rule] for rule in fp_rules.RULES)
+        parts = ', '.join(f'{fp_rules.LABELS[rule]} {out[rule]}' for rule in fp_rules.CLOSING)
+        total = sum(out[rule] for rule in fp_rules.CLOSING)
         if apply:
             self.stdout.write(f'Applied: {total} of {out["matches"]} CVE matches closed ({parts}), {out["reopened"]} reopened.')
         else:

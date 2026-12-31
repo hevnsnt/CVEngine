@@ -16,12 +16,12 @@ NOT_CLOSED = 'open'
 
 
 class Base(Fixture):
-    def kev_match(self, sub=None, scan=None, in_range=True, **over):
+    def kev_match(self, sub=None, scan=None, in_range=True, evidence_more=None, **over):
         """A match on the KEV: Situations ranks it Likely until something demotes it."""
         self.counter += 1
         cve = CVEEntry.objects.create(cve_id=f'CVE-2098-{6000 + self.counter}', cvss=9.8, kev=True, published_at=timezone.now(), affected=[], original_description='A flaw.')
         row = CVEMatch.objects.create(cve_entry=cve, subdomain=sub or self.sub, source='tech', matched_product=f'lib-{self.counter}', matched_version='1.2',
-                                      version_in_range=in_range, confidence=0.8, ai_verdict='uncertain', scan_history=scan or self.scan, evidence={'source': 'tech'}, **over)
+                                      version_in_range=in_range, confidence=0.8, ai_verdict='uncertain', scan_history=scan or self.scan, evidence={'source': 'tech', **(evidence_more or {})}, **over)
         triage.track([row])
         return row
 
@@ -52,7 +52,7 @@ class DemotionTests(Base):
 
     def test_a_high_confidence_false_positive_refused_for_hard_evidence_does_not_demote_the_finding(self):
         # a template hit that showed the flaw is reproduced, so proven (reproduced is fire); the refused verdict must not demote it
-        match = self.kev_match(template_result='vulnerable')
+        match = self.kev_match(template_result='vulnerable', evidence_more={'result': 'what the host answered'})
         self.assertEqual(self.tier_of(match)[0], situations.PROVEN)
         review, _ = self.reply(self.queue(), self.fp())
         row = FindingReview.objects.get(host_review=review)

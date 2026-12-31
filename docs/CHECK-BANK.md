@@ -133,7 +133,9 @@ Server, Confluence, .NET Framework, HTTP.sys, IIS, OpenSSH, nginx, Exchange, Net
 
 * **What can rule a host out.** `read` names a read cvENGINE already makes (an error page, a manifest, the build time in a static file). `fixed`
   holds the first fixed build of each release branch, or `only` the vendor's whole list of affected releases. A build at or past the fix of its own
-  branch is ruled out. A build below it proves nothing: it stays a version in range. A branch that is not listed is left undecided.
+  branch is ruled out. A build below it proves nothing: it stays a version in range. A branch that is not listed is left undecided. So is a build of
+  another product with a like name (FortiProxy is not FortiOS, Oracle HTTP Server is not Apache), and a version that is not understood to its last
+  letter (`11.1.201` is how an Azure image names PAN-OS 11.1.2-h1).
 * **What can prove the flaw.** `installed` means the pinned templates already hold a read-only check. `template` names a read-only check written
   for this bank (`outside_templates.json`), with the answer of an affected and of a fixed host. `basis` says whether those answers were recorded from
   a running server (`live`) or written from a public source (`published`).
@@ -143,6 +145,12 @@ Server, Confluence, .NET Framework, HTTP.sys, IIS, OpenSSH, nginx, Exchange, Net
 A check written for this bank is an AI-written check like any other. It is stored as a draft when a host matches its CVE, it uses no AI call to write,
 and it runs on no host until it has passed every gate. No gate runs until a person turns on **Validate AI-written checks automatically** in Settings,
 AI model. A draft that was refused, expired or retired is not stored again.
+
+**Checks only the owner can allow.** Two kinds of check go further than a read and are off as shipped: the draft for CVE-2020-5902, which reads a file of
+the device through the flaw itself, and every check that sends the PAN-OS header `X-PAN-AUTHCHECK` (the installed ones for CVE-2024-0012, CVE-2024-9474 and
+CVE-2025-0108). `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` allows them. A draft still has to pass its gates. The flag covers the checks this server picks for a
+CVE. A template sweep is chosen by tag on the Sentinel, which takes no list of single templates to leave out, so a sweep of a Palo Alto host can still run
+the two read-only ones (CVE-2024-0012 and CVE-2025-0108).
 
 To add an entry, add its fixtures too: `tests/test_outside_checks.py` runs the read on both builds and the template on both answers.
 

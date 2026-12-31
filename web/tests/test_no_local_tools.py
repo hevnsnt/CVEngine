@@ -156,7 +156,6 @@ ALLOWED = {
         'cveFeed/ledger.py',
         'cveFeed/management/commands/backfill_panel_versions.py',  # re-reads stored panel template findings for the version they extracted, runs nothing
         'cveFeed/management/commands/backfill_secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
-        'cveFeed/management/commands/recheck_installed_version_hits.py',  # corrects stored template hits: names nuclei templates in its docstring, runs nothing
         'cveFeed/management/commands/recheck_template_hits.py',  # re-reads stored template hits: names the nuclei-cve finding source and the stored nuclei_template step, runs nothing
         'cveFeed/management/commands/seed_scale_fixture.py',  # scale fixture: names the ledger services 'nuclei' as stored data values (synthetic rows for scripts/scale), runs nothing
         'cveFeed/match_policy.py',  # 1.3.2 version-only heat cap (develop): names the confirming tools, runs nothing
@@ -172,6 +171,7 @@ ALLOWED = {
         'cveFeed/nuclei_templates.py',
         'cveFeed/panel_versions.py',  # reads the result lines and stored findings of panel templates for the version they extracted, runs nothing
         'cveFeed/performance_review.py',
+        'cveFeed/proof.py',  # names the source of a finding a nuclei template filed (a stored word), runs nothing
         'cveFeed/reaper.py',
         'cveFeed/report_data.py',
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
@@ -191,6 +191,7 @@ ALLOWED = {
         'cveFeed/tasks.py',
         'cveFeed/tech_links.py',  # the technology link source vocabulary: names which pass's stored result linked a technology, runs nothing
         'cveFeed/template_gates.py',  # 1.3.5 template gates (develop): holds back a nuclei template's hit on a patched version, runs nothing
+        'cveFeed/template_proof.py',  # which nuclei templates show the flaw itself: reads stored template texts and verdicts, runs nothing
         'cveFeed/templategen.py',  # T8 nuclei: the AI prompt that asks for a nuclei template, the template library path and the nuclei-cve finding source; runs nothing
         'cveFeed/threat.py',  # 1.3.3 heat policy (develop): names the scanners whose findings carry CVEs, runs nothing
         'cveFeed/triage.py',
@@ -275,6 +276,7 @@ ALLOWED = {
         'cveFeed/management/commands/rewrite_tls_findings.py',  # the update step that rewrites stored TLS audit findings from their evidence: names the tool in its help, runs nothing
         'cveFeed/match_explain.py',  # explains a match to a person: reads the stored finding source 'testssl' and writes a sentence, runs nothing
         'cveFeed/migrations/0094_testssl_schedule.py',
+        'cveFeed/proof.py',  # names the closure a later TLS audit wrote (a stored reason) as a reading, runs nothing
         'cveFeed/report_data.py',
         'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing

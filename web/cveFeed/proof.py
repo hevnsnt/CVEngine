@@ -2,10 +2,12 @@
 
 A CVE match ends in one of four states (``decide``), and the text beside it always says on what:
 
-* ``proven``: a check showed the flaw on this host. The proof record (``record``) keeps what was sent, what came back, why that proves it, when,
-  by which check and version, and a command a person can run to repeat it. A version in the affected range is never proof, however well it was read.
-* ``ruled_out``: something that was read says the host is not affected: a version outside the range, a distribution's fixed build, a precondition
-  that is off, a person's decision. An absence (a page that no longer answers, a check that did not match) rules nothing out.
+* ``proven``: a check showed the flaw itself on this host, at an address the host has now, and its answer is stored (``shown_q``). The proof record (``record``) keeps what was
+  sent, what came back, why that proves it, when, on which address, by which check and version, and a command a person can run to repeat it. A version
+  in the affected range is never proof, however well it was read, and a check that is not known to show the flaw proves nothing (``template_proof``).
+* ``ruled_out``: a reading of the matched service itself says it is not affected (``ruled_q``): a version outside the range, a distribution's fixed
+  build, a precondition that is off, or a person's decision. An absence (a product or a version that is gone, a page that no longer answers, a check
+  that did not match), a reading of another port and a verdict of the model rule nothing out.
 * ``needs_fact``: neither yet. ONE fact is named, with the check that would get it.
 * ``not_from_outside``: the same, and no check from outside can settle it: it says so, and names what a person on the host runs.
 
@@ -19,6 +21,7 @@ import logging
 import re
 from datetime import timedelta
 
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
@@ -48,24 +51,207 @@ def _clip(text, limit):
     return _block(_redact_request(str(text or '')), limit)
 
 
-def shown(match, row=None):
-    """Whether a check showed the flaw itself on this host. Not ``match_policy.has_hard_evidence``: a distribution's tracker, an inventory report and
-    another tool's word are strong evidence that the version is affected, and none of them is the flaw answering."""
-    return (getattr(match, 'template_result', '') or '') == 'vulnerable' or (getattr(row, 'validation_status', '') or '') == 'hit'
+# what OpenVAS calls a test that saw the flaw itself. Its other types read the installed package or the registry, or show that a product is there
+PROVING_QOD = ('exploit', 'remote_vul')
+PROVING_QOD_LEAST = 99  # the least quality of those two, for a result that names no type
+# The closures of the engine that rest on a reading of the matched service itself. Every other one is an absence (the product is gone, a scan no longer
+# reports it), a rule about the record, or a verdict of the model: it closes work and rules nothing out
+READ_OUTSIDE = 'Closed automatically: a later reading of the matched service is outside the affected range'
+RULING_CLOSURES = (READ_OUTSIDE, 'Closed automatically: fresh script read', 'Closed automatically: precondition not met',
+                   'Closed automatically: a later testssl.sh test of this service no longer finds it vulnerable')
+NAME_ANSWERS = timedelta(hours=1)  # as validation_gate.SAME_ANSWER: the readings of one lookup are written within moments of each other
 
 
-def shown_q(prefix=''):
-    """The database form of ``shown`` over CVEMatch rows."""
-    from django.db.models import Q
+def _text(field, *keys):
+    """The text at ``keys`` of a JSON field, '' when it is not there (never NULL, so its opposite can be asked too)."""
+    from django.db.models import TextField, Value
+    from django.db.models.fields.json import KeyTextTransform, KeyTransform
+    from django.db.models.functions import Coalesce
+    value = field
+    for key in keys[:-1]:
+        value = KeyTransform(key, value)
+    return Coalesce(KeyTextTransform(keys[-1], value), Value(''), output_field=TextField())
+
+
+def _present(alias):
+    """Whether the address in ``alias`` is one the match's host has now: stored on its inventory row, and in the newest answer a Sentinel gave for its name
+    when there is one (the database form of ``validation_gate.current_ips``). An address that is not known is not present."""
+    from django.db.models import DateTimeField, Exists, ExpressionWrapper, F, Max, OuterRef, Subquery
+    from django.db.models.functions import Lower
+
+    from agentapi.models import DnsReading
+    from startScan.models import Subdomain
+    stored = Subdomain.ip_addresses.through.objects.filter(subdomain_id=OuterRef('subdomain_id'), ipaddress__address=OuterRef(alias))
+    told = DnsReading.objects.filter(project_id=OuterRef('subdomain__target_domain__project_id'), name=Lower(OuterRef('subdomain__name')))
+    newest = DnsReading.objects.filter(project_id=OuterRef('project_id'), name=OuterRef('name')).order_by().values('name').annotate(at=Max('last_seen')).values('at')
+    answered = told.filter(address=OuterRef(alias)).annotate(newest=Subquery(newest)).filter(
+        last_seen__gte=ExpressionWrapper(F('newest') - NAME_ANSWERS, output_field=DateTimeField()))
+    return Exists(stored) & (~Exists(told) | Exists(answered))
+
+
+def _one(prefix):
+    """The match a row of another query stands for (``prefix`` reaches it), with what the rules below read of it."""
+    from django.db.models import Case, DateTimeField, F, OuterRef, TextField, Value, When
+    from django.db.models.functions import Cast, NullIf
+
+    from cveFeed.models import CVEMatch
+    text = TextField()
+    own = Q(triage__validated_at__isnull=True) | Q(triage__validated_at__gte=F('created_at'))  # not a result carried over from an earlier scan's match
+    return CVEMatch._base_manager.filter(pk=OuterRef(prefix + 'pk')).order_by().alias(
+        made_on=Case(When(~Q(template_address=''), then=Cast('template_address', text)), default=_text('evidence', 'ip'), output_field=text),
+        qod_type=_text('evidence', 'qod_type'),
+        kept_on=_text('triage__validation_evidence', 'last_hit', 'address'), kept_by=_text('triage__validation_evidence', 'last_hit', 'check_id'),
+        kept_answer=_text('triage__validation_evidence', 'last_hit', 'kept'), once_answer=_text('triage__validation_evidence', 'nuclei_template', 'response'),
+        result=_text('evidence', 'result'),  # what OpenVAS and testssl.sh print is kept with the match
+        once_by=_text('triage__validation_evidence', 'nuclei_template', 'check_id'),  # a hit from before ``last_hit`` was kept
+        read_on=_text('triage__validation_evidence', 'ruled_out', 'ip'), read_version=_text('triage__validation_evidence', 'ruled_out', 'matched'),
+        read_at=Cast(NullIf(_text('triage__validation_evidence', 'ruled_out', 'at'), Value('')), DateTimeField())).alias(
+        hit_by=Case(When(~Q(kept_by=''), then=F('kept_by')), default=F('once_by'), output_field=text),
+        hit_on=Case(When(~Q(kept_on=''), then=F('kept_on')), When(own, then=F('made_on')), default=Value(''), output_field=text))
+
+
+def _flagged(prefix):
+    """The few rows a check confirmed, whatever it showed. The indexed fields are asked first; only these rows are looked at closely."""
     return Q(**{prefix + 'template_result': 'vulnerable'}) | Q(**{prefix + 'triage__validation_status': 'hit'})
 
 
+class Known:
+    """What the two costly rules answered for the matches of one list: the ids a check showed the flaw on (``shown``) and the ids a validation's reading rules
+    out (``read``). A list ranks, filters and labels by both, and each copy of the rules in a statement costs planning time whatever the table holds."""
+
+    def __init__(self, shown=(), read=()):
+        self.shown, self.read = list(shown), list(read)
+
+
+def known(matches):
+    """``Known`` for a CVEMatch queryset. The rows a check or a reading wrote on are read first (few, and often none: then nothing else is asked), and
+    the rules are asked for those alone."""
+    from django.db.models import BooleanField, Case, Value, When
+
+    def flag(q):
+        return Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
+    written = list(matches.order_by().filter(_flagged('') | Q(triage__validation_evidence__has_key='ruled_out')).values_list('pk', flat=True))
+    if not written:
+        return Known()
+    rows = list(matches.filter(_among('', written)).order_by().annotate(is_shown=flag(shown_q()), is_read=flag(_reading_q('')))
+                .values_list('pk', 'is_shown', 'is_read'))
+    return Known([pk for pk, shown, _read in rows if shown], [pk for pk, _shown, read in rows if read])
+
+
+def shown_among(ids):
+    """The ids of ``ids`` (matches a check confirmed) whose flaw a check showed (``shown_q``), as a set. No query for none."""
+    from cveFeed.models import CVEMatch
+    return set(CVEMatch._base_manager.filter(_among('', list(ids))).filter(shown_q()).order_by().values_list('pk', flat=True)) if ids else set()
+
+
+def _any_text(values):
+    """A list of texts as one array parameter, for the ``in_array`` lookup."""
+    from django.contrib.postgres.fields import ArrayField
+    from django.db.models import TextField
+    from django.db.models.expressions import RawSQL
+
+    import agentapi.services  # noqa: F401 - registers the lookup
+    return RawSQL('%s::text[]', (list(values),), output_field=ArrayField(TextField()))
+
+
+def _among(prefix, ids):
+    """The rows with one of these match ids, as one array parameter."""
+    from django.contrib.postgres.fields import ArrayField
+    from django.db.models import BigIntegerField
+    from django.db.models.expressions import RawSQL
+
+    import agentapi.services  # noqa: F401 - registers the lookup
+    return Q(**{prefix + 'id__in_array': RawSQL('%s::bigint[]', (ids,), output_field=ArrayField(BigIntegerField()))})
+
+
+def shown_q(prefix='', known=None):
+    """Whether a check showed the flaw itself on this host, at an address the host has now, over CVEMatch rows (``prefix`` reaches the match from another
+    model). Not ``match_policy.has_hard_evidence``: a distribution's tracker, an inventory report, an installed package that was read and another tool's word
+    are strong evidence that the version is affected, and none of them is the flaw answering. A hit does not count when its template is known to show no
+    flaw (``template_proof``), when an AI-written check made it that is not known to show the flaw (``GeneratedTemplate.shows_flaw``), when it is an OpenVAS
+    result that compares a version, when the answer was not kept, or when the host left the address it was made on."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed import template_proof
+    from cveFeed.models import GeneratedTemplate
+    from startScan.models import Vulnerability
+    if known is not None:
+        return _among(prefix, known.shown)
+    filed = Exists(Vulnerability._base_manager.filter(source='nuclei-cve', template_id=OuterRef('template_id'), subdomain__name=OuterRef('subdomain__name'),
+                                                      target_domain_id=OuterRef('subdomain__target_domain_id'), cve_ids__name__iexact=OuterRef('cve_entry__cve_id'))
+                   .exclude(response__isnull=True).exclude(response=''))
+
+    def written(alias):  # the text of an AI-written check by that id is not known to show the flaw
+        return Exists(GeneratedTemplate.objects.filter(template_id=OuterRef(alias)).exclude(shows_flaw=True))
+    unfit, proving = _any_text(template_proof.never_proof_ids()), _any_text(template_proof.proof_ids())
+
+    def judged(alias, kept):  # an installed template that is not on the list counts only when its text was judged as it ran, which keeps the address too
+        return ~Q(**{alias + '__startswith': 'CVE-'}) | Q(**{alias + '__in_array': proving}) | ~Q(**{kept: ''})
+    tested = ~Q(template_id__startswith='openvas:') | Q(qod_type__in=PROVING_QOD) | Q(qod_type='', evidence__qod__gte=PROVING_QOD_LEAST)
+    by_check = Q(template_result='vulnerable') & ~Q(template_id__in_array=unfit) & judged('template_id', 'template_address') & ~written('template_id') & tested & _present('made_on') \
+        & (~Q(result='') | ~Q(once_answer='') | Q(filed))
+    by_validation = Q(triage__validation_status='hit') & ~Q(hit_by__in_array=unfit) & judged('hit_by', 'kept_by') & ~written('hit_by') & _present('hit_on') \
+        & (Q(kept_answer='true') | ~Q(once_answer=''))
+    return _flagged(prefix) & Q(Exists(_one(prefix).filter(by_check | by_validation)))
+
+
+def left_q(prefix=''):
+    """A match a check confirmed on an address its host does not have now: nothing is shown, and the check is due again there. One whose address was not kept is
+    not known to have moved, so it is not one of these."""
+    from django.db.models import Exists
+    return _flagged(prefix) & Q(Exists(_one(prefix).filter((Q(template_result='vulnerable') & ~Q(made_on='') & ~_present('made_on'))
+                                                           | (Q(triage__validation_status='hit') & ~Q(hit_on='') & ~_present('hit_on'))))) & ~shown_q(prefix)
+
+
+def _reading_q(prefix):
+    """Whether a reading a validation made rules the match out."""
+    from django.db.models import Exists, F
+    reading = Q(read_at__isnull=False) & Q(read_at__gte=F('created_at')) & Q(read_version=F('matched_version')) & _present('read_on')
+    return Q(**{prefix + 'triage__validation_evidence__has_key': 'ruled_out'}) & Q(Exists(_one(prefix).filter(reading)))
+
+
+def ruled_q(prefix='', known=None):
+    """Whether a reading of the matched service itself, or a person, says the match is not affected. A reading a validation made counts while it is about this
+    match (``matched_reading``: its port, not older than it, the version it was made for) and about an address the host has now."""
+    closed = Q()
+    for reason in RULING_CLOSURES:
+        closed |= Q(**{prefix + 'ai_reason__startswith': reason})
+    return (Q(**{prefix + 'distro_status': 'patched'}) | Q(**{prefix + 'version_in_range': False}) | (Q(**{prefix + 'ai_verdict': 'not_affected'}) & closed)
+            | Q(**{prefix + 'remediation_status': 'false_positive', prefix + 'remediation_by__isnull': False})
+            | (_reading_q(prefix) if known is None else _among(prefix, known.read)))
+
+
+def facet_expr(prefix='', known=None):
+    """The state of a match as a list filters it: one of ``FACETS``. Annotated as ``proof_facet`` on a list, so no row asks for it by itself."""
+    from django.db.models import Case, CharField, Value, When
+    return Case(When(shown_q(prefix, known), then=Value('proven')), When(ruled_q(prefix, known), then=Value('ruled_out')), default=Value('might_be_affected'),
+                output_field=CharField())
+
+
+def facet_of(match):
+    """``facet_expr`` for one match. The database answers for a badge and for a filter alike, so the two can never disagree."""
+    known = getattr(match, 'proof_facet', None)
+    if known in FACETS:
+        return known
+    if not match.pk:
+        return 'might_be_affected'
+    return type(match)._base_manager.filter(pk=match.pk).order_by().annotate(f=facet_expr()).values_list('f', flat=True).first() or 'might_be_affected'
+
+
+def flagged(match, row=None):
+    """Whether a check wrote that it confirmed the match, whatever it showed."""
+    return (getattr(match, 'template_result', '') or '') == 'vulnerable' or (getattr(row, 'validation_status', '') or '') == 'hit'
+
+
 def record(match, row=None):
-    """The proof record of a match a check confirmed, or None. ``complete`` is False when the exchange was not kept (a confirmation from before proof
-    records, or from a tool that keeps none): it is still said which check confirmed it and when, and never dressed up as more."""
-    if not shown(match, row):
+    """The proof record of a proven match, or None. ``complete``: the answer of the host is part of it."""
+    if facet_of(match) != 'proven':
         return None
-    from cveFeed import finding_confirm
+    return _exchange(match, row)
+
+
+def _exchange(match, row):
+    from cveFeed import finding_confirm, template_proof
     kept = (getattr(row, 'validation_evidence', None) or {}) if row is not None else {}
     steps = [s for s in (getattr(row, 'validation_steps', None) or []) if isinstance(s, dict) and s.get('result') == 'hit']
     step = steps[-1] if steps else {}
@@ -79,9 +265,12 @@ def record(match, row=None):
     check_id = str(seen.get('check_id') or match.template_id or kind or 'check')[:128]
     found = [str(x)[:200] for x in (seen.get('extracted_results') or [])[:5]]
     what = ', '.join(filter(None, [str(seen.get('matcher_name') or '')[:120], *[_clip(x, 200) for x in found]]))
-    sent, back = _clip(seen.get('request'), REQUEST_CAP), _clip(seen.get('response') or seen.get('reply'), RESPONSE_CAP)
+    sent, back = _clip(seen.get('request'), REQUEST_CAP), _clip(seen.get('response') or seen.get('reply') or (match.evidence or {}).get('result'), RESPONSE_CAP)
+    reason = template_proof.reason_of(check_id)
     if kind == 'db_probe':
         why = 'The database answered a request that carried no credentials.'
+    elif reason:
+        why = f'{reason} The check {check_id} matched' + (f' ({what}).' if what else '.')
     else:
         why = (f'The answer holds what the check {check_id} looks for' + (f' ({what})' if what else '')
                + ', which a host without the flaw does not send. The check read the flaw itself, not only a version.')
@@ -90,7 +279,7 @@ def record(match, row=None):
             'check': {'kind': kind or 'nuclei_template', 'id': check_id, 'version': str(seen.get('check_version') or '')[:80]},
             'repeat': finding_confirm.repeat_command(seen.get('request'), seen.get('matched_at'))
             or (str(step.get('display') or '')[:600] if kind not in ('', 'nuclei_template') else ''),
-            'complete': bool(back)}
+            'address': str(seen.get('address') or match.template_address or '')[:64], 'complete': bool(back)}
 
 
 # ----------------------------------------------------------------------------- the decision
@@ -100,11 +289,73 @@ def _state(state, summary, evidence=(), fact=None, check=None, proof=None, at=No
             'proof': proof, 'at': at}
 
 
-def _last_reading(row):
-    """The newest version reading among the row's steps that was placed against the range (``reaffirmed`` or ``version_changed``), or None."""
-    read = [s for s in (getattr(row, 'validation_steps', None) or []) if isinstance(s, dict) and s.get('kind') in VERSION_READS
-            and s.get('result') in ('reaffirmed', 'version_changed')]
-    return max(read, key=lambda s: str(s.get('ran_at') or ''), default=None)
+def _port_in(target):
+    """The port a step's target names (``192.0.2.1:443``, ``https://host:8443/#probe``, ``https://host/``), or None."""
+    from urllib.parse import urlsplit
+    target = str(target or '')
+    try:
+        parts = urlsplit(target if '://' in target else f'//{target}')
+        return parts.port or {'https': 443, 'http': 80}.get(parts.scheme)
+    except ValueError:
+        return None
+
+
+def matched_port(match):
+    """The port of the service the match was made on, from its own evidence, or None when the evidence names none (a technology of some page of the host)."""
+    evidence = match.evidence if isinstance(match.evidence, dict) else {}
+    port = str(evidence.get('port') or '').partition('/')[0]
+    if port.isdigit() and 0 < int(port) < 65536:
+        return int(port)
+    return _port_in(evidence['url']) if str(evidence.get('url') or '').startswith(('http://', 'https://')) else None
+
+
+def matched_reading(match, row):
+    """The version reading among the row's steps that rules the match out, or None. Only the newest reading of the port the match was made on counts, and only
+    when it is not older than the match. A fixed build on another port, or in front of the service, says nothing about it; and while the newest reading of any
+    port of the host is still in the range, the host has an affected copy and nothing is ruled out."""
+    port, since = matched_port(match), match.created_at
+    if port is None or since is None:
+        return None
+    newest = {}
+    for step in getattr(row, 'validation_steps', None) or []:
+        if not isinstance(step, dict) or step.get('kind') not in VERSION_READS or step.get('result') not in ('reaffirmed', 'version_changed'):
+            continue
+        at, of = _when(step.get('ran_at')), _port_in(step.get('target'))
+        if at is None or of is None or at < since:
+            if step.get('result') == 'reaffirmed':
+                return None  # an affected copy was read and it is not known where or when: in doubt, nothing is ruled out
+            continue
+        if of not in newest or at > newest[of][0]:
+            newest[of] = (at, step)
+    if any(step['result'] == 'reaffirmed' for _at, step in newest.values()):
+        return None
+    return newest[port][1] if port in newest else None
+
+
+def note_reading(row):
+    """Keep on the row (``validation_evidence['ruled_out']``, not saved here) the reading that rules its match out, or take away the one it held.
+    ``ruled_q`` reads it: every list, count and badge follows what the validation read."""
+    if not row.match_id:
+        return
+    step = matched_reading(row.match, row)
+    kept = {k: v for k, v in (row.validation_evidence or {}).items() if k != 'ruled_out'}
+    if step is not None:
+        kept['ruled_out'] = {'at': step['ran_at'], 'summary': str(step.get('summary') or '')[:300], 'target': str(step.get('target') or '')[:300],
+                             'matched': row.match.matched_version, 'ip': _read_ip(step, row.match)}
+    row.validation_evidence = kept
+
+
+def _read_ip(step, match):
+    """The address a reading was made on: the one kept with it, the one its target names, else the host's only address. '' when it is not known."""
+    import ipaddress
+    if 'ip' in step or step.get('shared'):
+        return str(step.get('ip') or '')
+    target = str(step.get('target') or '')
+    try:
+        return str(ipaddress.ip_address(target.rpartition(':')[0].strip('[]')))
+    except ValueError:
+        stored = {ip.address for ip in match.subdomain.ip_addresses.all() if ip.address} if match.subdomain_id else set()
+        return stored.pop() if len(stored) == 1 else ''
 
 
 def asked(row):
@@ -166,26 +417,83 @@ def decide(match, row=None, template=None):
     from cveFeed import match_explain
     cve_id, product = match.cve_entry.cve_id, match.matched_product or 'the product'
     light = template is LIGHT
-    if shown(match, row):
+    facet = facet_of(match)
+    if facet == 'proven':
         if light:
             return _state(PROVEN, f'A check showed {cve_id} on this host.')
-        proof = record(match, row)
-        return _state(PROVEN, f'A check showed {cve_id} on this host.', [proof['why']], proof=proof, at=proof['at'] or None)
+        proof = _exchange(match, row)
+        where = f" at {proof['address']}" if proof['address'] else ''
+        return _state(PROVEN, f'A check showed {cve_id} on this host{where}.', [proof['why']], proof=proof, at=proof['at'] or None)
+    if facet == 'ruled_out':
+        return _ruled(match, row, product)
+    if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(CLOSED_AUTOMATICALLY):
+        # closed because something is gone or by a rule: the finding stays undecided, and it says why it was closed
+        found = _undecided(match, row, template, light, product, cve_id, match_explain)
+        return {**found, 'summary': f"{found['summary']} It was closed by a rule, which rules nothing out.", 'evidence': [*found['evidence'], match.ai_reason[:500]]}
+    if flagged(match, row):
+        return _not_shown(match, row, template, light, product, cve_id, match_explain)
+    return _undecided(match, row, template, light, product, cve_id, match_explain)
+
+
+def _ruled(match, row, product):
+    """What says that a match is not affected (``ruled_q``), in the order it is asked."""
     if match.distro_status == 'patched':
         fixed = f' (fixed in {match.distro_fixed_version})' if match.distro_fixed_version else ''
         return _state(RULED_OUT, f'The distribution lists the installed {product} build as fixed{fixed}.',
                       [f'{product} {match.matched_version}'.strip()], at=_iso(match.updated_at))
-    if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(CLOSED_AUTOMATICALLY):
+    if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(RULING_CLOSURES):
         return _state(RULED_OUT, match.ai_reason[len(CLOSED_AUTOMATICALLY):].strip()[:500], [], at=_iso(match.updated_at))
     if match.remediation_status == 'false_positive' and match.remediation_by_id:
         return _state(RULED_OUT, 'A person marked it a false positive.', [match.remediation_note], at=_iso(match.remediation_updated_at))
-    reading = _last_reading(row)
-    if reading is not None and reading['result'] == 'version_changed':
-        return _state(RULED_OUT, 'The version read on the host now is outside the affected range.', [reading.get('summary')], at=reading.get('ran_at'))
-    if match.version_in_range is False:
-        return _state(RULED_OUT, f'{product} {match.matched_version} is outside the affected range.', [], at=_iso(match.updated_at))
+    reading = ((getattr(row, 'validation_evidence', None) or {}) if row is not None else {}).get('ruled_out')
+    if isinstance(reading, dict):
+        return _state(RULED_OUT, 'The version read on the matched service now is outside the affected range.', [reading.get('summary')], at=reading.get('at'))
+    return _state(RULED_OUT, f'{product} {match.matched_version} is outside the affected range.', [], at=_iso(match.updated_at))
 
+
+def _not_shown(match, row, template, light, product, cve_id, match_explain):
+    """A check wrote that it confirmed the match, and that is no proof now: the host left the address, the result compared a version, or the check is known
+    to show no flaw. Undecided, with what is missing."""
+    found = _undecided(match, row, template, light, product, cve_id, match_explain)
+    name = str(match.template_id or '')
+    kept = ((getattr(row, 'validation_evidence', None) or {}) if row is not None else {}).get('nuclei_template') or {}
+    address = str((kept.get('address') if isinstance(kept, dict) else '') or match.template_address or '')
+    if light:  # a list row: no query of its own, the finding's page says which of the reasons it is
+        return {**found, 'summary': f"A check matched, and its answer does not show the flaw on the host as it is now. {found['summary']}"}
+    known = _written_check(name)
+    if name.startswith('openvas:') and str((match.evidence or {}).get('qod_type') or '').lower() not in PROVING_QOD:
+        said = 'OpenVAS read the installed version or saw the product. It did not see the flaw itself.'
+    elif name in _unfit() or known is False:
+        said = f'The check {name} matched, and a patched host can give the same answer.'
+    else:
+        here = {ip.address for ip in match.subdomain.ip_addresses.all()} if match.subdomain_id and address else set()
+        if address in here:
+            return _state(NEEDS_FACT, 'A check matched, and the answer of the host was not kept, so nothing shows the flaw.', [found['summary']],
+                          {'key': 'flaw', 'text': 'what the host answers to the check'}, {'by': 'cvengine', 'text': 'The same check again, on a Sentinel.'})
+        said = (f'A check matched at {address}, and the host moved since.' if address else 'A check matched, and the address it was made on was not kept.')
+        return _state(NEEDS_FACT, f'{said} That proves nothing about the host as it is now.', [found['summary']],
+                      {'key': 'address', 'text': 'whether the flaw answers at the address the host has now'},
+                      {'by': 'cvengine', 'text': 'The same check again, at the address the host has now, on a Sentinel.'})
+    return {**found, 'summary': f"{said} {found['summary']}"}
+
+
+def _written_check(template_id):
+    """Whether the AI-written check of that id shows the flaw: False when it is not known to, None when no such check is stored."""
+    from cveFeed.models import GeneratedTemplate
+    found = list(GeneratedTemplate.objects.filter(template_id=template_id).values_list('shows_flaw', flat=True)) if template_id else []
+    return all(found) if found else None
+
+
+def _unfit():
+    from cveFeed import template_proof
+    return template_proof.never_proof_ids()
+
+
+def _undecided(match, row, template, light, product, cve_id, match_explain):
+    """The one fact that is missing, with the check that would get it."""
     never = _outside_never(match, light)
+    if never and not light and _can_show(match, template):
+        never = ''  # what the CVE's record says of checks from outside is an estimate, and here is one
     known = outside_checks.for_match(match)  # what an answer from outside can say about this CVE (cveFeed.outside_checks)
     branch = isinstance(match.evidence, dict) and bool(match.evidence.get('branch_unlisted'))
     if match.version_in_range is None and not branch:
@@ -214,6 +522,15 @@ def decide(match, row=None, template=None):
                       {'key': 'feature', 'text': f'whether {unknown[0]["label"]} is on'},
                       {'by': 'cvengine', 'text': f'The service feature read for {unknown[0]["label"]}, on a Sentinel.'})
     return _flaw_fact(match, row, in_range, template)
+
+
+def _can_show(match, template):
+    """Whether a check that may run is there whose hit would be proof, for a CVE that is not about a kernel, driver or hardware part."""
+    from cveFeed import templategen, validation
+    if validation.local_component_only(match.cve_entry):
+        return False
+    path = (template if template is not None else validation.resolve_template(match.cve_entry.cve_id))[0]
+    return bool(path) and not templategen.installed_shows_no_flaw(path)
 
 
 def _host_check(known, text=''):
@@ -247,10 +564,11 @@ def _flaw_fact(match, row, in_range, template):
     if light:
         return _state(NEEDS_FACT, in_range, [], fact, {'by': 'cvengine', 'text': 'A check of the flaw itself; the finding names it, or says that none exists yet.'})
     path, why = template if template is not None else validation.resolve_template(cve_id)
-    if hopeless and (not path or templategen.installed_relative(path) is not None):
+    if hopeless and (not path or templategen.installed_version_only(path)):
         return _unprovable(match, known, in_range)
-    if path and templategen.installed_version_only(path):  # its hit would be the version read once more
-        return _state(NOT_FROM_OUTSIDE, f"{in_range} The installed check {path.rsplit('/', 1)[-1]} only reads the version, so it cannot prove the flaw.", [],
+    weak = templategen.installed_shows_no_flaw(path) if path else ''
+    if weak:  # its hit would say no more than the version does
+        return _state(NOT_FROM_OUTSIDE, f"{in_range} The installed check {path.rsplit('/', 1)[-1]} cannot prove the flaw. {weak}", [],
                       {'key': 'installed_package', 'text': f'the installed {match.matched_product} build on the host'},
                       {'by': 'host', 'text': 'Someone on the host checks the installed build against the advisory.', 'command': _on_host(match, light)})
     if path:
@@ -286,25 +604,30 @@ def _iso(value):
 FACETS = ('proven', 'might_be_affected', 'ruled_out')  # the ``proof`` filter of the finding and match lists
 
 
-def facet_q(name, prefix=''):
-    """The database form of a ``proof`` filter over CVEMatch rows. ``ruled_out`` is what the row itself records; a reading that ruled a host out is
-    written there by the validation that made it."""
-    from django.db.models import Q
-    out = (Q(**{prefix + 'distro_status': 'patched'}) | Q(**{prefix + 'version_in_range': False})
-           | Q(**{prefix + 'ai_verdict': 'not_affected', prefix + 'ai_reason__startswith': CLOSED_AUTOMATICALLY})
-           | Q(**{prefix + 'remediation_status': 'false_positive', prefix + 'remediation_by__isnull': False}))
+def facet_q(name, prefix='', known=None):
+    """The database form of a ``proof`` filter over CVEMatch rows: exactly the state each row shows (``facet_expr``)."""
     if name == 'proven':
-        return shown_q(prefix)
-    return ~shown_q(prefix) & (out if name == 'ruled_out' else ~out)
+        return shown_q(prefix, known)
+    ruled = ruled_q(prefix, known)
+    return ~shown_q(prefix, known) & (ruled if name == 'ruled_out' else ~ruled)
 
 
-def lead_rank_expr(prefix=''):
+CRITICAL_SEVERITY = 4  # of a scanner finding
+
+
+def lead_rank_expr(prefix='', known=None):
     """The first key of the default order of every finding list over CVEMatch rows: 2 for what a check proved, 1 for a known exploited CVE nothing has
-    decided yet (it needs one fact, or someone on the host), 0 for the rest. So the page opens on Proven, and the known exploited matches that still
-    need a decision follow at once, above every hotter match that is neither."""
-    from django.db.models import Case, IntegerField, Q, Value, When
-    return Case(When(shown_q(prefix), then=Value(2)), When(Q(**{prefix + 'cve_entry__kev': True}) & facet_q('might_be_affected', prefix), then=Value(1)),
+    decided yet (it needs one fact, or someone on the host), 0 for the rest. A critical scanner finding has rank 1 too (``scanner_rank_expr``), so the page
+    opens on Proven, and what is critical or known exploited and still needs a decision follows at once, the hottest first."""
+    from django.db.models import Case, IntegerField, Value, When
+    return Case(When(shown_q(prefix, known), then=Value(2)), When(Q(**{prefix + 'cve_entry__kev': True}) & ~ruled_q(prefix, known), then=Value(1)),
                 default=Value(0), output_field=IntegerField())
+
+
+def scanner_rank_expr():
+    """``lead_rank_expr`` over scanner findings: 1 for an open critical one, else 0."""
+    from django.db.models import Case, IntegerField, Value, When
+    return Case(When(severity=CRITICAL_SEVERITY, open_status=True, remediation_status='open', then=Value(1)), default=Value(0), output_field=IntegerField())
 
 
 def row_state(match, row=None):
@@ -384,7 +707,8 @@ def _named(index):
 def survey(cve, project_id):
     """``{host: (kind, product, version)}`` for the current hosts of a project that run a product ``cve`` names, read from the stored inventory:
     ``outside`` (a version outside the range), ``hidden`` (no version shown), ``unplaced`` (a version the advisory's ranges cannot place, or one in
-    range whose match is not made yet), ``elsewhere`` (its own banner names a distribution the flaw does not reach). A version that was read decides for its host, as correlation reads it; most of these hosts have no match.
+    range whose match is not made yet), ``elsewhere`` (its own banner names a distribution the flaw does not reach). A copy of the product with
+    no version comes before one that was read as fixed; most of these hosts have no match.
 
     The names are matched first (``_named``), and only the hosts that carry one of them are read, through the technology and product indexes: the cost is
     that of the hosts that run the product, not of the inventory. A fixed number of statements, at most ``MAX_SURVEY_ROWS`` readings of each kind."""
@@ -413,7 +737,7 @@ def survey(cve, project_id):
         for host, product, version, cpe, distro in found[:MAX_SURVEY_ROWS]:
             name, version, _rest = correlation.split_port_product(product, version or '')
             seen.setdefault((name, version or '', cpe or '', outside_checks.elsewhere(cve.cve_id, {'distro': distro})), set()).add(host)
-    rank = {'hidden': 0, 'elsewhere': 1, 'outside': 1, 'unplaced': 2}
+    rank = {'elsewhere': 0, 'outside': 0, 'hidden': 1, 'unplaced': 2}  # one copy that is fixed says nothing about another whose version is hidden
     for (name, version, cpe, distro), hosts in seen.items():
         token = correlation._norm(name)
         ver = correlation.parse_version(correlation.stated_version(name, version))
@@ -422,6 +746,37 @@ def survey(cve, project_id):
             for host in hosts:
                 if host not in out or rank[kind] > rank[out[host][0]]:
                     out[host] = (kind, product, distro or (version if ver is not None else ''))
+    return out
+
+
+def reads_outside(matches):
+    """The pks of ``matches`` (closed because correlation does not make them any more) whose own service was read with a version outside the range: the
+    port the match was made on, or the technology. Not one of a host that also runs a copy of the product with no version, or one that is not outside."""
+    from cveFeed import correlation, js_libraries
+    from cveFeed.models import CVEEntry
+    from startScan.models import Subdomain
+    # a script library is left out: a page can load another copy of it at run time, which no read of the page sees (``validation.library_outcome``)
+    matches = [m for m in matches if m.source in ('port', 'tech') and m.subdomain_id and not js_libraries.is_library(m.matched_product)]
+    if not matches:
+        return set()
+    by_id = {c.pk: c for c in CVEEntry.objects.filter(pk__in={m.cve_entry_id for m in matches})}
+    index = correlation.build_product_index(by_id.values())
+    found = {}  # (host, cve) -> [(source, port, outside)]
+    for sub in Subdomain.objects.filter(pk__in={m.subdomain_id for m in matches}).prefetch_related('technologies', 'ip_addresses__ports'):
+        reads = [('tech', None, *correlation.read_technology(t.name)[:2], '') for t in sub.technologies.all() if t.name]
+        reads += [('port', p.number, *correlation.split_port_product(p.product, p.version or '')[:2], p.cpe or '')
+                  for ip in sub.ip_addresses.all() for p in ip.ports.all() if p.product and p.state == 'open']
+        for source, port, name, version, cpe in reads:
+            ver = correlation.parse_version(correlation.stated_version(name, version or ''))
+            for cve, _product, in_range in correlation._match_candidates(name, ver, correlation._norm(name), index, by_id, cpe=cpe, raw=version or None):
+                found.setdefault((sub.pk, cve.pk), []).append((source, port, ver is not None and in_range is False))
+    out = set()
+    for m in matches:
+        rows = found.get((m.subdomain_id, m.cve_entry_id)) or []
+        port = matched_port(m)
+        own = [r for r in rows if r[0] == m.source and (m.source == 'tech' or r[1] == port)]
+        if own and all(r[2] for r in rows):
+            out.add(m.pk)
     return out
 
 
@@ -450,12 +805,12 @@ def cve_path(cve, project_id, now=None):
     from cveFeed.models import CVEMatch
     now = now or timezone.now()
     template = validation.resolve_template(cve.cve_id)
-    matches = (CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__'))
+    matches = (CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__')).annotate(proof_facet=facet_expr())
                .select_related('subdomain__target_domain', 'triage')
                .prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')  # what the host command reads, not once per match
                .order_by('subdomain__name', '-confidence', '-id'))
     rank = {PROVEN: 3, NEEDS_FACT: 2, NOT_FROM_OUTSIDE: 1, RULED_OUT: 0}
-    hosts, first, stamps = {}, None, []
+    hosts, first, stamps, by_reading = {}, None, [], set()
     loaded = list(matches[:MAX_PATH_MATCHES + 1])
     for match in loaded[:MAX_PATH_MATCHES]:
         match.cve_entry = cve  # one object for every match: what is read of the CVE (its detection record) is read once
@@ -465,12 +820,15 @@ def cve_path(cve, project_id, now=None):
         name = match.subdomain.name
         if name not in hosts or rank[decision['state']] > rank[hosts[name]['state']]:
             hosts[name] = decision
+            by_reading.add(name) if decision['state'] == RULED_OUT and match.remediation_status != 'false_positive' else by_reading.discard(name)
         if row is not None and row.validated_at:
             stamps.append(row.validated_at)
     surveyed = survey(cve, project_id)
     partial = surveyed.cut or len(loaded) > MAX_PATH_MATCHES  # more than one answer reads: the counts are a floor then, and the answer says so
     for name, (found, product, version) in surveyed.items():
-        hosts.setdefault(name, {**_surveyed(cve, found, product, version), 'match_id': None, 'product': product, 'version': version})
+        # a copy of the product with no version, beside the one a reading ruled out, leaves the host undecided
+        if name not in hosts or (found == 'hidden' and name in by_reading):
+            hosts[name] = {**_surveyed(cve, found, product, version), 'match_id': None, 'product': product, 'version': version}
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))

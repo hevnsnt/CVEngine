@@ -153,7 +153,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50': (200, 73),
     'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50': (200, 74), 'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50': (200, 58),
     'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200': (200, 70), 'projects/(?P<slug>[-\\w]+)/findings ?type=all&page=1&page_size=50': (200, 21),
-    'projects/(?P<slug>[-\\w]+)/findings ?type=all&group=cve&page=1&page_size=50': (200, 18),
+    'projects/(?P<slug>[-\\w]+)/findings ?type=all&group=cve&page=1&page_size=50': (200, 19),  # one more: what the proof rules say is read once for the list
     'projects/(?P<slug>[-\\w]+)/findings ?page_size=0&type=all': (200, 10), 'projects/(?P<slug>[-\\w]+)/matches ?page_size=200': (200, 17),
     'projects/(?P<slug>[-\\w]+)/vulnerabilities ?page_size=200': (200, 14), 'projects/(?P<slug>[-\\w]+)/scans ?page_size=200': (200, 14),
     'projects/(?P<slug>[-\\w]+)/situations ?page_size=200': (200, 10), 'projects/(?P<slug>[-\\w]+)/sentinel-tasks ?page_size=200': (200, 14),
@@ -162,7 +162,7 @@ REST = {
     # it one statement under its ceiling, so the once-a-minute stamp tipped it over in CI
     # 86: the email's crypto readiness line (cveFeed.crypto_readiness.digest_line) reads the TLS and SSH readings and the broken findings, three
     # statements more and a fourth for the declared internal networks when that cache is cold
-    'reporting/digest-preview ?project={slug}': (200, 86), 'reporting/digest-preview ?project={slug}&format=json': (200, 86),
+    'reporting/digest-preview ?project={slug}': (200, 87), 'reporting/digest-preview ?project={slug}&format=json': (200, 87),
 }
 VARIANTS = ('projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50', 'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50',
             'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50', 'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200',

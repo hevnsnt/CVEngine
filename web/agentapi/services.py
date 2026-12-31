@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Optional
 
 from django.contrib.postgres.expressions import ArraySubquery
-from django.db.models import AutoField, Lookup
+from django.db.models import AutoField, BigAutoField, CharField, Lookup, TextField
 from django.utils import timezone
 
 from cveFeed import feed_notice, match_policy, result_cuts
@@ -2318,6 +2318,9 @@ def _name_siblings(project, subs):
 
 
 @AutoField.register_lookup
+@BigAutoField.register_lookup
+@CharField.register_lookup
+@TextField.register_lookup
 class _InArray(Lookup):
     """``id__in_array=ArraySubquery(...)``: ``id = ANY(ARRAY(subquery))``. The subquery runs once and its ids are looked up in the array, where
     ``id IN (subquery)`` lets Postgres rescan the subquery for every row when it misjudges how many rows it returns."""
@@ -4472,12 +4475,20 @@ def _checks_waiting(project):
         return None
 
 
-def _proof_param(params):
+def _known_proof(project, current_ids=None):
+    """What the proof rules say of the project's matches, or of those on the hosts in ``current_ids``, read once for a whole list (``cveFeed.proof.known``)."""
+    from cveFeed import proof
+    from cveFeed.models import CVEMatch
+    qs = _scoped(CVEMatch.objects.all(), project, 'subdomain__target_domain__project')
+    return proof.known(qs if current_ids is None else qs.filter(subdomain__id__in_array=_id_array(current_ids)))
+
+
+def _proof_param(params, known=None):
     from cveFeed import proof
     wanted = str(params.get('proof') or 'all').strip().lower()
     if wanted != 'all' and wanted not in proof.FACETS:
         raise ApiError(400, f'proof must be all, {", ".join(proof.FACETS[:-1])} or {proof.FACETS[-1]}')
-    return None if wanted == 'all' else proof.facet_q(wanted)
+    return None if wanted == 'all' else proof.facet_q(wanted, known=known)
 
 
 def get_cve_path(ctx, slug, cve_id):
@@ -4521,13 +4532,13 @@ def _agent_task_annotations():
             'agent_task_agent': Subquery(active.values('agent__name')[:1])}
 
 
-def _proven_rank():
+def _proven_rank(known=None):
     """The first key of the default order of every finding list: proven, then known exploited and undecided (``cveFeed.proof.lead_rank_expr``)."""
     from cveFeed import proof
-    return proof.lead_rank_expr()
+    return proof.lead_rank_expr(known=known)
 
 
-def _matches_qs(project, current_ids=None, counting=False):
+def _matches_qs(project, current_ids=None, counting=False, known=None):
     """``current_ids``: the ids of the current inventory's hosts when the caller has them already (``cveFeed.inventory_counts``), so the current-scans filter is not
     evaluated again inside the statement; the ``host`` filter reads them first too (``_current_named_ids``). They are passed as one array parameter (``_id_array``),
     not one placeholder per id. ``counting``: only the rows that count (scope and current inventory), none of what a list row shows (related rows, comment
@@ -4540,8 +4551,9 @@ def _matches_qs(project, current_ids=None, counting=False):
         latest_scan_q('subdomain__') if current_ids is None else Q(subdomain__id__in_array=_id_array(current_ids)))
     if counting:
         return qs
+    from cveFeed import proof
     qs = qs.select_related('cve_entry', 'subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee') \
-        .annotate(comment_count=_comment_count_annotation('match'), **_agent_task_annotations()).order_by('-confidence', '-id')
+        .annotate(comment_count=_comment_count_annotation('match'), proof_facet=proof.facet_expr(known=known), **_agent_task_annotations()).order_by('-confidence', '-id')
     # the host's target joined in either case: a list row reads its project (``_finding_row``) and must not ask for it row by row
     return qs.select_related('subdomain__target_domain__project') if _is_all(project) else qs.select_related('subdomain__target_domain')
 
@@ -4570,7 +4582,9 @@ def list_matches(ctx, slug, params):
     group_by = str(params.get('group_by') or 'none').strip().lower()
     if group_by not in MATCH_GROUP_BY:
         raise ApiError(400, 'group_by must be none or product')
-    qs = _matches_qs(project, _current_named_ids(project, params['host']) if params.get('host') else None, counting=group_by == 'product')
+    named = _current_named_ids(project, params['host']) if params.get('host') else None
+    known = _known_proof(project, named)
+    qs = _matches_qs(project, named, counting=group_by == 'product', known=known)
     if params.get('status') == 'closed':  # any closing status: fixed, accepted_risk or false_positive
         from cveFeed.counts import CLOSED
         qs = qs.filter(remediation_status__in=CLOSED)
@@ -4592,13 +4606,14 @@ def list_matches(ctx, slug, params):
         qs = qs.filter(cve_entry__cve_id__iexact=params['cve'].strip()[:40])
     if _kev_only(params):
         qs = qs.filter(cve_entry__kev=True)
-    proven = _proof_param(params)
+    proven = _proof_param(params, known)
     if proven is not None:
         qs = qs.filter(proven)
+    qs = qs.annotate(proven=_proven_rank(known))
     if group_by == 'product':
         return _grouped_matches(project, qs, params)
     # what each row's explanation reads about its host's distribution (match_explain.host_hint): a few queries for the page, none per row
-    qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports').annotate(proven=_proven_rank()) \
+    qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports') \
         .order_by('-proven', '-confidence', '-id')  # what a check proved, then known exploited and undecided
     out = paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
     return {**out, 'checks_waiting': _checks_waiting(project)}
@@ -4633,7 +4648,7 @@ def _grouped_matches(project, qs, params):
     from cveFeed import version_groups
     from dashboard.models import Project
     page, size = page_args(params, zero_ok=True)
-    rows = list(version_groups.rows_of(version_groups.with_list_annotations(qs.annotate(proven=_proven_rank()))).order_by('-id')[:version_groups.GROUP_SCAN_MAX])
+    rows = list(version_groups.rows_of(version_groups.with_list_annotations(qs)).order_by('-id')[:version_groups.GROUP_SCAN_MAX])
     built = sorted(version_groups.build(rows, _version_sites(rows)), key=version_groups.sort_key)
     start = (page - 1) * size
     page_items = built[start:start + size] if size else []
@@ -4737,6 +4752,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     dashboard and the reports count; ``keep_dismissed`` keeps those rows for a caller that counts them apart (the PDF report's ruled-out line)."""
     from django.db.models import Case, F, IntegerField, Q, Value, When
 
+    from cveFeed import proof
     from cveFeed.models import HygieneFinding
     from cveFeed.threat import CRITICAL_CVSS, HIGH_CVSS, finding_heat_rank_expr, match_heat_rank_expr, severity_heat_rank_expr
     from startScan.models import Vulnerability
@@ -4780,10 +4796,14 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     if wanted in ('all', 'cve'):
         # the host filter reads the current hosts it names first (``_current_named_ids``): the same rows, without the per-row plan a name filter caused
         named = _current_named_ids(project, params['host']) if params.get('host') and current_ids is None else current_ids
-        qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting)) \
-            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at'), 'proven': _proven_rank()}))
+        known = None
+        if proof_q is not None or not counting:  # a count-only request ranks and labels nothing, so without the filter it needs no answer
+            known = proof.Known() if proof_q is None and str(params.get('page_size') or '') == '0' else _known_proof(project, named if diff != 'resolved' else None)
+        qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting, known)) \
+            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at'), 'proven': _proven_rank(known),
+                                                                                            'proof_facet': proof.facet_expr(known=known)}))
         if proof_q is not None:
-            qs = qs.filter(proof_q)
+            qs = qs.filter(_proof_param(params, known))
         if diff in ('new', 'changed', 'unchanged'):
             qs = qs.filter(diff_state=diff)
         if kev:
@@ -4791,7 +4811,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if key:
             qs = qs.filter(finding_key=key)
         if status == 'actionable':
-            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('match'))
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED) \
+                .exclude(counts_lib.held_q('match') & Q(cve_entry__kev=False))  # a known exploited CVE is never only in the review queue
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
         elif status == 'review':
             qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).filter(counts_lib.held_q('match'))
@@ -4809,7 +4830,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         else:
             qs = qs.select_related('subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee',
                                    'target_domain__project' if everywhere else 'target_domain') \
-                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'), proven=Value(0, output_field=IntegerField()),
+                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'), proven=proof.scanner_rank_expr(),
                           comment_count=_comment_count_annotation('vulnerability'))
         if status == 'actionable':
             qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('vulnerability'))
@@ -6562,8 +6583,25 @@ def _automatic_plan(kind, obj, t):
             lane, out['why'] = '', 'only Fire and Smoke matches are validated automatically on this server'
     elif not lane and out['check']:
         out['why'] = 'only open Fire and Smoke findings are checked automatically'
+    host = getattr(getattr(obj, 'subdomain', None), 'name', '') or t.host
+    if lane and host and t.project_id:
+        held = _held_reason(t.project_id, host)
+        if held:  # nothing is queued for it: never shown in a lane as if it were being worked
+            lane, out['why'] = '', f'automatic validation is held: {held}'
     out['lane'] = lane
     return out
+
+
+def _held_reason(project_id, host):
+    """Why no validation is queued for ``host`` by itself (``cveFeed.validation_gate``), in words, or ''. '' too when it cannot be read: never a failed page."""
+    from cveFeed import validation_gate
+    try:
+        reason = validation_gate.refusals(project_id, [host]).get(host) or ('' if validation_gate.scanner_ready(project_id) else validation_gate.NO_SCANNER)
+        return validation_gate.HELD_TEXT[reason] if reason else ''
+    except Exception:  # noqa: BLE001 - a hint on the page
+        import logging
+        logging.getLogger(__name__).warning('could not read whether validation of %s is held', host, exc_info=True)
+        return ''
 
 
 MAX_COMMENT_LENGTH = 4000

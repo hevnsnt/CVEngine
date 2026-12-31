@@ -14,6 +14,7 @@ One entry per CVE (``data/outside_checks.json``, docs/CHECK-BANK.md), over what 
 A fix a distribution ported back keeps an old version, so a build below the fix is left undecided here; the distribution's own tracker decides it.
 """
 import json
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -23,9 +24,51 @@ DATA = Path(__file__).with_name('data')
 _NAMES = {
     'bigip': r'big.?ip', 'tomcat': r'tomcat|coyote', 'httpd': r'^(?!.*(?:tomcat|coyote)).*(?:apache|httpd|http server)', 'confluence': r'confluence',
     'dotnet': r'\.net\b|asp\.?net', 'httpsys': r'http\.sys|httpapi|\biis\b|windows', 'openssh': r'openssh', 'nginx': r'nginx', 'exchange': r'exchange|\bowa\b',
-    'netscaler': r'netscaler|citrix', 'panos': r'pan-?os|palo ?alto|globalprotect', 'fortios': r'forti(?!web)', 'fortiweb': r'fortiweb',
+    'netscaler': r'netscaler|citrix', 'panos': r'pan-?os|palo ?alto|globalprotect', 'fortios': r'fortios|fortigate', 'fortiweb': r'fortiweb',
     'connect-secure': r'connect.?secure', 'vcenter': r'vcenter|vsphere',
 }
+# the products whose OWN version numbers a list of fixed builds is about. Narrower than the names above, which only choose what to say: Oracle HTTP Server,
+# FortiProxy, Exchange Reporter Plus or a Tomcat connector number their releases in their own way, and a list of another product rules nothing out
+_BUILDS_OF = {
+    'tomcat': r'(?:apache[ :_]+)?tomcat', 'httpd': r'(?:the[ _]+)?apache|httpd|apache2|(?:apache[ :_/]+)+(?:httpd|http[ _]?server)', 'openssh': r'(?:openbsd[ :_]+)?openssh',
+    'confluence': r'(?:atlassian[ :_]+)?confluence(?:[ _](?:server|data[ _]center|data[ _]center and server|server and data[ _]center))?',
+    'exchange': r'(?:microsoft[ :_]+)?exchange(?:[ _]server)?(?:[ _]20\d\d)?(?:[ _].*cumulative update.*)?|(?:microsoft[ :_]+)?(?:exchange[ _]+)?(?:owa|outlook web a\w+)',
+    'netscaler': r'(?:citrix[ :_]+)?netscaler(?:[ _](?:adc|gateway|application delivery controller|adc and gateway))?|citrix[ :_]+(?:adc|gateway|application delivery controller)',
+    'panos': r'(?:palo ?alto(?: networks)?[ :_]+)?pan-?os', 'fortios': r'(?:fortinet[ :_]+)?(?:fortios|fortigate)', 'fortiweb': r'(?:fortinet[ :_]+)?fortiweb',
+}
+# How each vendor writes a build, whole. A name that does not fit is not understood, and nothing is decided on it: 11.1.201 is how an Azure image names
+# PAN-OS 11.1.2-h1, a milestone (11.0.0-M12) comes before the release it names, and two versions in one text are no version
+_DOTTED = r'v?(\d{1,5}(?:\.\d{1,5}){1,3})'
+_WRITTEN = {
+    'panos': r'(\d{1,2}\.\d{1,2}\.\d{1,2}(?:-h\d{1,3})?)',
+    'netscaler': r'(?:ns)?(\d{1,2}\.\d)(?:: ?|[- ])(?:build )?(\d{1,3}\.\d{1,3})(?:\.nc)?',
+    'openssh': r'(?:\d+:)?(\d{1,2}\.\d{1,2}(?:\.\d{1,2})?(?:p\d{1,2})?)(?:[-+ ].*)?',
+    'fortios': _DOTTED + r'(?:,? ?build ?\d+.*)?', 'fortiweb': _DOTTED + r'(?:,? ?build ?\d+.*)?', 'exchange': _DOTTED, 'confluence': _DOTTED,
+    'tomcat': r'(?:\d+:)?' + _DOTTED + r'(?:-\d[\w.+~]*)?', 'httpd': r'(?:\d+:)?' + _DOTTED + r'(?:-\d[\w.+~]*)?',
+}
+OWNER_FLAG = 'CVENGINE_ALLOW_OWNER_HELD_CHECKS'  # off as shipped: only the owner of the server turns it on
+OWNER_HEADER = 'x-pan-authcheck'  # the PAN-OS header that switches the sign-in check off
+OWNER_HELD = {  # installed templates of the pinned release that send it
+    'http/cves/2024/CVE-2024-0012.yaml', 'http/cves/2024/CVE-2024-9474.yaml', 'http/cves/2025/CVE-2025-0108.yaml'}
+OWNER_TEXT = f'the owner of this server has not allowed it ({OWNER_FLAG} is off)'
+
+
+def owner_allows():
+    """Whether the owner turned on the few checks that go further than a read: one reads a file of the device through the flaw itself, others send the
+    PAN-OS header that switches the sign-in check off. Off unless set by hand, and nothing here sets it."""
+    return os.environ.get(OWNER_FLAG, '0').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def owner_hold(text='', relative='', cve_id=''):
+    """Why a check may not run by itself until the owner allows it, or ''. ``relative``: an installed template's path, ``text``: a written check's."""
+    if owner_allows():
+        return ''
+    if relative in OWNER_HELD or OWNER_HEADER in (text or '').lower():
+        return f'it sends the PAN-OS header that switches the sign-in check off, and {OWNER_TEXT}'
+    row = templates().get(str(cve_id or '').upper())
+    if row and row.get('owner_decision') and (text or '') == row['yaml']:
+        return f'it reads a file of the device through the flaw itself, and {OWNER_TEXT}'
+    return ''
 
 
 @lru_cache(maxsize=1)
@@ -65,11 +108,21 @@ def _numbers(version):
     return tuple(int(n) for n in re.findall(r'\d{1,9}', re.sub(r'^\s*\d+:', '', str(version or '')[:100]))[:8])  # a package epoch (1:9.9p1) is no part of it
 
 
+def _build(product, version):
+    """The numbers of ``version`` when it is, whole, a build the way the vendor of ``product`` writes one, else ()."""
+    found = re.fullmatch(_WRITTEN[product], str(version or '').strip().lower()[:100]) if product in _WRITTEN else None
+    return tuple(int(n) for group in found.groups() if group for n in re.findall(r'\d+', group)) if found else ()
+
+
 def place(cve_id, version, product=''):
     """False when ``version`` is one the vendor lists as not affected (at or past the fix of its own branch, or off the whole list of affected releases), else
-    None. Never True: this decides for ruling out only."""
-    found, have = entry(cve_id, product), _numbers(version)
-    if found is None or not have:
+    None. Never True: this decides for ruling out only. A product that numbers its releases in another way (``_BUILDS_OF``) and a version that is not
+    understood to its last letter (``_WRITTEN``) are not judged."""
+    found = entry(cve_id, product)
+    if found is None or (product and not re.fullmatch(_BUILDS_OF.get(found['product'], '(?!)'), str(product).strip().lower())):
+        return None
+    have = _build(found['product'], version)
+    if not have:
         return None
     if found['only']:
         listed = [_numbers(v) for v in found['only']]
@@ -97,7 +150,7 @@ def elsewhere_text(cve_id, distro):
 
 def can_prove(found):
     """Whether a read-only check of the flaw itself exists for the entry, installed or as a draft."""
-    return bool(found and (found['installed'] or found['template']))
+    return bool(found and (found['installed'] or (found['template'] and not (templates()[found['cve']].get('owner_decision') and not owner_allows()))))
 
 
 def ensure_drafts(cves):
@@ -105,7 +158,7 @@ def ensure_drafts(cves):
     refused, expired or retired is not put back. Asks no model and runs nothing. Returns how many were stored."""
     from cveFeed import templatefixture, templategen
     from cveFeed.models import GeneratedTemplate
-    wanted = {cve.cve_id: cve for cve in cves if cve.cve_id in templates()}
+    wanted = {cve.cve_id: cve for cve in cves if cve.cve_id in templates() and (owner_allows() or not templates()[cve.cve_id].get('owner_decision'))}
     if not wanted:
         return 0
     known = set(GeneratedTemplate.objects.filter(template_id__in=[templates()[c]['id'] for c in wanted]).values_list('template_id', flat=True))

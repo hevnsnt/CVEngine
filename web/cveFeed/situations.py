@@ -388,9 +388,9 @@ def _template_confirmed_vuln_q():
 
 
 def match_proven_q():
-    """A CVE match that is proven: a check reproduced it (``threat.reproduced_q``: a template hit that showed the flaw, or a validation hit)."""
-    from cveFeed.threat import reproduced_q
-    return reproduced_q()
+    """A CVE match that is proven: a check showed the flaw itself on the host as it is now (``cveFeed.proof.shown_q``), as every other page says it."""
+    from cveFeed.proof import shown_q
+    return shown_q()
 
 
 def vulnerability_proven_q():
@@ -550,11 +550,16 @@ def _ranking_values(kind, qs, disputed):
                                               output_field=BooleanField()),
                          priority_platform=Case(When(evidence__no_update_listed=True, then=Value(True)), default=Value(False),
                                                 output_field=BooleanField()))
-        fields += ['template_result', 'priority_ransom', 'priority_platform']
+        fields += ['pk', 'template_result', 'priority_ransom', 'priority_platform']
     if kind == 'vulnerability':
         qs = qs.annotate(observed=_flag(_vuln_observed_q()), exposed=_flag(_exposure_q()))
         fields += ['observed', 'exposed']
     rows = list(qs.values(*fields))
+    if kind == 'match':  # the proof rule is asked for the few rows a check confirmed, not once per row of the inventory (``match_proven_q``)
+        from cveFeed import proof
+        shown = proof.shown_among([r['pk'] for r in rows if r['template_result'] == 'vulnerable' or r['triage__validation_status'] == VALIDATION_HIT])
+        for r in rows:
+            r['shown'] = r['pk'] in shown
     disputed = set(disputed)
     for r in rows:
         r['tier'] = tier_of(r, disputed)
@@ -563,14 +568,14 @@ def _ranking_values(kind, qs, disputed):
 
 def tier_of(row, disputed):
     """The tier of one match or scanner finding row, exactly as ``finding_tier`` gives it in SQL (``tests/test_situations_fast.py`` compares the two): a heat a
-    person set to ice is minor, a check's hit, a template hit that showed the flaw (a match's ``template_result``) and what proves a scanner finding
+    person set to ice is minor, a check that showed the flaw (a match's ``shown``: ``match_proven_q``), a scanner finding's hit and what proves a scanner finding
     by itself (``observed``: an open database, a takeover-able dangling record, a CVE its template reproduced) proven, any
     other exposure exposure, then likely when a person set
     fire or smoke or the heat is smoke or worse and the AI reviewer does not demote it (``disputed``: ``disputed_ids``)."""
     override = row['triage__heat_override']
     if override == ICE:
         return MINOR
-    if row['triage__validation_status'] == VALIDATION_HIT or row.get('observed') or row.get('template_result') == 'vulnerable':
+    if (row['shown'] if 'shown' in row else row['triage__validation_status'] == VALIDATION_HIT) or row.get('observed'):
         return PROVEN
     if row.get('exposed'):
         return EXPOSURE
