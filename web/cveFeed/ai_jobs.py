@@ -416,7 +416,7 @@ def next_jobs(limit=8, now=None):
             _expire(job, now, 'dropped')
             return False
         if not admitted:
-            held.add((job.kind, job.project_id))
+            held.add(group(job))
             return False
         job.status, job.lease, job.lease_until, job.leases = 'leased', secrets.token_hex(12), now + timedelta(seconds=seconds), job.leases + 1
         job.save(update_fields=['status', 'lease', 'lease_until', 'leases', 'updated_at'])
@@ -428,20 +428,27 @@ def next_jobs(limit=8, now=None):
     def full():
         return len(taken) >= limit or size[0] > BATCH_BYTES
 
-    held, tried = set(), set()  # held: the (kind, project) whose limit is used up: their other jobs are passed over for the rest of this hand-out
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    # held: the groups whose limit is used up; their other jobs are passed over for the rest of this hand-out. A job queued today has its place in today's
+    # limit already, so one from an earlier day that is refused says nothing about it
+    held, tried = set(), set()
+
+    def group(job):
+        return job.kind, job.project_id, job.created_at < midnight
 
     def offers(rows, window=WINDOW):
-        """The jobs of ``rows`` in order, a window at a time. What a stage would not ask today is stepped over with everything else of that kind and
-        project, and the next window is read past it: a window full of one project's held questions hid the question of another."""
+        """The jobs of ``rows`` in order, a window at a time. What a stage would not ask today is stepped over with everything else of that kind,
+        project and day, and the next window is read past it: a window full of one project's held questions hid the question of another."""
         while True:
             skip = Q()
-            for kind, project_id in held:
-                skip |= Q(kind=kind, project_id=project_id) if project_id is not None else Q(kind=kind, project_id__isnull=True)
+            for kind, project_id, earlier in held:
+                day = Q(created_at__lt=midnight) if earlier else Q(created_at__gte=midnight)
+                skip |= day & (Q(kind=kind, project_id=project_id) if project_id is not None else Q(kind=kind, project_id__isnull=True))
             page = [job for job in (rows.exclude(skip) if held else rows)[:window] if job.pk not in tried]
             if not page:
                 return
             for job in page:
-                if (job.kind, job.project_id) not in held:
+                if group(job) not in held:
                     tried.add(job.pk)
                     yield job
 

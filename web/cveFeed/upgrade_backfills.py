@@ -132,8 +132,11 @@ def run_one(name, call=None):
     try:
         call(name, apply=True, stdout=out, stderr=out)
     except Unfinished as exc:
-        attempts.last_pk = earlier  # it kept its place and goes on: no failed attempt
-        attempts.save(update_fields=['last_pk', 'updated_at'])
+        if earlier:  # it kept its place and goes on: no failed attempt
+            attempts.last_pk = earlier
+            attempts.save(update_fields=['last_pk', 'updated_at'])
+        else:
+            attempts.delete()
         activity.log('run_check', f'Update step {name}: {exc}')
         return 'partial'
     except Exception as exc:  # noqa: BLE001 - one backfill's failure must not stop the others or the worker

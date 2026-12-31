@@ -157,7 +157,8 @@ class TriageFields(SimpleTestCase):
 
 class ContainerReply(SimpleTestCase):
     def test_a_key_given_twice_is_no_reply(self):
-        from cvengine_reviewer import guard
+        from cveFeed.ai_compare import reviewer_modules
+        _jobs, guard, _prompts = reviewer_modules()
         self.assertEqual(guard.reply_value('{"verdict": "true_open"}'), {'verdict': 'true_open'})
         with self.assertRaises(guard.ReplyError):
             guard.reply_value('{"verdict": "true_open", "verdict": "false_positive"}')

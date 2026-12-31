@@ -62,6 +62,17 @@ class Limits(Lab):
         self.job('triage', 0, 'the other project', project=other, minutes=60)
         self.assertEqual(self.hand_out(daily=None, admit=lambda job: job.project_id == other.pk), ['the other project'])
 
+    def test_a_question_left_from_yesterday_does_not_hold_the_ones_that_have_a_place_today(self):
+        from cveFeed import triage
+        with mock.patch.object(triage, 'cap', side_effect=lambda name: {'TRIAGE_MAX_PER_PROJECT_DAY': 1}.get(name, 100)):
+            made = {}
+            for name, days in (('yesterday', 1), ('today', 0)):
+                at = timezone.now() - timedelta(days=days)
+                claim = TriageCall.objects.create(kind='triage', signature=name, project_id=self.project.pk, status='running', started_at=at, expires_at=timezone.now() + timedelta(days=2))
+                made[name] = AIJob.objects.create(kind='triage', stage='finding_triage', dedupe=name, priority=5, project=self.project, created_at=at, context={'claim': claim.pk},
+                                                  packet={'system': 's', 'parts': [{'text': 'q'}]}).pk
+            self.assertEqual([job['id'] for job in ai_jobs.next_jobs(5)], [made['today']])
+
     def test_the_real_ledger_stops_at_the_limit_and_no_setting_moves(self):
         AIPriceRate.objects.create(provider='anthropic', model='m', input_per_million_usd=100, output_per_million_usd=400, source_url='https://example.com', as_of='2026-01-01')
         AIProviderSettings.objects.update(daily_budget_usd=Decimal('1'), monthly_budget_usd=Decimal('30'))
