@@ -88,13 +88,29 @@ Every CVE match is in one of four states (`cveFeed/proof.py`), shown on its row 
 | `needs_fact` | Might be affected | One fact is missing. It is named (the nginx version, whether HTTP/2 is on, whether the flaw answers) with the check that would get it. |
 | `not_from_outside` | Might be affected | The same, and no check from outside can settle it. It says so, and gives a read-only command for someone on the host. |
 
-A version inside the affected range is never proof, whoever read it. A check that did not match rules nothing out. The finding lists put proven matches first, then sort by heat.
+A version inside the affected range is never proof, whoever read it. A check that did not match rules nothing out. The finding lists put proven matches first, then known exploited (KEV) matches nothing has decided yet, then sort by heat.
+
+For the internet-facing products of the KEV list, a finding says which read can rule the host out, which check can prove the flaw, or why nothing from outside can and what to run on the host: see [Checks from outside that ship with a release](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release).
+
+**What becomes of a check that is missing** (`cveFeed/check_outcome.py`). Every CVE has one of four outcomes. The activity log names it only when it changes:
+
+| Outcome | Meaning |
+| --- | --- |
+| `exists` | A check that may run is there. |
+| `writing` | One is being written or validated, or is next in line. |
+| `cannot` | None can be written, with the reason. |
+| `waits_for_setting` | A check is drafted or could be, and validation of AI-written checks is off. Only a person can turn it on (Settings, AI model). |
+
+An installed template that only reads a version proves nothing (`templategen.installed_evidence`). Upstream tags such templates `passive`, `vd` or `version-detect`, and a template that cannot match without comparing a version on a plain page is read the same way. Its hit is recorded as a version read, and the finding says that the check cannot prove the flaw. Confirmations stored before this are corrected once after the update (`recheck_installed_version_hits`). The matches stay open.
+
+While that setting is off, auto-fire, validation requests and host reviews ask no model for a check. The Findings and CVE matches pages say so in one line for the project, with the number of drafts and CVEs that wait. The activity log says it once a day per project.
 
 **From a CVE to hosts.** When a CVE arrives already on a KEV list or critical (CVSS 9.0 or more) with a public exploit, or a stored one becomes so, `chase_cves` runs at once: the CVE is matched to the current hosts, its undecided matches go first in the validation queue, and each host that runs the product and hides its version is asked for it (one read per host a day). The host is decided again when the version arrives. `GET projects/{slug}/cves/{id}/path` (`get_cve_path`) shows the whole path: published, listed, matched, the hosts considered, and the decision on each. The target is a decision within 24 hours for KEV, three days for a critical CVE with an exploit and seven days for the rest. `overdue` counts the hosts still waiting for one of cvENGINE's own checks after that. It is a measure, not a guarantee: a host whose Sentinel is offline waits.
 
 **What is asked before a validation is queued** (`cveFeed/validation_gate.py`):
 
 - The host is in scope, its target is not narrowed to another name, and its bug bounty project has confirmed automated testing.
+- No address of the host is on the organization's do-not-scan list: neither one in the inventory nor one in the newest answer a Sentinel gave for the name. A list that cannot be read holds every host. A person's **Validate now** is refused at once for the same reason.
 - A live Sentinel of the project can run validation checks.
 - The checks use the address the host has now, not the one the finding was made on. A host that moved to an address not confirmed yet gets no port check until it is.
 - An installed template that is not read-only is never planned for a Sentinel. The finding says so.

@@ -4455,6 +4455,18 @@ def _proof_state(m, whole=False):
         return None
 
 
+def _checks_waiting(project):
+    """What waits in the project for the person-only setting that lets AI-written checks be validated (cveFeed.check_outcome.waiting): said once for the
+    list, never once per CVE. None when it cannot be read: it never fails the list."""
+    from cveFeed import check_outcome
+    try:
+        return check_outcome.waiting(sorted(project.ids) if _is_all(project) else [project.pk])
+    except Exception:  # noqa: BLE001 - a notice must not cost the page its rows
+        import logging
+        logging.getLogger(__name__).warning('could not count the checks that wait for the setting', exc_info=True)
+        return None
+
+
 def _proof_param(params):
     from cveFeed import proof
     wanted = str(params.get('proof') or 'all').strip().lower()
@@ -4505,11 +4517,9 @@ def _agent_task_annotations():
 
 
 def _proven_rank():
-    """1 for a CVE match a check proved (``cveFeed.proof.shown``), else 0: the first key of the default order of every finding list."""
-    from django.db.models import Case, IntegerField, Value, When
-
+    """The first key of the default order of every finding list: proven, then known exploited and undecided (``cveFeed.proof.lead_rank_expr``)."""
     from cveFeed import proof
-    return Case(When(proof.shown_q(), then=Value(1)), default=Value(0), output_field=IntegerField())
+    return proof.lead_rank_expr()
 
 
 def _matches_qs(project, current_ids=None, counting=False):
@@ -4584,8 +4594,9 @@ def list_matches(ctx, slug, params):
         return _grouped_matches(project, qs, params)
     # what each row's explanation reads about its host's distribution (match_explain.host_hint): a few queries for the page, none per row
     qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports').annotate(proven=_proven_rank()) \
-        .order_by('-proven', '-confidence', '-id')  # what a check proved leads the list
-    return paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
+        .order_by('-proven', '-confidence', '-id')  # what a check proved, then known exploited and undecided
+    out = paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
+    return {**out, 'checks_waiting': _checks_waiting(project)}
 
 
 def _version_sites(rows):
@@ -4617,7 +4628,7 @@ def _grouped_matches(project, qs, params):
     from cveFeed import version_groups
     from dashboard.models import Project
     page, size = page_args(params, zero_ok=True)
-    rows = list(version_groups.rows_of(version_groups.with_list_annotations(qs)).order_by('-id')[:version_groups.GROUP_SCAN_MAX])
+    rows = list(version_groups.rows_of(version_groups.with_list_annotations(qs.annotate(proven=_proven_rank()))).order_by('-id')[:version_groups.GROUP_SCAN_MAX])
     built = sorted(version_groups.build(rows, _version_sites(rows)), key=version_groups.sort_key)
     start = (page - 1) * size
     page_items = built[start:start + size] if size else []
@@ -5050,7 +5061,8 @@ def list_findings(ctx, slug, params):
         results.append(row)
     _attach_reviews(results)
     out = {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
-           'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results}
+           'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results,
+           **({'checks_waiting': _checks_waiting(project)} if size else {})}  # a count-only poll shows no list to put it on
     if params.get('alert'):  # an old email's link: what closed since it was sent, and why (cveFeed.alert_links.closed_since)
         from cveFeed import alert_links
         out['alert_closed'] = alert_links.closed_since(params['alert'], sources)
@@ -5172,7 +5184,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page, 'page_size': size,
+    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page, 'page_size': size, 'checks_waiting': _checks_waiting(project),
             'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'group': by, 'row_counts': row_counts,
             'findings_total': sum(counts.values()), 'groups': len(multi), 'grouped_findings': sum(len(g['members']) for g in multi),
             # group=product: the rows are the distinct issues (a group of version-only matches on one product version of a host is one fix, every other
@@ -6883,6 +6895,9 @@ def validate_match_now(ctx, slug, match_id):
         raise ApiError(404, 'match not found')
     if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith('Closed automatically:'):
         raise ApiError(409, 'this candidate correlation is closed; it will be reconsidered if the product evidence changes')
+    from cveFeed import validation_gate
+    if validation_gate.address_held(project.pk, [match.subdomain.name]):  # nobody's request goes to an address the organization does not scan
+        raise ApiError(409, "this host is on the organization's do-not-scan address list, so no validation is queued for it")
     with transaction.atomic():
         Project.objects.select_for_update().get(pk=project.pk)
         now = timezone.now()

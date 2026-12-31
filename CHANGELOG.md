@@ -13,6 +13,13 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 ### Added
 
 - **Findings say what is proven and what only might be affected.** Every CVE match is now Proven, Ruled out, or Might be affected with the one missing fact named. A proven match keeps a record of what was sent, what came back, why it proves the flaw and a command to repeat it. Lists put proven matches first. When a CVE joins a KEV list, its hosts are matched and checked at once, and `get_cve_path` shows the decision on each host. Validations that could only be skipped or fail are no longer queued, checks use the host's current address, and refused AI-written checks are repaired from the exact reason. ([docs](docs/PIPELINE.md#proven-ruled-out-or-one-missing-fact))
+- **Known exploited CVEs of common edge products say how they can be settled.** For 71 KEV CVEs of BIG-IP, Tomcat, Apache, Confluence, .NET Framework, HTTP.sys, IIS, OpenSSH, nginx, Exchange, NetScaler, PAN-OS, Fortinet, Ivanti and vCenter, a finding names the read that can rule the host out, or why nothing from outside can prove the flaw and what to run on the host. Five new read-only checks are stored as drafts and wait for a person to allow validation. ([docs](docs/CHECK-BANK.md#checks-from-outside-that-ship-with-a-release))
+- **A missing check always has an outcome.** It exists, is being written, cannot be written (with the reason), or waits for the setting only a person can turn on. The lists say once per project how many drafts and CVEs wait, and the automatic paths spend no AI call on a check nothing may validate.
+
+### Changed
+
+- **Known exploited matches that need one fact follow the proven ones** in the finding lists.
+- **The path of a CVE reads only the hosts that run its product**, through a new index, so it stays quick on large projects.
 
 ### Fixed
 
@@ -25,6 +32,8 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **One host is no longer asked for the same error page twice in a day.** The error page probe and the web identity read share one answer.
 - **VMware ESXi builds are read again from stored scans.** The build line was lost when the scanner trimmed the script text, so only the release was known.
 - **The number in Cisco's SSH banner is no longer shown as a version.** `SSH-2.0-Cisco-1.25` is the same on every release.
+- **An installed check that only reads a version no longer counts as proof.** Its hit is a version read, and confirmations stored that way are corrected once after the update. The matches stay open.
+- **A host on the do-not-scan address list is not queued for validation.** The check before the queue compared names only.
 - **The built-in scanner and the server library move to the newest Sentinel.** The pin now points at the current Sentinel main (compose file, docs and test changes only, no tool versions changed).
 - **The invitation page works in Firefox.** Choosing a password from an invitation or reset email failed with "Could not verify this request" in Firefox, because the page told the browser to send no origin with its form.
 

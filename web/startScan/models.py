@@ -590,6 +590,8 @@ class Port(models.Model):
 	class Meta:
 		# one row per port of an address: migration 0036 merged the duplicates. Rows with no address (NULL) are not covered.
 		constraints = [models.UniqueConstraint(fields=['ip_address', 'number', 'protocol'], name='uniq_port_ip_number_proto')]
+		# which ports run a product a CVE names (cveFeed.proof.survey): 0039
+		indexes = [models.Index(fields=['product'], condition=~models.Q(product=''), name='port_product_idx')]
 
 	def __str__(self):
 		return str(self.service_name)

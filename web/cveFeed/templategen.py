@@ -630,6 +630,64 @@ def _template_evidence(text):
     return VERSION_EVIDENCE
 
 
+# what upstream tags a template that decides by the version it reads and never asks for the flaw
+VERSION_TAGS = frozenset({"passive", "vd", "version-detect"})
+# installed templates without that tag that show a version and a feature which a patched host shows too: IIS 6.0 with WebDAV on
+_SHOWS_NO_FLAW = frozenset({"CVE-2017-7269"})
+_PLAIN_QUERY_PATH = re.compile(r"^(?:\{\{(?:BaseURL|RootURL)\}\})?(?:/[A-Za-z0-9_.~+-]*)*(?:\?[A-Za-z0-9_.=&-]*)?$")
+
+
+def installed_version_only(path):
+    """Whether the installed template at ``path`` (a ``validation.resolve_template`` path) is one upstream itself tags as a version check. Read from the
+    template index: no text is on this server."""
+    from cvengine_scanner import template_index
+    relative = installed_relative(path)
+    entry = template_index.entry_for(relative) if relative is not None else None
+    return bool(entry and (VERSION_TAGS & set(entry.get("tags") or []) or entry.get("id") in _SHOWS_NO_FLAW))
+
+
+def installed_evidence(text):
+    """``template_evidence`` for an installed template, which was not written under this product's rules. VERSION_EVIDENCE also when upstream tags it as a
+    version check (``VERSION_TAGS``), or when it cannot match without a ``compare_versions`` and only reads plain paths: what it adds to the version
+    names the product, and a version in range is never proof. A path with an escape, a header or a body can show the flaw, so it stays behaviour."""
+    if template_evidence(text) == VERSION_EVIDENCE:
+        return VERSION_EVIDENCE
+    try:
+        doc = load_template(text)
+        tags = (doc.get("info") or {}).get("tags") or ""
+        if doc.get("id") in _SHOWS_NO_FLAW or VERSION_TAGS & {t.strip().lower() for t in (tags if isinstance(tags, list) else str(tags).split(","))}:
+            return VERSION_EVIDENCE
+        blocks = doc.get("http") or doc.get("requests") or []
+        if blocks and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks)):
+            return VERSION_EVIDENCE
+    except Exception:  # noqa: BLE001 - a field of an unexpected shape: never downgrade
+        logger.debug("could not read an installed template", exc_info=True)
+    return BEHAVIOR_EVIDENCE
+
+
+def _needs_version(block):
+    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version."""
+    if str(block.get("method", "GET")).upper() not in ("GET", "HEAD") or block.get("headers") or block.get("body"):
+        return False
+    sent = [str(p) for p in block.get("path") or []]
+    for raw in block.get("raw") or []:
+        lines = [x for x in str(raw).replace("\r\n", "\n").strip().split("\n") if x.strip()]
+        first = lines[0].split()
+        if len(first) != 3 or first[0] not in ("GET", "HEAD") or not all(_plain_header(*x.split(":", 1)) for x in lines[1:]):
+            return False
+        sent.append(first[1])
+    if not sent or not all(_PLAIN_QUERY_PATH.match(p.strip()) and ".." not in p for p in sent):
+        return False
+
+    def compares(matcher):
+        exprs = [str(e) for e in matcher.get("dsl") or []]
+        held = ["compare_versions(" in e and "||" not in _COMPARE.sub("", e) for e in exprs]
+        every = str(matcher.get("condition", "or")).lower() == "and"
+        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held))
+    needed = [compares(m) for m in block.get("matchers") or []]
+    return bool(needed) and (any(needed) if str(block.get("matchers-condition", "or")).lower() == "and" else all(needed))
+
+
 def approved_text(path):
     """The text of the approved template at ``path`` (``validation.approved_template``), or '' when it cannot be read or is not approved."""
     try:
@@ -936,7 +994,7 @@ def _run_on_scanner(path, hosts, project):
             return _not_tested(hosts, problem)
         outcomes = sentinel_dispatch.try_template_test(text, hosts, project)
     try:
-        static = template_evidence(text) if text else BEHAVIOR_EVIDENCE
+        static = (installed_evidence(text) if relative is not None else template_evidence(text)) if text else BEHAVIOR_EVIDENCE
     except Exception:  # noqa: BLE001 - never downgrade on a template this cannot read
         static = BEHAVIOR_EVIDENCE
     for outcome in outcomes:
@@ -1024,6 +1082,9 @@ def cve_info_for(cve):
             "cvss": cve.cvss, "affected": affected, "references": cve.references}
 
 
+BANK_WRITER = 'cvengine:check-bank'  # GeneratedTemplate.ai_model of a draft the release shipped (cveFeed.outside_checks)
+
+
 class TemplateBudgetExceeded(Exception):
     """No AI template is written now: the CVE had an attempt recently, or the daily budget is spent."""
 
@@ -1063,7 +1124,8 @@ def _generation_lease(cve):
     from cveFeed.models import AIJob
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), status__in=AIJob.OPEN).count()
     # a person's or agent's revision (``supersedes`` set) asked the AI to write nothing: it is not part of the generation budget
-    written = GeneratedTemplate.objects.filter(created_at__gte=now - datetime.timedelta(days=1), supersedes__isnull=True).count()
+    # and a check the release shipped (``outside_checks.ensure_drafts``) cost no request either
+    written = GeneratedTemplate.objects.filter(created_at__gte=now - datetime.timedelta(days=1), supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
     # a draft sent back once to fix what the safety gate refused (``job_answer``) was a second paid request
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), attempt__gt=1).count()
     if written + asked + repairs >= generation_limit('TEMPLATE_GEN_MAX_PER_DAY'):
@@ -1139,7 +1201,7 @@ def _repair_room():
     day = now - datetime.timedelta(days=1)
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=day, status__in=AIJob.OPEN).count()
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=day, attempt__gt=1).count()
-    written = GeneratedTemplate.objects.filter(created_at__gte=day, supersedes__isnull=True).count()
+    written = GeneratedTemplate.objects.filter(created_at__gte=day, supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
     return written + asked + repairs < generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
 
 
@@ -1645,13 +1707,17 @@ def draft_input_hash(cve):
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
-def fixture_hold_reason(cve, input_hash=None):
+def fixture_hold_reason(cve, input_hash=None, rows=None):
     """Why ``cve`` is not asked for a draft again, or '': an earlier draft was refused because the CVE data does not say what an affected host
     shows (``FIXTURE_UNKNOWN_REASON``) and the CVE data and record are the same as then (``draft_input_hash``). A draft stored before the hash was
-    kept has none and holds nothing beyond the usual ``TEMPLATE_GEN_CVE_DAYS``."""
+    kept has none and holds nothing beyond the usual ``TEMPLATE_GEN_CVE_DAYS``. ``rows``: the CVE's drafts, newest first, when the caller has them."""
     from cveFeed.models import GeneratedTemplate
-    refused = (GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_INVALID, validation_reason=FIXTURE_UNKNOWN_REASON)
-               .exclude(input_hash='').order_by('-created_at', '-id').values_list('input_hash', 'created_at').first())
+    if rows is not None:
+        refused = next(((r['input_hash'], r['created_at']) for r in rows if r['input_hash'] and r['status'] == GeneratedTemplate.STATUS_INVALID
+                        and r['validation_reason'] == FIXTURE_UNKNOWN_REASON), None)
+    else:
+        refused = (GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_INVALID, validation_reason=FIXTURE_UNKNOWN_REASON)
+                   .exclude(input_hash='').order_by('-created_at', '-id').values_list('input_hash', 'created_at').first())
     if refused is None or refused[0] != (input_hash or draft_input_hash(cve)):
         return ''
     return (f'the AI check drafted for {cve.cve_id} on {refused[1]:%Y-%m-%d} was refused because the CVE data does not say what an affected '
@@ -1675,25 +1741,22 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
     else:
         if not ai:
             return {"source": "none", "template": "", "results": [], "reason": reason or "no AI provider configured"}
-        local = not_remote_reason(cve)
-        if local:  # a draft could only be refused at its fixture: the CVE data cannot say what an affected host shows from outside
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {local}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": local, "not_remote": True}
-        banner = banner_only_reason(cve)
-        if banner:  # a version read is all the record names: a draft would be refused at its fixture the same way
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {banner}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": banner, "banner_only": True}
-        undecided = undecided_reason(cve)
-        if undecided:  # no record yet, or it names nothing a template can be tested on: a later pass asks once the record says so
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {undecided}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": undecided, "undecided": True}
+        from cveFeed import check_outcome
+        outcome = check_outcome.of(cve, (safe_path, reason), ai=ai)
+
+        def none(why, **more):  # every way out names what becomes of the check, and says it once (``check_outcome.say``)
+            check_outcome.say(cve, outcome, project)
+            return {"source": "none", "template": "", "results": [], "reason": why, "outcome": outcome, **more}
+        for key, why in (('not_remote', not_remote_reason(cve)), ('banner_only', banner_only_reason(cve)), ('undecided', undecided_reason(cve))):
+            if why:  # a draft could only be refused at its fixture: the CVE data does not say what an affected host shows from outside
+                return none(why, **{key: True})
+        if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS):
+            return none(outcome['reason'] or outcome['text'])  # no model is asked for a check that nothing may validate, or that cannot exist
         try:
             job = generate_template(cve, project=project, candidate_only=True)
         except (TemplateBudgetExceeded, ScannerUnavailable) as exc:
-            reason = str(exc) if isinstance(exc, TemplateBudgetExceeded) else f'no scanner could check it now ({exc.kind})'
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {reason}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": reason}
-        return {"source": "candidate", "template": "", "results": [], "job": job.pk,
+            return none(str(exc) if isinstance(exc, TemplateBudgetExceeded) else f'no scanner could check it now ({exc.kind})')
+        return {"source": "candidate", "template": "", "results": [], "job": job.pk, "outcome": outcome,
                 "reason": "an AI draft is being written; it is validated automatically when it lands and is never run on a host until every gate has passed"}
     results = []
     # what a hit of this template shows: the flaw, or the version string only. The template alone says so for the shapes ``template_evidence`` lists; for

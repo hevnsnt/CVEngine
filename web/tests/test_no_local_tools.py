@@ -156,6 +156,7 @@ ALLOWED = {
         'cveFeed/ledger.py',
         'cveFeed/management/commands/backfill_panel_versions.py',  # re-reads stored panel template findings for the version they extracted, runs nothing
         'cveFeed/management/commands/backfill_secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
+        'cveFeed/management/commands/recheck_installed_version_hits.py',  # corrects stored template hits: names nuclei templates in its docstring, runs nothing
         'cveFeed/management/commands/recheck_template_hits.py',  # re-reads stored template hits: names the nuclei-cve finding source and the stored nuclei_template step, runs nothing
         'cveFeed/management/commands/seed_scale_fixture.py',  # scale fixture: names the ledger services 'nuclei' as stored data values (synthetic rows for scripts/scale), runs nothing
         'cveFeed/match_policy.py',  # 1.3.2 version-only heat cap (develop): names the confirming tools, runs nothing

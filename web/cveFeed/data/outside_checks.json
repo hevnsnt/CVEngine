@@ -1,0 +1,168 @@
+{
+  "about": "The checks from outside that ship with a release, one entry per CVE of an internet-facing product on the CISA KEV list (cveFeed.outside_checks, docs/CHECK-BANK.md). reads: how a build is read, by a version source or probe that already exists. products: what every CVE of a product shares. checks: per CVE, what can rule it out, what can prove it, or why nothing outside can.",
+  "reads": {
+    "tomcat-build": {"label": "the version Tomcat prints under its own error page or in its release notes", "sources": ["error-page", "tomcat-release-notes"]},
+    "httpd-build": {"label": "the version Apache states in its Server header, error page or status report", "sources": ["headers-root", "error-page", "apache-server-status"]},
+    "confluence-build": {"label": "the version in Confluence's application links manifest", "sources": ["atlassian-applinks"]},
+    "exchange-build": {"label": "the full build in the manifest of the Exchange export tool", "sources": ["exchange-owa"]},
+    "netscaler-build": {"label": "the build time inside a static language file of the NetScaler sign-in page", "sources": ["netscaler-gzip", "netscaler-vhash"]},
+    "panos-build": {"label": "the build date of the static files of a GlobalProtect portal", "sources": ["panos-globalprotect"]},
+    "openssh-banner": {"label": "the OpenSSH banner, with the distribution it names", "sources": ["nmap-version-all"]},
+    "nginx-build": {"label": "the version nginx states in its Server header or error page", "sources": ["headers-root", "error-page"]},
+    "windows-release": {"label": "the Windows release the server states when it asks for a sign-in", "sources": ["vsrc:ntlm"]}
+  },
+  "products": {
+    "bigip": {
+      "label": "BIG-IP", "read": "",
+      "no_build": "A BIG-IP states its version only after sign-in, and no public table maps its static files to a build.",
+      "on_host": {"command": "tmsh show sys version", "text": "On the BIG-IP, compare Version, Build and Edition with the fixed release in the F5 advisory. An engineering hotfix shows in Edition."}
+    },
+    "tomcat": {
+      "label": "Apache Tomcat", "read": "tomcat-build",
+      "on_host": {"command": "$CATALINA_HOME/bin/version.sh", "text": "On the host, compare Server number with the fixed release. For a distribution's package, compare the package build with the distribution's advisory."}
+    },
+    "httpd": {
+      "label": "Apache HTTP Server", "read": "httpd-build",
+      "on_host": {"command": "httpd -v || apache2 -v", "text": "On the host, compare the version with the fixed release. For a distribution's package, compare the package build with the distribution's advisory."}
+    },
+    "confluence": {
+      "label": "Confluence", "read": "confluence-build",
+      "on_host": {"command": "curl -s http://127.0.0.1:8090/rest/applinks/1.0/manifest", "text": "On the host, read version in the manifest (use the port Confluence listens on) and compare it with the fixed release."}
+    },
+    "dotnet": {
+      "label": ".NET Framework", "read": "",
+      "no_build": "A web server states at most the .NET Framework line (4.8), never the update installed on it.",
+      "on_host": {"command": "Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object -First 5 HotFixID, Description, InstalledOn", "text": "In PowerShell on the host, look for the update the Microsoft advisory names for this .NET Framework line, or a later cumulative one."}
+    },
+    "httpsys": {
+      "label": "Windows HTTP.sys", "read": "windows-release",
+      "on_host": {"command": "ver", "text": "In cmd on the host, compare the whole Windows version with the fixed build in the Microsoft advisory. Its last number is the update level."}
+    },
+    "openssh": {
+      "label": "OpenSSH", "read": "openssh-banner",
+      "on_host": {"command": "ldd /usr/sbin/sshd; ssh -V", "text": "On the host, a library path that holds musl means the flaw can apply. Then compare the OpenSSH package with the fixed one of the distribution."}
+    },
+    "nginx": {
+      "label": "nginx", "read": "nginx-build",
+      "on_host": {"command": "nginx -V", "text": "On the host, compare the version with the fixed release, and see in nginx -T whether HTTP/2 is on."}
+    },
+    "exchange": {
+      "label": "Microsoft Exchange Server", "read": "exchange-build",
+      "on_host": {"command": "Get-Command ExSetup.exe | ForEach-Object {$_.FileVersionInfo}", "text": "In the Exchange Management Shell, compare the build with the fixed one for this cumulative update in the Microsoft advisory."}
+    },
+    "netscaler": {
+      "label": "NetScaler ADC and Gateway", "read": "netscaler-build",
+      "on_host": {"command": "show ns version", "text": "On the NetScaler command line, compare the build with the fixed one for this release line in the Citrix bulletin."}
+    },
+    "panos": {
+      "label": "PAN-OS", "read": "panos-build",
+      "on_host": {"command": "show system info", "text": "On the firewall, compare sw-version with the fixed release in the Palo Alto Networks advisory."}
+    },
+    "fortios": {
+      "label": "FortiOS", "read": "",
+      "no_build": "A FortiGate shows at most that it runs a release before 7.2.6 or 7.4.2, never which one.",
+      "on_host": {"command": "get system status", "text": "On the FortiGate, compare Version with the fixed release in the Fortinet advisory."}
+    },
+    "fortiweb": {
+      "label": "FortiWeb", "read": "",
+      "no_build": "A FortiWeb states its version only after sign-in.",
+      "on_host": {"command": "get system status", "text": "On the FortiWeb, compare Version with the fixed release in the Fortinet advisory."}
+    },
+    "connect-secure": {
+      "label": "Ivanti Connect Secure", "read": "",
+      "no_build": "The static files name the release (9.1R11) and never the service release (9.1R11.4) that carries the fix.",
+      "on_host": {"command": "", "text": "In the admin console, open Maintenance, System, Platform and compare the version with the fixed one in the Ivanti advisory."}
+    },
+    "vcenter": {
+      "label": "VMware vCenter Server", "read": "",
+      "no_build": "vCenter states its build only in the answer to a SOAP POST, which a read-only check does not send.",
+      "on_host": {"command": "vpxd -v", "text": "In the shell of the vCenter appliance, compare the build number with the fixed one in the VMware advisory."}
+    }
+  },
+  "checks": [
+    {"cve": "CVE-2020-5902", "product": "bigip", "template": "cve-2020-5902-bank", "why": "Its installed check also sends POST requests that run commands."},
+    {"cve": "CVE-2021-22986", "product": "bigip", "why": "Only a POST to the management API that signs in without a password shows the flaw."},
+    {"cve": "CVE-2021-22991", "product": "bigip", "why": "Only a request that overflows a buffer in the traffic process shows the flaw, and it can restart the device."},
+    {"cve": "CVE-2022-1388", "product": "bigip", "why": "Only a POST that runs a command through the management API shows the flaw."},
+    {"cve": "CVE-2023-46747", "product": "bigip", "why": "Only a smuggled request that creates an administrator shows the flaw."},
+    {"cve": "CVE-2023-46748", "product": "bigip", "why": "The flaw is reached only after sign-in."},
+    {"cve": "CVE-2025-53521", "product": "bigip", "why": "Only a request that overflows a buffer in the access policy process shows the flaw, and it can restart it."},
+    {"cve": "CVE-2026-41225", "product": "bigip", "why": "The flaw is reached only after sign-in to the management API."},
+    {"cve": "CVE-2026-94127", "product": "bigip", "why": "Only a request that overflows a buffer in the access policy process shows the flaw, and it can restart it."},
+    {"cve": "CVE-2026-145717", "product": "bigip", "why": "Only a request that injects code into the access policy process shows the flaw."},
+
+    {"cve": "CVE-2016-8735", "product": "tomcat", "why": "Only a serialized object sent to the JMX port shows the flaw, and it runs code.", "fixed": {"6.0": "6.0.48", "7.0": "7.0.73", "8.0": "8.0.39", "8.5": "8.5.7"}, "fixtures": {"vulnerable": "8.0.38", "fixed": "8.0.39"}},
+    {"cve": "CVE-2017-12615", "product": "tomcat", "why": "Only a PUT that uploads a file shows the flaw.", "fixed": {"7.0": "7.0.81"}, "fixtures": {"vulnerable": "7.0.79", "fixed": "7.0.81"}},
+    {"cve": "CVE-2017-12617", "product": "tomcat", "why": "Only a PUT that uploads a file shows the flaw.", "fixed": {"7.0": "7.0.82", "8.0": "8.0.47", "8.5": "8.5.23", "9.0": "9.0.1"}, "fixtures": {"vulnerable": "8.5.22", "fixed": "8.5.23"}},
+    {"cve": "CVE-2020-1938", "product": "tomcat", "why": "Only a request over the AJP port that reads a file of the application shows the flaw, and a network check may read a banner only.", "fixed": {"7.0": "7.0.100", "8.5": "8.5.51", "9.0": "9.0.31"}, "fixtures": {"vulnerable": "9.0.30", "fixed": "9.0.31"}},
+    {"cve": "CVE-2023-45648", "product": "tomcat", "why": "Only a malformed trailer that splits one request into two shows the flaw, and it can reach another visitor's request.", "fixed": {"8.5": "8.5.94", "9.0": "9.0.81", "10.1": "10.1.14"}, "fixtures": {"vulnerable": "9.0.80", "fixed": "9.0.81"}},
+    {"cve": "CVE-2025-24813", "product": "tomcat", "why": "Only a partial PUT that writes a session file shows the flaw.", "fixed": {"9.0": "9.0.99", "10.1": "10.1.35", "11.0": "11.0.3"}, "fixtures": {"vulnerable": "10.1.34", "fixed": "10.1.35"}},
+    {"cve": "CVE-2026-34486", "product": "tomcat", "why": "Only a serialized object sent to the cluster port shows the flaw, and it runs code.", "only": ["9.0.116", "10.1.53", "11.0.20"], "fixtures": {"vulnerable": "10.1.53", "fixed": "10.1.54"}},
+
+    {"cve": "CVE-2019-0211", "product": "httpd", "why": "The flaw is reached by code that already runs on the host.", "fixed": {"2.4": "2.4.39"}, "fixtures": {"vulnerable": "2.4.38", "fixed": "2.4.39"}},
+    {"cve": "CVE-2021-41773", "product": "httpd", "template": "cve-2021-41773-bank", "why": "Its installed check also sends a POST that runs a command.", "only": ["2.4.49"], "fixtures": {"vulnerable": "2.4.49", "fixed": "2.4.51"}},
+    {"cve": "CVE-2021-42013", "product": "httpd", "template": "cve-2021-42013-bank", "why": "Its installed check also sends a POST that runs a command.", "only": ["2.4.49", "2.4.50"], "fixtures": {"vulnerable": "2.4.50", "fixed": "2.4.51"}},
+    {"cve": "CVE-2021-40438", "product": "httpd", "why": "Only a request that makes the server send a request to another host shows the flaw.", "fixed": {"2.4": "2.4.49"}, "fixtures": {"vulnerable": "2.4.48", "fixed": "2.4.49"}},
+    {"cve": "CVE-2024-38474", "product": "httpd", "why": "The flaw depends on the rewrite rules of the site, which no answer shows.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
+    {"cve": "CVE-2024-38475", "product": "httpd", "why": "The flaw depends on the rewrite rules of the site. The installed check knows the rules of one appliance only.", "fixed": {"2.4": "2.4.60"}, "fixtures": {"vulnerable": "2.4.59", "fixed": "2.4.60"}},
+
+    {"cve": "CVE-2019-3396", "product": "confluence", "why": "Only a POST that renders a macro shows the flaw.", "fixed": {"6.6": "6.6.12", "6.12": "6.12.3", "6.13": "6.13.3", "6.14": "6.14.2"}, "fixtures": {"vulnerable": "6.14.1", "fixed": "6.14.2"}},
+    {"cve": "CVE-2019-3398", "product": "confluence", "why": "Only an upload after sign-in shows the flaw.", "fixed": {"6.6": "6.6.13", "6.12": "6.12.4", "6.13": "6.13.4", "6.14": "6.14.3", "6.15": "6.15.2"}, "fixtures": {"vulnerable": "6.15.1", "fixed": "6.15.2"}},
+    {"cve": "CVE-2021-26084", "product": "confluence", "why": "Only a POST whose expression the server runs shows the flaw.", "fixed": {"6.13": "6.13.23", "7.4": "7.4.11", "7.11": "7.11.6", "7.12": "7.12.5"}, "fixtures": {"vulnerable": "7.12.4", "fixed": "7.12.5"}},
+    {"cve": "CVE-2026-21589", "product": "confluence", "installed": true, "why": "The installed read-only check asks for a protected file.", "fixed": {"9.2": "9.2.26", "10.2": "10.2.19"}, "fixtures": {"vulnerable": "10.2.18", "fixed": "10.2.19"}},
+    {"cve": "CVE-2021-26085", "product": "confluence", "installed": true, "why": "The installed read-only check asks for a protected file.", "fixed": {"7.4": "7.4.10", "7.12": "7.12.3"}, "fixtures": {"vulnerable": "7.12.2", "fixed": "7.12.3"}},
+    {"cve": "CVE-2022-26134", "product": "confluence", "why": "Only an expression in the address that the server runs shows the flaw, and running it is not a read.", "fixed": {"7.4": "7.4.17", "7.13": "7.13.7", "7.14": "7.14.3", "7.15": "7.15.2", "7.16": "7.16.4", "7.17": "7.17.4", "7.18": "7.18.1"}, "fixtures": {"vulnerable": "7.18.0", "fixed": "7.18.1"}},
+    {"cve": "CVE-2022-26138", "product": "confluence", "read": "", "no_build": "The flaw is in the Questions for Confluence app, and Confluence does not state the version of an app without sign-in.", "why": "Only a sign-in with the app's built-in password shows the flaw, and a check never signs in.", "on_host": {"command": "", "text": "In Confluence administration, look for a user named disabledsystemuser and for the version of the Questions for Confluence app."}},
+    {"cve": "CVE-2023-22515", "product": "confluence", "why": "Every public check first changes the setup state of the server.", "fixed": {"8.3": "8.3.3", "8.4": "8.4.3", "8.5": "8.5.2"}, "fixtures": {"vulnerable": "8.5.1", "fixed": "8.5.2"}},
+    {"cve": "CVE-2023-22518", "product": "confluence", "why": "Only an upload that can replace all content shows the flaw.", "fixed": {"7.19": "7.19.16", "8.3": "8.3.4", "8.4": "8.4.4", "8.5": "8.5.3", "8.6": "8.6.1"}, "fixtures": {"vulnerable": "8.5.2", "fixed": "8.5.3"}},
+    {"cve": "CVE-2023-22527", "product": "confluence", "why": "Only a POST whose template the server runs shows the flaw.", "fixed": {"8.5": "8.5.4"}, "fixtures": {"vulnerable": "8.5.3", "fixed": "8.5.4"}},
+
+    {"cve": "CVE-2017-8759", "product": "dotnet", "why": "The flaw is reached when the host opens a document, not by a request to it."},
+    {"cve": "CVE-2020-0646", "product": "dotnet", "why": "Only a workflow that the server compiles and runs shows the flaw."},
+    {"cve": "CVE-2020-1147", "product": "dotnet", "why": "Only XML that makes the server build an object and run code shows the flaw."},
+    {"cve": "CVE-2023-38180", "product": "dotnet", "why": "Only a flood that stops the server shows the flaw."},
+    {"cve": "CVE-2024-29059", "product": "dotnet", "why": "The published request tells the server to treat a GET as a POST, which a read-only check never does."},
+    {"cve": "CVE-2026-142748", "product": "dotnet", "why": "Only code that the server compiles shows the flaw."},
+
+    {"cve": "CVE-2015-1635", "product": "httpsys", "installed": true, "why": "The installed read-only check sends one Range header and reads the answer."},
+    {"cve": "CVE-2026-145705", "product": "httpsys", "why": "Only a request that returns memory of the server shows the flaw, and it can stop Windows."},
+    {"cve": "CVE-2026-105519", "product": "httpsys", "label": "Microsoft IIS", "why": "Only a request that opens a page the site protects shows the flaw, and which page that is differs per site."},
+    {"cve": "CVE-2017-7269", "product": "httpsys", "label": "Microsoft IIS", "why": "Only a header that overflows a buffer shows the flaw. The installed check shows IIS 6.0 with WebDAV on, not whether the update is missing."},
+    {"cve": "CVE-2021-31166", "product": "httpsys", "why": "Only a header that crashes Windows shows the flaw."},
+
+    {"cve": "CVE-2026-123158", "product": "openssh", "why": "Only a sign-in with a long password shows the flaw, and a check never signs in.", "fixed": {"10.6": "10.6p2"}, "not_on": ["ubuntu", "debian", "rhel", "centos", "rocky", "alma", "amzn", "suse", "freebsd"], "not_on_why": "The flaw needs an OpenSSH built with musl", "fixtures": {"vulnerable": "9.9p2", "fixed": "10.6p2"}},
+
+    {"cve": "CVE-2023-44487", "product": "nginx", "why": "Only a flood of canceled requests shows the flaw, which is a denial of service.", "fixtures": null},
+
+    {"cve": "CVE-2021-26855", "product": "exchange", "why": "Only a forged cookie that makes the server send a request shows the flaw.", "fixed": {"15.0.1497": "15.0.1497.12", "15.1.2106": "15.1.2106.13", "15.1.2176": "15.1.2176.9", "15.2.721": "15.2.721.13", "15.2.792": "15.2.792.10"}, "fixtures": {"vulnerable": "15.2.792.3", "fixed": "15.2.792.10"}},
+    {"cve": "CVE-2021-33766", "product": "exchange", "why": "Only a forged sign-in cookie shows the flaw.", "fixed": {"15.0.1497": "15.0.1497.15", "15.1.2176": "15.1.2176.12", "15.1.2242": "15.1.2242.8", "15.2.792": "15.2.792.13", "15.2.858": "15.2.858.10"}, "fixtures": {"vulnerable": "15.2.858.5", "fixed": "15.2.858.10"}},
+    {"cve": "CVE-2021-34473", "product": "exchange", "installed": true, "why": "The installed read-only check asks for one path behind the sign-in.", "fixed": {"15.0.1497": "15.0.1497.15", "15.1.2176": "15.1.2176.12", "15.1.2242": "15.1.2242.8", "15.2.792": "15.2.792.13", "15.2.858": "15.2.858.10"}, "fixtures": {"vulnerable": "15.2.858.5", "fixed": "15.2.858.10"}},
+
+    {"cve": "CVE-2020-8193", "product": "netscaler", "why": "Only a POST that opens an administrator session shows the flaw.", "fixed": {"10.5": "10.5-70.18", "11.1": "11.1-64.14", "12.0": "12.0-63.21", "12.1": "12.1-57.18", "13.0": "13.0-58.30"}, "fixtures": {"vulnerable": "13.0-52.24", "fixed": "13.0-58.30"}},
+    {"cve": "CVE-2023-3519", "product": "netscaler", "why": "Only a request that overflows a buffer shows the flaw, and it can restart the device.", "fixed": {"13.0": "13.0-91.13", "13.1": "13.1-49.13", "13.1-37": "13.1-37.159", "12.1-55": "12.1-55.297"}, "fixtures": {"vulnerable": "13.1-48.47", "fixed": "13.1-49.13"}},
+    {"cve": "CVE-2023-4966", "product": "netscaler", "why": "Only a request that returns memory with other people's sessions shows the flaw.", "fixed": {"13.0": "13.0-92.19", "13.1": "13.1-49.15", "14.1": "14.1-8.50", "13.1-37": "13.1-37.164", "12.1-55": "12.1-55.300"}, "fixtures": {"vulnerable": "13.1-49.13", "fixed": "13.1-49.15"}},
+    {"cve": "CVE-2023-6549", "product": "netscaler", "why": "Only a request that reads past a buffer shows the flaw, and it can restart the device.", "fixed": {"13.0": "13.0-92.21", "13.1": "13.1-51.15", "14.1": "14.1-12.35", "13.1-37": "13.1-37.176", "12.1-55": "12.1-55.302"}, "fixtures": {"vulnerable": "13.1-50.23", "fixed": "13.1-51.15"}},
+    {"cve": "CVE-2025-5777", "product": "netscaler", "why": "Only a POST that returns memory with other people's sessions shows the flaw.", "fixed": {"13.1": "13.1-58.32", "14.1": "14.1-43.56", "13.1-37": "13.1-37.235", "12.1-55": "12.1-55.328"}, "fixtures": {"vulnerable": "13.1-58.21", "fixed": "13.1-58.32"}},
+    {"cve": "CVE-2026-3055", "product": "netscaler", "read": "", "no_build": "The public table of NetScaler builds ends before the fixed ones, so no answer names them yet.", "why": "Only a sign-in request that returns memory shows the flaw.", "fixed": {"13.1": "13.1-62.23", "14.1": "14.1-66.59", "13.1-37": "13.1-37.262"}},
+    {"cve": "CVE-2026-19490", "product": "netscaler", "read": "", "no_build": "The public table of NetScaler builds ends before the fixed ones, so no answer names them yet.", "why": "Only POST requests with a forged sign-in assertion show the flaw."},
+
+    {"cve": "CVE-2024-3400", "product": "panos", "why": "Only a request that writes a file on the firewall shows the flaw.", "fixed": {"10.2": "10.2.9-h1", "11.0": "11.0.4-h1", "11.1": "11.1.2-h3", "10.2.0": "10.2.0-h3", "10.2.1": "10.2.1-h2", "10.2.2": "10.2.2-h5", "10.2.3": "10.2.3-h13", "10.2.4": "10.2.4-h16", "10.2.5": "10.2.5-h6", "10.2.6": "10.2.6-h3", "10.2.7": "10.2.7-h8", "10.2.8": "10.2.8-h3", "11.0.0": "11.0.0-h3", "11.0.1": "11.0.1-h4", "11.0.2": "11.0.2-h4", "11.0.3": "11.0.3-h10", "11.1.0": "11.1.0-h3", "11.1.1": "11.1.1-h1"}, "fixtures": {"vulnerable": "2024-02-23", "fixed": "2024-04-16"}},
+    {"cve": "CVE-2024-0012", "product": "panos", "read": "", "no_build": "The public table of PAN-OS build dates ends in April 2024, before the fix.", "why": "The published request carries a header that switches the sign-in check off, which a check never sends.", "fixed": {"10.2": "10.2.12-h2", "11.0": "11.0.6-h1", "11.1": "11.1.5-h1", "11.2": "11.2.4-h1"}},
+    {"cve": "CVE-2024-9474", "product": "panos", "read": "", "no_build": "The public table of PAN-OS build dates ends in April 2024, before the fix.", "why": "Only a command that an administrator session runs shows the flaw.", "fixed": {"10.2": "10.2.12-h2", "11.0": "11.0.6-h1", "11.1": "11.1.5-h1", "11.2": "11.2.4-h1"}},
+    {"cve": "CVE-2026-0257", "product": "panos", "read": "", "no_build": "The public table of PAN-OS build dates ends in April 2024, before the fix.", "why": "Only a forged sign-in cookie shows the flaw.", "fixed": {"10.2": "10.2.18-h6", "11.1": "11.1.15", "11.2": "11.2.12", "12.1": "12.1.7"}},
+
+    {"cve": "CVE-2022-40684", "product": "fortios", "why": "The published request pretends to come from the device itself, which a check never does.", "fixed": {"7.0": "7.0.7", "7.2": "7.2.2"}},
+    {"cve": "CVE-2022-42475", "product": "fortios", "why": "Only a request that overflows a buffer shows the flaw, and it can crash the VPN service.", "fixed": {"6.0": "6.0.16", "6.2": "6.2.12", "6.4": "6.4.11", "7.0": "7.0.9", "7.2": "7.2.3"}},
+    {"cve": "CVE-2024-55591", "product": "fortios", "template": "cve-2024-55591-bank", "why": "Its installed check is a script of two requests.", "fixed": {"7.0": "7.0.17"}},
+    {"cve": "CVE-2025-25257", "product": "fortiweb", "why": "Only a database command inside a sign-in header shows the flaw.", "fixed": {"7.0": "7.0.11", "7.2": "7.2.11", "7.4": "7.4.8", "7.6": "7.6.4"}},
+    {"cve": "CVE-2025-64446", "product": "fortiweb", "template": "cve-2025-64446-bank", "why": "Its installed check creates an administrator.", "fixed": {"7.0": "7.0.12", "7.2": "7.2.12", "7.4": "7.4.10", "7.6": "7.6.5", "8.0": "8.0.2"}},
+
+    {"cve": "CVE-2024-21887", "product": "connect-secure", "why": "Only a request that runs a command shows the flaw."},
+    {"cve": "CVE-2024-21893", "product": "connect-secure", "why": "Only a POST that makes the device send a request shows the flaw."},
+    {"cve": "CVE-2026-104935", "product": "connect-secure", "why": "The published request carries a header that points it at an internal page, which a check never sends."},
+
+    {"cve": "CVE-2021-21973", "product": "vcenter", "why": "Only a POST that makes the server send a request shows the flaw."},
+    {"cve": "CVE-2021-22017", "product": "vcenter", "why": "Only a POST that reaches an internal service past the proxy shows the flaw."},
+    {"cve": "CVE-2023-34048", "product": "vcenter", "why": "Only a DCERPC message that writes past a buffer shows the flaw, and it can crash the service."}
+  ]
+}

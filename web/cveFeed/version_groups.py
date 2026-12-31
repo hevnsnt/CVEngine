@@ -134,10 +134,10 @@ def build(rows, site_of=None):
 
 
 def sort_key(item):
-    """The order of a list of groups on its own (the grouped CVE match list): hottest, then most severe, then the most CVEs, then the
+    """The order of a list of groups on its own (the grouped CVE match list): proven, then known exploited and undecided, then hottest, then most severe, then the most CVEs, then the
     most findings; ties by the smallest member id, so a page never reorders between two requests. Use with ``reverse=False``."""
     members = item['members']
-    return (-max(m.get('heat_rank') or 0 for m in members), -max(m.get('sev') or 0 for m in members),
+    return (-max(m.get('proven') or 0 for m in members), -max(m.get('heat_rank') or 0 for m in members), -max(m.get('sev') or 0 for m in members),
             -len({m.get('cve_entry_id') for m in members}), -len(members), min(m['id'] for m in members))
 
 

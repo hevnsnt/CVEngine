@@ -2303,7 +2303,14 @@ function findingPage(mount, cfg) {
   const pane = el("section", "split-pane card");
   pane.setAttribute("aria-live", "polite");
   split.append(side, pane);
-  mount.append(split);
+  // what waits in this project for the person-only setting (cveFeed.check_outcome.waiting): one line for the list, never one per CVE
+  const checksWaiting = el("p", "note checks-waiting");
+  checksWaiting.hidden = true;
+  const paintChecksWaiting = (w) => {
+    checksWaiting.hidden = !(w && w.text);
+    checksWaiting.textContent = (w && w.text) || "";
+  };
+  mount.append(checksWaiting, split);
   const rows = el("div", "host-rows");
   // Bulk status change for CVE matches, scanner findings and hygiene findings through one server route
   // (POST findings/status, up to 200 items per request, per-item results). A server without that route still handles CVE
@@ -2537,6 +2544,7 @@ function findingPage(mount, cfg) {
     onLoaded: (data, reset, quiet) => {
       countLine.textContent = `${data.count} ${data.count === 1 ? cfg.noun : cfg.plural}`;
       lh.refresh();
+      if (data && "checks_waiting" in data) paintChecksWaiting(data.checks_waiting);
       if (cfg.onLoaded) cfg.onLoaded(data, reset, quiet);
     },
     prepare: async (items) => {
