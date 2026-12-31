@@ -2,7 +2,8 @@ name: "Code Quality"
 
 on:
   push:
-    branches: [ master, 1.4-develop ]
+    # develop too: a pull request is compared with the last analysis of its base branch, so without this run every alert since then counts as new
+    branches: [ master, develop, 1.4-develop ]
   pull_request:
     branches: [ master, develop, 1.4-develop ]
     # documentation and tests hold no code to analyse

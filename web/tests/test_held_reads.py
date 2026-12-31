@@ -147,7 +147,10 @@ class ClassTests(SimpleTestCase):
                            (get + '    body: a\n', 'a body'), (get + '    headers: {Referer: "<?php x ?>"}\n', 'a header'), (get + '    headers: {User-Agent: "${jndi:x}"}\n', 'a header'),
                            (raw % '        Cookie: a=b\n', 'a cookie'), (raw % '        X-Own: 1\n', 'a header'), (raw % '\n        a=b\n', 'a body')):
             self.assertEqual(asks(path, text), what, text)
-            self.assertEqual(asks('http/technologies/x.yaml', text), '')
+            for folder in ('technologies', 'exposed-panels', 'exposures'):
+                self.assertEqual(asks(f'http/{folder}/x.yaml', text), '')
+            for folder in ('token-spray', 'osint'):  # they send a key or a name to another company, not to the host
+                self.assertEqual(asks(f'http/{folder}/x.yaml', text), what)
 
     def test_one_that_was_not_read_is_held_and_says_so(self):
         waiting = held_templates._unread()['templates']

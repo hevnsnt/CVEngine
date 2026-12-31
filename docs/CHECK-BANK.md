@@ -154,7 +154,7 @@ template that changes something on a host, may change something, or was not judg
 * the installed templates in the table below, and any written check that sends the same request;
 * every installed template that can do more than read and was not judged yet;
 * every installed template that names only reads, sends a query, a body, a cookie or a header of its own, and was not read yet. The folders that look for a page or a
-  product (`http/technologies`, `http/exposed-panels`, `http/exposures`, `http/osint`, `http/token-spray`) are left out of this.
+  product (`http/technologies`, `http/exposed-panels`, `http/exposures`) are left out of this.
 
 The same behavior gets the same verdict: a template that opens a signed-in session, or that makes a server write its memory to a file, is held.
 
@@ -162,8 +162,7 @@ The same behavior gets the same verdict: a template that opens a signed-in sessi
 still has to pass its gates, and an installed template still has to pass the template policy. While a check is held, the finding says so and says what the check
 would do, or that it was not judged yet. The finding stays undecided: a held check rules nothing out and proves nothing.
 
-**Who judged them.** The build of this release did, with an AI model that read the requests of each template. For 891 templates of medium
-and low severity it read the title, every request and what the answer is checked for, but not always the whole description. No person reviewed the verdicts, and none was
+**Who judged them.** The build of this release did, with an AI model that read the text of each template. No person reviewed the verdicts, and none was
 tested against a real product. They are in
 `web/cveFeed/data/template_judgments.json`, each with one sentence of why and the SHA-256 of the text that was judged. When a new release changes the text of a
 template, its verdict no longer counts. In nuclei-templates v10.5.4:
@@ -171,14 +170,14 @@ template, its verdict no longer counts. In nuclei-templates v10.5.4:
 | Verdict | Templates | Runs by itself |
 | --- | --- | --- |
 | Changes something, or can crash the service | 229 | No |
-| Unsure | 254 | No |
-| Changes nothing | 2,588 | Yes |
+| Unsure | 261 | No |
+| Changes nothing | 2,599 | Yes |
 | Not judged yet, and can do more than read | 4,658 | No |
-| Not judged yet: names only reads, but sends something of its own | 177 | No |
-| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,728 | Yes |
+| Not judged yet: names only reads, but sends something of its own | 465 | No |
+| Not read: it names only GET and HEAD requests, DNS questions or TLS handshakes, or is on the scanner's own list for ports that are not web | 6,422 | Yes |
 
-The last row is a rule about methods, not a verdict. A GET request can change something too. 417 of these 6,728 send a query, a cookie or a header of their own and are in
-the folders that look for a page or a product. The others send a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
+The last row is a rule about methods, not a verdict. A GET request can change something too. 111 of these 6,422 send a query or a header of their own and are in
+the folders that look for a page or a product. Their requests were read, not their whole text: they open sign-in pages, version pages and files. The others send a plain address. One that looks harmless and is not may remain. Of the templates that are not judged
 yet, 2,639 are web templates that send another method. Most of the others
 (files, cloud, code, workflows) run in no pass anyway. All templates in the `http` folder that send another method and are for a known exploited CVE
 were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run at all.
@@ -202,6 +201,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2015-1503 | It calls the page that packs style files, which may keep the packed copy. Not certain, so it is held. |
 | CVE-2015-3306 | It copies a file into the web folder. |
 | CVE-2015-4694 | It calls the download of a packed file, which may delete the file once it is sent. Not certain, so it is held. |
+| CVE-2015-5471 | It calls the download of a temporary file, which may delete the file once it is sent. Not certain, so it is held. |
 | CVE-2015-8562 | It has the site store a crafted session, which runs code when it is read. Not certain, so it is held. |
 | CVE-2015-9415 | It has the site fetch a picture and keep it in its cache folder. |
 | CVE-2016-1000154 | It calls the page that deletes a plugin. Not certain, so it is held. |
@@ -362,6 +362,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2021-43421 | It creates a file on the server. |
 | CVE-2021-44139 | It registers a made-up machine with the server. |
 | CVE-2021-44528 | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
+| CVE-2021-46379 | It calls a form of the router that also picks which radio the settings pages work on. Not certain, so it is held. |
 | CVE-2022-0271 | It marks a made-up notice of a plugin as read, which the site may store. Not certain, so it is held. |
 | CVE-2022-0412 | It calls the function that removes a product from a wish list. Not certain, so it is held. |
 | CVE-2022-0434 | It calls the counter of page views. Not certain, so it is held. |
@@ -388,6 +389,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2022-25149 | It adds a visit to the statistics of the site. |
 | CVE-2022-25226 | It opens a session on an affected server without a sign-in. Not certain, so it is held. |
 | CVE-2022-25369 | It creates an administrator account. |
+| CVE-2022-2552 | It opens the first step of the installer of a site copy, which can write files of its own. Not certain, so it is held. |
 | CVE-2022-26138 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2022-26352 | It uploads a JSP file to the server. |
 | CVE-2022-27593 | It asks the storage server to combine files, which may write one. Not certain, so it is held. |
@@ -480,6 +482,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2024-5276 | It adds an administrator to the database. |
 | CVE-2024-53704 | It takes over the session of a user who is signed in. Not certain, so it is held. |
 | CVE-2024-55956 | It uploads files that the server runs by itself. |
+| CVE-2024-57241 | It calls a download counter, which may store a row for the link it is given. Not certain, so it is held. |
 | CVE-2024-5910 | It resets the administrator password of an affected server. |
 | CVE-2024-6205 | It calls the page that takes the result of a payment. Not certain, so it is held. |
 | CVE-2024-6265 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
@@ -614,12 +617,14 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | aem-cached-pages | It empties the page cache of the site. |
 | akamai-s3-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | arcade-php-sqli | It calls the page that stores a comment on a score. Not certain, so it is held. |
+| aspnuke-openredirect | It follows a stored link by its number, which may count the click. Not certain, so it is held. |
 | cache-poisoning-fuzz | It can leave answers in a cache under addresses of its own. Not certain, so it is held. |
 | cache-poisoning-xss | It can leave an answer with a script in a cache under an address of its own. Not certain, so it is held. |
 | cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | cacti-weathermap-file-write | It writes a configuration file into the plugin folder. |
 | cdn-cache-poisoning | It can leave an answer in a cache under an address of its own. Not certain, so it is held. |
 | chanjet-tplus-unauth-passreset | It calls the function that sets a new password, without a password. Not certain, so it is held. |
+| dedecms-openredirect | It calls a download counter, which may store a row for the link it is given. Not certain, so it is held. |
 | dedecms-rce | It leaves a cache file on the server that runs the command it is sent. |
 | dify-ssrf-remote-upload | It has the server fetch a file and keep it. |
 | duomicms-sql-injection | It calls the page that adds a favorite, which may store one. Not certain, so it is held. |
@@ -649,6 +654,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | springboot-actuators-jolokia-xxe | It resets the logging of the application by loading a configuration from an address that does not answer. |
 | springboot-heapdump | It has the server write its whole memory to a file, which stops the server meanwhile. |
 | sslvpn-client-rce | It writes a file into the web folder. |
+| stackhawk-api | It signs in to StackHawk with a key it finds in the page, which opens a session there. Not certain, so it is held. |
 | symfony-conflicting-misconfig | It asks for the front page with a made-up host name, which a cache can keep for other visitors. Not certain, so it is held. |
 | tamronos-user-creation | It creates a user account. |
 | teamcity-guest-login-enabled | It opens a session as the guest user. Not certain, so it is held. |
@@ -677,7 +683,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 handed out. In a pass by tag or severity (light, targeted, weekly, signed in) the Sentinel picks the templates. What it is told depends on its age:
 
 * A Sentinel that knows contract 16 is told which templates that can write may run and which paths to leave out. It builds that set and runs nothing else. The server also
-  names each path to leave out by its SHA-256, for a newer release that moves a template. The Sentinel of today compares paths only, so keep both on one release.
+  names each path to leave out by its SHA-256, so a newer release on the Sentinel that moves a template to another path does not run it.
 * An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
   full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
 
@@ -685,8 +691,8 @@ Web templates each pass selects in nuclei-templates v10.5.4 with the settings as
 
 | Pass | With nothing held | Contract 16 Sentinel | Older Sentinel |
 | --- | --- | --- | --- |
-| Weekly and signed in | 12,248 (543 known exploited) | 8,980 (354) | 6,079 (117) |
-| Targeted, high and critical | 4,724 (503) | 2,342 (324) | 1,401 (101) |
+| Weekly and signed in | 12,248 (543 known exploited) | 8,685 (354) | 6,077 (117) |
+| Targeted, high and critical | 4,724 (503) | 2,341 (324) | 1,401 (101) |
 | Check of one CVE, built-in scanner, known exploited | 544 | 355 | does not apply |
 
 This table counts web templates only. For 36 more known exploited CVEs the release has only a template that speaks another protocol (the `network` and `javascript`

@@ -39,7 +39,7 @@ DATA = Path(__file__).with_name('data')
 CHANGES, SAFE, UNSURE, UNJUDGED, NOT_READ = 'changes', 'does not change', 'unsure', 'unjudged', 'not read'
 UNJUDGED_WHY = 'it can do more than read, and it was not judged yet whether it changes something on the host'
 UNREAD_WHY = 'it sends a query, a cookie or a header of its own, and it was not judged yet whether that changes something on the host'
-DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/', 'http/osint/', 'http/token-spray/')  # they look for a page or a product
+DETECTION = ('http/technologies/', 'http/exposed-panels/', 'http/exposures/')  # they look for a page or a product
 REVIEWED_SINCE = 16  # the Sentinel contract that knows ``template_policy.reviewed``: an older Sentinel would ignore it
 REVIEWED_REV = 'judged-1'
 
@@ -381,16 +381,15 @@ def _reviewed(_owner, _unjudged, _index):
     index, stopped = template_index.load()['templates'], held_paths()
     writing = {_short(path) for path in judgments() if path in index and path not in stopped and state(path)[0] != UNJUDGED and not _reads(path, index[path])}
     reads = [path for path in stopped if _reads(path, index[path])]
-    # by path, and by the start of the sha256 too: in a newer release on the Sentinel the same text can have another path. A Sentinel that compares paths only
-    # finds no template under such a name, so it leaves out what it left out before
+    # by path, and by the start of the sha256 too: in a newer release on the Sentinel the same text can have another path
     return tuple(sorted(writing)), tuple(sorted({*reads, *map(_short, reads)}))
 
 
 def reviewed(read_only):
     """What a Sentinel of contract ``REVIEWED_SINCE`` is told of the judged set (``template_policy.reviewed``): which set it starts from, the writing templates
     it may run (the first 16 characters of the sha256 of each: it runs no other template that can write, a new one of a later release included) and the
-    held templates that look like plain reads, which it leaves out by path. The list also names each of them by the first 16 characters of its sha256, for a
-    Sentinel that compares those too (the contract 16 Sentinel of today compares paths only)."""
+    held templates that look like plain reads, which it leaves out by path and by the first 16 characters of the sha256
+    (``template_index.reviewed_allows`` of the library compares both)."""
     from cvengine_scanner import template_index
     writing, leave_out = _reviewed(outside_checks.owner_allows(), outside_checks.unjudged_allowed(), template_index.digest())
     return {'set': 'read_only' if read_only else 'all', 'writing': [] if read_only else list(writing), 'leave_out': list(leave_out)}
