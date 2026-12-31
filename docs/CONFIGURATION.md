@@ -691,7 +691,9 @@ Remove these from `.env`; they change nothing and nothing warns about them.
 
 ## Scanner tools: what is off until you switch it on
 
-As shipped, no scanner tool that cvENGINE runs by itself changes something on a target, tries to log in, or can crash a service. A few parts of the bundled tools do. Each has one switch, off by default. Only `1`, `true`, `yes` or `on` switches it on. Set it in `.env` and restart.
+As shipped, no scanner tool that cvENGINE runs by itself changes something on a target, guesses a password, or can crash a service. A few parts of the bundled tools do. Each has one switch, off by default. Only `1`, `true`, `yes` or `on` switches it on. Set it in `.env` and restart.
+
+Three checks still ask whether a door is open to everyone, and send no password: the database check signs in once as `root` (MySQL) and `postgres` (PostgreSQL) without one, nmap signs in to FTP as `anonymous` and lists the top folder, and the SSH inspection asks for a session as `root` without a valid sign-in. A closed server refuses, and may log it.
 
 This is about every tool but nuclei. The nuclei templates have switches of their own (`CVENGINE_ALLOW_OWNER_HELD_CHECKS`), and nuclei's checks for vendor default logins are on as shipped: **Settings, Scan policy, Allow checks that send credentials** turns them off.
 

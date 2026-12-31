@@ -15,7 +15,7 @@ from agentapi import sentinel_dispatch as dispatch
 from agentapi.auth import create_token
 from agentapi.models import Agent, SentinelTask
 from agentapi.services import Ctx
-from cveFeed import check_outcome, node2shell_scan, openvas_scan, proof, safe_tools, ssh_scan
+from cveFeed import check_outcome, node2shell_scan, proof, safe_tools, ssh_scan
 from cveFeed.models import CVEDetection, CVEEntry, CVEMatch, ProbeObservation
 from cvengine.discovery_events import MODES
 from startScan.models import Vulnerability
@@ -248,7 +248,8 @@ class SshFindingTests(Shipped, SshFixture, TestCase):
 
 class OpenvasTests(Shipped, OpenvasFixture, TestCase):
     DEFAULT = {**APACHE, 'oid': '1.3.6.1.4.1.25623.1.0.111111', 'name': 'Default Login', 'over': {'family': 'Default Accounts'}}
-    WRITES = {**APACHE, 'oid': openvas_scan.WRITING_OID, 'name': 'Test HTTP dangerous methods', 'over': {'family': 'Web Servers'}}
+    WRITING_OID = '1.3.6.1.4.1.25623.1.0.10498'  # "Test HTTP dangerous methods"
+    WRITES = {**APACHE, 'oid': WRITING_OID, 'name': 'Test HTTP dangerous methods', 'over': {'family': 'Web Servers'}}
 
     def task(self):
         self.make_sentinel()
@@ -271,7 +272,7 @@ class OpenvasTests(Shipped, OpenvasFixture, TestCase):
             self.run_scan([APACHE, self.DEFAULT, self.WRITES])
         self.run_scan([], scanned={APACHE['host']})
         state = dict(Vulnerability.objects.filter(source='openvas', scan_history=self.scan_obj).values_list('template_id', 'open_status'))
-        self.assertEqual(state, {f'openvas:{APACHE["oid"]}': False, f'openvas:{self.DEFAULT["oid"]}': True, f'openvas:{openvas_scan.WRITING_OID}': True})
+        self.assertEqual(state, {f'openvas:{APACHE["oid"]}': False, f'openvas:{self.DEFAULT["oid"]}': True, f'openvas:{self.WRITING_OID}': True})
         self.assertEqual(ProbeObservation.objects.filter(outcome='absent').count(), 1)
         with mock.patch.dict(os.environ, {safe_tools.OPENVAS: '1'}):
             self.run_scan([], scanned={APACHE['host']})  # the tests ran and found nothing: now it is an answer
