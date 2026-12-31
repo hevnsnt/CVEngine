@@ -28,6 +28,9 @@ _FOLDS = (  # (name, what a line of it looks like, how the folded line begins)
      'steps were skipped or had nothing due in the last hour'),
 )
 _TASK_DONE = re.compile(r'^((?:A Sentinel|Sentinel .+?) finished (.+?)) for (.+)$', re.S)
+# the AI steps inside one validation request, by what their running line says: the request's own line tells how it ended, and the hour's line
+# (cveFeed.ai_outcomes) what was decided, so these are counted, not listed
+_AI_STEP = re.compile(r'^(?:Validation request|Automatic validation) #\d+: (?:choosing permitted checks|reviewing observations|AI review started)')
 _NEVER_FOLDED = ('failed', 'notice', 'running', 'queued')
 
 _muted = contextvars.ContextVar('cvengine_activity_muted', default=False)
@@ -194,9 +197,12 @@ def settle(entry, status='done', message=None, **detail):
     if entry is None:
         return
     try:
+        ai_step = bool(_AI_STEP.match(entry.message)) and status not in _NEVER_FOLDED
         if message:
             entry.message = message[:500]
         fold = _fold_of(entry.message, status, detail) if message and entry.status == 'running' else None
+        if ai_step and entry.status == 'running':
+            fold = ('ai_step', 'AI steps of validations in the last hour', entry.message)
         if fold:
             if _fold(entry.kind, entry.project_id, fold, detail) is not None:
                 discard(entry)

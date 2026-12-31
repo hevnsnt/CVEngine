@@ -24,6 +24,7 @@ from agentapi import inventory
 from agentapi import sentinel_broker as sentinels
 from agentapi import sentinel_dispatch
 from agentapi import sentinel_stream
+from agentapi import ai_effectiveness
 from agentapi import service_inventory
 from agentapi import services as svc
 from agentapi import suppliers
@@ -364,6 +365,8 @@ ROUTES = [
      lambda r, c, slug, **k: svc.search_hosts(c, slug, r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/services', 'Service inventory: how much of what the project exposes is identified and versioned (cveFeed.service_records). coverage: services (distinct address, port and transport), identified, with_version, version_range, hidden_by_service, version_not_read_yet, edge_only, not_identified, and the same per product. results: each service with its outcome (version, range, hidden, pending, edge, unidentified), product, version or range, vendor, CPE, who read it and when, the reason its version is not known and the next check. Filter with outcome and q; page_size 0 answers the measure alone. Shared for up to 5 minutes.',
      lambda r, c, slug, **k: service_inventory.service_inventory(c, slug, r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/ai/effectiveness', 'What the AI work of the project came to, for the last 1, 7 and 30 days (cveFeed.ai_outcomes): calls and list price by stage, open findings proven and ruled out (each counted once), calls and cost per decision, versions learned, how often a host review was asked twice and why; and needs_a_fact, what the open findings still wait for. Shared for up to 5 minutes.',
+     lambda r, c, slug, **k: ai_effectiveness.effectiveness(c, slug)),
     ('GET', r'projects/(?P<slug>[-\w]+)/hosts/export', 'Download every discovered host of the project as a file to hand to a penetration testing company, streamed with no row cap: ?format=csv|txt|cvengine (default csv: host, IP addresses, open TCP and UDP ports, services, web URLs, project, organization, target, first and last seen; no findings, notes or owners. txt: every host name then every IP address, unique and sorted, for nmap -iL; cvengine: a .txt file in the Add targets paste format of another cvENGINE, ##Organization, #Project, each target as stored with its = mark, the -domain exclusions of the organization and the discovered hosts as =host lines, or a ZIP of numbered parts that each import on their own when it is over the import limits, with X-Export-Parts and X-Export-Split saying so), ?scope=external|all (default external: leaves out hosts and addresses that are internal or private), ?archived=0|1 (default 0). Hosts the organization removed and excluded are never listed. The answer carries X-Export-Hosts (the number of hosts) and is written to the audit log',
      lambda r, c, slug, **k: host_export.response(c, r.GET, slug=slug)),
     ('GET', r'orgs/(?P<org>[-\w]+)/hosts/export', 'The same download for every project of the organization that you can access (never a project you cannot see), with the Project and Organization columns telling them apart; ?format, ?scope and ?archived as for projects/{slug}/hosts/export',

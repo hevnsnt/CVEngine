@@ -465,7 +465,10 @@ def author_precond(per_run=None):
     allowed = budget_left() if per_run is None else min(per_run, budget_left())
     if allowed <= 0:
         return 0
-    pool = (CVEDetection.objects.exclude(source='manual').exclude(strategy={}).exclude(strategy__has_key='precond')
+    # ``precond_asked_at`` is kept on the record: the finished job is deleted after ``ai_jobs.KEEP`` (30 days), and with only the job to go by
+    # every CVE whose answer left no rule was asked the same question again each month
+    pool = (CVEDetection.objects.filter(precond_asked_at__isnull=True)
+            .exclude(source='manual').exclude(strategy={}).exclude(strategy__has_key='precond')
             .filter(cve_entry__local_only=False).select_related('cve_entry')
             .annotate(on_a_host=Exists(CVEMatch.objects.filter(cve_entry_id=OuterRef('cve_entry_id'))))
             .order_by('-on_a_host', F('cve_entry__kev').desc(nulls_last=True), F('cve_entry__exploit_db').desc(nulls_last=True),
@@ -476,8 +479,13 @@ def author_precond(per_run=None):
         if not chunk:
             break
         offset += len(chunk)
-        asked = set(AIJob.objects.filter(kind='cve_detection', dedupe__in=[PRIMARY_DEDUPE.format(pk=r.pk) for r in chunk])
-                    .exclude(status='expired').values_list('dedupe', flat=True))
+        jobs = list(AIJob.objects.filter(kind='cve_detection', dedupe__in=[PRIMARY_DEDUPE.format(pk=r.pk) for r in chunk])
+                    .exclude(status='expired').values_list('dedupe', 'status'))
+        asked = {dedupe for dedupe, _ in jobs}
+        ended = {dedupe for dedupe, status in jobs if status in ('applied', 'failed')}
+        done = [r.pk for r in chunk if PRIMARY_DEDUPE.format(pk=r.pk) in ended]
+        if done:  # asked and over: written on the record, which outlives the job
+            offset -= CVEDetection.objects.filter(pk__in=done).update(precond_asked_at=timezone.now())  # they left the pool
         for row in chunk:
             if queued >= allowed:
                 break

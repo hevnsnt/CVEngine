@@ -291,6 +291,19 @@ def input_hash(cve):
     return hashlib.sha1(json.dumps(parts, default=str).encode()).hexdigest()[:16]
 
 
+def question_hash(cve):
+    """The question itself, as one short key: what ``user_parts`` shows the model about the CVE. A feed that rewrites a field the model is never
+    shown (one more reference past the sixth, a package url) is the same question, so the record is not revised for it."""
+    import hashlib
+    return 'q' + hashlib.sha1(json.dumps(user_parts(cve)[1]['data'], sort_keys=True, default=str).encode()).hexdigest()[:15]
+
+
+def same_question(cve, stored):
+    """Whether the model already read ``cve`` as it stands: ``stored`` is the key kept with its answer, of either form (``input_hash`` is what
+    records written before ``question_hash``, and records of the check bank, hold)."""
+    return bool(stored) and stored in (question_hash(cve), input_hash(cve))
+
+
 def user_parts(cve, current=None, guidance=''):
     """The user message of one detection question, as the parts of an AI job (cveFeed.ai_jobs): what cvENGINE says itself as text, the
     CVE feed's data, the current record and an administrator's guidance fenced by the AI reviewer container."""
@@ -448,7 +461,7 @@ def _apply_answer(row, strategy, problems, model, hash_):
 def _ask(row, parts, purpose, priority):
     from cveFeed import ai_jobs
     return ai_jobs.enqueue('cve_detection', 'cve_detection', system=SYSTEM_PROMPT, parts=parts, project=None, priority=priority,
-                           context={'record': row.pk, 'purpose': purpose, 'input_hash': input_hash(row.cve_entry)},
+                           context={'record': row.pk, 'purpose': purpose, 'input_hash': question_hash(row.cve_entry)},
                            dedupe=f'cve_detection:{row.pk}:{purpose}')
 
 
@@ -459,17 +472,19 @@ def enrich_with_ai(row, ai=True):
     record as a suggestion. ``ai`` false means no AI. Returns True when the question was queued."""
     if not ai:
         return False
+    from cveFeed import ai_value
     now = timezone.now()
     if not _claim_ai(row, now):
         return False
-    _ask(row, user_parts(row.cve_entry, row.strategy if row.ai_model else None), 'author', priority=8)
+    _ask(row, user_parts(row.cve_entry, row.strategy if row.ai_model else None), 'author', priority=ai_value.of_cve(row.cve_entry_id, other=8))
     return True
 
 
 def revise_with_guidance(row, guidance):
     """An administrator's new guidance for one CVE: the model revises the record with it (the same validation as any answer), when the AI
     reviewer container answers. Not counted against the daily budget. Returns the queued job."""
-    return _ask(row, user_parts(row.cve_entry, row.strategy or {}, guidance), 'guidance', priority=4)
+    from cveFeed import ai_value
+    return _ask(row, user_parts(row.cve_entry, row.strategy or {}, guidance), 'guidance', priority=ai_value.PERSON)
 
 
 def _job_model(job):
@@ -499,7 +514,7 @@ def job_answer(job, text):
     if job.context.get('purpose') == 'guidance':
         CVEDetection.objects.filter(pk=row.pk).update(ai_attempted_at=timezone.now())
     # its scope is applied now (_apply_answer); the matches a local-only answer rules out are closed by the next authoring run
-    _apply_answer(row, strategy, problems, _job_model(job), job.context.get('input_hash') or input_hash(row.cve_entry))
+    _apply_answer(row, strategy, problems, _job_model(job), job.context.get('input_hash') or question_hash(row.cve_entry))
     return None
 
 
@@ -584,7 +599,7 @@ def mark_changed_for_revision(limit=200):
     affected versions, a longer description): the record is revised, not left to go stale. Returns how many were queued."""
     rows = (CVEDetection.objects.filter(cve_entry__synced_at__gt=F('ai_attempted_at')).exclude(ai_model='').exclude(source='manual')
             .filter(cve_entry__in=CVEEntry.objects.filter(hot_q())).select_related('cve_entry').order_by('ai_attempted_at')[:limit])
-    changed = [row.pk for row in rows if input_hash(row.cve_entry) != row.ai_input_hash]
+    changed = [row.pk for row in rows if not same_question(row.cve_entry, row.ai_input_hash)]
     if changed:
         CVEDetection.objects.filter(pk__in=changed).update(ai_attempted_at=None, ai_failures=0, ai_retry_at=None)
     return len(changed)

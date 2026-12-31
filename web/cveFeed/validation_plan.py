@@ -26,7 +26,7 @@ from cvengine.ai_providers import clean_text
 logger = logging.getLogger(__name__)
 
 PLAN_WAIT = timedelta(minutes=10)    # a request waits this long for its plan, then goes on with the deterministic one
-ANSWER_REUSE = timedelta(hours=24)  # a plan answered for the same evidence this recently is used again, not asked again
+ANSWER_REUSE = timedelta(days=30)  # a plan answered for the same question is used again for as long as its job is kept (ai_jobs.KEEP), not asked again
 NUDGE_EVERY = timedelta(minutes=5)
 
 SYSTEM = ai_prompts.compose('validation_plan', "First read host_metadata: every technology with "
@@ -126,9 +126,17 @@ def _with_probes(decision, probe_kinds):
     return decision
 
 
-def _signature(project_id, row, observations):
-    observation_digest = hashlib.sha256(json.dumps(observations or [], sort_keys=True, default=str).encode()).hexdigest()[:12]
-    return hashlib.sha256(f'validation-plan-v2:{project_id}:{row.signature}:{observation_digest}'.encode()).hexdigest()[:40]
+def _signature(project_id, row, observations, checks=(), can_generate=False, host=None, cve=None):
+    """The question of a plan as one key: the finding's evidence (its triage signature), what the CVE says, the checks on offer, whether a draft may
+    be asked for, the host's ports and technologies and what the first checks observed, each without its clocks (a daily re-check that saw the
+    same is the same question). A new check, a new service, a changed CVE or a new observation is a new question."""
+    from cveFeed.host_context import stable_view
+    from cveFeed.triage import stable
+    seen = stable([{k: (o or {}).get(k) for k in ('kind', 'result', 'summary')} for o in observations or []])
+    facts = stable(stable_view({k: host.get(k) for k in ('ports', 'technologies') if host.get(k)})) if isinstance(host, dict) else {}
+    parts = [project_id, row.signature, templategen.cve_info_for(cve) if cve is not None else {}, sorted(c['kind'] for c in checks),
+             bool(can_generate), seen, facts]
+    return hashlib.sha256(('validation-plan-v3:' + json.dumps(parts, sort_keys=True, default=str)).encode()).hexdigest()[:40]
 
 
 def _dedupe(signature):
@@ -155,7 +163,7 @@ def _answered(job, checks, can_generate, probe_kinds):
     return None, ctx.get('failed') or ('the AI plan job ended without an answer' if job.status != 'applied' else 'AI returned an invalid plan')
 
 
-def plan(project_id, row, cve, subject, checks, template, provider=None, observations=None, host=None, waiting=None):
+def plan(project_id, row, cve, subject, checks, template, provider=None, observations=None, host=None, waiting=None, person=False):
     """Return ``(decision, ai)``: ``ai`` is whether AI planning is on (``ai_jobs.ai_on``). Failure cannot authorize generic checks by default.
     ``host`` is the host's metadata (cveFeed.host_context.host_context), given to the model as untrusted data. Version and identity probes need
     no relevance decision: they are the way to learn the missing fact, so they are always part of the plan when the planner offers them.
@@ -164,7 +172,7 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
     names it) and the caller waits for it (``tasks.validate_match_on_demand`` parks the request). ``waiting`` is what the caller parked on
     before (``{'job': id, 'since': iso}``): its answer is read from that job, and a job that has not answered within ``PLAN_WAIT``, or a
     reviewer that is not taking work, ends the wait with the deterministic plan. ``provider`` is not used (the container asks the model); it
-    is accepted so that older callers keep working."""
+    is accepted so that older callers keep working. ``person``: somebody asked for this validation and waits for it (``ai_value.PERSON``)."""
     from cveFeed import ai_jobs
     from cveFeed.models import AIJob
     can_generate = not template[0]
@@ -189,11 +197,13 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
                    else 'the AI plan job is gone')
             return {**fallback, 'reason': f'{why}; generic external checks deferred.'}, True
         return {**fallback, 'source': 'pending', 'job': job.pk, 'reason': 'waiting for the AI reviewer container to choose the checks'}, True
-    signature = _signature(project_id, row, observations)
+    signature = _signature(project_id, row, observations, checks, can_generate, host, cve)
     done = (AIJob.objects.filter(kind='validation_plan', dedupe=_dedupe(signature), status='applied', finished_at__gte=now - ANSWER_REUSE)
             .order_by('-id').first())
-    if done is not None and isinstance((done.context or {}).get('plan'), dict):
-        return _answered(done, checks, can_generate, probe_kinds)[0], True
+    if done is not None:
+        decision, why = _answered(done, checks, can_generate, probe_kinds)
+        # a question answered twice outside the schema has its outcome too: the deterministic plan, not a third and a fourth request
+        return decision or {**fallback, 'reason': f'{why}; generic external checks deferred.'}, True
     open_job = AIJob.objects.filter(kind='validation_plan', dedupe=_dedupe(signature), status__in=AIJob.OPEN).order_by('-id').first()
     if open_job is not None:  # another request for the same evidence asked already: wait for the same answer
         return {**fallback, 'source': 'pending', 'job': open_job.pk, 'reason': 'waiting for the AI reviewer container to choose the checks'}, True
@@ -204,7 +214,7 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
     if claim is None:
         return {**fallback, 'reason': why + '; generic external checks deferred.'}, True
     try:
-        from cveFeed import detection
+        from cveFeed import ai_value, detection
         context = {'cve': {**templategen.cve_info_for(cve), 'guidance': detection.prompt_guidance(cve)},
                    'asset_evidence': {k: subject.get(k) for k in ('source', 'product', 'matched_version', 'range', 'port')},
                    'approved_checks': [{'kind': c['kind'], 'label': c['label']} for c in checks],
@@ -213,11 +223,13 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
                    'safe_template': bool(template[0]), 'template_unavailable_reason': template[1] if not template[0] else ''}
         # templategen's prompt cleaner treats CVE feed text as hostile input. The hostname and IP are excluded.
         safe = templategen._clean_value(context, 500)
+        worth = ai_value.of_match(getattr(row, 'match', None), row)
+        priority = min(worth, ai_value.PERSON) if person else worth
         job = ai_jobs.enqueue('validation_plan', 'validation_plan', system=SYSTEM,
                               parts=[ai_jobs.text('Choose the checks for this CVE match:'), ai_jobs.fence('VALIDATION_CONTEXT', safe)],
                               schema=PLAN_SCHEMA, options={'temperature': 0, 'schema_name': 'validation_plan'},
                               context={'claim': claim.pk, 'checks': [c['kind'] for c in checks], 'can_generate': can_generate},
-                              project=project_id, dedupe=_dedupe(signature), priority=2)
+                              project=project_id, dedupe=_dedupe(signature), priority=priority)
     except Exception:
         logger.warning('validation plan: the AI planning question could not be queued (claim %s)', claim.pk, exc_info=True)
         TriageCall.objects.filter(pk=claim.pk, status='running').update(status='failed', finished_at=timezone.now())

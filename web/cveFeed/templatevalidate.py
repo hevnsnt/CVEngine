@@ -213,7 +213,7 @@ def _sentinel_gate(tmpl, now):
 
 def _ask(tmpl, phase, now):
     """Queue the AI job of ``phase`` (fixture or critique) for the reviewer container."""
-    from cveFeed import ai_jobs
+    from cveFeed import ai_jobs, ai_value
     if not ai_jobs.ai_on():
         return _wait(tmpl, 'the AI provider is not turned on', now)
     cve = templategen.cve_info_for(tmpl.cve_entry)
@@ -228,7 +228,7 @@ def _ask(tmpl, phase, now):
                                               'offline_test': 'the matchers match the affected response and do not match the fixed one, a benign page or a 404'})]
     try:
         ai_jobs.enqueue('template_validation', 'template_validation', system=system, parts=parts, options={'redact_reply': False},
-                        context={'template': tmpl.pk, 'phase': phase}, dedupe=f'tmplval:{tmpl.pk}:{phase}', priority=8)
+                        context={'template': tmpl.pk, 'phase': phase}, dedupe=f'tmplval:{tmpl.pk}:{phase}', priority=ai_value.REPAIR)
     except ValueError as exc:
         return _retry(tmpl, f'the AI question could not be queued ({exc})', now)
     _save(tmpl, validation_stage=f'waiting:{phase}', validation_next_at=None, validation_reason=f'waiting for the AI ({phase})')
@@ -287,7 +287,7 @@ def repair_drafts(now=None, limit=2):
     since) goes back to the start of validation as it is, which costs nothing. Any other is written again by the AI from the exact reason it
     failed, within the day's template budget. Returns ``{'returned', 'asked'}``."""
     from agentapi import sentinel_dispatch
-    from cveFeed import ai_jobs, validation
+    from cveFeed import ai_jobs, ai_value, validation
     from cveFeed.models import AIJob
     from cvengine.resources import ScannerUnavailable
     now = now or timezone.now()
@@ -314,7 +314,7 @@ def repair_drafts(now=None, limit=2):
             sentinel_dispatch.nuclei_validate_ready(None, cve=cve)
             ai_jobs.enqueue('template_generation', 'template_generation', system=templategen.SYSTEM_PROMPT,
                             parts=templategen.repair_parts(templategen.prompt_parts(templategen.cve_info_for(cve)), row.yaml, reason),
-                            options={'redact_reply': False}, dedupe=f'template:{cve.pk}', priority=7,
+                            options={'redact_reply': False}, dedupe=f'template:{cve.pk}', priority=ai_value.REPAIR,
                             context={'cve': cve.pk, 'project': None, 'input_hash': templategen.draft_input_hash(cve), 'repair_of': row.pk})
         except (ScannerUnavailable, ValueError):
             continue  # nothing could check a new draft now, or one is being written: the next pass

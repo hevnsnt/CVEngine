@@ -237,6 +237,14 @@ def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None
         return found
 
 
+def remember(job, **facts):
+    """Keep ``facts`` (counts and fixed wording, never a reply's text) on the job's context while its answer is applied. The context stays with the
+    finished job for ``KEEP``, so what an answer needed (a repair and why, what was put right) can be counted."""
+    from cveFeed.models import AIJob
+    job.context = {**(job.context or {}), **facts}
+    AIJob.objects.filter(pk=job.pk).update(context=job.context)
+
+
 def _for_container(job, row=None):
     """The job as the container gets it. A high-volume stage is sent with the bulk model (``cvengine.ai_routing``), decided at hand-out so a
     change on the Settings page applies to the jobs already queued; a model the stage chose itself (the tag choice model) is kept."""
@@ -327,6 +335,10 @@ def next_jobs(limit=8, now=None):
     """Up to ``limit`` jobs for the container, each leased to it for a while with a fresh lease token, oldest of the most urgent first.
     Nothing while the queue may not be served (``serving``).
 
+    Priority is what the question is worth (``cveFeed.ai_value``, the order of the proof queue). Undecided KEV matches, critical ones with an exploit
+    and what a person asked for go first, before any share below; while the day's budget is short (``ai_budget.short``) the work worth least is not
+    handed out at all.
+
     Urgent kinds (priority under ``BULK_PRIORITY``: triage, validation planning, an administrator's guidance) go first, but they never take
     the whole hand-out while bulk work has waited ``BULK_AFTER``: ``_bulk_slots`` of it go to bulk kinds (CVE guidance, template drafts, tag
     targeting, host reviews), one kind after another in turn, each hand-out starting at the next kind, and any slot the urgent kinds leave
@@ -335,7 +347,7 @@ def next_jobs(limit=8, now=None):
     its turn to the next. Before both, ``_check_slots`` of the hand-out go to writing checks (detection records and template drafts) that have
     waited, and while the other stages have spent today's dollars less the unused check writing reserve (``ai_budget.check_reserve``), only
     check work goes out. The reserved share is at most half, so the urgent kinds always keep at least one slot in four of a hand-out of four."""
-    from django.db.models import Min
+    from django.db.models import Min, Q
     from cveFeed.models import AIJob
     row = provider_row()
     if not serving(row)[0]:
@@ -363,15 +375,25 @@ def next_jobs(limit=8, now=None):
     def full():
         return len(taken) >= limit or size[0] > BATCH_BYTES
 
-    from cveFeed import ai_budget
+    from cveFeed import ai_budget, ai_value
     checks = ai_budget.CHECK_WRITING_KINDS
     reserve = ai_budget.check_reserve(now, row, waiting=lambda: AIJob.objects.filter(status='queued', kind__in=checks).exists())
+    # a short budget: what is worth least stays queued (a check writing job of any worth still has what is left of its own reserve)
+    may_go = Q()
+    if ai_budget.short(now, row):
+        may_go = Q(priority__lt=ai_value.LOW) | (Q(kind__in=checks) if reserve['left'] else Q(pk__in=[]))
     with transaction.atomic():
-        queued = AIJob.objects.select_for_update(skip_locked=True).filter(status='queued').order_by('priority', 'created_at', 'id')
+        queued = AIJob.objects.select_for_update(skip_locked=True).filter(may_go, status='queued').order_by('priority', 'created_at', 'id')
         if reserve['holding']:
             # the other stages have spent today's limit less the part of the check writing reserve still unused: only check work goes out
             queued = queued.filter(kind__in=checks)
-        waiting = AIJob.objects.filter(status='queued', priority__gte=BULK_PRIORITY)
+        for job in queued.filter(priority__lte=ai_value.PERSON)[:WINDOW]:
+            # undecided KEV matches, then critical ones with an exploit, then what a person waits for: before any reserved share. These are few
+            # (each question is asked once), so they never hold the rest back for long
+            if full():
+                break
+            take(job)
+        waiting = AIJob.objects.filter(may_go, status='queued', priority__gte=BULK_PRIORITY)
         if reserve['holding']:
             waiting = waiting.filter(kind__in=checks)
         oldest = dict(waiting.order_by().values_list('kind').annotate(oldest=Min('created_at')))
@@ -397,8 +419,11 @@ def next_jobs(limit=8, now=None):
         waited = [kind for kind in by_turn if oldest[kind] <= now - BULK_AFTER]
         # writing checks first: the reserved share of the hand-out (ai_budget.check_share), before the bulk turn and the urgent kinds
         writing = [kind for kind in waited if kind in checks]
-        take_bulk(_check_slots(limit, reserve['share']) if writing else 0, writing)
-        take_bulk(_bulk_slots(limit) if waited else 0, [kind for kind in waited if kind in lanes])
+        if writing and queued.filter(kind__in=checks, priority__lt=BULK_PRIORITY).exists():
+            writing = []  # checks somebody needs wait too (a refused draft, a CVE with an undecided host): they are next in line below, before these
+        room = limit - len(taken)
+        take_bulk(_check_slots(room, reserve['share']) if writing and room else 0, writing)
+        take_bulk(_bulk_slots(room) if waited and room else 0, [kind for kind in waited if kind in lanes])
         for job in queued.filter(priority__lt=BULK_PRIORITY)[:WINDOW]:
             if full():
                 break
@@ -471,7 +496,7 @@ def _record_calls(job, provider, calls, now):
                             stop_reason=stop[:24] if re.fullmatch(r'[a-z_]{1,24}', stop) else '',
                             input_tokens=_count(call.get('input_tokens')), output_tokens=_count(call.get('output_tokens')),
                             cache_read_tokens=_count(call.get('cache_read_tokens')), cache_write_tokens=_count(call.get('cache_write_tokens')),
-                            reasoning_tokens=_count(call.get('reasoning_tokens')), finding_kind=_finding_kind(job),
+                            reasoning_tokens=_count(call.get('reasoning_tokens')), finding_kind=_finding_kind(job), project_id=job.project_id,
                             service_tier=tier if re.fullmatch(r'[a-z_]{1,16}', tier := str(call.get('service_tier') or '')) else '',
                             duration_ms=duration))
     AIUsage.objects.bulk_create(rows)

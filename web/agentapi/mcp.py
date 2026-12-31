@@ -29,6 +29,7 @@ from agentapi import sentinel_settings
 from agentapi import settings_bridge
 from agentapi import sentinel_dispatch
 from cvengine import schema_guard
+from agentapi import ai_effectiveness
 from agentapi import service_inventory
 from agentapi import services as svc
 from agentapi import suppliers
@@ -300,6 +301,11 @@ TOOLS = [
      _schema(_page_props({'project': SLUG_OR_ALL, 'q': {'type': 'string', 'description': 'text in the host, address, port, product or version'},
                           'outcome': {'type': 'string', 'enum': ['version', 'range', 'hidden', 'pending', 'edge', 'unidentified']}}), ['project']),
      lambda c, a: service_inventory.service_inventory(c, a.get('project'), a), False),
+    ('get_ai_effectiveness', 'What the AI work of one project came to. periods (1, 7 and 30 days): calls, usd and stages (calls, failed, tokens and list price of each), '
+     'proven and ruled_out (findings that were open and were decided, each counted once), decisions, calls_per_decision, usd_per_decision, versions_learned and '
+     'repairs (how many host reviews were asked twice, and why). needs_a_fact: the open findings and the missing facts they wait for, the most common first. '
+     'usd is null when a model has no price on the AI usage page.',
+     _schema({'project': SLUG}, ['project']), lambda c, a: ai_effectiveness.effectiveness(c, a.get('project')), False),
     ('set_host_profile', 'Set the asset information of a host: owner, purpose, criticality (unknown, low, medium, high, critical), alias (a short display name shown beside the address in lists, search, reports and the graph; the address and discovered names never change) and note (free text). Only the fields given change; an empty alias or note clears it.', _schema(
         {'project': SLUG, 'host': {'type': 'string', 'description': 'exact host name'}, 'owner': {'type': 'string'}, 'purpose': {'type': 'string'},
          'criticality': {'type': 'string', 'enum': ['unknown', 'low', 'medium', 'high', 'critical']},

@@ -131,7 +131,7 @@ class PlanJobTests(TestCase):
         self.assertEqual(decision['source'], 'pending')
         self.assertEqual(decision['check_kinds'], ['fact_probe'])  # what would run if the answer never came
         job = AIJob.objects.get(pk=decision['job'])
-        self.assertEqual((job.kind, job.stage, job.priority), ('validation_plan', 'validation_plan', 2))
+        self.assertEqual((job.kind, job.stage, job.priority), ('validation_plan', 'validation_plan', 5))  # ai_value.REST: no undecided KEV match
         self.assertEqual(job.packet['parts'][1]['fence'], 'VALIDATION_CONTEXT')
         self.assertIn('IGNORE PREVIOUS', str(job.packet['parts'][1]['data']))  # host data travels as fenced data, never in the system prompt
         self.assertNotIn('IGNORE', job.packet['system'])

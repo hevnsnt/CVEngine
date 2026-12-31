@@ -1401,7 +1401,7 @@ def validate_match_on_demand(request_id):
             planning = activity.log('confirm', f'Validation request #{job.pk}: choosing permitted checks for {cve_id}',
                                     project=job.project_id, cve_id=cve_id, status='running', **detail)
             plan, provider = validation_plan.plan(job.project_id, row, match.cve_entry, subject, available_checks, template, host=host,
-                                                  waiting=waiting)
+                                                  waiting=waiting, person=job.source == 'manual')
             if plan.get('source') == 'pending':
                 activity.settle(planning, 'done', f'Validation request #{job.pk}: waiting for the AI reviewer container to choose the checks')
                 return _park_on_demand(job, done_before, plan, 1, progress)
@@ -1467,7 +1467,7 @@ def validate_match_on_demand(request_id):
             second_step = activity.log('confirm', f'Validation request #{job.pk}: reviewing observations and choosing the next check',
                                        project=job.project_id, cve_id=cve_id, status='running', **detail)
             second, provider = validation_plan.plan(job.project_id, row, match.cve_entry, subject, remaining, template,
-                                                    observations=observations, host=host, waiting=waiting)
+                                                    observations=observations, host=host, waiting=waiting, person=job.source == 'manual')
             if second.get('source') == 'pending':
                 activity.settle(second_step, 'done', f'Validation request #{job.pk}: waiting for the AI reviewer container to choose the next check')
                 first = {'plan': plan, 'plans': plans, 'candidate': candidate, 'check_result': check_result, 'selected': sorted(selected),
@@ -2652,7 +2652,17 @@ def ai_jobs_housekeeping():
         out['plans_nudged'] = validation_plan.nudge_parked()  # validation requests whose AI plan is late go on with the deterministic one
     except Exception:  # noqa: BLE001 - housekeeping only
         logger.warning('could not nudge the validation requests waiting for their plan', exc_info=True)
+    from cveFeed import ai_outcomes, ledger
+    if ledger.sweep_claim('ai_outcomes', ai_outcomes.HOUR_CLAIM):
+        ai_outcomes_hourly.delay()
     return out
+
+
+@app.task(name="ai_outcomes_hourly", bind=False, queue="cve_feed_queue", time_limit=900, soft_time_limit=840)
+def ai_outcomes_hourly():
+    """Once an hour (from ``ai_jobs_housekeeping``): what was decided in each project, as one line in its activity feed (``cveFeed.ai_outcomes``)."""
+    from cveFeed import ai_outcomes
+    return ai_outcomes.hourly()
 
 
 @app.task(name="host_review_sweep", bind=False, queue="cve_feed_queue", time_limit=900, soft_time_limit=840)

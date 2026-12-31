@@ -89,9 +89,9 @@ class ReporterScenarioTests(ReviewKeyFixture):
         row = Triage.objects.get(match=self.match)
         from cveFeed import host_review
         source = inspect.getsource(host_review.apply_reply)
-        self.assertTrue('reviewer.review_key(triage, review_fingerprint(state.state, state.fingerprint))' in source,
+        self.assertTrue('reviewer.review_key(triage, facts_fingerprint(state.state, state.fingerprint))' in source,
                         'host_review.apply_reply must key its verdicts as the finding reviewer does')
-        self.assertEqual(reviewer.review_key(row, changes.review_fingerprint(state.state, state.fingerprint)),
+        self.assertEqual(reviewer.review_key(row, changes.facts_fingerprint(state.state, state.fingerprint)),
                          reviewer.review_key(row, reviewer._fingerprints({(row.project_id, row.host)})[(row.project_id, row.host)]))
 
 
