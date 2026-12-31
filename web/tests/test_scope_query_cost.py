@@ -99,7 +99,8 @@ class RouteScopeCostTests(RouteFixture, TestCase):
                 mock.patch('cvengine.resources.global_pause_requested', return_value=False):
             read = kev_freshness.reread(ids)
         self.assertEqual(read, 3)
-        self.assertEqual(banned.call_count, 1)
+        whole = [c for c in banned.call_args_list if not c.kwargs.get('names_only')]
+        self.assertEqual((len(whole), banned.call_count), (1, 2))  # the address-aware read once, the scope rule's name read once: neither per host
 
 
 class CorrelationCostTests(HttpSysFixture, TestCase):
