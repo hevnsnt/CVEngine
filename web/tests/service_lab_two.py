@@ -132,7 +132,7 @@ SERVICES = (
     svc('pop-exchange', 995, tcp('pop3s', banner='+OK The Microsoft Exchange POP3 service is ready.'), (HIDDEN, 'exchange', '')),
     # --- file transfer greetings
     svc('ftp-filezilla', 21, tcp('ftp', banner='220-FileZilla Server 1.8.2\n220 Please visit https://filezilla-project.org/'), (STATED, 'filezilla', '1.8.2')),
-    svc('ftp-microsoft', 21, tcp('ftp', banner='220 Microsoft FTP Service'), (HIDDEN, 'microsoft', '')),
+    svc('ftp-microsoft', 21, tcp('ftp', banner='220 Microsoft FTP Service'), (HIDDEN, 'microsoft ftp', '')),
     svc('ftp-servu', 21, tcp('ftp', banner='220 Serv-U FTP Server v15.4 ready...'), (STATED, 'serv-u', '15.4')),
     svc('ftp-proftpd', 21, tcp('ftp', banner='220 ProFTPD Server (ProFTPD Default Installation) [192.0.2.1]'), (HIDDEN, 'proftpd', '')),
     # --- databases and file shares, from the reviewed scripts' output and nmap's own match
@@ -164,8 +164,8 @@ SERVICES = (
     # --- applications known by their own page title
     svc('proxmox', 8006, seen('https-alt', http_title='pve01 - Proxmox Virtual Environment'), (HIDDEN, 'proxmox', '')),
     svc('rabbitmq', 15672, seen(http_title='RabbitMQ Management', http_server_header='Cowboy'), (HIDDEN, 'rabbitmq', '')),
-    svc('title-jenkins', 8080, seen(http_title='Sign in [Jenkins]'), (STATED, 'jetty', '12.0.13'),
-        web(page('<title>Sign in - Jenkins</title>', 403, server='Jetty(12.0.13)', x_jenkins='2.479.1')), allowed=('2.479.1',)),
+    svc('title-jenkins', 8080, seen(http_title='Sign in [Jenkins]'), (STATED, 'jenkins', '2.479.1'),
+        web(page('<title>Sign in - Jenkins</title>', 403, server='Jetty(12.0.13)', x_jenkins='2.479.1')), allowed=('12.0.13',)),
     # --- a title or a header that names nothing, or only looks like a product: nothing may be read
     svc('plain-title', 443, seen('https', http_title='Welcome to Example Tomcat Rescue'), (SILENT, '', ''), web(page('<title>Welcome to Example Tomcat Rescue</title>'), GONE)),
     svc('no-title', 8088, seen(http_title="Site doesn't have a title (text/html)."), (SILENT, '', ''), web(page(''), page('', 404))),
