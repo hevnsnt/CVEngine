@@ -189,7 +189,7 @@ class FeedTests(Lab):
         ai_outcomes.settle(self.project.pk)
         CVEMatch.objects.filter(pk=proven.pk).update(template_result='vulnerable')
         ProbeObservation.objects.create(project=self.project, domain=self.domain, host='www.example.com', probe='p', kind='version', product='nginx', version='1.18.0')
-        GeneratedTemplate.objects.create(cve_entry=self.cve, template_id='t', yaml='id: t', status=GeneratedTemplate.STATUS_VALID, validated_at=timezone.now())
+        GeneratedTemplate.objects.create(cve_entry=proven.cve_entry, template_id='t', yaml='id: t', status=GeneratedTemplate.STATUS_VALID, validated_at=timezone.now())
         AgentActivity.objects.all().delete()
         for _ in range(2):
             AIUsage.objects.create(provider='anthropic', model='m', stage='finding_review', status='succeeded', project=self.project)

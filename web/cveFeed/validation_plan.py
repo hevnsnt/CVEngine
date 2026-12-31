@@ -202,10 +202,15 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
             .order_by('-id').first())
     if done is not None:
         decision, why = _answered(done, checks, can_generate, probe_kinds)
-        # a question answered twice outside the schema has its outcome too: the deterministic plan, not a third and a fourth request
-        return decision or {**fallback, 'reason': f'{why}; generic external checks deferred.'}, True
+        # a question answered twice outside the schema has its outcome too (the deterministic plan), until another model or ``ai_jobs.REFUSED_FOR``
+        if decision or ai_jobs.still_refused((done.context or {}).get('asked_with'), done.finished_at, 'validation_plan', now):
+            return decision or {**fallback, 'reason': f'{why}; generic external checks deferred.'}, True
+    from cveFeed import ai_value
+    worth = ai_value.of_match(getattr(row, 'match', None), row)
+    priority = min(worth, ai_value.PERSON) if person else worth
     open_job = AIJob.objects.filter(kind='validation_plan', dedupe=_dedupe(signature), status__in=AIJob.OPEN).order_by('-id').first()
     if open_job is not None:  # another request for the same evidence asked already: wait for the same answer
+        ai_jobs.move_up(open_job.pk, priority)  # sooner, when this one needs it sooner (a person waits for it now)
         return {**fallback, 'source': 'pending', 'job': open_job.pk, 'reason': 'waiting for the AI reviewer container to choose the checks'}, True
     serving, why = ai_jobs.serving()
     if not serving:  # nobody would answer: the request does not wait for a queue nobody serves
@@ -214,7 +219,7 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
     if claim is None:
         return {**fallback, 'reason': why + '; generic external checks deferred.'}, True
     try:
-        from cveFeed import ai_value, detection
+        from cveFeed import detection
         context = {'cve': {**templategen.cve_info_for(cve), 'guidance': detection.prompt_guidance(cve)},
                    'asset_evidence': {k: subject.get(k) for k in ('source', 'product', 'matched_version', 'range', 'port')},
                    'approved_checks': [{'kind': c['kind'], 'label': c['label']} for c in checks],
@@ -223,8 +228,6 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
                    'safe_template': bool(template[0]), 'template_unavailable_reason': template[1] if not template[0] else ''}
         # templategen's prompt cleaner treats CVE feed text as hostile input. The hostname and IP are excluded.
         safe = templategen._clean_value(context, 500)
-        worth = ai_value.of_match(getattr(row, 'match', None), row)
-        priority = min(worth, ai_value.PERSON) if person else worth
         job = ai_jobs.enqueue('validation_plan', 'validation_plan', system=SYSTEM,
                               parts=[ai_jobs.text('Choose the checks for this CVE match:'), ai_jobs.fence('VALIDATION_CONTEXT', safe)],
                               schema=PLAN_SCHEMA, options={'temperature': 0, 'schema_name': 'validation_plan'},

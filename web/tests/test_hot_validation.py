@@ -411,7 +411,8 @@ class HotValidationTests(TestCase):
         check.assert_called_once()
         review.assert_called_once()
         self.assertEqual((result['check_state'], result['ai_state']), ('observed', 'unavailable'))
-        self.assertNotEqual(AutomaticValidation.objects.get(pk=job.pk).signature, old_signature)
+        self.assertEqual(AutomaticValidation.objects.get(pk=job.pk).signature, old_signature)  # work the system started asks nothing afresh by itself
+        self.assertEqual(Triage.objects.get(pk=row.pk).review_nonce, '')
         self.assertEqual(hot_validation.enqueue(Triage.objects.get(pk=row.pk), 'smoke'), 'fresh')
 
     def _route_job(self):

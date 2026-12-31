@@ -936,12 +936,12 @@ class OnDemandKeepsTriageTests(ValidationBase):
 		p.complete.return_value = text
 		return p
 
-	def run_job(self, match, provider):
+	def run_job(self, match, provider, source='automatic', version='1.18.0'):
 		from cveFeed import tasks
 		from cveFeed.models import OnDemandValidation
-		job = OnDemandValidation.objects.create(match=match, project=self.project, evidence_signature='x', priority=9)
+		job = OnDemandValidation.objects.create(match=match, project=self.project, evidence_signature='x', priority=9, source=source)
 		plan = {'check_kinds': ['nmap_sv'], 'reason': 'x', 'source': 'rules', 'generate_template': False}
-		observed = {'status': 'observed', 'summary': 'nmap reports nginx', 'observed': {'product': 'nginx', 'version': '1.18.0'}}
+		observed = {'status': 'observed', 'summary': f'nmap reports nginx {version}', 'observed': {'product': 'nginx', 'version': version}}
 		with mock.patch('cveFeed.validation_plan.plan', return_value=(plan, None)), \
 				mock.patch('cveFeed.validation_authority.require_authority'), \
 				mock.patch.dict(validation.RUNNERS, {'nmap_sv': lambda check: observed}), \
@@ -971,14 +971,26 @@ class OnDemandKeepsTriageTests(ValidationBase):
 		self.assertEqual(CVEMatch.objects.get(pk=m.pk).ai_verdict, 'uncertain')
 		self.assertEqual(row.validation_status, 'observed')  # and the validation still ran and was recorded
 
-	def test_a_validation_with_the_ai_on_still_reviews_the_evidence_afresh(self):
+	def test_a_validation_a_person_asked_for_still_reviews_the_evidence_afresh(self):
 		from tests.test_triage import reply
 		m, before = self.triaged_match()
-		self.run_job(m, self.provider(reply('likely_false_positive')))
+		self.run_job(m, self.provider(reply('likely_false_positive')), source='manual')
 		row = Triage.objects.get(match=m)
 		self.assertEqual(row.status, 'triaged')
 		self.assertNotEqual(row.verdict_id, before.verdict_id)  # a new question, under the request's nonce
 		self.assertIn('AI said likely false positive', row.verdict.reason)
+
+	def test_a_validation_the_system_started_keeps_the_answer_when_its_check_says_nothing_new(self):
+		from tests.test_triage import reply
+		m, before = self.triaged_match()
+		self.run_job(m, self.provider(reply('likely_false_positive')))
+		self.assertEqual(Triage.objects.get(match=m).verdict_id, before.verdict_id)
+
+	def test_a_validation_the_system_started_asks_again_when_its_check_reads_another_version(self):
+		from tests.test_triage import reply
+		m, before = self.triaged_match()
+		self.run_job(m, self.provider(reply('likely_false_positive')), version='1.27.3')
+		self.assertNotEqual(Triage.objects.get(match=m).verdict_id, before.verdict_id)
 
 
 class DispatchTests(ValidationBase):

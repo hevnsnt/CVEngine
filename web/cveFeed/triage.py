@@ -1429,6 +1429,61 @@ def request_fresh_review(row, d, nonce):
     row.save(update_fields=['review_nonce', 'evidence_key', 'updated_at'])
 
 
+CHECK_NONCE = 'check:'  # the review nonce of a finding whose own checks read something new, followed by a digest of what they read (``check_mark``)
+_NEWS = ('no_match', 'version_changed', 'observed', 'hit')  # step results that can say something the finding's evidence does not
+_HTTP_VERSION = re.compile(r'HTTP/\d(?:\.\d)?', re.I)
+
+
+def own_checks(row, d):
+    """What cvENGINE's own checks of this finding read that its evidence does not say: ``[{check, result, read}]``, for the prompt. A version read
+    again, a check that did not run and the record of a library's file are no news."""
+    names, version, out = _names(d.get('host')), str((d.get('payload') or {}).get('version') or ''), []
+    for step in row.validation_steps or []:
+        if not isinstance(step, dict) or step.get('result') not in _NEWS:
+            continue
+        read = _s(step.get('summary'), 160, names)
+        if step['result'] == 'observed' and version and re.search(rf'(?<![\w.]){re.escape(version)}(?![\w.])', _HTTP_VERSION.sub('', read)):
+            continue
+        out.append({'check': _s(step.get('kind'), 20), 'result': step['result'], 'read': read})
+    return sorted(out, key=lambda s: (s['check'], s['result'], s['read']))[:6]
+
+
+def check_mark(row, d):
+    """The nonce of the question that shows the model ``own_checks``, or '' with nothing new. The same readings give the same mark, so a daily check
+    that reads what it read yesterday asks nothing (``stable``: neither does a clock or a counter in what it printed). What the triage reads of the
+    CVE's detection record is in it (as in ``strategy_key``), so an answer given under other guidance is not taken for this question."""
+    read = own_checks(row, d)
+    if not read:
+        return ''
+    record = [(d['payload'].get('cve') or {}).get('guidance'), d['facts'].get('max_remote_state')]
+    return CHECK_NONCE + hashlib.sha1(json.dumps([stable(read), record], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def ask_about_checks(row, d):
+    """After an automatic validation: when the finding's own checks read something the model was not shown, ask for a fresh review that shows it.
+    Returns whether it did (the caller tracks the finding again). Before, every validation asked again under a number of its own, but the prompt
+    held nothing of what the check had read: the same question was paid for, and the new reading was never looked at."""
+    mark = check_mark(row, d)
+    if not mark or mark == row.review_nonce:
+        return False
+    request_fresh_review(row, d, mark)
+    return True
+
+
+def _own_question(row, d):
+    """Make ``d`` the question this row asks: its review nonce in the signature and the evidence key, and, for a review its checks or a person asked
+    for, what the checks read (``own_checks``). Every other nonce is shared by findings of many hosts, so nothing of one row is shown under it."""
+    nonce = row.review_nonce
+    if not nonce:
+        return
+    d['signature'] = effective_signature(d, nonce)
+    d['evidence_key'] = evidence_key_for(d['kind'], d['signature_fields'], nonce)
+    if nonce.startswith(PERSON_NONCE) or (nonce.startswith(CHECK_NONCE) and nonce == check_mark(row, d)):
+        read = own_checks(row, d)
+        if read:
+            d['payload'] = {**d['payload'], 'own_checks': read}
+
+
 def _rereview_fields(d, now):
     """The asset evidence is unchanged but the signature is not (new feed intelligence, or a new decision scheme): queue a fresh
     AI review and keep the verdict, classification, validation record and legacy CVE verdict until that review replaces them."""
@@ -1466,6 +1521,8 @@ def _inherited_fields(twin, d, now):
               'validated_at': twin.validated_at or (twin.created_at if twin.validation_status == 'no_check' else None),
               'attempts': twin.attempts, 'next_attempt_at': twin.next_attempt_at, 'confidence_adjust': twin.confidence_adjust,
               'carried_from': twin.match_id,
+              # a mark of what the finding's own checks read goes with their steps (``check_mark``); a person's or a record's request was answered
+              'review_nonce': twin.review_nonce if (twin.review_nonce or '').startswith(CHECK_NONCE) else '',
               # what a retest found stays with the finding across a rescan of the same evidence (cveFeed.fix_retest)
               'retest_state': twin.retest_state, 'retest_at': twin.retest_at, 'retest_reason': twin.retest_reason, 'retest_sentinel': twin.retest_sentinel,
               # a heat a person set stays with the finding across rescans of the same evidence (threat.manual_heat)
@@ -1595,11 +1652,12 @@ def _track(findings):
         for f, d in described:
             fk = KIND_FK[d['kind']]
             row = existing[fk].get(f.pk)
-            if row is not None and row.review_nonce:
-                d['signature'] = effective_signature(d, row.review_nonce)
-                d['evidence_key'] = evidence_key_for(d['kind'], d['signature_fields'], row.review_nonce)
+            if row is not None:
+                _own_question(row, d)
             if row is None:
                 twin = twins.get(f.pk)
+                if twin is not None and (twin.review_nonce or '').startswith(CHECK_NONCE):
+                    _own_question(twin, d)  # what the checks read stays with the finding across a rescan, as their steps do: no new question
                 fields = _inherited_fields(twin, d, now) if twin is not None else {k: v for k, v in _reset_fields(d, now).items() if k != 'updated_at'}
                 if twin is not None and isinstance(f, CVEMatch) and _carried_verdict(twin.match, f):
                     carried_verdicts.append((f, twin.match))
@@ -2350,9 +2408,10 @@ def _error_diagnostic(error, stage, group, provider=None, claim=None):
     diagnostic_id = hashlib.sha256(f'{stage}:{category}:{signature}:{now.isoformat()}'.encode()).hexdigest()[:12]
     data = {'id': diagnostic_id, 'time': now.isoformat(), 'stage': stage, 'category': category,
             'finding_ids': [row.pk for row, _ in group][:20], 'provider': name, 'model': model,
-            'attempt_id': getattr(claim, 'pk', None), 'outcome': 'retry_scheduled',
+            'attempt_id': getattr(claim, 'pk', None),
+            'outcome': 'held_for_new_evidence_or_model' if category == 'schema_invalid' else 'retry_scheduled',
             'action': 'Check AI provider settings and retry; share this diagnostic without credentials.'}
-    for key in ('http_status', 'stop_reason', 'output_length', 'digest', 'reason', 'attempts'):
+    for key in ('http_status', 'stop_reason', 'output_length', 'digest', 'reason', 'attempts', 'asked_with'):
         value = getattr(error, key, None)
         if value is not None:
             data[key] = value
@@ -2399,17 +2458,55 @@ def _worth(group, matches=None):
     if matches is None:
         matches = CVEMatch.objects.select_related('cve_entry').in_bulk(ids)
     worth = min((ai_value.of_match(matches.get(row.match_id), row) for row, _ in group), default=ai_value.REST)
-    return min(worth, ai_value.PERSON) if any(row.review_nonce for row, _ in group) else worth
+    return min(worth, ai_value.PERSON) if any(person_waits(row) for row, _ in group) else worth
+
+
+PERSON_NONCE = 'person:'           # the review nonce of a validation a person asked for (``person_nonce``)
+PERSON_WAITS = timedelta(days=1)   # how long after asking a person is taken to wait for the answer
+
+
+def person_nonce(job):
+    """The review nonce of a validation request a person made: it asks the question afresh, and says who waits for it and since when. Work the system
+    starts sets none: the same evidence is the same question, and it is asked once."""
+    return f'{PERSON_NONCE}{job.pk}:{int(timezone.now().timestamp())}'
+
+
+def person_waits(row):
+    """Whether a person asked for a fresh review of this row (``person_nonce``) within the last ``PERSON_WAITS``. The nonce stays on the row, so an
+    older one, a changed detection record's (``STRATEGY_NONCE``) and the plain numbers automatic validations used to set are nobody's wait."""
+    nonce = row.review_nonce or ''
+    asked = nonce.rsplit(':', 1)[-1] if nonce.startswith(PERSON_NONCE) else ''
+    return asked.isdigit() and timezone.now().timestamp() - int(asked) < PERSON_WAITS.total_seconds()
 
 
 REFUSED_TWICE = '"category": "schema_invalid"'  # in the diagnostic of a row (``_error_diagnostic``) whose question got two unusable answers
 
 
-def answered_unusably(row):
-    """Whether the model already answered this row's question, twice, outside the schema. The same evidence gets the same question, so it is not
-    asked again: new evidence (``track`` resets the row) or a person's request for a new review (a new signature) asks it. An error of the
-    provider (an outage, a refused key) was no answer and is asked again."""
-    return row.status == 'error' and REFUSED_TWICE in (row.reason or '')
+def answered_unusably(row, current=None, now=None):
+    """Whether the model already answered this row's question, twice, outside the schema, so it is not asked again for now. New evidence (``track``
+    resets the row), a person's request (a new signature), another model or ``ai_jobs.REFUSED_FOR`` asks it, and an answer the same question got
+    elsewhere is taken at once (``run_triage``). An error of the provider (an outage, a refused key) was no answer and is asked again."""
+    from django.utils.dateparse import parse_datetime
+    from cveFeed import ai_jobs
+    if row.status != 'error' or REFUSED_TWICE not in (row.reason or ''):
+        return False
+    try:
+        said = json.loads(row.reason)
+        at = parse_datetime(said.get('time') or '')  # the diagnostic's own time: a rescan's new row of the finding inherits it
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return ai_jobs.still_refused(said.get('asked_with'), at, 'finding_triage', now, current)
+
+
+def _refused_rows(qs):
+    """The ids of the rows of ``qs`` that wait because their question was refused twice (``answered_unusably``) and has no stored answer yet."""
+    from django.db.models import Exists, OuterRef
+    from cveFeed import ai_jobs
+    from cveFeed.models import TriageVerdict
+    answered = TriageVerdict.objects.filter(kind=OuterRef('kind'), signature=OuterRef('signature'), invalid_output=False)
+    rows = qs.filter(status='error', reason__contains=REFUSED_TWICE).filter(~Exists(answered)).only('id', 'status', 'reason')
+    current = ai_jobs.asked_with('finding_triage')
+    return [row.pk for row in rows.iterator(chunk_size=2000) if answered_unusably(row, current)]
 
 
 # --------------------------------------------------------------------------------------------- the answers (cveFeed.ai_jobs)
@@ -2439,8 +2536,7 @@ def _job_group(job):
             if finding is None:
                 continue
             d = describe(finding)
-            if row.review_nonce:
-                d['signature'] = effective_signature(d, row.review_nonce)
+            _own_question(row, d)
             if d['signature'] == want[row.pk]:
                 group.append((row, d))
     finally:
@@ -2523,7 +2619,7 @@ def _triage_answer(job, text):
     group = _job_group(job)
     if parsed is None:
         _job_error(job, claim, group, SimpleNamespace(category='schema_invalid', output_length=len(str(text)), digest=ai_jobs.digest(text),
-                                                      reason=reason, attempts=2))
+                                                      reason=reason, attempts=2, asked_with=ctx.get('asked_with') or None))
         settle_validations(job, 'failed')
         return None
     outcome = apply_rules(ctx['finding_kind'], ctx['facts'], parsed)
@@ -2633,12 +2729,12 @@ def run_triage(pairs, provider=False, scan_id=None):
             row.verdict_id, row.status, row.classification, row.reason = None, 'pending', '', ''
     groups = {}
     for row, d in pairs:
-        if answered_unusably(row):
-            continue
         if row.status != 'triaged' or row.verdict_id is None:
             groups.setdefault((d['kind'], d['signature']), []).append((row, d))
     if not groups:
         return stats
+    # rows whose question was refused twice: a stored answer is still theirs, but the question is not asked for them alone
+    held = {row.pk for group in groups.values() for row, _ in group if row.status == 'error' and answered_unusably(row)}
     known = {(v.kind, v.signature): v for v in TriageVerdict.objects.filter(signature__in=[sig for _, sig in groups],
                                                                           invalid_output=False)}
     # A stored answer that would close or lower a row and was reached elsewhere (answer_reusable) is not applied to it, and the row is not left
@@ -2701,6 +2797,8 @@ def run_triage(pairs, provider=False, scan_id=None):
             stats['cached'] += len(group)
             applied += _apply(verdict, group, released)
             continue
+        if held and all(row.pk in held for row, _ in group):
+            continue  # answered twice, unusably, and nobody else asks: it waits (``answered_unusably``)
         if scan_id is not None and resources.abort_requested(scan_id):
             stats['stopped'] = True
             stats['queued'] += len(group)
@@ -2846,10 +2944,13 @@ def sweep(project_id=None, provider=False, limit=None):
         wanted.append('not_triaged')
     from django.db.models import Q
     from cveFeed import ai_value
-    qs = Triage.objects.filter(Q(status__in=wanted) | Q(verdict__invalid_output=True)).exclude(status='error', reason__contains=REFUSED_TWICE).filter(
+    qs = Triage.objects.filter(Q(status__in=wanted) | Q(verdict__invalid_output=True)).filter(
         ~Q(kind='cve_match') | (Q(match__isnull=False) & latest_scan_q('match__subdomain__')))
     if project_id is not None:
         qs = qs.filter(project_id=project_id)
+    refused = _refused_rows(qs)
+    if refused:
+        qs = qs.exclude(pk__in=refused)
     # the most valuable first, then the oldest: oldest first alone let thousands of low value findings use up each day's calls
     rows = list(qs.annotate(worth=ai_value.match_expr()).order_by('worth', 'updated_at', 'id')[:limit or cap('TRIAGE_MAX_PER_RUN') * 5])
     if not rows:

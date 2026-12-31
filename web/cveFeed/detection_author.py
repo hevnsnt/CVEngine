@@ -598,8 +598,13 @@ def mark_changed_for_revision(limit=200):
     """Queue another model pass for hot records whose CVE changed since the model read it (a new score, a known-exploited listing, new
     affected versions, a longer description): the record is revised, not left to go stale. Returns how many were queued."""
     rows = (CVEDetection.objects.filter(cve_entry__synced_at__gt=F('ai_attempted_at')).exclude(ai_model='').exclude(source='manual')
-            .filter(cve_entry__in=CVEEntry.objects.filter(hot_q())).select_related('cve_entry').order_by('ai_attempted_at')[:limit])
-    changed = [row.pk for row in rows if not same_question(row.cve_entry, row.ai_input_hash)]
+            .filter(cve_entry__in=CVEEntry.objects.filter(hot_q())).select_related('cve_entry').order_by('ai_attempted_at'))
+    changed = []
+    for row in rows.iterator(chunk_size=200):  # past the ones that only look changed (synced again, same words): with a plain limit they hid the rest
+        if not same_question(row.cve_entry, row.ai_input_hash):
+            changed.append(row.pk)
+            if len(changed) >= limit:
+                break
     if changed:
         CVEDetection.objects.filter(pk__in=changed).update(ai_attempted_at=None, ai_failures=0, ai_retry_at=None)
     return len(changed)

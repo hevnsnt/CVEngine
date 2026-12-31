@@ -33,7 +33,7 @@ A call is activity. A finding that was open and is now proven or ruled out is a 
 - how many **host reviews were asked twice**. The API also gives the reasons, and what was put right without a second call;
 - what the open findings still wait for, by the missing fact.
 
-How it is counted. Once an hour every CVE match that is or was open is compared with how it stood the hour before (`FindingDecision`, one row per finding, so a rescan's copy is the same finding). A proof read again the next day is not a second decision. A match outside the affected range from the start was never an open question and is not counted. A finding decided before the counting began has no date and is in no period, so the first days show few decisions. A call recorded before this version names no project, so older days show fewer calls than were made. Work every project shares, such as the record of a CVE, is not in a project's cost; the settings API lists it apart as `shared_stages`. A model with no price shows tokens and no cost: nothing is guessed.
+How it is counted. Once an hour every CVE match that is or was open is compared with how it stood the hour before (`FindingDecision`, one row per finding, so a rescan's copy is the same finding). A proof read again the next day is not a second decision, and neither is a finding ruled out again within seven days of the first time. A finding a person closed is that person's decision and is not counted. A match outside the affected range from the start was never an open question and is not counted. A finding decided before the counting began has no date and is in no period, so the first days show few decisions. A call recorded before this version names no project, so older days show fewer calls than were made. Work every project shares, such as the record of a CVE, is not in a project's cost; the settings API lists it apart as `shared_stages`. A model with no price shows tokens and no cost, and while any call of a period has no price that period shows no cost per decision: nothing is guessed. The checks written that the hourly line counts are those for CVEs the project itself has a match of.
 
 The same measure is `GET /api/v1/projects/{slug}/ai/effectiveness` and the MCP tool `get_ai_effectiveness`, for any member of the project. The activity feed gets one line per project and hour with what was decided, learned and written, and what is still missing. The finding reviews, the AI steps of validations and the questions for new checks are one line an hour each, with their counts. An error always keeps its own line.
 
@@ -49,7 +49,9 @@ An AI question is worth what its answer can decide (`cveFeed/ai_value.py`). The 
 6. every other question about a finding
 7. background work: host reviews, records of CVEs no host has, names and tags
 
-When 80 percent of the daily AI budget is spent, the last two wait, until 20:00 UTC or the next day. They stay queued and nothing is dropped. Check writing may still use what is left of its own reserve. No limit is raised, and with no daily budget set nothing is held.
+When 80 percent of the daily AI budget is spent, the last two wait, until 20:00 UTC or the next day. From 95 percent of the monthly limit they wait too, until the last evening of the month. They stay queued and nothing is dropped. Check writing may still use what is left of its own reserve, and while that reserve holds other work back, the first three still go. At 100 percent nothing goes. No limit is raised, and with no budget set nothing is held.
+
+"What a person asked for" is a validation or a host review a person started, for a day, and a finding a person wrote a note about. It moves up a question the system had already queued. Validations the system starts are ranked by the finding they are about.
 
 ## Cost estimates
 

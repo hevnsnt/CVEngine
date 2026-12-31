@@ -1382,8 +1382,9 @@ def validate_match_on_demand(request_id):
                             check_state='no_check', ai_state='not_needed', assessment_status='closed_not_applicable')
             return result
         row, described = triage.track(triage.with_cves([match]))[0]
-        triage.request_fresh_review(row, described, str(job.pk))
-        row, _ = triage.track(triage.with_cves([match]))[0]
+        if by_person(job):  # a person gets a fresh answer. Work the system started asks nothing twice: the same evidence has its answer already
+            triage.request_fresh_review(row, described, triage.person_nonce(job))
+            row, _ = triage.track(triage.with_cves([match]))[0]
         OnDemandValidation.objects.filter(pk=job.pk, status='running').update(evidence_signature=row.signature)
         unattended = not by_person(job)  # the bug bounty gate holds a run the system started to the project's confirmation
         subject = validation.subject_for(row, match, unattended=unattended)
@@ -1401,7 +1402,7 @@ def validate_match_on_demand(request_id):
             planning = activity.log('confirm', f'Validation request #{job.pk}: choosing permitted checks for {cve_id}',
                                     project=job.project_id, cve_id=cve_id, status='running', **detail)
             plan, provider = validation_plan.plan(job.project_id, row, match.cve_entry, subject, available_checks, template, host=host,
-                                                  waiting=waiting, person=job.source == 'manual')
+                                                  waiting=waiting, person=by_person(job))
             if plan.get('source') == 'pending':
                 activity.settle(planning, 'done', f'Validation request #{job.pk}: waiting for the AI reviewer container to choose the checks')
                 return _park_on_demand(job, done_before, plan, 1, progress)
@@ -1467,7 +1468,7 @@ def validate_match_on_demand(request_id):
             second_step = activity.log('confirm', f'Validation request #{job.pk}: reviewing observations and choosing the next check',
                                        project=job.project_id, cve_id=cve_id, status='running', **detail)
             second, provider = validation_plan.plan(job.project_id, row, match.cve_entry, subject, remaining, template,
-                                                    observations=observations, host=host, waiting=waiting, person=job.source == 'manual')
+                                                    observations=observations, host=host, waiting=waiting, person=by_person(job))
             if second.get('source') == 'pending':
                 activity.settle(second_step, 'done', f'Validation request #{job.pk}: waiting for the AI reviewer container to choose the next check')
                 first = {'plan': plan, 'plans': plans, 'candidate': candidate, 'check_result': check_result, 'selected': sorted(selected),
@@ -1502,6 +1503,8 @@ def validate_match_on_demand(request_id):
         # Rebuild the signature after checks, so a fresh template hit is part of the AI review.
         match.refresh_from_db()
         row, described = triage.track(triage.with_cves([match]))[0]
+        if not by_person(job) and triage.ask_about_checks(row, described):  # the checks read something new: asked about, with the reading in the prompt
+            row, described = triage.track(triage.with_cves([match]))[0]
         ai_progress = activity.log('confirm', f'Validation request #{job.pk}: AI review started for {cve_id}',
                                    project=job.project_id, cve_id=cve_id, status='running', **detail)
         try:
@@ -1872,10 +1875,11 @@ def automatic_validate_finding(job_id):
         from targetApp.models import narrowed_names
         if row.host and narrowed_names(job.project_id, [row.host]):  # held only under a target that is now exactly one host
             return _skip_automatic_validation(job, progress, 'host_only_scope')
-        # This is a new automatic assessment of the current evidence. A prior shared verdict
-        # must not short circuit its AI review, while later sweeps still deduplicate this job.
-        triage.request_fresh_review(row, described, str(job.pk))
-        row, described = triage.track([finding])[0]
+        # A person gets a fresh answer, also where a shared verdict exists. Work the system started asks nothing twice: evidence that did not change
+        # has its answer already, and something new the checks below read is asked about (``triage.ask_about_checks``).
+        if by_person(job):
+            triage.request_fresh_review(row, described, triage.person_nonce(job))
+            row, described = triage.track([finding])[0]
         AutomaticValidation.objects.filter(pk=job.pk, status='running').update(signature=row.signature)
         check_state = 'no_check'
         checks = {'ran': 0, 'reused': 0, 'no_check': 1}
@@ -1895,6 +1899,8 @@ def automatic_validate_finding(job_id):
                          project=job.project_id, job_id=job.pk, finding_id=row.pk, check_state='no_check')
         findings = triage.load_findings([row])
         row, described = triage.track(findings)[0]
+        if not by_person(job) and triage.ask_about_checks(row, described):  # the checks read something new: asked about, with the reading in the prompt
+            row, described = triage.track(findings)[0]
         stage = 'ai_review'
         if ai_connected:
             activity.log('confirm', f'Automatic validation #{job.pk}: AI review started', project=job.project_id,

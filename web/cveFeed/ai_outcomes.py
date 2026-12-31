@@ -19,7 +19,8 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-OPEN, PROVEN, RULED_OUT = 'open', 'proven', 'ruled_out'
+OPEN, PROVEN, RULED_OUT, BY_PERSON = 'open', 'proven', 'ruled_out', 'by_person'  # by_person: a person closed it, which is no result of the AI work
+FLAP = timedelta(days=7)   # a finding ruled out, open again and ruled out again within this is one decision, not two
 PERIODS = (1, 7, 30)
 KEEP = timedelta(days=60)  # a finding no scan reports any more is forgotten this long after its decision
 FACTS_READ = 3000          # open findings whose missing fact is read at most, the KEV ones first
@@ -45,11 +46,13 @@ def _states(project_id):
     """``{finding key: state}`` of the project's current CVE matches. Of several copies, a proof wins, then an open question."""
     from django.db.models import Case, CharField, Q, Value, When
     from cveFeed import proof
-    # what the AI reviewer or a person closed as a false positive is decided too (``facet_q`` counts only a person's)
-    out = proof.facet_q('ruled_out') | (Q(remediation_status='false_positive') & ~proof.shown_q())
-    rank, found = {RULED_OUT: 0, OPEN: 1, PROVEN: 2}, {}
-    rows = _current(project_id).annotate(decision=Case(When(proof.shown_q(), then=Value(PROVEN)), When(out, then=Value(RULED_OUT)),
-                                                       default=Value(OPEN), output_field=CharField()))
+    # a finding the AI reviewer closed as a false positive is decided too (``facet_q`` counts only a person's); one a person closed is the person's
+    fact = Q(distro_status='patched') | Q(version_in_range=False) | Q(ai_verdict='not_affected', ai_reason__startswith=proof.CLOSED_AUTOMATICALLY)
+    false = Q(remediation_status='false_positive')
+    rank, found = {BY_PERSON: 0, RULED_OUT: 1, OPEN: 2, PROVEN: 3}, {}
+    rows = _current(project_id).annotate(decision=Case(
+        When(proof.shown_q(), then=Value(PROVEN)), When(fact | (false & Q(remediation_by__isnull=True)), then=Value(RULED_OUT)),
+        When(false, then=Value(BY_PERSON)), default=Value(OPEN), output_field=CharField()))
     for key, state in rows.order_by().values_list('finding_key', 'decision').iterator(chunk_size=5000):
         if key not in found or rank[state] > rank[found[key]]:
             found[key] = state
@@ -57,31 +60,33 @@ def _states(project_id):
 
 
 def settle(project_id, now=None):
-    """Bring the decisions of one project up to date. Returns ``{'proven', 'ruled_out'}``: how many were reached since the last pass."""
+    """Bring the decisions of one project up to date. Returns ``{'proven', 'ruled_out'}``: how many were reached since the last pass. A finding that
+    opens again keeps the date it was ruled out, so ruling it out once more within ``FLAP`` is the same decision."""
     from cveFeed.models import FindingDecision
     now = now or timezone.now()
     current = _states(project_id)
     mine = FindingDecision.objects.filter(project_id=project_id)
-    known = {key: (pk, state) for pk, key, state in mine.values_list('pk', 'key', 'state').iterator(chunk_size=5000)}
+    known = {key: (pk, state, at) for pk, key, state, at in mine.values_list('pk', 'key', 'state', 'decided_at').iterator(chunk_size=5000)}
     began = bool(known)  # the first pass only writes down how things stand
     new, moved, reached = [], {}, Counter()
     for key, state in current.items():
         if key not in known:
-            if state != RULED_OUT:  # ruled out from the start: it never was a question
+            if state in (OPEN, PROVEN):  # ruled out from the start: it never was a question
                 at = now if began and state == PROVEN else None
                 new.append(FindingDecision(project_id=project_id, key=key, state=state, decided_at=at))
                 reached[state] += at is not None
             continue
-        pk, before = known[key]
+        pk, before, at = known[key]
         if state == before or (before == PROVEN and state == OPEN):  # a check that did not run again takes no proof back
             continue
-        moved.setdefault(state, []).append(pk)
-        reached[state] += state != OPEN
+        again = state == RULED_OUT and before == OPEN and at is not None and now - at < FLAP
+        moved.setdefault((state, again or state == OPEN), []).append(pk)
+        reached[state] += state != OPEN and not again
     FindingDecision.objects.bulk_create(new, batch_size=2000, ignore_conflicts=True)
-    for state, ids in moved.items():
+    for (state, keep_date), ids in moved.items():
         for start in range(0, len(ids), 2000):
-            mine.filter(pk__in=ids[start:start + 2000]).update(state=state, decided_at=None if state == OPEN else now)
-    gone = [pk for key, (pk, state) in known.items() if key not in current]
+            mine.filter(pk__in=ids[start:start + 2000]).update(state=state, **({} if keep_date else {'decided_at': now}))
+    gone = [pk for key, (pk, _state, _at) in known.items() if key not in current]
     for start in range(0, len(gone), 2000):
         batch = mine.filter(pk__in=gone[start:start + 2000])
         batch.filter(state=OPEN).delete()
@@ -116,15 +121,19 @@ def versions_learned(project_id, since):
             .order_by().values('host', 'port', 'product').distinct().count())
 
 
-def checks_written(since):
-    """The AI-written checks since ``since``, every project together (a check belongs to its CVE): written, and what became of them."""
+def checks_written(project_id, since):
+    """The AI-written checks since ``since`` for the CVEs this project's current hosts have a match of: written, and what became of them. A check
+    belongs to its CVE and serves every project, so the server's total would tell one organization how much another's hosts caused."""
     from django.db.models import Count, Q
-    from cveFeed.models import GeneratedTemplate as G
-    ended = Q(validated_at__gte=since)
-    rows = G.objects.filter(Q(created_at__gte=since) | ended).aggregate(
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.models import CVEMatch, GeneratedTemplate
+    G, ended = GeneratedTemplate, Q(validated_at__gte=since)
+    ours = CVEMatch.objects.filter(subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__')).order_by()
+    recent = list(G.objects.filter(Q(created_at__gte=since) | ended).values_list('cve_entry_id', flat=True).distinct())
+    mine = set(ours.filter(cve_entry_id__in=recent).values_list('cve_entry_id', flat=True)) if recent else set()
+    return G.objects.filter(cve_entry_id__in=mine).aggregate(
         written=Count('id', filter=Q(created_at__gte=since)), passed=Count('id', filter=ended & Q(status=G.STATUS_VALID)),
         refused=Count('id', filter=ended & Q(status=G.STATUS_INVALID)), expired=Count('id', filter=ended & Q(status=G.STATUS_EXPIRED)))
-    return {**rows, 'waiting': G.objects.filter(status=G.STATUS_DRAFT).count()}
 
 
 # ------------------------------------------------------------------------------------------------------------- the calls
@@ -222,15 +231,16 @@ def _effectiveness(project_id, now, shared):
         decided = reached['proven'] + reached['ruled_out']
         row = {'days': days, 'calls': calls, 'usd': usd, 'unpriced_calls': unpriced, 'stages': stages, 'proven': reached['proven'],
                'ruled_out': reached['ruled_out'], 'decisions': decided, 'calls_per_decision': round(calls / decided, 1) if decided else None,
-               'usd_per_decision': _usd(Decimal(usd) / decided) if decided and usd is not None else None,
+               # part of the calls has no price: the cost per decision would be too low by an amount nobody knows, so none is given
+               'usd_per_decision': _usd(Decimal(usd) / decided) if decided and usd is not None and not unpriced else None,
                'versions_learned': versions_learned(project_id, since), 'repairs': repairs(project_id, since)}
         if shared:
             row['shared_stages'] = spend_by_stage(AIUsage.objects.filter(project__isnull=True, started_at__gte=since), rates)
         periods.append(row)
     since = mine.aggregate(at=Min('created_at'))['at']
     return {'counted_since': since.isoformat() if since else None, 'periods': periods, 'needs_a_fact': waiting(project_id),
-            'note': 'A decision is a finding that was open and is now proven or ruled out, counted once. Cost is the list price of the calls made for '
-                    'this project; work every project shares (the record of a CVE) is not in it.'}
+            'note': 'A decision is a finding that was open and is now proven or ruled out, counted once; what a person closed is not one. Cost is the list price '
+                    'of the calls made for this project; work every project shares (the record of a CVE) is not in it.'}
 
 
 # ------------------------------------------------------------------------------------------------------------- the feed
@@ -258,15 +268,15 @@ def hourly(now=None):
     from dashboard.models import Project
     now = now or timezone.now()
     since, out = now - timedelta(hours=1), {'projects': 0, 'proven': 0, 'ruled_out': 0}
-    checks = checks_written(since)
     for project_id in Project.objects.order_by('id').values_list('id', flat=True):
         try:
             reached = settle(project_id, now)
+            checks = checks_written(project_id, since)
             counts = {**reached, 'versions': versions_learned(project_id, since), 'checks': checks,
                       'calls': AIUsage.objects.filter(project_id=project_id, started_at__gte=since).count()}
             out['proven'] += reached['proven']
             out['ruled_out'] += reached['ruled_out']
-            if not (counts['proven'] or counts['ruled_out'] or counts['versions'] or counts['calls']):
+            if not (counts['proven'] or counts['ruled_out'] or counts['versions'] or counts['calls'] or any(checks.values())):
                 continue
             needs = waiting(project_id)
             activity.log('confirm', line(counts, needs['facts']), project=project_id, rollup={**counts, 'needs_a_fact': needs['findings']}, ai_outcomes=True)

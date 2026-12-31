@@ -219,6 +219,7 @@ def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None
     options = {'max_tokens': STAGE_ANSWER_CAPS.get(stage), 'retry_truncated': True, 'cache_ttl': ttl if ttl in ('5m', '1h') else None,
                **dict(options or {})}
     options = {k: v for k, v in options.items() if v is not None}
+    context = {'asked_with': asked_with(stage), **dict(context or {})}
     packet = {'system': str(system), 'parts': _clean_parts(parts), 'schema': schema, 'options': options}
     if len(json.dumps(packet, default=str)) > PACKET_MAX:
         raise ValueError('the job is too large')
@@ -234,7 +235,38 @@ def enqueue(kind, stage, *, system, parts, schema=None, options=None, image=None
         found = AIJob.objects.filter(kind=kind, dedupe=str(dedupe)[:80], status__in=AIJob.OPEN).first()
         if found is None:
             raise
+        move_up(found.pk, priority)  # the same question, now asked by somebody who needs it sooner
         return found
+
+
+def asked_with(stage, row=None):
+    """Which model answers ``stage`` now, as one short key ('' with no usable provider). Kept with every job (``context['asked_with']``), so a question
+    a model answered twice outside the schema is asked again when another model is configured."""
+    from cvengine import ai_routing
+    row = row or provider_row()
+    if row is None:
+        return ''
+    # both the stage's own model (a bulk stage has one, ``ai_routing``) and the main one: when either changes the question is worth asking again
+    model = f'{ai_routing.model_for_stage(stage, row)}|{row.model or ""}'
+    return hashlib.sha256(f'{row.provider}|{row.base_url or ""}|{model}'.encode()).hexdigest()[:12]
+
+
+REFUSED_FOR = timedelta(days=7)  # a question answered twice outside the schema is asked again after this, by the same model on the same evidence
+
+
+def still_refused(asked, at, stage, now=None, current=None):
+    """Whether a question that got two unusable answers stays unasked: the model it was asked with (``asked``) is still the one in use and ``at`` is
+    less than ``REFUSED_FOR`` ago. An unknown model or time is no reason to hold it."""
+    if not asked or at is None:
+        return False
+    current = asked_with(stage) if current is None else current
+    return (not current or asked == current) and (now or timezone.now()) - at < REFUSED_FOR
+
+
+def move_up(job_id, priority):
+    """A queued question somebody now needs sooner goes out sooner (never later). True when it moved."""
+    from cveFeed.models import AIJob
+    return bool(AIJob.objects.filter(pk=job_id, status='queued', priority__gt=priority).update(priority=priority))
 
 
 def remember(job, **facts):
@@ -346,7 +378,8 @@ def next_jobs(limit=8, now=None):
     order let a triage queue that never emptied hold every bulk job back for days. A kind whose stage holds its jobs back (``job_admit``) gives
     its turn to the next. Before both, ``_check_slots`` of the hand-out go to writing checks (detection records and template drafts) that have
     waited, and while the other stages have spent today's dollars less the unused check writing reserve (``ai_budget.check_reserve``), only
-    check work goes out. The reserved share is at most half, so the urgent kinds always keep at least one slot in four of a hand-out of four."""
+    check work, undecided KEV and exploited matches and what a person waits for go out. The reserved share is at most half, so the urgent kinds
+    always keep at least one slot in four of a hand-out of four."""
     from django.db.models import Min, Q
     from cveFeed.models import AIJob
     row = provider_row()
@@ -385,8 +418,9 @@ def next_jobs(limit=8, now=None):
     with transaction.atomic():
         queued = AIJob.objects.select_for_update(skip_locked=True).filter(may_go, status='queued').order_by('priority', 'created_at', 'id')
         if reserve['holding']:
-            # the other stages have spent today's limit less the part of the check writing reserve still unused: only check work goes out
-            queued = queued.filter(kind__in=checks)
+            # the other stages have spent today's limit less the part of the check writing reserve still unused: of the rest only undecided KEV and
+            # exploited matches and what a person waits for still go (the hard stop, ``ai_budget.blocked``, is what ends those)
+            queued = queued.filter(Q(kind__in=checks) | Q(priority__lte=ai_value.PERSON))
         for job in queued.filter(priority__lte=ai_value.PERSON)[:WINDOW]:
             # undecided KEV matches, then critical ones with an exploit, then what a person waits for: before any reserved share. These are few
             # (each question is asked once), so they never hold the rest back for long

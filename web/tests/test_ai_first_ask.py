@@ -6,7 +6,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from cveFeed import host_review, reviewer
-from cveFeed.models import AIJob, FindingReview, HostReview, HostState, Triage
+from cveFeed.models import AIJob, CVEEntry, FindingReview, HostReview, HostState, Triage
 from startScan.models import Port
 from tests import ai_queue
 from tests.test_host_review_job import HOST, Fixture
@@ -94,9 +94,10 @@ class UnchangedHostTests(Fixture):
         Triage.objects.filter(match=match).update(validation_status='pending')
         review = self.deliver(self.queue(), self.body({'f1': ('true_open', 'high')}))
         state, rows = HostState.objects.get(project=self.proj, host=HOST), host_review.open_rows(self.proj, HOST)
-        old = host_review._state_hash(host_review.services_digest(host_review._load_sub(state)), rows, '', settled=False)
+        old = host_review._state_hash(host_review.services_digest(host_review._load_sub(state)), rows, '', settled=False, intelligence=False)
         self.assertNotEqual(old, review.state_key)
         HostReview.objects.filter(pk=review.pk).update(state_key=old, created_at=timezone.now() - timedelta(days=3))
+        CVEEntry.objects.update(synced_at=timezone.now() - timedelta(days=4))  # the feed said nothing about its critical CVE since
         self.assertEqual(self.due(), [])
 
     def test_a_host_whose_two_replies_were_unusable_is_not_asked_again_until_it_changes(self):

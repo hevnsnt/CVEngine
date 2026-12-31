@@ -268,13 +268,19 @@ The same question on the same evidence is asked once. What counts as the same ev
 
 | Stage | The question is new when | Not a new question |
 | --- | --- | --- |
-| `finding_triage` | the finding's evidence signature changes, or a person asks for a new review | a rescan's copy, a clock, a day count or a token in the evidence, or two answers outside the schema (the row says why; an outage is no answer and is asked again) |
-| `finding_review` | the finding's evidence, or a port, service, version, technology, HTTP status or title of its host changes, or a new note arrives | a new screenshot, another address behind a CDN, a day count in the title |
-| `validation_plan` | the finding's evidence, the CVE, the checks on offer, the host's ports or technologies, or what the first checks saw changes | the daily re-check that saw the same; two answers outside the schema end in the deterministic plan. An answer is used for as long as its job is kept (30 days) |
-| `cve_detection` | what the model is shown about the CVE changes | a change it is never shown, such as a seventh reference. The precondition question is asked once per CVE, for good |
-| `host_review` | the host's services, its open findings or the result of a check changes | a check that is only queued, was held back or could not run; two replies that did not match the schema |
+| `finding_triage` | the finding's evidence signature changes (its CVE's KEV listing, score and exploit are in it), one of its own checks reads something its evidence does not say (another version, or it did not reproduce; the prompt then shows the reading), or a person asks for a new review | a rescan's copy, a clock, a day count or a token in the evidence, an automatic validation that read nothing new |
+| `finding_review` | the finding's evidence, or a port, service, version, technology, HTTP status or title of its host changes, its CVE is listed as known exploited, gets another score or a public exploit, a check says something new, or a new note arrives | a new screenshot, another address behind a CDN, a day count in the title, the feed's daily refresh, a check that waits or could not run |
+| `validation_plan` | the finding's evidence, the CVE, the checks on offer, the host's ports or technologies, or what the first checks saw changes | the daily re-check that saw the same. An answer is used for as long as its job is kept (30 days) |
+| `cve_detection` | what the model is shown about the CVE changes | a change it is never shown, such as a seventh reference. The precondition question is asked once per CVE and wording; a question the provider failed on is asked again after a day |
+| `host_review` | the host's services, its open findings, what the CVE feed says of them (known exploited, score, public exploit) or the result of a check changes | a check that is only queued, was held back or could not run |
 
-**The first host review call.** Six in ten host reviews used to be asked twice, on the main model. The prompt told the model to use "one of the schema's codes" and Anthropic, OpenAI and OpenRouter are not sent the schema unless structured output is turned on, so the model had to guess the code and the whole answer was refused. The prompt now names every reason code with its meaning and asks for notes shorter than the room they have. Three slips that decide nothing are put right on the server instead of asking again: a note that is too long is cut, an unknown reason code becomes `other`, and a finding that names itself as its duplicate names none. A verdict, a confidence or a ref is never guessed: those still go back once. Every repair is counted with its reason, and every correction too ([AI-USAGE.md](AI-USAGE.md#effectiveness)).
+**Two answers that could not be used.** A question the model answered twice outside the schema is held, not closed: it is asked again when another model or provider is configured, after seven days, or when the evidence changes. A finding takes an answer the same question got elsewhere at once. An outage is no answer and is asked again.
+
+**After an update.** Reviews stored before the CVE feed's word was part of the key still answer, except for a CVE that is known exploited, has a public exploit or a score of 9 or more and that the feed wrote about since: those are read once more.
+
+**A host the last full scan did not see.** Its findings stay open, but they are out of the current inventory: the lists, the proof queue, triage and the finding reviewer leave them out alike. They are read again as soon as a scan sees the host. A scan that failed or still runs hides nothing.
+
+**The first host review call.** Six in ten host reviews used to be asked twice, on the main model. The prompt told the model to use "one of the schema's codes" and Anthropic, OpenAI and OpenRouter are not sent the schema unless structured output is turned on, so the model had to guess the code and the whole answer was refused. The prompt now names every reason code with its meaning and asks for notes shorter than the room they have. A few slips are put right on the server instead of asking again: a note that is too long is cut, an unknown reason code becomes `other`, and a finding that names itself as its duplicate names none. **A reply the server put right never closes a finding and never starts a step:** a slip in a finding called a false positive, or in a step that would do something, sends the reply back as before. The whole note is searched for an identifier planted in the host before it is cut. A verdict, a confidence or a ref is never guessed. Every repair is counted with its reason, and every correction too ([AI-USAGE.md](AI-USAGE.md#effectiveness)).
 
 ## Finding review in detail
 
@@ -294,8 +300,9 @@ The same question on the same evidence is asked once. What counts as the same ev
 - **Once per state.** A review is keyed by the finding's evidence key and the facts of its host (`changes.facts_fingerprint`: ports
   with service and version, technologies, HTTP status and title, but not the addresses, which a CDN changes at will, and not the screenshot, which a scan takes again and whose hash moves without
   the host changing; a new picture has its own step). The same key is never reviewed twice, and two rows of one finding (a rescan's copy) with
-  the same key are handed out once. A new port, a new version, a new HTTP status or title, or new evidence makes a new key, and the finding is
-  read again.
+  the same key are handed out once. A new port, a new version, a new HTTP status or title, new evidence, a KEV listing, another score, a public exploit or
+  a check that says something new makes a new key, and the finding is read again.
+- **One that cannot be described holds nothing back.** A finding whose packet cannot be built is passed over for an hour (the log says which) and the next ones are read.
 - **What the model sees.** The finding kind and its heat, with the reason for that heat. The facts the triage built, with host names removed.
   The host context. The earlier triage classification, with its reason marked as model-written. The hard-evidence facts and the read-only
   validation results, which cvENGINE computed itself. Any injection flags. Whether the server could close the finding at all. The newest notes

@@ -121,8 +121,8 @@ class CarryOverTests(ReviewKeyFixture):
         state = {**STATE, 'screenshot': shot('a' * 64)}
         self.set_state(state)
         row = Triage.objects.get(match=self.match)
-        old = reviewer.review_key(row, changes.fingerprint(state))
-        earlier = reviewer.review_key(row, changes.fingerprint({**STATE, 'screenshot': shot('c' * 64)}))
+        old = reviewer._base_key(row, changes.fingerprint(state))
+        earlier = reviewer._base_key(row, changes.fingerprint({**STATE, 'screenshot': shot('c' * 64)}))
         current = FindingReview.objects.create(triage=row, project=self.proj, review_key=old, verdict='true_open', confidence='high',
                                                outcome='recorded')
         stale = FindingReview.objects.create(triage=row, project=self.proj, review_key=earlier, verdict='true_open', confidence='high',
@@ -130,7 +130,7 @@ class CarryOverTests(ReviewKeyFixture):
         self.assertEqual(len(self.handed_out()), 1)  # before the migration the old key no longer matches: it would be reviewed again
         migration = importlib.import_module('cveFeed.migrations.0208_findingreview_key_without_screenshot')
         migration.carry_reviews_over(django_apps, None)
-        new = reviewer.review_key(row, changes.review_fingerprint(state))
+        new = reviewer._base_key(row, changes.review_fingerprint(state))
         self.assertEqual(FindingReview.objects.get(pk=current.pk).review_key, new)
         self.assertEqual(FindingReview.objects.get(pk=stale.pk).review_key, earlier)  # an earlier state of the host keeps its key
         self.assertEqual(self.handed_out(), [])
@@ -140,7 +140,7 @@ class CarryOverTests(ReviewKeyFixture):
     def test_hosts_without_a_screenshot_keep_their_keys(self):
         self.set_state(STATE)
         row = Triage.objects.get(match=self.match)
-        key = reviewer.review_key(row, changes.fingerprint(STATE))
+        key = reviewer._base_key(row, changes.fingerprint(STATE))
         review = FindingReview.objects.create(triage=row, project=self.proj, review_key=key, verdict='true_open', confidence='high', outcome='recorded')
         importlib.import_module('cveFeed.migrations.0208_findingreview_key_without_screenshot').carry_reviews_over(django_apps, None)
         self.assertEqual(FindingReview.objects.get(pk=review.pk).review_key, key)

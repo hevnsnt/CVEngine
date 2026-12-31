@@ -166,6 +166,6 @@ class SameEvidenceTests(Fixture):
         from cveFeed import changes
         self.put()
         row = Triage.objects.get(match=self.match)
-        FindingReview.objects.create(triage=row, project=self.proj, review_key=reviewer.review_key(row, changes.review_fingerprint(self.STATE)),
-                                     verdict='true_open', confidence='high', outcome='recorded')
+        old = reviewer._base_key(row, changes.review_fingerprint(self.STATE))  # what an earlier version stored: nothing of the feed or of a check in it
+        FindingReview.objects.create(triage=row, project=self.proj, review_key=old, verdict='true_open', confidence='high', outcome='recorded')
         self.assertEqual(reviewer.due(25), [])  # the update asks nothing again

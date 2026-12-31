@@ -76,7 +76,11 @@ def open_rows(project, host):
     """The Triage rows of the host's open findings (the reviewer's own definition of open, web routes left out)."""
     from cveFeed import reviewer
     from cveFeed.models import Triage
-    return list(Triage.objects.filter(reviewer.open_q(), project=project, host=host).exclude(kind='route_auth').order_by('id'))
+    from django.db.models import F
+    # what the CVE feed says of each match's CVE is part of the host's state (``_state_hash``)
+    return list(Triage.objects.filter(reviewer.open_q(), project=project, host=host).exclude(kind='route_auth')
+                .annotate(cve_kev=F('match__cve_entry__kev'), cve_score=F('match__cve_entry__cvss'), cve_exploit=F('match__cve_entry__exploit_db'),
+                          cve_synced=F('match__cve_entry__synced_at')).order_by('id'))
 
 
 def _load_sub(state):
@@ -111,8 +115,8 @@ def services_digest(sub):
 def state_key(digest, rows, policy=''):
     """The key of one host state. It holds only facts that matter to a verdict and do not change by themselves: ``digest`` (``services_digest``: the
     ports, products, versions and technologies) and, for each open finding, its kind, its evidence key (a new version or new evidence is a new key),
-    its validation status and its retest state (a new check result is a new key). A new, changed or closed finding, a new port or version, a check
-    that came back: the host is reviewed again. A new page title, screenshot, address or timestamp is not, and a person's Dismiss holds until the key
+    its validation status and its retest state (a new check result is a new key), and whether its CVE is known exploited, its score and whether an
+    exploit is public. A new, changed or closed finding, a new port or version, a check that came back, a KEV listing: the host is reviewed again. A new page title, screenshot, address or timestamp is not, and a person's Dismiss holds until the key
     changes. ``policy`` is the organization and project review policies (``review_policy.basis_for``): a changed policy is a new question, and
     '' (no policy set) leaves the key as it was."""
     return _state_hash(digest, rows, policy, settled=True)
@@ -123,7 +127,7 @@ def state_key(digest, rows, policy=''):
 NOT_A_RESULT = {'pending': 'none', 'failed': 'none', 'skipped_blocked': 'none'}
 
 
-def _state_hash(digest, rows, policy, settled):
+def _state_hash(digest, rows, policy, settled, intelligence=True):
     def check(row):
         status = row.validation_status or ''
         return NOT_A_RESULT.get(status, status) if settled else status
@@ -133,19 +137,28 @@ def _state_hash(digest, rows, policy, settled):
         return '' if settled and state == 'verifying' else state
     # a finding a new operator note queued again (Triage.notes_mark, cveFeed.notes) is a new state too; one with no note keeps the key it had
     parts = [digest or '', sorted((r.kind, r.evidence_key or r.signature, check(r), retest(r))
+                                  # before the note's mark, so rows of one kind always compare like with like when they are sorted
+                                  + ((json.dumps([bool(r.cve_kev), r.cve_score, bool(r.cve_exploit)]),)
+                                     if intelligence and getattr(r, 'cve_synced', None) else ())
                                   + ((r.notes_mark,) if getattr(r, 'notes_mark', 0) else ()) for r in rows)]
     if policy:
         parts.append(policy)
     return hashlib.sha1(json.dumps(parts).encode()).hexdigest()
 
 
-def same_state(state, rows, key, sub=None):
-    """Whether ``key`` (a stored review's) is the key of the host's state now. A review stored before ``NOT_A_RESULT`` was read holds the key with
-    the raw statuses in it: that one still counts, so an update does not ask every host again."""
-    from cveFeed import review_policy
+def same_state(state, rows, key, sub=None, at=None):
+    """Whether ``key`` (a stored review's, made ``at``) is the key of the host's state now. A review from before the CVE feed's word was in the key (or
+    before ``NOT_A_RESULT`` was read) still counts, so an update does not ask every host again, but only while the feed has written nothing about
+    any of the open CVEs since."""
+    from cveFeed import review_policy, reviewer
     digest = services_digest(sub if sub is not None else _load_sub(state))
     policy = review_policy.basis_for(state.project_id)
-    return key in (state_key(digest, rows, policy), _state_hash(digest, rows, policy, settled=False))
+    if key == state_key(digest, rows, policy):
+        return True
+    if at is None or any(getattr(r, 'cve_synced', None) and r.cve_synced > at and reviewer.feed_matters(r.cve_kev, r.cve_score, r.cve_exploit)
+                         for r in rows):
+        return False
+    return key in [_state_hash(digest, rows, policy, settled, intelligence=False) for settled in (True, False)]
 
 
 def findings_key(rows):
@@ -466,7 +479,7 @@ STEP_KEYS = {'action', 'target', 'reason_code', 'note'}
 RETRY_AFTER = timedelta(hours=24)          # a host whose review failed, or went stale, waits this long before it is asked again with the same state
 RETRY_AFTER_OUTAGE = timedelta(hours=1)    # a failure that is the provider's (a rate limit, a timeout): sooner
 OUTAGE = ('provider_rate_limit', 'provider_timeout', 'provider_connect_timeout', 'provider_network', 'provider_http', 'provider_error', 'lease_expired')
-UNUSABLE = 'failed: asked twice'           # how the detail of a review begins whose two replies were both unusable: the sweep does not ask it again on the same state
+UNUSABLE = 'failed: asked twice'           # how the detail of a review begins whose two replies were both unusable (``_recent_blocks`` says when it is asked again)
 OPEN_STALE_AFTER = timedelta(days=8)       # an open review whose job is long gone is closed by the sweep (a job lives at most ai_jobs.TTL)
 PROPOSAL_LIFE = timedelta(days=7)          # a proposed step nobody started or dismissed expires
 AUTO_HOST_HOURS = 24
@@ -542,14 +555,13 @@ def schema(refs, offered):
                            'host_note': {'type': 'string', 'maxLength': HOST_NOTE_CHARS}}}
 
 
-def _text(value, limit, what, adjusted=None):
-    """``value`` as the text of a note. A note longer than its room is cut at a word, not refused: its length decides nothing, and asking the whole
-    host again for a shorter sentence cost a second call. ``adjusted`` collects what was put right."""
+def _text(value, limit, what, slips):
+    """``value`` as the text of a note. A note longer than its room is cut at a word and ``long_note`` is added to ``slips``. The caller keeps the whole
+    text (``parsed['said']``): what a note repeats is looked for before it is cut."""
     if not isinstance(value, str):
         raise ValueError(f'{what} must be text')
     if len(value) > limit:
-        if adjusted is not None:
-            adjusted.append('long_note')
+        slips.append('long_note')
         value = value[:limit].rsplit(' ', 1)[0].rstrip() or value[:limit]
     return value
 
@@ -557,8 +569,18 @@ def _text(value, limit, what, adjusted=None):
 NO_REF = ('', 'none', 'empty', 'null', 'n/a')  # how a model writes "no ref" where the answer is an empty string
 
 
-def _no_ref(value):
-    return value is None or (isinstance(value, str) and value.strip().lower() in NO_REF)
+def _ref(value, slips):
+    """``value``, with the usual ways to write "no ref" read as an empty string (``no_ref`` is added to ``slips`` when it was written another way)."""
+    if value is None or value == '':
+        return ''
+    if isinstance(value, str) and value.strip().lower() in NO_REF:
+        slips.append('no_ref')
+        return ''
+    return value
+
+
+SLIP_WORDS = {'reason_code': 'its reason_code is not one of the codes', 'same_as_itself': 'same_as names the finding itself',
+              'long_note': 'its note is too long', 'no_ref': 'a ref is neither a ref of the packet nor an empty string'}
 
 
 def validate(text, refs, offered=None):
@@ -568,10 +590,12 @@ def validate(text, refs, offered=None):
     lists; the next step names an action of ``host_actions.ACTIONS`` and a target that is a ref of this packet or empty.
     Whether the action and its target were OFFERED is not a schema question: that step is stored as refused (``store_step``).
 
-    Three slips decide nothing and are put right here instead of costing a second call on the whole host: a note over its room is cut, a
-    reason code that is not one of the codes becomes ``other`` (a step's: ``nothing_to_do``), and a finding that names itself in ``same_as`` names
-    nothing. ``parsed['adjusted']`` counts them (``{what: times}``), so the effectiveness numbers show them and nothing is hidden. What a
-    reply says about a finding, its verdict, its confidence and its ref, is never guessed."""
+    A few slips are put right here instead of costing a second call on the whole host: a note over its room is cut, a reason code that is not one
+    of the codes becomes ``other`` (a step's: ``nothing_to_do``), and a finding that names itself in ``same_as`` names nothing.
+    ``parsed['adjusted']`` counts them (``{what: times}``), so nothing is hidden. That holds only where the reply acts on nothing. A slip in a
+    finding called a false positive, or in a step other than ``none``, is in ``parsed['unsafe']`` (the words of the first one): a reply this server
+    repaired never closes a finding and never starts a step, so ``job_answer`` asks again. What a reply says about a finding, its verdict, its
+    confidence and its ref, is never guessed. ``parsed['said']`` holds every note whole, as the model wrote it."""
     from cveFeed import host_actions, reviewer
     from cvengine.ai_providers import extract_json
     body = extract_json(text, keys=('findings', 'next_step'))
@@ -579,7 +603,7 @@ def validate(text, refs, offered=None):
         return None, 'the reply is not one JSON object with findings and next_step'
     if set(body) - REPLY_KEYS:
         return None, 'the reply has keys the schema does not have'
-    adjusted = []
+    adjusted, unsafe, said = [], [], []
     try:
         findings, seen = [], set()
         if not isinstance(body['findings'], list) or len(body['findings']) > max(1, len(refs)):
@@ -597,35 +621,47 @@ def validate(text, refs, offered=None):
                 raise ValueError('a verdict is not one of the verdicts')
             if item['confidence'] not in reviewer.CONFIDENCES:
                 raise ValueError('a confidence is not one of the confidences')
+            slips = []
             code = item.get('reason_code') or 'other'
             if code not in (*reviewer.REASON_CODES, SAME_AS):
-                adjusted.append('reason_code')
+                slips.append('reason_code')
                 code = 'other'
-            same = '' if _no_ref(item.get('same_as')) else item['same_as']
+            same = _ref(item.get('same_as'), slips)
             if same and (not isinstance(same, str) or same not in refs):
                 raise ValueError('same_as names a ref that is not in the packet')
             if same == ref:
-                adjusted.append('same_as_itself')
+                slips.append('same_as_itself')
                 same = ''
+            note = item.get('note') or ''
             findings.append({'ref': ref, 'verdict': item['verdict'], 'confidence': item['confidence'], 'reason_code': code, 'same_as': same,
-                             'note': _text(item.get('note') or '', NOTE_CHARS, 'a note', adjusted)})
+                             'note': _text(note, NOTE_CHARS, 'a note', slips), 'whole_note': note, 'repaired': bool(slips)})
+            said.append(note)
+            adjusted += slips
+            if slips and item['verdict'] == 'false_positive':
+                unsafe.append('a finding is called a false positive and ' + SLIP_WORDS[slips[0]])
         step = body['next_step']
         if not isinstance(step, dict) or set(step) - STEP_KEYS or 'action' not in step:
             raise ValueError('next_step has keys the schema does not have, or no action')
         if not isinstance(step['action'], str) or step['action'] not in host_actions.ACTIONS:
             raise ValueError('next_step names an action that is not an action of the review')
-        target = '' if _no_ref(step.get('target')) else step['target']
+        slips = []
+        target = _ref(step.get('target'), slips)
         if target and (not isinstance(target, str) or target not in refs):
             raise ValueError('next_step names a target that is not a ref of the packet')
         reason = step.get('reason_code') or 'nothing_to_do'
         if reason not in STEP_REASONS:
-            adjusted.append('reason_code')
+            slips.append('reason_code')
             reason = 'nothing_to_do'
         parsed = {'findings': findings, 'host_note': _text(body.get('host_note') or '', HOST_NOTE_CHARS, 'host_note', adjusted),
                   'next_step': {'action': step['action'], 'target': target, 'reason_code': reason,
-                                'note': _text(step.get('note') or '', NOTE_CHARS, 'a note', adjusted)}}
+                                'note': _text(step.get('note') or '', NOTE_CHARS, 'a note', slips)}}
+        said += [step.get('note') or '', body.get('host_note') or '']
+        adjusted += slips
+        if slips and step['action'] != 'none':
+            unsafe.append('next_step names an action and ' + SLIP_WORDS[slips[0]])
     except ValueError as exc:
         return None, str(exc)
+    parsed['unsafe'], parsed['said'] = unsafe[0] if unsafe else '', said
     parsed['adjusted'] = dict(Counter(adjusted))
     return parsed, ''
 
@@ -719,7 +755,7 @@ def unchanged_review(project, host, rows=None):
     if last is None or state is None:
         return None
     rows = open_rows(project, host) if rows is None else rows
-    return last if rows and same_state(state, rows, last.state_key) else None
+    return last if rows and same_state(state, rows, last.state_key, at=last.created_at) else None
 
 
 def request(project, host, priority=5, now=None):
@@ -739,7 +775,10 @@ def request(project, host, priority=5, now=None):
     ok, why = available(now)
     if not ok:
         raise HostReviewRefused(why, 429 if 'limit' in why else 503)
-    if HostReview.objects.filter(project=project, host=host, status__in=HostReview.OPEN).exists():
+    waiting = HostReview.objects.filter(project=project, host=host, status__in=HostReview.OPEN).first()
+    if waiting is not None:
+        if waiting.ai_job_id and ai_jobs.move_up(waiting.ai_job_id, priority):  # the sweep queued it as background work, and now a person waits for it
+            raise HostReviewRefused('a review of this host is already open: it now goes out before the background work', 409)
         raise HostReviewRefused('a review of this host is already open', 409)
     unchanged = unchanged_review(project, host)
     if unchanged is not None:  # nothing changed since the last review: it is returned, and no AI call is made (a person or a token, however often it asks)
@@ -830,6 +869,10 @@ def job_answer(job, text):
         return None
     offered = (job.context or {}).get('offered') or {}
     parsed, reason = validate(text, review.refs or {}, offered)
+    if parsed is not None and parsed['unsafe'] and not _repeats_planted(review, parsed):
+        # it would close a finding or start a step on a reply this server had to repair: the model is asked again. (A reply that repeats an identifier
+        # planted in the host is applied at once: it closes nothing and starts nothing, and it goes on record that the host is steering the model.)
+        parsed, reason = None, parsed['unsafe']
     if parsed is None:
         if job.attempt == 1:
             ai_jobs.remember(job, repair_reason=reason)  # why a second call was needed, counted by cveFeed.ai_outcomes
@@ -858,6 +901,17 @@ def _evidence(project, state):
         context = host_context.host_context(sub, project.pk) if sub is not None else {}
         _secrets(project, state.host), _hygiene(project, state.host), _screenshots(project, state.host)
     return sorted(set(injection_guard.families(raw)) | set(injection_guard.verdict_claims(raw.host))), injection_guard.planted_markers(context, raw)
+
+
+def _repeats_planted(review, parsed):
+    """Whether any note of the reply, read whole, repeats an identifier planted in the host's evidence."""
+    from cveFeed import injection_guard
+    from cveFeed.models import HostState
+    state = HostState.objects.filter(project=review.project, host=review.host).first()
+    if state is None:
+        return False
+    markers = _evidence(review.project, state)[1]
+    return any(injection_guard.repeats_marker(text, markers) for text in parsed['said'])
 
 
 def _tied(findings, rows):
@@ -928,17 +982,24 @@ def apply_reply(review, parsed, job, offered):
     review.refresh_from_db()
     state = HostState.objects.filter(project=review.project, host=review.host).first()
     why = unavailable(review.project, review.host)
-    if state is None or why or not same_state(state, open_rows(review.project, review.host), review.state_key):
+    if state is None or why or not same_state(state, open_rows(review.project, review.host), review.state_key, at=review.created_at):
         _finish(review, 'stale', 'stale: the host changed while the AI was reading it', now)
         return 'stale'
     families, markers = _evidence(review.project, state)
     injection = sorted(set(review.injection or []) | set(families))
+    if any(injection_guard.repeats_marker(text, markers) for text in parsed['said']):
+        # a model that repeats an identifier planted in the host is one the host is steering: none of its verdicts closes a finding of this host
+        # (``reviewer.close_gate``) and its step does not start by itself (``auto_blockers``). Read in the notes as written, before any was cut
+        injection = sorted(set(injection) | {'echo_marker'})
     rows = {}
     for ref, pk in (review.refs or {}).items():
         triage = reviewer._load(pk)
         if triage is not None and triage.finding is not None and triage.project_id == review.project_id and triage.host == review.host:
             rows[ref] = triage
     findings = [f for f in parsed['findings'] if f['ref'] in rows]  # a ref whose finding is gone, or is not this host's, gets no verdict
+    for f in findings:
+        if f['repaired'] and f['verdict'] == 'false_positive':
+            f['verdict'], f['confidence'] = 'uncertain', 'low'  # a reply this server repaired is no opinion that a finding is false
     findings, _ = make_consistent(findings, rows)
     model = f'{job.provider}:{job.model}' if job.provider else (job.model or '')
     results = []
@@ -947,7 +1008,7 @@ def apply_reply(review, parsed, job, offered):
             triage = rows[f['ref']]
             key = reviewer.review_key(triage, facts_fingerprint(state.state, state.fingerprint))  # the finding reviewer's key
             code = 'duplicate' if f['reason_code'] == SAME_AS else f['reason_code']
-            body = {'verdict': f['verdict'], 'confidence': f['confidence'], 'reason_code': code, 'review_key': key, 'note': f['note'], 'model': model[:100],
+            body = {'verdict': f['verdict'], 'confidence': f['confidence'], 'reason_code': code, 'review_key': key, 'note': f['note'], 'whole_note': f['whole_note'], 'model': model[:100],
                     'input_tokens': 0, 'output_tokens': 0}
             try:
                 results.append((f['ref'], reviewer.apply_finding_verdict(triage, body, key, host_review=review, extra_injection=injection, extra_markers=markers, now=now)))
@@ -957,7 +1018,7 @@ def apply_reply(review, parsed, job, offered):
     step = parsed['next_step']
     step_note = reviewer.usable_note(step['note'], min_words=2)
     echoed = any(isinstance(r, dict) and r.get('echo_marker') for _, r in results)  # a finding's note that repeated a planted identifier
-    if echoed or injection_guard.repeats_marker(host_note, markers) or injection_guard.repeats_marker(step_note, markers):
+    if echoed or 'echo_marker' in injection or injection_guard.repeats_marker(host_note, markers) or injection_guard.repeats_marker(step_note, markers):
         injection = sorted(set(injection) | {'echo_marker'})  # a model that repeats an identifier planted in the host is one the host is steering
         host_note, step_note = '', ''
     HostReview.objects.filter(pk=review.pk).update(host_note=host_note, step_note=step_note, injection=injection, model=model[:100],
@@ -1167,15 +1228,18 @@ def housekeeping(now=None):
 def _recent_blocks(candidates, now):
     """``{(project_id, host)}`` of the hosts the sweep leaves alone: a host whose newest review has the host's current state (an open or applied one
     always; a failed or stale one until ``RETRY_AFTER``, an hour for a provider outage)."""
+    from cveFeed import ai_jobs
     from cveFeed.models import HostReview, HostState
     if not candidates:
         return set()
+    current = ai_jobs.asked_with('host_review')
     from django.db.models import Q
     newest = {}
     q = None
     for project_id, host in candidates:
         q = Q(project_id=project_id, host=host) if q is None else q | Q(project_id=project_id, host=host)
-    for row in HostReview.objects.filter(q).order_by('project_id', 'host', '-created_at', '-id').distinct('project_id', 'host'):
+    for row in (HostReview.objects.filter(q).select_related('ai_job', 'project').defer('ai_job__packet')
+                .order_by('project_id', 'host', '-created_at', '-id').distinct('project_id', 'host')):
         newest[(row.project_id, row.host)] = row
     blocked = set()
     from startScan.models import Subdomain
@@ -1190,10 +1254,15 @@ def _recent_blocks(candidates, now):
         if row.status in HostReview.OPEN or (row.status == 'applied' and now - row.created_at < AUTO_REVIEW_INTERVAL):
             blocked.add((project_id, host))  # one automatic review of a host a day, however often its banner moves (a person's Review now is exempt)
             continue
-        if not rows or state is None or not same_state(state, rows, row.state_key, subs.get((state.domain_id, host))):
+        if not rows or state is None or not same_state(state, rows, row.state_key, subs.get((state.domain_id, host)), row.created_at):
             continue  # the host changed since: due
-        if row.status in HostReview.OPEN or row.status == 'applied' or row.step_detail.startswith(UNUSABLE):
-            blocked.add((project_id, host))  # answered, or asked twice with no usable answer: the same question is not asked again until the host changes
+        if row.status in HostReview.OPEN or row.status == 'applied':
+            blocked.add((project_id, host))  # answered: the same question is not asked again until the host changes
+        elif row.step_detail.startswith(UNUSABLE):
+            # asked twice with no usable answer: held until the host changes, another model is configured or ``ai_jobs.REFUSED_FOR`` has passed
+            asked = ((row.ai_job.context if row.ai_job else None) or {}).get('asked_with')
+            if ai_jobs.still_refused(asked, row.decided_at or row.created_at, 'host_review', now, current):
+                blocked.add((project_id, host))
         else:
             wait = RETRY_AFTER_OUTAGE if any(name in row.step_detail for name in OUTAGE) else RETRY_AFTER
             if now - (row.decided_at or row.created_at) < wait:

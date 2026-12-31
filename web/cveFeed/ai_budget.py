@@ -244,17 +244,25 @@ def check_reserve(now=None, row=None, waiting=None):
 
 # -------------------------------------------------------------------------------------------------------------------- a short budget
 
+MONTH_SHORT = Decimal('0.95')  # of the monthly limit: from here the work worth least waits, so the last of the month's money goes to what matters
+
+
 def short(now=None, row=None):
-    """Whether today's AI money is running out: a daily limit is set, ``WARN_SHARE`` of it is spent and it is before ``RELEASE_HOUR`` UTC. Then the
-    work worth least gives way first (``ai_value.LOW`` and up stays queued), so what is left goes to undecided KEV and exploited findings, to
-    what a person asked for and to the checks they need. From RELEASE_HOUR what is left is anyone's. It raises no limit; an unreadable ledger is
-    ``blocked``'s to handle."""
+    """Whether the AI money is running out. By the day: a daily limit is set, ``WARN_SHARE`` of it is spent and it is before ``RELEASE_HOUR`` UTC. By
+    the month: ``MONTH_SHORT`` of the monthly limit is spent (until the evening of the month's last day). Then the work worth least gives way first
+    (``ai_value.LOW`` and up stays queued), so what is left goes to undecided KEV and exploited findings, to what a person asked for and to the checks
+    they need. It raises no limit; an unreadable ledger is ``blocked``'s to handle."""
     now = now or timezone.now()
     try:
-        daily = limits(_settings_row(row))['daily'][0]
-        if not daily or now.astimezone(dt_timezone.utc).hour >= RELEASE_HOUR:
+        found = limits(_settings_row(row))
+        daily, monthly = found['daily'][0], found['monthly'][0]
+        evening = now.astimezone(dt_timezone.utc).hour >= RELEASE_HOUR
+        if daily and not evening and spend(now)['day'] >= daily * WARN_SHARE:
+            return True
+        if not monthly or spend(now)['month'] < monthly * MONTH_SHORT:
             return False
-        return spend(now)['day'] >= daily * WARN_SHARE
+        month_start, day_start = period_starts(now)
+        return not (evening and day_start + timedelta(days=1) >= _next_month(month_start))
     except Exception:  # noqa: BLE001 - the hard stop reads the same ledger and holds everything when it cannot
         return False
 

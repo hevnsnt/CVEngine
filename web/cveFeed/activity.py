@@ -51,6 +51,7 @@ _TASK_DONE = re.compile(r'^((?:A Sentinel|Sentinel .+?) finished (.+?)) for (.+)
 # the AI steps inside one validation request, by what their running line says: the request's own line tells how it ended, and the hour's line
 # (cveFeed.ai_outcomes) what was decided, so these are counted, not listed
 _AI_STEP = re.compile(r'^(?:Validation request|Automatic validation) #\d+: (?:choosing permitted checks|reviewing observations|AI review started)')
+_NO_PLAN = re.compile(r': (?:No usable AI plan|(.{1,200}?)[;:] generic external checks deferred)')  # how ``validation_plan`` says it, and why
 _NEVER_FOLDED = ('failed', 'notice', 'running', 'queued')
 
 _muted = contextvars.ContextVar('cvengine_activity_muted', default=False)
@@ -223,7 +224,10 @@ def settle(entry, status='done', message=None, **detail):
             entry.message = message[:500]
         fold = _fold_of(entry.message, status, detail) if message and entry.status == 'running' else None
         if ai_step and entry.status == 'running':
-            fold = ('ai_step', 'AI steps of validations in the last hour', entry.message)
+            # a step whose plan was refused or never came is folded with its like only: under the lines that worked, its reason was overwritten
+            no_plan = _NO_PLAN.search(entry.message)
+            fold = ((f'ai_step:{no_plan.group(1)}', 'validations went on without an AI plan in the last hour', entry.message) if no_plan else
+                    ('ai_step', 'AI steps of validations in the last hour', entry.message))
         if fold:
             if _fold(entry.kind, entry.project_id, fold, {**(entry.detail or {}), **detail}) is not None:  # the last line's own scan and task, as its text is quoted
                 discard(entry)
