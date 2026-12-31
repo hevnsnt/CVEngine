@@ -12,11 +12,14 @@ import django.db.models.deletion
 import django.utils.timezone
 from django.db import migrations, models
 
+from cvengine import migration_locks
+
 
 class Migration(migrations.Migration):
     dependencies = [('cveFeed', '0216_weekly_nvd_crosscheck'), ('dashboard', '0046_ai_alias_names_per_day')]
 
     operations = [
+        migration_locks.take(exclusive=['cveFeed_aiusage', 'cveFeed_cvedetection'], shared=['dashboard_project']),
         migrations.AddField(
             model_name='aiusage',
             name='project',

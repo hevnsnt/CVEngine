@@ -271,7 +271,7 @@ The same question on the same evidence is asked once. What counts as the same ev
 | `finding_triage` | the finding's evidence signature changes (its CVE's KEV listing, score and exploit are in it), one of its own checks reads something its evidence does not say (another version, or it did not reproduce; the prompt then shows the reading), or a person asks for a new review | a rescan's copy, a clock, a day count or a token in the evidence, an automatic validation that read nothing new |
 | `finding_review` | the finding's evidence, or a port, service, version, technology, HTTP status or title of its host changes, its CVE is listed as known exploited, gets another score or a public exploit, a check says something new, or a new note arrives | a new screenshot, another address behind a CDN, a day count in the title, the feed's daily refresh, a check that waits or could not run |
 | `validation_plan` | the finding's evidence, the CVE, the checks on offer, the host's ports or technologies, or what the first checks saw changes | the daily re-check that saw the same. An answer is used for as long as its job is kept (30 days) |
-| `cve_detection` | what the model is shown about the CVE changes | a change it is never shown, such as a seventh reference. The precondition question is asked once per CVE and wording; a question the provider failed on is asked again after a day |
+| `cve_detection` | what the model is shown about the CVE changes | a change it is never shown, such as a seventh reference. The precondition question is asked once per CVE and wording; a question the provider failed on is asked again after a day. The periodic runs ask only about CVEs a host of this server matches (for a precondition, an open match) or that are known exploited |
 | `host_review` | the host's services, its open findings, what the CVE feed says of them (known exploited, score, public exploit) or the result of a check changes | a check that is only queued, was held back or could not run |
 
 **Two answers that could not be used.** A question the model answered twice outside the schema is held, not closed: it is asked again when another model or provider is configured, after seven days, or when the evidence changes. A finding takes an answer the same question got elsewhere at once. An outage is no answer and is asked again.
@@ -280,7 +280,49 @@ The same question on the same evidence is asked once. What counts as the same ev
 
 **A host the last full scan did not see.** Its findings stay open, but they are out of the current inventory: the lists, the proof queue, triage and the finding reviewer leave them out alike. They are read again as soon as a scan sees the host. A scan that failed or still runs hides nothing.
 
-**The first host review call.** Six in ten host reviews used to be asked twice, on the main model. The prompt told the model to use "one of the schema's codes" and Anthropic, OpenAI and OpenRouter are not sent the schema unless structured output is turned on, so the model had to guess the code and the whole answer was refused. The prompt now names every reason code with its meaning and asks for notes shorter than the room they have. A few slips are put right on the server instead of asking again: a note that is too long is cut, an unknown reason code becomes `other`, and a finding that names itself as its duplicate names none. **A reply the server put right never closes a finding and never starts a step:** a slip in a finding called a false positive, or in a step that would do something, sends the reply back as before. The whole note is searched for an identifier planted in the host before it is cut. A verdict, a confidence or a ref is never guessed. Every repair is counted with its reason, and every correction too ([AI-USAGE.md](AI-USAGE.md#effectiveness)).
+**The first host review call.** Six in ten host reviews used to be asked twice, on the main model. The prompt told the model to use "one of the schema's codes" and Anthropic, OpenAI and OpenRouter are not sent the schema unless structured output is turned on, so the model had to guess the code and the whole answer was refused. The prompt now names every reason code with its meaning and asks for notes shorter than the room they have. A few slips are put right on the server instead of asking again: a note that is too long is cut, an unknown reason code becomes `other`, and a finding that names itself as its duplicate names none. **A reply the server put right never closes a finding and never starts a step:** when a reply calls any finding a false positive or names a step, one slip anywhere in it sends it back ([the fields](#what-a-reply-may-do)). The whole note is searched for an identifier planted in the host before it is cut. A verdict, a confidence or a ref is never guessed. Every repair is counted with its reason, and every correction too ([AI-USAGE.md](AI-USAGE.md#effectiveness)).
+
+### What a reply may do
+
+Only a reply that is right as it came may close a finding, mark it as a false positive, lower it or start a step. A reply the server had to fill in, correct or cut is stored and counted, and decides nothing. "Refused" means it is no answer: the model is asked once more with the reason, and a second one like it leaves everything open. "Holds" means that in a reply that would close a finding or start a step, nothing in the reply acts: the model is asked once more too.
+
+**Host review** (`cveFeed/host_reply.py`)
+
+| Field | Missing, empty or null | Unknown value or wrong type | Too long | About itself, or against another field |
+|---|---|---|---|---|
+| the reply | refused | more than one JSON object that differ, a key twice, a key the schema does not have: refused | cut off: refused | |
+| `findings` | refused (an empty list is an answer that decides nothing) | refused | more entries than findings: refused | the same `ref` twice: refused |
+| `ref` | refused | refused | refused | |
+| `verdict`, `confidence` | refused | refused, also in other upper or lower case | refused | |
+| `reason_code` | holds | holds | holds | a false positive with `confirmed_by_evidence`, `plausible_exposure` or `remediated`: holds |
+| `same_as` | holds when missing or null; empty is right, unless the reason is a duplicate | a ref not in the packet: refused; "none": holds | refused | itself: holds; two or more findings that are each the duplicate of the next: holds; a finding this reply does not answer: holds |
+| `note` | holds; so does filler such as "n/a" on a false positive | refused | holds, and the whole note is searched for planted identifiers before it is cut | |
+| `next_step`, its `action` | refused | refused | refused | an action or target that was not offered is stored as refused |
+| its `target` | holds when missing or null | a ref not in the packet: refused; "none": holds | refused | |
+| its `reason_code` | holds | holds | holds | an action with `nothing_to_do`: holds |
+| its `note` | holds when missing or null | refused | holds | |
+| `host_note` | holds when missing or null | refused | holds | |
+
+**Finding review** (`cveFeed/reviewer.py`)
+
+| Field | What the server does |
+|---|---|
+| `verdict`, `confidence` | missing or unknown: refused |
+| `reason_code` | unknown, or missing on a false positive: refused. One that speaks for the finding, or `duplicate` (a review of one finding cannot say of which other): stays open |
+| `note`, `whole_note` | missing, empty, filler or longer than 1,200 characters: stays open. The container sends the note whole beside the cut one, and the server searches all of it for planted identifiers. From an older container, a note that fills its room counts as cut |
+| `review_key` | not the finding's current one: the answer is stale and applied to nothing |
+| `notes_effect` | missing: taken, and nothing is said about the notes |
+
+**Triage** (`cvengine/ai_providers.py`)
+
+| Field | What the server does |
+|---|---|
+| `classification` | missing or unknown: refused. `likely_false_positive` and `not_applicable` must be written exactly |
+| `reason` | missing, empty or too long on those two: refused. On the others a long one is cut |
+| `severity_adjust` | not -1, 0 or 1: refused. -1 needs a `severity_reason` that fits. 1 together with one of those two classifications: refused |
+| `validation_steps` | an unknown kind or key, or more than 5: refused |
+
+A second refused triage answer counts as needs validation. None of this replaces the rules that hold a closure whatever the reply says: hard evidence, a person's work, planted instructions, and a confidence that is not high.
 
 ## Finding review in detail
 
