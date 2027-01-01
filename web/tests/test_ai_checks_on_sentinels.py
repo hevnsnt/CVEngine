@@ -717,7 +717,10 @@ class SameVerdictTests(SimpleTestCase):
 
     def test_the_corpus_copy_of_this_repo_is_the_librarys(self):
         from cvengine_scanner import contract as library
-        self.assertEqual(CORPUS_COPY.read_bytes(), (library.FIXTURES / "checks" / "corpus.json").read_bytes())
+        theirs, ours = (json.loads(path.read_text(encoding="utf-8"))["cases"] for path in (library.FIXTURES / "checks" / "corpus.json", CORPUS_COPY))
+        if not any("unjudged" in case for case in theirs):  # a pinned library from before cveFeed.request_rule: it lacks the cases of that rule, and nothing else
+            ours = [case for case in ours if "unjudged" not in case]
+        self.assertEqual(ours, theirs)
 
     def test_no_hostile_case_reaches_a_sentinel_from_the_server(self):
         from cvengine_scanner import contract as library

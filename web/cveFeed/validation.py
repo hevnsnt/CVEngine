@@ -428,6 +428,19 @@ def template_fingerprint(path):
         return ''
 
 
+def _then_plain_read(approve):
+    """Whatever approved a generated check, and whenever: a text nobody judged sends one plain page and nothing else, or it is not used
+    (``cveFeed.request_rule``). Asked each time the check is chosen or run."""
+    def approved(path, cve_id=None):
+        from cveFeed import request_rule
+        text, why = approve(path, cve_id)
+        why = why or (request_rule.problem(text) if text else '')
+        return ('', why) if why else (text, '')
+    approved.__doc__ = approve.__doc__
+    return approved
+
+
+@_then_plain_read
 def approved_template(path, cve_id=None):
     """Return approved immutable text and an error, applying policy at every execution.
 

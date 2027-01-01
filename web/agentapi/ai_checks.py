@@ -122,6 +122,17 @@ def _approved_generated(text):
     return row is not None and templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)[0]
 
 
+def _plain_read_only(approval):
+    """What the approval of a check's text never lifts: a text that was not judged sends one plain page and nothing else (``cveFeed.request_rule``). Asked at
+    every dispatch, every hand-out and every answer to a Sentinel, so a check that was approved before this rule existed is stopped as well."""
+    @functools.wraps(approval)
+    def approved(mode, text, *args, **kwargs):
+        from cveFeed import request_rule
+        return approval(mode, text, *args, **kwargs) or request_rule.problem(text)
+    return approved
+
+
+@_plain_read_only
 def approval_problem(mode, text, builtin=True, project=None, targets=None):
     """Why the server does not approve ``text`` for a check in ``mode``, or "".
 

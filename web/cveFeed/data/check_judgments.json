@@ -1,0 +1,4 @@
+{
+ "note": "Checks that send more than a plain page (request_rule.py) and were judged, by the sha256 of their exact text, to change nothing on a host. Each entry: {sha256: {by: person or reading, why: one sentence}}. An AI never makes an entry. Empty: nothing was judged yet. The same file is in the Sentinel (cvengine_scanner/data).",
+ "checks": {}
+}
