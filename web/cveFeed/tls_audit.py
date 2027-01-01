@@ -443,9 +443,12 @@ def _starttls_of(number):
 
 def tls_ports(ports):
     """``[(port, starttls)]`` to test for a host whose open ports are ``ports`` (``{number: Port}``): the implicit-TLS and TLS-named ones,
-    the STARTTLS ones, and 443 for a host with no port data."""
+    the STARTTLS ones, and 443 for a host with no port data. An industrial port gets no handshake (``safe_tools.syn_only``)."""
+    from cveFeed import safe_tools
     wanted = []
     for number, port in sorted(ports.items()):
+        if safe_tools.syn_only(number):
+            continue
         name = (port.service_name or '').lower()
         if number in IMPLICIT_PORTS or 'ssl' in name or name.startswith('https'):
             wanted.append((number, None))

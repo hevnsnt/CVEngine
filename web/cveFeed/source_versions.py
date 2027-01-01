@@ -910,7 +910,7 @@ def store_reported(project_id, domain_id, host, probe, readings, provider, repor
     before = {(o.kind, o.product, o.port): (o.version, (o.evidence or {}).get('reported_at')) for o in rows}
     changed = False
     if observations:
-        probes.record(project_id, domain_id, host, probe, observations, now=now, existing=rows)
+        probes.record(project_id, domain_id, host, probe, observations, now=now, existing=rows, address='')  # what somebody else read, where is not known
         changed = any(before.get((o['kind'], o['product'], o['port'])) != (o['version'], o['evidence']['reported_at']) for o in observations)
     if replace:
         keep = {(o['kind'], o['product'], o['port']) for o in observations}

@@ -55,7 +55,16 @@ class SwitchValueTests(Shipped, SimpleTestCase):
             self.assertEqual(bool(said), isinstance(target, dict), target)
 
 
-class OpenvasTests(Shipped, OpenvasFixture, TestCase):
+class Ends:
+    """The final round moves a kept finding when its scan ends, not while it runs. These two fixtures never ended theirs."""
+
+    def ends(self, scan):
+        from cveFeed import kept_findings
+        ScanHistory.objects.filter(pk=scan.pk).update(scan_status=2)
+        kept_findings.carry(scan)
+
+
+class OpenvasTests(Ends, Shipped, OpenvasFixture, TestCase):
     """The task was made by the older server (or before the update) and is reported to this one by a Sentinel of contract 16, which leaves the family out by itself."""
 
     def test_a_task_made_before_the_update_closes_no_default_account_finding(self):
@@ -81,12 +90,13 @@ class OpenvasTests(Shipped, OpenvasFixture, TestCase):
         later = self.scan(names=('www.rt.test',), ip='93.184.216.5')
         from cveFeed import openvas_scan
         openvas_scan.carry_forward(later)
+        self.ends(later)
         on_it = set(Vulnerability.objects.filter(subdomain__scan_history=later).values_list('template_id', flat=True))
         self.assertIn(f'openvas:{APACHE["oid"]}', on_it)
         self.assertIn(f'openvas:{Theirs.DEFAULT["oid"]}', on_it)
 
 
-class SshTests(Shipped, SshFixture, TestCase):
+class SshTests(Ends, Shipped, SshFixture, TestCase):
     def read(self, scan, hits=(), clear=''):
         row = host_row(self.ADDRESS, 22, 'bypass_clear' if clear else 'bypass')
         if clear:
@@ -111,6 +121,8 @@ class SshTests(Shipped, SshFixture, TestCase):
         ScanHistory.objects.filter(pk=first.pk).update(scan_status=2)
         later = self.ssh_scan_obj()
         after = self.read(later, clear='checks run: skip-auth, skip-auth-none')
+        self.ends(later)
+        after.refresh_from_db()
         self.assertTrue(after.open_status)
         self.assertEqual(after.scan_history_id, later.pk, 'the open finding stays on the host row of the old scan, which the host page and the score do not read')
 

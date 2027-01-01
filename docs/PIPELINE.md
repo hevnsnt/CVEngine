@@ -508,6 +508,8 @@ After an update the upgrade backfill `backfill_source_versions` re-reads what is
 
 #### Shodan readings are leads
 
+As shipped only a passive discovery asks Shodan. The standard and deep modes leave the module out, because bbot sends web requests to every port Shodan lists ([`CVENGINE_BBOT_SERVICE_PROBES`](CONFIGURATION.md#scanner-tools-what-is-off-until-you-switch-it-on)).
+
 Shodan's InternetDB is keyed by IP address and says nothing about which host answers there. Behind Cloudflare it returned WordPress 7.0.9 and Redis for a host that runs neither, and cvENGINE once matched a KEV CVE from it. The rule, in `cveFeed/source_versions.py`: *we do not trust Shodan findings, they guide our own tooling and checks.*
 
 - **No match.** `collect_reported` and `in_use` skip every `vsrc:shodan-idb` row. No CVE match, no technology, no product count (`tech:`, `component:`, `os:`, the threat digest and the Overview threat cards). The readings stay stored and are found with `vsource:shodan-idb`.

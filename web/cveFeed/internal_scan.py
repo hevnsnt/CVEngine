@@ -19,6 +19,7 @@ import logging
 import os
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from cvengine.state_machines import SCAN
@@ -334,7 +335,12 @@ def _run(scan_id, dispatch=None, nuclei_stream=None, provider=False, wp_runner=N
     failed_names = list(ScanActivity.objects.filter(scan_of=scan, status=FAILED).order_by('id').values_list('name', flat=True))
     status = FAILED if nmap.get('error') else SUCCESS
     error = nmap.get('error') or (('Failed stages: ' + ', '.join(failed_names)) if failed_names else '')
-    if not SCAN.move(ScanHistory.objects.filter(pk=scan_id), status, stop_scan_date=timezone.now(), error_message=(error or '')[:290] or None):
+    from cveFeed import kept_findings
+    with transaction.atomic():  # what no check looked for again moves as the scan ends (``kept_findings``)
+        ended = SCAN.move(ScanHistory.objects.filter(pk=scan_id), status, stop_scan_date=timezone.now(), error_message=(error or '')[:290] or None)
+        if ended and status == SUCCESS:
+            kept_findings.carry(scan)
+    if not ended:
         # a person stopped it while a stage ran (the stop is final: cvengine.state_machines.SCAN); say so instead of a result it no longer has
         activity.settle(running, 'skipped', message=f'Internal scan of {ip} was stopped')
         return {'scan_id': scan_id, 'status': 'aborted'}

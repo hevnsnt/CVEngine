@@ -6,6 +6,8 @@
    CVEs whose question is still in the job table.
 3. ``FindingDecision``: a new, empty table (when an open finding was proven or ruled out).
 
+Both links to the project are not enforced by the database: after a rollback, 1.5.6.1 deletes projects and does not know these columns.
+
 One transaction: interrupted, nothing of it is there and ``migrate`` starts it over. The index on (project, started_at) is built in 0219, alone.
 """
 import django.db.models.deletion
@@ -23,7 +25,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='aiusage',
             name='project',
-            field=models.ForeignKey(blank=True, db_index=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+',
+            field=models.ForeignKey(blank=True, db_constraint=False, db_index=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+',
                                     to='dashboard.project'),
         ),
         migrations.AddField(
@@ -39,7 +41,7 @@ class Migration(migrations.Migration):
                 ('state', models.CharField(default='open', max_length=10)),
                 ('decided_at', models.DateTimeField(blank=True, null=True)),
                 ('created_at', models.DateTimeField(default=django.utils.timezone.now)),
-                ('project', models.ForeignKey(db_index=False, on_delete=django.db.models.deletion.CASCADE, related_name='+', to='dashboard.project')),
+                ('project', models.ForeignKey(db_constraint=False, db_index=False, on_delete=django.db.models.deletion.CASCADE, related_name='+', to='dashboard.project')),
             ],
             options={
                 'indexes': [models.Index(fields=['project', 'decided_at'], name='findingdecision_at_idx')],

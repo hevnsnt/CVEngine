@@ -1422,7 +1422,7 @@ const sections = {
       el(
         "p",
         "note",
-        "On by default. Some templates try a product's vendor default username and password. Most of them sign in with a form, which opens a session on the host, and those were not judged yet, so they are held like the others above. The ones that only read a page with the password run. Turn this off and scans never run any of them, and the targeted pass never picks them.",
+        "On by default. Lets scans use the templates that try a product's vendor default username and password. On its own this runs none of them: they are held like the others above until the owner of the server allows them (CVENGINE_TEMPLATE_LOGINS=1). Turn this off and scans never run any of them, and the targeted pass never picks them.",
       ),
       credentials.wrap,
       button("Save", async () => {

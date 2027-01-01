@@ -2507,7 +2507,7 @@ def _mark_zombies(project, page):
             h['archive_checked_at'] = _iso(row.get('archive_checked_at'))
             h['archive_check_status'] = row.get('archive_check_status') or ''
             h['archive_assessment_id'] = row.get('archive_assessment_id')
-        return _mark_secrets(project, page)
+        return _mark_leak_counts(project, page)
     states = {row['host']: row for row in HostState.objects.filter(project=project, host__in=names).values(
         'host', 'zombie_since', 'archived_at', 'archive_reason', 'pinned', 'archive_checked_at',
         'archive_check_status', 'archive_assessment_id')}
@@ -2520,10 +2520,10 @@ def _mark_zombies(project, page):
         h['archive_checked_at'] = _iso(row.get('archive_checked_at'))
         h['archive_check_status'] = row.get('archive_check_status') or ''
         h['archive_assessment_id'] = row.get('archive_assessment_id')
-    return _mark_secrets(project, page)
+    return _mark_leak_counts(project, page)
 
 
-def _mark_secrets(project, page):
+def _mark_leak_counts(project, page):
     """Set ``secrets`` on a page of hosts: how many exposed secrets that count (cveFeed.secrets_inventory) each one serves now, for the host's
     Secrets chip. One query for the page."""
     from django.db.models import Count

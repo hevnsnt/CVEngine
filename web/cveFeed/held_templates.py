@@ -14,8 +14,8 @@ pinned release (``state``):
   secrets scan already checks a found key with its provider, with a pace and a log and never for a bug bounty project (docs/SECRETS.md), and a template has none of the three.
 * Every other template is NOT JUDGED YET and held: it waits to be read, sends another method, runs code, speaks a raw protocol, or is new in a release that was
   not looked at.
-* A template that signs in on a host, with a vendor's password, a built-in account or a made-up name and password, is held whatever its verdict
-  (``data/template_logins.json``, ``LOGIN``). ``safe_tools.TEMPLATE_LOGINS`` is the owner's switch for these.
+* A template that signs in on a host, with a vendor's password, a built-in account, a default key of the product or a made-up name and password, is held whatever
+  its verdict (``data/template_logins.json``, ``LOGIN``). ``safe_tools.TEMPLATE_LOGINS`` is the owner's switch for these.
 
 ``outside_checks.OWNER_FLAG`` lets the held ones run that were judged. The ones not judged need ``outside_checks.UNJUDGED_FLAG`` as well: whoever accepts a
 list of known changes has not accepted what is not known. A held check leaves its finding undecided, with the reason. docs/CHECK-BANK.md has the list.
@@ -31,6 +31,7 @@ Two ways lead to a template:
 """
 import hashlib
 import json
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -133,8 +134,10 @@ def logins():
 
 
 def logins_allowed():
-    """Whether the owner of the server lets templates sign in: by their own switch, or by allowing every template there is."""
-    return safe_tools.allowed(safe_tools.TEMPLATE_LOGINS) or outside_checks.unjudged_allowed()
+    """Whether the owner of the server lets templates sign in: by their own switch, or by allowing every template there is. A plain no in their own switch wins."""
+    if os.environ.get(safe_tools.TEMPLATE_LOGINS, '').strip():
+        return safe_tools.allowed(safe_tools.TEMPLATE_LOGINS)
+    return outside_checks.unjudged_allowed()
 
 
 @lru_cache(maxsize=1)

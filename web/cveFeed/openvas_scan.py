@@ -37,6 +37,8 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from cveFeed import safe_tools
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'openvas'
@@ -70,17 +72,29 @@ WRITING_OID = '1.3.6.1.4.1.25623.1.0.10498'  # "Test HTTP dangerous methods"; th
 
 def excluded_families():
     """The NVT families a task leaves out now."""
-    from cveFeed import safe_tools
     return [*EXCLUDED_FAMILIES, *(() if safe_tools.allowed(safe_tools.OPENVAS) else LOGIN_FAMILIES)]
 
 
+def needs(evidence):
+    """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about."""
+    number, _slash, protocol = str(evidence.get('port') or '').partition('/')
+    risky = evidence.get('oid') == WRITING_OID or str(evidence.get('family') or '').lower() in {name.lower() for name in LOGIN_FAMILIES}
+    controller = number.isdigit() and int(number) in (safe_tools.INDUSTRIAL_UDP_PORTS if protocol == 'udp' else safe_tools.INDUSTRIAL_PORTS)
+    return [switch for switch, wanted in ((safe_tools.OPENVAS, risky), (safe_tools.NMAP_INDUSTRIAL, controller)) if wanted]
+
+
 def not_run(target, evidence):
-    """Whether a scan with this task ``target`` left out the test that gave ``evidence`` (a stored result): its silence about it is then no answer."""
+    """Whether a scan with this task ``target`` left out the test that gave ``evidence`` (a stored result), or its port: its silence about it is then no answer."""
     target = target if isinstance(target, dict) else {}
     left_out, family = {str(name).lower() for name in target.get('excluded_families') or ()}, str(evidence.get('family') or '').lower()
-    # a task without the switch leaves out both, whatever its own list says: one made before the update names two families only
-    risky = evidence.get('oid') == WRITING_OID or family in {name.lower() for name in LOGIN_FAMILIES}
-    return family in left_out or (risky and target.get('login_and_write_checks') is not True)
+    # a task without a switch leaves its part out, whatever its own list of families says: one made before the update names two families only
+    return family in left_out or any(not safe_tools.carries('openvas', target, switch) for switch in needs(evidence))
+
+
+def left_out_now(evidence):
+    """``not_run`` for a scan that would be made now."""
+    return not_run({'excluded_families': excluded_families(), **safe_tools.task_options('openvas')}, evidence)
+
 
 CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,7}$')  # bounded: CveId.name holds 100 characters
 _CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
@@ -976,7 +990,7 @@ def apply_observations(sub):
         hard = confirmed(ev)
         save_vulnerability(
             target_domain=domain, scan_history=sub.scan_history, subdomain=sub, http_url=where, name=f'OpenVAS: {ev["name"]}'[:500],
-            severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None,
+            severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None, ip_address=None,  # seen again: not where it was before
             remediation=ev.get('solution') or None, source=SOURCE, template_id=template_id, type='openvas', cvss_score=ev['severity'] or None,
             cvss_metrics=ev.get('cvss_vector') or None, extracted_results=[ev['result']] if ev.get('result') else None, cve_ids=list(ev['cves']),
             references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'],
@@ -1120,7 +1134,7 @@ def dispatch_to_sentinel(link, batch):
     ``excluded_families``, never a copy a Sentinel might carry out of date - and reports back when done; the next tick
     imports the result (``_apply_import``)."""
     from agentapi.models import SentinelTask
-    from cveFeed import activity, safe_tools
+    from cveFeed import activity
     from cveFeed.models import OpenvasRun
     batch = batch[:MAX_HOSTS_PER_TASK]  # a Sentinel refuses more; ``max_hosts`` already holds a batch to this, and the rest would stay due for the next tick
     from agentapi import once_a_day
@@ -1282,7 +1296,7 @@ def poll_sentinel(run):
 def carry_forward(scan):
     """Hosts are stored once per scan, so a fresh host row has no OpenVAS findings until this runs. A no-op while the add-on is off. The findings of a test that
     is off now are kept however old they are (``kept_findings``), with the day they were found: no later scan looks for them."""
-    from cveFeed import kept_findings, safe_tools
+    from cveFeed import kept_findings
     from cveFeed.models import ProbeObservation
     from startScan.models import Subdomain
     try:
@@ -1292,9 +1306,9 @@ def carry_forward(scan):
         hosts = set(ProbeObservation.objects.filter(project_id=scan.domain.project_id, probe=PROBE, kind=OBS_KIND, outcome='found', observed_at__gte=cutoff)
                     .values_list('host', flat=True))
         carried = sum(apply_observations(sub)[0] for sub in Subdomain.objects.filter(scan_history=scan, name__in=hosts).select_related('target_domain', 'scan_history')) if hosts else 0
-        if not safe_tools.allowed(safe_tools.OPENVAS):
-            left_out = {(o.host, f'openvas:{o.evidence.get("oid")}') for o in ProbeObservation.objects.filter(
-                project_id=scan.domain.project_id, probe=PROBE, kind=OBS_KIND, outcome='found') if not_run({}, o.evidence or {})}
+        left_out = {(o.host, f'openvas:{o.evidence.get("oid")}') for o in ProbeObservation.objects.filter(
+            project_id=scan.domain.project_id, probe=PROBE, kind=OBS_KIND, outcome='found') if left_out_now(o.evidence or {})}
+        if left_out:
             kept_findings.carry(scan, sources=(SOURCE,), wanted=lambda v: (v.subdomain.name.lower(), v.template_id) in left_out)
         return carried
     except Exception:  # noqa: BLE001 - never fatal to the scan

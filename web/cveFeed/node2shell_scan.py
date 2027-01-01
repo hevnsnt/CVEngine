@@ -153,11 +153,13 @@ def _close_finding(scan, sub):
 
 
 def _record_finding(scan, sub, url, result):
+    from cveFeed.models import sole_address
     from cvengine.tasks import save_vulnerability
     evidence = (result.get('response') or '')[:2048]
     save_vulnerability(
         target_domain=scan.domain, scan_history=scan, subdomain=sub, http_url=url, name=f'{CVE_ID} (node2shell)',
         severity=4, source='node2shell', template_id='node2shell-cve-2026-111497', type='rce', cve_ids=[CVE_ID],
+        ip_address=sole_address(sub) or None,  # the server that answered: the proof does not follow the name to another one (``proof.finding_shown_q``)
         description=(f"Assetnote's node2shell detector sent the input that triggers {CVE_ID}, and this host did not refuse it: "
                      f'{result.get("reason", "")}. The faulty code ran on the host during the test; no command was run.'),
         remediation='Update Node.js to a version that fixes this issue, and restart the affected service.',

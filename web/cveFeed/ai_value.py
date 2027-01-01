@@ -27,8 +27,10 @@ def kept(cap):
 
 def room(worth, used, cap):
     """Whether a question worth ``worth`` may still be asked today, with ``used`` of ``cap`` asked. A KEV listing at noon found the day's questions used up by
-    lesser findings, and waited until midnight UTC; with a backlog of thousands it did so every day for a week."""
-    return used < cap - (0 if worth <= EXPLOIT else kept(cap))
+    lesser findings, and waited until midnight UTC; with a backlog of thousands it did so every day for a week. Critical matches with a public exploit use the
+    share that is kept too, but not its last half: that is for KEV matches alone."""
+    share = kept(cap)
+    return used < cap - (0 if worth <= KEV else (share + 1) // 2 if worth <= EXPLOIT else share)
 
 
 def undecided(match, row=None):

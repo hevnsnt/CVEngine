@@ -131,8 +131,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
 
     from django.db import transaction
 
+    from cveFeed.port_ask import never_asked
     from cveFeed.port_flood import WRAPPED_PORTS, proven
-    from cvengine_scanner.printers import is_print_port
     from startScan.models import LISTENING_STATES, UNPROVEN, IpAddress, Port
     from startScan.port_rows import create_port, create_ports, release_ports
     through = IpAddress.ports.through
@@ -146,9 +146,9 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     probed = bool(host.get('service_probe')) and not host.get('timedout')  # this run asked each open port what runs there (nmap -sV), not only whether it is open
 
     def note_asked(port, rec, protocol):
-        """Keep when a service probe asked an open TCP port, answered or not: only such a port can be silent (cveFeed.port_flood). A raw print port is
-        never sent data, so it was not asked."""
-        if protocol == 'tcp' and rec.get('state', 'open') == 'open' and (probed or rec.get('method') == 'probed') and not is_print_port(rec['number']):
+        """Keep when a service probe asked an open TCP port, answered or not: only such a port can be silent (cveFeed.port_flood). A raw print port and,
+        unless the owner allows it, an industrial one are never sent data, so they were not asked."""
+        if protocol == 'tcp' and rec.get('state', 'open') == 'open' and (probed or rec.get('method') == 'probed') and not never_asked(rec['number']):
             port.extra = {k: v for k, v in (port.extra or {}).items() if k != 'ask'} | {'asked': int(now.timestamp())}
     for rec in host.get('ports', []):
         if not rec.get('number'):

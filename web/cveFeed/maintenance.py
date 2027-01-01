@@ -225,11 +225,27 @@ def prune_host_assessments(now):
     return keyset_delete(old, keep=keep)
 
 
+def prune_left_behind(now=None):
+    """What an older release left behind after a rollback. It deletes projects and Sentinel tasks and does not know the three newer links to them, which the
+    database does not enforce for that reason. Each row gets what this release does on such a delete. Returns how many rows were dealt with; 0 in every week
+    without a rollback."""
+    from django.db.models import Exists, OuterRef
+
+    from agentapi.models import ScannerWork, SentinelTask
+    from cveFeed.models import AIUsage, FindingDecision
+    from dashboard.models import Project
+    project = Exists(Project._base_manager.filter(pk=OuterRef('project_id')))
+    return (ScannerWork.objects.filter(~Exists(SentinelTask._base_manager.filter(pk=OuterRef('task_id'))), task_id__isnull=False).delete()[0]
+            + FindingDecision.objects.filter(~project).delete()[0]
+            + AIUsage.objects.filter(~project, project_id__isnull=False).update(project_id=None))
+
+
 def prune_operational(now):
     """Prune the operational tables (``OPERATIONAL_RETENTION`` and expired sessions). One table failing is logged and does not stop the others
     or the rest of the maintenance; it is tried again next week. Returns {table: rows deleted} for the tables that ran."""
     out = {}
-    steps = (('StageRun', prune_stage_runs), ('Abuse', prune_abuse), ('Session', prune_sessions), ('HostAssessment', prune_host_assessments))
+    steps = (('StageRun', prune_stage_runs), ('Abuse', prune_abuse), ('Session', prune_sessions), ('HostAssessment', prune_host_assessments),
+             ('LeftBehind', prune_left_behind))
     for name, step in steps:
         try:
             result = step(now)

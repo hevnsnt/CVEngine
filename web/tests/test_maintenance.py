@@ -202,5 +202,5 @@ class OperationalPruneTests(TestCase):
 		self.addCleanup(dir_patch.stop)
 		with mock.patch.object(maintenance, 'prune_abuse', side_effect=RuntimeError('boom')), self.assertLogs('cveFeed.maintenance', 'ERROR'):
 			result = maintenance.run(now=NOW)
-		self.assertEqual(result['pruned'], {'StageRun': 1, 'Session': 0, 'HostAssessment': 0})
+		self.assertEqual(result['pruned'], {'StageRun': 1, 'Session': 0, 'HostAssessment': 0, 'LeftBehind': 0})
 		self.assertFalse(StageRun.objects.exists())

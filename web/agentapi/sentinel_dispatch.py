@@ -1042,17 +1042,19 @@ def stage_runs_key(kind, target, ips, internal):
     return stage_runs.task_key(kind, target, '', ips, internal)
 
 
-def prefetch(project, kind, items, scan=None, timeout=None, internal=False):
+def prefetch(project, kind, items, scan=None, timeout=None, internal=False, shared=None):
     """Inside a StageRun, send the tasks a loop of ``dispatch_or_none`` calls is about to make (``items``: ``(target, host, ips)`` of each, the same
     arguments) side by side, before the loop runs, and wait (the worker given back) until every one is over; the loop then finds each result at
     once and handles all of them in one pass, so its own summary covers every item. The window is the free slots, as for ``dispatch_many``; with no
-    live Sentinel left nothing more is sent and the loop's own calls decide, as they would have. Outside a StageRun it does nothing."""
+    live Sentinel left nothing more is sent and the loop's own calls decide, as they would have. Outside a StageRun it does nothing. ``shared``: fields every
+    target has as well, such as an API token, which then is never in a list beside the host names."""
     from agentapi import sentinel_broker, stage_runs
     from cvengine.resources import AddressExcluded
     run = stage_runs.current()
     if run is None or not items:
         return
-    keys = [stage_runs.task_key(kind, target, host, ips, internal) for target, host, ips in items]
+    shared = shared or {}
+    keys = [stage_runs.task_key(kind, {**target, **shared} if shared else target, host, ips, internal) for target, host, ips in items]
     gid = 'prefetch:' + _group_id(kind, keys)
     group = run.group(gid)
     works = {i: run.work(k) for i, k in enumerate(keys)}
@@ -1072,7 +1074,7 @@ def prefetch(project, kind, items, scan=None, timeout=None, internal=False):
                 index = pending.pop(0)
                 target, host, ips = items[index]
                 try:
-                    d = _Dispatch(project, kind, target, host, ips, scan, timeout, None, 1, internal, {**capacity, 'state': 'free' if free_left else 'busy'})
+                    d = _Dispatch(project, kind, {**target, **shared} if shared else target, host, ips, scan, timeout, None, 1, internal, {**capacity, 'state': 'free' if free_left else 'busy'})
                 except AddressExcluded:
                     continue  # on the do-not-scan list: no task; the loop's own dispatch_or_none call for it raises
                 if d.answered:  # the loop's own call is answered the same way
@@ -1711,10 +1713,10 @@ def prefetch_wpscan(project, scan, urls, token, internal=False, timeout=None):
     for url in urls:
         if internal:
             host = urlsplit(url).hostname or ''
-            items.append(({'url': url, 'token': token}, host, [host]))
+            items.append(({'url': url}, host, [host]))
         else:
-            items.append(({'url': url, 'token': token}, '', None))
-    prefetch(project, 'wpscan', items, scan=scan, timeout=timeout, internal=internal)
+            items.append(({'url': url}, '', None))
+    prefetch(project, 'wpscan', items, scan=scan, timeout=timeout, internal=internal, shared={'token': token})
 
 
 def wrap_wpscan_runner(project, scan=None, timeout=None, internal=False):

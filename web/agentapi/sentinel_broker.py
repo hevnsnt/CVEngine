@@ -1907,7 +1907,7 @@ def kind_report(agent, now=None, eff=None):
         elif kind in safe_tools.withheld(agent.info):
             row['source'] = 'contract'
             state, note = 'outdated', f'This Sentinel {safe_tools.withheld_reason(kind)}. Its work of this kind waits until it is updated.'
-        elif kind in safe_tools.FOLLOWS_WITHOUT_BEING_TOLD and safe_tools.reported(agent.info) < safe_tools.SINCE and not safe_tools.allowed(safe_tools.NMAP_INDUSTRIAL):
+        elif kind in safe_tools.FOLLOWS_WITHOUT_BEING_TOLD and not safe_tools.can_be_told(agent.info) and not safe_tools.allowed(safe_tools.NMAP_INDUSTRIAL):
             state, note = 'on', safe_tools.NMAP_NOTE
         else:
             state, note = 'on', REVIEWED_NOTE if kind in TEMPLATE_INDEX_KINDS and not eff.reviewed_sets else ''

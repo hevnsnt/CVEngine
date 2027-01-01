@@ -20,6 +20,7 @@ import re
 from django.conf import settings
 from django.utils import timezone
 
+from cveFeed import safe_tools
 from cvengine import ai_prompts
 
 logger = logging.getLogger(__name__)
@@ -159,7 +160,7 @@ def rdp_candidates(scan):
             if not _allowed(project, sub.name, ip.address):
                 continue
             for port in open_ports(ip):
-                if service_intel.is_rdp_port(port) and service_intel.rdp_without_nla(port):
+                if service_intel.is_rdp_port(port) and service_intel.rdp_without_nla(port) and not safe_tools.syn_only(port.number):
                     out.append((sub, ip.address, port.number))
     return out
 

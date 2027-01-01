@@ -4309,7 +4309,7 @@ const pages = {
             : el("span", "", v.name);
           line.append(badge(v.severity, v.severity), label);
           if (v.classification) line.append(aiBadge({ classification: v.classification, status: "triaged" }, { project: projectOf(h), kind: "vulnerability", id: v.id }));
-          if (v.kept) line.append(el("div", "note", `Proven on ${v.kept.proven_at}. ${v.kept.why}`));
+          if (v.kept) line.append(el("div", "note", `${v.kept.proven ? "Proven" : "Last seen"} on ${v.kept.proven_at}. ${v.kept.why}`));
           S.findings.append(line);
         });
       };
