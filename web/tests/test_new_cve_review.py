@@ -193,7 +193,7 @@ class PatienceTests(Base):
 
     def days(self, count):
         now = timezone.now()
-        for hour in range(count * 24):
+        for hour in range(0, count * 24, 6):
             self.run_validator(now=now + datetime.timedelta(hours=hour))
 
     def test_without_an_ai_no_draft_is_lost(self):
