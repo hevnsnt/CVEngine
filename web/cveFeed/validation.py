@@ -1689,6 +1689,13 @@ def _no_check_steps(notes, row, now):
             for n in notes[:1]]
 
 
+def _drop_held_miss(row, why, now):
+    """For a row whose installed check is held and that other checks still look at: the held check's stored "did not reproduce" goes, so the finding never
+    reads as checked and clean by a check that no longer runs, and a step says why. What it proved stays."""
+    steps = [s for s in (row.validation_steps or []) if s.get('kind') not in ('nuclei_template', 'none') or s.get('result') in ('hit', 'reaffirmed')]
+    row.validation_steps = steps + _no_check_steps([why], row, now)
+
+
 def _keep_shown(row, cve_id):
     """The steps of the check that showed the flaw of this match, when that check is held now (``cveFeed.held_templates``) and so cannot show it again. A later
     scan of an unchanged host makes a new match row without the hit: the earlier row's stored proof is put on it, dated when it was made
@@ -2076,7 +2083,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
     A batch is up to 200 findings of network checks, minutes of one worker slot; the sweep's batches filled every slot of the CVE-feed lane while the
     scheduler's own ticks waited behind them (11/10). The task re-queues what was left at the back of the queue, so a tick runs between slices."""
     import time as _time
-    from cveFeed import ledger, notify
+    from cveFeed import held_templates, ledger, notify
     from cveFeed.models import Triage
     from cvengine import resources
     from startScan.models import Subdomain
@@ -2159,6 +2166,8 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
             planned = {(c['kind'], c['target']) for c in checks}
             row.validation_steps = [s for s in (row.validation_steps or [])
                                     if s.get('result') != 'failed' or (s.get('kind'), s.get('target')) in planned]
+            if template[1] and held_templates.for_cve(subject['cve_id']):
+                _drop_held_miss(row, template[1], now)
             put_library_step(row, library)
             oldest = None  # when the oldest read behind this row was made, if the once-a-day guard answered a check from an earlier run
             for check in checks:

@@ -272,12 +272,16 @@ def coverage(entry, host_count, unknown=0):
         out['no_template'] = ('No template needed: a version match is the check, because the detection record names no request or template '
                               'whose answer an affected host changes, so the CVE data does not say what an affected host shows; the installed '
                               'update on each matched host decides it.')
+    from cveFeed import held_templates
+    held = '' if approved else held_templates.for_cve(entry.cve_id)
     if draft is not None:
         out['drafted'] = {'status': draft.status, 'reason': (draft.validation_reason or '')[:300],
                           'at': draft.created_at.isoformat() if draft.created_at else None}
         if not approved and draft.status == GeneratedTemplate.STATUS_INVALID and draft.validation_reason == templategen.FIXTURE_UNKNOWN_REASON:
             out['drafted']['reason'] += '; it is asked again only when the CVE data, its references or its detection record change'
-    elif not approved and 'no_template' not in out:
+    if held:
+        out['draft_note'] = f'The installed check is held: {held}. A match of this CVE stays open until another check or a person decides it.'
+    elif draft is None and not approved and 'no_template' not in out:
         out['draft_note'] = ('No AI-written check was drafted. One is drafted when a host matches this CVE and no approved check covers it'
                              + (', and no host matches it.' if not host_count else '; it waits for the next automatic pass or a validation request.'))
     return out

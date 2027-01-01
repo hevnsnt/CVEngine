@@ -52,7 +52,7 @@ class TemplateTests(Shipped, TestCase):
             except Exception:  # noqa: BLE001
                 continue
             sent = held_templates._plain('\n'.join(addresses))
-            out += [(path, part, other) for part, other in held_templates._REQUESTS if part in sent and other != path]
+            out += [(path, part, other) for part, other in held_templates._REQUESTS if all(p in sent for p in (part if isinstance(part, tuple) else (part,))) and other != path]
         for row in out:
             print('FA a3', row)
         self.assertEqual(out, [])

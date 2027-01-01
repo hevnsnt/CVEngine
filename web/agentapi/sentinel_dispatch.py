@@ -1490,8 +1490,21 @@ def _stream_chunks(kind, targets, labels, kwargs, reviewed=False):
     return nuclei_services.chunks(_sendable(kind, web, kwargs, reviewed), labels, MAX_ADDRESSES) + nuclei_services.chunks(rest, labels, MAX_ADDRESSES)
 
 
+def _held_back(kind, targets, labels, kwargs, reviewed=False):
+    """``[{'target', 'reason'}]`` for the web targets a pass sends nothing to because everything it asks for there is held: named as not checked, so they are
+    never recorded as scanned clean."""
+    from cveFeed import held_templates
+    if _network_detection(kind, kwargs):
+        return []
+    printer = kwargs.get('printer') is True
+    web = [t for t in targets if held_templates.reaches(t, None if printer else labels.get(t))]
+    if not web or _sendable(kind, web, kwargs, reviewed):
+        return []
+    return [{'target': t, 'reason': held_templates.HELD_PASS} for t in web]
+
+
 def _sendable(kind, web, kwargs, reviewed=False):
-    """``web`` (web targets), or [] when everything the pass asked for on them is held: nothing is left to check there, which is an answer."""
+    """``web`` (web targets), or [] when everything the pass asked for on them is held: nothing of it may be sent there (``_held_back`` names them)."""
     from cvengine_scanner import flags as scan_flags
 
     from cveFeed import held_templates, outside_checks, validation
@@ -1641,6 +1654,7 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
             new = _knows_reviewed(project, kind, internal=True)
             internal_stream.reviewed = new  # which template set the pass ran (``cveFeed.not_seen``)
             chunks = _stream_chunks(kind, targets, labels, kwargs, new)  # every target is sent: a stage that marks its whole list scanned must not have dropped the tail
+            internal_stream.not_checked += _held_back(kind, targets, labels, kwargs, new)
             with contextlib.closing(dispatch_many(project, kind, chunks, prepare=lambda chunk: (_nuclei_target(kind, chunk, kwargs, scan, labels, internal=True, reviewed=new), []), scan=scan,
                                                   internal=True, timeout=timeout, labeler=_targets_label)) as results:
                 for _index, result in results:
@@ -1669,6 +1683,7 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
         new = _knows_reviewed(project, kind)
         stream.reviewed = new  # which template set the pass ran (``cveFeed.not_seen``)
         chunks = _stream_chunks(kind, targets, labels, kwargs, new)
+        stream.not_checked += _held_back(kind, targets, labels, kwargs, new)
 
         def prepare(chunk):
             return _nuclei_target(kind, chunk, kwargs, scan, labels, reviewed=new), []

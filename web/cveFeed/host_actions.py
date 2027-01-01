@@ -223,8 +223,8 @@ def _draft_targets(ctx):
         if entry.pk in refused and templategen.fixture_hold_reason(entry):  # refused at its fixture and its CVE data has not changed
             continue
         seen.add(entry.pk)
-        if validation.resolve_template(entry.cve_id)[0]:
-            continue  # a template already covers it
+        if validation.resolve_template(entry.cve_id)[0] or templategen.held_draft_reason(entry.cve_id):
+            continue  # a template already covers it, or its check is held and none is written in its place
         out.append(ref)
         if len(out) >= MAX_DRAFTS:
             break

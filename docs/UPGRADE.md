@@ -25,6 +25,18 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 6. Stage and release the server.
 7. On each install, update your own Sentinels first, then the server (see below). The built-in scanner is updated with the server.
 
+### Updating from 1.5.6.1
+
+The update runs the same migrations as from 1.5.6, since 1.5.6.1 added none. What is written below about this version holds for you too, with these differences:
+
+- **The rule for templates is a finer one.** 1.5.6.1 ran only read-only templates. This version decides for each template: one that sends more than a plain read runs again when it was judged, from its text, to change nothing. As shipped, with nuclei-templates v10.5.4, 2,459 templates that 1.5.6.1 held run again: 972 that were judged to change nothing, and 1,487 that were not read one by one and name only reads. The 32 read requests that 1.5.6.1 named are all still held.
+- **To run read-only templates only, as 1.5.6.1 did by default,** turn off the first switch of **Settings, Scan policy**.
+- **`CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` means less than it did.** In 1.5.6.1 it allowed every template. It now allows the ones judged to change something, or that may. The ones nobody judged need `CVENGINE_ALLOW_UNJUDGED_CHECKS=1` as well. If you set the first, add the second to keep running what you ran.
+- **Default logins need their own switch.** The 12 templates that signed in with a plain read under 1.5.6.1 wait for `CVENGINE_TEMPLATE_LOGINS=1`, like the others that sign in.
+- **A queued template task that may run a held check is canceled** when a Sentinel asks for it or starts it, and asked for again in the form allowed now.
+
+A rollback from this version to 1.5.6.1 is described below.
+
 **What you will see after the update.** All of it happens by itself.
 
 - **Far fewer listed ports, at once.** `migrate` itself sorts the stored ports, before the application starts. On an address that accepts every connection, the ports that were asked and said nothing are set aside. On a test inventory shaped like a large server, 15,000 of 17,632 listed open ports (85 percent) went, all on 30 addresses. They stay stored, the host page gives their number, and one that answers later comes back. A port nobody asked yet is never set aside.
@@ -102,6 +114,39 @@ Findings these checks proved stay open and stay on the host page, with the day t
 **Findings can move to needs validation.** A finding on a version that a service no longer states, or on a release line such as `Apache/2.4`, is now open as needs validation. Before, the first was closed and the second was rated as if the version were exact. No migration, no new variable.
 
 **In the first day after the update every web port is asked who it is**: two GETs each, or one where the web route check read the front page that day. After that, weekly.
+
+## Upgrading from 1.5.6 to 1.5.6.1
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:
+
+- rebuilds the application and restarts it;
+- runs no migration: the database stays as 1.5.6 left it (`cveFeed` 0216 is still the last one);
+- keeps the built-in scanner on Sentinel v1.5.2. External Sentinels need no update.
+
+**What changes for you after the update.**
+
+- **Scans run only checks that read.** Up to 1.5.6 a scan could run every template Nuclei ships. About 2,750 of those send POST, PUT, PATCH or DELETE, and some of them set an administrator password, upload a file, create an account or delete data on an affected host. They no longer run, whatever **Settings, Scan policy** stores. 32 more that send a plain GET and still change something are held with them.
+- **Fewer flaws are proven by a check.** The read-only rule also leaves out checks that only read but use a payload list, a request body, a callback or a redirect to another host, because a Sentinel of this version can only be told "read-only" or "everything". Web templates each pass selects, with nuclei-templates v10.5.4 and the settings as shipped:
+
+| Pass | 1.5.6 | 1.5.6.1 | CVEs on CISA KEV with a check in the pass, before and after |
+| --- | --- | --- | --- |
+| Light (technologies) | 1,219 | 857 | 0, 0 |
+| Weekly, and the signed-in pass | 12,189 | 6,306 | 542, 132 |
+| Targeted at high and critical | 4,705 | 1,544 | 501, 113 |
+| Targeted at WordPress, for example | 2,012 | 396 | 8, 1 |
+| Check of one CVE (CVEs with an installed check) | 4,983 | 1,586 | 601, 138 |
+
+- **Fewer technologies are named by the light pass.** 350 of the 362 templates it loses send no writing request, but the read-only rule refuses them for a payload list or a redirect. 237 of them read the version of one WordPress plugin each; the WordPress scan still reads plugins. The main technology template and the port scan are unchanged.
+- **An open finding stays open.** A CVE whose only check is held shows as not decided, with the reason. A proof from before the update is kept.
+- **A re-test you start yourself is held too.** It answers "not verified" and names the reason.
+- **Every host is due for one new pass,** because the set of templates changed. It is spread by the usual pacing.
+- **A check a Sentinel is already running when you update runs to its end.** One that is queued, or handed out and not started, is canceled and asked for again without the held checks. To rule out the rest, pause scanning and let running work finish first.
+- **A finding an earlier release closed as "not reproduced" may stay closed.** When the check that missed is now held, it can no longer reopen the finding after the host moves to another affected version. Reopen it by hand if in doubt.
+
+To run the held checks again, set `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` in `.env` and run `make up` ([CONFIGURATION.md](CONFIGURATION.md#checks-that-change-something-on-a-host)). Do this only when every host you scan may be changed.
+
+A rollback to 1.5.6 needs no migration undone, but scans then run the checks that change a host again. Turn off the first switch of **Settings, Scan policy** before you roll back; the 32 read requests are not held in 1.5.6 even then.
+
 
 ## Upgrading from 1.5.5 to 1.5.6
 

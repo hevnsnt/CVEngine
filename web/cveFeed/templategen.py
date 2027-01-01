@@ -1829,8 +1829,19 @@ def undecided_reason(cve):
 
 def skip_draft_reason(cve):
     """Why no AI draft is worth asking for ``cve`` (no check from outside, a version match is the check, or no record says a check from outside
-    decides it), or ''."""
-    return not_remote_reason(cve) or banner_only_reason(cve) or undecided_reason(cve)
+    decides it, or its installed check is held), or ''."""
+    return not_remote_reason(cve) or banner_only_reason(cve) or undecided_reason(cve) or held_draft_reason(cve.cve_id)
+
+
+def held_draft_reason(cve_id):
+    """Why no AI check is written for this CVE, or '': its installed check is held (``cveFeed.held_templates``), and a check written in its place would have
+    to do the same to the host. The hold must not start paid AI work the install did not do before."""
+    from cveFeed import held_templates
+    from cveFeed.validation import resolve_template
+    held = held_templates.for_cve(cve_id)
+    if not held or resolve_template(cve_id)[0]:  # another installed check of the CVE may run
+        return ''
+    return f'the installed check of this CVE is held ({held}), and no AI check is written in its place'
 
 
 # The reason ``templatevalidate`` gives a draft whose fixture the AI could not write from the CVE data. Asking again for the same CVE data gets

@@ -246,6 +246,10 @@ Windows are hours. Every window is `CVENGINE_TTL_<SERVICE>` and a scanner skips 
 | `CVENGINE_SUPPLIERS_MAX_PER_PROJECT`, `CVENGINE_SUPPLIERS_MAX_DOMAINS`, `CVENGINE_SUPPLIERS_MAX_REQUESTS` | `50`, `10`, `600` | Suppliers one project may list (1 to 500), exact names one supplier may list (1 to 25), and requests one daily sweep may make across all projects (50 to 5000; a certificate read counts as three). A supplier that does not fit waits for the next sweep. |
 | `CVENGINE_TTL_SUPPLIER`, `CVENGINE_TTL_SUPPLIER_FAILED` | `168`, `24` | Hours before a supplier is checked again, and before one that answered nothing is asked again. |
 
+### Checks that change something on a host
+
+An installed Nuclei template runs by itself only when it was judged to change nothing, or names only reads ([CHECK-BANK.md](CHECK-BANK.md#checks-from-outside-that-ship-with-a-release)). The switches that allow the others, `CVENGINE_ALLOW_OWNER_HELD_CHECKS` and `CVENGINE_ALLOW_UNJUDGED_CHECKS`, are off as shipped and are described in the table of variables below. Only the owner of the server can set them, in `.env`.
+
 ### Hosted license-safe mode
 
 Some tools and data sources cvENGINE uses are free for testing your own systems or for non-commercial use, but need a paid license when a company runs them as a service for its customers. A self-hosted install keeps them all, with the defaults described elsewhere on this page. A hosted service sets `CVENGINE_HOSTED_LICENSE_SAFE=1` in `.env` and restarts; while it is set:

@@ -96,6 +96,31 @@ _REQUESTS = (
     ('/heapdump', 'http/misconfiguration/springboot/springboot-heapdump.yaml'),
     ('com.sun.management:type=hotspotdiagnostic', 'http/misconfiguration/springboot/springboot-heapdump.yaml'),
     ('pprof/heap?', 'http/cves/2025/CVE-2025-60021.yaml'),
+    # the rest of what 1.5.6.1 refused: each request holds every part of its row
+    ('config-create', 'http/cnvd/2022/CNVD-2022-86535.yaml'),
+    (('logoff.cgi', 'session_id', '../'), 'http/cves/2016/CVE-2016-7552.yaml'),
+    ('cms_changedevicecontext', 'http/cves/2017/CVE-2017-15944.yaml'),
+    ('setmobilesnapattr', 'http/cves/2018/CVE-2018-12675.yaml'),
+    (('webshell/u', 'k='), 'http/cves/2018/CVE-2018-17431.yaml'),
+    (('setup.cgi', 'todo=debug'), 'http/cves/2020/CVE-2020-27866.yaml'),
+    ('type=dev_name_apply', 'http/cves/2021/CVE-2021-31249.yaml'),
+    ('type=ap_tcps_apply', 'http/cves/2021/CVE-2021-31250.yaml'),
+    ('api/change_setting', 'http/cves/2022/CVE-2022-24900.yaml'),
+    (('combine.php', 'g=core'), 'http/cves/2022/CVE-2022-27593.yaml'),
+    ('uploadfirmwarefile', 'http/cves/2023/CVE-2023-46574.yaml'),
+    (('access/set', 'param='), 'http/cves/2024/CVE-2024-1212.yaml'),
+    (('remote_help-cgi', 'type='), 'http/cves/2024/CVE-2024-29972.yaml'),
+    ('startup/restore/restoreadmin', 'http/cves/2024/CVE-2024-5910.yaml'),
+    (('list_base_config.php', 'template='), 'http/cves/2024/CVE-2024-7120.yaml'),
+    ('ays_chatgpt_disconnect', 'http/cves/2024/CVE-2024-7714.yaml'),
+    ('postie=get-mail', 'http/cves/2026/CVE-2026-110706.yaml'),
+    (('command.php', 'qry='), 'http/cves/2026/CVE-2026-27176.yaml'),
+    ('dispatcher/invalidate.cache', 'http/misconfiguration/aem/aem-cached-pages.yaml'),
+    (('server_ping.php', '>'), 'http/vulnerabilities/other/hiboss-rce.yaml'),
+    ('jmxconfigurator/reloadby', 'http/vulnerabilities/springboot/springboot-actuators-jolokia-xxe.yaml'),
+    (('static_convert.php', '>'), 'http/vulnerabilities/topsec/topsec-topacm-rce.yaml'),
+    ('knrauthorlistcustomsortsave', 'http/vulnerabilities/wordpress/knr-widget-xss.yaml'),
+    ('alg_wc_ev_verify_email', 'http/vulnerabilities/wordpress/wp-woocommerce-email-verification.yaml'),
 )
 # A written check only reads, so an address that names an action is not one it may send by itself: it was not judged what that action does.
 _LONG = ('reset', 'restore', 'delete', 'remove', 'create', 'update', 'insert', 'shutdown', 'restart', 'reboot', 'truncate', 'disable', 'enable', 'purge', 'subscribe',
@@ -330,7 +355,8 @@ def change_of(text):
     addresses, whole = _addresses(text)
     plain, sent = _plain(whole), _plain('\n'.join(addresses))
     # the addresses as they are sent (YAML escapes read, variables and values put in, ``/x/../`` resolved), and the whole text for what a header or a body holds
-    found = next((judgments()[path]['why'] for part, path in _REQUESTS if part in sent or part in plain), '')
+    rows = ((part if isinstance(part, tuple) else (part,), path) for part, path in _REQUESTS)
+    found = next((judgments()[path]['why'] for parts, path in rows if any(all(part in form for part in parts) for form in (sent, plain))), '')
     if found:
         return found
     if _WRITES_FILE.search(sent):
@@ -445,12 +471,26 @@ def reaches(target, label=None):
 
 def task_runs(target):
     """The held templates a stored task of a template pass would run: read again when the task is handed out, so one made before the template was held, before
-    the update that holds the ones not judged, or before the owner turned a flag off, is not sent."""
+    the update that holds the ones not judged, or before the owner turned a flag off, is not sent.
+
+    A task on web targets that is not read-only and names no judged set lets the Sentinel run every template of ITS release. ``policy_for`` makes none unless the
+    owner allowed every template, so a stored one is from before that was turned off, or from before an update: never sent (as in 1.5.6.1), whether or not the
+    templates of this server's release show why. On other ports a Sentinel runs the library's reviewed list only."""
     policy = target.get('template_policy') if isinstance(target, dict) else None
-    if not isinstance(policy, dict) or not policy.get('source') or target.get('network_detection') is True:
+    if not isinstance(policy, dict) or target.get('network_detection') is True:
         return frozenset()
     labels = target.get('services') if isinstance(target.get('services'), dict) else {}
     if not any(reaches(t, labels.get(t)) for t in target.get('targets') or () if isinstance(t, str)):
+        return frozenset()
+    said = policy.get('reviewed')
+    found = _held_of_task(target, policy)
+    if not found and policy.get('read_only') is not True and not isinstance(said, dict) and not outside_checks.unjudged_allowed():
+        return frozenset({'a policy that is not read-only'})
+    return found
+
+
+def _held_of_task(target, policy):
+    if not policy.get('source'):
         return frozenset()
     said = policy.get('reviewed')
     if isinstance(said, dict):
