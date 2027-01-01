@@ -69,10 +69,11 @@ def mark(ids, why=AGAIN):
     return len(ids)
 
 
-def note(ids):
-    """A first miss that is not certain: the day, and no tag."""
+def note(ids, why=ONCE):
+    """The day these were missed, and no tag: a first miss that is not certain, or a WordPress finding, whose own rule (``kept_findings._answered``) is asked anew at
+    every scan."""
     from startScan.models import Vulnerability
-    return Vulnerability._base_manager.filter(pk__in=list(ids), not_seen_at__isnull=True).update(not_seen_at=timezone.now(), not_seen_why=ONCE)
+    return Vulnerability._base_manager.filter(pk__in=list(ids), not_seen_at__isnull=True).update(not_seen_at=timezone.now(), not_seen_why=why)
 
 
 def clear(vuln):

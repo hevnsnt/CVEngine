@@ -6,7 +6,7 @@ was made (``cveFeed.service_records``) and judged by the CVE's own ranges (``cor
 
 Only a reliable version counts: the product the match was made for, read on the finding's own port with one version and no other reading beside it, on every
 address of the host that has the port. No version, a range, a release line, two versions, a name a model mapped, a reading older than the finding: nothing ends,
-the finding wins.
+the finding wins. Nor does the first version ever read: when none was known as the check showed the flaw, one outside the range is no update.
 """
 import re
 
@@ -47,9 +47,9 @@ def _outside(row, match, records):
 
     from cveFeed import correlation, kept_findings
     evidence = match.evidence if isinstance(match.evidence, dict) else {}
-    if evidence.get('name_mapping') == 'ai' or not match.matched_product:
+    if evidence.get('name_mapping') == 'ai' or not match.matched_product or not match.matched_version:
         return None
-    port = evidence.get('port') or kept_findings._endpoint(row)[1]
+    port = kept_findings._endpoint(row)[1] or evidence.get('port')  # one match stands for every port with its version and names only the first
     here = [record for (address, number, protocol), record in records.items() if str(number) == str(port) and protocol.startswith('tcp')
             and (not row.ip_address or address == row.ip_address or row.ip_address not in {a for a, _n, _p in records})]
     read = None
@@ -60,8 +60,8 @@ def _outside(row, match, records):
         product, version, at, certain = mine[0]
         when = parse_datetime(at) if at else None
         made = match.template_tested_at or row.discovered_date
-        if not certain or not version or (when and made and when < made) or (when is None and version == match.matched_version):
-            return None  # not sure, or the version the flaw was shown on
+        if not certain or not version or '+really' in version or (when and made and when < made) or (when is None and version == match.matched_version):
+            return None  # not sure, the version the flaw was shown on, or Debian's "1.20.1+really1.18.0", which is the second number
         if version == match.matched_version or correlation.judge_version(match.cve_entry, version, [match.matched_product, product], stored=evidence.get('range'))[0] != 'outside':
             return None
         read = (product, version, when)

@@ -244,8 +244,10 @@ def _finished(scan):
 def _carry(scan, subs, sources, here, wanted, one_by_one=False):
     from cveFeed import not_seen
     from startScan.models import Vulnerability
-    ended = {}
-    kept = _select(scan, subs, sources, here, wanted, ended)
+    ended, missed = {}, []
+    kept = _select(scan, subs, sources, here, wanted, ended, missed)
+    if missed and _finished(scan):
+        not_seen.note(missed, not_seen.AGAIN)
     if ended and _finished(scan):
         for why in dict.fromkeys(ended.values()):
             not_seen.mark([pk for pk, said in ended.items() if said == why], why)
@@ -335,8 +337,9 @@ def _addresses(sub):
     return {ip.address for ip in sub.ip_addresses.all()}
 
 
-def _select(scan, subs, sources, here, wanted, ended=None):
-    """The findings ``carry`` keeps, as ``Kept``. Reads only. ``ended``: a dict that gets ``{finding id: why}`` of the ones a version read since ends."""
+def _select(scan, subs, sources, here, wanted, ended=None, missed=None):
+    """The findings ``carry`` keeps, as ``Kept``. Reads only. ``ended``: a dict that gets ``{finding id: why}`` of the ones a version read since ends.
+    ``missed``: a list that gets the ids of the WordPress findings a later scan looked for and did not report."""
     from cveFeed import cve_fixed, finding_lifecycle, not_seen, proof
     from startScan.models import Subdomain, Vulnerability
     if subs is None:
@@ -372,7 +375,11 @@ def _select(scan, subs, sources, here, wanted, ended=None):
         if sub is None or key in filed or row.pk in updated or finding_lifecycle.engine_fixed(row) or (wanted is not None and not wanted(row)):
             continue
         filed.add(key)
-        if not _there(row, sub) or (row.source == WPSCAN and _answered(row, runs, states)):
+        if not _there(row, sub):
+            continue
+        if row.source == WPSCAN and _answered(row, runs, states):
+            if missed is not None and (states.get(row.subdomain.name.lower()) or {}).get('state') != 'not_wordpress':
+                missed.append(row.pk)
             continue
         # a proof is about the server that answered: when the name points to another one now, nobody tested that one. When nobody stored which of several
         # addresses answered and one of them is gone, it may have been that one
