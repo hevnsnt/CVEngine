@@ -66,7 +66,7 @@ RESULT_EVIDENCE = 1000  # how much of an NVT's result text a CVE match keeps (tr
 # until the owner of the server sets CVENGINE_OPENVAS_LOGINS_AND_WRITES=1 (``cveFeed.safe_tools``): the family "Default Accounts", which signs in with the
 # passwords vendors ship, every test whose category says that it attacks, or whose category is not known, and a list of other tests that sign in, write to the
 # target or can crash a service. The Sentinel leaves them out by itself and has the only copy of the rule and the list: its answer says which tests spoke
-# (``spoke``). The family "SNMP" tries default community names and has CVENGINE_SNMP_PUBLIC.
+# (``spoke``). The family "SNMP" and UDP 161 have CVENGINE_SNMP_PUBLIC, which asks with "public" only; the list of default community names needs both switches.
 EXCLUDED_FAMILIES = ('Denial of Service', 'Brute force attacks')
 LOGIN_FAMILIES = ('Default Accounts',)
 SNMP_FAMILIES = ('SNMP',)
@@ -78,22 +78,55 @@ def excluded_families():
     return [*EXCLUDED_FAMILIES, *(() if safe_tools.allowed(safe_tools.OPENVAS) else LOGIN_FAMILIES), *(() if safe_tools.allowed(safe_tools.SNMP) else SNMP_FAMILIES)]
 
 
+# Why the silence of a test says nothing, as a Sentinel's result names it (``tests_silent``), and the switches that together bring the test back. Every other
+# reason (Greenbone changed the test later, nothing recognized the system, not in the feed, can crash a service, not known) has none.
+BRINGS_BACK = {'attacks': (safe_tools.OPENVAS,), 'controllers': (safe_tools.NMAP_INDUSTRIAL,), 'snmp': (safe_tools.SNMP, safe_tools.OPENVAS)}
+OF_THE_LAST_SCAN = ('unanswered', 'over_snmp', 'silent')  # what the evidence of a stored result keeps of the last scan that did not report it again
+
+
 def needs(evidence):
-    """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about. Whether the test
-    is left out is known from the last scan only: its Sentinel did not name it among the tests that spoke (``unanswered``)."""
+    """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about. What the last
+    scan could not answer is known from its Sentinel only (``silent``); no switch is named for a reason no switch removes, or when the Sentinel gave none.
+    A result read over SNMP needs two: with ``safe_tools.SNMP`` alone only the community name "public" is tried."""
     number, _slash, protocol = str(evidence.get('port') or '').partition('/')
     family = str(evidence.get('family') or '')
-    risky = evidence.get('unanswered') is True or family.lower() in {name.lower() for name in LOGIN_FAMILIES}
-    controller = number.isdigit() and int(number) in (safe_tools.INDUSTRIAL_UDP_PORTS if protocol == 'udp' else safe_tools.INDUSTRIAL_PORTS)
-    snmp = family in SNMP_FAMILIES or (number, protocol) == (str(safe_tools.SNMP_PORT), 'udp') or evidence.get('over_snmp') is True
-    return [switch for switch, wanted in ((safe_tools.OPENVAS, risky), (safe_tools.NMAP_INDUSTRIAL, controller), (safe_tools.SNMP, snmp)) if wanted]
+    wanted = set()
+    if family.lower() in {name.lower() for name in LOGIN_FAMILIES}:
+        wanted.add(safe_tools.OPENVAS)
+    if number.isdigit() and int(number) in safe_tools.INDUSTRIAL_PORTS | safe_tools.INDUSTRIAL_UDP_PORTS:  # some tests write /tcp for what they read over UDP
+        wanted.add(safe_tools.NMAP_INDUSTRIAL)
+    if family in SNMP_FAMILIES or (number, protocol) == (str(safe_tools.SNMP_PORT), 'udp'):
+        wanted.add(safe_tools.SNMP)
+    if evidence.get('over_snmp') is True:
+        wanted.update(BRINGS_BACK['snmp'])
+    causes = evidence.get('silent') or ()
+    if all(cause in BRINGS_BACK for cause in causes):
+        wanted.update(switch for cause in causes for switch in BRINGS_BACK[cause])
+    return [switch for switch in (safe_tools.OPENVAS, safe_tools.NMAP_INDUSTRIAL, safe_tools.SNMP) if switch in wanted]
+
+
+def why_kept(evidence):
+    """The sentence on the page beside a finding the last scan could not answer: why, and the switches that help, if any do."""
+    off = [f'{switch}=1' for switch in needs(evidence) if not safe_tools.allowed(switch)]
+    by_hand = 'Close it by hand once it is fixed.'
+    if evidence.get('over_snmp') is True and off:
+        return f'It may have been found over SNMP, which is not asked in full now ({" and ".join(off)} would), so the last scan cannot say whether it is gone. {by_hand}'
+    if off:
+        return f'The check that found it is off now ({" and ".join(off)} switch{"" if len(off) > 1 else "es"} it on), so it was not tested again since. {by_hand}'
+    if evidence.get('unanswered') is not True:
+        return ''
+    causes = evidence.get('silent') or ()
+    because = ('Greenbone changed its test after this Sentinel was made' if 'changed' in causes
+               else 'its test is for Windows, and the last scan did not recognize the system' if 'no_system' in causes
+               else 'its test is not in the feed any more' if 'gone' in causes else '')
+    return f'The last scan cannot say whether it is gone{": " + because if because else ""}. {by_hand}'
 
 
 def not_run(target, evidence):
     """Whether a scan with this task ``target`` left out the family of the test that gave ``evidence`` (a stored result), or its port."""
     left_out, family = {str(name).lower() for name in target.get('excluded_families') or ()}, str(evidence.get('family') or '').lower()
     # a task without a switch leaves its part out, whatever its own list of families says: one made before the update names two families only
-    told = {k: v for k, v in evidence.items() if k not in ('unanswered', 'over_snmp')}  # what an earlier scan could not say
+    told = {k: v for k, v in evidence.items() if k not in OF_THE_LAST_SCAN}
     return family in left_out or any(not safe_tools.carries('openvas', target, switch) for switch in needs(told))
 
 
@@ -103,9 +136,12 @@ def all_allowed(target):
 
 
 def answers_of(result):
-    """``(ran, ran_without_snmp)``: the tests a Sentinel's ``result`` says ran and could speak, or None when it does not say."""
+    """``(ran, ran_without_snmp, silent)``: the tests a Sentinel's ``result`` says ran and could speak, and ``{test: why}`` of the others. None when it does not
+    say."""
     ran = result.get('tests_ran')
-    return (frozenset(ran), frozenset(result.get('tests_ran_without_snmp') or ())) if isinstance(ran, list) else None
+    if not isinstance(ran, list):
+        return None
+    return frozenset(ran), frozenset(result.get('tests_ran_without_snmp') or ()), {t['oid']: list(t['why']) for t in result.get('tests_silent') or ()}
 
 
 def _package_check(evidence):
@@ -114,23 +150,22 @@ def _package_check(evidence):
     return str(evidence.get('qod_type') or '').lower() == 'package' or family.endswith('local security checks') or family == 'windows : microsoft bulletins'
 
 
-def spoke(target, answers, evidence, snmp_agent):
+def spoke(target, answers, evidence):
     """Why a complete scan that did not report ``evidence`` again does not say that it is gone: '', 'over_snmp', 'unanswered' or 'not_run'. ``answers`` is
-    ``answers_of`` its result; None where the caller has no answer, and then only the task's own switches and a package check count. ``snmp_agent``: an earlier scan
-    saw an SNMP agent on the host."""
+    ``answers_of`` its result; None where the caller has no answer, and then only the task's own switches and a package check count."""
     if target is None:
         return ''  # a scan that left nothing out
     if not_run(target, evidence):
         return 'not_run'
-    package = _package_check(evidence)
-    about_host = str(evidence.get('port') or '').startswith('general/')  # a finding of the host as a whole: nothing says how the product was known
-    over_snmp = 'over_snmp' if about_host and snmp_agent and not package and not safe_tools.carries('openvas', target, safe_tools.SNMP) else ''
+    # A finding of the host as a whole: nothing says how the product was known, and that no SNMP agent was seen proves nothing, because our sweep asks with the
+    # community name "public" only. A finding of one port is about the service read there.
+    about_host = str(evidence.get('port') or '').startswith('general/') and not _package_check(evidence)
+    over_snmp = 'over_snmp' if about_host and not all(safe_tools.carries('openvas', target, switch) for switch in BRINGS_BACK['snmp']) else ''
     if answers is None:
-        return over_snmp if package or safe_tools.carries('openvas', target, safe_tools.OPENVAS) else 'unanswered'
-    ran, without_snmp = answers
-    if evidence.get('oid') in ran:
+        return over_snmp if _package_check(evidence) or safe_tools.carries('openvas', target, safe_tools.OPENVAS) else 'unanswered'
+    if evidence.get('oid') in answers[0]:
         return ''
-    return over_snmp if evidence.get('oid') in without_snmp else 'unanswered'
+    return over_snmp if evidence.get('oid') in answers[1] else 'unanswered'
 
 
 CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,7}$')  # bounded: CveId.name holds 100 characters
@@ -993,28 +1028,23 @@ def record_observations(project_id, domain_id, host, found, scanned_now, target=
                       'address': address[:64]})  # the server that was tested: the name can point to another one tomorrow
     if scanned_now:
         stale = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, outcome='found')
-        snmp_agent = target is not None and not safe_tools.carries('openvas', target, safe_tools.SNMP) and _answered_snmp(project_id, host)
         for row in stale:
             if (row.port, row.product) in keys:
                 continue
             evidence = row.evidence or {}
-            why = spoke(target, answers, evidence, snmp_agent)
+            why = spoke(target, answers, evidence)
             if not why:
                 row.outcome, row.confidence, row.observed_at = 'absent', 0.0, now
                 row.save(update_fields=['outcome', 'confidence', 'observed_at'])
-            elif why != 'not_run' and evidence.get(why) is not True:  # the page says which switch its test needs (``needs``)
-                row.evidence = {**{k: v for k, v in evidence.items() if k not in ('over_snmp', 'unanswered')}, why: True}
+                continue
+            said = {k: v for k, v in evidence.items() if k not in OF_THE_LAST_SCAN}
+            if why != 'not_run':  # the page says why, and which switches help (``why_kept``)
+                said[why] = True
+            if why == 'unanswered' and answers:
+                said['silent'] = answers[2].get(evidence.get('oid')) or []
+            if why != 'not_run' and said != evidence:
+                row.evidence = said
                 row.save(update_fields=['evidence'])
-
-
-def _answered_snmp(project_id, host):
-    """Whether an earlier scan saw an SNMP agent on ``host``: UDP 161 open, or an OpenVAS result about it."""
-    from cveFeed.models import ProbeObservation
-    from startScan.models import Subdomain
-    return (Subdomain.objects.filter(target_domain__project_id=project_id, name__iexact=host, ip_addresses__ports__number=safe_tools.SNMP_PORT,
-                                     ip_addresses__ports__protocol='udp', ip_addresses__ports__state='open').exists()
-            or ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, port=safe_tools.SNMP_PORT,
-                                               product__endswith='/udp').exists())
 
 
 def _description(ev):
@@ -1362,11 +1392,11 @@ def poll_sentinel(run):
         ledger.record(FAILED_SERVICE, gone, run.project_id)
         empty = inconclusive(summary)
         finish(run, 'done', error=(INCONCLUSIVE if empty else stale_cache_error(stale, SENTINEL_GVMD) if stale
-                                   else 'stopped at its time budget; the results found so far were kept' if summary['partial'] else ''), summary=summary)
+                                   else 'the scan did not cover everything; the results found so far were kept' if summary['partial'] else ''), summary=summary)
         if empty:
             activity.settle(entry, 'done', message=f'{run_label(run)}: {INCONCLUSIVE} ({len(run.hosts)} host(s) asked); none is marked scanned')
             return {'run': run.pk, 'status': 'done', **summary}
-        activity.settle(entry, 'done', message=(f'{run_label(run)}{" stopped at its time budget" if summary["partial"] and not stale else ""}: {summary["hosts_scanned"]} host(s) scanned, {summary["findings"]} finding(s) with a CVE, '
+        activity.settle(entry, 'done', message=(f'{run_label(run)}{" did not cover everything" if summary["partial"] and not stale else ""}: {summary["hosts_scanned"]} host(s) scanned, {summary["findings"]} finding(s) with a CVE, '
                                                 f'{summary["resolved"]} resolved' + (f', {summary["without_cve"]} result(s) without a CVE not imported' if summary['without_cve'] else '')
                                                 + (f'; {stale_cache_error(stale, SENTINEL_GVMD)}' if stale else '')))
         return {'run': run.pk, 'status': 'done', **summary}

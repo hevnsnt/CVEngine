@@ -15,7 +15,7 @@ from startScan.models import Port
 from tests.test_reviewer_queue_scale import copies
 
 BEFORE = [('agentapi', '0027_sentineltask_autovacuum'), ('startScan', '0038_vulnerability_nuclei_fields'), ('cveFeed', '0216_weekly_nvd_crosscheck')]
-STEPS = [('agentapi', '0028_scanner_work'), ('startScan', '0039_port_product_idx'), ('cveFeed', '0217_ai_spend'), ('cveFeed', '0218_precond_question'),
+STEPS = [('agentapi', '0028_scanner_work'), ('startScan', '0039_port_product_idx'), ('startScan', '0040_vulnerability_not_seen'), ('cveFeed', '0217_ai_spend'), ('cveFeed', '0218_precond_question'),
          ('cveFeed', '0219_aiusage_project_index'), ('cveFeed', '0220_proof_address_and_evidence'),
          ('cveFeed', '0221_probe_address'), ('cveFeed', '0222_findings_already_off_the_page')]
 TABLES = ('cveFeed_aiusage', 'cveFeed_cvedetection', 'cveFeed_cvematch', 'cveFeed_generatedtemplate', 'startScan_port', 'agentapi_sentineltask', 'dashboard_project')
@@ -50,7 +50,7 @@ class CombinedMigrationTests(TransactionTestCase):
         for app, name in loader.graph.leaf_nodes():
             leaves.setdefault(app, []).append(name)
         self.assertEqual([a for a, names in leaves.items() if len(names) > 1], [])
-        self.assertEqual([leaves[a] for a in ('agentapi', 'startScan', 'cveFeed')], [['0028_scanner_work'], ['0039_port_product_idx'], ['0222_findings_already_off_the_page']])
+        self.assertEqual([leaves[a] for a in ('agentapi', 'startScan', 'cveFeed')], [['0028_scanner_work'], ['0040_vulnerability_not_seen'], ['0222_findings_already_off_the_page']])
         call_command('makemigrations', check=True, dry_run=True, verbosity=1)
 
     def fill(self):

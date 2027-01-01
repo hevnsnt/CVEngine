@@ -3453,6 +3453,10 @@ def _clean_openvas_result(body):
     for key in ('tests_ran', 'tests_ran_without_snmp'):  # contract 16: which tests of the stored findings spoke (``openvas_scan.answers_of``)
         if isinstance(body.get(key), list):
             cleaned[key] = sorted({o for o in body[key][:MAX_KNOWN_TESTS] if isinstance(o, str) and re.fullmatch(r'[0-9.]{3,64}', o)})
+    if isinstance(body.get('tests_silent'), list):  # contract 16: why the silence of the other tests says nothing
+        cleaned['tests_silent'] = [
+            {'oid': t['oid'], 'why': [w for w in t['why'][:4] if isinstance(w, str) and re.fullmatch(r'[a-z_]{1,20}', w)]} for t in body['tests_silent'][:MAX_KNOWN_TESTS]
+            if isinstance(t, dict) and isinstance(t.get('oid'), str) and re.fullmatch(r'[0-9.]{3,64}', t['oid']) and isinstance(t.get('why'), list)]
     unreached = body.get('unreached_hosts')
     if isinstance(unreached, list):  # hosts gvmd listed but that never answered (offline, firewalled): not scanned, whatever the report says
         cleaned['unreached_hosts'] = [ov_clean(a, 60) for a in unreached[:MAX_ADDRESSES] if isinstance(a, str)]

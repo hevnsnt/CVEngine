@@ -1451,7 +1451,7 @@ class BudgetTests(Fixture, TestCase):
         OpenvasRun.objects.create(project=self.project, status='running', sentinel_task=task, hosts={'93.184.216.5': 'www.rt.test'})
         out = ov.poll_sentinel(OpenvasRun.objects.get())
         self.assertEqual((out['status'], out['partial']), ('done', True))
-        self.assertIn('time budget', OpenvasRun.objects.get().error)
+        self.assertIn('did not cover everything; the results found so far were kept', OpenvasRun.objects.get().error)  # the Sentinel does not say why: time, or parts left out
 
     def sentinel_run(self, **result):
         from agentapi.models import SentinelTask

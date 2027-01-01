@@ -46,8 +46,9 @@ DOES = {
     BBOT_FOLDERS: 'lets the deep discovery ask every site for about 1,000 guessed folders, such as /cron, /update and /install, which can start a job',
     NMAP_INDUSTRIAL: 'lets nmap, OpenVAS and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap '
                      'run four scripts that nmap itself files as intrusive: a fragile controller can hang',
-    SNMP: 'lets the UDP sweep and OpenVAS ask SNMP with default community names such as "public", which are default passwords',
-    OPENVAS: 'lets OpenVAS try known passwords, write test files and change settings on the hosts it scans, and run tests that can crash a service',
+    SNMP: 'lets the UDP sweep and OpenVAS ask SNMP with the community name "public", which is a default password',
+    OPENVAS: 'lets OpenVAS try known passwords, write test files and change settings on the hosts it scans, and run tests that can crash a service; with '
+             f'{SNMP} on too, it also tries a list of default SNMP community names',
     TEMPLATE_LOGINS: 'lets nuclei templates sign in with the passwords vendors ship and with built-in accounts, and hand made-up names and passwords to sign-in forms',
     MYSQL: 'lets the database check sign in to MySQL and MariaDB as root with an empty password, which counts as a failed sign-in of root',
 }
@@ -61,7 +62,7 @@ _SWITCHES = {
 FOLLOWS_WITHOUT_BEING_TOLD = ('nmap',)  # an older Sentinel still probes industrial ports: only its update ends that
 _WORDS = {('nmap_udp', NMAP_INDUSTRIAL): 'lets the UDP sweep send requests to industrial and building controllers, which can hang a fragile one',  # DOES, of one kind
           ('nmap_udp', SNMP): 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
-          ('openvas', SNMP): 'lets OpenVAS ask SNMP with default community names, which are default passwords',
+          ('openvas', SNMP): 'lets OpenVAS ask SNMP with the community name "public", which is a default password',
           ('openvas', NMAP_INDUSTRIAL): 'lets OpenVAS scan the ports of industrial and building controllers, which can hang a fragile one'}
 
 NMAP_NOTE = ('This Sentinel is too old to leave industrial controllers alone: it sends them service probes and runs four nmap scripts that can hang a fragile one. '
@@ -170,7 +171,8 @@ def _not_allowed(kind):
 
 def withheld_reason(kind):
     """Why a Sentinel that is too old is not given ``kind``, for a sentence that names the Sentinel."""
-    return 'is too old to leave out ' + ', and '.join(f'the part that {_WORDS.get((kind, switch), DOES[switch])}' for switch in _not_allowed(kind))
+    old = 'cannot leave out, or cannot say that it left out, ' if kind == 'openvas' else 'is too old to leave out '  # one build of 1.5.3 does the first
+    return old + ', and '.join(f'the part that {_WORDS.get((kind, switch), DOES[switch])}' for switch in _not_allowed(kind))
 
 
 def task_options(kind):

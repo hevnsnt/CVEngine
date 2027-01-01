@@ -58,11 +58,17 @@ Left out as well:
 - **Denial of Service**: tests that crash or hang the service they probe. A vulnerability scan that takes a customer's service down is an incident, not a finding.
 - **Brute force attacks**: password guessing, which locks accounts out and is a different act from checking for a known vulnerability.
 - **The ports of industrial and building controllers** (TCP 102, 502, 1911, 1962, 2404, 4911, 5094, 9600, 20000 and 44818, UDP 3671, 9600, 44818 and 47808): the data of a service detection can hang a fragile controller. The target's port list has none of them. `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS=1` puts them back. A finding on one of these ports from an earlier scan stays open.
-- **SNMP**, the family and UDP port 161: the family tries a list of default community names, which are passwords. Every other test that reads SNMP needs the name it found, so none of them asks. `CVENGINE_SNMP_PUBLIC=1` puts both back. Lost: products and versions only SNMP shows. A finding about such a product stays open.
+- **SNMP**, the family and UDP port 161. Reading SNMP takes a community name, and the default ones are passwords. Every other test that reads SNMP needs the name that worked, so none of them asks. Lost: products and versions only SNMP shows. A finding about such a product stays open.
 - **Default Accounts**, which signs in with the passwords vendors ship, and **398 tests by number**, whatever their category: 155 sign in with a known name or password, 208 write to the target or change it, 35 can crash a service. Examples: 1.3.6.1.4.1.25623.1.0.10498 writes a file to a web server and then tries to delete it, 1.3.6.1.4.1.25623.1.0.140054 changes the time servers of a modem, and 1.3.6.1.4.1.25623.1.0.900816 resets the password of the administrator of an old WordPress. The list is `client/openvas_left_out.py` in the Sentinel repository. Greenbone's own two options against known passwords ("Disable brute force checks" and "Disable default account checks", test 1.3.6.1.4.1.25623.1.0.103697) are set as well.
 - **The "Local Security Checks" families**: they judge the packages a login lists, and no scan has a login.
 
-`CVENGINE_OPENVAS_LOGINS_AND_WRITES=1` allows the tests that attack, Default Accounts, the 398 and the local checks, all together. Denial of Service and Brute force attacks never run, whatever the switches say.
+**What each switch brings back.**
+
+| Switch | Brings back | Still out |
+| --- | --- | --- |
+| `CVENGINE_OPENVAS_LOGINS_AND_WRITES=1` | attack and mixed attack tests, tests of unknown category, Default Accounts, the 398, the local checks. Greenbone's two options against known passwords are no longer set | Denial of Service, Brute force attacks, and every test filed as destructive attack, denial, kill host or flood, because `safe_checks` stays on. SNMP and the controller ports |
+| `CVENGINE_SNMP_PUBLIC=1` | UDP 161 and the SNMP family, asked with the community name `public` only | the list of other default community names: Greenbone's option against password guessing stops it. It is tried only when both of these switches are on |
+| `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS=1` | the ports of industrial and building controllers | everything else above |
 
 The scanner's own default is to run every test another one depends on, also one the configuration leaves out. cvENGINE switches that off (`auto_enable_dependencies`).
 
@@ -70,7 +76,18 @@ The scanner's own default is to run every test another one depends on, also one 
 
 **What is lost.** Of the 95,109 tests in Greenbone's public feed of 2026-12-31, 29,609 run. 59,414 of the others are local checks, which find nothing without a login. About 3,700 are tests that attack. So OpenVAS no longer proves a flaw by trying it. It reports what versions and settings show. It says nothing about PostgreSQL, because its detection signs in as `postgres` with the password `postgres`, and nothing that only SNMP shows.
 
-**When an earlier finding closes.** The task names the tests of the findings stored for its hosts, and the Sentinel answers which of them ran and could still speak. Only the finding of such a test closes when a complete scan does not report it again. It stays open when its test was left out, needs what a left-out test finds, or was changed by Greenbone after that feed, and when the Sentinel does not say. **Nothing looks at such a finding again while the switch is off. Once it is fixed, a person must close it.** The finding names the switch. For the same reason a scan that left tests out takes nothing off the software list of a host (Host Details): it only adds and updates.
+**When an earlier finding closes.** The task names the tests of the findings stored for its hosts, and the Sentinel answers which of them ran and could still speak, and why the others could not. Only the finding of a test that could speak closes when a complete scan does not report it again. The host page says why another one stays, and names a switch only when it helps:
+
+| Why it stays | What helps |
+| --- | --- |
+| Its test was left out, or needs what a left-out test finds | `CVENGINE_OPENVAS_LOGINS_AND_WRITES` |
+| Its product is read on a port of an industrial or building controller | `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS` |
+| It is about the host as a whole, and SNMP may have named the product. This holds also when no SNMP agent was ever seen: the UDP sweep asks with `public` only, so a device with another name is unknown to it | `CVENGINE_SNMP_PUBLIC` and `CVENGINE_OPENVAS_LOGINS_AND_WRITES` together |
+| Greenbone changed its test after the Sentinel was made. The test ran, but nobody has looked at what it needs now | a newer Sentinel, no switch |
+| Its test is for Windows, and nothing recognized the system of a scanned host | no switch |
+| Its test is not in the feed any more, or what it needs is not known | no switch |
+
+**Nothing else closes such a finding. Once it is fixed, a person must close it.** Expect more of them over time: in December 2026 Greenbone changed 723 of the 22,464 running tests that name a CVE. For the same reason a scan that left tests out takes nothing off the software list of a host (Host Details): it only adds and updates.
 
 **Which Sentinel.** The Sentinel must know contract 16 and say `openvas_reads_only`. An older one cannot leave these parts out, or cannot say which tests answered, so it is given no OpenVAS work until all three switches are on. The hosts stay due, and the Sentinel's card and the host's check coverage say why.
 
@@ -78,7 +95,7 @@ The scanner's own default is to run every test another one depends on, also one 
 
 - The rule trusts the category Greenbone gives a test. A test filed as "gather information" that signs in or writes still runs, unless it is one of the 398.
 - An AI model made the list of 398, not a person: it searched the 95,109 tests of the feed by pattern and read the lines that build the requests of what it found. A review of an earlier state found misses, and there can be more. A test Greenbone adds later is not on it.
-- Which test needs another was worked out from the same feed by a search. Where that missed one, a finding can close although its test could not speak.
+- Which test needs another is worked out from a copy of the feed (`scripts/openvas_reach_lists.py` in the Sentinel repository). It cannot see an entry whose name a test puts together only while it runs, one a test reads without declaring it, or a host SNMP called Windows and something else calls another system now. In such a case a finding can close although its test could not speak.
 - Some tests put a made-up name into a login form, which a server can log or count.
 - Tests still sign in to FTP as `anonymous`, and to Windows shares without a name. Both are public access by design.
 - Any scan of this size sends unusual requests. A fragile service can fail on one that is harmless elsewhere.
