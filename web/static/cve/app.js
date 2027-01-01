@@ -1816,11 +1816,13 @@ function renderFinding(d, cfg, row) {
     excerpts.forEach(([k, v]) => requestFold.body.append(excerpt(EXCERPT_LABEL[k] || k, v)));
   }
 
-  const seenFold = fold("Seen and history", `First seen ${shortDate(d.first_seen)}, last seen ${shortDate(d.last_seen)}${d.history.length ? `, ${d.history.length} change${d.history.length === 1 ? "" : "s"} on this host` : ""}`);
+  const missed = d.not_seen ? `, not seen again on ${d.not_seen.day}` : "";
+  const seenFold = fold("Seen and history", `First seen ${shortDate(d.first_seen)}, last seen ${shortDate(d.last_seen)}${missed}${d.history.length ? `, ${d.history.length} change${d.history.length === 1 ? "" : "s"} on this host` : ""}`);
   const seen = seenFold.body;
   seen.append(kvBox([
     { label: "First seen", value: shortDate(d.first_seen) },
     { label: "Last seen", value: shortDate(d.last_seen) },
+    ...(d.not_seen ? [{ label: "Not seen again", value: `${d.not_seen.day}. ${d.not_seen.why}` }] : []),
   ]));
   if (!d.history.length) seen.append(el("p", "note", "No inventory changes are recorded for this host."));
   d.history.forEach((c) => {

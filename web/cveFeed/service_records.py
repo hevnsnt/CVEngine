@@ -366,7 +366,9 @@ def merge(facts, asked=None, fronted='', distribution=None, raw=''):
     record['edge'] = edges[0]['product'] if edges else fronted
     others = merged[1:] if main else merged
     record['components'] = [{'product': p['product'], 'version': p['version'], 'role': p['role'], 'source': p['lead']['source'],
-                             'read_at': _iso(p['lead']['read_at'])} for p in others[:11]]
+                             'read_at': _iso(p['lead']['read_at']),
+                             # one version, stated by the service on this very port, and no other reading beside it
+                             'certain': bool(p['version'] and p['port_bound'] and not p['conflicts'] and p['lead']['confidence'] >= 0.8)} for p in others[:11]]
     record['evidence'] = [_public(f) for p in (*merged, *replaced) for f in p['facts']][:20]
     if main:
         lead = main['lead']

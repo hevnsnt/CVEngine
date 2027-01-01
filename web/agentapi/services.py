@@ -1745,7 +1745,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
     host_key = (sub.target_domain.project_id if sub.target_domain else None, sub.name.lower())
     rdp_shots_by_port = ((shared or {}).get('rdp_shots') or {}).get(host_key) or {}
     static_rdp = {r.port: r for r in ((shared or {}).get('shots') or {}).get(host_key, []) if r.scheme == 'rdp'}  # an RDP port that requires NLA: the outcome, not nothing
-    from cveFeed import host_context, kept_findings, subdir_apps
+    from cveFeed import host_context, kept_findings, not_seen, subdir_apps
     probe_rows = ((shared or {}).get('probes') or {}).get(host_key) or []
     unverified = _unverified_products(sub, others, ips)
     from cveFeed import internal_view
@@ -1818,7 +1818,7 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
                  'record': records.get((addr, p.number, p.protocol or 'tcp')),
                  'rdp_screenshot': _rdp_screenshot_field(sub, rdp_shots_by_port.get(p.number), static_rdp.get(p.number))} for p in e['ports']]} for addr, e in ips.items()],
             'vulns': [{'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)), 'url': v.http_url,
-                       'classification': _classification_of(v), 'kept': kept_findings.note_of(v.description)} for v in vulns][:15],
+                       'classification': _classification_of(v), 'kept': kept_findings.note_of(v.description), 'not_seen': not_seen.note_of(v)} for v in vulns][:15],
             # the list above is capped and includes informational detections; these are the real counts, split the way the Scanner
             # findings page and the dashboard split them: findings (low or worse) and informational detections
             # a finding the triage dismissed (``counts.dismissed_q``) stays in the list above with its classification but is not counted, as on every other surface
@@ -3729,8 +3729,9 @@ def _cve_match_ids(v):
 
 
 def _vuln(v):
+    from cveFeed import not_seen
     return {'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)),
-            'url': v.http_url, 'host': v.subdomain.name if v.subdomain else None, 'open': v.open_status,
+            'url': v.http_url, 'host': v.subdomain.name if v.subdomain else None, 'open': v.open_status, 'not_seen': not_seen.note_of(v),
             'cves': [c.name for c in v.cve_ids.all()], 'cve_matches': _cve_match_ids(v), 'discovered': _iso(v.discovered_date),
             'description': v.description, 'remediation': v.remediation, 'source': v.source, **feed_notice.row_fields(v.source),
             'remediation_status': v.remediation_status, 'remediation_note': v.remediation_note,
@@ -4939,8 +4940,11 @@ def _finding_row(kind, obj):
                  'proof': _proof_state(obj), 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
     elif kind == 'scanner':
         title, host, note = obj.name, obj.subdomain.name if obj.subdomain else None, obj.source or ''
+        from cveFeed import not_seen
+        missed = not_seen.note_of(obj)  # its check looked again and did not see it: said beside it, never hidden
+        note = ', '.join(x for x in (note, not_seen.text_of(missed)) if x)
         port, url = scanner_location(obj)
-        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {'port': port, 'url': url}
+        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {'port': port, 'url': url, 'not_seen': missed}
         from cveFeed.threat import manual_heat_reason
         manual = manual_heat_reason(obj)  # a heat set by hand says who and why (no extra query: the list joins the row and the user)
         if manual:
@@ -6418,6 +6422,7 @@ def finding_detail(ctx, slug, kind, finding_id):
     """Everything about one finding: why it matters, how it was found (the evidence chain), when it was first and last seen with the
     host's change history, the AI classification (and the model's own words when the rules overrode it), the fix, and every
     validation check that ran with its exact command and result. Request and response excerpts appear here and nowhere in a list."""
+    from cveFeed import not_seen
     from cveFeed import triage as triage_lib
     project, _ = get_one_project(ctx, slug)
     obj = _finding_obj(project, kind, finding_id)
@@ -6489,6 +6494,8 @@ def finding_detail(ctx, slug, kind, finding_id):
         'ai_review': _review_of(t),
         'severity': SEVERITY_NAMES.get(base) if base is not None else None, 'severity_ai': severity_ai,
         'first_seen': _iso(first), 'last_seen': _iso(last), 'history': _history(project, host),
+        # {'day', 'why'}: a check looked for this open finding again and did not see it, and how that was learned (cveFeed.not_seen); null otherwise
+        'not_seen': not_seen.note_of(obj) if kind == 'vulnerability' else None,
         'why_it_matters': tls_what or text['impact'],  # a TLS audit finding: the catalogue's own words, not the model's
         # a hygiene finding's own plain description; testssl.sh's raw result string is how_found.excerpts.testssl_output, never the description
         'description': obj.detail if kind == 'hygiene' else '',

@@ -421,7 +421,8 @@ def _vulnerability_entry(v, heat):
     if v.curl_command:
         proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': not names_cve or rule.finding_shown(v),
                       'when': _stamp(v.discovered_date)[:16], 'summary': ''})
-    return {'kind': 'Scanner finding', 'title': clean(v.name, 200), 'subtitle': clean(v.source, 60),
+    from cveFeed import not_seen
+    return {'kind': 'Scanner finding', 'title': clean(v.name, 200), 'subtitle': clean(', '.join(x for x in (v.source, not_seen.text_of(not_seen.note_of(v))) if x), 60),
             'host': clean(v.subdomain.name if v.subdomain else (v.target_domain.name if v.target_domain else ''), 200), 'heat': heat,
             'severity': svc.SEVERITY_NAMES.get(v.severity, ''), 'cves': [clean(c.name, 40) for c in v.cve_ids.all()][:8],
             'cvss': v.cvss_score, 'signals': [],

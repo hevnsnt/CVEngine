@@ -503,14 +503,21 @@ def repeat_command(request, matched_at):
 
 
 def _rescan(vuln):
-    """What a rescan does to the finding when it is not there any more: nothing while its check does not run."""
+    """What a rescan does to the finding when it is not there any more: nothing while its check does not run. The nuclei passes, the check of one CVE and the
+    database check close nothing by themselves: the finding leaves the host page and stays in the lists with the day it was missed (``cveFeed.not_seen``)."""
     from cveFeed import held_templates, kept_findings, safe_tools
     switch = kept_findings._off(vuln, None) or (safe_tools.NMAP_INDUSTRIAL if safe_tools.left_alone(vuln.http_url) else '')
     if switch:
         return f'A rescan does not close the finding: its check is off ({switch}=1 switches it on). Close it by hand.'
-    path = _template_path(vuln.template)
-    if str(vuln.source or '') == kept_findings.NUCLEI and path and held_templates.held(path):
+    path, source = _template_path(vuln.template), str(vuln.source or '')
+    if source in (kept_findings.NUCLEI, kept_findings.NUCLEI_CVE) and path and held_templates.held(path):
         return 'A rescan does not close the finding: its template is held and does not run by itself. Close it by hand.'
+    left = 'The Findings page keeps it, marked "not seen again", until a person closes it.'
+    if source == kept_findings.NUCLEI_CVE:
+        return (f'The finding leaves the host page with the next scan after this check ran again in full and did not match, or after a version outside the range of '
+                f'the CVE was read on the same service. {left}')
+    if source in (kept_findings.NUCLEI, kept_findings.DATABASE):
+        return f'The finding leaves the host page with the next scan after its check ran again in full and did not see it. {left}'
     return 'A rescan closes the finding.'
 
 

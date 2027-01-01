@@ -506,7 +506,7 @@ MANUAL_HEAT = (FIRE, SMOKE, ICE)  # a heat a person set: the ``set_by_you`` of a
 FIELDS = {  # what one row of each source carries: enough to count its host (``_aggregate``) and to draw it as an item (``ITEM_OF``)
     'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'cve_entry__exploit_db', 'matched_product', 'matched_version',
               'triage__heat_override', 'triage__id'),
-    'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'kev', 'triage__heat_override', 'triage__id'),
+    'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'kev', 'triage__heat_override', 'triage__id', 'not_seen_at', 'not_seen_why'),
     'hygiene': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'title', 'check_name'),
     'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first', 'tier'),
 }
@@ -889,8 +889,17 @@ def _match_item(r):
 def _vulnerability_item(r):
     name = (r['name'] or '').lower()
     what = 'database' if r['source'] == SOURCE_DB else 'dns' if name.startswith(DANGLING_NAMES) and r['tier'] in (PROVEN, EXPOSURE, HYGIENE) else 'finding'
+    from cveFeed import not_seen
+    missed = not_seen.note_of(r)
     return _item('vulnerability', r['pk'], r['name'], r['tier'], r['sev'], r['heat'], r['first'], what, kev=bool(r.get('kev')), manual=bool(r['triage__heat_override']),
-                 triage=r['triage__id'])
+                 triage=r['triage__id'], **({'not_seen': missed} if missed else {}))
+
+
+def _named(item):
+    """An item's title as a sentence names it: with the day its check looked again and did not see it, when that is so (``cveFeed.not_seen``)."""
+    from cveFeed import not_seen
+    missed = not_seen.text_of(item.get('not_seen'))
+    return f"{item['title']} ({missed})" if missed else item['title']
 
 
 def _hygiene_item(r):
@@ -1026,9 +1035,9 @@ def _headline(top, shown, n):
     shown = shown[:TOP]
     first = shown[0]
     if top == PROVEN:
-        return f"Proven: {first['title']}{_more(n[PROVEN])}"
+        return f"Proven: {_named(first)}{_more(n[PROVEN])}"
     if top == LIKELY:
-        return f"Likely real: {first['title']}{_more(n[LIKELY])}"
+        return f"Likely real: {_named(first)}{_more(n[LIKELY])}"
     if top == HYGIENE:
         return f"Fix soon: {_exposed_phrase([i for i in shown if i['tier'] == HYGIENE], n[HYGIENE], HYGIENE_WORDS) or _plural(n[HYGIENE], 'item', 'items')}"
     if top == EXPOSURE:
@@ -1057,15 +1066,15 @@ def narrative(g, items):
         first = proven[0]
         how = f" ({first['proof']['check']}{', ' + first['proof']['at'][:10] if first['proof'].get('at') else ''})" if first.get('proof') else ''
         kev = ', and it is on the known-exploited list' if first.get('kev') else ''
-        parts.append(f"A check reproduced {first['title']}{_more(n[PROVEN])} on it{how}{kev}.")
+        parts.append(f"A check reproduced {_named(first)}{_more(n[PROVEN])} on it{how}{kev}.")
     elif top == LIKELY and likely:
         first = likely[0]
         kev = ' (on the known-exploited list)' if first.get('kev') else ''
         lead = 'Nothing is proven yet, but ' if not n[PROVEN] else ''
         if n[LIKELY] == 1:
-            parts.append(f"{lead}1 finding looks real: {first['title']}{kev}.")
+            parts.append(f"{lead}1 finding looks real: {_named(first)}{kev}.")
         else:
-            parts.append(f"{lead}{n[LIKELY]} findings look real, the first being {first['title']}{kev}.")
+            parts.append(f"{lead}{n[LIKELY]} findings look real, the first being {_named(first)}{kev}.")
     elif top == HYGIENE:
         phrase = _exposed_phrase([i for i in items if i['tier'] == HYGIENE], n[HYGIENE], HYGIENE_WORDS)
         parts.append(f"It has {phrase}." if phrase else f"It has {_plural(n[HYGIENE], 'high-priority hygiene issue', 'high-priority hygiene issues')}.")
@@ -1224,7 +1233,7 @@ def _row(g, items, rank, slug, project_name, cap):
         'findings': [{'kind': i['kind'], 'id': i['id'], 'title': i['title'], 'tier': TIER_NAMES[i['tier']], 'severity': SEVERITY_NAMES.get(i['severity_n'], str(i['severity_n'])),
                       'heat': HEAT_NAMES.get(i['heat_n'], ''), 'known_exploited': bool(i.get('kev')), 'set_by_you': bool(i.get('manual')),
                       'first_seen': i['first'].isoformat() if i['first'] else None, 'proof': i.get('proof'), 'link': _link(slug, i),
-                      'emergency': i.get('emergency') or ''} for i in shown],
+                      'emergency': i.get('emergency') or '', 'not_seen': i.get('not_seen')} for i in shown],
         # the first of the host's findings that the emergency email's rule (cveFeed.emergency_rule) qualifies, '' for none: what an email may name
         'emergency': next((i['emergency'] for i in items if i.get('emergency')), ''),
     }

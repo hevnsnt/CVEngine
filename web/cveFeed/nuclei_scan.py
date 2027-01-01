@@ -150,8 +150,8 @@ def reuse_findings(scan, project, targets):
 
     rows = Vulnerability.objects
     have = {key(r) for r in rows.filter(scan_history=scan).values('subdomain__name', *IDENTITY)}
-    # every scan used to store its own copy of a finding, so the newest row comes first and older ones are skipped
-    source = rows.filter(target_domain__project_id=project, subdomain__name__in=hosts).exclude(scan_history=scan).exclude(not_seen.q()) \
+    # every scan used to store its own copy of a finding, so the newest row comes first and older ones are skipped. One a newer scan holds stays there
+    source = rows.filter(target_domain__project_id=project, subdomain__name__in=hosts).exclude(scan_history=scan).exclude(scan_history_id__gt=scan.pk).exclude(not_seen.q()) \
         .order_by('-id').values('id', 'subdomain__name', *IDENTITY)
     moved, moved_hosts = 0, set()
     for row in source.iterator(chunk_size=500):
@@ -196,7 +196,8 @@ def _not_seen_again(scan, project, looked_at, stream, reported, tags, severities
     """Note the findings a pass over ``looked_at`` asked for and did not report (``cveFeed.not_seen``)."""
     from cveFeed import not_seen, nuclei_services
     if looked_at:
-        not_seen.after_pass(project, looked_at, reported, tags, severities, getattr(stream, 'reviewed', False) is True, nuclei_services.labels_for(scan, looked_at))
+        not_seen.after_pass(project, looked_at, reported, tags, severities, getattr(stream, 'reviewed', False) is True, nuclei_services.labels_for(scan, looked_at),
+                            answered=getattr(stream, 'answered', None) or (), callbacks=getattr(stream, 'callbacks', None) or ())
 
 
 def _waiting_message(exc, left):

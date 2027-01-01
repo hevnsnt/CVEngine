@@ -3283,6 +3283,11 @@ def _clean_nuclei_result(body):
     if isinstance(checked, list):  # the ports a Sentinel did not fully check, and why: shown to the owner, never silent
         out['not_checked'] = [{'target': _text(row['target'], 260).strip(), 'reason': _text(row.get('reason') or '', 200).strip()}
                               for row in checked[:MAX_ADDRESSES] if isinstance(row, dict) and isinstance(row.get('target'), str) and row['target'].strip()]
+    answered = body.get('answered')
+    if isinstance(answered, list):  # the targets that answered every request of this run: what it did not find on them is not there (cveFeed.not_seen)
+        out['answered'] = sorted({_text(t, 260).strip().lower() for t in answered[:MAX_ADDRESSES * 4] if isinstance(t, str) and t.strip()})
+    if isinstance(body.get('callbacks'), bool):  # whether a check that waits for the target to call back could see one
+        out['callbacks'] = body['callbacks']
     if isinstance(body.get('templates_release'), str) and body['templates_release'].strip():
         out['templates_release'] = _text(body['templates_release'], 40)  # the nuclei template release the run used: a stale run is visible
     return out

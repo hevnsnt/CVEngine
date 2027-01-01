@@ -160,6 +160,7 @@ def _top_findings(scope, sources, base, now):
     or an exposure cvENGINE observed directly; ``risk`` is the PDF's priority word for the tier. CVE matches, scanner findings and hygiene findings
     compete for the same rows, as the PDF's issues do, so a public bucket or a CVE a TLS test confirmed is listed where the PDF and the Situations page
     put it."""
+    from cveFeed import not_seen
     disputed = situations.disputed_ids()
     everywhere = scope.kind == 'org'
     names = {p.pk: p.name for p in scope.projects}
@@ -210,6 +211,7 @@ def _top_findings(scope, sources, base, now):
                     'risk': 'Check owner' if row.get('theirs') else report_data.RISK_LABELS.get(row['g_tier'], report_data.RISK_LABELS[0]), 'title': clean(title, 160), 'count': total, 'hosts': [clean(h, 120) for h in hosts],
                     'more': max(0, total - len(hosts)), 'host': clean(hosts[0], 120) if hosts else '', 'project': clean(names.get(row['pid'], project.name), 80) if everywhere else '',
                     'status': report_data._tracking(rep)['status'] if total == 1 else '',
+                    'not_seen': not_seen.note_of(rep) if kind == 'scanner' and total == 1 else None,
                     'age_days': max(0, (now - row['g_since']).days) if row['g_since'] and total == 1 else None,
                     'link': link, 'more_link': _group_link(base, scope, kind, qs, project, link) if total > len(hosts) else ''})
     return out

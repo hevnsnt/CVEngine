@@ -361,6 +361,10 @@ class Vulnerability(models.Model):
 	http_url = models.CharField(max_length=10000, null=True)
 	discovered_date = models.DateTimeField(null=True)
 	open_status = models.BooleanField(null=True, blank=True, default=True)
+	# The day a check first looked for this open finding again and did not see it, and how that was learned, in words (cveFeed.not_seen). Empty again once a
+	# check reports it. It closes nothing: the finding leaves its host page only with the tag not_seen.TAG.
+	not_seen_at = models.DateTimeField(null=True, blank=True)
+	not_seen_why = models.CharField(max_length=300, blank=True, default='', db_default='')
 	hackerone_report_id = models.CharField(max_length=50, null=True, blank=True)
 	request = models.TextField(blank=True, null=True)
 	response = models.TextField(blank=True, null=True)
