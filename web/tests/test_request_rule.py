@@ -81,7 +81,7 @@ class RuleTests(SimpleTestCase):
             self.skipTest('the pinned scanner library does not have the rule yet')
         for name in ('request_rule.py', 'data/check_judgments.json'):
             with self.subTest(file=name):
-                self.assertEqual(pathlib.Path(request_rule.__file__).with_name('').joinpath(name).read_bytes(), pathlib.Path(library.__file__).with_name('').joinpath(name).read_bytes())
+                self.assertEqual(pathlib.Path(request_rule.__file__).parent.joinpath(name).read_bytes(), pathlib.Path(library.__file__).parent.joinpath(name).read_bytes())
 
 
 class ApprovedEarlierTests(TestCase):

@@ -52,17 +52,21 @@ def writing(path):
 
 def picked(target):
     """The templates a Sentinel picks for the web targets of a task: its approved set for the policy, then nuclei's own tag filter (client.tools). A contract 16
-    Sentinel starts from the set the task names, and leaves out what it is told to, by path or by the start of the sha256 (template_index.reviewed_allows)."""
+    Sentinel starts from the set the task names, runs of the ones that can write only those the task names too, and leaves out what it is told to, by path or by
+    the start of the sha256 (template_index.reviewed_allows, whose last look, at the text of the file, needs the release and is not made here)."""
     credentials, policy = target.get('allow_credential_checks') is True, target['template_policy']
     out = {'dos'} | (set() if credentials else {'default-login', 'bruteforce'})
     tags = {t for t in target['tags'] if re.fullmatch(r'[a-z0-9][a-z0-9-]{0,39}', t)}
     if target['tags'] and not tags:
         return set()  # it refuses such a task
     reviewed = policy.get('reviewed')
-    left_out = set(reviewed['leave_out']) if reviewed else set()
+    left_out, named = (set(reviewed['leave_out']), set(reviewed['writing'])) if reviewed else (set(), set())
+
+    def told(path, entry):
+        short = str(entry.get('sha256'))[:16]
+        return path not in left_out and short not in left_out and (not reviewed or short in named or not template_index.reason(entry, 'ro'))
     return {path for path, entry in template_index.approved(reviewed['set'] != 'all' if reviewed else policy['read_only'], credentials).items()
-            if not set(entry.get('tags') or ()) & out and (not tags or tags & set(entry.get('tags') or ()))
-            and path not in left_out and str(entry.get('sha256'))[:16] not in left_out}
+            if not set(entry.get('tags') or ()) & out and (not tags or tags & set(entry.get('tags') or ())) and told(path, entry)}
 
 
 def changing(target):
