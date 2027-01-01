@@ -298,7 +298,7 @@ class SweepTests(Fixture, TestCase):
         task = run.sentinel_task
         self.assertEqual((task.kind, task.project_id, task.status), ('openvas', self.project.id, 'queued'))
         self.assertEqual(set(task.target['hosts']), {'93.184.216.5', '93.184.216.6'})  # numeric addresses only, never a name
-        self.assertEqual(task.target['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts'])
+        self.assertEqual(task.target['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts', 'SNMP'])
         self.assertEqual(task.target['preferences'], {'max_checks': '4', 'max_hosts': '1'})
         self.assertEqual((run.status, run.project_id), ('running', self.project.id))
         self.assertEqual(run.hosts, {'93.184.216.5': 'www.rt.test', '93.184.216.6': 'api.rt.test'})
@@ -822,7 +822,7 @@ class SettingsApiTests(Fixture, TestCase):
         for gone in ('sentinel_only', 'password_set', 'username', 'transport', 'state'):  # a local engine this server no longer has: nothing to show
             self.assertNotIn(gone, data)
         self.assertEqual(data['floor']['confirmed_qod'], 95)
-        self.assertEqual(data['floor']['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts'])
+        self.assertEqual(data['floor']['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts', 'SNMP'])
         self.assertIn(self.pid, [p['id'] for p in data['projects']])
 
 

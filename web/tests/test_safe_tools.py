@@ -153,7 +153,7 @@ class TaskTests(Shipped, Base):
 
     def sentinel(self, name, contract, kinds=tuple(TARGETS), feature=True):
         token, _raw = create_token(User.objects.create_superuser(f'o-{name}', f'{name}@example.test', 'x'), f't-{name}')
-        said = ['credential_filter', *([safe_tools.FEATURE] if feature and contract == 16 else [])]
+        said = ['credential_filter', *([safe_tools.FEATURE, *safe_tools.KIND_FEATURES.values()] if feature and contract == 16 else [])]
         info = {'features': said, **({'contract_version': contract} if contract is not None else {})}
         return Agent.objects.create(token=token, name=name, kind='scanner', status='active', scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
                                     capabilities=list(kinds), last_seen=timezone.now(), info=info)
@@ -234,8 +234,8 @@ class TaskTests(Shipped, Base):
         old = self.sentinel('old', 15)
         for kind in ('wpscan', 'ssh_probe', 'openvas'):
             switch, field = FIELDS[kind]
-            # OpenVAS has two: an older Sentinel always scans the ports of controllers as well
-            both = {safe_tools.NMAP_INDUSTRIAL: '1'} if kind == 'openvas' else {}
+            # OpenVAS has three: an older Sentinel always scans the ports of controllers and asks SNMP as well
+            both = {safe_tools.NMAP_INDUSTRIAL: '1', safe_tools.SNMP: '1'} if kind == 'openvas' else {}
             with self.subTest(kind), mock.patch.dict(os.environ, {switch: '1', **both}):
                 task = self.queue(kind, **{field: True})
                 self.assertEqual(self.claim(old, kind)['id'], task.pk)
@@ -346,7 +346,8 @@ class OpenvasTests(Shipped, OpenvasFixture, TestCase):
     def test_the_switch_puts_both_back_and_never_the_two_that_are_always_out(self):
         with mock.patch.dict(os.environ, {safe_tools.OPENVAS: '1'}):
             target = self.task().target
-        self.assertEqual(target['excluded_families'], ['Denial of Service', 'Brute force attacks'])
+        self.assertEqual(target['excluded_families'], ['Denial of Service', 'Brute force attacks', 'SNMP'])  # SNMP has a switch of its own
+        self.assertNotIn('snmp_public', target)
         self.assertIs(target['login_and_write_checks'], True)
 
     def test_a_scan_that_left_a_test_out_closes_nothing_it_found(self):

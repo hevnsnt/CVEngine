@@ -19,6 +19,8 @@ import os
 
 SINCE = 16  # the Sentinel contract whose tasks can carry the switches
 FEATURE = 'safe_tools'  # what a Sentinel that leaves these out by itself says in its ``info.features``: a build can say contract 16 and not have them
+# the further name a kind needs: a test build that says ``safe_tools`` still let OpenVAS try default passwords and community names
+KIND_FEATURES = {'openvas': 'safe_openvas'}
 
 NODE2SHELL = 'CVENGINE_NODE2SHELL'
 WPSCAN = 'CVENGINE_WPSCAN_ACTIVE'
@@ -43,19 +45,22 @@ DOES = {
     BBOT_FOLDERS: 'lets the deep discovery ask every site for about 1,000 guessed folders, such as /cron, /update and /install, which can start a job',
     NMAP_INDUSTRIAL: 'lets nmap, OpenVAS and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap '
                      'run four scripts that nmap itself files as intrusive: a fragile controller can hang',
-    SNMP: 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
-    OPENVAS: 'lets OpenVAS try default passwords and write test files to web servers',
+    SNMP: 'lets the UDP sweep and OpenVAS ask SNMP with default community names such as "public", which are default passwords',
+    OPENVAS: 'lets OpenVAS try known passwords, write test files and change settings on the hosts it scans, and run tests that can crash a service',
     TEMPLATE_LOGINS: 'lets nuclei templates sign in with the passwords vendors ship and with built-in accounts, and hand made-up names and passwords to sign-in forms',
     MYSQL: 'lets the database check sign in to MySQL and MariaDB as root with an empty password, which counts as a failed sign-in of root',
 }
 # the task kinds whose command the Sentinel builds with a risky part in it: each switch that allows such a part, and the field of the task that says so
 _SWITCHES = {
     'wpscan': ((WPSCAN, 'active_checks'),), 'wpscan_thorough': ((WPSCAN, 'active_checks'),), 'ssh_probe': ((SSH, 'login_checks'),),
-    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),), 'openvas': ((OPENVAS, 'login_and_write_checks'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
+    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),),
+    'openvas': ((OPENVAS, 'login_and_write_checks'), (SNMP, 'snmp_public'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
     'nmap_udp': ((SNMP, 'snmp_public'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
 }
 FOLLOWS_WITHOUT_BEING_TOLD = ('nmap',)  # an older Sentinel still probes industrial ports: only its update ends that
 _WORDS = {('nmap_udp', NMAP_INDUSTRIAL): 'lets the UDP sweep send requests to industrial and building controllers, which can hang a fragile one',  # DOES, of one kind
+          ('nmap_udp', SNMP): 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
+          ('openvas', SNMP): 'lets OpenVAS ask SNMP with default community names, which are default passwords',
           ('openvas', NMAP_INDUSTRIAL): 'lets OpenVAS scan the ports of industrial and building controllers, which can hang a fragile one'}
 
 NMAP_NOTE = ('This Sentinel is too old to leave industrial controllers alone: it sends them service probes and runs four nmap scripts that can hang a fragile one. '
@@ -81,7 +86,8 @@ SNMP_PORT = 161
 _PARTS_OFF = {
     'ssh_probe': ((SSH, 'the checks that try passwords or run a command'),),
     'wpscan': ((WPSCAN, 'the active search for user names, debug logs, open registration and folder listings'),),
-    'openvas': ((OPENVAS, 'the default password tests and the test that writes a file'), (NMAP_INDUSTRIAL, 'the ports of industrial and building controllers')),
+    'openvas': ((OPENVAS, 'the tests that sign in, write or can crash a service'), (SNMP, f'SNMP on port {SNMP_PORT}'),
+                (NMAP_INDUSTRIAL, 'the ports of industrial and building controllers')),
     'db_probe': ((MYSQL, 'MySQL, which only a sign-in as root can ask'),),
     'nmap_udp': ((SNMP, f'SNMP on port {SNMP_PORT}'),
                  (NMAP_INDUSTRIAL, 'industrial and building controllers on ports ' + ', '.join(map(str, sorted(INDUSTRIAL_UDP_PORTS))))),
@@ -125,16 +131,17 @@ def reported(info):
     return version if isinstance(version, int) and not isinstance(version, bool) else 0
 
 
-def can_be_told(info):
-    """Whether a Sentinel with this ``info`` leaves the risky parts out by itself: it says so by name and knows the fields of the task. The number alone is not
-    enough: a test build said contract 16 before it had the switches."""
+def can_be_told(info, kind=''):
+    """Whether a Sentinel with this ``info`` leaves the risky parts of ``kind`` out by itself: it says so by name and knows the fields of the task. The number
+    alone is not enough: a test build said contract 16 before it had the switches."""
     features = info.get('features') if isinstance(info, dict) else None
-    return reported(info) >= SINCE and isinstance(features, (list, tuple)) and FEATURE in features
+    return (reported(info) >= SINCE and isinstance(features, (list, tuple)) and FEATURE in features
+            and (kind not in KIND_FEATURES or KIND_FEATURES[kind] in features))
 
 
 def withheld(info):
     """The task kinds a Sentinel with this ``info`` is not given: it cannot leave the risky parts out, and the owner did not allow each of them."""
-    return frozenset() if can_be_told(info) else frozenset(kind for kind in _SWITCHES if kind not in FOLLOWS_WITHOUT_BEING_TOLD and _not_allowed(kind))
+    return frozenset(kind for kind in _SWITCHES if kind not in FOLLOWS_WITHOUT_BEING_TOLD and _not_allowed(kind) and not can_be_told(info, kind))
 
 
 def _not_allowed(kind):

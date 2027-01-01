@@ -70,8 +70,8 @@ The older release does not know the state `unproven`, so the ports set aside sta
 - `CVENGINE_BBOT_PARAMETER_TESTS`: made-up values sent to forms and parameters, and a made-up secret sent to a sign-in service.
 - `CVENGINE_BBOT_FOLDER_GUESSES`: guessed folders such as `/cron` and `/update` in the weekly deep discovery.
 - `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: service probes, scripts and templates on ten TCP ports of industrial controllers (102, 502, 1911, 1962, 2404, 4911, 5094, 9600, 20000 and 44818), and the UDP ports 3671 (KNX), 9600 (Omron FINS), 44818 (EtherNet/IP) and 47808 (BACnet). An open TCP port is still reported. The UDP ports are not looked at. TCP 9600 is an ordinary web port on some hosts: a web page there is listed as an open port, with no product or version, and is not tested.
-- `CVENGINE_SNMP_PUBLIC`: SNMP with the community `public`.
-- `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords and its test that writes a file.
+- `CVENGINE_SNMP_PUBLIC`: SNMP with the community `public`, and the default community names OpenVAS tries.
+- `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords, and its tests that sign in, write or can crash a service.
 - `CVENGINE_MYSQL_EMPTY_ROOT`: the database check's sign-in to MySQL and MariaDB as `root` with an empty password.
 - `CVENGINE_TEMPLATE_LOGINS`: 71 nuclei templates that sign in with a vendor's password, a built-in account or a made-up name, or that are let in with a default key.
 

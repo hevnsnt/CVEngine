@@ -37,7 +37,7 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from cveFeed import safe_tools
+from cveFeed import openvas_left_out, safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -62,25 +62,29 @@ RESULT_EVIDENCE = 1000  # how much of an NVT's result text a CVE match keeps (tr
 # Families left out of the scan configuration, and why. "Denial of Service": NVTs that crash or hang the service they test (the reason
 # ``safe_checks`` exists, enforced here a second time at the family level). "Brute force attacks": password guessing, which locks accounts out
 # and is a different act from checking for a known vulnerability. Every other family is "Full and fast"'s. ``safe_checks`` stays on, which makes
-# the scanner skip any remaining NVT whose category is destructive, denial, kill-host or flood. It does not skip the category "attack", so two things are off
-# as well until the owner of the server sets CVENGINE_OPENVAS_LOGINS_AND_WRITES=1 (``cveFeed.safe_tools``): the family "Default Accounts", which signs in
-# with the passwords vendors ship, and the one test that writes a file to a web server with PUT and tries to delete it again (WRITING_OID).
+# the scanner skip any remaining NVT whose category is destructive, denial, kill-host or flood. It does not skip the category "attack", so more is off as well
+# until the owner of the server sets CVENGINE_OPENVAS_LOGINS_AND_WRITES=1 (``cveFeed.safe_tools``): the family "Default Accounts", which signs in with the
+# passwords vendors ship, and the tests of other families that sign in, write to the target or can crash a service (``openvas_left_out``, by OID; the Sentinel
+# has the same list and leaves them out by itself). The family "SNMP" tries default community names and has CVENGINE_SNMP_PUBLIC.
 EXCLUDED_FAMILIES = ('Denial of Service', 'Brute force attacks')
 LOGIN_FAMILIES = ('Default Accounts',)
-WRITING_OID = '1.3.6.1.4.1.25623.1.0.10498'  # "Test HTTP dangerous methods"; the Sentinel leaves it out by itself from contract 16
+SNMP_FAMILIES = ('SNMP',)
+WRITING_OID = '1.3.6.1.4.1.25623.1.0.10498'  # "Test HTTP dangerous methods"
 
 
 def excluded_families():
     """The NVT families a task leaves out now."""
-    return [*EXCLUDED_FAMILIES, *(() if safe_tools.allowed(safe_tools.OPENVAS) else LOGIN_FAMILIES)]
+    return [*EXCLUDED_FAMILIES, *(() if safe_tools.allowed(safe_tools.OPENVAS) else LOGIN_FAMILIES), *(() if safe_tools.allowed(safe_tools.SNMP) else SNMP_FAMILIES)]
 
 
 def needs(evidence):
     """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about."""
     number, _slash, protocol = str(evidence.get('port') or '').partition('/')
-    risky = evidence.get('oid') == WRITING_OID or str(evidence.get('family') or '').lower() in {name.lower() for name in LOGIN_FAMILIES}
+    family = str(evidence.get('family') or '')
+    risky = evidence.get('oid') in openvas_left_out.OIDS or family.lower() in {name.lower() for name in LOGIN_FAMILIES}
     controller = number.isdigit() and int(number) in (safe_tools.INDUSTRIAL_UDP_PORTS if protocol == 'udp' else safe_tools.INDUSTRIAL_PORTS)
-    return [switch for switch, wanted in ((safe_tools.OPENVAS, risky), (safe_tools.NMAP_INDUSTRIAL, controller)) if wanted]
+    snmp = family in SNMP_FAMILIES or (number, protocol) == (str(safe_tools.SNMP_PORT), 'udp') or evidence.get('over_snmp') is True
+    return [switch for switch, wanted in ((safe_tools.OPENVAS, risky), (safe_tools.NMAP_INDUSTRIAL, controller), (safe_tools.SNMP, snmp)) if wanted]
 
 
 def not_run(target, evidence):
@@ -954,10 +958,28 @@ def record_observations(project_id, domain_id, host, found, scanned_now, target=
             defaults={'domain_id': domain_id, 'outcome': 'found', 'confidence': item['qod'] / 100, 'source': 'openvas', 'evidence': evidence, 'observed_at': now})
     if scanned_now:
         stale = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, outcome='found')
+        by_snmp = bool(target) and not safe_tools.carries('openvas', target, safe_tools.SNMP) and _answered_snmp(project_id, host)
         for row in stale:
-            if (row.port, row.product) not in keys and not (target and not_run(target, row.evidence or {})):
+            if (row.port, row.product) in keys:
+                continue
+            evidence = row.evidence or {}
+            if by_snmp and str(evidence.get('port') or '').startswith('general/') and not evidence.get('over_snmp'):
+                # the whole host's finding, on a host whose product SNMP named: this scan did not ask SNMP, so its silence may only mean that
+                row.evidence = evidence = {**evidence, 'over_snmp': True}
+                row.save(update_fields=['evidence'])
+            if not (target and not_run(target, evidence)):
                 row.outcome, row.confidence, row.observed_at = 'absent', 0.0, now
                 row.save(update_fields=['outcome', 'confidence', 'observed_at'])
+
+
+def _answered_snmp(project_id, host):
+    """Whether an earlier scan saw an SNMP agent on ``host``: UDP 161 open, or an OpenVAS result about it."""
+    from cveFeed.models import ProbeObservation
+    from startScan.models import Subdomain
+    return (Subdomain.objects.filter(target_domain__project_id=project_id, name__iexact=host, ip_addresses__ports__number=safe_tools.SNMP_PORT,
+                                     ip_addresses__ports__protocol='udp', ip_addresses__ports__state='open').exists()
+            or ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, port=safe_tools.SNMP_PORT,
+                                               product__endswith='/udp').exists())
 
 
 def _description(ev):
