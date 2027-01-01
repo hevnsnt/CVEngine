@@ -16,7 +16,7 @@ from django.utils import timezone
 from agentapi import ai_checks
 from agentapi import sentinel_dispatch as dispatch
 from agentapi.models import SentinelTask
-from cveFeed import fix_retest, nuclei_scan, templategen, triage, validation
+from cveFeed import fix_retest, held_templates, nuclei_scan, templategen, triage, validation
 from cveFeed.models import CVEEntry, CVEMatch, Triage
 from dashboard.models import Org, Project, ScanPolicy
 from scanEngine.models import EngineType
@@ -51,19 +51,26 @@ def writing(path):
 
 
 def picked(target):
-    """The templates a Sentinel picks for the web targets of a task: its approved set for the policy, then nuclei's own tag filter (client.tools)."""
-    credentials = target.get('allow_credential_checks') is True
+    """The templates a Sentinel picks for the web targets of a task: its approved set for the policy, then nuclei's own tag filter (client.tools). A contract 16
+    Sentinel starts from the set the task names, and leaves out what it is told to, by path or by the start of the sha256 (template_index.reviewed_allows)."""
+    credentials, policy = target.get('allow_credential_checks') is True, target['template_policy']
     out = {'dos'} | (set() if credentials else {'default-login', 'bruteforce'})
     tags = {t for t in target['tags'] if re.fullmatch(r'[a-z0-9][a-z0-9-]{0,39}', t)}
     if target['tags'] and not tags:
         return set()  # it refuses such a task
-    return {path for path, entry in template_index.approved(target['template_policy']['read_only'], credentials).items()
-            if not set(entry.get('tags') or ()) & out and (not tags or tags & set(entry.get('tags') or ()))}
+    reviewed = policy.get('reviewed')
+    left_out = set(reviewed['leave_out']) if reviewed else set()
+    return {path for path, entry in template_index.approved(reviewed['set'] != 'all' if reviewed else policy['read_only'], credentials).items()
+            if not set(entry.get('tags') or ()) & out and (not tags or tags & set(entry.get('tags') or ()))
+            and path not in left_out and str(entry.get('sha256'))[:16] not in left_out}
 
 
 def changing(target):
-    """The templates of a task that may change something on a host."""
-    return {p for p in picked(target) if writing(p)} | (picked(target) & set(GET_CHANGES))
+    """The templates of a task that may change something on a host. A contract 16 task may hold the ones judged to change nothing, whatever their method; the
+    requests of ``GET_CHANGES`` and ``WRITES`` were read one by one and never belong in a task."""
+    chosen = picked(target)
+    fine = (held_templates.SAFE, held_templates.NOT_READ) if 'reviewed' in target['template_policy'] else ()
+    return {p for p in chosen if writing(p) and held_templates.state(p)[0] not in fine} | (chosen & {*GET_CHANGES, *WRITES})
 
 
 class Base(TestCase):
