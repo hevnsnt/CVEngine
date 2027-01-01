@@ -197,9 +197,12 @@ class CredentialInATemplateTests(TestCase):
 		ScanPolicy.objects.create(nuclei_all_templates=True, allow_credential_checks=False)
 		hostile = self.HOSTILE['basic']
 		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
-		self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
+		with mock.patch('cveFeed.request_rule.judged', return_value=True):
+			self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
 		ScanPolicy.objects.update(allow_credential_checks=True)
-		self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
+		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))  # no setting replaces the judgment of a text
+		with mock.patch('cveFeed.request_rule.judged', return_value=True):
+			self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
 
 	def test_the_template_policy_revisions_moved_so_hosts_are_judged_again(self):
 		self.assertNotIn(nuclei_scan.TEMPLATE_POLICY_REV, ('readonly-1', 'readonly-2', 'readonly-3', 'readonly-4'))
