@@ -189,13 +189,18 @@ def draft_projects(text):
 def cve_projects(cve_ids):
     """The ids of the projects that own a target of one of these CVEs, oldest first: a target matched to it, or a host its recorded decision found to run a
     product the CVE names and to hide the fact that would match it (``cveFeed.cve_decision``). Without the second, a check written for exactly the hosts
-    that need one was owned by nobody, no Sentinel could take it, and it expired unjudged."""
+    that need one was owned by nobody, no Sentinel could take it, and it expired unjudged. A decision counts while it is worked out again (``STANDS_FOR``):
+    an old one may name hosts that are gone."""
+    from django.utils import timezone
+
+    from cveFeed.cve_decision import STANDS_FOR
     from cveFeed.models import CVEDecision, CVEMatch
     if not cve_ids:
         return []
     matched = (CVEMatch.objects.filter(cve_entry_id__in=cve_ids, subdomain__target_domain__project__isnull=False)
                .values_list('subdomain__target_domain__project_id', flat=True).order_by().distinct())  # one row per project, not per match
-    return sorted({*matched, *CVEDecision.objects.filter(cve_entry_id__in=cve_ids, hosts__gt=0).values_list('project_id', flat=True)})
+    decided = CVEDecision.objects.filter(cve_entry_id__in=cve_ids, hosts__gt=0, checked_at__gte=timezone.now() - STANDS_FOR)
+    return sorted({*matched, *decided.values_list('project_id', flat=True)})
 
 
 def hosts_problem(project, targets):

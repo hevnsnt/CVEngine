@@ -9,6 +9,7 @@ product at the same version. Otherwise the match is held (not created) and the h
 identity probes a scan runs, which re-correlate the host); the next correlation after a fresh reading raises it, or, when the host moved past
 the range, never does. A match that already exists is updated as usual: only raising one is gated. A host whose reading time is unknown (a
 row with no scan and no discovery date) is not held: nothing says it is stale."""
+import hashlib
 import logging
 from datetime import timedelta
 
@@ -130,7 +131,9 @@ def reread(subdomain_ids, report=None):
     address; then correlate it again whatever they found, so a held KEV match is raised on a fresh reading or not at
     all. A host of a passive or manual only target, an excluded or archived host, one no validation may be queued for (``validation_gate``), or one whose
     project is paused is left for its next scan. Returns the number of hosts read. ``report``, a dict, receives what became of each host:
-    ``{subdomain id: 'read' | 'not_allowed' | 'paused' | 'no_scanner'}``; a host that is not in it has no row any more."""
+    ``{subdomain id: 'read' | 'no_answer' | 'no_probe' | 'not_allowed' | 'paused' | 'no_scanner'}``; a host that is not in it has no row any more. ``read``:
+    at least one probe brought an answer. ``no_answer``: every probe failed, so nothing is known that was not known before. ``no_probe``: there is no probe
+    that could state the version of what the host runs."""
     from cveFeed import probes, validation_gate
     from cveFeed.archive_rediscovery import archived_names
     from cveFeed.exclusions import excluded_names, normalize
@@ -167,9 +170,11 @@ def reread(subdomain_ids, report=None):
         leads += unversioned_products(sub)
         ips, _moved = validation_gate.current_ips(project, sub.name, sub)
         plan = [e for e in probes.plan_for_host(sub, leads) if e['family'] == 'http' or e['target'].get('ip') in ips]
+        answered = 0
         for entry in plan:
             try:
                 probes.run_one(project, target.id, sub, entry)
+                answered += 1
             except resources.ScannerUnavailable as exc:  # no scanner can take the probes (they never run here): the host is read at its next scan
                 logger.info('version re-read waits for a scanner: %s', exc)
                 report.update({s.pk: 'no_scanner' for s in subs if s.pk not in report})
@@ -177,6 +182,36 @@ def reread(subdomain_ids, report=None):
             except Exception as exc:  # noqa: BLE001 - one probe failing never stops the rest; the next scan reads the host anyway
                 logger.info('version re-read %s on host %s failed: %s', entry['probe'], sub.pk, type(exc).__name__)
         probes.recorrelate(sub)
-        report[sub.pk] = 'read'
-        read += 1
+        report[sub.pk] = 'read' if answered else 'no_answer' if plan else 'no_probe'
+        read += bool(answered)
+        if answered:
+            _remember(project, sub.name)
     return read
+
+
+def _read_key(project, host):
+    return f'cvengine:version-read:{project}:{hashlib.sha256(str(host).lower().encode()).hexdigest()[:24]}'
+
+
+def _remember(project, host):
+    from django.core.cache import cache
+    try:
+        cache.set(_read_key(project, host), 1, FRESH_HOURS * 3600)
+    except Exception:  # noqa: BLE001 - no cache: the host may be read once more today
+        logger.info('could not note the version read of a host')
+
+
+def read_today(project, host):
+    """Whether ``reread`` read this host in the last ``FRESH_HOURS``, for whatever CVE: the answer is stored, and asking again brings no other."""
+    from django.core.cache import cache
+    try:
+        return bool(cache.get(_read_key(project, host)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def not_read_today(subdomain_ids):
+    """The ids of ``subdomain_ids`` whose host nothing read in the last ``FRESH_HOURS``."""
+    from startScan.models import Subdomain
+    rows = Subdomain.objects.filter(pk__in=list(subdomain_ids)).values_list('pk', 'target_domain__project_id', 'name')
+    return sorted(pk for pk, project, host in rows if not read_today(project, host))

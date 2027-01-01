@@ -1,13 +1,14 @@
 """One recorded decision per new CVE and project (cveFeed.cve_decision): every CVE ends in an outcome with its evidence, the missing fact is read once per
 CVE and host, a later fact reopens it, and nothing of it depends on auto-fire."""
+from collections import Counter
 from datetime import timedelta
 from unittest import mock
 
 from django.utils import timezone
 
 from cveFeed import cve_decision as cd
-from cveFeed import tasks, templategen
-from cveFeed.models import CVEDecision, CVEDecisionRead, CVEDetection, CVEEntry, GeneratedTemplate, ReviewerSettings, UpstreamTemplate
+from cveFeed import probes, proof, tasks, templategen
+from cveFeed.models import CVEDecision, CVEDecisionRead, CVEDetection, CVEEntry, CVEMatch, GeneratedTemplate, ReviewerSettings, UpstreamTemplate
 from dashboard.models import AIProviderSettings, Project
 from startScan.models import Subdomain
 from tests.test_proof_path import RANGE, Base
@@ -37,7 +38,7 @@ class DecisionBase(Base):
     def row(self, cve, project=None):
         return CVEDecision.objects.get(cve_entry=cve, project=project or self.project)
 
-    def answer(self, result='read', version=None):
+    def answer(self, result='read', version=None, now=None):
         """The worker's side: what the Sentinel made of the reads that were handed over."""
         def reread(ids, report):
             for pk in ids:
@@ -48,7 +49,7 @@ class DecisionBase(Base):
             return len(ids) if result == 'read' else 0
         chunks, self.sent[:] = list(self.sent), []
         with mock.patch('cveFeed.kev_freshness.reread', side_effect=reread):
-            return [cd.read_hosts(chunk) for chunk in chunks]
+            return [cd.read_hosts(chunk, now=now) for chunk in chunks]
 
 
 class WhatIsKnownTests(DecisionBase):
@@ -94,12 +95,48 @@ class WhatIsKnownTests(DecisionBase):
         self.assertFalse(CVEDecision.objects.exists())
 
 
+    def test_a_cve_that_names_no_product_says_nothing_about_the_hosts(self):
+        self.host('runs.example.com', '1.18.0', '192.0.2.13')
+        cve = self.new(8006, affected=[], kev=True)
+        cd.arrived([cve.pk])
+        self.run_once()
+        row = self.row(cve)
+        self.assertEqual(row.outcome, cd.NO_PRODUCT)
+        self.assertNotIn('No current host', row.summary)
+        CVEEntry.objects.filter(pk=cve.pk).update(affected=RANGE, synced_at=timezone.now() + timedelta(minutes=1))
+        self.run_once()
+        row = self.row(cve)
+        self.assertEqual((row.outcome, row.history[-1]['reason']), (cd.AFFECTED, 'the CVE names a product now'))
+
+    def test_a_survey_that_was_cut_never_says_not_affected(self):
+        for n in range(3):
+            self.host(f'fixed{n}.example.com', '1.24.0', f'192.0.2.{20 + n}')
+        self.host('hidden.example.com', '', '192.0.2.40')
+        cve = self.new(8007)
+        cd.arrived([cve.pk])
+        with mock.patch.object(proof, 'MAX_SURVEY_ROWS', 2):
+            self.run_once()
+        row = self.row(cve)
+        self.assertEqual(row.outcome, cd.PARTLY_READ)
+        self.assertIn('no host is called not affected', row.summary)
+
+    def test_a_decision_nobody_works_out_any_more_owns_no_draft(self):
+        from agentapi import ai_checks
+        self.host('hidden.example.com', '', '192.0.2.20')
+        cve = self.new(8008)
+        cd.arrived([cve.pk])
+        self.run_once()
+        self.assertEqual(ai_checks.cve_projects([cve.pk]), [self.project.pk])
+        CVEDecision.objects.update(checked_at=timezone.now() - cd.STANDS_FOR - timedelta(hours=1))
+        self.assertEqual(ai_checks.cve_projects([cve.pk]), [])
+
+
 class ReadTests(DecisionBase):
     def setUp(self):
         super().setUp()
         self.hidden = self.host('hidden.example.com', '', '192.0.2.20')
 
-    def test_the_missing_version_is_named_and_read_once_for_each_cve_even_on_the_same_day(self):
+    def test_the_missing_version_is_named_and_one_read_a_day_answers_every_cve(self):
         first = self.new(8101)
         cd.arrived([first.pk])
         self.run_once()
@@ -112,7 +149,34 @@ class ReadTests(DecisionBase):
         second = self.new(8102)
         cd.arrived([second.pk])
         self.run_once()
-        self.assertEqual(self.sent, [[self.hidden.pk]])  # the host was read minutes ago, and not for this CVE
+        self.assertEqual(self.sent, [])  # the host was read minutes ago, and its answer is stored
+        row = self.row(second)
+        self.assertEqual(row.outcome, cd.HOST_ONLY)
+        self.assertIn('1 host was read and none states it', row.steps[1]['text'])
+        third = self.new(8103, kev=True)
+        later = timezone.now() + timedelta(hours=25)
+        cd.arrived([third.pk], now=later)
+        self.run_once(now=later)
+        self.assertEqual(self.sent, [[self.hidden.pk]])  # a day later it is asked again
+
+    def test_one_new_cve_an_hour_reads_a_host_once_a_day(self):
+        now, reads = timezone.now(), 0
+        for hour in range(24):
+            cve = self.new(8300 + hour)
+            cd.arrived([cve.pk], now=now + timedelta(hours=hour))
+            self.run_once(now=now + timedelta(hours=hour))
+            reads += sum(map(len, self.sent))
+            self.answer(now=now + timedelta(hours=hour))
+        self.assertEqual(reads, 1)
+
+    def test_a_host_whose_version_is_known_is_matched_and_not_read(self):
+        known = self.host('known.example.com', '1.18.0', '192.0.2.21')
+        cve = self.new(8104)
+        cd.arrived([cve.pk])
+        self.run_once()
+        self.assertEqual(self.sent, [[self.hidden.pk]])
+        self.assertEqual(CVEMatch.objects.get(cve_entry=cve).subdomain_id, known.pk)
+        self.assertEqual((self.row(cve).affected, self.row(cve).unknown), (1, 1))
 
     def test_cves_that_arrive_together_share_one_read(self):
         cves = [self.new(8110 + n) for n in range(5)]
@@ -166,12 +230,92 @@ class ReadTests(DecisionBase):
         cve = self.new(8123)
         cd.arrived([cve.pk])
         with mock.patch.object(cd, 'READS_PER_TASK', 2):
-            cd.find_missed()
-            cd.decide(cd.due(timezone.now()))
-            self.assertEqual(cd.send_reads(limit=3), 3)
-            self.assertEqual(cd.send_reads(limit=3), 2)
-            self.assertEqual(cd.send_reads(limit=3), 0)
-        self.assertEqual(sorted(len(c) for c in self.sent), [1, 2, 2])
+            self.run_once()
+            self.assertEqual(cd.send_reads(), 0)  # one task at a time: the others wait until it is back
+            sizes = []
+            while self.sent:
+                sizes += [len(c) for c in self.sent]
+                self.answer()
+                cd.send_reads()
+        self.assertEqual(sizes, [2, 2, 1])
+        self.assertFalse(CVEDecisionRead.objects.filter(done_at=None).exists())
+
+    def probes(self, effect):
+        """``kev_freshness.reread`` itself, with one probe a host that does ``effect``."""
+        plan = [{'probe': 'front-page', 'family': 'http', 'target': {'base': 'https://www.example.com'}}]
+        for patch in (mock.patch.object(probes, 'plan_for_host', return_value=plan), mock.patch.object(probes, 'run_one', side_effect=effect), mock.patch.object(probes, 'recorrelate', return_value=0),
+                      mock.patch('cvengine.resources.global_pause_requested', return_value=False), mock.patch('cveFeed.validation_gate.refusals', return_value={})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_read_that_failed_is_not_a_read_and_is_tried_three_times(self):
+        cve = self.new(8126)
+        cd.arrived([cve.pk])
+        self.probes(RuntimeError('timed out'))
+        now, tries = timezone.now(), 0
+        for hour in range(0, 30):
+            at = now + timedelta(hours=hour)
+            self.run_once(now=at)
+            while self.sent:
+                tries += 1
+                cd.read_hosts(self.sent.pop(), now=at)
+                read = CVEDecisionRead.objects.get()
+                self.assertNotEqual(read.result, 'read')
+                if tries < cd.MAX_TRIES:
+                    self.assertIsNone(read.done_at)
+                    self.assertEqual(self.row(cve).outcome, cd.READ_QUEUED)
+        self.assertEqual((tries, read.result), (3, 'no_answer'))
+        row = self.row(cve)
+        self.assertEqual(row.outcome, cd.HOST_ONLY)
+        self.assertIn('1 host could not be read', row.steps[1]['text'])
+        self.assertNotIn('none states it', row.steps[1]['text'])
+
+    def test_a_task_that_is_ended_keeps_what_it_read_and_no_host_is_asked_again_and_again(self):
+        for n in range(5):
+            self.host(f'more{n}.example.com', '', f'192.0.2.{30 + n}')
+        cve = self.new(8127)
+        cd.arrived([cve.pk])
+        asked = Counter()
+
+        class Ended(BaseException):
+            """What the worker's pool raises in a task that is over its time limit."""
+
+        def probe(_project, _domain, sub, _entry):
+            asked[sub.name] += 1
+            if sub.name == 'hidden.example.com':
+                raise Ended
+        self.probes(probe)
+        now = timezone.now()
+        for hour in range(0, 48):
+            self.run_once(now=now + timedelta(hours=hour))
+            while self.sent:
+                try:
+                    cd.read_hosts(self.sent.pop(), now=now + timedelta(hours=hour))
+                except Ended:
+                    pass
+        self.assertEqual(asked, {'hidden.example.com': cd.MAX_TRIES, **{f'more{n}.example.com': 1 for n in range(5)}})
+        self.assertEqual(Counter(CVEDecisionRead.objects.values_list('result', flat=True)), {'read': 5, 'no_answer': 1})
+
+    def test_a_task_starts_no_further_host_when_its_time_is_up(self):
+        self.host('second.example.com', '', '192.0.2.31')
+        cve = self.new(8128)
+        cd.arrived([cve.pk])
+        self.run_once()
+        self.probes(None)
+        ticks = iter([0, 1, cd.READ_SECONDS + 1, cd.READ_SECONDS + 2])
+        self.assertEqual(cd.read_hosts(self.sent.pop(), clock=lambda: next(ticks))['read'], 1)
+        self.assertEqual(CVEDecisionRead.objects.filter(done_at=None, sent_at=None).count(), 1)  # the next task takes it at once
+
+    def test_a_host_that_was_scanned_again_meanwhile_is_still_read(self):
+        cve = self.new(8129)
+        cd.arrived([cve.pk])
+        self.run_once()
+        Subdomain.objects.filter(pk=self.hidden.pk).delete()
+        again = self.host('hidden.example.com', '', '192.0.2.29')
+        self.probes(None)
+        cd.read_hosts(self.sent.pop())
+        self.assertNotEqual(again.pk, self.hidden.pk)
+        self.assertEqual(CVEDecisionRead.objects.get().result, 'read')
 
     def test_a_known_exploited_cve_is_read_first(self):
         plain, kev = self.new(8124), self.new(8125, kev=True)
@@ -179,7 +323,8 @@ class ReadTests(DecisionBase):
         rows = {c: cd.open_for(c, self.project.pk) for c in (plain, kev)}
         cd.ask_reads(rows[plain], ['hidden.example.com'])
         cd.ask_reads(rows[kev], ['second.example.com'])
-        cd.send_reads(limit=1)
+        with mock.patch.object(cd, 'READS_PER_TASK', 1):
+            cd.send_reads()
         self.assertEqual(self.sent, [[later.pk]])
 
 
@@ -199,6 +344,7 @@ class ArrivalTests(DecisionBase):
         self.answer()
         self.run_once()
         self.assertEqual(self.row(cve).outcome, cd.HOST_ONLY)
+        CVEDecisionRead.objects.update(done_at=timezone.now() - timedelta(days=4))  # a read of the last day would stand
         CVEEntry.objects.filter(pk=cve.pk).update(kev=True)
         self.run_once()
         row = self.row(cve)

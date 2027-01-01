@@ -1202,7 +1202,9 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
     from cveFeed.models import CVEMatch
     now = now or timezone.now()
     template = validation.resolve_template(cve.cve_id)
-    matches = (CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__')).annotate(proof_facet=facet_expr())
+    matches = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__'))
+    # the two costly rules are asked for the rows a check or a reading wrote on, not inside the statement: there they were worked out for every match of the install
+    matches = (matches.annotate(proof_facet=facet_expr(known=known(matches)))
                .select_related('subdomain__target_domain', 'triage')
                .prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')  # what the host command reads, not once per match
                .order_by('subdomain__name', '-confidence', '-id'))

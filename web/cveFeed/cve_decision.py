@@ -3,8 +3,8 @@
 A CVE is decided when it is stored, and again when it joins a known exploited list. The order never changes, and each step keeps its evidence:
 
 * a. Which current hosts run a product the CVE names, and does what is stored already say affected or not affected (``proof.cve_path``)?
-* b. If not: which fact is missing, and can it be read from outside? Then the read is queued at once, once per CVE and host (``CVEDecisionRead``),
-  whatever was scanned that day. CVEs that arrive together share one read of a host.
+* b. If not: which fact is missing, and can it be read from outside? Then the read is queued at once (``CVEDecisionRead``). One read of a host in 24 hours
+  answers every CVE that asks for it (``READ_ONCE``), known exploited or not, and a host whose version is known is matched, not read.
 * c. Does an installed check show the flaw (``check_outcome``, ``validation.resolve_template``)?
 * d. Did upstream publish a template since the installed release (``cveFeed.upstream_templates``)?
 * e. Can a read-only check be written? The AI reads the advisory first, then writes it, inside the daily limits that exist.
@@ -29,10 +29,12 @@ logger = logging.getLogger(__name__)
 
 NOT_PRESENT, NOT_AFFECTED, AFFECTED, READ_QUEUED = 'not_present', 'not_affected', 'affected', 'read_queued'
 INSTALLED_CHECK, UPSTREAM_CHECK, CHECK_WRITING, WAITS, HOST_ONLY = 'installed_check', 'upstream_check', 'check_writing', 'waits_for_setting', 'host_only'
+NO_PRODUCT, PARTLY_READ = 'no_product', 'partly_read'  # neither says anything about the hosts: the CVE names nothing to look for, or not every reading was looked at
 OUTCOMES = {NOT_PRESENT: 'Not in the inventory', NOT_AFFECTED: 'Not affected', AFFECTED: 'Affected by version', READ_QUEUED: 'Version read queued',
             INSTALLED_CHECK: 'An installed check can decide it', UPSTREAM_CHECK: 'A newer upstream template exists', CHECK_WRITING: 'A check is being written',
-            WAITS: 'A check waits for a setting', HOST_ONLY: 'Only the host can tell'}
-STEP_OF = {NOT_PRESENT: 'a', NOT_AFFECTED: 'a', AFFECTED: 'a', READ_QUEUED: 'b', INSTALLED_CHECK: 'c', UPSTREAM_CHECK: 'd', CHECK_WRITING: 'e', WAITS: 'e', HOST_ONLY: 'f'}
+            WAITS: 'A check waits for a setting', HOST_ONLY: 'Only the host can tell', NO_PRODUCT: 'The CVE names no product yet', PARTLY_READ: 'Not every host was looked at'}
+STEP_OF = {NOT_PRESENT: 'a', NOT_AFFECTED: 'a', AFFECTED: 'a', READ_QUEUED: 'b', INSTALLED_CHECK: 'c', UPSTREAM_CHECK: 'd', CHECK_WRITING: 'e', WAITS: 'e', HOST_ONLY: 'f',
+           NO_PRODUCT: 'a', PARTLY_READ: 'a'}
 QUESTIONS = {'a': 'Which hosts run it, and is enough known?', 'b': 'Which fact is missing, and can it be read from outside?', 'c': 'Does an installed check show the flaw?',
              'd': 'Did upstream publish a newer template?', 'e': 'Can a read-only check be written?', 'f': 'What settles it on the host?'}
 PUBLISHED, KEV, EXPLOIT = 'published', 'kev', 'exploit'
@@ -41,17 +43,23 @@ WITHIN = timedelta(hours=1)           # a decision is made within this of the ar
 NEW_FOR = timedelta(days=30)          # a CVE published longer ago than this is catalog history when it is stored, unless it is known exploited
 MISSED_FOR = timedelta(days=3)        # how far back the sweep looks for CVEs without a decision
 LISTED_FOR = timedelta(days=7)        # a KEV listing this recent is a new one
-RESEND = timedelta(hours=2)           # a read handed to a worker that never answered is handed over again
+RESEND = timedelta(minutes=30)        # a read handed to a worker that never came back (its process was ended) is handed over again
 READ_TRIES_FOR = timedelta(days=2)    # a read nothing could make for this long is closed, and the decision goes on without it
+READ_ONCE = timedelta(hours=24)       # one read of a host answers every CVE that asks for it in this time
+MAX_TRIES = 3                         # a host that answered none of these is closed as not read
+TRY_AGAIN = (timedelta(hours=1), timedelta(hours=4))  # the pause after the first and the second
 BATCH, SECONDS = 400, 240             # decisions one run works out, and how long it may take
-READS_PER_RUN, READS_PER_TASK = 200, 50  # hosts one run hands over for a read, and hosts of one task (``kev_freshness.MAX_REREAD_HOSTS``)
+# one read task at a time, of a few hosts, which starts no further host after READ_SECONDS: the feeds, the matching and the drafts share its queue (four slots)
+READS_PER_TASK, READ_SECONDS = 10, 600
 KEEP_ABSENT = timedelta(days=90)      # a decision that no host runs the product is kept this long
 KEEP_HISTORY = 20
 NAMED_HOSTS = 10                      # hosts a step names as its evidence; the counts are whole
 # when a decision is looked at again without a new fact. A finished read, a changed record and a KEV listing make it due at once
 RECHECK = {READ_QUEUED: timedelta(hours=1), CHECK_WRITING: timedelta(hours=1), INSTALLED_CHECK: timedelta(hours=6), UPSTREAM_CHECK: timedelta(hours=6),
-           WAITS: timedelta(days=1), HOST_ONLY: timedelta(days=1), AFFECTED: timedelta(days=1), NOT_AFFECTED: timedelta(days=1), NOT_PRESENT: timedelta(days=1)}
-RECHECK_FOR = timedelta(days=30)      # ... and for this long after its arrival (a known exploited CVE: always)
+           WAITS: timedelta(days=1), HOST_ONLY: timedelta(days=1), AFFECTED: timedelta(days=1), NOT_AFFECTED: timedelta(days=1), NOT_PRESENT: timedelta(days=1),
+           NO_PRODUCT: timedelta(days=1), PARTLY_READ: timedelta(days=1)}
+RECHECK_FOR = timedelta(days=30)      # ... and for this long after its arrival (a known exploited CVE, and one whose check is on its way: always)
+STANDS_FOR = timedelta(days=3)        # a decision nobody worked out again for this long says nothing about the hosts of today (``agentapi.ai_checks.cve_projects``)
 VERSION_FACTS = ('version', 'java_version', 'runtime_version', 'exact_build', 'bundled_version')
 
 
@@ -97,7 +105,7 @@ def open_for(cve, project_id, now=None):
 
 def listed(cve_pks, now=None):
     """The CVEs that are on a known exploited list now and were not when they were last decided: a new arrival of the same row, so the time to its decision
-    is measured from the listing. Its reads are asked again, because what was read before the listing was not read for it."""
+    is measured from the listing. Its reads are asked again, because what was read before the listing was not read for it, except the ones of the last day."""
     from cveFeed.models import CVEDecision, CVEDecisionRead
     now = now or timezone.now()
     rows = list(CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks), kev=False))
@@ -105,7 +113,7 @@ def listed(cve_pks, now=None):
         row.history = [*(row.history or []), _past(row, 'the CVE joined a known exploited list')][-KEEP_HISTORY:] if row.outcome else row.history
         row.trigger, row.kev, row.arrived_at, row.decided_at, row.recheck_at = KEV, True, now, None, now
     CVEDecision.objects.bulk_update(rows, ['history', 'trigger', 'kev', 'arrived_at', 'decided_at', 'recheck_at'], batch_size=500)
-    CVEDecisionRead.objects.filter(decision__in=[r.pk for r in rows], done_at__isnull=False).delete()
+    CVEDecisionRead.objects.filter(decision__in=[r.pk for r in rows], done_at__lt=now - READ_ONCE).delete()
     return len(rows)
 
 
@@ -238,14 +246,14 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
         sorted_[kind].append({**row, 'missing': fact, 'tested': seen.check_result if seen is not None else row.get('tested')})
     unknown = sorted_['read'] + sorted_['open']
     counts = {'hosts': len(path['hosts']), 'affected': len(sorted_['affected']), 'not_affected': len(sorted_['not_affected']), 'unknown': len(unknown)}
-    out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': []}
+    out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': [],
+           'unmatched': any(r['match_id'] is None and r['version'] for r in sorted_['read'])}  # its version is known and in range: matching it needs no read
     more = ' There are more readings of the product than one look counts, so the numbers are a floor.' if path['partial'] else ''
 
     def end(outcome, summary):
         return {**out, 'outcome': outcome, 'step': STEP_OF[outcome], 'summary': f'{summary}{more}'.strip()[:1000]}
     if not path['hosts']:
-        out['steps'].append(_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)]))
-        return end(NOT_PRESENT, 'No current host runs a product this CVE names. A host that shows one later reopens it.')
+        return end(PARTLY_READ, _partly(out, 'None of the readings that were looked at names a current host.')) if path['partial'] else _absent(cve)
     last = _last_read(project_id, [r['host'] for r in path['hosts']])
     proven = sum(r['state'] == proof.PROVEN for r in path['hosts']) + sum(r.get('match_id') is None and r['tested'] == 'vulnerable' for r in sorted_['affected'])
     said = (f"{_n(counts['hosts'], 'host')} run{'s' if counts['hosts'] == 1 else ''} it: {counts['affected']} affected"
@@ -273,7 +281,11 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
     text, command = host_steps(cve, (unknown or path['hosts'])[0]['product'])
     out['steps'].append(_said('f', 'yes', text, [command]))
     if not unknown:
-        return end(*((AFFECTED, f"{said} The version is in the affected range, which is no proof of the flaw itself." if not proven else said) if counts['affected'] else (NOT_AFFECTED, f'{said} A stored reading rules each one out.')))
+        if counts['affected']:
+            return end(AFFECTED, said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.')
+        if path['partial']:  # a host that was not looked at may hide its version, or run an affected one
+            return end(PARTLY_READ, _partly(out, said))
+        return end(NOT_AFFECTED, f'{said} A stored reading rules each one out.')
     if sorted_['read']:
         n = len(sorted_['read'])
         return end(READ_QUEUED, f"{said} Missing: {out['fact']['text']}. It can be read from outside, and the read of {_n(n, 'host')} is queued.")
@@ -296,14 +308,29 @@ def text_of(out, step):
     return next((s['text'] for s in out['steps'] if s['step'] == step), '')
 
 
+def _partly(out, said):
+    """The words of a decision that looked at a part of the readings only. Nothing is called not affected on it."""
+    text = f'{said} Not every host was looked at, so no host is called not affected.'
+    if out['steps']:
+        out['steps'][0]['answer'] = 'partly'
+    else:
+        out['steps'].append(_said('a', 'partly', text))
+    return text
+
+
 def _n(count, noun):
     return f"{count:,} {noun}{'' if count == 1 else 's'}"
 
 
-def _products(cve):
+def _product_names(cve):
     from cveFeed.correlation import clean_affected
     names = [str(i.get('product') or i.get('package') or '') for i in clean_affected(cve.affected)[:5]]
-    return 'products: ' + ', '.join(n for n in names if n) if any(names) else 'the CVE names no product yet'
+    return [n for n in names if n]
+
+
+def _products(cve):
+    names = _product_names(cve)
+    return 'products: ' + ', '.join(names) if names else 'the CVE names no product yet'
 
 
 def _missing(sorted_, lead, reads):
@@ -313,8 +340,11 @@ def _missing(sorted_, lead, reads):
         return _said('b', 'yes', f"Missing: {fact['text']}. A read from outside can get it, and one is queued for {_n(len(sorted_['read']), 'host')}.",
                      [*_names(sorted_['read']), f'{waiting} already asked' if waiting else ''])
     done = [reads[r['host']] for r in sorted_['open'] if r['host'] in reads and reads[r['host']].done_at]
+    answered = [r for r in done if r.result == 'read']
     notes = sorted({r.note for r in done if r.note})[:3]
-    why = f'{_n(len(done), "host")} {"was" if len(done) == 1 else "were"} read for this CVE and none states it.' if done else 'No read from outside gives it.'
+    why = ' '.join(filter(None, [
+        f'{_n(len(answered), "host")} {"was" if len(answered) == 1 else "were"} read and none states it.' if answered else '',
+        f'{_n(len(done) - len(answered), "host")} could not be read.' if len(done) > len(answered) else ''])) or 'No read from outside gives it.'
     return _said('b', 'no', f"Missing: {fact['text']}. {why}", [*_names(sorted_['open']), *notes])
 
 
@@ -382,6 +412,8 @@ def _why_changed(row, found):
         return 'the version reads finished'
     if row.outcome == NOT_PRESENT:
         return 'a host now runs the product'
+    if row.outcome == NO_PRODUCT:
+        return 'the CVE names a product now'
     return {INSTALLED_CHECK: 'a check is installed now', UPSTREAM_CHECK: 'upstream published a template', WAITS: 'a check can be written now', CHECK_WRITING: 'a check is being written now',
             HOST_ONLY: 'no check from outside is left'}.get(found['outcome'], 'what is known of the hosts changed')
 
@@ -398,80 +430,148 @@ def keep(row, found, now=None):
         setattr(row, name, found[name])
     row.decided_at = row.decided_at or now
     row.checked_at = now
-    row.recheck_at = now + RECHECK[row.outcome] if row.kev or now - row.arrived_at < RECHECK_FOR else None
+    on_its_way = row.outcome in (READ_QUEUED, UPSTREAM_CHECK, CHECK_WRITING, WAITS)
+    row.recheck_at = now + RECHECK[row.outcome] if row.kev or on_its_way or now - row.arrived_at < RECHECK_FOR else None
     return row
 
 
 _KEPT = ['outcome', 'step', 'summary', 'steps', 'fact', 'hosts', 'affected', 'not_affected', 'unknown', 'history', 'reopened', 'changed_at', 'decided_at', 'checked_at', 'recheck_at']
 
 
-def ask_reads(row, hosts, now=None):
-    """Record the reads the decision asks for, one per host and CVE, ever for one arrival. Returns how many are new. ``send_reads`` hands them over."""
-    from cveFeed import host_resolver
+def _share(row, hosts, now):
+    """Answer the reads of ``hosts`` another CVE asked for in the last ``READ_ONCE`` with what they brought: that is stored, and the host is not asked twice a day.
+    Returns the hosts answered so."""
     from cveFeed.models import CVEDecisionRead
+    done = {}
+    for host, at, result, note in (CVEDecisionRead.objects.filter(decision__project_id=row.project_id, host__in=list(hosts), done_at__gt=now - READ_ONCE, result__in=ANSWERED)
+                                   .order_by('done_at').values_list('host', 'done_at', 'result', 'note')):
+        done[host] = (at, result, note)  # the newest one
+    have = set(row.reads.filter(host__in=list(done)).values_list('host', flat=True))
+    ids = _current_ids(row.project_id, set(done) - have)
+    made = [CVEDecisionRead(decision=row, host=h, subdomain_id=pk, fact=(row.fact or {}).get('key') or 'version', asked_at=now, done_at=done[h][0], result=done[h][1], note=done[h][2])
+            for h, pk in sorted(ids.items())]
+    CVEDecisionRead.objects.bulk_create(made, ignore_conflicts=True, batch_size=1000)
+    return {r.host for r in made}
+
+
+def _current_ids(project_id, names):
+    """``{host: the id of its newest row}`` in the inventory of today."""
+    from cveFeed import host_resolver
+    return dict(host_resolver.current_rows([project_id]).filter(name__in=list(names)).order_by('id').values_list('name', 'id')) if names else {}
+
+
+def ask_reads(row, hosts, now=None):
+    """Record the reads the decision asks for, one per host and CVE, ever for one arrival. Returns how many are new. ``send_reads`` hands them over. A host
+    that was read in the last day is answered with that (``_share``)."""
+    from cveFeed.models import CVEDecision, CVEDecisionRead
     now = now or timezone.now()
-    have = set(row.reads.values_list('host', flat=True))
-    wanted = sorted(set(hosts) - have)
-    if not wanted:
-        return 0
-    ids = {}
-    for pk, name in host_resolver.current_rows([row.project_id]).filter(name__in=wanted).order_by('id').values_list('id', 'name'):
-        ids[name] = pk  # the newest row of a name
-    made = [CVEDecisionRead(decision=row, host=h[:1000], subdomain_id=ids[h], fact=(row.fact or {}).get('key') or 'version', asked_at=now) for h in wanted if h in ids]
+    if _share(row, hosts, now):
+        CVEDecision.objects.filter(pk=row.pk).update(recheck_at=now)
+    wanted = set(hosts) - set(row.reads.values_list('host', flat=True))
+    made = [CVEDecisionRead(decision=row, host=h[:1000], subdomain_id=pk, fact=(row.fact or {}).get('key') or 'version', asked_at=now)
+            for h, pk in sorted(_current_ids(row.project_id, wanted).items())]
     CVEDecisionRead.objects.bulk_create(made, ignore_conflicts=True, batch_size=1000)
     return len(made)
 
 
-def send_reads(now=None, limit=READS_PER_RUN):
-    """Hand the waiting reads to the workers, known exploited CVEs first, one read per host for all the CVEs that wait for it. Returns the number of hosts."""
+def send_reads(now=None):
+    """Hand the next ``READS_PER_TASK`` hosts to a worker, known exploited CVEs first, one read per host for all the CVEs that wait for it. Nothing while a
+    task of before is still on its way: one reads at a time, and asks for the next one itself when it is done. Returns the number of hosts."""
     from cveFeed import tasks
     from cveFeed.models import CVEDecisionRead
     now = now or timezone.now()
-    for read in CVEDecisionRead.objects.filter(done_at__isnull=True, asked_at__lt=now - READ_TRIES_FOR).select_related('decision')[:1000]:
-        _done([read], 'gone', f'nothing could read the host for {READ_TRIES_FOR.days} days', now)
-    waiting = (CVEDecisionRead.objects.filter(done_at__isnull=True).filter(Q(sent_at__isnull=True) | Q(sent_at__lt=now - RESEND))
+    open_ = CVEDecisionRead.objects.filter(done_at__isnull=True)
+    _done(list(open_.filter(asked_at__lt=now - READ_TRIES_FOR)[:1000]), 'not_read', f'nothing could read the host for {READ_TRIES_FOR.days} days', now)
+    lost = open_.filter(sent_at__lt=now - RESEND, tries__gte=MAX_TRIES)  # the process that read them was ended each time
+    _done(list(lost[:1000]), 'no_answer', NO_ANSWER, now)
+    if open_.filter(sent_at__gte=now - RESEND).exists():
+        return 0
+    waiting = (open_.filter(Q(not_before__isnull=True) | Q(not_before__lte=now))
                .order_by('-decision__kev', F('decision__cve_entry__cvss').desc(nulls_last=True), 'asked_at', 'id').values_list('subdomain_id', flat=True))
-    subs = list(dict.fromkeys(waiting[:limit * 20]))[:limit]
-    for start in range(0, len(subs), READS_PER_TASK):
-        chunk = subs[start:start + READS_PER_TASK]
-        CVEDecisionRead.objects.filter(subdomain_id__in=chunk, done_at__isnull=True).update(sent_at=now)
-        try:
-            tasks.read_for_decisions.delay(chunk)
-        except Exception:  # noqa: BLE001 - the broker is away: the next run hands them over
-            CVEDecisionRead.objects.filter(subdomain_id__in=chunk, done_at__isnull=True).update(sent_at=None)
-            logger.warning('could not queue the reads of %d host(s)', len(chunk), exc_info=True)
-            return start
+    subs = list(dict.fromkeys(waiting[:READS_PER_TASK * 200]))[:READS_PER_TASK]
+    if not subs:
+        return 0
+    open_.filter(subdomain_id__in=subs).update(sent_at=now)
+    try:
+        tasks.read_for_decisions.delay(subs)
+    except Exception:  # noqa: BLE001 - the broker is away: the next run hands them over
+        open_.filter(subdomain_id__in=subs).update(sent_at=None)
+        logger.warning('could not queue the reads of %d host(s)', len(subs), exc_info=True)
+        return 0
     return len(subs)
 
 
-NOTES = {'read': '', 'not_allowed': 'cvENGINE may not read this host: it is passive, excluded, archived or outside the scope', 'gone': 'the host is not in the inventory any more'}
+ANSWERED = ('read', 'no_answer', 'no_probe')  # what a read of the host itself ended in: it holds for every CVE that asks the same day
+NO_ANSWER = f'the host gave no answer in {MAX_TRIES} tries'
+NOTES = {'read': '', 'not_allowed': 'cvENGINE may not read this host: it is passive, excluded, archived or outside the scope', 'gone': 'the host is not in the inventory any more',
+         'no_probe': 'cvENGINE has no read that states the version of what this host runs'}
 
 
 def _done(reads, result, note, now):
+    """Close these reads. A decision is due when the last of its reads is in: one that waits for hundreds of hosts is not worked out again for each of them."""
     from cveFeed.models import CVEDecision, CVEDecisionRead
+    if not reads:
+        return
     CVEDecisionRead.objects.filter(pk__in=[r.pk for r in reads]).update(done_at=now, result=result, note=note[:300])
-    CVEDecision.objects.filter(pk__in={r.decision_id for r in reads}).update(recheck_at=now)
+    still = CVEDecisionRead.objects.filter(done_at__isnull=True).values('decision_id')
+    CVEDecision.objects.filter(pk__in={r.decision_id for r in reads}).exclude(pk__in=still).update(recheck_at=now)
 
 
-def read_hosts(subdomain_ids, now=None):
-    """The worker's side of ``send_reads``: read each host once and answer every decision that waited for it. A host no Sentinel could take, or one of a
-    paused server, waits for the next run."""
+def _tried(reads, now):
+    """A try that brought no answer: made again after a pause, and closed after ``MAX_TRIES``."""
+    from cveFeed.models import CVEDecisionRead
+    last = [r for r in reads if r.tries >= MAX_TRIES]
+    _done(last, 'no_answer', NO_ANSWER, now)
+    for tries in {r.tries for r in reads} - {r.tries for r in last}:
+        CVEDecisionRead.objects.filter(pk__in=[r.pk for r in reads if r.tries == tries]).update(
+            sent_at=None, not_before=now + TRY_AGAIN[min(tries, len(TRY_AGAIN)) - 1], note='the host gave no answer, and is asked again')
+
+
+def read_hosts(subdomain_ids, now=None, clock=time.monotonic):
+    """The worker's side of ``send_reads``: read one host after the other, and answer every decision that waited for it as soon as it is read, so a task that is
+    ended keeps what it has. A host no Sentinel could take, or one of a paused server, waits for the next run and uses no try."""
     from cveFeed import kev_freshness
     from cveFeed.models import CVEDecisionRead
-    started, report = now or timezone.now(), {}
-    waiting = list(CVEDecisionRead.objects.filter(subdomain_id__in=list(subdomain_ids), done_at__isnull=True, asked_at__lte=started))
-    if not waiting:
-        return {'read': 0}
-    count = kev_freshness.reread(sorted({r.subdomain_id for r in waiting}), report=report)
-    by = {}
-    for read in waiting:
-        by.setdefault(report.get(read.subdomain_id, 'gone'), []).append(read)
-    for result, reads in by.items():
-        if result in NOTES:
-            _done(reads, result, NOTES[result], timezone.now())
-        else:
-            CVEDecisionRead.objects.filter(pk__in=[r.pk for r in reads]).update(sent_at=None, note='waits for a Sentinel' if result == 'no_scanner' else 'waits: scanning is paused')
-    return {'read': count, **{result: len(reads) for result, reads in by.items()}}
+    from startScan.models import Subdomain
+    started, began, out, by = now or timezone.now(), clock(), {'read': 0}, {}
+    for read in CVEDecisionRead.objects.filter(subdomain_id__in=list(subdomain_ids), done_at__isnull=True).select_related('decision').order_by('id'):
+        by.setdefault((read.decision.project_id, read.host), []).append(read)
+    order = {pk: n for n, pk in enumerate(subdomain_ids)}
+    waiting = sorted(by.items(), key=lambda item: order.get(item[1][0].subdomain_id, 0))
+    there, going = set(Subdomain.objects.filter(pk__in=list(subdomain_ids)).values_list('pk', flat=True)), None
+    try:
+        while waiting and clock() - began < READ_SECONDS:
+            (project_id, host), reads = waiting.pop(0)
+            pks = [r.pk for r in reads]
+            if kev_freshness.read_today(project_id, host):  # for a held match, or by a task that was sent twice
+                _done(reads, 'read', NOTES['read'], started)
+                continue
+            # a scan that ran since the read was asked for gave the host a new row
+            sub = reads[0].subdomain_id if reads[0].subdomain_id in there else _current_ids(project_id, [host]).get(host)
+            going, report = reads, {}
+            CVEDecisionRead.objects.filter(pk__in=pks).update(sent_at=started, tries=F('tries') + 1)
+            for read in reads:
+                read.tries += 1
+            out['read'] += kev_freshness.reread([sub], report=report) if sub else 0
+            result = report.get(sub, 'gone')
+            if result in ('no_scanner', 'paused'):
+                CVEDecisionRead.objects.filter(pk__in=pks).update(tries=F('tries') - 1, sent_at=None,
+                                                                  note='waits for a Sentinel' if result == 'no_scanner' else 'waits: scanning is paused')
+                going = None
+                out[result] = len(reads)
+                break
+            if result == 'no_answer':
+                _tried(reads, started)
+            else:
+                _done(reads, result, NOTES[result], started)
+            going = None
+            if result != 'read':
+                out[result] = out.get(result, 0) + len(reads)
+    finally:  # also when the time limit ends the task: the host in hand has used a try, the others wait for the next task
+        if going:
+            _tried(going, started)
+        CVEDecisionRead.objects.filter(pk__in=[r.pk for _key, reads in waiting for r in reads], done_at__isnull=True).update(sent_at=None)
+    return out
 
 
 def work(cve, row, ai):
@@ -505,9 +605,14 @@ def work(cve, row, ai):
     return 'check'
 
 
+def _first_look(row):
+    """Whether no decision of this row has looked at a host yet: the matches of its CVE may not be made."""
+    return row.decided_at is None or row.outcome in ('', NO_PRODUCT, NOT_PRESENT)
+
+
 def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     """Work out these decisions, grouped by CVE, in the order given, until the time is up. Returns the counts."""
-    from cveFeed import ai_jobs, detection_author, outside_checks, proof
+    from cveFeed import ai_jobs, autofire, detection_author, outside_checks, proof
     from cveFeed.models import CVEDecision, CVEMatch
     now, deadline = now or timezone.now(), clock() + seconds
     by_cve = {}
@@ -521,7 +626,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     matched = {}
     for cve_id, project_id in CVEMatch.objects.filter(cve_entry_id__in=list(by_cve)).order_by().values_list('cve_entry_id', 'subdomain__target_domain__project_id').distinct():
         matched.setdefault(cve_id, set()).add(project_id)
-    ai = ai_jobs.ai_on()
+    ai, walked = ai_jobs.ai_on(), False
     for cve_id, group in by_cve.items():
         if clock() >= deadline:
             break
@@ -541,6 +646,13 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
                 if row.project_id in here:
                     reads = {r.host: r for r in row.reads.all()}
                     found = evaluate(cve, row.project_id, now, named=named[cve_id], reads=reads)
+                    if found['unmatched'] and _first_look(row) and not walked:
+                        # matched first: a host whose version is known and in range needs its match, not a read. One walk for all the CVEs that arrived together
+                        walked = True
+                        autofire.correlate_hot_cves([c for pk, c in cves.items() if any(named[pk]) and not _dead(c) and any(_first_look(r) for r in by_cve[pk])])
+                        found = evaluate(cve, row.project_id, now, named=named[cve_id], reads=reads)
+                    if found['to_read'] and _share(row, found['to_read'], now):
+                        found = evaluate(cve, row.project_id, now, named=named[cve_id], reads={r.host: r for r in row.reads.all()})
                 else:
                     found = _absent(cve)
                 kept.append(keep(row, found, now))
@@ -565,8 +677,12 @@ def _cves(pks):
 
 
 def _absent(cve):
-    return {'outcome': NOT_PRESENT, 'step': 'a', 'summary': 'No current host runs a product this CVE names. A host that shows one later reopens it.', 'fact': None, 'hosts': 0,
-            'affected': 0, 'not_affected': 0, 'unknown': 0, 'to_read': [], 'steps': [_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)])]}
+    out = {'step': 'a', 'fact': None, 'hosts': 0, 'affected': 0, 'not_affected': 0, 'unknown': 0, 'to_read': [], 'unmatched': False}
+    if not _product_names(cve):  # new CVEs often arrive so: it says nothing about the hosts
+        return {**out, 'outcome': NO_PRODUCT, 'summary': 'The CVE names no product yet, so nothing says which hosts run it. It is decided again when its record changes.',
+                'steps': [_said('a', 'no', 'The CVE names no product yet, so no host can be looked for.')]}
+    return {**out, 'outcome': NOT_PRESENT, 'summary': 'No current host runs a product this CVE names. A host that shows one later reopens it.',
+            'steps': [_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)])]}
 
 
 def due(now, limit=BATCH):

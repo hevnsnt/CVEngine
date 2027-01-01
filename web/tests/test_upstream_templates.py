@@ -146,7 +146,7 @@ class OwnerTests(UpstreamBase):
         draft = GeneratedTemplate.objects.create(cve_entry=self.good, template_id=GOOD.lower(), yaml='id: x', status='draft')
         self.assertEqual(ai_checks.draft_projects(draft.yaml), [])
         for project, hosts in ((runs, 2), (absent, 0)):
-            CVEDecision.objects.create(cve_entry=self.good, project=project, trigger='kev', kev=True, arrived_at=timezone.now(), recheck_at=timezone.now(), hosts=hosts, unknown=hosts)
+            CVEDecision.objects.create(cve_entry=self.good, project=project, trigger='kev', kev=True, arrived_at=timezone.now(), recheck_at=timezone.now(), checked_at=timezone.now(), hosts=hosts, unknown=hosts)
         self.assertEqual(ai_checks.draft_projects(draft.yaml), [runs.pk])
         self.assertEqual(ai_checks.binding_problem('validate', draft.yaml, runs, None), '')
         self.assertIn('not for a target of the project', ai_checks.binding_problem('validate', draft.yaml, absent, None))

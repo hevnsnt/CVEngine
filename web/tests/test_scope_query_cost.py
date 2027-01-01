@@ -95,8 +95,8 @@ class RouteScopeCostTests(RouteFixture, TestCase):
         ids = list(Subdomain.objects.filter(scan_history=scan).values_list('pk', flat=True))
         from unittest import mock
         with mock.patch('cveFeed.exclusions.excluded_names', wraps=exclusions.excluded_names) as banned, \
-                mock.patch('cveFeed.probes.plan_for_host', return_value=[]), mock.patch('cveFeed.probes.recorrelate'), \
-                mock.patch('cvengine.resources.global_pause_requested', return_value=False):
+                mock.patch('cveFeed.probes.plan_for_host', return_value=[{'probe': 'front-page', 'family': 'http', 'target': {}}]), mock.patch('cveFeed.probes.run_one'), \
+                mock.patch('cveFeed.probes.recorrelate'), mock.patch('cvengine.resources.global_pause_requested', return_value=False):
             read = kev_freshness.reread(ids)
         self.assertEqual(read, 3)
         whole = [c for c in banned.call_args_list if not c.kwargs.get('names_only')]
