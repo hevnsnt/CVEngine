@@ -80,6 +80,9 @@ def _describe(row, observation):
     proven, switch = proof.finding_shown(row), _off(row, observation)  # ``_select`` put the answer on the row
     why = (f'The check that {"proved" if proven else "found"} it is off now ({switch}=1 switches it on), so it was not tested again since.' if switch
            else 'It was not tested again since.')
+    if row.source == OPENVAS and observation is not None:
+        from cveFeed import openvas_scan
+        why = openvas_scan.why_kept(observation.evidence or {}) or why  # its test can have run and still not be able to answer
     return f'{"Proven" if proven else "Last seen"} on {day}. {why}\n\n{text}'
 
 

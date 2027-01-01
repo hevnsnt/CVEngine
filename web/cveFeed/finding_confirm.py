@@ -518,6 +518,8 @@ def _rescan(vuln):
                 f'the CVE was read on the same service. {left}')
     if source in (kept_findings.NUCLEI, kept_findings.DATABASE):
         return f'The finding leaves the host page with the next scan after its check ran again in full and did not see it. {left}'
+    if source == kept_findings.OPENVAS:
+        return 'A rescan closes the finding when the Sentinel says that its test ran and could answer. If not, the host page says why: close it by hand.'
     return 'A rescan closes the finding.'
 
 
