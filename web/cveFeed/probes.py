@@ -666,12 +666,13 @@ def address_now(domain_id, host):
 def record(project_id, domain_id, host, probe_id, observations, now=None, existing=None, address=None):
     """Store ``observations`` for a host (one row per probe, port, kind and product, ``best_of`` them; a repeat updates it, so a version that
     disappeared is replaced by ``hidden``, which keeps the earlier one and its date in ``evidence.earlier``). Returns the rows. ``existing``: every stored row of this host and probe, when the caller already read them
-    (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved. ``address``: where it was read, looked up when None."""
+    (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved. ``address``: where it was read. None: looked up, or not known when ``existing`` is given (such a caller
+    reads in bulk and passes it)."""
     now = now or timezone.now()
     host = host.lower()
     observations = _with_earlier(project_id, host, probe_id, best_of([as_line(o) for o in observations]), now, existing)
     if address is None:
-        address = address_now(domain_id, host) if observations else ''
+        address = address_now(domain_id, host) if observations and existing is None else ''
     return upsert_many([({'project_id': project_id, 'host': host, 'probe': probe_id, 'port': o['port'], 'kind': o['kind'], 'product': o['product']},
                          {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'], 'address': address[:64],
                           'confidence': o['confidence'], 'source': o['source'], 'evidence': o['evidence'], 'observed_at': o.get('observed_at') or now})

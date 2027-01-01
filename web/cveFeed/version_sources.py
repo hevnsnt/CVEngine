@@ -734,7 +734,7 @@ def store_readings(sub, probe_id, readings, port=0, now=None):
     its technologies), a Java runtime reading in ``JavaRuntime``. The components the vendor bundles with an exact product reading are inferred and
     stored with it (``expand``). Returns ``(rows stored, whether something new or changed was stored)``."""
     from cveFeed import java_runtime, probes, tech_links
-    from cveFeed.models import ProbeObservation
+    from cveFeed.models import ProbeObservation, sole_address
     from cvengine_scanner import java
     project_id = sub.target_domain.project_id
     host = sub.name.lower().rstrip('.')
@@ -759,7 +759,8 @@ def store_readings(sub, probe_id, readings, port=0, now=None):
         before = {(o.kind, o.product, o.port): (o.version, (o.evidence or {}).get('range') if isinstance(o.evidence, dict) else None)
                   for o in stored_rows}
         observations = [{**o, 'observed_at': dated[(o['kind'], o['product'])]} if (o['kind'], o['product']) in dated else o for o in observations]
-        probes.record(project_id, sub.target_domain_id, host, probe_id, observations, now=now, existing=stored_rows)
+        address = '' if dated else sole_address(sub)  # worked out from stored text: that may have been another server's
+        probes.record(project_id, sub.target_domain_id, host, probe_id, observations, now=now, existing=stored_rows, address=address)
         states = {(o['kind'], o['product'], o['port']): o['version'] for o in probes.best_of(observations)}
         moved = [(key[1], held[0]) for key, held in before.items() if held[0] and states.get(key, held[0]) != held[0]]
         stored += len(observations)
