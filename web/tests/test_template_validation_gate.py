@@ -1,5 +1,5 @@
 """FA-5: the automatic validation of AI-written checks (cveFeed.templatevalidate) is new in 1.4 and spends AI calls (two a draft) and promotes drafts to checks that
-run on hosts. In 1.3.6 a draft waited for a maintainer's explicit approval and nothing ran it. So it is a line of the AI question: off until a person answers."""
+run on hosts. In 1.3.6 a draft waited for a maintainer's explicit approval and nothing ran it. It is on as shipped (migration 0224); a person can switch it off, or answer Off to the AI question."""
 import json
 
 from django.core.cache import cache
@@ -28,8 +28,16 @@ class Gate(Base):
         return AIJob.objects.filter(kind='template_validation').count()
 
 
-class OffUntilAnswered(Gate):
-    def test_an_upgraded_install_with_a_provider_and_the_question_unanswered_makes_no_ai_call(self):
+def switch_off():
+    ReviewerSettings.objects.update_or_create(pk=1, defaults={'template_validation_enabled': False})
+
+
+class SwitchedOff(Gate):
+    def setUp(self):
+        super().setUp()
+        switch_off()
+
+    def test_a_switched_off_install_makes_no_ai_call(self):
         self.assertFalse(ReviewerSettings.current().template_validation_enabled)
         out = self.run_validator()
         self.assertEqual(self.jobs(), 0)
@@ -53,11 +61,11 @@ class OffUntilAnswered(Gate):
         GeneratedTemplate.objects.filter(pk=self.draft.pk).update(validation_started_at=timezone.now() - timezone.timedelta(days=1))
         self.assertIsNone(templatevalidate.problem())
 
-    def test_recommend_only_does_not_start_it_and_act_does(self):  # FB-11: a check that passes runs on hosts, so only "Act on safe steps" switches it on
+    def test_recommend_only_starts_it(self):
         post(self.c, {'key': 'ai_validation', 'answer': 'recommend'})
-        self.assertFalse(ReviewerSettings.current().template_validation_enabled)
+        self.assertTrue(ReviewerSettings.current().template_validation_enabled)
         self.run_validator()
-        self.assertEqual(self.jobs(), 0)
+        self.assertEqual(self.jobs(), 1)
 
     def test_answering_on_starts_it(self):
         out = post(self.c, {'key': 'ai_validation', 'answer': 'act'})
@@ -80,6 +88,11 @@ class OffUntilAnswered(Gate):
 
 
 class Setting(Gate):
+    def test_it_is_on_as_shipped(self):
+        self.assertTrue(ReviewerSettings.current().template_validation_enabled)
+        self.run_validator()
+        self.assertEqual(self.jobs(), 1)
+
     def test_a_person_sets_it_in_settings_and_an_agent_cannot_turn_it_on(self):
         from cveFeed import settings_api
         from django.test import RequestFactory
@@ -87,6 +100,7 @@ class Setting(Gate):
             request = RequestFactory().generic('PUT', '/x', json.dumps(body), content_type='application/json')
             request.user, request.via_agent = self.admin, agent
             return settings_api.reviewer_put(request)
+        switch_off()
         with self.assertRaises(settings_api.SettingsError) as raised:
             put({'template_validation_enabled': True}, True)
         self.assertEqual(raised.exception.status, 403)
@@ -97,7 +111,7 @@ class Setting(Gate):
 
 class ReaskLine(Gate):
     def test_the_re_ask_changes_only_this_line(self):
-        ReviewerSettings.objects.create(enabled=True, auto_close=False, host_review_enabled=True, updated_by=self.admin)
+        ReviewerSettings.objects.create(enabled=True, auto_close=False, host_review_enabled=True, template_validation_enabled=False, updated_by=self.admin)
         SetupAnswer.objects.create(key='ai_validation', answer='recommend', answered_by=self.admin, version=2)  # answered with the host review line
         q = self.question('ai_validation')
         self.assertEqual((q['state'], q['new_lines']), ('pending', ['AI-written checks']))

@@ -127,7 +127,7 @@ function reviewerPanel(r, markDirty) {
   const daily = text(r.review_daily_max, { type: "number", min: "0", max: "20000" });
   const hours = text((r.ops_hours || []).join(", "), { placeholder: (r.default_ops_hours || []).join(", ") });
   // the AI host review (docs/AI-REVIEWER.md "Host review"): off until a person turns it on here, because every review is a billed AI call
-  // AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes runs on hosts; off until a person turns it on
+  // AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes runs on hosts; on unless a person turns it off
   const tmplOn = check("Validate AI-written checks automatically (two AI calls per draft; a check that passes then runs on hosts)", r.template_validation_enabled);
   const hostOn = check("Review whole hosts with the AI (one AI call per changed host)", r.host_review_enabled);
   const hostClose = check("Let the host review close false positives by itself (off: a person closes them, with one click on the host page)", r.host_review_auto_close);

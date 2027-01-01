@@ -233,6 +233,7 @@ class CheckTests(DecisionBase):
 
     def setUp(self):
         super().setUp()
+        ReviewerSettings.objects.update_or_create(pk=1, defaults={'template_validation_enabled': False})  # these are about the switch turned off
         self.host('hidden.example.com', '', '192.0.2.20')
         self.cve = self.new(8301, kev=True)
         cd.arrived([self.cve.pk])

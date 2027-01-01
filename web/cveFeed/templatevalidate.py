@@ -58,7 +58,7 @@ CRITIQUE_SYSTEM_BODY = (
 
 
 def enabled():
-    """Whether the automatic validation may run (``ReviewerSettings.template_validation_enabled``): off until a person switches it on in Settings or answers the AI
+    """Whether the automatic validation may run (``ReviewerSettings.template_validation_enabled``): on unless a person switched it off in Settings or answered Off to the AI
     question. Off, no draft is looked at, asked about or expired (it waits, as in 1.3.6), and no AI call is spent. Checks already validated keep working."""
     from cveFeed import reviewer
     return bool(reviewer.settings_row().template_validation_enabled)

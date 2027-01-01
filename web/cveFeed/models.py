@@ -3096,9 +3096,9 @@ class ReviewerSettings(models.Model):
     host_review_auto_close = models.BooleanField(default=True, db_default=True)  # a host review's high-confidence false positive closes the finding through close_gate (0200)
     host_review_daily_max = models.PositiveIntegerField(default=100, db_default=100)  # hosts reviewed a day, for the whole install
     host_review_auto_per_project_day = models.PositiveIntegerField(default=50, db_default=50)  # next steps a project's reviews start by themselves a day
-    # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft
-    # waited for a maintainer and nothing ran it, so this is OFF until a person switches it on in Settings or answers the AI question (FA-5)
-    template_validation_enabled = models.BooleanField(default=False, db_default=False)
+    # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. ON since
+    # migration 0224: without it a new CVE waits unanswered. A person can switch it off in Settings; an agent may switch it off but not back on
+    template_validation_enabled = models.BooleanField(default=True, db_default=True)
     # the server's optional review policy (issue 1159, cvengine.ai_prompts.with_policies): plain text appended to the finding-judging prompts; empty = none
     review_policy = models.TextField(blank=True, default="", db_default="")
     updated_at = models.DateTimeField(auto_now=True)
