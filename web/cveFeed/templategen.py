@@ -1307,6 +1307,16 @@ def _repair_room():
     return _written_since(day) + asked + repairs < generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
 
 
+def _then_plain_read(gate):
+    """The last step of the gate: a text nobody judged sends one plain page and nothing else (``cveFeed.request_rule``)."""
+    def judged(text, cve_id):
+        from cveFeed import request_rule
+        return gate(text, cve_id) or request_rule.problem(text)
+    judged.__doc__ = gate.__doc__
+    return judged
+
+
+@_then_plain_read
 def gate_problem(text, cve_id):
     """Why a draft fails the deterministic gate, or '': the static check, then the allowlist a Sentinel applies to every check it runs
     (``cveFeed.check_allowlist``, the same rules), then the own-target rule the validator applies later (``validation.own_target_problem``: a

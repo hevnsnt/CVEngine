@@ -79,7 +79,7 @@ info:
 http:
   - method: GET
     path:
-      - "{{BaseURL}}/rewrite-check/marker.txt"
+      - "{{BaseURL}}/modules-check/marker.txt"
     matchers-condition: and
     matchers:
       - type: word

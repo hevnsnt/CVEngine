@@ -160,7 +160,11 @@ def expire_stale(now=None):
 
 def promote(tmpl, job, now=None):
     """Every gate passed: write the file, record the fixture evidence, mark the row valid."""
+    from cveFeed import request_rule
     now = now or timezone.now()
+    waits = request_rule.problem(tmpl.yaml)  # no answer of an AI replaces the judgment of a text that sends more than a plain page
+    if waits:
+        return reject(tmpl, waits)
     ok, why = templategen.static_check(tmpl.yaml, expected_cve_id=tmpl.cve_entry.cve_id)
     if not ok:
         return reject(tmpl, f'static check: {why}')
@@ -251,8 +255,12 @@ def _ask(tmpl, phase, now):
 
 def step(tmpl, now=None):
     """Advance one draft by one gate. Returns 'valid', 'invalid', 'asked', 'waiting', 'retry' or 'busy'."""
+    from cveFeed import request_rule
     from cveFeed.models import AIJob
     now = now or timezone.now()
+    waits = templategen.static_check(tmpl.yaml, expected_cve_id=tmpl.cve_entry.cve_id)[0] and request_rule.problem(tmpl.yaml)
+    if waits:  # before a Sentinel or the AI is asked anything about it, at whatever gate the draft stands
+        return reject(tmpl, waits)
     stage = tmpl.validation_stage
     if stage.startswith('waiting:'):
         if AIJob.objects.filter(kind=KIND, dedupe__startswith=f'tmplval:{tmpl.pk}:', status__in=AIJob.OPEN).exists():
