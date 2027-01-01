@@ -158,6 +158,7 @@ ALLOWED = {
         'cveFeed/internal_scan.py',
         'cveFeed/js_libraries.py',  # 1.3.3 JS library evidence (develop): a docstring naming evidence sources, runs nothing
         'cveFeed/kept_findings.py',  # finding sources stored in the database, runs nothing
+        'cveFeed/cve_fixed.py',  # a finding source stored in the database, runs nothing
         'cveFeed/ledger.py',
         'cveFeed/management/commands/backfill_panel_versions.py',  # re-reads stored panel template findings for the version they extracted, runs nothing
         'cveFeed/management/commands/backfill_secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
@@ -258,6 +259,7 @@ ALLOWED = {
         'cveFeed/finding_lifecycle.py',  # finding source and template id prefix stored in the database, runs nothing
         'cveFeed/host_context.py',  # reads the stored probe name, runs nothing
         'cveFeed/kept_findings.py',  # finding source and probe name stored in the database, runs nothing
+        'cveFeed/migrations/0222_findings_already_off_the_page.py',  # a finding source and a ledger service stored in the database, runs nothing
         'cveFeed/ledger.py',  # ledger kind names (freshness windows) are data values, runs nothing
         'cveFeed/management/commands/close_fixed_findings.py',  # reads stored probe rows by source, runs nothing
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool
