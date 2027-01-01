@@ -14,14 +14,14 @@ To roll back, check out the previous commit and start it. It still uses the unto
 
 This server asks for a Sentinel that can leave the risky checks out (contract 16, `safe_tools`). The Sentinel pinned now cannot (contract 15). Released with that pin, a default install would get no WPScan, SSH, OpenVAS or UDP work, and its built-in scanner would still probe industrial ports. So the order is:
 
-1. In cvENGINE-sentinel, merge pull request 167. It contains pull requests 165 and 166: close both. Rebuild any test Sentinel that was built from 166 alone. It says contract 16 and does not have the switches. Rebuild one that was built from 167 before commit f59f5f331138 too. It says that it has the switches, and still sends requests to TCP 4911 and 9600 and to UDP 3671, 9600, 44818 and 47808.
+1. In cvENGINE-sentinel, merge pull request 167. It contains pull requests 165 and 166: close both. Rebuild any test Sentinel that was built from 166 alone. It says contract 16 and does not have the switches. Rebuild one that was built from 167 before commit 3c16484 too. It says that it has the switches, but an early one still sends requests to ports of industrial controllers, and every one still runs OpenVAS tests that attack. This server gives such a build no OpenVAS work, because it does not say `openvas_reads_only`. The other work it does get, so do not rely on that.
 2. Release the Sentinel from that commit. Its publish workflow pushes the image `ghcr.io/hevnsnt/cvengine-sentinel` with the tag `sha-` and the first 12 characters of the commit.
 3. In this repository, run `python3 scripts/scanner_lock.py bump --commit <that commit> --contract 16`. It writes the pin in its three places, which must always agree:
    - `scanner.lock.json`: the commit, version, contract and image digest under `floor`.
    - `docker-compose.yml`: the image digest of the `scanner` service.
    - `web/requirements.txt`: the commit of `cvengine-scanner`.
 4. Read the tool versions of that Sentinel again and move `SENTINEL_PINS_COMMIT` in `web/cveFeed/software.py`. A test holds it equal to the pin.
-5. Run the release gate: the tests in `tests.test_rt5_tools` with `CVENGINE_RELEASE_CHECKS=1`. Without that variable the test of the pin is skipped, and says so. It must pass before anything goes to staging.
+5. Run the release gate. It reads the scanner library that is installed, not the file, so build the image with the new `web/requirements.txt` first: `docker compose build migrate`. Then, on a development stack that is running: `docker compose run --rm --no-deps -e CVENGINE_RELEASE_CHECKS=1 migrate python3 manage.py test tests.test_rt5_tools`. Without that variable the test of the pin is skipped, and says so. It must pass before anything goes to staging. If it says that the library is too old although the pin is right, the image was not built again.
 6. Stage and release the server.
 7. On each install, update your own Sentinels first, then the server (see below). The built-in scanner is updated with the server.
 
@@ -34,7 +34,7 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 - **Each host is scanned at most once in 24 hours** by the automatic scanners, and only when something is due. An idle scanner is normal. Rescan, Validate now and Retest always run. A saved pacing setting under 24 hours counts as 24.
 - **The AI asks less.** It writes detection records and preconditions only for CVEs that a host here matches (for preconditions, an open match) or, for records, that are known exploited. The others keep the record the rules wrote. **Write now** in **Settings, AI model** still goes through all of them. Your limits do not change, but the last fifth of each daily limit on triage questions, check plans, finding reviews and check drafts is kept for undecided known exploited matches and critical ones with a public exploit.
 
-**The migrations do not hold up a running server.** `cveFeed` 0217 to 0221, `agentapi` 0028 and `startScan` 0039 add tables, columns and two indexes, and rewrite no row. `cveFeed` 0222 only adds a mark to old findings, in one statement. Each of those that needs a table for itself asks for 2 seconds at a time and lets the waiting queries through in between, for about 15 minutes. If a query runs longer than that, `migrate` stops with "canceling statement due to lock timeout" and that migration has changed nothing: end the query or wait, then run the update again. The two indexes are built without blocking writes, and wait for transactions that were open before them.
+**The migrations do not hold up a running server.** `cveFeed` 0217 to 0221, `agentapi` 0028, and `startScan` 0039 and 0040 add tables, columns and two indexes, and rewrite no row. `cveFeed` 0222 marks old findings that no page shows any more as "not seen again", in one statement. Each of those that needs a table for itself asks for 2 seconds at a time and lets the waiting queries through in between, for about 15 minutes. If a query runs longer than that, `migrate` stops with "canceling statement due to lock timeout" and that migration has changed nothing: end the query or wait, then run the update again. The two indexes are built without blocking writes, and wait for transactions that were open before them.
 
 **Update steps that end their worker are given up.** A step that was started three times and never came back, usually for lack of memory, no longer holds up the ones after it. The activity log names it and the command to run by hand.
 
@@ -44,12 +44,20 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 2. Take a backup: `make db-backup`.
 3. In the installation folder: `git fetch --tags` and `git checkout v1.5.6.1`. Then build and start it with the Compose files of this installation:
    - A plain installation: `make up`.
-   - An installation with a Compose overlay of its own (the hosted setup, a server behind a host proxy): never `make up`, which reads `docker-compose.yml` only. Use `env -i PATH="$PATH" HOME="$HOME" docker compose -p cvengine --env-file .env.vps -f docker-compose.yml -f docker-compose.vps.yml up -d --build`, with the `-p`, `--env-file` and `-f` options your installation uses.
+   - An installation with a Compose overlay of its own (the hosted setup, a server behind a host proxy): never `make up`, which reads `docker-compose.yml` only. Use `env -i PATH="$PATH" HOME="$HOME" docker compose -p cvengine --env-file .env.vps -f docker-compose.yml -f docker-compose.vps.yml up -d --build`, with the `-p`, `--env-file` and `-f` options your installation uses. The two names with `vps` are examples and are not in the repository. Yours are in `.env`: `CVENGINE_COMPOSE_FILES` (the files, separated by commas: one `-f` for each, in that order), `CVENGINE_COMPOSE_ENV_FILE` and `CVENGINE_COMPOSE_PROJECT`. If they are not set there, `docker compose ls` shows the project and its files.
 
    The built-in scanner goes back to its older image with it. Your own Sentinels can stay on the newer version.
 4. Look at **Administration, System status**: the version, the scanner and the queues.
 
-Only a server that ran a test build of this version from before January 2027 has the older, stricter links. There, before step 3 and with the new version still running, undo two sets of migrations, as the owner of the database: `docker compose run --rm --no-deps migrate python3 manage.py migrate cveFeed 0216`, then the same with `migrate agentapi 0027`. An installation with an overlay adds the same `-p`, `--env-file` and `-f` options as in step 3, before `run`. That deletes the AI cost per project and the record of what was scanned today, nothing else.
+Only a server that ran a test build of this version from before January 2027 has the older, stricter links. There, undo two sets of migrations before step 3, while the new version is still checked out. Stop the application first, because its pages and workers use the columns that go: `docker compose stop web celery celery-beat` (the database keeps running). Then, as the owner of the database: `docker compose run --rm --no-deps migrate python3 manage.py migrate cveFeed 0216`, and the same with `migrate agentapi 0027`. An installation with an overlay adds the same `-p`, `--env-file` and `-f` options as in step 3, before `stop` and before `run`. Go on with step 3, which starts the application again. This deletes what those migrations added:
+
+- the AI cost per project;
+- the record of what was scanned today, so a host can be scanned a second time that day;
+- the address each proof and each version read was made on;
+- the AI's answers on which conditions a CVE needs, which are asked again after the next update;
+- the marks on old findings that were "not seen again". The next update sets them again.
+
+No finding, host or setting is deleted.
 
 After a rollback, rows of the new tables can name a project or a task that is gone. The older release does not read them. When you update again, the weekly maintenance removes them (`prune_left_behind`).
 
@@ -75,11 +83,15 @@ The older release does not know the state `unproven`, so the ports set aside sta
 - `CVENGINE_BBOT_FOLDER_GUESSES`: guessed folders such as `/cron` and `/update` in the weekly deep discovery.
 - `CVENGINE_NMAP_INDUSTRIAL_SCRIPTS`: service probes, scripts and templates on ten TCP ports of industrial controllers (102, 502, 1911, 1962, 2404, 4911, 5094, 9600, 20000 and 44818), and the UDP ports 3671 (KNX), 9600 (Omron FINS), 44818 (EtherNet/IP) and 47808 (BACnet). An open TCP port is still reported. The UDP ports are not looked at. TCP 9600 is an ordinary web port on some hosts: a web page there is listed as an open port, with no product or version, and is not tested.
 - `CVENGINE_SNMP_PUBLIC`: SNMP with the community `public`, and the default community names OpenVAS tries.
-- `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords, and its tests that sign in, write or can crash a service.
+- `CVENGINE_OPENVAS_LOGINS_AND_WRITES`: OpenVAS default passwords, and every OpenVAS test that can attack, sign in, write or crash a service. **A finding such a test made has to be closed by a person once it is fixed**, because nothing tests it again while the switch is off.
 - `CVENGINE_MYSQL_EMPTY_ROOT`: the database check's sign-in to MySQL and MariaDB as `root` with an empty password.
 - `CVENGINE_TEMPLATE_LOGINS`: 71 nuclei templates that sign in with a vendor's password, a built-in account or a made-up name, or that are let in with a default key.
 
-Findings these checks proved stay open and stay on the host page, with the day they were proven. **WPScan, SSH, OpenVAS and UDP work waits until a Sentinel knows contract 16 and says that it can leave these parts out**, because an older one cannot. This includes the built-in scanner, which comes with the update. An older Sentinel keeps probing industrial ports until it is updated.
+Findings these checks proved stay open and stay on the host page, with the day they were proven.
+
+**A fixed scanner finding can stay on its host for one or two weeks.** A nuclei finding leaves its host when the check ran again in full and did not report it. Most checks run in the weekly pass, so that takes up to a week. It takes a second weekly pass when it is not certain that the host answered every request, and always with a Sentinel older than contract 16, which cannot say so. Until then the finding says "not seen again on" with the day, in the lists, on the host page, in Situations, in the email and in the API. Two kinds stay until a person closes them or their port is gone: a finding of a check that is held or switched off, and one that needs the target to call back while callbacks are off. A finding of a single CVE's check also leaves when its service states a version outside the range of the CVE. A rescan asks sooner.
+
+**WPScan, SSH, OpenVAS and UDP work waits until a Sentinel knows contract 16 and says that it can leave these parts out**, because an older one cannot. This includes the built-in scanner, which comes with the update. An older Sentinel keeps probing industrial ports until it is updated.
 
 **Update the Sentinels first, then the server.** The new version reads need a Sentinel that says which port answered (`own_port`). The older server accepts results from the new Sentinel. The new Sentinel leaves the risky parts out whatever the older server asks, and tells it so in a way that closes nothing: it does not report that no SSH bypass was found, and it reports each OpenVAS scan as partial. Until the server is updated, that has a cost. A fixed SSH bypass or OpenVAS finding stays open, the older server shows OpenVAS scans as stopped early, and it still asks for node2shell, the discovery modules above and the version of single industrial ports, which run. If you update the server first, it stores no version it cannot place:
 
