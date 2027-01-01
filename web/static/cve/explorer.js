@@ -3,6 +3,7 @@
 // page) and the open CVE (?id=), so a link shows the same thing. DOM is built with textContent only.
 import { apiErrorText } from "/staticfiles/cve/api-error.js";
 import { emptyState, el } from "/staticfiles/cve/ui.js";
+import { decisionView } from "/staticfiles/cve/cve-decision.js";
 import { fmtDay } from "/staticfiles/cve/prefs.js";
 import { cveHref, hostHref } from "/staticfiles/cve/links.js";
 import {
@@ -219,6 +220,7 @@ function detailView(d) {
     affected.append(li);
   });
   box.append(section("Affected", d.affected.length ? affected : el("p", "note", "The record names no affected product yet.")));
+  if (d.decisions && d.decisions.length) box.append(section("What cvENGINE decided", ...d.decisions.map((x) => decisionView(x, d.decisions.length > 1 ? x.project_name : ""))));
   if (d.coverage) box.append(coverageView(d.coverage));
   const hosts = el("ul", "cvx-hosts");
   d.hosts.forEach((h) => {

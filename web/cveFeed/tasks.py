@@ -209,8 +209,20 @@ def _follow_signal_changes(changes):
         notify.cves_turned_hot(turned_hot)
         if turned_hot:
             chase_cves.delay(turned_hot)
+            _decide(turned_hot, 'exploit')
     except Exception:  # noqa: BLE001 - the CVEs are stored; scores catch up at the daily pass
         logger.exception('could not follow up %d CVEs whose signals changed', len(moved))
+
+
+def _decide(cve_pks, trigger='published'):
+    """Open the decision of CVEs that just arrived, or joined a known exploited list, and have it made now (``cveFeed.cve_decision``), whatever auto-fire
+    says. Called after their matching was queued, which the same queue runs first. Never raises: the five-minute run finds what this could not hand over."""
+    from cveFeed import cve_decision
+    try:
+        if cve_pks and cve_decision.arrived(cve_pks, trigger):
+            decide_new_cves.delay()
+    except Exception:  # noqa: BLE001
+        logger.exception('could not open the decisions of %d CVE(s)', len(cve_pks))
 
 
 def _known_in_batches(summaries, size=100):
@@ -320,6 +332,7 @@ def _sync_cve_now(max_new, catch_up_after, max_scan, refresh_max, changes_max):
     if new_entries:
         auto_fire_new_cves.delay([e.pk for e in new_entries if getattr(e, "pk", None)])
         correlate_new_cves.delay([e.pk for e in new_entries if getattr(e, "pk", None)])  # every tier, not only the hot ones
+        _decide([e.pk for e in new_entries if getattr(e, "pk", None)])
     if pending_recorrelation:
         correlate_refreshed_cves.delay()
     _queue_inventory_import()
@@ -818,6 +831,7 @@ def backfill_cve_now_feed(days=None, max_new=400, max_scan=6000, ids=None, techs
                      + (f"; {result['failed']} could not be read" if result['failed'] else ''), status='done')
         auto_fire_new_cves.delay([e.pk for e in created_rows if getattr(e, 'pk', None)])
         correlate_new_cves.delay([e.pk for e in created_rows if getattr(e, 'pk', None) and e.cve_id not in existed])
+        _decide([e.pk for e in created_rows if getattr(e, 'pk', None) and e.cve_id not in existed])
     _record_backfill(row, result)
     return result
 
@@ -902,9 +916,12 @@ def sync_threat_intel():
     if result.get('signals_turned_hot'):  # a CVE that joined the KEV or gained an exploit: its proven matches turned fire, paged once
         from cveFeed import notify
         chase_cves.delay(list(result['signals_turned_hot']))
+        _decide(list(result['signals_turned_hot']), 'exploit')
         notify.cves_turned_hot(result['signals_turned_hot'])
     if created:
         auto_fire_new_cves.delay([c.pk for c in created])
+        correlate_new_cves.delay([c.pk for c in created])  # the ones auto-fire leaves out: imported for their exploit probability alone
+        _decide([c.pk for c in created])
     if result.get('ranges_repaired'):  # entries whose ranges were re-derived are correlated again (cveFeed.intel.repair_ranges)
         correlate_refreshed_cves.delay()
     tiers = [c.threat_tier for c in created]
@@ -953,6 +970,39 @@ def chase_cves(cve_pks):
     except Exception as exc:  # noqa: BLE001 - the sweep and the next scan pick the CVE up all the same
         logger.exception('could not chase %d CVE(s)', len(cve_pks or ()))
         return {'error': str(exc)[:200]}
+
+
+@app.task(name='decide_new_cves', bind=False, queue='cve_feed_queue')
+def decide_new_cves():
+    """Every 5 minutes, and when CVEs arrive: decide what it takes to know whether the hosts are affected, and start it (``cveFeed.cve_decision``)."""
+    from cveFeed import cve_decision
+    from django.core.cache import cache
+    if not cache.add('cvengine:cve-decisions', 1, timeout=cve_decision.SECONDS + 120):
+        return {'skipped': 'another run is in progress'}
+    try:
+        return cve_decision.run()
+    finally:
+        cache.delete('cvengine:cve-decisions')
+
+
+@app.task(name='read_for_decisions', bind=False, queue='cve_feed_queue', time_limit=900, soft_time_limit=840)
+def read_for_decisions(subdomain_ids):
+    """Read the version of these hosts for the decisions that wait for it, on a Sentinel (``cveFeed.cve_decision.read_hosts``)."""
+    from cveFeed import cve_decision
+    return cve_decision.read_hosts(subdomain_ids or [])
+
+
+@app.task(name='sync_upstream_templates', bind=False, queue='cve_feed_queue')
+def sync_upstream_templates():
+    """Every 3 hours: which templates upstream published that the installed release lacks, and what the read-only gate says of them
+    (``cveFeed.upstream_templates``). Downloads files for known exploited and matched CVEs only, and runs none."""
+    from cveFeed import activity, feed_health, upstream_templates
+    out = upstream_templates.sync()
+    if out['status'] != 'disabled':
+        feed_health.record('upstream_templates', out['status'] == 'ok', '' if out['status'] == 'ok' else 'the upstream list could not be read')
+    if out.get('judged'):
+        activity.log('feed', f"Upstream nuclei templates: {out['judged']} read, {out['drafts']} passed the read-only gate and wait for validation", status='done')
+    return out
 
 
 RECORRELATE_BATCH = 100      # CVEs matched in one walk of the inventory
@@ -1256,6 +1306,9 @@ def template_test_for_cve(cve_pk, hosts, project_id=None, batch=None):
         cve = CVEEntry.objects.get(pk=cve_pk)
         outcome = run_cve_tests(cve, hosts, ai=ai_jobs.ai_on(), project=project_id)  # a draft, when one is needed, is written by the AI reviewer container
         logger.info("template test %s: %s on %d hosts", cve.cve_id, outcome["source"], len(hosts))
+        if outcome["results"]:
+            from cveFeed import cve_decision
+            cve_decision.checked(cve, project_id, outcome["results"])
         from cveFeed.templategen import is_confirmed
         vulnerable = [r["host"] for r in outcome["results"] if is_confirmed(r)]  # a version-class template's hit is not a confirmation
         pairs = [(cve.cve_id, host) for host in vulnerable]

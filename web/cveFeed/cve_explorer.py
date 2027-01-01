@@ -176,7 +176,15 @@ def detail(cve_id):
     return {**row(entry, len(seen)), 'title': entry.title or '', 'summary': entry.summary or '', 'description': entry.original_description or '',
             'cvss_vector': entry.cvss_vector or '', 'epss_percentile': epss.get('percentile'), 'status': entry.status or '',
             'affected': _affected(entry), 'references': _references(entry), 'host_count': len(seen), 'hosts': hosts,
-            'coverage': coverage(entry, len(seen), unknown=sum(1 for m in matches if _patch_unknown(m)))}
+            'coverage': coverage(entry, len(seen), unknown=sum(1 for m in matches if _patch_unknown(m))), 'decisions': decisions(entry)}
+
+
+def decisions(entry):
+    """What was decided about the CVE in each project the caller may read (cveFeed.cve_decision), the projects whose hosts run the product first."""
+    from cveFeed import cve_decision
+    from cveFeed.models import CVEDecision
+    rows = CVEDecision.objects.filter(cve_entry=entry).select_related('project').order_by('-hosts', 'project__name')[:MAX_HOSTS]
+    return [{'project': r.project.slug, 'project_name': r.project.name, **cve_decision.as_dict(r, reads=False)} for r in rows]
 
 
 # --- how cvENGINE checks this CVE: a visible state, never a silent zero ------------------------------------------------------------------

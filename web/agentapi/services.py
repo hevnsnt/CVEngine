@@ -4504,6 +4504,59 @@ def get_cve_path(ctx, slug, cve_id):
     return proof.cve_path(cve, project.pk)
 
 
+def get_cve_decision(ctx, slug, cve_id):
+    """The recorded decision on one CVE in one project (cveFeed.cve_decision): the outcome, the steps a to f with their evidence, the missing fact, the reads
+    that were asked, and the outcomes before it. A CVE that arrived before decisions were recorded is worked out now and not stored."""
+    from cveFeed import cve_decision
+    from cveFeed.models import CVEDecision, CVEEntry
+    project, _ = get_one_project(ctx, slug)
+    cve = CVEEntry.objects.filter(cve_id=str(cve_id).upper()).select_related('detection').first()
+    if not cve:
+        raise ApiError(404, 'CVE not found')
+    row = cve_decision.of(cve, project.pk)
+    recorded = row is not None and bool(row.outcome)
+    if not recorded:
+        row = row or CVEDecision(cve_entry=cve, project_id=project.pk, kev=bool(cve.kev), arrived_at=cve.created_at)
+        for name, value in cve_decision.evaluate(cve, project.pk).items():
+            setattr(row, name, value)
+    return {'cve_id': cve.cve_id, 'recorded': recorded, **cve_decision.as_dict(row)}
+
+
+def list_cve_decisions(ctx, slug, params):
+    """The decisions of a project, known exploited CVEs first, then the newest arrival. ``outcome``: one of cve_decision.OUTCOMES, or open. ``kev``: 1 for known
+    exploited CVEs only. ``present``: 1 leaves out the CVEs no host runs the product of. ``summary`` counts every decision of the last 30 days by outcome,
+    with the median minutes from arrival to decision."""
+    from cveFeed import cve_decision
+    from cveFeed.models import CVEDecision
+    project, _ = get_one_project(ctx, slug)
+    rows = CVEDecision.objects.filter(project_id=project.pk)
+    wanted = str(params.get('outcome') or '').strip().lower()
+    if wanted and wanted != 'open' and wanted not in cve_decision.OUTCOMES:
+        raise ApiError(400, f'outcome must be open or one of {", ".join(cve_decision.OUTCOMES)}')
+    if wanted:
+        rows = rows.filter(outcome='' if wanted == 'open' else wanted)
+    if str(params.get('kev') or '') in ('1', 'true', 'True'):
+        rows = rows.filter(kev=True)
+    if str(params.get('present') or '') in ('1', 'true', 'True'):
+        rows = rows.exclude(outcome=cve_decision.NOT_PRESENT)
+    out = paginate(rows.select_related('cve_entry').order_by('-kev', '-arrived_at', '-id'), params, lambda r: {
+        'cve_id': r.cve_entry.cve_id, 'title': r.cve_entry.title or '', 'cvss': r.cve_entry.cvss,
+        **{k: v for k, v in cve_decision.as_dict(r, reads=False).items() if k not in ('steps', 'history')}})
+    return {**out, 'summary': cve_decision.summary(project.pk)}
+
+
+def _cve_decision(m):
+    """The project's recorded decision on the CVE of a match, for the finding's page, or None when there is none. It never fails the finding."""
+    from cveFeed import cve_decision
+    try:
+        row = cve_decision.of(m.cve_entry, m.subdomain.target_domain.project_id)
+        return cve_decision.as_dict(row, reads=False) if row is not None else None
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).warning('could not read the decision of match %s', m.pk, exc_info=True)
+        return None
+
+
 def _explain(m, hint=None):
     """What the match means in plain words and how the host's owner settles it (cveFeed.match_explain), or None when it cannot be built; it
     never fails the row. ``hint`` is what the rest of the host says about its distribution (read from the host's records when not given)."""
@@ -6524,6 +6577,7 @@ def finding_detail(ctx, slug, kind, finding_id):
         'confirm': _confirm_for(kind, obj, tls_guide, title, host, text['validation_notes']),
         'explain': _explain(obj) if kind == 'match' else None,
         'proof': _proof_state(obj, whole=True) if kind == 'match' else None,  # proven (with its record), ruled out, or the one missing fact
+        'decision': _cve_decision(obj) if kind == 'match' else None,  # what it took to know whether the project's hosts are affected by this CVE
         'validation': {'status': _triage_brief(t)['validation_status'] if t else 'none', 'steps': steps, 'evidence': evidence,
                        'validated': _iso(t.validated_at) if t else None, 'next_attempt': _iso(t.next_attempt_at) if t else None,
                        'confidence_adjust': t.confidence_adjust if t else 0.0, 'automatic': _automatic_plan(kind, obj, t)},

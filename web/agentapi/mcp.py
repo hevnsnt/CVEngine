@@ -512,6 +512,15 @@ TOOLS = [
      'proves it, when, by which check, and a command to repeat it), ruled_out (with the evidence), needs_fact (might be affected: fact names the one missing fact '
      'and check what would get it) or not_from_outside (no outside check can decide it; check holds the command to run on the host). A version in range alone is never proven.',
      _schema({'project': SLUG, 'cve_id': {'type': 'string'}}, ['project', 'cve_id']), lambda c, a: svc.get_cve_path(c, a.get('project'), a.get('cve_id', '')), False),
+    ('get_cve_decision', 'What cvENGINE decided about one CVE in a project when it arrived or joined a known exploited list: outcome, summary, missing_fact, hosts, reads, '
+     'history and steps a to f with their evidence (known already, missing fact and its read, installed check, newer upstream template, check the AI can write, what to '
+     'run on the host). outcome: not_present, not_affected, affected (by version, which is no proof), read_queued, installed_check, upstream_check, check_writing, '
+     'waits_for_setting, host_only, or open. recorded false: worked out now for a CVE that arrived before decisions were kept.',
+     _schema({'project': SLUG, 'cve_id': {'type': 'string'}}, ['project', 'cve_id']), lambda c, a: svc.get_cve_decision(c, a.get('project'), a.get('cve_id', '')), False),
+    ('list_cve_decisions', 'The decisions on new and newly exploited CVEs of a project, known exploited first. outcome: one outcome or open; kev and present: 1 for known exploited '
+     'CVEs only, and for CVEs whose product a host runs. summary holds the share of each outcome and the median minutes from arrival to decision, last 30 days.',
+     _schema(_page_props({'project': SLUG, 'outcome': {'type': 'string'}, 'kev': {'type': 'integer'}, 'present': {'type': 'integer'}}), ['project']),
+     lambda c, a: svc.list_cve_decisions(c, a.get('project'), a), False),
     ('get_cve_detection', 'How to tell whether a product is affected by a CVE: the shared detection strategy, remote and local checks '
      'as read-only data (version ranges, HTTP markers, package and config checks, nuclei template). The same for every organization.',
      _schema({'cve_id': {'type': 'string'}}, ['cve_id']), lambda c, a: svc.get_cve_detection(c, a.get('cve_id', '')), False),

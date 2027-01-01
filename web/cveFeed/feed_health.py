@@ -25,10 +25,11 @@ STALE_AFTER = {
     'inventory_import': timedelta(days=3),     # every 6 hours, while there is inventory
     'distro_sync': timedelta(hours=60),        # daily
     'threat_intel': timedelta(hours=6),        # hourly
+    'upstream_templates': timedelta(hours=24),  # every 3 hours
 }
 LABELS = {'cve_now_sync': 'cve.now sync', 'cve_now_changes': 'cve.now changes', 'cve_now_key': 'cve.now API key',
           'cve_now_backfill': 'cve.now coverage walk', 'inventory_import': 'inventory CVE history', 'distro_sync': 'distribution fixes',
-          'threat_intel': 'threat intelligence'}
+          'threat_intel': 'threat intelligence', 'upstream_templates': 'upstream nuclei templates'}
 NOTE_FOR = timedelta(hours=24)  # a restart note of the change listing stays in the status this long
 INTEL_STALE = timedelta(hours=48)  # a threat-intelligence source not read for this long (its own TTL is a day at most)
 CHANGES_BEHIND = timedelta(hours=6)  # the change listing this far behind the present: CVE updates are not being applied

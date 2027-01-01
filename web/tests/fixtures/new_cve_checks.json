@@ -1,0 +1,1078 @@
+{
+ "note": "Real CVEs of the known exploited list. The records, the published texts (cut) and the upstream templates (projectdiscovery/nuclei-templates, MIT, at eefb2d55a0434c592a4227a98bc1dec1e12b384c) are public data. The answers were written by hand from those texts and stand in for the model: they show what the gates let through and what they refuse, not how often a model gets there.",
+ "cases": [
+  {
+   "cve": "CVE-2026-136716",
+   "listed": "2026-11-27",
+   "product": "Core",
+   "description": "Drupal Core contains an improper check for unusual or exceptional conditions vulnerability that allows an unauthenticated remote attacker to take over a site via the exposed Drupal installer when the site is in one of the affected unusual or incomplete installation states.",
+   "affected": [
+    {
+     "vendor": "Drupal",
+     "product": "Core",
+     "ranges": []
+    }
+   ],
+   "references": [],
+   "published": [],
+   "upstream": "CVE-2026-136716.yaml",
+   "expect": "valid",
+   "by": "upstream",
+   "answers": {
+    "fixture": {
+     "vulnerable": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<html><head><title>Choose language | Drupal</title></head><body><input name=\"form_id\" value=\"install_select_language_form\"><script src=\"/core/misc/drupalSettingsLoader.js?v=11.4.13\"></script></body></html>"
+     },
+     "not_affected": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<html><head><title>Drupal already installed</title></head><body><script src=\"/core/misc/drupalSettingsLoader.js?v=11.4.14\"></script></body></html>"
+     },
+     "basis": "The upstream check: the installer form answers."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-136858",
+   "listed": "2026-12-10",
+   "product": "TeamCity",
+   "description": "In JetBrains TeamCity before 2026.3, 2026.2.3, 2026.1.7 authentication bypass during agent registration allowed takeover of authorized build agents",
+   "affected": [
+    {
+     "vendor": "JetBrains",
+     "product": "TeamCity",
+     "ranges": [
+      {
+       "introduced": "0",
+       "fixed": "2026.3, 2026.2.3, 2026.1.7"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://www.jetbrains.com/privacy-security/issues-fixed/"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "In JetBrains TeamCity before 2026.3, 2026.2.3, 2026.1.7 authentication bypass during agent registration allowed takeover of authorized build agents"
+    },
+    {
+     "source": "reference",
+     "url": "https://www.jetbrains.com/privacy-security/issues-fixed/",
+     "text": "Fixed security issues Privacy & Security Privacy & Security Trust Center Digital Signatures Fixed Issues Security Notifications Our Commitment Fixed Issues Fixed security issues This page contains information about resolved security issues, including description, severity, assigned CVEs, and the product versions in which they were resolved. Product Fix version Select country Select country"
+    }
+   ],
+   "upstream": "CVE-2026-136858.yaml",
+   "expect": "valid",
+   "by": "upstream",
+   "answers": {
+    "fixture": {
+     "vulnerable": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<title>Log in to TeamCity</title><span class=\"vWord\">Version</span> 2026.1.6 (build 1)"
+     },
+     "not_affected": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<title>Log in to TeamCity</title><span class=\"vWord\">Version</span> 2026.1.7 (build 2)"
+     },
+     "basis": "The sign-in page states the version; fixed in 2026.1.7."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-72529",
+   "listed": "2026-08-20",
+   "product": "Server",
+   "description": "TrueConf Server contains a missing authentication for critical function vulnerability which could allow a remote unauthorized attacker with network access via port 4307/TCP to execute an arbitrary script.",
+   "affected": [
+    {
+     "vendor": "TrueConf",
+     "product": "Server",
+     "ranges": []
+    }
+   ],
+   "references": [],
+   "published": [],
+   "upstream": "CVE-2026-72529.yaml",
+   "expect": "valid",
+   "by": "upstream",
+   "answers": {
+    "fixture": {
+     "vulnerable": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<title>TrueConf Server</title><script src=\"/js/bundle-5.5.4.100.js\"></script>"
+     },
+     "not_affected": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<title>TrueConf Server</title><script src=\"/js/bundle-5.5.5.100.js\"></script>"
+     },
+     "basis": "The bundle name states the version; fixed in 5.5.5."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-72530",
+   "listed": "2026-08-20",
+   "product": "Server",
+   "description": "TrueConf Server contains a code injection vulnerability that could allow an unauthorized remote attacker with network access via port 4307/TCP to use a specially crafted script to break out of the isolated environment and execute arbitrary code on the host system.",
+   "affected": [
+    {
+     "vendor": "TrueConf",
+     "product": "Server",
+     "ranges": []
+    }
+   ],
+   "references": [],
+   "published": [],
+   "upstream": "CVE-2026-72530.yaml",
+   "expect": "valid",
+   "by": "upstream",
+   "answers": {
+    "fixture": {
+     "vulnerable": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<title>TrueConf Server</title><script src=\"/js/bundle-5.4.8.100.js\"></script>"
+     },
+     "not_affected": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<title>TrueConf Server</title><script src=\"/js/bundle-5.4.9.100.js\"></script>"
+     },
+     "basis": "The bundle name states the version; fixed in 5.4.9."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-154269",
+   "listed": "2026-12-17",
+   "product": "Core",
+   "description": "Incorrect Authorization vulnerability in Drupal Drupal core allows Forceful Browsing. This issue affects Drupal core versions: from 0.0.0 to 10.6.24, from 11.0.0 to 11.4.15, from 11.5.0 to 11.5.1, from 12.0.0 to 12.0.1.",
+   "affected": [
+    {
+     "vendor": "Drupal",
+     "product": "Drupal core",
+     "ranges": [
+      {
+       "introduced": "0.0.0",
+       "fixed": "10.6.24"
+      },
+      {
+       "introduced": "11.0.0",
+       "fixed": "11.4.15"
+      },
+      {
+       "introduced": "11.5.0",
+       "fixed": "11.5.1"
+      },
+      {
+       "introduced": "12.0.0",
+       "fixed": "12.0.1"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://www.drupal.org/sa-core-2026-020"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "Incorrect Authorization vulnerability in Drupal Drupal core allows Forceful Browsing. This issue affects Drupal core versions: from 0.0.0 to 10.6.24, from 11.0.0 to 11.4.15, from 11.5.0 to 11.5.1, from 12.0.0 to 12.0.1."
+    },
+    {
+     "source": "CVE record",
+     "url": "",
+     "text": "impact: CAPEC-87 Forceful Browsing"
+    }
+   ],
+   "upstream": "CVE-2026-154269.yaml",
+   "expect": "valid",
+   "by": "written",
+   "answers": {
+    "template": "id: cve-2026-154269\ninfo:\n  name: Drupal core JSON:API access bypass, by version\n  author: cvengine-ai\n  severity: high\n  description: Reads the Drupal core version the installer page names\n  reference: [\"https://nvd.nist.gov/vuln/detail/CVE-2026-154269\"]\n  tags: cve-2026-154269\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/core/install.php\"]\n    matchers-condition: and\n    matchers:\n      - type: status\n        status: [200]\n      - type: dsl\n        condition: or\n        dsl:\n          - \"compare_versions(version, '>= 8.0.0', '< 10.6.24')\"\n          - \"compare_versions(version, '>= 11.0.0', '< 11.4.15')\"\n          - \"compare_versions(version, '>= 11.5.0', '< 11.5.1')\"\n          - \"compare_versions(version, '>= 12.0.0', '< 12.0.1')\"\n    extractors:\n      - type: regex\n        name: version\n        part: body\n        group: 1\n        internal: true\n        regex: ['drupalSettingsLoader\\.js\\?v=([0-9]+\\.[0-9]+\\.[0-9]+)']\n",
+    "fixture": {
+     "vulnerable": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<html><head><title>Drupal already installed</title></head><body><script src=\"/core/misc/drupalSettingsLoader.js?v=10.6.23\"></script></body></html>"
+     },
+     "not_affected": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "text/html"
+      },
+      "body": "<html><head><title>Drupal already installed</title></head><body><script src=\"/core/misc/drupalSettingsLoader.js?v=10.6.24\"></script></body></html>"
+     },
+     "basis": "The upstream check reads drupalSettingsLoader.js?v= and compares it with the fixed releases 10.6.24, 11.4.15, 11.5.1 and 12.0.1."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-86934",
+   "listed": "2026-12-16",
+   "product": "FileMaker Server",
+   "description": "An authorization bypass vulnerability in the FileMaker Server Web Publishing Engine allowed requests containing an extended privilege header to bypass the disabled Custom Web Publishing with XML setting and access the XML Web Publishing interface. This vulnerability is addressed in FileMaker Server version 26.0.3.",
+   "affected": [
+    {
+     "vendor": "Claris",
+     "product": "FileMaker Server",
+     "ranges": [
+      {
+       "introduced": "0",
+       "fixed": "26.0.3"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://support.claris.com/s/answerview?anum=000049217&language=en_US"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "An authorization bypass vulnerability in the FileMaker Server Web Publishing Engine allowed requests containing an extended privilege header to bypass the disabled Custom Web Publishing with XML setting and access the XML Web Publishing interface. This vulnerability is addressed in FileMaker Server version 26.0.3."
+    }
+   ],
+   "upstream": "CVE-2026-86934.yaml",
+   "expect": "valid",
+   "by": "written",
+   "answers": {
+    "template": "id: cve-2026-86934\ninfo:\n  name: FileMaker Server XML publishing bypass\n  author: cvengine-ai\n  severity: critical\n  description: Compares the answer for a public DTD with and without the header\n  reference: [\"https://nvd.nist.gov/vuln/detail/CVE-2026-86934\"]\n  tags: cve-2026-86934\nhttp:\n  - raw:\n      - |\n        GET /fmi/xml/fmresultset.dtd HTTP/1.1\n        Host: {{Hostname}}\n      - |\n        GET /fmi/xml/fmresultset.dtd HTTP/1.1\n        Host: {{Hostname}}\n        X-FMI-PE-ExtendedPrivilege: 1\n    matchers:\n      - type: dsl\n        condition: and\n        dsl:\n          - \"status_code_1 == 403 && contains(body_1, 'FileMaker Server has encountered an error')\"\n          - \"status_code_2 == 200 && contains(body_2, '<!ELEMENT fmresultset')\"\n",
+    "fixture": {
+     "vulnerable": {
+      "responses": [
+       {
+        "status": 403,
+        "headers": {
+         "Content-Type": "text/html"
+        },
+        "body": "<html><body>FileMaker Server has encountered an error. http.403</body></html>"
+       },
+       {
+        "status": 200,
+        "headers": {
+         "Content-Type": "application/xml-dtd"
+        },
+        "body": "<!-- http://www.filemaker.com/xml/fmresultset --><!ELEMENT fmresultset (error, product, datasource)>"
+       }
+      ]
+     },
+     "not_affected": {
+      "responses": [
+       {
+        "status": 403,
+        "headers": {
+         "Content-Type": "text/html"
+        },
+        "body": "<html><body>FileMaker Server has encountered an error. http.403</body></html>"
+       },
+       {
+        "status": 403,
+        "headers": {
+         "Content-Type": "text/html"
+        },
+        "body": "<html><body>FileMaker Server has encountered an error. http.403</body></html>"
+       }
+      ]
+     },
+     "basis": "The upstream check: 403 without the header, 200 and the DTD with it, before 26.0.3."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-140097",
+   "listed": "2026-12-11",
+   "product": "Vite",
+   "description": "Vite is a frontend tooling framework for JavaScript. From 4.0.0 until 6.4.6, 7.3.8, 8.1.7, 8.2.5, and 8.3.7 in Vite, and prior to 1.5.1 in vite-plus, a network-exposed development server embeds request-derived module identifiers from the __vite-browser-external:<suffix> and __vite-optional-peer-dep:<suffix> virtual modules into trusted generated JavaScript without escaping. A remote unauthenticated attacker can inject an import that adds an outside file to the server.fs module allow list and can reach server-side evaluation through new Worker or import.meta.glob processing, allowing disclosure of local files and arbitrary code execution in the development-server process. This issue is fixed in Vite 6.4.6, 7.3.8, 8.1.7, 8.2.5, and 8.3.7, and in vite-plus 1.5.1.",
+   "affected": [
+    {
+     "vendor": "vitejs",
+     "product": "vite",
+     "ranges": [
+      {
+       "introduced": ">= 4.0.0, < 6.4.6"
+      },
+      {
+       "introduced": ">= 7.0.0, < 7.3.8"
+      },
+      {
+       "introduced": ">= 8.0.0, < 8.1.7"
+      },
+      {
+       "introduced": ">= 8.2.0, < 8.2.5"
+      },
+      {
+       "introduced": ">= 8.3.0, < 8.3.7"
+      }
+     ]
+    },
+    {
+     "vendor": "vitejs",
+     "product": "vite-plus",
+     "ranges": [
+      {
+       "introduced": "< 1.5.1"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://github.com/vitejs/vite/security/advisories/GHSA-p4f5-76q4-ffq7",
+    "https://github.com/vitejs/vite/pull/24043",
+    "https://github.com/vitejs/vite/pull/24044",
+    "https://github.com/vitejs/vite/commit/4b4291018a34d1591a6a18ab5c406d5b6a7a4ea1"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "### Summary By sending an HTTP request to the dev server, a arbitrary code execution was possible. ### Impact Only apps that match the following condition are affected: - explicitly exposes the Vite dev server to the network (using `--host` or [`server.host` config option](https://vitejs.dev/config/server-options.html#server-host)) ### Details Vite's resolver plugin has `__vite-browser-external:<suffix>` virtual module and `__vite-optional-peer-dep:<suffix>` virtual module. These modules embedded the module ID, which is derived from the URL, without escaping. The `<suffix>` can be any value, so any code was able to be injected in those modules. Since Vite trusts the module code, there was tw"
+    },
+    {
+     "source": "fixing change",
+     "url": "",
+     "text": "diff --git a/package.json b/package.json --- a/package.json +++ b/package.json diff --git a/packages/vite/src/node/__tests__/plugins/resolve.spec.ts b/packages/vite/src/node/__tests__/plugins/resolve.spec.ts --- /dev/null +++ b/packages/vite/src/node/__tests__/plugins/resolve.spec.ts +import { createServer } from '../../server' +import { browserExternalId, optionalPeerDepId } from '../../plugins/resolve' + `Module \"${browserModule}\" has been externalized for browser compatibility. Cannot access \"${browserModule}.test\" in client code. See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`, diff --git a/packages/vite/src/node/optimizer/"
+    }
+   ],
+   "upstream": "CVE-2026-140097.yaml",
+   "expect": "valid",
+   "by": "written",
+   "answers": {
+    "template": "id: cve-2026-140097\ninfo:\n  name: Vite dev server unescaped module id\n  author: cvengine-ai\n  severity: critical\n  description: Asks for a virtual module whose name holds one backtick and looks whether it comes back escaped\n  reference: [\"https://nvd.nist.gov/vuln/detail/CVE-2026-140097\"]\n  tags: cve-2026-140097\nhttp:\n  - raw:\n      - |\n        GET /@vite/client HTTP/1.1\n        Host: {{Hostname}}\n      - |\n        GET /@id/__vite-browser-external:cvengine%60check HTTP/1.1\n        Host: {{Hostname}}\n    matchers:\n      - type: dsl\n        condition: and\n        dsl:\n          - \"status_code_1 == 200 && contains(body_1, 'vite:ws:connect')\"\n          - \"status_code_2 == 200 && contains(body_2, 'cvengine`check') && contains(body_2, 'externalized for browser compatibility')\"\n",
+    "fixture": {
+     "vulnerable": {
+      "responses": [
+       {
+        "status": 200,
+        "headers": {
+         "Content-Type": "text/javascript"
+        },
+        "body": "const hot = \"vite:ws:connect\";"
+       },
+       {
+        "status": 200,
+        "headers": {
+         "Content-Type": "text/javascript"
+        },
+        "body": "throw new Error(`Module \"cvengine`check\" has been externalized for browser compatibility.`)"
+       }
+      ]
+     },
+     "not_affected": {
+      "responses": [
+       {
+        "status": 200,
+        "headers": {
+         "Content-Type": "text/javascript"
+        },
+        "body": "const hot = \"vite:ws:connect\";"
+       },
+       {
+        "status": 200,
+        "headers": {
+         "Content-Type": "text/javascript"
+        },
+        "body": "throw new Error(`Module \"cvengine\\`check\" has been externalized for browser compatibility.`)"
+       }
+      ]
+     },
+     "basis": "The advisory: the modules embedded the module id without escaping. The fixing change escapes it."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2024-37152",
+   "listed": "2026-12-16",
+   "product": "Argo CD",
+   "description": "Argo CD is a declarative, GitOps continuous delivery tool for Kubernetes. The vulnerability allows unauthorized access to the sensitive settings exposed by  /api/v1/settings endpoint without authentication. All sensitive settings are hidden except passwordPattern. This vulnerability is fixed in 2.11.3, 2.10.12, and 2.9.17.",
+   "affected": [
+    {
+     "vendor": "argoproj",
+     "product": "argo-cd",
+     "ranges": [
+      {
+       "introduced": ">= 2.9.3, < 2.9.17"
+      },
+      {
+       "introduced": ">= 2.10.0, < 2.10.12"
+      },
+      {
+       "introduced": ">= 2.11.0, < 2.11.3"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://github.com/argoproj/argo-cd/security/advisories/GHSA-87p9-x75h-p4j2",
+    "https://github.com/argoproj/argo-cd/commit/256d90178b11b04bc8174d08d7b663a2a7b1771b"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "# Summary The CVE allows unauthorized access to the sensitive settings exposed by /api/v1/settings endpoint without authentication. # Details ## **Unauthenticated Access:** ### Endpoint: /api/v1/settings Description: This endpoint is accessible without any form of authentication as expected. All sensitive settings are hidden except `passwordPattern`. Patches A patch for this vulnerability has been released in the following Argo CD versions: v2.11.3 v2.10.12 v2.9.17 # Impact ## Unauthenticated Access: * Type: Unauthorized Information Disclosure. * Affected Parties: All users and administrators of the Argo CD instance. * Potential Risks: Exposure of sensitive configuration data, including but "
+    },
+    {
+     "source": "fixing change",
+     "url": "",
+     "text": "diff --git a/server/settings/settings.go b/server/settings/settings.go --- a/server/settings/settings.go +++ b/server/settings/settings.go @@ -109,7 +109,6 @@ func (s *Server) Get(ctx context.Context, q *settingspkg.SettingsQuery) (*settin - PasswordPattern: argoCDSettings.PasswordPattern, @@ -122,6 +121,9 @@ func (s *Server) Get(ctx context.Context, q *settingspkg.SettingsQuery) (*settin + if sessionmgr.LoggedIn(ctx) { + set.PasswordPattern = argoCDSettings.PasswordPattern + }"
+    }
+   ],
+   "expect": "valid",
+   "by": "written",
+   "answers": {
+    "template": "id: cve-2024-37152\ninfo:\n  name: Argo CD settings readable without sign-in\n  author: cvengine-ai\n  severity: medium\n  description: Looks for the password pattern in the public settings answer\n  reference: [\"https://nvd.nist.gov/vuln/detail/CVE-2024-37152\"]\n  tags: cve-2024-37152\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}/api/v1/settings\"]\n    matchers-condition: and\n    matchers:\n      - type: status\n        status: [200]\n      - type: word\n        part: body\n        condition: and\n        words: ['\"appLabelKey\":', '\"passwordPattern\":']\n",
+    "fixture": {
+     "vulnerable": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "application/json"
+      },
+      "body": "{\"appLabelKey\":\"app.kubernetes.io/instance\",\"passwordPattern\":\"^.{8,32}$\"}"
+     },
+     "not_affected": {
+      "status": 200,
+      "headers": {
+       "Content-Type": "application/json"
+      },
+      "body": "{\"appLabelKey\":\"app.kubernetes.io/instance\"}"
+     },
+     "basis": "The fixing change sets PasswordPattern only when sessionmgr.LoggedIn(ctx)."
+    }
+   }
+  },
+  {
+   "cve": "CVE-2026-125615",
+   "listed": "2026-12-23",
+   "product": "Movable Type",
+   "description": "Movable Type and PowerCMS contain an OS command injection vulnerability. If a remote unauthenticated attacker sends a specially crafted request to mt-wizard.cgi, an arbitrary OS command may be executed.",
+   "affected": [
+    {
+     "vendor": "Six Apart Ltd.",
+     "product": "Movable Type",
+     "ranges": []
+    },
+    {
+     "vendor": "Six Apart Ltd.",
+     "product": "Movable Type Advanced",
+     "ranges": []
+    },
+    {
+     "vendor": "Six Apart Ltd.",
+     "product": "Movable Type Premium",
+     "ranges": [
+      {
+       "introduced": "2.20"
+      }
+     ]
+    },
+    {
+     "vendor": "Six Apart Ltd.",
+     "product": "Movable Type Premium Advanced Edition",
+     "ranges": [
+      {
+       "introduced": "2.20"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://movabletype.org/news/2026/12/mt-932-released.html",
+    "https://www.sixapart.jp/movabletype/news/2026/12/01-1100.html",
+    "https://www.powercms.jp/news/cve-2026-125615.html",
+    "https://www.powercms.jp/news/release-fix-202612.html"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "Movable Type contains an OS command injection vulnerability. Arbitrary OS commands may be executed by sending a specially crafted request to mt-wizard.cgi."
+    },
+    {
+     "source": "reference",
+     "url": "https://movabletype.org/news/2026/12/mt-932-released.html",
+     "text": "MovableType.org – News:Movable Type 9.3.2 / 9.0.12 / 8.8.8 Released News Home / News / MT Newsbox Movable Type 9.3.2 / 9.0.12 / 8.8.8 Released By Daiji Hirata Posted December 1, 2026, in MT Newsbox . A critical security issue was found and fixed in the installation wizard of Movable Type. For those of you who use Movable Type 3.3 and later, Six Apart strongly recommends that you upgrade to the latest version or execute the following workaround immediately. Detail of the Issue OS Command Injection via Installation Wizard: A vulnerability was found in the installation wizard (mt-wizard.cgi) that could allow arbitrary OS commands to be executed by sending a malicious or malformed request (MTC-3"
+    },
+    {
+     "source": "reference",
+     "url": "https://www.sixapart.jp/movabletype/news/2026/12/01-1100.html",
+     "text": "[重要] Movable Type 9.3.2 / 9.0.12 / 8.8.8、Movable Type Premium 9.3.2 / 9.0.12 / 2.20 の提供を開始（セキュリティアップデート） | Movable Type ニュース Movable Type News 2026年 12月 1日（火） [重要] Movable Type 9.3.2 / 9.0.12 / 8.8.8、Movable Type Premium 9.3.2 / 9.0.12 / 2.20 の提供を開始（セキュリティアップデート） 脆弱性対応を含む修正を行なった Movable Type 9.3.2、9.0.12、8.8.8 の提供を開始しました。あわせて Movable Type Premium 9.3.2、9.0.12、2.20（Movable Type 8.8.8 ベース）もリリースしています。 今回修正を行なった脆弱性（CVE-2026-125615）は深刻な脆弱性であり、当社ではすでに攻撃を観測しています。速やかに修正バージョンへのアップデートもしくは回避策を実施してください。 なお、すでにEOLとなっているバージョン（Movable Type 3.3 以降のすべてのバージョン）も本脆弱性の影響を受けます。旧バージョンをご利用のお客様も内容をご確認のうえ、対策を講じていただくようお願いします。 ニュース目次 修正内容（全バージョン共通） 脆弱性の影響を受ける製品・バージョン 修正を行なった各バージョンのリリース対象製品 対策方法（回避策） それぞれの入手方法について 修正内容（"
+    },
+    {
+     "source": "reference",
+     "url": "https://jvn.jp/en/jp/JVN73624238/",
+     "text": "JVN#73624238: Movable Type vulnerable to OS command injection Published:2026/12/01 Last Updated:2026/12/01 JVN#73624238 Movable Type vulnerable to OS command injection Critical Overview Movable Type provided by Six Apart Ltd. contains an OS command injection vulnerability. Products Affected Movable Type 9.3.1 and earlier (9.3.x series, including Advanced) 9.0.11 and earlier (9.0.x series, including Advanced) 8.8.7 and earlier (8.8.x series, including Advanced) Movable Type Premium 9.3.1 and earlier (9.3.x series, including Advanced Edition) 9.0.11 and earlier (9.0.x series, including Advanced Edition) 2.19 and earlier (MT8 series, including Advanced Edition) Note that Movable Type Cloud Edit"
+    }
+   ],
+   "upstream": "CVE-2026-125615.yaml",
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw answers only to a POST that runs a command, and nothing published says how the page of a fixed release differs or where it states its version."
+   }
+  },
+  {
+   "cve": "CVE-2026-142119",
+   "listed": "2026-12-15",
+   "product": "Workspace",
+   "description": "ONLYOFFICE Workspace versions 12.8 and earlier running on Mono do not validate the integrity of ViewState data on the affected authentication page. An unauthenticated remote attacker can exploit this weakness to execute arbitrary commands with the privileges of the ONLYOFFICE service account.",
+   "affected": [
+    {
+     "vendor": "OnlyOffice",
+     "product": "OnlyOffice Workspace",
+     "ranges": [
+      {
+       "introduced": "1.0",
+       "last_affected": "12.8.0"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://www.onlyoffice.com/blog/2026/11/onlyoffice-workspace-12-9"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "ONLYOFFICE Workspace versions 12.8 and earlier running on Mono do not validate the integrity of ViewState data on the affected authentication page. An unauthenticated remote attacker can exploit this weakness to execute arbitrary commands with the privileges of the ONLYOFFICE service account."
+    },
+    {
+     "source": "CVE record",
+     "url": "",
+     "text": "solution: Upgrade to ONLYOFFICE Workspace 12.9.0 or later."
+    },
+    {
+     "source": "reference",
+     "url": "https://www.onlyoffice.com/blog/2026/11/onlyoffice-workspace-12-9",
+     "text": "ONLYOFFICE Workspace 12.9: Stronger security & smoother work Meet ONLYOFFICE Docs 10.0 modular apps and AI tools, 50+ new features, 1,000 bug fixes, 35 fixed vulnerabilities, and more Meet ONLYOFFICE Docs 10.0 Blog / You won’t find a new button or menu in this update. Most of the work happens behind the scenes, where it protects your sign-ins, your files, and your team’s collaboration. We’ve tightened security, fixed bugs that could disrupt your routine, and updated the building blocks that keep ONLYOFFICE Workspace running smoothly. Have you ever noticed odd dates on files from your connected Google Drive? On servers set to a time zone other than UTC, file and folder dates could appear shif"
+    }
+   ],
+   "upstream": "CVE-2026-142119.yaml",
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw answers only to a POST with a forged ViewState, and nothing published says where the product states its version."
+   }
+  },
+  {
+   "cve": "CVE-2026-161211",
+   "listed": "2026-12-29",
+   "product": "Nu.Validator",
+   "description": "The Nu Html Checker (vnu) checks HTML, CSS, and SVG documents for conformance. Prior to 26.12.22, web-service deployments using nu.validator.servlet.Main, vnu.war, or the Docker image accepted untrusted schema locations through the schema and preset request parameters. The checker fetched and compiled the referenced schemas. When processing Schematron schemas with bundled Saxon 9.1, an unauthenticated remote attacker could execute commands with the checker service account’s privileges or disclose local files readable by that account. The nu.validator:validator Maven artifact with its declared Saxon-HE dependency blocks command execution through Java extensions but remains affected by local-file disclosure. Standalone command-line use is not affected when only a trusted operator selects schemas, but services that pass untrusted schema locations to the command-line checker or SimpleDocumen",
+   "affected": [
+    {
+     "vendor": "validator",
+     "product": "validator",
+     "ranges": [
+      {
+       "introduced": "< 26.12.22"
+      }
+     ]
+    },
+    {
+     "vendor": "nu.validator",
+     "product": "validator",
+     "ranges": [
+      {
+       "introduced": "< 26.12.22"
+      }
+     ]
+    },
+    {
+     "vendor": "validator",
+     "product": "vnu-jar",
+     "ranges": [
+      {
+       "introduced": "< 26.12.22"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://github.com/validator/validator/security/advisories/GHSA-h42g-x9f9-rgvr",
+    "https://github.com/validator/validator/commit/cf8fa88594121556003c3cd852aab6e014b925c1",
+    "https://github.com/validator/validator/commit/d604c23c94a5430b094d41c2497657cb58ce3671",
+    "https://github.com/validator/validator/commit/f180e4c48fecf49e4d19f5d87a5f93d16fc4abba"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "### Impact When the checker runs as a web service — `nu.validator.servlet.Main`, `vnu.war`, or the Docker image — an unauthenticated request can run arbitrary commands on the server, as the user the checker runs as. It can also read any file that user can read. The service’s `schema` and `preset` request parameters took arbitrary schema URLs, `data:` URLs included, and the checker fetched and compiled any schema named that way. A Schematron schema got compiled to XSLT and run by the bundled Saxon 9.1, which has reflexive Java extension functions enabled — so XPath expressions in the schema could call any Java method, `java.lang.Runtime.exec()` included. And calls to `unparsed-text()` in such"
+    },
+    {
+     "source": "fixing change",
+     "url": "",
+     "text": "diff --git a/src/nu/validator/servlet/VerifierServletTransaction.java b/src/nu/validator/servlet/VerifierServletTransaction.java --- a/src/nu/validator/servlet/VerifierServletTransaction.java +++ b/src/nu/validator/servlet/VerifierServletTransaction.java - * XXX WARNING WARNING: These mappings correspond to + * XXX WARNING WARNING: These mappings correspond to"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: Telling the releases apart needs a schema address the service would fetch and compile, and nothing published says what an affected release answers to a harmless one."
+   }
+  },
+  {
+   "cve": "CVE-2026-160777",
+   "listed": "2026-12-31",
+   "product": "HaloPSA",
+   "description": "HaloPSA prior to 2.250.115, and beta builds prior to 2.264.9, contains an authentication bypass vulnerability in the /api/Tickets endpoint, where setting the Slack import flags _isimport and _importtype to slack causes an anonymous request to be treated as a trusted import. Unauthenticated attackers can submit nested extra_actions, including asset records with caller-defined custom fields whose sqllookup value runs arbitrary SQL as the HaloPSA database login, to create an Administrator API application, reset administrator passwords, and delete tickets.",
+   "affected": [
+    {
+     "vendor": "Halo Service Solutions",
+     "product": "HaloPSA",
+     "ranges": [
+      {
+       "introduced": "0",
+       "fixed": "2.250.115"
+      },
+      {
+       "introduced": "2.251.0",
+       "fixed": "2.264.9"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://status.haloservicesolutions.com/pages/incident/63ef45da7ee94905308a1a4a/6b318584f2a4d403d2308306",
+    "https://github.com/MSPNightmare/CVEs/tree/main/0-Days/Halo/Halo2Shell",
+    "https://www.huntress.com/blog/halo2shell-halopsa",
+    "https://blog.previdian.com/halo2shell-halopsa/"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "HaloPSA prior to 2.250.115, and beta builds prior to 2.264.9, contains an authentication bypass vulnerability in the /api/Tickets endpoint, where setting the Slack import flags _isimport and _importtype to slack causes an anonymous request to be treated as a trusted import. Unauthenticated attackers can submit nested extra_actions, including asset records with caller-defined custom fields whose sqllookup value runs arbitrary SQL as the HaloPSA database login, to create an Administrator API application, reset administrator passwords, and delete tickets."
+    },
+    {
+     "source": "reference",
+     "url": "https://www.huntress.com/blog/halo2shell-halopsa",
+     "text": "Public \"Halo2Shell\" Exploit Gives Unauthenticated Attackers SYSTEM Access on HaloPSA Servers | Huntress Home Blog Public \"Halo2Shell\" Exploit Gives Unauthenticated Attackers SYSTEM Access on HaloPSA Servers Public \"Halo2Shell\" Exploit Gives Unauthenticated Attackers SYSTEM Access on HaloPSA Servers On December 27, 2026, at about 20:35 UTC, an independent researcher released a working, unauthenticated exploit chain for HaloPSA, dubbed \"Halo2Shell.\" The researcher rates it 9.8 (critical) against HaloPSA 2.250.112; no CVE has been assigned yet. After taking down all clients as precaution, Halo announced on December 28, 2026 at 00:03 UTC that the original vulnerability has been patched with a va"
+    },
+    {
+     "source": "reference",
+     "url": "https://www.vulncheck.com/advisories/halopsa-2.250.115-and-beta-2.264.9-unauthenticated-authentication-bypass-via-slack-import-in-api-tickets",
+     "text": "HaloPSA < 2.250.115 and Beta < 2.264.9 Unauthenticated Authentication Bypass via Slack Import in /api/Tickets | Advisories | VulnCheck = 2.251.0, = 2.251.0, Skip to content Cookies We use our own cookies and third-party cookies so that we can display this website correctly and better understand how this website is used, with a view to improving the services we offer. A decision on cookie usage permissions can be changed anytime using the cookie button that will appear after a selection has been made on this banner. Accept Accept necessary Learn more and customize Advisories HaloPSA < 2.250.115 and Beta < 2.264.9 Unauthenticated Authentication Bypass via Slack Import in /api/Tickets Go back S"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw is in a POST that creates a ticket, and nothing published says where the product states its version to an anonymous reader."
+   }
+  },
+  {
+   "cve": "CVE-2026-94182",
+   "listed": "2026-12-30",
+   "product": "PaperCut NG/MF",
+   "description": "A weak authentication vulnerability exists in PaperCut NG/MF’s XML-RPC system. Under some circumstances an attacker can obtain a valid token which may then be used to abuse restricted functionality.",
+   "affected": [
+    {
+     "vendor": "PaperCut",
+     "product": "PaperCut NG/MF",
+     "ranges": [
+      {
+       "introduced": "26.0.0",
+       "fixed": "26.0.7"
+      },
+      {
+       "introduced": "0",
+       "fixed": "25.0.14"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://www.papercut.com/kb/Main/security-bulletin-dec-2026/"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "A weak authentication vulnerability exists in PaperCut NG/MF’s XML-RPC system. Under some circumstances an attacker can obtain a valid token which may then be used to abuse restricted functionality."
+    },
+    {
+     "source": "reference",
+     "url": "https://www.papercut.com/kb/Main/security-bulletin-dec-2026/",
+     "text": "PaperCut NG/MF Security Bulletin (10 Dec 2026) | PaperCut <meta http-equiv=\"Content-Security-Policy\" content=\" default-src https://js.storylane.io/js/v1/analytics.js https://js.storylane.io/js/v1/storylane.js https://js.storylane.io/js/v2/storylane.js https://t.contentsquare.net/uxa/27c570d6c8981.js https://tags.srv.stackadapt.com/events.js Over the past few months PaperCut has significantly expanded its product security uplift program. This includes independent security reviews of our products by specialist third-party testers, expanded internal security reviews to find and fix whole classes of weakness across our codebase, and working with external security researchers under our responsibl"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The XML-RPC interface is asked with a POST, and the bulletin names the version only on a page behind the sign-in."
+   }
+  },
+  {
+   "cve": "CVE-2026-131524",
+   "listed": "2026-12-16",
+   "product": "Secure Firewall Adaptive Security Appliance (ASA) Software and Secure Firewall Threat Defense (FTD) Software",
+   "description": "A vulnerability in the VPN web server of Cisco Secure Firewall Adaptive Security Appliance (ASA) Software and Cisco Secure Firewall Threat Defense (FTD) Software could allow an unauthenticated, remote attacker to execute arbitrary code on an affected device.\r\n\r\nThis vulnerability is due to improper handling of an internal buffer. An attacker could exploit this vulnerability by sending crafted HTTP requests to an affected device. A successful exploit could allow the attacker to trigger a crash, resulting in a denial of service (DoS) condition, or to execute arbitrary code as root, possibly resulting in the complete compromise of the affected device.",
+   "affected": [
+    {
+     "vendor": "Cisco",
+     "product": "Cisco Secure Firewall Adaptive Security Appliance (ASA) Software",
+     "ranges": [
+      {
+       "introduced": "9.16.1"
+      },
+      {
+       "introduced": "9.16.1.28"
+      },
+      {
+       "introduced": "9.16.2"
+      },
+      {
+       "introduced": "9.16.2.3"
+      },
+      {
+       "introduced": "9.16.2.7"
+      },
+      {
+       "introduced": "9.16.2.11"
+      },
+      {
+       "introduced": "9.16.2.13"
+      },
+      {
+       "introduced": "9.16.2.14"
+      }
+     ]
+    },
+    {
+     "vendor": "Cisco",
+     "product": "Cisco Secure Firewall Threat Defense (FTD) Software",
+     "ranges": [
+      {
+       "introduced": "7.0.0"
+      },
+      {
+       "introduced": "7.0.0.1"
+      },
+      {
+       "introduced": "7.0.1"
+      },
+      {
+       "introduced": "7.0.1.1"
+      },
+      {
+       "introduced": "7.0.2"
+      },
+      {
+       "introduced": "7.2.0"
+      },
+      {
+       "introduced": "7.0.2.1"
+      },
+      {
+       "introduced": "7.0.3"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-asaftd-vpn-rce-r4rHZ4QV"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "A vulnerability in the VPN web server of Cisco Secure Firewall Adaptive Security Appliance (ASA) Software and Cisco Secure Firewall Threat Defense (FTD) Software could allow an unauthenticated, remote attacker to execute arbitrary code on an affected device. This vulnerability is due to improper handling of an internal buffer. An attacker could exploit this vulnerability by sending crafted HTTP requests to an affected device. A successful exploit could allow the attacker to trigger a crash, resulting in a denial of service (DoS) condition, or to execute arbitrary code as root, possibly resulting in the complete compromise of the affected device."
+    },
+    {
+     "source": "CVE record",
+     "url": "",
+     "text": "exploit: In November 2026, the Cisco Product Security Incident Response Team (PSIRT) became aware of active exploitation of this vulnerability. Cisco strongly recommends that customers upgrade to a fixed software release to remediate this vulnerability."
+    },
+    {
+     "source": "reference",
+     "url": "https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-asaftd-vpn-rce-r4rHZ4QV",
+     "text": "Cisco Secure Firewall Adaptive Security Appliance and Secure Firewall Threat Defense Software VPN Web Server Remote Code Execution Vulnerability Home / Cisco Security / Security Advisories Cisco Security Advisory Version 1.0: A vulnerability in the VPN web server of Cisco Secure Firewall Adaptive Security Appliance (ASA) Software and Cisco Secure Firewall Threat Defense (FTD) Software could allow an unauthenticated, remote attacker to execute arbitrary code on an affected device. https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-asaftd-vpn-rce-r4rHZ4QV Vulnerable Products This vulnerability affects Cisco devices if they are running a vulnerable release of"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw is a memory error that crashes the device, and the advisory reads the release on the device."
+   }
+  },
+  {
+   "cve": "CVE-2026-151754",
+   "listed": "2026-12-17",
+   "product": "Email Security Gateway (ESG)",
+   "description": "Improper neutralization of special elements used in an OS command in a mail log-related web endpoint in Barracuda Email Security Gateway builds before 9.4.0.033 allows unauthenticated remote attackers to execute operating-system commands with the privileges of the web service via causing crafted mail metadata to appear in a log processed by this endpoint. Exploitation requires the crafted log entry to be accepted and processed.",
+   "affected": [
+    {
+     "vendor": "Barracuda Networks",
+     "product": "Email Security Gateway (ESG)",
+     "ranges": [
+      {
+       "introduced": "0",
+       "fixed": "9.4.0.033"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://trust.barracuda.com/security/cve-2026-151754",
+    "https://github.com/mandiant/Vulnerability-Disclosures/blob/master/2026/MNDT-2026-0059.md"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "Improper neutralization of special elements used in an OS command in a mail log-related web endpoint in Barracuda Email Security Gateway builds before 9.4.0.033 allows unauthenticated remote attackers to execute operating-system commands with the privileges of the web service via causing crafted mail metadata to appear in a log processed by this endpoint. Exploitation requires the crafted log entry to be accepted and processed."
+    },
+    {
+     "source": "CVE record",
+     "url": "",
+     "text": "impact: CAPEC-88 OS Command Injection"
+    },
+    {
+     "source": "reference",
+     "url": "https://trust.barracuda.com/security/cve-2026-151754",
+     "text": "Unauthenticated Command Injection Vulnerability in Barracuda Email Security Gateway (ESG): Updates Available | Barracuda Networks Updated December 18, 2026, at 5:00 pm EST: Indicators of compromise (IOCs) have been added. Unauthenticated Command Injection Vulnerability in Barracuda Email Security Gateway (ESG): Updates Available Overview Barracuda has identified a vulnerability affecting the Barracuda Email Security Gateway (ESG) appliance. The vulnerability has been assigned CVE-2026-151754. A component of the ESG web interface does not enforce authentication and handles data from the appliance's own log files without the proper safeguards. An attacker who can reach the web interface can pl"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw runs a command from a crafted mail log, and the advisory reads the firmware build on the appliance."
+   }
+  },
+  {
+   "cve": "CVE-2026-152654",
+   "listed": "2026-12-28",
+   "product": "SMA1000 Appliances",
+   "description": "The management console REST API of SonicWall SMA 1000 Series appliances running firmware version 12.4.x has an authentication bypass vulnerability. A remote, unauthenticated attacker who can reach the management interface can read the appliance configuration, including can change security-relevant settings. On appliances where SSH is reachable, the attacker may be able to take control of the underlying operating system.",
+   "affected": [
+    {
+     "vendor": "SonicWall",
+     "product": "SMA1000",
+     "ranges": [
+      {
+       "introduced": "12.4.3-03670 (platform-hotfix) and older versions"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://psirt.global.sonicwall.com/vuln-detail/SNWLID-2026-0024"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "The management console REST API of SonicWall SMA 1000 Series appliances running firmware version 12.4.x has an authentication bypass vulnerability. A remote, unauthenticated attacker who can reach the management interface can read the appliance configuration, including can change security-relevant settings. On appliances where SSH is reachable, the attacker may be able to take control of the underlying operating system."
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The record names an interface and a firmware build, and no answer that differs."
+   }
+  },
+  {
+   "cve": "CVE-2026-156441",
+   "listed": "2026-12-23",
+   "product": "CatDV",
+   "description": "Quantum CatDV Server before 10.8.1 does not properly restrict creation of user accounts. A remote attacker can create an account (e.g., an administrator user account) and use it to obtain authenticated access to the application, as exploited in the wild in December 2026. This product was formerly named Square Box (aka Squarebox) CatDV.",
+   "affected": [
+    {
+     "vendor": "Quantum",
+     "product": "CatDV",
+     "ranges": [
+      {
+       "introduced": "0",
+       "fixed": "10.8.1"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://www.quantum.com/en/service-support/security-bulletins/",
+    "https://www.quantum.com/en/service-support/downloads-and-firmware/catdv/"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "Quantum CatDV Server before 10.8.1 does not properly restrict creation of user accounts. A remote attacker can create an account (e.g., an administrator user account) and use it to obtain authenticated access to the application, as exploited in the wild in December 2026. This product was formerly named Square Box (aka Squarebox) CatDV."
+    },
+    {
+     "source": "CVE record",
+     "url": "",
+     "text": "solution: Upgrade to CatDV Server 10.8.1 or later."
+    },
+    {
+     "source": "reference",
+     "url": "https://www.quantum.com/en/service-support/security-bulletins/",
+     "text": "Security Bulletins Security Bulletins Zero-day CatDV Vulnerability Allowing Unauthorized Administrator Account Creation Summary: On 21-Oct-2026 the PHP project disclosed two critical vulnerabilities in PHP core and released fixes. They are known publicly as \"PHP2Shell\". CVE-2026-109618 is an out-of-memory (OOM) error that can leave request memory uninitialized. CVE-2026-109619 is stale global state that can still point to freed request memory. Both can lead to unauthenticated remote code execution (RCE. Fixed releases are PHP 8.2.35, 8.3.36, 8.4.27 and 8.5.12. Summary: A critical security flaw may exist in certain StorNext Appliance Controller/NAS (versions 3.1.1 to 4.1.0) on Xcellis Workflo"
+    },
+    {
+     "source": "reference",
+     "url": "https://www.quantum.com/en/service-support/downloads-and-firmware/catdv/",
+     "text": "CatDV CatDV Downloads CatDV is an agile media management and workflow orchestration platform. It helps organisations with large volumes of video, stills, audio and metadata to organize, communicate and collaborate more effectively. The CatDV platform delivers a wide variety of media-centric capabilities, including traditional PAM, MAM and DAM, sophisticated workflow automation and fully customised applications. The latest release of CatDV Server contains a mandatory security update addressing newly identified security vulnerabilities.It is particularly important that customers with public-facing CatDV Server instances upgrade to the new version urgently, as these vulnerabilities may be explo"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw creates a user account, and nothing published says where the product states its version."
+   }
+  },
+  {
+   "cve": "CVE-2026-155261",
+   "listed": "2026-12-28",
+   "product": "Rocket Terminal Emulator",
+   "description": "Rocket Terminal Emulator Web Edition (RTE Web) and Rocket Web Deployment Manager (WDM) allow a remote, unauthenticated attacker to proxy WebSocket TCP connections to any addresses and ports accessible by a vulnerable system. In 10.3.x, addresses and ports are restricted to pre-existing connection profiles, however, an attacker may be able to modify these profiles by exploiting other vulnerabilities. An attacker could enumerate and make TCP connections to otherwise unreachable networks and hosts. Fixed in 10.3.1.5.",
+   "affected": [
+    {
+     "vendor": "Rocket Software",
+     "product": "Rocket Terminal Emulator Web Edition (RTE Web)",
+     "ranges": [
+      {
+       "introduced": "10",
+       "fixed": "10.3.1.5"
+      }
+     ]
+    },
+    {
+     "vendor": "Rocket Software",
+     "product": "Rocket Web Deployment Manager (WDM)",
+     "ranges": [
+      {
+       "introduced": "10",
+       "fixed": "10.3.1.5"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://community.rocketsoftware.com/rocket-host-access-24/rocket-te-web-rte-web-and-rocket-web-deployment-manager-wdm-security-vulnerability-36712",
+    "https://www.cve.org/CVERecord?id=CVE-2026-155261",
+    "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/IT/white/2026/va-26-351-01.json"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "Rocket Terminal Emulator Web Edition (RTE Web) versions 10.1.4 and 10.2.0 allow a remote, unauthenticated attacker to make WebSocket TCP connections to any addresses accessible by a vulnerable RTE Web application. An attacker could enumerate and make TCP connections to otherwise unreachable networks and hosts."
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw opens a WebSocket connection to another host, and nothing published says where the product states its version."
+   }
+  },
+  {
+   "cve": "CVE-2026-13403",
+   "listed": "2026-12-30",
+   "product": "Trellix HX Console",
+   "description": "An unauthenticated user executes arbitrary commands on the Trellix HX Console 10.0.5, it exposes a PDF generation endpoint and that can be accessed without authentication by supplying an arbitrary code query parameter which causes the server side request forgery.",
+   "affected": [
+    {
+     "vendor": "Trellix",
+     "product": "Trellix HX Console",
+     "ranges": [
+      {
+       "introduced": "10.0.5 and all prior versions"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://support.trellix.com/s/article/000015975"
+   ],
+   "published": [
+    {
+     "source": "GitHub advisory",
+     "url": "",
+     "text": "An unauthenticated user executes arbitrary commands on the Trellix HX Console 10.0.5, it exposes a PDF generation endpoint and that can be accessed without authentication by supplying an arbitrary code query parameter which causes the server side request forgery."
+    },
+    {
+     "source": "CVE record",
+     "url": "",
+     "text": "impact: CAPEC-664 Server Side Request Forgery"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw makes the console fetch an address, which is no read of the host alone, and no answer that differs is published."
+   }
+  },
+  {
+   "cve": "CVE-2026-52728",
+   "listed": "2026-12-29",
+   "product": "GenericObject",
+   "description": "GenericObject is a plugin for GLPI that lets users define and manage custom asset types. In versions 2.12.0 through 2.14.14, the GLPI GenericObject plugin incorporates a custom object type's name into generated PHP locale code without safely handling it as data. An authenticated user with permission to update object types can inject PHP that executes on the server. The injection occurs during locale-file generation after a custom type is renamed. Version 2.14.15 fixes the issue.",
+   "affected": [
+    {
+     "vendor": "pluginsGLPI",
+     "product": "genericobject",
+     "ranges": [
+      {
+       "introduced": ">= 2.12.0, < 2.14.15"
+      }
+     ]
+    }
+   ],
+   "references": [
+    "https://github.com/pluginsGLPI/genericobject/security/advisories/GHSA-6r3j-74pf-v7q5",
+    "https://github.com/pluginsGLPI/genericobject/commit/0da1bdac3a087d1562863936b8886f4bcaea51c6",
+    "https://github.com/pluginsGLPI/genericobject/blob/2.14.15/CHANGELOG.md",
+    "https://github.com/pluginsGLPI/genericobject/releases/tag/2.14.15"
+   ],
+   "published": [
+    {
+     "source": "repository advisory",
+     "url": "",
+     "text": "Any authenticated user with `UPDATE` permissions on GenericObject object `types` can inject arbitrary code. This issue only affects versions compatible with GLPI 10. ### Patches Upgrade to latest version (2.14.15)"
+    },
+    {
+     "source": "fixing change",
+     "url": "",
+     "text": "diff --git a/inc/type.class.php b/inc/type.class.php --- a/inc/type.class.php +++ b/inc/type.class.php @@ -214,6 +214,10 @@ public function post_addItem() + if (isset($input['name'])) { + $input['name'] = self::filterInput($input['name']); + } +"
+    }
+   ],
+   "expect": "cannot",
+   "by": "written",
+   "answers": {
+    "template": "NO CHECK: The flaw needs a signed-in user, and nothing published says how a plugin release shows to an anonymous reader."
+   }
+  }
+ ]
+}

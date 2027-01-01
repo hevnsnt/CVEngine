@@ -6,8 +6,8 @@ gate passes:
 
 1. static gate again (``templategen.static_check``: protocols, destinations, request count, read-only methods, real matchers);
 2. the scanner's syntax check and the benign loopback control on a Sentinel (``nuclei_validate``, mode ``validate``);
-3. a fixture: the AI (stage ``template_validation``) sees only the CVE data and writes the response an affected host and a fixed host
-   give; ``templatefixture`` evaluates the template's matchers offline, and they must match the affected response and must NOT match the
+3. a fixture: the AI (stage ``template_validation``) sees the CVE data, what is published of the CVE (``cveFeed.check_evidence``) and the requests the
+   check sends, never its matchers, and writes the response an affected host and a fixed host give; ``templatefixture`` evaluates the template's matchers offline, and they must match the affected response and must NOT match the
    fixed one, a benign page or a 404;
 4. the AI's second-pass critique of the template, the fixture and the offline results (same stage): it must agree;
 5. promotion: the file is written under GENERATED_DIR, ``path`` and ``positive_fixture_*`` are recorded, status becomes ``valid``.
@@ -27,6 +27,7 @@ import re
 from django.utils import timezone
 
 from cveFeed import activity, templatefixture, templategen
+from cvengine.ai_providers import clean_text
 
 logger = logging.getLogger(__name__)
 
@@ -41,17 +42,19 @@ LOCK = 'cvengine:template-validation'
 
 FIXTURE_SYSTEM_BODY = (
     'Reply with ONLY one JSON object, no prose: {"vulnerable": {"status": 200, "headers": {"Server": "..."}, "body": "..."}, '
-    '"not_affected": {"status": 200, "headers": {}, "body": "..."}}. "vulnerable" is the HTTP response (at most a few hundred characters of '
-    'body) that a host running an affected release gives to an ordinary read-only request, as the advisory describes it: a version banner or '
-    'page text that appears only in affected releases. "not_affected" is the response of a fixed release of the same product to the same '
-    'request. Use only what the CVE data says. If the data does not say what an affected host shows, reply {"vulnerable": null, '
-    '"not_affected": null}.')
+    '"not_affected": {"status": 200, "headers": {}, "body": "..."}, "basis": "the words of the data that say so"}. REQUESTS is what the check sends. '
+    '"vulnerable" is the HTTP response (at most a few hundred characters of body) that a host running an affected release gives to it, and "not_affected" '
+    'the response of a fixed release of the same product to the same request. When REQUESTS holds more than one request, give each side as '
+    '{"responses": [...]}, one response for each request in that order. Use only what the data says: the CVE, its detection record, the advisory texts, an '
+    'upstream check and the known answers of the product. A fixing change shows what the answer held before and what it holds after. Quote the part that '
+    'differs exactly; the rest of the page may be short. Put the sentence, header, field or code line you rely on in "basis". If nothing in the data says '
+    'how the two answers differ, reply {"vulnerable": null, "not_affected": null}: a guess is worse than no check.')
 CRITIQUE_SYSTEM_BODY = (
-    'You are given the template, the two responses it was tested on and the results of the offline test. Reply with ONLY one JSON object, no '
-    'prose: {"verdict": "agree" or "disagree", "reasons": ["one plain sentence each"]}. Answer agree only if all of these hold: the template '
-    'only reads (no change of state, no exploit payload), it talks only to the scanned host, its matchers show the flaw or the affected '
-    'version this CVE names (not a banner every server of the kind shows), and it would not flag a fixed or unrelated host. Otherwise answer '
-    'disagree and say why in plain words.')
+    'You are given the template, the two responses it was tested on, what they rest on, the results of the offline test and the data they come from. Reply with '
+    'ONLY one JSON object, no prose: {"verdict": "agree" or "disagree", "reasons": ["one plain sentence each"]}. Answer agree only if all of these hold: the '
+    'template only reads (no change of state, no exploit payload), it talks only to the scanned host, its matchers show the flaw or the affected '
+    'version this CVE names (not a banner every server of the kind shows), the two responses follow from the data, and it would not flag a fixed or unrelated '
+    'host. Otherwise answer disagree and say why in plain words.')
 
 
 def enabled():
@@ -99,6 +102,12 @@ def _save(tmpl, **fields):
     tmpl.save(update_fields=list(fields))
 
 
+def _decide_again(tmpl):
+    """What became of a check is a new fact about its CVE (``cveFeed.cve_decision``)."""
+    from cveFeed import cve_decision
+    cve_decision.touch([tmpl.cve_entry_id])
+
+
 def _say(tmpl, message):
     activity.log('validate', message, cve_id=tmpl.cve_entry.cve_id)
 
@@ -111,6 +120,7 @@ def reject(tmpl, reason):
     _save(tmpl, status=tmpl.STATUS_INVALID, validation_reason=reason, validated_at=timezone.now(), validation_stage='', validation_next_at=None,
           validation_output=(tmpl.validation_output + '\nautomatic validation: ' + reason).strip()[:6000])
     _say(tmpl, f'The AI-written check for {tmpl.cve_entry.cve_id} was rejected by automatic validation: {reason}')
+    _decide_again(tmpl)
     return 'invalid'
 
 
@@ -180,6 +190,7 @@ def promote(tmpl, job, now=None):
           validation_reason='passed every automatic gate', validated_at=now, validation_stage='', validation_next_at=None,
           validation_output=(tmpl.validation_output + '\nautomatic validation: passed every gate').strip()[:6000])
     _say(tmpl, f'The AI-written check for {tmpl.cve_entry.cve_id} passed every automatic gate and may now be run on hosts')
+    _decide_again(tmpl)
     if tmpl.supersedes_id:  # a revision is valid: the row it supersedes is retired and its confirmations read again (cveFeed.template_review)
         try:
             from cveFeed import template_review
@@ -202,7 +213,7 @@ def _sentinel_gate(tmpl, now):
     try:
         valid, output, fixture_ok, note = sentinel_dispatch.try_nuclei_validate(tmpl.yaml, None)
     except ScannerUnavailable as exc:
-        return _wait(tmpl, f'no Sentinel can run template checks ({exc.kind}) right now', now)
+        return _wait(tmpl, f'{NO_SENTINEL} ({exc.kind}) right now', now)
     if not valid:
         return reject(tmpl, f'the scanner did not accept the template: {templategen.plain_reason(output, "no output", 200)}')
     if fixture_ok is False:
@@ -214,18 +225,20 @@ def _sentinel_gate(tmpl, now):
 
 def _ask(tmpl, phase, now):
     """Queue the AI job of ``phase`` (fixture or critique) for the reviewer container."""
-    from cveFeed import ai_jobs, ai_value
+    from cveFeed import ai_jobs, ai_value, check_evidence
     if not ai_jobs.ai_on():
         return _wait(tmpl, 'the AI provider is not turned on', now)
     cve = templategen.cve_info_for(tmpl.cve_entry)
+    known = check_evidence.parts(tmpl.cve_entry)  # the same facts the check was written from
     safe = {k: templategen._clean_value(v, 4000 if isinstance(v, str) else 500) for k, v in cve.items()}
     if phase == 'fixture':
         system = _system(FIXTURE_SYSTEM_BODY)
-        parts = [ai_jobs.text('Describe the responses of an affected and of a fixed host for this CVE:'), ai_jobs.fence('CVE', safe)]
+        parts = [ai_jobs.text('Describe the responses of an affected and of a fixed host for this CVE to these requests:'), ai_jobs.fence('CVE', safe), *known,
+                 ai_jobs.fence('REQUESTS', templatefixture.requests_of(tmpl.yaml))]  # the question, never the matchers: the answer must not be fitted to them
     else:
         system = _system(CRITIQUE_SYSTEM_BODY)
-        parts = [ai_jobs.text('Review this template for this CVE:'), ai_jobs.fence('CVE', safe), ai_jobs.fence('TEMPLATE', tmpl.yaml),
-                 ai_jobs.fence('RESPONSES', {'affected_host': tmpl.fixture['vulnerable'], 'fixed_host': tmpl.fixture['not_affected'],
+        parts = [ai_jobs.text('Review this template for this CVE:'), ai_jobs.fence('CVE', safe), *known, ai_jobs.fence('TEMPLATE', tmpl.yaml),
+                 ai_jobs.fence('RESPONSES', {'affected_host': tmpl.fixture['vulnerable'], 'fixed_host': tmpl.fixture['not_affected'], 'basis': tmpl.fixture.get('basis', ''),
                                               'offline_test': 'the matchers match the affected response and do not match the fixed one, a benign page or a 404'})]
     try:
         ai_jobs.enqueue('template_validation', 'template_validation', system=system, parts=parts, options={'redact_reply': False},
@@ -262,13 +275,15 @@ def step(tmpl, now=None):
 
 MAX_DRAFTS = 3  # the first draft of a CVE and two more written from the exact reason the one before failed
 REPAIR_DAYS = 30
-NOT_REPAIRABLE = (templategen.FIXTURE_UNKNOWN_REASON, 'a different check with the same id', 'the AI provider call failed', 'the AI declined', 'expired')
+NOT_REPAIRABLE = ('a different check with the same id', 'the AI provider call failed', 'the AI declined')
+NO_SENTINEL = 'no Sentinel can run template checks'  # a draft that expired for this alone was never judged
 SWITCHED_OFF = 'waiting: automatic validation of AI-written checks is off; an administrator turns it on in Settings, AI model'
 
 
 def _repairable(now):
     """The refused drafts that may still become a check, most urgent CVE first: the newest row of its CVE, refused for something in the draft itself,
-    with no working check for the CVE and fewer than ``MAX_DRAFTS`` drafts written for it."""
+    with no working check for the CVE and fewer than ``MAX_DRAFTS`` drafts written for it. A draft that expired only because no Sentinel could take it was
+    never judged, so it counts as well. One refused because the data did not say what an affected host shows waits for new data about its CVE."""
     from django.db.models import Count, Max, Q
 
     from cveFeed.models import GeneratedTemplate as G
@@ -276,11 +291,29 @@ def _repairable(now):
     from cveFeed.models import CVEEntry
     newest = CVEEntry.objects.filter(mine).annotate(newest=Max('generated_templates__id'), drafts=Count('generated_templates')) \
         .filter(drafts__lt=MAX_DRAFTS).values('newest')
-    rows = G.objects.filter(pk__in=newest, status=G.STATUS_INVALID).exclude(yaml='').select_related('cve_entry__detection') \
+    rows = G.objects.filter(pk__in=newest).filter(Q(status=G.STATUS_INVALID) | Q(status=G.STATUS_EXPIRED, validation_reason__contains=NO_SENTINEL)) \
+        .exclude(yaml='').select_related('cve_entry__detection', 'cve_entry__evidence') \
         .order_by('-cve_entry__kev', '-cve_entry__exploit_db', '-cve_entry__cvss', '-id')
     for row in rows[:200]:
-        if not any(word in (row.validation_reason or '') for word in NOT_REPAIRABLE):
+        if not any(word in (row.validation_reason or '') for word in NOT_REPAIRABLE) and not _wants_facts(row):
             yield row
+
+
+def _wants_facts(row):
+    """Whether a check refused for want of facts still wants them: nothing published of its CVE was found that it was not written from. Looked for now when it
+    never was (``check_evidence.gather``, two a call: public pages only, no AI request)."""
+    from cveFeed import check_evidence
+    if row.validation_reason != templategen.FIXTURE_UNKNOWN_REASON:
+        return False
+    pack = check_evidence.stored(row.cve_entry)
+    if pack is None and _room_to_read():
+        pack = check_evidence.gather(row.cve_entry)
+    return pack is None or not pack.digest or bool(templategen.fixture_hold_reason(row.cve_entry))
+
+
+def _room_to_read():
+    from django.core.cache import cache
+    return any(cache.add(f'cvengine:draft-facts:{n}', 1, timeout=240) for n in range(2))
 
 
 def repair_drafts(now=None, limit=2):
@@ -288,7 +321,7 @@ def repair_drafts(now=None, limit=2):
     since) goes back to the start of validation as it is, which costs nothing. Any other is written again by the AI from the exact reason it
     failed, within the day's template budget. Returns ``{'returned', 'asked'}``."""
     from agentapi import sentinel_dispatch
-    from cveFeed import ai_jobs, ai_value, validation
+    from cveFeed import ai_jobs, ai_value, check_evidence, validation
     from cveFeed.models import AIJob
     from cvengine.resources import ScannerUnavailable
     now = now or timezone.now()
@@ -301,20 +334,31 @@ def repair_drafts(now=None, limit=2):
         if templategen.skip_draft_reason(cve) or validation.resolve_template(cve.cve_id)[0]:
             continue
         text, _notes = templategen.normalize_draft(row.yaml)
-        if reason.startswith(('static check', 'template not validated')) and not templategen.gate_problem(text, cve.cve_id):
+        unjudged = row.status == row.STATUS_EXPIRED
+        if (unjudged or reason.startswith(('static check', 'template not validated'))) and not templategen.gate_problem(text, cve.cve_id):
+            why = 'the safety gate accepts it now'
+            if unjudged:
+                try:
+                    sentinel_dispatch.nuclei_validate_ready(None, cve=cve)
+                except ScannerUnavailable:
+                    continue  # still nothing that could judge it
+                why = 'a Sentinel can test it now'
             _save(row, yaml=text, template_id=str((templategen.load_template(text) or {}).get('id', '')), status=row.STATUS_DRAFT, validation_stage='',
                   validation_attempts=0, validation_started_at=now, validation_next_at=None, validated_at=None,
-                  validation_reason='back in validation: the safety gate accepts it now')
-            _say(row, f'The AI-written check for {cve.cve_id} is back in validation: the safety gate accepts it now')
+                  validation_reason=f'back in validation: {why}')
+            _say(row, f'The AI-written check for {cve.cve_id} is back in validation: {why}')
             out['returned'] += 1
+            continue
+        if unjudged:
             continue
         if not ai_jobs.ai_on() or not templategen._repair_room() \
                 or AIJob.objects.filter(kind='template_generation', dedupe=f'template:{cve.pk}', status__in=AIJob.OPEN).exists():
             continue
         try:
             sentinel_dispatch.nuclei_validate_ready(None, cve=cve)
+            check_evidence.gather(cve)
             ai_jobs.enqueue('template_generation', 'template_generation', system=templategen.SYSTEM_PROMPT,
-                            parts=templategen.repair_parts(templategen.prompt_parts(templategen.cve_info_for(cve)), row.yaml, reason),
+                            parts=templategen.repair_parts(templategen.question_parts(cve), row.yaml, reason),
                             options={'redact_reply': False}, dedupe=f'template:{cve.pk}', priority=ai_value.REPAIR,
                             context={'cve': cve.pk, 'project': None, 'input_hash': templategen.draft_input_hash(cve), 'repair_of': row.pk})
         except (ScannerUnavailable, ValueError):
@@ -386,9 +430,9 @@ def _fixture_answer(tmpl, data, now):
     if affected is None or fixed is None:
         return _retry(tmpl, 'the AI did not give both a usable affected and a fixed response', now)
     try:
-        hit = templatefixture.matches(tmpl.yaml, affected)
+        hit = templatefixture.matches_whole(tmpl.yaml, affected)
         wrong = [name for name, response in (('the fixed release', fixed), ('a benign page', templatefixture.BENIGN), ('a 404 page', templatefixture.NOT_FOUND))
-                 if templatefixture.matches(tmpl.yaml, response)]
+                 if templatefixture.matches_whole(tmpl.yaml, response)]
     except templatefixture.Unsupported as exc:
         return reject(tmpl, f'it uses a matcher that cannot be tested offline ({exc})')
     if wrong:
@@ -398,7 +442,8 @@ def _fixture_answer(tmpl, data, now):
     own = _submitted_fixture_problem(tmpl)  # a revision's own fixture is a gate on top of the AI's, never instead of it
     if own:
         return reject(tmpl, own)
-    _save(tmpl, fixture={'vulnerable': affected, 'not_affected': fixed}, validation_stage='critique', validation_next_at=None)
+    basis = clean_text(data.get('basis') if isinstance(data.get('basis'), str) else '', 600)
+    _save(tmpl, fixture={'vulnerable': affected, 'not_affected': fixed, 'basis': basis}, validation_stage='critique', validation_next_at=None)
     return _ask(tmpl, 'critique', now)
 
 
@@ -413,9 +458,9 @@ def _submitted_fixture_problem(tmpl):
     if affected is None or fixed is None:
         return 'the fixture given with the revision is not usable'
     try:
-        if not templatefixture.matches(tmpl.yaml, affected):
+        if not templatefixture.matches_whole(tmpl.yaml, affected):
             return 'it does not match the affected response given with the revision'
-        if templatefixture.matches(tmpl.yaml, fixed):
+        if templatefixture.matches_whole(tmpl.yaml, fixed):
             return 'it also matches the fixed response given with the revision'
     except templatefixture.Unsupported as exc:
         return f'it uses a matcher that cannot be tested offline ({exc})'

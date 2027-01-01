@@ -2403,6 +2403,9 @@ section.internal[hidden]{display:none}
 .cvx-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2) var(--s-4);margin:0;font-size:var(--fs-2)}
 .cvx-facts dt{color:var(--muted)}.cvx-facts dd{margin:0;overflow-wrap:anywhere}
 .cvx-cov b{margin-right:var(--s-1)}
+.cve-decision+.cve-decision{margin-top:var(--s-3)}
+.cve-decision-steps ol{margin:var(--s-2) 0 0;padding-left:1.4em}
+.cve-decision-steps li{margin-bottom:var(--s-2)}
 .cvx-cov.outside_limit b{color:var(--smoke-ink)}
 .cvx-needs{margin:var(--s-2) 0 0;padding-left:var(--s-4);font-size:var(--fs-3)}
 .cvx-affected,.cvx-hosts,.cvx-refs{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-2)}

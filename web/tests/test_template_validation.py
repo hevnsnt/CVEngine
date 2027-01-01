@@ -209,7 +209,7 @@ class FixtureAndCritiqueGateTests(Base):
         self.assertIn('does not say what an affected host shows', row.validation_reason)
 
     def test_an_unsupported_matcher_is_rejected_with_that_reason(self):
-        text = GOOD.replace('type: word\n        words: ["ExampleApp 1.2.3"]', 'type: dsl\n        dsl: ["contains(body, \'ExampleApp 1.2.3\')"]')
+        text = GOOD.replace('type: word\n        words: ["ExampleApp 1.2.3"]', 'type: dsl\n        dsl: ["contains(body, \'ExampleApp 1.2.3\') && mmh3(body) != \'1\'"]')
         row = self.draft(text)
         self.run_validator()
         self.answer('fixture', FIXTURE_REPLY)

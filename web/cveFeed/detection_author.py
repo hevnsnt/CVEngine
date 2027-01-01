@@ -75,6 +75,17 @@ def author_rules(batch=None):
     return len(rows)
 
 
+def ensure_record(cve):
+    """The record of one CVE that is decided now (``cveFeed.cve_decision``): written by the rules when it has none, without waiting for the periodic pass.
+    Returns it, and keeps it on ``cve``."""
+    row = getattr(cve, 'detection', None)
+    if row is None:
+        row, _made = CVEDetection.objects.get_or_create(cve_entry=cve, defaults={'source': 'rules', 'strategy': _rules_for(cve) or {}, 'rules_at': timezone.now(),
+                                                                               'schema_version': detection.SCHEMA_VERSION})
+        cve.detection = row
+    return row
+
+
 def author_all_rules(seconds=None):
     """Write the rules record of every CVE that has none, in rounds, until none are left or ``seconds`` have passed. The back catalogue
     (tens of thousands of CVEs) is covered by the first run after an update instead of crawling in at one small batch per run."""
@@ -246,8 +257,13 @@ INTAKE_POLICY = (
     'person logged in to the host needs, and no remote checks. THEN write the guidance for people and the checks, as below. '
 )
 
+EVIDENCE_POLICY = (
+    'ADVISORY_TEXTS, when given, is what the vendor and the finders published of this CVE, its fixing change and an upstream check: part of the CVE data. Look there for a '
+    'GET or HEAD whose answer an affected release gives and a fixed one does not, and write it as an http_probe. '
+)
+
 SYSTEM_PROMPT = ai_prompts.compose('cve_detection',
-    INTAKE_POLICY + 'Respond with ONLY a JSON object: {"scope": "...", "scope_reason": "...", '
+    INTAKE_POLICY + EVIDENCE_POLICY + 'Respond with ONLY a JSON object: {"scope": "...", "scope_reason": "...", '
     '"summary": "<what the flaw is and what an attacker gains, at most 400 characters>", '
     '"identify": "<how to tell the host runs the affected component and version, at most 320 characters>", '
     '"remote_checks": [...], "local_checks": [...], "prerequisites": ["<short condition>"], '
@@ -330,12 +346,15 @@ def user_parts(cve, current=None, guidance=''):
             'description': clean_text(cve.original_description or cve.summary, 2500), 'cvss': cve.cvss,
             'cvss_vector': clean_text(cve.cvss_vector, 80, strict=True), 'known_exploited': bool(cve.kev),
             'public_exploit': bool(cve.exploit_db), 'affected': affected, 'references': [r for r in refs if r]}
+    from cveFeed import check_evidence
+    pack = check_evidence.stored(cve)
+    published = [{'fence': 'ADVISORY_TEXTS', 'data': pack.sources}] if pack is not None and pack.sources else []  # after the CVE: ``question_hash`` reads that part alone
     if not current and not guidance:
-        return [{'text': 'Write the detection record for this CVE.'}, {'fence': 'CVE', 'data': info}]
+        return [{'text': 'Write the detection record for this CVE.'}, {'fence': 'CVE', 'data': info}, *published]
     held = {k: v for k, v in (current or {}).items() if k not in ('validation', 'safety', 'precond')}
     for key in ('remote_checks', 'local_checks'):  # the rendered commands are the app's, not part of what the model revises
         held[key] = [{k: v for k, v in c.items() if k not in detection.RENDERED_KEYS} for c in held.get(key, [])]
-    parts = [{'text': 'Revise the detection record for this CVE.'}, {'fence': 'CVE', 'data': info}, {'fence': 'CURRENT_RECORD', 'data': held}]
+    parts = [{'text': 'Revise the detection record for this CVE.'}, {'fence': 'CVE', 'data': info}, *published, {'fence': 'CURRENT_RECORD', 'data': held}]
     if guidance:
         parts += [{'fence': 'NEW_GUIDANCE', 'data': clean_text(guidance, 3000)},
                   {'text': 'NEW_GUIDANCE was written by an administrator who read the CVE: take its facts into the record where the CVE data does '
@@ -465,6 +484,8 @@ def _apply_answer(row, strategy, problems, model, hash_):
         strategy=merged, source='ai', ai_model=model[:128], ai_problems=problems[:10], ai_failures=0, ai_retry_at=None,
         ai_input_hash=hash_, schema_version=detection.SCHEMA_VERSION, updated_at=timezone.now())
     locality.apply_scope(cve, merged.get('scope', ''), source='ai')
+    from cveFeed import cve_decision
+    cve_decision.touch([cve.pk])  # the record may name a check now
     if written:  # a new remote ceiling or new guidance: the CVE's matches already answered are asked again (triage.strategy_changed)
         triage.strategy_changed_after_commit(cve.pk, before, triage.strategy_key(merged, 'ai'))
     return merged
@@ -489,6 +510,24 @@ def enrich_with_ai(row, ai=True):
     if not _claim_ai(row, now):
         return False
     _ask(row, user_parts(row.cve_entry, row.strategy if row.ai_model else None), 'author', priority=ai_value.of_cve(row.cve_entry_id, other=8))
+    pack = getattr(row.cve_entry, 'evidence', None)
+    if pack is not None and pack.digest:
+        type(pack).objects.filter(pk=pack.pk).update(asked=pack.digest)
+    return True
+
+
+def ask_with_evidence(row):
+    """Ask once more for a record the model wrote before anything published of the CVE was collected (``cveFeed.check_evidence``): a CVE that became known
+    exploited long after its record. Once per pack of texts, and the caller keeps the day's limit. Returns True when the question was queued."""
+    from cveFeed import ai_value, check_evidence
+    from cveFeed.models import CVEEvidence
+    pack = check_evidence.stored(row.cve_entry)
+    if row.source == 'manual' or not row.ai_model or pack is None or not pack.digest or pack.asked == pack.digest:
+        return False
+    if not CVEEvidence.objects.filter(pk=pack.pk).exclude(asked=pack.digest).update(asked=pack.digest):
+        return False
+    pack.asked = pack.digest
+    _ask(row, user_parts(row.cve_entry, row.strategy), 'author', priority=ai_value.of_cve(row.cve_entry_id, other=8))
     return True
 
 

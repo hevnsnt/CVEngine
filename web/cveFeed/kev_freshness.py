@@ -17,7 +17,7 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 FRESH_HOURS = 24
-REREAD_LOCK_SECONDS = 24 * 3600  # one re-read of a host a day, however many CVEs ask for its version
+REREAD_LOCK_SECONDS = 24 * 3600  # one re-read of a host a day for the same CVE: a new CVE asks for a new one
 MAX_REREAD_HOSTS = 50           # hosts one call asks to be read again
 
 
@@ -97,14 +97,15 @@ def hold(rows, now=None):
     return kept, held
 
 
-def request_reread(subdomain_ids):
-    """Ask for the version of these hosts to be read again (at most MAX_REREAD_HOSTS, each at most once per REREAD_LOCK_SECONDS). Never
-    raises: a held match waits for the next scan when the request cannot be queued."""
+def request_reread(subdomain_ids, cves=()):
+    """Ask for the version of these hosts to be read again (at most MAX_REREAD_HOSTS, each at most once per REREAD_LOCK_SECONDS for the same CVE of
+    ``cves``: a read made this morning for one CVE does not stop the read a CVE that arrived since asks for). Never raises: a held match waits for the
+    next scan when the request cannot be queued."""
     from django.core.cache import cache
-    due = []
+    due, asking = [], sorted(set(cves)) or ['']
     for pk in sorted(set(subdomain_ids)):
         try:
-            if cache.add(f'cvengine:kev-reread:{pk}', 1, REREAD_LOCK_SECONDS):
+            if any([cache.add(f'cvengine:kev-reread:{pk}:{cve}', 1, REREAD_LOCK_SECONDS) for cve in asking]):  # every key is taken, so one read answers all
                 due.append(pk)
         except Exception:  # noqa: BLE001 - no cache: ask anyway, the task itself is cheap and bounded
             due.append(pk)
@@ -123,12 +124,13 @@ def request_reread(subdomain_ids):
     return len(due)
 
 
-def reread(subdomain_ids):
+def reread(subdomain_ids, report=None):
     """Read the version of each host again, through a Sentinel, with the web probes a scan runs for its products (the front page's headers and generator, the
     WordPress probe and the like) and, for a service that shows its product and no version, the service-version read of that one port at the host's current
     address; then correlate it again whatever they found, so a held KEV match is raised on a fresh reading or not at
     all. A host of a passive or manual only target, an excluded or archived host, one no validation may be queued for (``validation_gate``), or one whose
-    project is paused is left for its next scan. Returns the number of hosts read."""
+    project is paused is left for its next scan. Returns the number of hosts read. ``report``, a dict, receives what became of each host:
+    ``{subdomain id: 'read' | 'not_allowed' | 'paused' | 'no_scanner'}``; a host that is not in it has no row any more."""
     from cveFeed import probes, validation_gate
     from cveFeed.archive_rediscovery import archived_names
     from cveFeed.exclusions import excluded_names, normalize
@@ -137,23 +139,28 @@ def reread(subdomain_ids):
     from startScan.models import Subdomain
     from targetApp.models import Domain
     read, banned, held = 0, {}, {}
+    report = {} if report is None else report
     subs = Subdomain.objects.filter(pk__in=list(subdomain_ids)[:MAX_REREAD_HOSTS]).select_related('target_domain').prefetch_related(
         'technologies', 'ip_addresses__ports')
     for sub in subs:
         target = sub.target_domain
         if target is None or getattr(target, 'discovery_mode', '') in (Domain.DISCOVERY_PASSIVE, Domain.DISCOVERY_MANUAL):
+            report[sub.pk] = 'not_allowed'
             continue
         project = target.project_id
         if resources.global_pause_requested(fail_closed=True):
+            report.update({s.pk: 'paused' for s in subs if s.pk not in report})
             break
         if project not in banned:
             banned[project] = excluded_names(project)  # once per project, not once per host: the address-aware read loads every stored address
         name = normalize(sub.name)
         if (name and name in banned[project]) or sub.name.lower() in archived_names(project):
+            report[sub.pk] = 'not_allowed'
             continue
         if project not in held:  # the scope once per project too, for every host of this call
             held[project] = validation_gate.refusals(project, [s.name for s in subs if s.target_domain and s.target_domain.project_id == project])
         if sub.name in held[project]:
+            report[sub.pk] = 'not_allowed'
             continue
         from cveFeed.correlation import split_name_version
         leads = [{'name': split_name_version(t.name)[0], 'source': 'tech'} for t in sub.technologies.all() if ':' in t.name]
@@ -165,9 +172,11 @@ def reread(subdomain_ids):
                 probes.run_one(project, target.id, sub, entry)
             except resources.ScannerUnavailable as exc:  # no scanner can take the probes (they never run here): the host is read at its next scan
                 logger.info('version re-read waits for a scanner: %s', exc)
+                report.update({s.pk: 'no_scanner' for s in subs if s.pk not in report})
                 return read
             except Exception as exc:  # noqa: BLE001 - one probe failing never stops the rest; the next scan reads the host anyway
                 logger.info('version re-read %s on host %s failed: %s', entry['probe'], sub.pk, type(exc).__name__)
         probes.recorrelate(sub)
+        report[sub.pk] = 'read'
         read += 1
     return read

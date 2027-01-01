@@ -144,6 +144,7 @@ ALLOWED = {
         'cveFeed/auth_nuclei.py',  # T8 nuclei: ledger service keys (nuclei-auth, nuclei-auth-refused) are stored data, plus activity text; runs nothing, the signed-in pass is the built-in scanner's
         'cveFeed/check_allowlist.py',  # 1.4.0 AI-written checks on Sentinels: the allowlist a nuclei template must meet (it names nuclei's parser and helpers), runs nothing
         'cveFeed/check_coverage.py',
+        'cveFeed/check_evidence.py',  # names nuclei as the origin of a public check text it collects, runs nothing
         'cveFeed/conductor.py',
         'cveFeed/confirm_guide.py',  # 1.3.3 confirmation guide (develop): tells a person how to check a finding by hand, runs nothing
         'cveFeed/counts.py',
@@ -153,6 +154,7 @@ ALLOWED = {
         'cveFeed/detection_commands.py',
         'cveFeed/diagnostics.py',
         'cveFeed/discovery.py',
+        'cveFeed/feed_health.py',  # the label of the upstream template list among the feeds, runs nothing
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
         'cveFeed/fullscan.py',
         'cveFeed/held_templates.py',  # names the templates a pass must leave out and the tags it sends instead; it starts nothing
@@ -202,10 +204,12 @@ ALLOWED = {
         'cveFeed/tech_links.py',  # the technology link source vocabulary: names which pass's stored result linked a technology, runs nothing
         'cveFeed/template_gates.py',  # 1.3.5 template gates (develop): holds back a nuclei template's hit on a patched version, runs nothing
         'cveFeed/template_proof.py',  # which nuclei templates show the flaw itself: reads stored template texts and verdicts, runs nothing
+        'cveFeed/templatedsl.py',  # evaluates a nuclei matcher expression on a stored example answer, offline, runs nothing
         'cveFeed/templategen.py',  # T8 nuclei: the AI prompt that asks for a nuclei template, the template library path and the nuclei-cve finding source; runs nothing
         'cveFeed/threat.py',  # 1.3.3 heat policy (develop): names the scanners whose findings carry CVEs, runs nothing
         'cveFeed/triage.py',
         'cveFeed/tunables.py',  # 1.3.2 tunables registry (develop): setting names and help text, runs nothing
+        'cveFeed/upstream_templates.py',  # reads upstream's public list of CVE templates and judges the text of single files, runs nothing
         'cveFeed/validation.py',  # T8 nuclei: help text and the policy docstring naming the template policy; the nuclei_template check kind is a data value; runs nothing
         'cveFeed/views.py',
         'cveFeed/work_planner.py',  # 1.4 work planner: the check-to-tool table of the coverage rules, queues Sentinel tasks, runs nothing

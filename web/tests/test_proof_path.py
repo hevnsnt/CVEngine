@@ -84,7 +84,7 @@ class FullPathTests(Base):
         self.cve.kev = True
         self.cve.intel = {'kev': {'cisa_kev': {'added': timezone.now().date().isoformat()}}}
         self.cve.save()
-        with mock.patch('cveFeed.tasks.validate_match_on_demand.apply_async') as queued, mock.patch('cveFeed.tasks.reread_stale_fingerprints.delay') as reread, \
+        with mock.patch('cveFeed.tasks.validate_match_on_demand.apply_async') as queued, mock.patch('cveFeed.tasks.read_for_decisions.delay') as reread, \
                 mock.patch('cveFeed.triage.run_triage', return_value={'asked': 0}), self.captureOnCommitCallbacks(execute=True):
             out = tasks.chase_cves([self.cve.pk])
         return out, queued, reread
@@ -382,7 +382,10 @@ class DraftRepairTests(TestCase):
 
     def test_what_no_new_draft_can_mend_is_final(self):
         self.draft(templategen.FIXTURE_UNKNOWN_REASON)
-        self.assertEqual(templatevalidate.repair_drafts(), {'returned': 0, 'asked': 0})
+        with mock.patch('cveFeed.check_evidence.read', return_value=[]) as read:  # looked for once, and nothing is published of it
+            self.assertEqual(templatevalidate.repair_drafts(), {'returned': 0, 'asked': 0})
+            self.assertEqual(templatevalidate.repair_drafts(), {'returned': 0, 'asked': 0})
+        read.assert_called_once()
 
     def test_a_draft_that_waits_because_validation_is_off_says_so(self):
         ReviewerSettings.objects.update(template_validation_enabled=False)
@@ -394,8 +397,12 @@ class DraftRepairTests(TestCase):
 
 
 class RereadTests(Base):
-    def test_the_host_is_asked_once_a_day_whatever_the_number_of_cves(self):
+    def test_the_host_is_asked_once_a_day_for_the_same_cve_and_at_once_for_a_new_one(self):
         self.assertGreaterEqual(kev_freshness.REREAD_LOCK_SECONDS, datetime.timedelta(days=1).total_seconds())
+        sub = self.host('held.example.com', '1.18.0', '192.0.2.77')
+        with mock.patch('cveFeed.tasks.reread_stale_fingerprints.delay') as asked, self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual([kev_freshness.request_reread([sub.pk], cves) for cves in ([1], [1], [2], [1, 2], [2, 3])], [1, 0, 1, 0, 1])
+        self.assertEqual(asked.call_count, 3)
 
 
 class ReportWordsTests(SimpleTestCase):

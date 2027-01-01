@@ -11,8 +11,8 @@ own Sentinels whose contract version is at least ``external_since`` (``sentinel_
   hand-out and when the Sentinel asks). The two modes: ``validate`` is the AI validating its own draft before promotion (``nuclei -validate`` and a
   benign loopback page, no host); ``test`` runs an approved check against hosts. For a Sentinel that is not the built-in scanner (review D3) each
   is bound to an approval record of its exact text (so its exact sha256), looked up again every time, so a revoked one is never sent: ``validate``
-  needs a ``GeneratedTemplate`` draft row holding exactly that text, a task filed under a project that owns a target matched to the draft's CVE (the
-  tenant) and no targets; ``test`` needs a valid generated row with a reviewed positive fixture holding exactly that text, and every target a host
+  needs a ``GeneratedTemplate`` draft row holding exactly that text, a task filed under a project that owns a target of the draft's CVE (the
+  tenant, ``cve_projects``) and no targets; ``test`` needs a valid generated row with a reviewed positive fixture holding exactly that text, and every target a host
   of the task's own project. Arbitrary read-only text is never approved. An installed template of the pinned release is not sent as text (contract
   11, ``installed_target``): the task names its path and the sha256 the scanner library's template index records, the server approves it from the
   index's verdicts (``installed_problem``), and the Sentinel reads exactly that file from its own image and sends its text back with the result.
@@ -171,14 +171,20 @@ def draft_rows(text):
 
 
 def draft_projects(text):
-    """The ids of the projects that own a target matched to the CVE of a draft holding exactly ``text`` (the tenants a draft may be checked for),
-    oldest first."""
-    from cveFeed.models import CVEMatch
-    cves = list(draft_rows(text).values_list('cve_entry_id', flat=True))
-    if not cves:
+    """The ids of the projects a draft holding exactly ``text`` may be checked for, oldest first (``cve_projects`` of its CVE)."""
+    return cve_projects(list(draft_rows(text).values_list('cve_entry_id', flat=True)))
+
+
+def cve_projects(cve_ids):
+    """The ids of the projects that own a target of one of these CVEs, oldest first: a target matched to it, or a host its recorded decision found to run a
+    product the CVE names and to hide the fact that would match it (``cveFeed.cve_decision``). Without the second, a check written for exactly the hosts
+    that need one was owned by nobody, no Sentinel could take it, and it expired unjudged."""
+    from cveFeed.models import CVEDecision, CVEMatch
+    if not cve_ids:
         return []
-    return sorted(set(CVEMatch.objects.filter(cve_entry_id__in=cves, subdomain__target_domain__project__isnull=False)
-                      .values_list('subdomain__target_domain__project_id', flat=True).order_by().distinct()))  # one row per project, not per match
+    matched = (CVEMatch.objects.filter(cve_entry_id__in=cve_ids, subdomain__target_domain__project__isnull=False)
+               .values_list('subdomain__target_domain__project_id', flat=True).order_by().distinct())  # one row per project, not per match
+    return sorted({*matched, *CVEDecision.objects.filter(cve_entry_id__in=cve_ids, hosts__gt=0).values_list('project_id', flat=True)})
 
 
 def hosts_problem(project, targets):

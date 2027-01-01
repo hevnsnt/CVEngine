@@ -3,6 +3,7 @@
 // validation job, the checks) folds away under a one-line summary. Nothing here invents data: every line comes from the detail the
 // server already sends; a signal that is not known says so.
 import { el, badge } from "/staticfiles/cve/ui.js";
+import { decisionView } from "/staticfiles/cve/cve-decision.js";
 import { fmtLong, zoneLabel } from "/staticfiles/cve/prefs.js";
 import { dedupeNotes, proofOf, templateSegments, textSegments } from "/staticfiles/cve/finding-glance-logic.js";
 import * as RT from "/staticfiles/cve/retest-logic.js";
@@ -391,6 +392,11 @@ function decisionCard(d) {
   if (p.check && p.check.text) card.append(el("p", "note", p.check.text));
   if (p.check && p.check.command) card.append(el("pre", "banner mono", p.check.command));
   (p.evidence || []).forEach((line) => card.append(el("p", "note", line)));
+  if (d.decision) {
+    const whole = el("details", "");
+    whole.append(el("summary", "note", "This CVE on every host of the project"), decisionView(d.decision));
+    card.append(whole);
+  }
   return card;
 }
 
