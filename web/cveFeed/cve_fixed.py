@@ -6,7 +6,8 @@ was made (``cveFeed.service_records``) and judged by the CVE's own ranges (``cor
 
 Only a reliable version counts: the product the match was made for, read on the finding's own port with one version and no other reading beside it, on every
 address of the host that has the port. No version, a range, a release line, two versions, a name a model mapped, a reading older than the finding: nothing ends,
-the finding wins. Nor does the first version ever read: when none was known as the check showed the flaw, one outside the range is no update.
+the finding wins. Nor does the first version ever read: when none was known as the check showed the flaw, one outside the range is no update. A match that names
+other ports only does not say that one was known on the finding's port.
 """
 import re
 
@@ -49,7 +50,10 @@ def _outside(row, match, records):
     evidence = match.evidence if isinstance(match.evidence, dict) else {}
     if evidence.get('name_mapping') == 'ai' or not match.matched_product or not match.matched_version:
         return None
-    port = kept_findings._endpoint(row)[1] or evidence.get('port')  # one match stands for every port with its version and names only the first
+    port = kept_findings._endpoint(row)[1] or evidence.get('port')  # one match stands for every port with its version and can name only one
+    named = evidence.get('ports') or ([evidence['port']] if evidence.get('port') else [])
+    if named and str(port) not in {str(p) for p in named}:
+        return None  # the known version was another port's, so this may be the first one ever read here
     here = [record for (address, number, protocol), record in records.items() if str(number) == str(port) and protocol.startswith('tcp')
             and (not row.ip_address or address == row.ip_address or row.ip_address not in {a for a, _n, _p in records})]
     read = None

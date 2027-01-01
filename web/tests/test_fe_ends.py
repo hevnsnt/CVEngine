@@ -69,12 +69,13 @@ class VersionEnds(B):
         row = self.real_match()
         self.assertFalse(ended(row), row.not_seen_why)
 
-    def test_it_ends_once_both_ports_are_updated(self):
+    def test_it_waits_for_a_person_when_the_match_names_another_port(self):
+        """Review A5: the match does not say that a version was known on the finding's port, so the finding stays even when both ports are updated."""
         row = self.real_match()
         self.assertFalse(ended(row), row.not_seen_why)
         self.sub.ip_addresses.get().ports.update(version='1.24.0', cpe='cpe:/a:nginx:nginx:1.24.0', extra={'method': 'probed', 'text_at': {'product': (timezone.now() + timedelta(minutes=9)).isoformat()}})
         self.next_scan()
-        self.assertTrue(ended(row), 'control: both ports updated')
+        self.assertFalse(ended(row), row.not_seen_why)
 
     def test_the_first_version_ever_read_does_not_end_a_flaw_a_check_showed(self):
         """No version was known when the check showed the flaw, so a version outside the range is not an update: the range or the reading is wrong."""
