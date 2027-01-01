@@ -141,6 +141,22 @@ class NewFactTests(Base):
         self.assertIn('passwordPattern', json.dumps(parts['ADVISORY_TEXTS']))
         self.assertIn('REJECTION', parts)
 
+    def test_an_old_draft_gets_the_facts_before_its_fixture_is_asked_for(self):
+        rows = [self.draft()]
+        for n in range(5):
+            cve = CVEEntry.objects.create(cve_id=f'CVE-2099-600{n}', title='t', original_description='x', affected=[], references=[], published_at=timezone.now())
+            rows.append(GeneratedTemplate.objects.create(cve_entry=cve, template_id=f'cve-2099-600{n}', yaml=self.draft_text(n), status='draft', validation_started_at=timezone.now()))
+        facts = [{'source': 'GitHub advisory', 'url': '', 'text': 'The answer names the build.'}]
+        with mock.patch.object(check_evidence, 'read', return_value=facts):
+            self.run_validator()
+        self.assertEqual(AIJob.objects.filter(kind='template_validation').count(), 4)  # the room of one pass; the others wait and use no try
+        self.assertEqual(GeneratedTemplate.objects.filter(validation_reason='waiting: what is published of the CVE is read first', validation_attempts=0).count(), 2)
+        self.assertIn('ADVISORY_TEXTS', [p.get('fence') for p in AIJob.objects.filter(kind='template_validation').first().packet['parts']])
+
+    def draft_text(self, n):
+        from tests.test_template_validation import GOOD
+        return GOOD.replace('cve-2099-1234', f'cve-2099-600{n}')
+
     def test_a_writer_that_says_no_costs_one_request_and_no_fixture(self):
         job = AIJob.objects.create(kind='template_generation', stage='template_generation', status='applying', model='m', context={'cve': self.cve.pk, 'input_hash': 'x'}, packet={})
         templategen.job_answer(job, '```\nNO CHECK: nothing published says what an affected release answers.\n```')

@@ -42,7 +42,7 @@ class Base(TestCase):
         self.dir = tempfile.mkdtemp()
         for patcher in (mock.patch.object(templategen, 'GENERATED_DIR', str(Path(self.dir) / 'generated')),
                         mock.patch('cvengine_scanner.template_index.load', return_value={'nuclei_templates': '', 'rules': 0, 'reasons': [], 'templates': {}, 'sha256': ''}),
-                        mock.patch('cveFeed.ai_jobs.ai_on', return_value=True)):
+                        mock.patch('cveFeed.ai_jobs.ai_on', return_value=True), mock.patch('cveFeed.check_evidence.read', return_value=[])):
             patcher.start()
             self.addCleanup(patcher.stop)
         ReviewerSettings.current()

@@ -269,6 +269,8 @@ def step(tmpl, now=None):
         if stage == 'critique' and not (tmpl.fixture and tmpl.fixture.get('vulnerable') and tmpl.fixture.get('not_affected')):
             _save(tmpl, validation_stage='fixture')
             stage = 'fixture'
+        if stage == 'fixture' and not _has_facts(tmpl.cve_entry):
+            return _wait(tmpl, 'what is published of the CVE is read first', now)
         return _ask(tmpl, stage, now)
     return _retry(tmpl, f'unknown stage {stage!r}', now)
 
@@ -301,7 +303,7 @@ def _repairable(now):
 
 def _wants_facts(row):
     """Whether a check refused for want of facts still wants them: nothing published of its CVE was found that it was not written from. Looked for now when it
-    never was (``check_evidence.gather``, two a call: public pages only, no AI request)."""
+    never was (``check_evidence.gather``, public pages only, no AI request)."""
     from cveFeed import check_evidence
     if row.validation_reason != templategen.FIXTURE_UNKNOWN_REASON:
         return False
@@ -311,9 +313,18 @@ def _wants_facts(row):
     return pack is None or not pack.digest or bool(templategen.fixture_hold_reason(row.cve_entry))
 
 
+def _has_facts(cve):
+    """Whether what is published of the CVE was looked for, now when there is room: a draft from before it was collected would only fail for want of it."""
+    from cveFeed import check_evidence, upstream_templates
+    if check_evidence.stored(cve) is not None or not upstream_templates.enabled():
+        return True
+    return _room_to_read() and check_evidence.gather(cve) is not None
+
+
 def _room_to_read():
+    """Four CVEs in four minutes: each one may take a minute, and the pass that asks holds a lock."""
     from django.core.cache import cache
-    return any(cache.add(f'cvengine:draft-facts:{n}', 1, timeout=240) for n in range(2))
+    return any(cache.add(f'cvengine:draft-facts:{n}', 1, timeout=240) for n in range(4))
 
 
 def repair_drafts(now=None, limit=2):
@@ -385,7 +396,7 @@ def run_pending(now=None, limit=BATCH):
         out['stamped'] = GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT, validation_started_at__isnull=True).update(validation_started_at=now)
         out['expired'] = expire_stale(now)
         due = GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT).exclude(validation_next_at__gt=now) \
-            .select_related('cve_entry').order_by('validation_started_at', 'id')[:limit]
+            .select_related('cve_entry__detection', 'cve_entry__evidence').order_by('validation_started_at', 'id')[:limit]
         for tmpl in due:
             try:
                 outcome = step(tmpl, now)
