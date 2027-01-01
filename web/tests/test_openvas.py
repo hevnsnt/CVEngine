@@ -131,8 +131,9 @@ class Fixture(RouteFixture):
     def tick(self):
         return ov.tick(resolve=self.resolve, blocked=lambda h: False)
 
-    def run_scan(self, results, scanned=None, partial=False, stale=0):
-        """A whole sweep through a Sentinel: hand the due batch over (forgetting earlier runs), let the Sentinel report ``results`` (a list of the\n        ``APACHE`` style dicts) for ``scanned`` addresses (default: those with a result), import the report. Returns the import's answer."""
+    def run_scan(self, results, scanned=None, partial=False, stale=0, silent=()):
+        """A whole sweep through a Sentinel: hand the due batch over (forgetting earlier runs), let the Sentinel report ``results`` (a list of the\n        ``APACHE`` style dicts) for ``scanned`` addresses (default: those with a result), import the report. Returns the import's answer. The Sentinel says of
+        every test the task asks about that it spoke, but for the OIDs ``silent`` (None: it does not say it of any)."""
         self.make_sentinel()
         ServiceRun.objects.all().delete()
         self.assertEqual(self.tick()['status'], 'running')
@@ -141,7 +142,8 @@ class Fixture(RouteFixture):
         from agentapi.sentinel_broker import _clean_openvas_result
         items = [as_item(r) for r in results]
         task.result = _clean_openvas_result({'results': items, 'scanned_addresses': sorted(scanned if scanned is not None else {i['address'] for i in items}),
-                                             'without_cve': sum(1 for i in items if not i['cves']), 'unusable': 0, 'partial': partial, 'nvt_cache_stale': stale})  # as the broker stores it
+                                             'without_cve': sum(1 for i in items if not i['cves']), 'unusable': 0, 'partial': partial, 'nvt_cache_stale': stale,
+                                             **({} if silent is None else {'tests_ran': [o for o in task.target['known_tests'] if o not in silent]})})  # as the broker stores it
         task.status = 'done'
         task.save(update_fields=['result', 'status'])
         return self.tick()

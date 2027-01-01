@@ -4,8 +4,10 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from cveFeed import openvas_left_out, openvas_scan, safe_tools
-from cveFeed.models import ProbeObservation
+from agentapi.models import SentinelTask
+from agentapi.sentinel_broker import _clean_openvas_result
+from cveFeed import openvas_scan, safe_tools, source_versions
+from cveFeed.models import OpenvasRun, ProbeObservation
 from tests.fake_scanner import safe_info
 from tests.test_kept_findings import KeptBase
 
@@ -36,7 +38,8 @@ class TaskTests(Shipped, SimpleTestCase):
     def test_a_sentinel_that_only_knows_the_first_switches_gets_no_openvas_work(self):
         new = safe_info()
         self.assertNotIn('openvas', safe_tools.withheld(new))
-        for info in ({**new, 'features': ['safe_tools']}, {**new, 'contract_version': 15}, {**new, 'features': ['safe_openvas']}, {}):
+        for info in ({**new, 'features': ['safe_tools']}, {**new, 'contract_version': 15}, {**new, 'features': ['openvas_reads_only']},
+                     {**new, 'features': ['safe_tools', 'safe_openvas']}, {}):  # the fourth: two test builds that still ran tests that attack
             self.assertIn('openvas', safe_tools.withheld(info))
         self.assertNotIn('wpscan', safe_tools.withheld({**new, 'features': ['safe_tools']}))  # the other kinds need the first name only
         os.environ.update(dict.fromkeys((safe_tools.OPENVAS, safe_tools.SNMP), '1'))
@@ -44,35 +47,65 @@ class TaskTests(Shipped, SimpleTestCase):
         os.environ[safe_tools.NMAP_INDUSTRIAL] = '1'
         self.assertNotIn('openvas', safe_tools.withheld({}))
 
-    def test_the_list_holds_the_two_tests_that_were_named(self):
-        self.assertEqual(len(set(openvas_left_out.OIDS)), len(openvas_left_out.OIDS))
-        self.assertLessEqual({'1.3.6.1.4.1.25623.1.0.10498', '1.3.6.1.4.1.25623.1.0.140054'}, set(openvas_left_out.OIDS))
-
 
 class NothingClosesTests(Shipped, KeptBase):
-    def outcome(self, **changes):
+    """The Sentinel says which tests spoke. Nothing else ends a finding."""
+
+    def outcome(self, ran=None, without_snmp=(), **changes):
+        """What becomes of a finding that a complete scan does not report again. ``ran``: whether the Sentinel names its test."""
         ProbeObservation.objects.all().delete()
         item = {**ITEM, **changes}
         openvas_scan.record_observations(self.project.pk, self.domain.pk, self.sub.name, [item], True)
         target = {'excluded_families': openvas_scan.excluded_families(), **safe_tools.task_options('openvas')}
-        openvas_scan.record_observations(self.project.pk, self.domain.pk, self.sub.name, [], True, target=target)
+        answers = openvas_scan.answers_of({'tests_ran': [item['oid']] if ran else [], 'tests_ran_without_snmp': without_snmp})
+        openvas_scan.record_observations(self.project.pk, self.domain.pk, self.sub.name, [], True, target=target, answers=answers)
+        self.evidence = ProbeObservation.objects.get(host=self.sub.name).evidence
         return ProbeObservation.objects.get(host=self.sub.name).outcome
 
-    def test_a_result_of_a_left_out_test_stays_and_any_other_ends(self):
-        self.assertEqual(self.outcome(), 'absent')
-        silent = '1.3.6.1.4.1.25623.1.0.' + openvas_left_out.SILENT[0]  # runs, but says nothing without a detection that is left out
-        self.assertNotIn(silent, openvas_left_out.OIDS)
-        self.assertEqual(self.outcome(oid=silent), 'found')
-        for changes in ({'oid': '1.3.6.1.4.1.25623.1.0.140054'}, {'family': 'SNMP'}, {'port': '161/udp', 'port_number': 161}):
-            self.assertEqual(self.outcome(**changes), 'found', changes)
+    def test_only_a_test_the_sentinel_names_ends_its_finding(self):
+        self.assertEqual(self.outcome(ran=True), 'absent')
+        self.assertEqual(self.outcome(ran=False), 'found')
+        self.assertEqual(openvas_scan.needs(self.evidence), [safe_tools.OPENVAS])  # the page says which switch it needs
+        for changes in ({'family': 'SNMP'}, {'family': 'Default Accounts'}, {'port': '161/udp', 'port_number': 161}, {'port': '502/tcp', 'port_number': 502}):
+            self.assertEqual(self.outcome(ran=True, **changes), 'found', changes)  # its port or family was not asked, whatever the Sentinel names
         os.environ.update(dict.fromkeys((safe_tools.OPENVAS, safe_tools.SNMP), '1'))
-        self.assertEqual(self.outcome(oid='1.3.6.1.4.1.25623.1.0.140054'), 'absent')
-        self.assertEqual(self.outcome(family='SNMP'), 'absent')
+        self.assertEqual(self.outcome(ran=False), 'found')
+        self.assertEqual(self.outcome(ran=True, family='SNMP'), 'absent')
 
-    def test_a_finding_about_a_product_only_snmp_named_stays(self):
-        whole_host = {'port': 'general/tcp', 'port_number': 0}
-        self.assertEqual(self.outcome(**whole_host), 'absent')
+    def test_a_finding_about_a_product_only_snmp_may_have_named_stays(self):
+        whole_host = {'port': 'general/tcp', 'port_number': 0, 'without_snmp': [ITEM['oid']]}
+        self.assertEqual(self.outcome(**whole_host), 'absent')  # no SNMP agent: something else named the product
         port = self.sub.ip_addresses.get().ports.create(number=161, protocol='udp', state='open')
         self.assertEqual(self.outcome(**whole_host), 'found')
-        self.assertEqual(openvas_scan.needs(ProbeObservation.objects.get(host=self.sub.name).evidence), [safe_tools.SNMP])
+        self.assertEqual(openvas_scan.needs(self.evidence), [safe_tools.SNMP])
+        self.assertEqual(self.outcome(**{**whole_host, 'without_snmp': ()}, ran=True), 'absent')  # SNMP has no part in this test
+        self.assertEqual(self.outcome(**whole_host, qod_type='package'), 'absent')
+        self.assertEqual(self.outcome(without_snmp=[ITEM['oid']]), 'absent')  # a finding of one port: its service was read there
         port.delete()
+
+    def test_a_scan_that_says_nothing_of_the_tests_closes_nothing(self):
+        openvas_scan.record_observations(self.project.pk, self.domain.pk, self.sub.name, [ITEM], True)
+        self.assertEqual(openvas_scan.known_tests(self.project.pk, [self.sub.name.upper()]), [ITEM['oid']])
+        everything = dict.fromkeys(('login_and_write_checks', 'snmp_public', 'industrial_scripts'), True)
+        for target, answers, left in (({}, None, 'found'), ({'login_and_write_checks': True}, None, 'found'), ({}, (frozenset(), frozenset()), 'found'),
+                                      (everything, None, 'absent')):
+            task = SentinelTask.objects.create(project=self.project, kind='openvas', target=target)
+            run = OpenvasRun(project=self.project, sentinel_task=task, hosts={'192.0.2.10': self.sub.name})
+            summary, _names = openvas_scan._apply_import(run, [], {'192.0.2.10'}, 0, 0, answers=answers)
+            self.assertEqual((summary['hosts_scanned'], ProbeObservation.objects.get(host=self.sub.name).outcome), (1, left), target)
+
+    def test_the_answer_is_read_from_the_result(self):
+        clean = _clean_openvas_result({'results': [], 'tests_ran': [ITEM['oid'], ITEM['oid'], 7, 'x y'], 'tests_ran_without_snmp': ['1.2.3']})
+        self.assertEqual(openvas_scan.answers_of(clean), ({ITEM['oid']}, {'1.2.3'}))
+        self.assertIsNone(openvas_scan.answers_of(_clean_openvas_result({'results': [], 'tests_ran': 'all'})))
+
+    def test_a_scan_that_left_tests_out_takes_no_reading_of_the_inventory_away(self):
+        def readings():
+            return set(ProbeObservation.objects.filter(probe=source_versions.OPENVAS_PROBE, host=self.sub.name).values_list('port', 'version'))
+        source_versions.store_openvas(self.sub, {80: ['cpe:/a:apache:http_server:2.4.52'], 5432: ['cpe:/a:postgresql:postgresql:12.1']})
+        self.assertEqual(readings(), {(80, '2.4.52'), (5432, '12.1')})
+        source_versions.store_openvas(self.sub, {80: ['cpe:/a:apache:http_server:2.4.62']}, complete=False)
+        self.assertEqual(readings(), {(80, '2.4.62'), (5432, '12.1')})
+        source_versions.store_openvas(self.sub, {80: ['cpe:/a:apache:http_server:2.4.62']})
+        self.assertEqual(readings(), {(80, '2.4.62')})
+

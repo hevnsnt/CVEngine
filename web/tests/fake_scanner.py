@@ -287,7 +287,7 @@ class FakeScanner:
         else:
             info['features'] = ['credential_filter']  # a current client leaves out checks that send credentials
         if self.safe_tools:
-            info['features'] += ['safe_tools', 'safe_openvas']
+            info['features'] += ['safe_tools', 'openvas_reads_only']
         out = sentinel_broker.heartbeat(self._ctx(), {'info': info})
         self.agent.refresh_from_db()
         self._forget_scanner_state()

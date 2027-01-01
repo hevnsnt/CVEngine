@@ -3411,7 +3411,7 @@ def _clean_openvas_result(body):
     excluded-NVT-family list a Sentinel must scan with is this instance's own (sent in the task's ``target``, never the
     Sentinel's own copy), but nothing here re-checks that a Sentinel actually honoured it: a Sentinel is already a trusted,
     administrator-approved agent, exactly like one reporting nmap or nuclei results."""
-    from cveFeed.openvas_scan import _CPE_RE, CVE_RE
+    from cveFeed.openvas_scan import _CPE_RE, CVE_RE, MAX_KNOWN_TESTS
     from cveFeed.openvas_scan import clean as ov_clean
     raw = body.get('results')
     if not isinstance(raw, list) or len(raw) > MAX_OPENVAS_RESULTS:
@@ -3450,6 +3450,9 @@ def _clean_openvas_result(body):
     stale = _ov_num(body.get('nvt_cache_stale'), 0, MAX_OPENVAS_RESULTS, int, 0)
     cleaned = {'results': results, 'scanned_addresses': scanned_addresses, 'without_cve': without_cve, 'unusable': unusable,
                'partial': body.get('partial') is True or stale > 0, 'nvt_cache_stale': stale}
+    for key in ('tests_ran', 'tests_ran_without_snmp'):  # contract 16: which tests of the stored findings spoke (``openvas_scan.answers_of``)
+        if isinstance(body.get(key), list):
+            cleaned[key] = sorted({o for o in body[key][:MAX_KNOWN_TESTS] if isinstance(o, str) and re.fullmatch(r'[0-9.]{3,64}', o)})
     unreached = body.get('unreached_hosts')
     if isinstance(unreached, list):  # hosts gvmd listed but that never answered (offline, firewalled): not scanned, whatever the report says
         cleaned['unreached_hosts'] = [ov_clean(a, 60) for a in unreached[:MAX_ADDRESSES] if isinstance(a, str)]

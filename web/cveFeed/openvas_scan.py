@@ -37,7 +37,7 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from cveFeed import openvas_left_out, safe_tools
+from cveFeed import safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +64,13 @@ RESULT_EVIDENCE = 1000  # how much of an NVT's result text a CVE match keeps (tr
 # and is a different act from checking for a known vulnerability. Every other family is "Full and fast"'s. ``safe_checks`` stays on, which makes
 # the scanner skip any remaining NVT whose category is destructive, denial, kill-host or flood. It does not skip the category "attack", so more is off as well
 # until the owner of the server sets CVENGINE_OPENVAS_LOGINS_AND_WRITES=1 (``cveFeed.safe_tools``): the family "Default Accounts", which signs in with the
-# passwords vendors ship, and the tests of other families that sign in, write to the target or can crash a service (``openvas_left_out``, by OID; the Sentinel
-# has the same list and leaves them out by itself). The family "SNMP" tries default community names and has CVENGINE_SNMP_PUBLIC.
+# passwords vendors ship, every test whose category says that it attacks, or whose category is not known, and a list of other tests that sign in, write to the
+# target or can crash a service. The Sentinel leaves them out by itself and has the only copy of the rule and the list: its answer says which tests spoke
+# (``spoke``). The family "SNMP" tries default community names and has CVENGINE_SNMP_PUBLIC.
 EXCLUDED_FAMILIES = ('Denial of Service', 'Brute force attacks')
 LOGIN_FAMILIES = ('Default Accounts',)
 SNMP_FAMILIES = ('SNMP',)
-WRITING_OID = '1.3.6.1.4.1.25623.1.0.10498'  # "Test HTTP dangerous methods"
+MAX_KNOWN_TESTS = 2000  # how many tests a task asks about (the contract's limit); a finding of any more stays open
 
 
 def excluded_families():
@@ -78,23 +79,58 @@ def excluded_families():
 
 
 def needs(evidence):
-    """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about."""
+    """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about. Whether the test
+    is left out is known from the last scan only: its Sentinel did not name it among the tests that spoke (``unanswered``)."""
     number, _slash, protocol = str(evidence.get('port') or '').partition('/')
     family = str(evidence.get('family') or '')
-    # a test that only speaks when one of the left-out detections read the product counts as left out with it: its silence is no answer
-    oid = evidence.get('oid')
-    risky = oid in openvas_left_out.OIDS or oid in openvas_left_out.SILENT_OIDS or family.lower() in {name.lower() for name in LOGIN_FAMILIES}
+    risky = evidence.get('unanswered') is True or family.lower() in {name.lower() for name in LOGIN_FAMILIES}
     controller = number.isdigit() and int(number) in (safe_tools.INDUSTRIAL_UDP_PORTS if protocol == 'udp' else safe_tools.INDUSTRIAL_PORTS)
     snmp = family in SNMP_FAMILIES or (number, protocol) == (str(safe_tools.SNMP_PORT), 'udp') or evidence.get('over_snmp') is True
     return [switch for switch, wanted in ((safe_tools.OPENVAS, risky), (safe_tools.NMAP_INDUSTRIAL, controller), (safe_tools.SNMP, snmp)) if wanted]
 
 
 def not_run(target, evidence):
-    """Whether a scan with this task ``target`` left out the test that gave ``evidence`` (a stored result), or its port: its silence about it is then no answer."""
-    target = target if isinstance(target, dict) else {}
+    """Whether a scan with this task ``target`` left out the family of the test that gave ``evidence`` (a stored result), or its port."""
     left_out, family = {str(name).lower() for name in target.get('excluded_families') or ()}, str(evidence.get('family') or '').lower()
     # a task without a switch leaves its part out, whatever its own list of families says: one made before the update names two families only
-    return family in left_out or any(not safe_tools.carries('openvas', target, switch) for switch in needs(evidence))
+    told = {k: v for k, v in evidence.items() if k not in ('unanswered', 'over_snmp')}  # what an earlier scan could not say
+    return family in left_out or any(not safe_tools.carries('openvas', target, switch) for switch in needs(told))
+
+
+def all_allowed(target):
+    """Whether the task ``target`` left nothing out: the owner switched every part on."""
+    return all(safe_tools.carries('openvas', target, switch) for switch in (safe_tools.OPENVAS, safe_tools.SNMP, safe_tools.NMAP_INDUSTRIAL))
+
+
+def answers_of(result):
+    """``(ran, ran_without_snmp)``: the tests a Sentinel's ``result`` says ran and could speak, or None when it does not say."""
+    ran = result.get('tests_ran')
+    return (frozenset(ran), frozenset(result.get('tests_ran_without_snmp') or ())) if isinstance(ran, list) else None
+
+
+def _package_check(evidence):
+    """Whether the test reads the list of installed packages: no other test has to find the product first, over SNMP or otherwise."""
+    family = str(evidence.get('family') or '').lower()
+    return str(evidence.get('qod_type') or '').lower() == 'package' or family.endswith('local security checks') or family == 'windows : microsoft bulletins'
+
+
+def spoke(target, answers, evidence, snmp_agent):
+    """Why a complete scan that did not report ``evidence`` again does not say that it is gone: '', 'over_snmp', 'unanswered' or 'not_run'. ``answers`` is
+    ``answers_of`` its result; None where the caller has no answer, and then only the task's own switches and a package check count. ``snmp_agent``: an earlier scan
+    saw an SNMP agent on the host."""
+    if target is None:
+        return ''  # a scan that left nothing out
+    if not_run(target, evidence):
+        return 'not_run'
+    package = _package_check(evidence)
+    about_host = str(evidence.get('port') or '').startswith('general/')  # a finding of the host as a whole: nothing says how the product was known
+    over_snmp = 'over_snmp' if about_host and snmp_agent and not package and not safe_tools.carries('openvas', target, safe_tools.SNMP) else ''
+    if answers is None:
+        return over_snmp if package or safe_tools.carries('openvas', target, safe_tools.OPENVAS) else 'unanswered'
+    ran, without_snmp = answers
+    if evidence.get('oid') in ran:
+        return ''
+    return over_snmp if evidence.get('oid') in without_snmp else 'unanswered'
 
 
 CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,7}$')  # bounded: CveId.name holds 100 characters
@@ -936,10 +972,11 @@ def _product(oid, udp=False):
 
 # ----------------------------------------------------------------------------- storing results
 
-def record_observations(project_id, domain_id, host, found, scanned_now, target=None, address=''):
+def record_observations(project_id, domain_id, host, found, scanned_now, target=None, address='', answers=None):
     """The durable record of one scanned host: an observation per (port, OID) found now, and the ones found before and not now flipped to
-    ``absent``, but for the ones of a test the scan's task (``target``) left out (``not_run``). ``found`` is the host's parsed results that name a CVE; the observation is the dedupe key and carries what is needed to
-    rebuild the finding on a later scan's host row."""
+    ``absent``, but only where the scan's silence is an answer (``spoke``; ``target`` is the scan's task, ``answers`` what its Sentinel said of the tests).
+    ``found`` is the host's parsed results that name a CVE; the observation is the dedupe key and carries what is needed to rebuild the finding on a later scan's
+    host row."""
     from cveFeed.models import ProbeObservation
     now = timezone.now()
     host = host.lower()
@@ -956,18 +993,18 @@ def record_observations(project_id, domain_id, host, found, scanned_now, target=
                       'address': address[:64]})  # the server that was tested: the name can point to another one tomorrow
     if scanned_now:
         stale = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, outcome='found')
-        by_snmp = bool(target) and not safe_tools.carries('openvas', target, safe_tools.SNMP) and _answered_snmp(project_id, host)
+        snmp_agent = target is not None and not safe_tools.carries('openvas', target, safe_tools.SNMP) and _answered_snmp(project_id, host)
         for row in stale:
             if (row.port, row.product) in keys:
                 continue
             evidence = row.evidence or {}
-            if by_snmp and str(evidence.get('port') or '').startswith('general/') and not evidence.get('over_snmp'):
-                # the whole host's finding, on a host whose product SNMP named: this scan did not ask SNMP, so its silence may only mean that
-                row.evidence = evidence = {**evidence, 'over_snmp': True}
-                row.save(update_fields=['evidence'])
-            if not (target and not_run(target, evidence)):
+            why = spoke(target, answers, evidence, snmp_agent)
+            if not why:
                 row.outcome, row.confidence, row.observed_at = 'absent', 0.0, now
                 row.save(update_fields=['outcome', 'confidence', 'observed_at'])
+            elif why != 'not_run' and evidence.get(why) is not True:  # the page says which switch its test needs (``needs``)
+                row.evidence = {**{k: v for k, v in evidence.items() if k not in ('over_snmp', 'unanswered')}, why: True}
+                row.save(update_fields=['evidence'])
 
 
 def _answered_snmp(project_id, host):
@@ -1123,7 +1160,9 @@ def store_host_details(run, details, scanned):
                 found = _PORT_LOCATION.match(str(app.get('location') or ''))
                 by_port.setdefault(int(found.group(1)) if found and 0 < int(found.group(1)) < 65536 else 0, []).append(app.get('cpe'))
             try:
-                if source_versions.store_openvas(sub, by_port, os_cpe=item.get('os_cpe') or ''):
+                # a scan that left tests out is not the whole inventory of a host: it adds and updates readings, and takes none away
+                target = run.sentinel_task.target if getattr(run, 'sentinel_task_id', None) and run.sentinel_task else None
+                if source_versions.store_openvas(sub, by_port, os_cpe=item.get('os_cpe') or '', complete=target is None or all_allowed(target)):
                     from cveFeed import probes
                     probes.recorrelate(sub)
                 stored += 1
@@ -1132,10 +1171,13 @@ def store_host_details(run, details, scanned):
     return stored
 
 
-def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
+def _apply_import(run, items, scanned, no_cve, unusable, partial=False, answers=None):
     """Observations, findings, evidence and resolutions for each host of ``run``, from already-fetched, already-parsed
     results (``items``, the shape ``sentinel_broker`` cleans a Sentinel's report into) and the set of addresses gvmd actually scanned. ``partial`` is a scan stopped at its time budget: what it found is kept, but it says nothing about
-    what it did not get to, so no earlier finding is resolved by it. Returns the run summary."""
+    what it did not get to, so no earlier finding is resolved by it. ``answers``: which tests spoke (``answers_of``). A Sentinel that does not say closes nothing,
+    unless its task left nothing out. Returns the run summary."""
+    target = run.sentinel_task.target if run.sentinel_task_id and run.sentinel_task else None
+    complete = not partial and (target is None or answers is not None or all_allowed(target))
     summary = {'results': len(items), 'without_cve': no_cve, 'unusable': unusable, 'hosts_scanned': 0, 'hosts_not_scanned': 0, 'findings': 0,
                'evidence': 0, 'resolved': 0, 'not_in_batch': 0, 'partial': bool(partial)}
     names = []
@@ -1148,8 +1190,7 @@ def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
             summary['hosts_not_scanned'] += 1
             continue
         found = [i for i in items if i['cves'] and _same_address(i['address'], address)]
-        record_observations(run.project_id, sub.target_domain_id, host, found, scanned_now=not partial, address=address,
-                            target=run.sentinel_task.target if run.sentinel_task_id and run.sentinel_task else None)
+        record_observations(run.project_id, sub.target_domain_id, host, found, scanned_now=complete, address=address, target=target, answers=answers)
         findings, evidence, resolved = apply_observations(sub)
         summary['hosts_scanned'] += 1
         summary['findings'] += findings
@@ -1162,6 +1203,13 @@ def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
 
 
 # ----------------------------------------------------------------------------- Sentinel dispatch (see docs/AGENT-API.md)
+
+def known_tests(project_id, hosts):
+    """The OIDs of the OpenVAS findings stored for ``hosts``: the task asks the Sentinel which of these tests spoke (``answers_of``)."""
+    from cveFeed.models import ProbeObservation
+    rows = ProbeObservation.objects.filter(project_id=project_id, host__in=[h.lower() for h in hosts], probe=PROBE, kind=OBS_KIND, outcome='found')
+    return sorted({p.partition('/')[0] for p in rows.values_list('product', flat=True) if re.fullmatch(r'[0-9.]{3,64}(?:/udp)?', p)})[:MAX_KNOWN_TESTS]
+
 
 def dispatch_to_sentinel(link, batch):
     """Hand a due batch to a Sentinel: one ``SentinelTask`` (kind ``openvas``) and one ``OpenvasRun`` that only tracks it (the unique running row
@@ -1180,7 +1228,8 @@ def dispatch_to_sentinel(link, batch):
     hosts = made.target['hosts']
     task = SentinelTask.objects.create(project=link.project, kind='openvas', ips=sorted(hosts), host=', '.join(sorted(set(hosts.values())))[:500],
                                        target={'hosts': hosts, 'excluded_families': excluded_families(), 'max_hours': budget_hours(len(hosts)),
-                                    'preferences': task_preferences(), **safe_tools.task_options('openvas')})
+                                    'preferences': task_preferences(), 'known_tests': known_tests(link.project_id, hosts.values()),
+                                    **safe_tools.task_options('openvas')})
     try:
         with transaction.atomic():  # the one-task-at-a-time lock
             run = OpenvasRun.objects.create(project=link.project, status='running', sentinel_task=task, hosts=hosts)
@@ -1293,7 +1342,8 @@ def poll_sentinel(run):
         try:
             stale = result.get('nvt_cache_stale') or 0
             summary, names = _apply_import(run, result.get('results') or [], scanned_hosts(result),
-                                           result.get('without_cve', 0), result.get('unusable', 0), partial=bool(result.get('partial') or stale))
+                                           result.get('without_cve', 0), result.get('unusable', 0), partial=bool(result.get('partial') or stale),
+                                           answers=answers_of(result))
         except Exception as exc:  # noqa: BLE001
             finish(run, 'failed', f'the Sentinel-reported results could not be imported ({type(exc).__name__})')
             ledger.record(FAILED_SERVICE, run.hosts.values(), run.project_id)
