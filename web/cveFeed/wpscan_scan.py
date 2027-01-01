@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from django.utils import timezone
 
-from cveFeed import ledger
+from cveFeed import ledger, safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +257,7 @@ def siblings_of(subs, hosts):
 
 def _base_of(sub):
     base = (sub.http_url or f'https://{sub.name}').split('?')[0]
-    return base if base.startswith(('http://', 'https://')) else f'https://{sub.name}'
+    return base if base.startswith(('http://', 'https://')) and not safe_tools.left_alone(base) else f'https://{sub.name}'
 
 
 def last_line(text):

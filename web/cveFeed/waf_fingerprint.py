@@ -16,7 +16,7 @@ import logging
 import os
 from urllib.parse import urlsplit
 
-from cveFeed import ledger
+from cveFeed import ledger, safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,8 @@ def web_sites(scan):
         parts = urlsplit(sub.http_url or '')
         scheme = parts.scheme if parts.scheme in ('http', 'https') else 'https'
         netloc = parts.netloc if parts.scheme in ('http', 'https') and parts.netloc else sub.name
-        sites.append((sub, f'{scheme}://{netloc}/'))
+        if not safe_tools.left_alone(f'{scheme}://{netloc}/'):
+            sites.append((sub, f'{scheme}://{netloc}/'))
     return sites
 
 

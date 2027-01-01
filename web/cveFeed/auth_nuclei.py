@@ -81,7 +81,7 @@ def _asset(url, cred):
 def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, service='nuclei', force=False):
     """Run the plain pass's selection (``tags``, ``severities``) signed in over the nuclei ``targets`` the scope covers. Returns a summary
     dict (``targets``, ``findings``, ``new``, ``error`` when it failed); never raises, so the plain pass's result stands whatever happens here."""
-    from cveFeed import activity, ledger, nuclei_fp, template_gates
+    from cveFeed import activity, ledger, not_seen, nuclei_fp, safe_tools, template_gates
     from cveFeed.models import DiscoveryEvent
     from cvengine import resources
     from cvengine.definitions import NUCLEI_SEVERITY_MAP
@@ -99,7 +99,7 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
         # the normal vetting again, right before the credential could be sent: a name that now resolves somewhere a scanner must not go, an
         # excluded host or an archived one is dropped, and with it any chance of the credential going there
         vetted = scannable_hosts(list(dict.fromkeys(targets)), project=project)
-        plan = auth_checks.plan_nuclei(scope, vetted)
+        plan = [item for item in auth_checks.plan_nuclei(scope, vetted) if not safe_tools.left_alone(item.url)]  # nothing is sent to a controller's port
         if not plan:
             return {**summary, 'skipped': 'no covered host'}
         planned = plan
@@ -130,7 +130,7 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
                 return {**summary, 'skipped': 'busy'}
             running = activity.log('run_check', f'Authenticated nuclei is checking {len(won_assets)} signed-in target(s) of {domain.name}, '
                                    f'scan #{scan.id}', project=project, status='running', scan_id=scan.id)
-            counts, scanned = {'findings': 0, 'only_signed_in': 0}, []
+            counts, scanned, reported = {'findings': 0, 'only_signed_in': 0}, [], set()
             same_body = nuclei_fp.SameBody(project, scan)
             try:
                 for start in range(0, len(won_assets), CHUNK):
@@ -158,6 +158,7 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
                         vuln, created = save_vulnerability(
                             target_domain=domain, scan_history=scan, subdomain=by_name.get(host),
                             http_url=line.get('matched-at') or line.get('host') or host, **data)
+                        reported.add(vuln.pk)
                         counts['findings'] += 1
                         sev = line.get('info', {}).get('severity', 'unknown')
                         if created:
@@ -170,6 +171,9 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
                     if getattr(dispatched, 'stored', None):
                         dispatched.stored()  # every finding of the chunk is in the store: the once-a-day guard may count it as done
                     ledger.record(ledger_name, chunk, project, scan)
+                    known = getattr(dispatched, 'known', None) or ()  # answered by an earlier run, which noted what it did not see
+                    not_seen.after_pass(project, [not_seen.target_of(scan_flags.host_of({'host': i.url}), i.url) for i in items if i.url not in known], reported, tags,
+                                        severities, getattr(dispatched, 'reviewed', False) is True, signed=True)
                     scanned += chunk
             except ScannerUnavailable as exc:  # no Sentinel that may read the sign-in can take it and nuclei may not run here: not a failure, the targets stay due
                 message = auth_checks.safe_error(exc, values)

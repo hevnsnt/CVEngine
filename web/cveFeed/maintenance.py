@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -235,8 +236,14 @@ def prune_left_behind(now=None):
     from cveFeed.models import AIUsage, FindingDecision
     from dashboard.models import Project
     project = Exists(Project._base_manager.filter(pk=OuterRef('project_id')))
-    return (ScannerWork.objects.filter(~Exists(SentinelTask._base_manager.filter(pk=OuterRef('task_id'))), task_id__isnull=False).delete()[0]
-            + FindingDecision.objects.filter(~project).delete()[0]
+    gone = ScannerWork.objects.filter(~Exists(SentinelTask._base_manager.filter(pk=OuterRef('task_id'))), task_id__isnull=False)
+    with transaction.atomic():
+        # A row that is being written is in use again: left alone. The rest is locked first and asked again in statements of their own, which see a task made
+        # since. One with a task under way keeps that and forgets only the old one
+        locked = list(gone.select_for_update(skip_locked=True, of=('self',)).values_list('pk', flat=True))
+        mine = gone.filter(pk__in=locked)
+        work = mine.filter(open_task__isnull=False).update(task=None) + mine.filter(open_task__isnull=True).delete()[0]
+    return (work + FindingDecision.objects.filter(~project).delete()[0]
             + AIUsage.objects.filter(~project, project_id__isnull=False).update(project_id=None))
 
 

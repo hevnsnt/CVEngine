@@ -5,7 +5,7 @@ from unittest import mock
 from django.test import TestCase
 from django.utils import timezone
 
-from cveFeed import check_coverage, db_exposure, java_runtime, kept_findings, nuclei_scan, openvas_scan, proof, rdp_shot, safe_tools, ssh_scan, tls_audit, vhost_scan, web_shot
+from cveFeed import check_coverage, db_exposure, java_runtime, kept_findings, not_seen, nuclei_scan, openvas_scan, proof, rdp_shot, safe_tools, ssh_scan, tls_audit, vhost_scan, web_shot
 from cveFeed.models import ProbeObservation
 from startScan.models import Port, ScanHistory, Subdomain, Vulnerability
 from tests.test_kept_findings import KeptBase
@@ -47,6 +47,8 @@ class OpenvasPortTests(Shipped, OpenvasFixture, TestCase):
         later = self.scan(names=('www.rt.test',), ip='93.184.216.5', ports=((502, ''),))
         ScanHistory.objects.filter(pk=later.pk).update(scan_status=2)
         openvas_scan.carry_forward(later)
+        self.assertNotEqual(Vulnerability.objects.get(template_id=f'openvas:{MODBUS["oid"]}').scan_history_id, later.pk)  # only the end of the scan moves it
+        kept_findings.carry(later)
         row = Vulnerability.objects.get(template_id=f'openvas:{MODBUS["oid"]}')
         self.assertEqual(row.scan_history_id, later.pk)
         self.assertIn(safe_tools.NMAP_INDUSTRIAL, kept_findings.note_of(row.description)['why'])
@@ -135,10 +137,15 @@ class MysqlTests(KeptBase):
         self.assertTrue(kept_findings.note_of(row.description)['proven'] and proof.finding_shown(row))
         self.assertIn(safe_tools.MYSQL, row.description)
 
-    def test_it_is_not_kept_once_it_is_asked_again_or_its_port_is_gone(self):
+    def test_it_is_kept_until_an_answer_or_until_its_port_is_gone(self):
         self.filed()
         scan, _sub = self.later()
-        with mock.patch.dict(os.environ, {safe_tools.MYSQL: '1'}):
-            self.assertEqual(kept_findings.carry(scan), 0)
+        with mock.patch.dict(os.environ, {safe_tools.MYSQL: '1'}):  # allowed, and nobody asked: no Sentinel was free
+            self.assertEqual(kept_findings.carry(scan), 1)
+        scan, _sub = self.later()
         Port.objects.filter(pk=self.port.pk).update(state='closed')
+        self.assertEqual(kept_findings.carry(scan), 0)
+        Port.objects.filter(pk=self.port.pk).update(state='open')
+        row = self.finding('db_exposure')
+        not_seen.after_database(self.project.pk, [self.sub], row.template_id, row.http_url)
         self.assertEqual(kept_findings.carry(scan), 0)

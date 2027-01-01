@@ -76,7 +76,8 @@ def safe_info(*features, **more):
     """The ``info`` of a Sentinel that leaves the risky checks out by itself (``cveFeed.safe_tools.can_be_told``): it may be newer than the pin."""
     from agentapi import sentinel_contract
     from cveFeed import safe_tools
-    return {'features': ['credential_filter', safe_tools.FEATURE, *features], 'contract_version': max(sentinel_contract.version(), safe_tools.SINCE), **more}
+    return {'features': ['credential_filter', safe_tools.FEATURE, *safe_tools.KIND_FEATURES.values(), *features],
+            'contract_version': max(sentinel_contract.version(), safe_tools.SINCE), **more}
 
 
 # --- fixtures --------------------------------------------------------------------------------------------------------------------------------
@@ -286,7 +287,7 @@ class FakeScanner:
         else:
             info['features'] = ['credential_filter']  # a current client leaves out checks that send credentials
         if self.safe_tools:
-            info['features'].append('safe_tools')
+            info['features'] += ['safe_tools', 'safe_openvas']
         out = sentinel_broker.heartbeat(self._ctx(), {'info': info})
         self.agent.refresh_from_db()
         self._forget_scanner_state()

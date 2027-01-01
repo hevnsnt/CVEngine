@@ -21,7 +21,7 @@ import logging
 import os
 import re
 
-from cveFeed import ledger
+from cveFeed import ledger, safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,9 @@ def node_sites(scan):
     for name in sorted(names):
         sub = subs[name]
         base = (sub.http_url or f'https://{name}').split('?')[0]
-        sites.append((sub, base if base.startswith(('http://', 'https://')) else f'https://{name}'))
+        base = base if base.startswith(('http://', 'https://')) else f'https://{name}'
+        if not safe_tools.left_alone(base):
+            sites.append((sub, base))
     return sites
 
 

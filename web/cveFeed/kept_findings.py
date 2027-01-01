@@ -1,20 +1,22 @@
-"""A finding one of our own checks made stays on its host while nobody looks for it again.
+"""A finding one of our own checks made stays on its host until somebody looked for it again and did not see it.
 
 Every scan makes new host rows, and the host page, the heat and the score read those only. A finding reaches the new row when a check reports it again. The checks
-of ``SOURCES`` do not always do that: one can be off (``cveFeed.safe_tools``), be done for the week, or have found no Sentinel. What it found before is then still
-the last thing anyone knows, so the open finding is moved onto the new host row (the same row, as when it is seen again: its status, note and assignee stay), and
-its description says on which day it was proven or last seen, that nobody tested it since, and whether the check is off. The next time the check reports it the
-sentence is gone.
+of ``SOURCES`` do not always do that: one can be off (``cveFeed.safe_tools``), be done for the week, have asked other templates, or have found no Sentinel. What it
+found before is then still the last thing anyone knows, so the open finding is moved onto the new host row (the same row, as when it is seen again: its status, note
+and assignee stay), and its description says on which day it was proven or last seen, that nobody tested it since, and whether the check is off. The next time the
+check reports it the sentence is gone.
 
 "Proven on" is said only of what ``cveFeed.proof.finding_shown`` calls proven, on an address the host still has. A version in an advisory's range, or a proof
 made on a server the name no longer points to, is "Last seen on". For OpenVAS the sentence also is the record: the match that holds its evidence is not made
 again after ``openvas_scan.FRESH_DAYS``, and ``proof.finding_shown_q`` reads ``PROVEN`` then.
 
 When: the pages read finished scans only, so a row is moved in the transaction that marks its scan finished (``discovery``, ``internal_scan``). Until then
-``carry`` moves nothing, and the triage of the running scan reads the rows as they will be (``waiting``).
+``carry`` moves nothing, and the triage of the running scan reads the rows as they will be (``waiting``). When the move fails it is tried once more, finding by
+finding, and what is left then is queued (``cveFeed.tasks.keep_findings``).
 
 Not kept: a finding whose address, port or service is gone from the host (``_there``), and one that was tested again and not seen. The SSH inspection, OpenVAS
-and node2shell close that one themselves; for WPScan ``_answered`` decides.
+and node2shell close that one themselves; for WPScan ``_answered`` decides; the nuclei passes, the check of one CVE and the database check note it on the finding
+(``cveFeed.not_seen``).
 """
 import logging
 import re
@@ -22,16 +24,17 @@ from collections import namedtuple
 from urllib.parse import urlsplit
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, Q, TextField, Value, When
+from django.db.models import Case, F, Q, TextField, Value, When
 
 logger = logging.getLogger(__name__)
 
 NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE = 'node2shell', 'ssh-probe', 'wpscan', 'openvas', 'db_exposure'  # Vulnerability.source
-SOURCES = (NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE)
-MYSQL_TEMPLATE = 'db-exposure-mysql'  # the one finding of the database check that is kept: every scan asks the other databases again
+NUCLEI, NUCLEI_CVE = 'nuclei', 'nuclei-cve'
+SOURCES = (NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE, NUCLEI, NUCLEI_CVE)
+MYSQL_TEMPLATE = 'db-exposure-mysql'  # the one finding of the database check whose check is off as shipped
 NOTE = re.compile(r'^(Proven|Last seen) on (\d{4}-\d{2}-\d{2})\. ([^\n]+)(?:\n\n|$)')
 PROVEN = r'^Proven on [0-9]{4}-[0-9]{2}-[0-9]{2}\. '  # the same, for PostgreSQL
-_PORT = re.compile(r':(\d{1,5})/(tcp|udp)$')
+_PORT = re.compile(r':(\d{1,5})(?:/(tcp|udp))?$')
 IDENTITY = ('source', 'template_id', 'name', 'http_url', 'matcher_name')
 BATCH = 200  # rows one statement moves
 Kept = namedtuple('Kept', 'row sub description address')  # a finding, the host row it goes to, its new description, and the address it was found on when that is news
@@ -54,7 +57,9 @@ def _off(row, observation):
     elif row.source == WPSCAN:
         switch, needs = safe_tools.WPSCAN, wpscan_scan.kind_of(row) in wpscan_scan.ACTIVE_ONLY
     elif row.source == DATABASE:
-        switch, needs = safe_tools.MYSQL, True
+        switch, needs = safe_tools.MYSQL, row.template_id == MYSQL_TEMPLATE
+    elif row.source in (NUCLEI, NUCLEI_CVE):
+        return ''  # many templates, each with its own reason: the page of the check says it
     else:
         return next((switch for switch in (openvas_scan.needs(observation.evidence or {}) if observation is not None else ()) if not safe_tools.allowed(switch)), '')
     return switch if needs and not safe_tools.allowed(switch) else ''
@@ -80,7 +85,7 @@ def _describe(row, observation):
 def _endpoint(row):
     """``(address, port, protocol)`` a finding names: the address is '' for one filed under the host name, the port None for one of the host as a whole."""
     url = row.http_url or ''
-    if url.startswith(('ssh://', 'mysql://')):
+    if url.startswith('ssh://') or row.source == DATABASE and '://' in url:
         address, _colon, number = url.partition('://')[2].rpartition(':')
         return address, int(number) if number.isdigit() else None, 'tcp'
     if '://' in url:
@@ -89,20 +94,29 @@ def _endpoint(row):
             return '', parts.port or (80 if parts.scheme == 'http' else 443), 'tcp'
         except ValueError:
             return '', None, 'tcp'
-    found = _PORT.search(url)
-    return ('', int(found.group(1)), found.group(2)) if found else ('', None, 'tcp')
+    found = _PORT.search(url) if url.count(':') < 2 or ']' in url else None  # a bare IPv6 address has no port
+    return ('', int(found.group(1)), found.group(2) or 'tcp') if found else ('', None, 'tcp')
+
+
+def port_of(url):
+    """The port a finding's ``url`` names, or None for the host as a whole."""
+    from types import SimpleNamespace
+    return _endpoint(SimpleNamespace(http_url=url, source=NUCLEI))[1]
 
 
 def _there(row, sub):
     """Whether what ``row`` is about is still on the host ``sub``: its address, its open port and, for SSH, the service. A port nobody read is not gone."""
     address, number, protocol = _endpoint(row)
     addresses = [ip for ip in sub.ip_addresses.all() if not address or ip.address == address]
-    if not addresses:
-        return not address and bool(sub.http_status)
+    if not addresses:  # a host no scan ever read an address of is not one that lost it
+        return not address and (bool(sub.http_status) or not _addresses(row.subdomain))
     ports = [p for ip in addresses for p in ip.ports.all() if (p.protocol or 'tcp').startswith(protocol)]
     if number is None or not ports:
         return True
-    found = [p for p in ports if p.number == number and p.state == 'open']
+    found = [p for p in ports if p.number == number]
+    if row.source == OPENVAS and not found:  # OpenVAS looks at ports the port scan never asked: one without a row was not read, and is not gone
+        return True
+    found = [p for p in found if p.state == 'open']
     if row.source != SSH:
         return bool(found)
     return any(not _other_service(p) for p in found)
@@ -158,13 +172,34 @@ def carry(scan, subs=None, sources=SOURCES, here=False, wanted=None):
     """Move the open findings of ``sources`` that an earlier scan holds onto the host rows of ``scan`` (``subs``, default all of them). Nothing is moved while
     ``scan`` has not finished: whoever marks it finished calls this in the same transaction. ``here``: the check just ran without its risky part, or is off, so
     a finding already on this scan's row that is ``wanted`` gets the day too, at once. ``wanted(row)`` narrows the findings. Returns how many were kept. Never
-    raises: a scan does not fail for it."""
-    try:
-        with transaction.atomic():  # an error undoes this step and not the end of the scan around it
-            return _carry(scan, subs, sources, here, wanted)
-    except Exception:  # noqa: BLE001
-        logger.exception('could not keep the findings of earlier scans on scan %s', getattr(scan, 'pk', None))
-        return 0
+    raises: a scan does not fail for it. A move that fails is made once more, finding by finding, and then queued."""
+    for one_by_one in (False, True):
+        try:
+            with transaction.atomic():  # an error undoes this step and not the end of the scan around it
+                return _carry(scan, subs, sources, here, wanted, one_by_one)
+        except Exception:  # noqa: BLE001
+            logger.exception('could not keep the findings of earlier scans on scan %s%s', getattr(scan, 'pk', None), ', also not one by one' if one_by_one else '')
+    if not here and subs is None:
+        queue(scan)
+    return 0
+
+
+def queue(scan, delay=60):
+    """Have a worker move the findings of ``scan`` a little later. Never raises."""
+    from cveFeed.tasks import keep_findings
+
+    def send(pk=scan.pk):
+        try:
+            keep_findings.apply_async((pk,), countdown=delay)
+        except Exception:  # noqa: BLE001 - no broker: the next scan of the host moves them
+            logger.exception('could not queue the findings of scan %s', pk)
+    transaction.on_commit(send)
+
+
+def keep_now(scan):
+    """``carry`` for the queued try: raises when it fails, so the task knows to come back."""
+    with transaction.atomic():
+        return _carry(scan, None, SOURCES, False, None)
 
 
 def waiting(scan):
@@ -189,7 +224,7 @@ def _finished(scan):
     return ScanHistory._base_manager.filter(pk=scan.pk, scan_status=SUCCESS).exists()  # asked: the object may be older than the row
 
 
-def _carry(scan, subs, sources, here, wanted):
+def _carry(scan, subs, sources, here, wanted, one_by_one=False):
     from startScan.models import Vulnerability
     kept = _select(scan, subs, sources, here, wanted)
     count = 0
@@ -199,6 +234,8 @@ def _carry(scan, subs, sources, here, wanted):
     moves = [k for k in kept if k.row.scan_history_id != scan.pk]
     if not moves or not _finished(scan):
         return count
+    if one_by_one:
+        return count + _move_singly(scan, moves)
     for start in range(0, len(moves), BATCH):
         batch = moves[start:start + BATCH]
         try:
@@ -214,15 +251,43 @@ def _carry(scan, subs, sources, here, wanted):
     return count
 
 
+def _still(scan, before):
+    """The open findings that may still move onto ``scan``: where they were read (``before``), or on a scan between the two that ended meanwhile and took them
+    along. One a check filed on ``scan`` or a later scan has gone further already."""
+    from startScan.models import Vulnerability
+    return Vulnerability._base_manager.filter(open_status=True, scan_history_id__gte=before, scan_history_id__lt=scan.pk)
+
+
+def _move_singly(scan, moves):
+    """The second try after an error: each finding by itself in one plain statement, so one that cannot move does not hold the others. The last of them is
+    raised when none moved."""
+    count, error = 0, None
+    for k in moves:
+        try:
+            with transaction.atomic():
+                count += _still(scan, k.row.scan_history_id).filter(pk=k.row.pk).update(
+                    target_domain=k.sub.target_domain_id, scan_history=scan.pk, subdomain=k.sub.pk, endpoint=None, description=k.description,
+                    **({'ip_address': k.address} if k.address else {}))
+        except IntegrityError:  # filed on this scan meanwhile
+            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.exception('could not keep finding %s on scan %s', k.row.pk, scan.pk)
+            error = exc
+    if error is not None:
+        if not count:
+            raise error
+        queue(scan)
+    return count
+
+
 def _move(scan, batch):
     """Write only what moves. A row somebody closed, or that a check moved, since it was read is left as it is, and a person's decision is never written over."""
     from cveFeed import finding_lifecycle
-    from startScan.models import Vulnerability
     count, by_host = 0, {}
     for k in batch:
         by_host.setdefault((k.sub.pk, k.row.scan_history_id), []).append(k)
     for (sub_id, before), rows in by_host.items():
-        mine = Vulnerability._base_manager.filter(open_status=True, scan_history_id=before)
+        mine = _still(scan, before)
         for k in rows:
             status = k.row.remediation_status
             changed = finding_lifecycle.seen_again(k.row)  # closed only because its host was archived, which it is not any more
@@ -231,7 +296,8 @@ def _move(scan, batch):
         moved = [k for k in rows if k.address]
         for k in moved:
             mine.filter(pk=k.row.pk).update(ip_address=k.address)
-        text = Case(*(When(pk=k.row.pk, then=Value(k.description)) for k in rows), output_field=TextField())
+        # the sentence only where the text is still the one it was made from: a check of the scan between may have reported it again
+        text = Case(*(When(pk=k.row.pk, description=k.row.description, then=Value(k.description)) for k in rows), default=F('description'), output_field=TextField())
         count += mine.filter(pk__in=[k.row.pk for k in rows]).update(target_domain=rows[0].sub.target_domain_id, scan_history=scan.pk, subdomain=sub_id, endpoint=None,
                                                                      description=text)
     return count
@@ -248,7 +314,7 @@ def _addresses(sub):
 
 def _select(scan, subs, sources, here, wanted):
     """The findings ``carry`` keeps, as ``Kept``. Reads only."""
-    from cveFeed import finding_lifecycle, proof, safe_tools
+    from cveFeed import finding_lifecycle, not_seen, proof
     from startScan.models import Subdomain, Vulnerability
     if subs is None:
         subs = Subdomain.objects.filter(scan_history=scan).prefetch_related('ip_addresses__ports')
@@ -259,6 +325,7 @@ def _select(scan, subs, sources, here, wanted):
     scope = Q(target_domain__project_id=project) if project else Q(target_domain=scan.domain)
     names = [s.name for s in by_name.values()]
     rows = list(Vulnerability._base_manager.filter(scope, source__in=sources, open_status=True, subdomain__name__in=names, scan_history_id__lte=scan.pk)
+                .exclude(not_seen.q()).defer('request', 'response', 'curl_command')
                 .select_related('subdomain', 'scan_history').prefetch_related('subdomain__ip_addresses'))
     rows.sort(key=lambda row: _rank(row, scan), reverse=True)
     if not here:
@@ -280,14 +347,13 @@ def _select(scan, subs, sources, here, wanted):
         filed.add(key)
         if not _there(row, sub) or (row.source == WPSCAN and _answered(row, runs, states)):
             continue
-        if row.source == DATABASE and (row.template_id != MYSQL_TEMPLATE or safe_tools.allowed(safe_tools.MYSQL)):
-            continue
-        # a proof is about the server that answered: when the name points to another one now, nobody tested that one
+        # a proof is about the server that answered: when the name points to another one now, nobody tested that one. When nobody stored which of several
+        # addresses answered and one of them is gone, it may have been that one
         before, now = {row.ip_address} if row.ip_address else _addresses(row.subdomain), _addresses(sub)
-        left = bool(before and now and not before & now)
+        left = bool(before and now and before - now)
         row.__dict__['_shown'] = row.pk in shown and not left  # what ``proof.finding_shown`` keeps on the object
         description = _describe(row, seen_by_openvas.get((sub.name.lower(), row.template_id, row.http_url)))
-        kept.append(Kept(row, sub, description, min(before) if left and not row.ip_address else ''))
+        kept.append(Kept(row, sub, description, min(before - now) if left and not row.ip_address else ''))
     return kept
 
 

@@ -118,6 +118,7 @@ class NewMigrationTests(SimpleTestCase):
     def test_every_new_migration_that_alters_a_table_takes_its_locks_first(self):
         import importlib
         for name in ('cveFeed.migrations.0217_ai_spend', 'cveFeed.migrations.0218_precond_question', 'cveFeed.migrations.0220_proof_address_and_evidence',
+                     'cveFeed.migrations.0221_probe_address',
                      'agentapi.migrations.0028_scanner_work'):
             migration = importlib.import_module(name).Migration
             self.assertTrue(migration.atomic, name)

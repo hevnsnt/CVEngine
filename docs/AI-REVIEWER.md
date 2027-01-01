@@ -333,7 +333,7 @@ A second refused triage answer counts as needs validation. None of this replaces
   CVE matches before the other kinds, newest first. Each project with open findings gets an equal share of every batch, so one large project
   cannot use the whole daily cap while another has work.
 - **The daily cap counts the finding reviewer's own reviews.** `review_daily_max` counts the reviews the finding reviewer wrote today, refusals
-  included; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
+  included, and the ones handed out that have no answer yet; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
   up the finding reviewer's day.
 - **A call always ends in time.** `GET findings/next` reads the open findings of the current scans by their indexes, never every finding ever recorded, and looks at the
   first 400 and then at most 2,000 more, from where the last call stopped. Building the packets stops after 25 seconds and the rest is handed out by the

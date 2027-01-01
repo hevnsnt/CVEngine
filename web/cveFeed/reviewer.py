@@ -16,6 +16,7 @@ here, on this side:
 Every word the model writes is data: it is cleaned, stripped of markup and links, refused if it repeats a marker planted in the
 evidence, and only ever rendered as text.
 """
+import contextlib
 import hashlib
 import secrets
 import json
@@ -26,6 +27,7 @@ import time
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.core.cache import cache
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -347,16 +349,16 @@ def _open_ids(project_id):
     return out
 
 
-def due(limit=PACKET_LIMIT, now=None, valued_only=False):
+def due(limit=PACKET_LIMIT, now=None, valued_only=False, kev_only=False):
     """Up to ``limit`` ``(triage, review_key)`` pairs to review now: open findings whose current key has no review, the most valuable first
     (``_due_in``). Each project with open findings gets an equal share of the batch (what one has too little of goes to the others), so a large project
     cannot take the whole of the daily cap while another has work. ``valued_only``: undecided KEV matches and critical ones with an exploit only
-    (the day's AI budget is nearly spent, ``ai_budget.short``)."""
+    (the day's AI budget is nearly spent, ``ai_budget.short``). ``kev_only``: undecided KEV matches alone (the last of the day's reviews)."""
     from dashboard.models import Project
     now = now or timezone.now()
     orders = {}  # each project's open findings, ranked once a call
     for pk in Project.objects.order_by('pk').values_list('pk', flat=True):
-        order = ranked(pk, valued_only)
+        order = ranked(pk, valued_only, kev_only)
         if order:
             orders[pk] = order
     picked, active = [], list(orders)
@@ -364,7 +366,7 @@ def due(limit=PACKET_LIMIT, now=None, valued_only=False):
         share = max(1, -(-(limit - len(picked)) // len(active)))
         full = []
         for project_id in active:
-            got = _due_in(project_id, min(share, limit - len(picked)), now, valued_only, orders[project_id])
+            got = _due_in(project_id, min(share, limit - len(picked)), now, valued_only, orders[project_id], kev_only)
             picked += got
             if len(got) >= share:
                 full.append(project_id)  # it may have more
@@ -396,11 +398,12 @@ RANK_CHUNK = 2000      # Triage rows ranked in one statement
 WALK_KEEP = 24 * 3600  # seconds the place a walk stopped at is remembered
 
 
-def ranked(project_id, valued_only=False):
+def ranked(project_id, valued_only=False, kev_only=False):
     """The Triage ids of a project's open current findings, the most valuable first: undecided KEV matches, undecided critical ones with an exploit
     (``ai_value``, the order of the proof queue), what an operator wrote a note about (somebody waits for that answer), then the heat
     (``heat_rank_expr``), the kind (CVE matches first) and the newest. For each kind of finding: the ids of the open ones, then their Triage rows by
-    those ids, ``RANK_CHUNK`` at a time, so the database reaches both by index. ``valued_only``: only what is worth more than ``ai_value.LOW``."""
+    those ids, ``RANK_CHUNK`` at a time, so the database reaches both by index. ``valued_only``: only what is worth more than ``ai_value.LOW``.
+    ``kev_only``: only undecided KEV matches."""
     from django.db.models import Case, IntegerField, Value, When
     from cveFeed import ai_value
     from cveFeed.models import Triage
@@ -411,21 +414,21 @@ def ranked(project_id, valued_only=False):
             rows = Triage.objects.filter(**{f'{name}_id__in': ids[start:start + RANK_CHUNK]}).annotate(own_worth=worth).annotate(
                 worth=Case(When(notes_mark__gt=0, own_worth__gt=ai_value.PERSON, then=Value(ai_value.PERSON)), default='own_worth', output_field=IntegerField()),
                 heat_rank=heat_rank_expr())
-            if valued_only:
-                rows = rows.filter(worth__lt=ai_value.LOW)
+            if valued_only or kev_only:
+                rows = rows.filter(worth__lt=ai_value.EXPLOIT if kev_only else ai_value.LOW)
             found += rows.order_by().values_list('worth', 'heat_rank', 'kind', 'last_seen', 'pk')
     found.sort(key=lambda r: (r[0], -(r[1] or 0), KIND_ORDER.get(r[2], 9), -r[3].timestamp(), -r[4]))
     return [r[4] for r in found]
 
 
-def _due_in(project_id, limit, now, valued_only=False, order=None):
+def _due_in(project_id, limit, now, valued_only=False, order=None, kev_only=False):
     """``due`` for one project, in the order of ``ranked`` (``order``, when the caller has it). A call looks at the first WINDOW findings and then at
     LOOK more, from where the last call stopped, so its work is bounded however many findings there are and however many of them are reviewed
     already, a new valuable finding is
     seen at once, and every finding is reached within a few calls. (It used to walk the whole open set in one call. With hundreds of
     thousands of rows, nearly all reviewed, that outlasted the container's 60 seconds, so nothing was ever handed out.)"""
-    order = ranked(project_id, valued_only) if order is None else order
-    place = f'cvengine:reviewer:walk:{project_id}:{int(valued_only)}'
+    order = ranked(project_id, valued_only, kev_only) if order is None else order
+    place = f'cvengine:reviewer:walk:{project_id}:{2 if kev_only else int(valued_only)}'
     start = max(WINDOW, int(cache.get(place) or 0))
     if start >= len(order):
         start = WINDOW
@@ -700,27 +703,64 @@ def build_packet(triage, key):
 UNBUILT_WAIT = 3600  # seconds a finding whose packet could not be built is passed over, so the ones behind it are read
 
 
+HANDED = 'cvengine:reviewer:handed'  # the findings handed out lately: ``{triage id: when}``, written under ``_picking`` only
+
+
+@contextlib.contextmanager
+def _picking():
+    """One picker at a time: two containers that count the day's reviews at once would each be handed the same last ones."""
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', [HANDED])
+        yield
+
+
+def _under_review(now):
+    """``{triage id: when}`` of the findings handed out whose lease still runs and that have no review since."""
+    from cveFeed.models import FindingReview
+    handed = cache.get(HANDED) or {}
+    leases = cache.get_many([f'cvengine:reviewer:lease:{pk}' for pk in handed])
+    handed = {pk: at for pk, at in handed.items() if leases.get(f'cvengine:reviewer:lease:{pk}', 'unbuilt') != 'unbuilt'}
+    if not handed:
+        return {}
+    done = dict(FindingReview.objects.filter(triage_id__in=list(handed), host_review__isnull=True).order_by('created_at')
+                .values_list('triage_id', 'created_at'))
+    return {pk: at for pk, at in handed.items() if pk not in done or done[pk] < at}
+
+
+def _pick(limit, now):
+    """``due`` within what is left of today's cap, the packets containers still work on counted in. The share of the cap that is kept is for undecided KEV and
+    exploited matches, and the last half of that for KEV matches alone, as for every other question (``ai_value.room``)."""
+    from cveFeed import ai_budget, ai_value
+    with _picking():
+        cap, open_now = settings_row().review_daily_max, _under_review(now)
+        left, share = cap - reviews_today(now) - len(open_now), ai_value.kept(cap)
+        kev_share = (share + 1) // 2
+        if left > share:
+            room, valued, kev = left - share, ai_budget.short(now), False
+        elif left > kev_share:
+            room, valued, kev = left - kev_share, True, False
+        else:
+            room, valued, kev = left, True, share > 0
+        picked = due(min(limit, room), now, valued_only=valued, kev_only=kev) if room > 0 else []
+        cache.set(HANDED, {**open_now, **{pk: now for pk, _key in picked}}, 2 * LEASE_SECONDS)
+    return picked
+
+
 def next_packets(limit=PACKET_LIMIT, now=None):
-    """Up to ``limit`` review packets (fewer once today's cap is reached). While the day's AI budget runs short, or only the share of the cap kept for them
-    is left (``ai_value.kept``), only the findings worth it
-    (``ai_value``). What is not built within ``PACKET_SECONDS`` is given back at once and handed out by the next call, so an answer always arrives.
+    """Up to ``limit`` review packets (fewer once today's cap is reached). Packets handed out and not answered yet count
+    (``_pick``). While the day's AI budget runs short, or only the share of the cap kept for them is left (``ai_value.kept``), only the findings worth it. What is not built within ``PACKET_SECONDS`` is given back at once and handed out by the next call, so an answer always arrives.
     A finding whose packet cannot be built is passed over for ``UNBUILT_WAIT`` and the next ones are taken: given back at once, the same few came
     first in every call and nothing behind them was ever read."""
-    from cveFeed import ai_budget
     from cveFeed import triage as triage_lib
-    row = settings_row()
-    if not enabled(row):
+    if not enabled(settings_row()):
         return []
-    from cveFeed import ai_value
-    used = reviews_today(now)
-    lesser = row.review_daily_max - ai_value.kept(row.review_daily_max) - used  # what findings that are no undecided KEV or exploited match may still use
-    limit = max(0, min(int(limit or PACKET_LIMIT), PACKET_LIMIT, lesser if lesser > 0 else row.review_daily_max - used))
+    now = now or timezone.now()
+    limit = max(0, min(int(limit or PACKET_LIMIT), PACKET_LIMIT))
     packets, started, late = [], time.monotonic(), False
     token = triage_lib._CONTEXT_MEMO.set({})  # findings of one host share one read of its context
     try:
-        short = ai_budget.short(now) or lesser <= 0
         for _ in range(4 if limit else 0):
-            picked = due(limit, now, valued_only=short)
+            picked = _pick(limit, now)
             for triage_id, key in picked:
                 late = bool(packets) and time.monotonic() - started >= PACKET_SECONDS
                 triage = _load(triage_id) if not late else None

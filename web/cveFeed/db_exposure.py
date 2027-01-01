@@ -11,7 +11,7 @@ connection. It decides which services to ask (the table below), keeps the scope,
 """
 import logging
 
-from cveFeed import safe_tools
+from cveFeed import not_seen, safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +169,8 @@ def run_db_exposure_checks(scan_id, checks=None):
                 checked += 1
                 if result.get('open') is True:
                     found_open(host, number, label, subs, result.get('evidence') or '')
+                else:  # an answer: an earlier finding about this service stops following its hosts (cveFeed.kept_findings)
+                    not_seen.after_database(project, subs, f'db-exposure-{label.lower()}', f'{label.lower()}://{host}:{number}')
                 _note_answer(project, due[index][0])  # once its finding is stored
     except (resources.ScanAborted, resources.MemoryBusy) as exc:  # the rest is checked on the next scan
         if isinstance(exc, resources.ScannerUnavailable):  # a scanner that is offline is not memory pressure

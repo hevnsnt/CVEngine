@@ -36,7 +36,7 @@ from urllib.parse import urlparse
 
 from django.utils import timezone
 
-from cveFeed import match_policy, review_policy
+from cveFeed import kept_findings, match_policy, review_policy
 from cveFeed.secret_redaction import mask_extracted, redact_text
 from cvengine.ai_providers import clean_text
 
@@ -844,10 +844,14 @@ def describe_vulnerability(v, cves=(), cwes=(), tags=(), port=None, products=Non
         if kind == 'nuclei' and cves and getattr(v, 'pk', None):
             from cveFeed import proof as rule
             facts['flaw_shown'] = rule.finding_shown(v)
+        # a nuclei finding comes and goes with its weekly pass: the sentence about the day it was seen is not part of the question, or each turn would ask it again
+        text = v.description
+        if source in (kept_findings.NUCLEI, kept_findings.NUCLEI_CVE, 'nmap'):
+            text = kept_findings.NOTE.sub('', text or '')
         payload = {'template_id': _s(v.template_id, 120, names), 'name': _prose(v.name, 200, names), 'severity': SEVERITY_NAMES.get(severity),
                    'matcher_name': matcher, 'extracted_results': extracted, 'cve_ids': sorted(_s(c, 40) for c in cves)[:10],
                    'cwe_ids': sorted(_s(c, 40) for c in cwes)[:10], 'tags': sorted(_s(t, 40) for t in tags)[:15],
-                   'description': _prose(redact_text(v.description), 1500, names), 'path': _path_only(v.http_url, names),
+                   'description': _prose(redact_text(text), 1500, names), 'path': _path_only(v.http_url, names),
                    'http_status': _status_of(v.response), 'source': _s(source, 40)}
         fields = {'source': source, 'template_id': v.template_id or '', 'matcher': v.matcher_name or '', 'name': v.name,
                   'cves': sorted(cves), 'severity': severity, 'extracted': sorted(stable_text(e, tokens=False) for e in signed)}

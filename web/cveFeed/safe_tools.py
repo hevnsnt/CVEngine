@@ -16,9 +16,12 @@ Two ways a switch reaches the scanner:
 What a check that is off proved before stays open and on the host, with the day it was proven (``cveFeed.kept_findings``).
 """
 import os
+from urllib.parse import urlsplit
 
 SINCE = 16  # the Sentinel contract whose tasks can carry the switches
 FEATURE = 'safe_tools'  # what a Sentinel that leaves these out by itself says in its ``info.features``: a build can say contract 16 and not have them
+# the further name a kind needs: a test build that says ``safe_tools`` still let OpenVAS try default passwords and community names
+KIND_FEATURES = {'openvas': 'safe_openvas'}
 
 NODE2SHELL = 'CVENGINE_NODE2SHELL'
 WPSCAN = 'CVENGINE_WPSCAN_ACTIVE'
@@ -43,19 +46,22 @@ DOES = {
     BBOT_FOLDERS: 'lets the deep discovery ask every site for about 1,000 guessed folders, such as /cron, /update and /install, which can start a job',
     NMAP_INDUSTRIAL: 'lets nmap, OpenVAS and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap '
                      'run four scripts that nmap itself files as intrusive: a fragile controller can hang',
-    SNMP: 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
-    OPENVAS: 'lets OpenVAS try default passwords and write test files to web servers',
+    SNMP: 'lets the UDP sweep and OpenVAS ask SNMP with default community names such as "public", which are default passwords',
+    OPENVAS: 'lets OpenVAS try known passwords, write test files and change settings on the hosts it scans, and run tests that can crash a service',
     TEMPLATE_LOGINS: 'lets nuclei templates sign in with the passwords vendors ship and with built-in accounts, and hand made-up names and passwords to sign-in forms',
     MYSQL: 'lets the database check sign in to MySQL and MariaDB as root with an empty password, which counts as a failed sign-in of root',
 }
 # the task kinds whose command the Sentinel builds with a risky part in it: each switch that allows such a part, and the field of the task that says so
 _SWITCHES = {
     'wpscan': ((WPSCAN, 'active_checks'),), 'wpscan_thorough': ((WPSCAN, 'active_checks'),), 'ssh_probe': ((SSH, 'login_checks'),),
-    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),), 'openvas': ((OPENVAS, 'login_and_write_checks'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
+    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),),
+    'openvas': ((OPENVAS, 'login_and_write_checks'), (SNMP, 'snmp_public'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
     'nmap_udp': ((SNMP, 'snmp_public'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
 }
 FOLLOWS_WITHOUT_BEING_TOLD = ('nmap',)  # an older Sentinel still probes industrial ports: only its update ends that
 _WORDS = {('nmap_udp', NMAP_INDUSTRIAL): 'lets the UDP sweep send requests to industrial and building controllers, which can hang a fragile one',  # DOES, of one kind
+          ('nmap_udp', SNMP): 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
+          ('openvas', SNMP): 'lets OpenVAS ask SNMP with default community names, which are default passwords',
           ('openvas', NMAP_INDUSTRIAL): 'lets OpenVAS scan the ports of industrial and building controllers, which can hang a fragile one'}
 
 NMAP_NOTE = ('This Sentinel is too old to leave industrial controllers alone: it sends them service probes and runs four nmap scripts that can hang a fragile one. '
@@ -81,7 +87,8 @@ SNMP_PORT = 161
 _PARTS_OFF = {
     'ssh_probe': ((SSH, 'the checks that try passwords or run a command'),),
     'wpscan': ((WPSCAN, 'the active search for user names, debug logs, open registration and folder listings'),),
-    'openvas': ((OPENVAS, 'the default password tests and the test that writes a file'), (NMAP_INDUSTRIAL, 'the ports of industrial and building controllers')),
+    'openvas': ((OPENVAS, 'the tests that sign in, write or can crash a service'), (SNMP, f'SNMP on port {SNMP_PORT}'),
+                (NMAP_INDUSTRIAL, 'the ports of industrial and building controllers')),
     'db_probe': ((MYSQL, 'MySQL, which only a sign-in as root can ask'),),
     'nmap_udp': ((SNMP, f'SNMP on port {SNMP_PORT}'),
                  (NMAP_INDUSTRIAL, 'industrial and building controllers on ports ' + ', '.join(map(str, sorted(INDUSTRIAL_UDP_PORTS))))),
@@ -114,6 +121,25 @@ def syn_only(port):
     return str(port).isdigit() and int(port) in INDUSTRIAL_PORTS and not allowed(NMAP_INDUSTRIAL)
 
 
+def url_port(where):
+    """The TCP port a request to ``where`` goes to: a URL, ``host:port`` or a name by itself. None when it names none and has no scheme, or is not readable."""
+    text = str(where or '').strip()
+    try:
+        if '://' in text:
+            parts = urlsplit(text)
+            return parts.port or {'http': 80, 'https': 443}.get(parts.scheme)
+        from cvengine_scanner import flags
+        key = flags.nuclei_label_key(text)
+        return key[1] if key else None
+    except ValueError:
+        return None
+
+
+def left_alone(where):
+    """``syn_only`` for a stored address: a page found on such a port before this rule is still a request to the port."""
+    return syn_only(url_port(where))
+
+
 def udp_left_out():
     """The UDP ports the sweep does not ask now."""
     return (frozenset() if allowed(SNMP) else frozenset((SNMP_PORT,))) | (frozenset() if allowed(NMAP_INDUSTRIAL) else INDUSTRIAL_UDP_PORTS)
@@ -125,16 +151,17 @@ def reported(info):
     return version if isinstance(version, int) and not isinstance(version, bool) else 0
 
 
-def can_be_told(info):
-    """Whether a Sentinel with this ``info`` leaves the risky parts out by itself: it says so by name and knows the fields of the task. The number alone is not
-    enough: a test build said contract 16 before it had the switches."""
+def can_be_told(info, kind=''):
+    """Whether a Sentinel with this ``info`` leaves the risky parts of ``kind`` out by itself: it says so by name and knows the fields of the task. The number
+    alone is not enough: a test build said contract 16 before it had the switches."""
     features = info.get('features') if isinstance(info, dict) else None
-    return reported(info) >= SINCE and isinstance(features, (list, tuple)) and FEATURE in features
+    return (reported(info) >= SINCE and isinstance(features, (list, tuple)) and FEATURE in features
+            and (kind not in KIND_FEATURES or KIND_FEATURES[kind] in features))
 
 
 def withheld(info):
     """The task kinds a Sentinel with this ``info`` is not given: it cannot leave the risky parts out, and the owner did not allow each of them."""
-    return frozenset() if can_be_told(info) else frozenset(kind for kind in _SWITCHES if kind not in FOLLOWS_WITHOUT_BEING_TOLD and _not_allowed(kind))
+    return frozenset(kind for kind in _SWITCHES if kind not in FOLLOWS_WITHOUT_BEING_TOLD and _not_allowed(kind) and not can_be_told(info, kind))
 
 
 def _not_allowed(kind):
@@ -167,6 +194,25 @@ def done_with(service, kind):
     return ':'.join((service, *task_options(kind))) if task_options(kind) else ''
 
 
+# the kinds whose ports are only looked at for being open, or left out by the Sentinel itself
+_LISTS_PORTS = ('nmap', 'naabu', 'nmap_full', 'nmap_udp', 'nmap_verify', 'openvas', 'bbot_discovery', 'discover')
+_ADDRESSES = ('url', 'urls', 'script_urls', 'base', 'bases', 'targets')
+
+
+def _asks_left_alone(part):
+    """Whether a task's target, or anything in it, names a port that gets no request: as ``port``, or in an address (``_ADDRESSES``)."""
+    if isinstance(part, (list, tuple)):
+        return any(_asks_left_alone(one) for one in part)
+    if not isinstance(part, dict):
+        return False
+    for key, value in part.items():
+        if key == 'port' and syn_only(value):
+            return True
+        if key in _ADDRESSES and any(left_alone(one) for one in (value if isinstance(value, (list, tuple)) else (value,)) if isinstance(one, str)):
+            return True
+    return any(_asks_left_alone(value) for value in part.values())
+
+
 def no_longer_allowed(kind, target):
     """Why a queued task may not be handed out as it is, or '': it was made before an update, or while a switch was on that is off now."""
     target = target if isinstance(target, dict) else {}
@@ -177,7 +223,7 @@ def no_longer_allowed(kind, target):
     for switch, field in _SWITCHES.get(kind, ()):
         if target.get(field) and not allowed(switch):
             return f'{switch} is off now'
-    if kind == 'nmap_verify' and any(syn_only(port) for port in target.get('ports') or ()):
+    if kind == 'nmap_verify' and any(syn_only(port) for port in target.get('ports') or ()) or kind not in _LISTS_PORTS and _asks_left_alone(target):
         return INDUSTRIAL_OFF
     if kind == 'bbot_discovery':
         presets, runs = set(target.get('presets') or ()), set(target.get('modules') or ())

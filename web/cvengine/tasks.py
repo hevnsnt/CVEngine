@@ -696,6 +696,9 @@ def save_vulnerability(**vuln_data):
 		if changed:
 			vuln.save(update_fields=changed)
 	was_created = created
+	if not created:
+		from cveFeed import not_seen
+		not_seen.clear(vuln)  # a check had looked for it and not seen it; this one did
 
 	# Save vuln tags
 	for tag_name in tags or []:
