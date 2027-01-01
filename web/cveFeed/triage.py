@@ -846,7 +846,7 @@ def describe_vulnerability(v, cves=(), cwes=(), tags=(), port=None, products=Non
             facts['flaw_shown'] = rule.finding_shown(v)
         # a nuclei finding comes and goes with its weekly pass: the sentence about the day it was seen is not part of the question, or each turn would ask it again
         text = v.description
-        if source in (kept_findings.NUCLEI, kept_findings.NUCLEI_CVE):
+        if source in (kept_findings.NUCLEI, kept_findings.NUCLEI_CVE, 'nmap'):
             text = kept_findings.NOTE.sub('', text or '')
         payload = {'template_id': _s(v.template_id, 120, names), 'name': _prose(v.name, 200, names), 'severity': SEVERITY_NAMES.get(severity),
                    'matcher_name': matcher, 'extracted_results': extracted, 'cve_ids': sorted(_s(c, 40) for c in cves)[:10],

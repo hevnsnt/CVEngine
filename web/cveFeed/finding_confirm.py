@@ -502,6 +502,18 @@ def repeat_command(request, matched_at):
     return str((step or {}).get('command') or '')
 
 
+def _rescan(vuln):
+    """What a rescan does to the finding when it is not there any more: nothing while its check does not run."""
+    from cveFeed import held_templates, kept_findings, safe_tools
+    switch = kept_findings._off(vuln, None) or (safe_tools.NMAP_INDUSTRIAL if safe_tools.left_alone(vuln.http_url) else '')
+    if switch:
+        return f'A rescan does not close the finding: its check is off ({switch}=1 switches it on). Close it by hand.'
+    path = _template_path(vuln.template)
+    if str(vuln.source or '') == kept_findings.NUCLEI and path and held_templates.held(path):
+        return 'A rescan does not close the finding: its template is held and does not run by itself. Close it by hand.'
+    return 'A rescan closes the finding.'
+
+
 def _nuclei(vuln, loc, advice):
     template_id = str(vuln.template_id or '')
     template_id = template_id if cg._TEMPLATE.match(template_id) else ''
@@ -554,7 +566,7 @@ def _nuclei(vuln, loc, advice):
             'verdict': {'fixed': '', 'affected': 'The reply contains what the matcher looked for again (the matcher and extracted values above): the '
                                                  'finding stands.',
                         'not_affected': 'The reply no longer contains it, or the page now answers 404, a redirect or a login page: not reproduced. '
-                                        'A rescan closes the finding.',
+                                        + _rescan(vuln),
                         'cant_tell': 'A WAF or CDN answers instead of the server, the page needs a login the scan had, or the reply changes from one '
                                      'request to the next: re-run the template from a machine allowed to test, or check the server behind the front end.',
                         'notes': notes},
@@ -679,8 +691,8 @@ def _generic(vuln, loc, advice):
     return {'class': 'scanner', 'class_label': f'Scanner finding ({source})', 'headline': f'Confirm this finding on {loc["text"] or "the host"}',
             'where': where, 'look_for': look_for, 'steps': steps,
             'verdict': {'fixed': '', 'affected': 'The same page or service answers again with what the scanner reported (above): the finding stands.',
-                        'not_affected': 'The page or port no longer answers, or answers without what the scanner reported: not reproduced. A rescan '
-                                        'closes the finding.',
+                        'not_affected': 'The page or port no longer answers, or answers without what the scanner reported: not reproduced. '
+                                        + _rescan(vuln),
                         'cant_tell': 'A WAF, CDN or load balancer answers instead of the server, or the check needs access the scan had: ask the host\'s '
                                      'owner to confirm on the host.'},
             'local': [], 'fix': f'Apply the fix the scanner names (the Fix section above), then rescan {loc["host"] or "the host"}.'}
