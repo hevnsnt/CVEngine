@@ -576,13 +576,26 @@ finds a host to test; a CVE whose pass found no host is passed again once a host
 
 This is on as shipped (see the setting above) and needs a connected AI provider. There is no review page, so nothing waits for one. A draft (`GeneratedTemplate`, status `draft`, shown as "being checked") is taken through every gate by `cveFeed/templatevalidate.py`, a task that runs every five minutes (`validate_template_drafts`, scheduled by migration 0154, which also pushes every draft that was stuck waiting into the validator once):
 
-1. **Static gate** again (protocols, destinations bound to the scanned host, at most six read-only requests, real matchers, nothing generic).
+1. **Static gate** again (protocols, destinations bound to the scanned host, at most six read-only requests, real matchers, nothing generic), and [the rule for a text nobody judged](#what-a-check-nobody-judged-may-send). A draft the rule stops costs no AI request, and comes back by itself, at no cost, once its text is judged.
 2. **`nuclei -validate` and the benign loopback control on a Sentinel**, the existing `nuclei_validate` kind: on the built-in scanner while the install has one, else on a Sentinel of the project's own (contract version 4 or newer; see **AI-written checks on your own Sentinels** below). With no Sentinel that can run it the draft waits and no try is used.
 3. **A fixture.** A reviewer-container job under the stage `template_validation` writes the response an affected host and a fixed host give. It sees the CVE data, the detection record, what is published of the CVE ([the facts a check is written from](#the-facts-a-check-is-written-from)) and the requests the check sends, never its matchers, so the answer cannot be fitted to them; it names the sentence or code line it relies on. A check of several requests gets one answer for each. The server evaluates the template's matchers against them offline (`cveFeed/templatefixture.py`, pure Python, no tool run): they must match the affected response and must not match the fixed one, a benign page or a 404. Word, regex, status, size and `dsl` matchers are evaluated, `dsl` only as far as the helpers on the allowlist that compute on their arguments (`cveFeed/templatedsl.py`); any other matcher rejects the draft with that reason. This is a matcher evaluation, not nuclei itself: the Sentinel contract has no field to hand nuclei a fixture response.
 4. **A second pass.** A second job under the same stage reads the template, the CVE data, both responses and the offline result and must answer `agree`; a `disagree` rejects the draft with the model's reason.
 5. **Promotion.** Only now is the file written, `path` and `positive_fixture_verified_at` / `positive_fixture_source` recorded and the row marked `valid`. `validation.approved_template` hands a host only such a row, with an unchanged file; a draft, rejected or expired row is never sent to a Sentinel.
 
-**What "read-only" covers, and what it does not.** The rule is about the shape of the request: GET, HEAD or OPTIONS, no body, no payloads or fuzzing, no code, file, browser or out-of-band steps, and every request goes to the host being checked. It does not judge the path. An old admin panel that deletes or resets something on a plain GET (`/admin/reset?confirm=1`) would pass the gate, and nothing but the model's instructions keeps it from writing such a path. What bounds it: AI-written checks are off until an administrator switches them on, they run only against hosts of your own project, rate-limited and with no retries, and a draft must first pass the loopback control, the offline fixture test and the second pass above. If that risk matters for your hosts, leave **Validate AI-written checks automatically** off; vetted Nuclei templates and the other read-only checks still run.
+### What a check nobody judged may send
+
+A method says little about what a request does: a GET can restart a device, delete a user, sign in or run a command. So a check that the AI wrote, that a person revised or that upstream published may send only this (`cveFeed/request_rule.py`, and the same file in the Sentinel):
+
+- GET or HEAD of a fixed page on the host being checked. The path has at most 200 characters out of letters, digits, dot, underscore, tilde, dash and slash. A query, an encoded character, a parameter, `..`, a hidden file and the address of another machine are refused.
+- No header of its own but `Accept`, with media types only.
+- No redirect is followed, because the host would then choose what is asked next.
+- No word of the path may name an action (`formReboot`, `userDelete.do`, `setup`), a secret or a copy of data (`export`, `backup`).
+
+Anything else waits until **its exact text was judged**, by the sha256, in `data/check_judgments.json`. An entry names who judged it: a `person`, or a `reading`, which is a fixed reading of the text by code. The answer of an AI is never a judgment, and no setting or environment switch replaces one. The list ships with the release, so an entry is a reviewed change to this repository and to the Sentinel's. It is empty today.
+
+The rule is asked when a draft is made, before each gate, when a check is chosen for a host, at every hand-out to a scanner, and again on the Sentinel. A check that was approved before the rule existed is stopped as well. Its finding stays as it was.
+
+**What the rule cannot see.** A page whose name says nothing (`/api/v1/x7`) and that acts on a plain GET passes. The other gates, the rate limit and the limit to hosts of your own project bound that, and nothing excludes it. If that matters for your hosts, switch **Validate AI-written checks automatically** off.
 
 ### AI-written checks on your own Sentinels
 

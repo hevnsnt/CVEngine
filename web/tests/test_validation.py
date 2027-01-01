@@ -196,11 +196,14 @@ class CredentialInATemplateTests(TestCase):
 		ScanPolicy.objects.create(nuclei_all_templates=True, allow_credential_checks=False)
 		hostile = self.HOSTILE['basic']
 		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
-		self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
+		with mock.patch('cveFeed.request_rule.judged', return_value=True):
+			self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
 		ScanPolicy.objects.update(allow_credential_checks=True)
 		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))  # a text that is no installed template and not read-only: it was not judged
 		with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
-			self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
+			self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))  # no switch replaces the judgment of a text
+			with mock.patch('cveFeed.request_rule.judged', return_value=True):
+				self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
 			ScanPolicy.objects.update(allow_credential_checks=False)
 			self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
 

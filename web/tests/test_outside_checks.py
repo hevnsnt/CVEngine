@@ -114,7 +114,8 @@ class BankTemplateTests(SimpleTestCase):
         for cve_id, row in rows.items():
             with self.subTest(cve_id):
                 self.assertEqual(BANK[cve_id]['template'], row['id'])
-                self.assertEqual(templategen.gate_problem(row['yaml'], cve_id), '')
+                with mock.patch('cveFeed.request_rule.judged', return_value=True):
+                    self.assertEqual(templategen.gate_problem(row['yaml'], cve_id), '')
                 self.assertEqual(validation.readonly_problem(row['yaml']), '')
                 affected, fixed = templatefixture.clean_fixture(row['vulnerable']), templatefixture.clean_fixture(row['not_affected'])
                 self.assertTrue(templatefixture.matches(row['yaml'], affected))
@@ -123,6 +124,16 @@ class BankTemplateTests(SimpleTestCase):
                 self.assertEqual(templategen.template_evidence(row['yaml']), templategen.BEHAVIOR_EVIDENCE)
                 self.assertIn(row['basis'], ('live', 'published'))
                 self.assertTrue(row['basis_text'])
+
+    def test_each_one_waits_for_a_person_and_the_finding_says_so(self):
+        """All five climb a path, encode one or send a parameter. An AI wrote them, so none runs before a person has judged its text."""
+        for cve_id, row in outside_checks.templates().items():
+            with self.subTest(cve_id):
+                self.assertIn('waits until a person', templategen.gate_problem(row['yaml'], cve_id))
+                self.assertFalse(outside_checks.can_prove(BANK[cve_id]))
+                self.assertIn('no person has judged its text yet', BANK[cve_id]['why'])
+                with mock.patch('cveFeed.request_rule.judged', return_value=True):
+                    self.assertEqual(outside_checks.can_prove(BANK[cve_id]), cve_id != 'CVE-2020-5902')  # that one also needs the owner's switch
 
     def test_a_banner_alone_does_not_match(self):
         row = outside_checks.templates()['CVE-2021-41773']
@@ -174,7 +185,8 @@ class DecideTests(Base):
             self.assertIn(command, found['check']['command'])
             self.assertIn(BANK[cve_id]['why'], found['summary'])
 
-    def test_a_check_that_waits_for_the_setting_says_so(self):
+    @mock.patch('cveFeed.request_rule.judged')
+    def test_a_check_that_waits_for_the_setting_says_so(self, _judged):
         match = self.entry('CVE-2021-41773', 'Apache httpd', '2.4.49', True)
         self.assertEqual(proof.store_bank_drafts(), 1)
         self.assertEqual(proof.store_bank_drafts(), 0)
@@ -186,7 +198,8 @@ class DecideTests(Base):
         GeneratedTemplate.objects.update(status='invalid')
         self.assertEqual(proof.store_bank_drafts(), 0)  # refused once is not put back
 
-    def test_a_shipped_check_runs_nowhere_before_the_gates(self):
+    @mock.patch('cveFeed.request_rule.judged')
+    def test_a_shipped_check_runs_nowhere_before_the_gates(self, _judged):
         self.entry('CVE-2021-41773', 'Apache httpd', '2.4.49', True)
         proof.store_bank_drafts()
         with mock.patch('agentapi.sentinel_dispatch.try_nuclei_validate') as sent:
@@ -345,7 +358,8 @@ class OutcomeTests(Base):
 
 
 class ShippedDraftBudgetTests(TestCase):
-    def test_a_shipped_draft_does_not_use_the_days_budget(self):
+    @mock.patch('cveFeed.request_rule.judged')
+    def test_a_shipped_draft_does_not_use_the_days_budget(self, _judged):
         cve = CVEEntry.objects.create(cve_id='CVE-2021-41773', cvss=9.8, kev=True, affected=[], published_at=timezone.now())
         self.assertEqual(outside_checks.ensure_drafts([cve]), 1)
         with mock.patch.object(templategen, 'generation_limit', return_value=1):

@@ -102,6 +102,8 @@ def bank():
         out[check['cve']] = {'no_build': '', 'on_host': {'command': '', 'text': ''}, 'template': '', 'installed': False, 'fixed': {}, 'only': [], 'not_on': [],
                              **product, **check, 'read': read, 'read_label': data['reads'][read]['label'] if read else '',
                              'sources': data['reads'][read]['sources'] if read else []}
+        if out[check['cve']]['template'] and waits(check['cve']):
+            out[check['cve']]['why'] += ' The read-only check written here sends more than a plain page, and no person has judged its text yet, so it waits.'
     return out
 
 
@@ -169,8 +171,18 @@ def elsewhere_text(cve_id, distro):
 
 
 def can_prove(found):
-    """Whether a read-only check of the flaw itself exists for the entry, installed or as a draft."""
-    return bool(found and (found['installed'] or (found['template'] and not (templates()[found['cve']].get('owner_decision') and not owner_allows()))))
+    """Whether a read-only check of the flaw itself exists for the entry, installed or as a draft. One that sends more than a plain page counts once its exact
+    text was judged (``cveFeed.request_rule``)."""
+    if not found or found['installed']:
+        return bool(found)
+    return bool(found['template']) and not waits(found['cve']) and (owner_allows() or not templates()[found['cve']].get('owner_decision'))
+
+
+def waits(cve_id):
+    """Why the check written here for a CVE waits for a judgment, or ''."""
+    from cveFeed import request_rule
+    row = templates().get(cve_id)
+    return request_rule.problem(row['yaml']) if row else ''
 
 
 def ensure_drafts(cves):

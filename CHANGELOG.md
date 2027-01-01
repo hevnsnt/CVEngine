@@ -8,6 +8,10 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 1.5.6.1 ran only read-only templates. This version decides for each template, so as shipped some that send more than a plain read run again, and `CVENGINE_ALLOW_OWNER_HELD_CHECKS=1` alone no longer allows every template. Read [UPGRADE.md](docs/UPGRADE.md#updating-from-1561) first.
 
+### Security
+
+- **A check that nobody judged sends one plain page and nothing else.** The rule covers the checks the AI writes, a person revises or upstream publishes. They may ask for a fixed page with GET or HEAD, with no query, no encoded character, no header but `Accept` and no redirect, and no word of the path may name an action or stored data. Everything else waits until a person, or a fixed reading by code, has judged its exact text by sha256. An AI's yes never counts. The Sentinel applies the same rule, and a check approved earlier is stopped too. Fewer checks run as a result: 2 of 20 recent known exploited CVEs get one in our offline test, before it was 8. ([docs](docs/AI-REVIEWER.md#what-a-check-nobody-judged-may-send))
+
 ### Changed
 
 - **AI-written checks are validated automatically, on by default.** The update switches the setting on for existing installs as well. A check that passes every gate runs on hosts. A person can switch it off in Settings, and answering Off to the AI question switches it off too.

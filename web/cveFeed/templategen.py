@@ -23,7 +23,7 @@ import re
 import yaml
 from django.utils import timezone
 
-from cveFeed import check_allowlist
+from cveFeed import check_allowlist, request_rule
 from cveFeed.safeyaml import load_template
 from cvengine import ai_prompts
 from cvengine.ai_providers import UNTRUSTED_NOTICE, clean_text
@@ -64,6 +64,11 @@ def sentinel_rules():
             rules.MAX_HEADERS, ", ".join(sorted(rules.MATCHER_TYPES)), ", ".join(sorted(rules.EXTRACTOR_TYPES))))
 
 
+# ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
+ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: a path of at most {request_rule.MAX_PATH} characters out of letters, digits, dot, underscore, tilde, dash and slash. "
+            "No query, no encoded character, no placeholder but {{BaseURL}}, no .. and no hidden file; no header of its own but Accept with media types; no redirect is followed, so "
+            "name the final page. No word of the path may name an action, a secret or a copy of data (delete, reset, setup, install, export, backup and the like). ")
+
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "
     "no prose. Rules: id must be the lowercase CVE id (e.g. cve-2024-1234); include "
@@ -73,8 +78,8 @@ SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "version or a safe response marker with matchers (never exploit, never write or "
     "delete data, no code/javascript/headless/file protocols, no interactsh). Requests may "
     "target only the scanned host: http paths must be {{BaseURL}} or {{BaseURL}}/path; network checks may only read banners without sending inputs. Network hosts "
-    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects key; host-redirects needs max-redirects 1-3; "
-    "no port or read key in network blocks. "
+    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects, host-redirects or max-redirects key; "
+    "no port or read key in network blocks. " + ONE_PAGE +
     "More facts may follow the CVE: DETECTION_RECORD, ADVISORY_TEXTS (vendor, finders, the fixing change, an upstream check that may not run here as it is) and "
     "PRODUCT_ANSWERS. Choose a request whose answer an affected release gives and a fixed one does not, and match the part that differs: what the fix "
     "removed or added, or a version the product states, compared with the fixed release. From an upstream check keep only what these rules allow. If no "
@@ -1412,9 +1417,10 @@ def repair_hint(reason):
     """A plain instruction for the one repair request, from the gate's reason: a writer told only \"forbidden key 'redirects'\" tends to answer
     with ``redirects: false``, which the gate refuses the same way."""
     reason = str(reason or "")
+    if request_rule.WAITS in reason:
+        return (ONE_PAGE + "If no such page tells an affected release from a fixed one, reply with one line instead of YAML, NO CHECK: and the reason in one sentence.")
     if "redirects" in reason:
-        return (f"Delete every redirects key. If the page redirects on the same host, a GET or HEAD with path may set host-redirects: true and "
-                f"max-redirects: 1 to {MAX_HOST_REDIRECTS}; another host is never followed.")
+        return "Delete every redirects, host-redirects and max-redirects key, and name the final page: a check follows no redirect."
     found = re.search(r"forbidden key '([^']{1,40})'|not on the allowlist: '([^']{1,40})'", reason)
     if found:
         key = found.group(1) or found.group(2)

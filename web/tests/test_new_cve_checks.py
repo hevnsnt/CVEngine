@@ -63,7 +63,34 @@ class RoadTests(Base):
             draft.refresh_from_db()
         return draft
 
-    def test_every_case_ends_as_recorded_and_eight_of_twenty_get_a_check(self):
+    def test_two_of_twenty_get_a_check_as_shipped_and_six_wait_for_a_person(self):
+        """What the rule for a text nobody judged leaves of the eight. It is not loosened to raise this number (``cveFeed.request_rule``)."""
+        passed, waits = [], {}
+        for case in (c for c in CASES if c['expect'] == 'valid'):
+            text = case['answers'].get('template') or upstream_templates.draft_text(upstream_text(case).decode())
+            problem = templategen.gate_problem(text, case['cve'])
+            if not problem:
+                passed.append(case['cve'])
+                continue
+            self.assertIn('waits until a person', problem)
+            waits[case['cve']] = problem.removeprefix('template not validated: ').split(', so ')[0]
+        self.assertEqual(passed, ['CVE-2026-136858', 'CVE-2024-37152'])
+        self.assertEqual(waits, {'CVE-2026-136716': 'it follows a redirect', 'CVE-2026-72529': 'it follows a redirect', 'CVE-2026-72530': 'it follows a redirect',
+                                 'CVE-2026-154269': 'a word of its path names an action or stored data (install)',
+                                 'CVE-2026-86934': 'a word of its path names an action or stored data (fmresultset)',
+                                 'CVE-2026-140097': 'its path is not a fixed one of plain letters, digits, dots and dashes'})
+
+    def test_the_road_ends_where_the_rule_stops_it(self):
+        case = next(c for c in CASES if c['cve'] == 'CVE-2026-154269')
+        draft = self.write(case, self.entry(case))
+        self.run_validator()
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, 'invalid')
+        self.assertIn('waits until a person', draft.validation_reason)
+        self.assertFalse(AIJob.objects.filter(kind='template_validation').exists())  # no question is paid for
+
+    @mock.patch('cveFeed.request_rule.judged')
+    def test_every_case_ends_as_recorded_and_eight_of_twenty_get_a_check_once_their_texts_are_judged(self, _judged):
         ends = Counter()
         for case in CASES:
             with self.subTest(cve=case['cve']):

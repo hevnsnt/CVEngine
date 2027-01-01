@@ -144,7 +144,9 @@ class OwnerDecisionTests(Base):
         cve = CVEEntry.objects.create(cve_id='CVE-2020-5902', cvss=9.8, kev=True, affected=[], published_at=timezone.now())
         with mock.patch.dict('os.environ', {outside_checks.OWNER_FLAG: '1'}):
             self.assertNotIn('owner of this server', validation.approved_template(templategen.INSTALLED_PREFIX + 'http/cves/2025/CVE-2025-0108.yaml')[1])
-            self.assertEqual(outside_checks.ensure_drafts([cve]), 1)  # a draft like any other: it still waits for its gates
+            self.assertEqual(outside_checks.ensure_drafts([cve]), 0)  # it sends a query, and nobody judged its text
+            with mock.patch('cveFeed.request_rule.judged', return_value=True):
+                self.assertEqual(outside_checks.ensure_drafts([cve]), 1)  # a draft like any other: it still waits for its gates
         self.assertEqual(GeneratedTemplate.objects.get().status, 'draft')
 
 
