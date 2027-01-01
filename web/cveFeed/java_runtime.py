@@ -53,7 +53,7 @@ from django.utils import timezone
 
 from cvengine_scanner import java
 
-from cveFeed import whole_text
+from cveFeed import safe_tools, whole_text
 
 logger = logging.getLogger(__name__)
 
@@ -441,7 +441,7 @@ def plan(project_id, subdomains, unattended=False):
             if not is_scannable_ip(ip.address, project=project_id) or gate.refusal(project_id, ip.address, unattended=unattended, derived=True):
                 continue
             for p in open_services(ip):
-                kind = jdwp_kind(p)
+                kind = '' if safe_tools.syn_only(p.number) else jdwp_kind(p)
                 if kind:
                     endpoints.append((ip.address, p.number, kind))
         if not (bases or endpoints):

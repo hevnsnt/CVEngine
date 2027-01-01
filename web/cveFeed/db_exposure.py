@@ -3,11 +3,15 @@ ONE read-only connection attempt with NO credentials and see whether the server 
 never tries a second username/password combination (credential guessing is out of scope here) and
 never reads, lists or modifies real data once connected - the single fact recorded is "no credential
 was required to reach this service", which is itself the vulnerability for a network-exposed datastore.
+MySQL can only be asked with an account, root with an empty password, so it is off until the owner of
+the server allows it (``safe_tools.MYSQL``).
 
 A Sentinel makes the attempt (the ``db_probe`` kind, ``client/dbprobe.py`` there): this server carries no database client and opens no
 connection. It decides which services to ask (the table below), keeps the scope, and files the finding from what the Sentinel reports.
 """
 import logging
+
+from cveFeed import safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +34,11 @@ def checker_for(port, table=None):
         if key in text:
             return label
     return None
+
+
+def asked(label):
+    """Whether a database of ``label`` may be asked now. MySQL has no question without an account, so its attempt is a sign-in as root (``safe_tools.MYSQL``)."""
+    return label != 'MySQL' or safe_tools.allowed(safe_tools.MYSQL)
 
 
 def _excluded_names(project):
@@ -86,8 +95,8 @@ def run_db_exposure_checks(scan_id, checks=None):
             if not is_scannable_ip(ip.address, project=project) or gate.refusal(project, ip.address, unattended=False, derived=True):
                 continue
             for port in open_ports(ip):
-                label = checker_for(port, checks)
-                if label:
+                label = '' if safe_tools.syn_only(port.number) else checker_for(port, checks)
+                if label and asked(label):
                     targets.append((sub, ip.address, port, label))
     if not targets:
         return {'checked': 0, 'exposed': 0}

@@ -6,8 +6,8 @@ switch is one environment variable, off as shipped, and nothing here ever sets o
 
 Two ways a switch reaches the scanner:
 
-* The server alone decides: the node2shell check is a task it does not make, the bbot modules are names in the task, and so are the templates. Every Sentinel
-  follows, however old.
+* The server alone decides: the node2shell check and the MySQL sign-in are tasks it does not make, the bbot modules are names in the task, and so are the
+  templates. Every Sentinel follows, however old.
 * The Sentinel builds the command: WPScan, the SSH inspection, nmap's scripts, the UDP sweep and the OpenVAS configuration. A Sentinel that says ``FEATURE`` by
   name (and contract 16) leaves the risky part out unless the task carries the switch (``task_options``). Any other cannot be told, so it is not given that work
   at all (``withheld``) while the switch is off: the hosts stay due, with the reason. nmap is the exception (``FOLLOWS_WITHOUT_BEING_TOLD``): without it an older
@@ -30,6 +30,7 @@ NMAP_INDUSTRIAL = 'CVENGINE_NMAP_INDUSTRIAL_SCRIPTS'
 SNMP = 'CVENGINE_SNMP_PUBLIC'
 OPENVAS = 'CVENGINE_OPENVAS_LOGINS_AND_WRITES'
 TEMPLATE_LOGINS = 'CVENGINE_TEMPLATE_LOGINS'
+MYSQL = 'CVENGINE_MYSQL_EMPTY_ROOT'
 
 # what each switch lets a tool do, in plain words (docs/CONFIGURATION.md says the same)
 DOES = {
@@ -40,20 +41,22 @@ DOES = {
                    'can make a printer print or hang a controller',
     BBOT_PARAMETERS: 'lets discovery send made-up values to the forms, parameters, headers and cookies of a site, and a made-up secret to its sign-in service',
     BBOT_FOLDERS: 'lets the deep discovery ask every site for about 1,000 guessed folders, such as /cron, /update and /install, which can start a job',
-    NMAP_INDUSTRIAL: 'lets nmap and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap run '
-                     'four scripts that nmap itself files as intrusive: a fragile controller can hang',
+    NMAP_INDUSTRIAL: 'lets nmap, OpenVAS and the nuclei templates send requests to the ports of industrial and building controllers, the UDP sweep included, and lets nmap '
+                     'run four scripts that nmap itself files as intrusive: a fragile controller can hang',
     SNMP: 'lets the UDP sweep ask SNMP with the community "public", which is a default password',
     OPENVAS: 'lets OpenVAS try default passwords and write test files to web servers',
     TEMPLATE_LOGINS: 'lets nuclei templates sign in with the passwords vendors ship and with built-in accounts, and hand made-up names and passwords to sign-in forms',
+    MYSQL: 'lets the database check sign in to MySQL and MariaDB as root with an empty password, which counts as a failed sign-in of root',
 }
 # the task kinds whose command the Sentinel builds with a risky part in it: each switch that allows such a part, and the field of the task that says so
 _SWITCHES = {
     'wpscan': ((WPSCAN, 'active_checks'),), 'wpscan_thorough': ((WPSCAN, 'active_checks'),), 'ssh_probe': ((SSH, 'login_checks'),),
-    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),), 'openvas': ((OPENVAS, 'login_and_write_checks'),),
+    'nmap': ((NMAP_INDUSTRIAL, 'industrial_scripts'),), 'openvas': ((OPENVAS, 'login_and_write_checks'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
     'nmap_udp': ((SNMP, 'snmp_public'), (NMAP_INDUSTRIAL, 'industrial_scripts')),
 }
 FOLLOWS_WITHOUT_BEING_TOLD = ('nmap',)  # an older Sentinel still probes industrial ports: only its update ends that
-_WORDS = {('nmap_udp', NMAP_INDUSTRIAL): 'lets the UDP sweep send requests to industrial and building controllers, which can hang a fragile one'}  # DOES, of one kind
+_WORDS = {('nmap_udp', NMAP_INDUSTRIAL): 'lets the UDP sweep send requests to industrial and building controllers, which can hang a fragile one',  # DOES, of one kind
+          ('openvas', NMAP_INDUSTRIAL): 'lets OpenVAS scan the ports of industrial and building controllers, which can hang a fragile one'}
 
 NMAP_NOTE = ('This Sentinel is too old to leave industrial controllers alone: it sends them service probes and runs four nmap scripts that can hang a fragile one. '
              'Update it.')
@@ -61,6 +64,7 @@ NODE2SHELL_CVE = 'CVE-2026-111497'
 NODE2SHELL_OFF = (f'the active check for {NODE2SHELL_CVE} is off, because it triggers the flaw and can crash or hang a host that has it '
                   f'({NODE2SHELL}=1 switches it on)')
 SSH_OFF = f'the active check for it is off, because it tries passwords or runs a command on the host ({SSH}=1 switches it on)'
+MYSQL_OFF = f'MySQL is not asked, because that takes a sign-in as root with an empty password ({MYSQL}=1 allows it)'
 # the CVEs whose only active check is off as shipped: (the switch, the sentence)
 _ONLY_CHECK = {NODE2SHELL_CVE: (NODE2SHELL, NODE2SHELL_OFF), 'CVE-2016-4455': (SSH, SSH_OFF), 'CVE-2026-67279': (SSH, SSH_OFF), 'CVE-2026-86060': (SSH, SSH_OFF)}
 
@@ -77,7 +81,8 @@ SNMP_PORT = 161
 _PARTS_OFF = {
     'ssh_probe': ((SSH, 'the checks that try passwords or run a command'),),
     'wpscan': ((WPSCAN, 'the active search for user names, debug logs, open registration and folder listings'),),
-    'openvas': ((OPENVAS, 'the default password tests and the test that writes a file'),),
+    'openvas': ((OPENVAS, 'the default password tests and the test that writes a file'), (NMAP_INDUSTRIAL, 'the ports of industrial and building controllers')),
+    'db_probe': ((MYSQL, 'MySQL, which only a sign-in as root can ask'),),
     'nmap_udp': ((SNMP, f'SNMP on port {SNMP_PORT}'),
                  (NMAP_INDUSTRIAL, 'industrial and building controllers on ports ' + ', '.join(map(str, sorted(INDUSTRIAL_UDP_PORTS))))),
 }
@@ -146,6 +151,11 @@ def task_options(kind):
     return {field: True for switch, field in _SWITCHES.get(kind, ()) if allowed(switch)}
 
 
+def carries(kind, target, switch):
+    """Whether the task ``target`` of ``kind`` carries ``switch``."""
+    return any(name == switch and target.get(field) is True for name, field in _SWITCHES.get(kind, ()))
+
+
 def options_in(kind, target):
     """The switches the task ``target`` of ``kind`` carries, by name, or ``[]``: work with a risky part is other work than the same without it."""
     return [field for _switch, field in _SWITCHES.get(kind, ()) if isinstance(target, dict) and target.get(field) is True]
@@ -162,6 +172,8 @@ def no_longer_allowed(kind, target):
     target = target if isinstance(target, dict) else {}
     if kind == 'node2shell' and not allowed(NODE2SHELL):
         return NODE2SHELL_OFF
+    if kind == 'db_probe' and ((target.get('db') == 'mysql' and not allowed(MYSQL)) or syn_only(target.get('port'))):
+        return MYSQL_OFF if target.get('db') == 'mysql' and not allowed(MYSQL) else INDUSTRIAL_OFF
     for switch, field in _SWITCHES.get(kind, ()):
         if target.get(field) and not allowed(switch):
             return f'{switch} is off now'

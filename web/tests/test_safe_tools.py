@@ -234,7 +234,9 @@ class TaskTests(Shipped, Base):
         old = self.sentinel('old', 15)
         for kind in ('wpscan', 'ssh_probe', 'openvas'):
             switch, field = FIELDS[kind]
-            with self.subTest(kind), mock.patch.dict(os.environ, {switch: '1'}):
+            # OpenVAS has two: an older Sentinel always scans the ports of controllers as well
+            both = {safe_tools.NMAP_INDUSTRIAL: '1'} if kind == 'openvas' else {}
+            with self.subTest(kind), mock.patch.dict(os.environ, {switch: '1', **both}):
                 task = self.queue(kind, **{field: True})
                 self.assertEqual(self.claim(old, kind)['id'], task.pk)
                 SentinelTask.objects.all().delete()

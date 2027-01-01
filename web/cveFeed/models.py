@@ -808,6 +808,7 @@ class ProbeObservation(models.Model):
     version = models.CharField(max_length=100, blank=True, default="")
     variant = models.CharField(max_length=60, blank=True, default="")  # identity: nginx, ingress-nginx, nginx-ui ...
     port = models.IntegerField(default=0)  # 0: not specific to one port
+    address = models.CharField(max_length=64, blank=True, default="", db_default="")  # the one address the host had when it was read; '' for none, several or not known
     url = models.CharField(max_length=500, blank=True, default="")  # the path or URL that answered, host name removed
     outcome = models.CharField(max_length=12, default="found")
     confidence = models.FloatField(default=0.0)

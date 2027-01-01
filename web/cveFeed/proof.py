@@ -239,7 +239,7 @@ def finding_shown_q():
     saw = Q(evidence__qod_type__in=PROVING_QOD) | (Q(evidence__qod_type='') | ~Q(evidence__has_key='qod_type')) & Q(evidence__qod__gte=PROVING_QOD_LEAST)
     # an OpenVAS finding kept past the days its match is made again: what was proven then is written in it (``kept_findings.PROVEN``, set by nothing else)
     openvas = Q(source=OPENVAS_SOURCE) & (Q(Exists(confirmed.filter(saw))) | Q(description__regex=PROVEN))
-    own = (Q(source='node2shell') & kept) | ssh_session_q()
+    own = (Q(source='node2shell') & kept) | ssh_session_q() | Q(source='db_exposure')  # a database that let the attempt in, as ``situations._observed_q`` says
     screened = ~Q(Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef('pk'), name=UNSCREENED_TAG)))
     here = Q(ip_address__isnull=True) | Q(ip_address='') | _present('ip_address', finding=True)
     return (nuclei | openvas | own) & screened & here

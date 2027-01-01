@@ -381,7 +381,8 @@ def why_due(project, rows, now):
             out[sub.pk] = 'its evidence changed'
             continue
         checks = check_coverage.coverage(evidence.facts[sub.pk], evidence)['checks']
-        due = next((c['label'] for c in checks if c['id'] in ASSESSED_CHECKS and c['state'] == 'due'), None)
+        due = next((c['label'] for c in checks if c['id'] in ASSESSED_CHECKS and c['state'] == 'due'
+                    and not check_coverage.waits_for_update(c['id'], project.pk, evidence)), None)  # an assessment can not end that wait
         if due:
             out[sub.pk] = f'{due} is due'
     return out

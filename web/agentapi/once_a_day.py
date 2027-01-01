@@ -164,6 +164,8 @@ def scope_of(kind, target, secret_ref=None):
         policy = target.get('template_policy') or {}
         said = [sorted(target.get(k) or ()) for k in ('tags', 'severities', 'etags')] + [
             policy.get('rev'), bool(target.get('network_detection')), bool(target.get('allow_credential_checks'))]
+        if policy.get('reviewed'):  # which templates may run: an owner's switch changes it on the same day, and the morning's answer has nothing about the others
+            said.append(hashlib.sha256(json.dumps(policy['reviewed'], sort_keys=True, default=str).encode()).hexdigest())
     elif kind == 'nmap_verify':
         said = [bool(target.get('version_all')), target.get('version_intensity'), sorted(target.get('scripts') or ())]
     elif kind == 'nuclei_validate':

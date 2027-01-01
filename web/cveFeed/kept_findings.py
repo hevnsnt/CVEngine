@@ -26,8 +26,9 @@ from django.db.models import Case, Q, TextField, Value, When
 
 logger = logging.getLogger(__name__)
 
-NODE2SHELL, SSH, WPSCAN, OPENVAS = 'node2shell', 'ssh-probe', 'wpscan', 'openvas'  # Vulnerability.source
-SOURCES = (NODE2SHELL, SSH, WPSCAN, OPENVAS)
+NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE = 'node2shell', 'ssh-probe', 'wpscan', 'openvas', 'db_exposure'  # Vulnerability.source
+SOURCES = (NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE)
+MYSQL_TEMPLATE = 'db-exposure-mysql'  # the one finding of the database check that is kept: every scan asks the other databases again
 NOTE = re.compile(r'^(Proven|Last seen) on (\d{4}-\d{2}-\d{2})\. ([^\n]+)(?:\n\n|$)')
 PROVEN = r'^Proven on [0-9]{4}-[0-9]{2}-[0-9]{2}\. '  # the same, for PostgreSQL
 _PORT = re.compile(r':(\d{1,5})/(tcp|udp)$')
@@ -52,8 +53,10 @@ def _off(row, observation):
         switch, needs = safe_tools.SSH, bool({ssh_scan._check_of(line) for line in row.extracted_results or ()} & ssh_scan.LOGIN_CHECKS)
     elif row.source == WPSCAN:
         switch, needs = safe_tools.WPSCAN, wpscan_scan.kind_of(row) in wpscan_scan.ACTIVE_ONLY
+    elif row.source == DATABASE:
+        switch, needs = safe_tools.MYSQL, True
     else:
-        switch, needs = safe_tools.OPENVAS, observation is not None and openvas_scan.not_run({}, observation.evidence or {})
+        return next((switch for switch in (openvas_scan.needs(observation.evidence or {}) if observation is not None else ()) if not safe_tools.allowed(switch)), '')
     return switch if needs and not safe_tools.allowed(switch) else ''
 
 
@@ -77,8 +80,8 @@ def _describe(row, observation):
 def _endpoint(row):
     """``(address, port, protocol)`` a finding names: the address is '' for one filed under the host name, the port None for one of the host as a whole."""
     url = row.http_url or ''
-    if url.startswith('ssh://'):
-        address, _colon, number = url[len('ssh://'):].rpartition(':')
+    if url.startswith(('ssh://', 'mysql://')):
+        address, _colon, number = url.partition('://')[2].rpartition(':')
         return address, int(number) if number.isdigit() else None, 'tcp'
     if '://' in url:
         try:
@@ -245,7 +248,7 @@ def _addresses(sub):
 
 def _select(scan, subs, sources, here, wanted):
     """The findings ``carry`` keeps, as ``Kept``. Reads only."""
-    from cveFeed import finding_lifecycle, proof
+    from cveFeed import finding_lifecycle, proof, safe_tools
     from startScan.models import Subdomain, Vulnerability
     if subs is None:
         subs = Subdomain.objects.filter(scan_history=scan).prefetch_related('ip_addresses__ports')
@@ -276,6 +279,8 @@ def _select(scan, subs, sources, here, wanted):
             continue
         filed.add(key)
         if not _there(row, sub) or (row.source == WPSCAN and _answered(row, runs, states)):
+            continue
+        if row.source == DATABASE and (row.template_id != MYSQL_TEMPLATE or safe_tools.allowed(safe_tools.MYSQL)):
             continue
         # a proof is about the server that answered: when the name points to another one now, nobody tested that one
         before, now = {row.ip_address} if row.ip_address else _addresses(row.subdomain), _addresses(sub)

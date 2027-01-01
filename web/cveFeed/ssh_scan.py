@@ -123,6 +123,7 @@ def candidates_for_hosts(project_id, names):
 
 
 def _candidates(project, subdomains):
+    from cveFeed import safe_tools
     from cveFeed.bounty_gate import Gate
     from cveFeed.exclusions import excluded_names, normalize
     from startScan.models import open_ports
@@ -137,7 +138,7 @@ def _candidates(project, subdomains):
             if not is_scannable_ip(ip.address, project=project) or gate.refusal(project, ip.address, unattended=False, derived=True):
                 continue
             for port in open_ports(ip):
-                if not is_ssh_port(port):
+                if not is_ssh_port(port) or safe_tools.syn_only(port.number):
                     continue
                 entry = out.setdefault((ip.address, port.number), {'subs': [], 'fp': ''})
                 if sub.pk not in {s.pk for s in entry['subs']}:

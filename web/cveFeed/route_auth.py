@@ -110,6 +110,8 @@ def web_bases(sub, limit=MAX_BASES_PER_HOST):
         if parsed.scheme in ('http', 'https') and parsed.hostname:
             found.add((parsed.scheme, parsed.port or (443 if parsed.scheme == 'https' else 80)))
     from startScan.models import open_services
+
+    from cveFeed import safe_tools
     for ip in sub.ip_addresses.all():
         for port in open_services(ip):
             if (getattr(port, 'protocol', '') or '') not in ('', 'tcp'):  # a web service is open TCP
@@ -120,6 +122,7 @@ def web_bases(sub, limit=MAX_BASES_PER_HOST):
                 https = ('https' in service or 'ssl' in service or WEB_PORTS.get(port.number) == 'https'
                          or (getattr(port, 'extra', None) or {}).get('tunnel') == 'ssl')
                 found.add(('https' if https else 'http', port.number))
+    found = {(scheme, number) for scheme, number in found if not safe_tools.syn_only(number)}  # an industrial port gets no request, whatever answered there before
     order = sorted(found, key=lambda sp: (0 if sp[1] == 443 else 1 if sp[1] == 80 else 2, sp[1], sp[0]))
     return [_base(scheme, host, port) for scheme, port in order[:limit]]
 

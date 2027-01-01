@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from cvengine_scanner.flags import NUCLEI_DEFAULT_PORTS, host_of
 
-from cveFeed import ledger, tech_links
+from cveFeed import ledger, safe_tools, tech_links
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,8 @@ def approved_revision():
         raise RuntimeError('the installed Sentinel library has no nuclei template index')
     from cveFeed import held_templates, outside_checks
     # what was judged and what the owner allows are part of the set (cveFeed.held_templates)
-    allowed = f':{held_templates.revision()}' + (':owner' if outside_checks.owner_allows() else '') + (':unjudged' if outside_checks.unjudged_allowed() else '')
+    allowed = (f':{held_templates.revision()}' + (':owner' if outside_checks.owner_allows() else '') + (':unjudged' if outside_checks.unjudged_allowed() else '')
+               + (':logins' if held_templates.logins_allowed() else ''))
     return hashlib.sha256(f'{policy_rev()}:{index["sha256"]}{allowed}'.encode()).hexdigest()[:12]
 
 
@@ -96,7 +97,6 @@ def scan_targets(scan):
     """Hostnames, IPs and (host, port) pairs discovered for ``scan``."""
     from startScan.models import Subdomain, open_ports
     from targetApp.target_types import blocked_address, internal_scope_active, is_scannable_ip, sentinel_only_target
-    from cveFeed import safe_tools
     from cveFeed.exclusions import excluded_names, normalize
     hostnames, ips, ports = set(), set(), set()
     internal = internal_scope_active()  # an internal scan (cveFeed.internal_scan) may target the project's own internal addresses: its stream is a Sentinel's
@@ -745,7 +745,7 @@ def _target_strings(sub):
     from startScan.models import open_ports
     out = [sub.name]
     for ip in sub.ip_addresses.all():
-        out += [f'{sub.name}:{p.number}' for p in open_ports(ip) if p.number not in NUCLEI_DEFAULT_PORTS]
+        out += [f'{sub.name}:{p.number}' for p in open_ports(ip) if p.number not in NUCLEI_DEFAULT_PORTS and not safe_tools.syn_only(p.number)]
     return list(dict.fromkeys(out))
 
 

@@ -565,7 +565,8 @@ def for_host(sub, ips, rows=(), routes=(), links=(), fronted='', now=None, read_
     from cveFeed.probes import _port_of_base
     from startScan.models import TCP_PROTOCOLS
     cutoff = (now or timezone.now()) - timedelta(days=STALE_DAYS)
-    rows = [r for r in rows if r.observed_at and r.observed_at >= cutoff]
+    here = {ip.address for ip in ips if ip.address}  # a fact read on an address the name no longer points to is another server's
+    rows = [r for r in rows if r.observed_at and r.observed_at >= cutoff and (not r.address or not here or r.address in here)]
     web = [_port_of_base(b) for b in route_auth.web_bases(sub, limit=None)]
     first = web[0] if web else 0
     answers = {r.port: r for r in rows if r.probe == web_identity.ANSWER_PROBE}

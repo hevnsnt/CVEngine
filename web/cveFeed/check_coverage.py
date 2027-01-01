@@ -617,11 +617,20 @@ def plan_versions(h, ev):
     return _targetable(h) or sorted(units, key=lambda u: u.fresh(ev.now))[:MAX_UNITS]
 
 
-def plan_db_exposure(h, ev):
+def _databases(h):
     from cveFeed import db_exposure
-    if not any(p.protocol in TCP and db_exposure.checker_for(p) for a in h.scannable() for p in a.ports):
+    return {db_exposure.checker_for(p) for a in h.scannable() for p in a.ports if p.protocol in TCP} - {None}
+
+
+def plan_db_exposure(h, ev):
+    from cveFeed import db_exposure, safe_tools
+    found = _databases(h)
+    if not found:
         return 'no open Redis, Memcached, PostgreSQL, MySQL, MongoDB, Elasticsearch or CouchDB port'
-    return [Unit(h.name, ev.stage_runs(h.scan_id, 'db_exposure_scan'))]
+    units = [Unit(h.name, ev.stage_runs(h.scan_id, 'db_exposure_scan'))]
+    if not any(db_exposure.asked(label) for label in found):
+        return Off(f'not tested: {safe_tools.MYSQL_OFF}', units)
+    return units
 
 
 def _targetable(h):
@@ -1109,27 +1118,35 @@ def _sentinel_online(h, ev):
 
 
 # the task kind behind a check whose risky part is off as shipped (cveFeed.safe_tools)
-SAFE_KINDS = {'ssh-inspection': 'ssh_probe', 'wpscan': 'wpscan', 'wpscan-thorough': 'wpscan_thorough', 'openvas': 'openvas', 'udp': 'nmap_udp'}
+SAFE_KINDS = {'ssh-inspection': 'ssh_probe', 'wpscan': 'wpscan', 'wpscan-thorough': 'wpscan_thorough', 'openvas': 'openvas', 'udp': 'nmap_udp',
+              'db-exposure': 'db_probe'}
 TOO_OLD = 'it waits until the Sentinel is updated: this one is too old to leave out the part of the check that is off'
 
 
-def _part_off(check):
+def _part_off(check, h):
     """What the check did not look at because that part is off, or ''. The host is covered by the rest only, and the table says so."""
     from cveFeed import safe_tools
+    if check.id == 'db-exposure' and 'MySQL' not in _databases(h):
+        return ''
     return safe_tools.part_off(SAFE_KINDS.get(check.id, ''))
 
 
 def _sentinel_too_old(check, h, ev):
-    """Whether the check waits only for a newer Sentinel (one read per project of the page, and only for the page of one host)."""
-    kind = SAFE_KINDS.get(check.id)
+    """Whether the check waits only for a newer Sentinel, for the page of one host."""
+    return waits_for_update(check.id, h.project_id, ev)
+
+
+def waits_for_update(check_id, project_id, ev):
+    """Whether the check waits only for a newer Sentinel: no live one of the project may take it (one read per project of the page)."""
+    kind = SAFE_KINDS.get(check_id)
     if not kind:
         return False
-    if h.project_id not in ev.too_old:
+    if project_id not in ev.too_old:
         from agentapi import sentinel_broker
         from dashboard.models import Project
-        project = Project.objects.select_related('org').filter(pk=h.project_id).first()
-        ev.too_old[h.project_id] = sentinel_broker.too_old_for(project) if project else frozenset()
-    return kind in ev.too_old[h.project_id]
+        project = Project.objects.select_related('org').filter(pk=project_id).first()
+        ev.too_old[project_id] = sentinel_broker.too_old_for(project) if project else frozenset()
+    return kind in ev.too_old[project_id]
 
 
 def coverage(h, ev, rich=False, paused=''):
@@ -1156,7 +1173,7 @@ def coverage(h, ev, rich=False, paused=''):
                 detail = f'{detail}; no Sentinel inside the network is online' if detail else 'no Sentinel inside the network is online'
             elif rich and ev.explain and state == 'due' and _sentinel_too_old(check, h, ev):
                 detail = f'{detail}; {TOO_OLD}' if detail else TOO_OLD
-            entry.update(state=state, last_run=last.isoformat() if last else None, detail='. '.join(part for part in (detail, _part_off(check)) if part))
+            entry.update(state=state, last_run=last.isoformat() if last else None, detail='. '.join(part for part in (detail, _part_off(check, h)) if part))
             applicable += 1
             done += state == 'done'
             if rich:

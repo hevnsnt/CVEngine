@@ -655,15 +655,25 @@ def _with_earlier(project_id, host, probe_id, observations, now, existing):
     return out
 
 
-def record(project_id, domain_id, host, probe_id, observations, now=None, existing=None):
+def address_now(domain_id, host):
+    """The one address the newest row of ``host`` (lower case) in the target has, or '' when it has none or several: which of them answered is not known then."""
+    from startScan.models import Subdomain
+    newest = Subdomain.objects.filter(target_domain_id=domain_id, name=host).order_by('-id').values('pk')[:1]
+    found = {a for a in Subdomain.objects.filter(pk__in=newest).values_list('ip_addresses__address', flat=True) if a}
+    return found.pop() if len(found) == 1 else ''
+
+
+def record(project_id, domain_id, host, probe_id, observations, now=None, existing=None, address=None):
     """Store ``observations`` for a host (one row per probe, port, kind and product, ``best_of`` them; a repeat updates it, so a version that
     disappeared is replaced by ``hidden``, which keeps the earlier one and its date in ``evidence.earlier``). Returns the rows. ``existing``: every stored row of this host and probe, when the caller already read them
-    (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved."""
+    (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved. ``address``: where it was read, looked up when None."""
     now = now or timezone.now()
     host = host.lower()
     observations = _with_earlier(project_id, host, probe_id, best_of([as_line(o) for o in observations]), now, existing)
+    if address is None:
+        address = address_now(domain_id, host) if observations else ''
     return upsert_many([({'project_id': project_id, 'host': host, 'probe': probe_id, 'port': o['port'], 'kind': o['kind'], 'product': o['product']},
-                         {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'],
+                         {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'], 'address': address[:64],
                           'confidence': o['confidence'], 'source': o['source'], 'evidence': o['evidence'], 'observed_at': o.get('observed_at') or now})
                         for o in observations], existing=existing)
 
