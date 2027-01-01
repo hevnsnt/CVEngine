@@ -172,12 +172,16 @@ def _ai_stop(tmpl, now):
 
 
 def expire_stale(now=None):
-    """Drafts still pending after ``expiry_days()`` days are closed as expired, not validated: the queue cannot grow without bound."""
-    from cveFeed.models import GeneratedTemplate
+    """Drafts still pending after ``expiry_days()`` days are closed as expired, not validated: the queue cannot grow without bound. One whose question waits for
+    the AI is not: when nobody takes the question, ``job_expired`` starts the window again."""
+    from cveFeed.models import AIJob, GeneratedTemplate
     now = now or timezone.now()
     cutoff = now - datetime.timedelta(days=expiry_days())
+    asked = set(AIJob.objects.filter(kind=KIND, status__in=AIJob.OPEN).values_list('context__template', flat=True))
     expired = 0
     for tmpl in GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT, validation_started_at__lt=cutoff).select_related('cve_entry'):
+        if tmpl.pk in asked:
+            continue
         last = (tmpl.validation_reason or 'no gate could run').replace('waiting: ', '').replace('trying again later: ', '')
         reason = f'expired, not validated: still pending after {expiry_days()} days ({last})'[:400]
         _save(tmpl, status=GeneratedTemplate.STATUS_EXPIRED, validation_reason=reason, validated_at=now, validation_stage='', validation_next_at=None,

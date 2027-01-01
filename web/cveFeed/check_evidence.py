@@ -50,7 +50,7 @@ RECORD_KEYS = ('solutions', 'workarounds', 'configurations', 'exploits', 'impact
 _REPO_ADVISORY = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/security/advisories/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})')
 _COMMIT = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/commit/([0-9a-f]{40})')
 _TAGS = re.compile(r'(?i)<(script|style|svg|noscript|nav|header|footer|form)\b|<!--')
-_TAG_ENDS = {name: re.compile(rf'(?i)</{name}\s{{0,20}}>') for name in ('script', 'style', 'svg', 'noscript', 'nav', 'header', 'footer', 'form')} | {None: re.compile('-->')}
+_TAG_ENDS = {name: re.compile(rf'(?i)</{name}\s{{0,20}}>') for name in ('script', 'style', 'svg', 'noscript', 'nav', 'header', 'footer', 'form')} | {None: re.compile('--!?>')}
 _BREAK = re.compile(r'(?i)<(?:br|/p|/li|/h[1-6]|/tr|/div|/pre)[^>]*>')
 _TAG = re.compile(r'<[^>]{1,2000}>')
 # a passage worth keeping when a page is longer than it may be: what one asks, and what comes back

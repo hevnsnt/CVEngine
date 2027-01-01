@@ -214,6 +214,18 @@ class PatienceTests(Base):
             self.assertFalse(AIJob.objects.exists())
         self.assertEqual(GeneratedTemplate.objects.filter(status='draft', validation_attempts=0).count(), 12)
 
+    def test_a_question_that_is_queued_and_never_taken_loses_no_draft(self):
+        """The budget ran out after the question was queued: it is handed out to nobody, lives as long as the draft, and is asked again after that."""
+        from cveFeed import ai_jobs
+        rows, now = self.drafts(12), timezone.now()
+        for hour in range(0, 24 * 20, 6):
+            at = now + datetime.timedelta(hours=hour)
+            self.run_validator(now=at)
+            for job in AIJob.objects.filter(status='queued', created_at__lt=at - ai_jobs.TTL):
+                ai_jobs._expire(job, at)
+        self.assertGreater(AIJob.objects.count(), 0)
+        self.assertEqual(GeneratedTemplate.objects.filter(status='draft', validation_attempts=0).count(), len(rows))
+
     def test_a_question_nobody_took_is_no_try(self):
         row = self.draft()
         self.run_validator()
@@ -315,7 +327,7 @@ class CostTests(SimpleTestCase):
         started = time.monotonic()
         check_evidence._without_blocks('<nav' * 200_000 + '<!--' * 100_000)
         self.assertLess(time.monotonic() - started, 5)
-        self.assertEqual(check_evidence.plain('<nav>menu</nav><p>The text</p><!-- no --><SCRIPT>x()</SCRIPT ><p>goes on</p>'), 'The text\ngoes on')
+        self.assertEqual(check_evidence.plain('<nav>menu</nav><p>The text</p><!-- no --!><SCRIPT >x()</SCRIPT ><p>goes on</p>'), 'The text\ngoes on')
 
     def test_a_deep_expression_is_refused_and_not_an_error(self):
         text = PLAIN.replace('type: word\n        words: ["ExampleApp 1.2.3"]', 'type: dsl\n        dsl: [\'' + '(' * 3000 + 'status_code == 200' + ')' * 3000 + '\']')
