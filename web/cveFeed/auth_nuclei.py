@@ -81,7 +81,7 @@ def _asset(url, cred):
 def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, service='nuclei', force=False):
     """Run the plain pass's selection (``tags``, ``severities``) signed in over the nuclei ``targets`` the scope covers. Returns a summary
     dict (``targets``, ``findings``, ``new``, ``error`` when it failed); never raises, so the plain pass's result stands whatever happens here."""
-    from cveFeed import activity, ledger, not_seen, nuclei_fp, template_gates
+    from cveFeed import activity, ledger, not_seen, nuclei_fp, safe_tools, template_gates
     from cveFeed.models import DiscoveryEvent
     from cvengine import resources
     from cvengine.definitions import NUCLEI_SEVERITY_MAP
@@ -99,7 +99,7 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
         # the normal vetting again, right before the credential could be sent: a name that now resolves somewhere a scanner must not go, an
         # excluded host or an archived one is dropped, and with it any chance of the credential going there
         vetted = scannable_hosts(list(dict.fromkeys(targets)), project=project)
-        plan = auth_checks.plan_nuclei(scope, vetted)
+        plan = [item for item in auth_checks.plan_nuclei(scope, vetted) if not safe_tools.left_alone(item.url)]  # nothing is sent to a controller's port
         if not plan:
             return {**summary, 'skipped': 'no covered host'}
         planned = plan

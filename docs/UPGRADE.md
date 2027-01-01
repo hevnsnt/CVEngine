@@ -34,7 +34,7 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 - **Each host is scanned at most once in 24 hours** by the automatic scanners, and only when something is due. An idle scanner is normal. Rescan, Validate now and Retest always run. A saved pacing setting under 24 hours counts as 24.
 - **The AI asks less.** It writes detection records and preconditions only for CVEs that a host here matches (for preconditions, an open match) or, for records, that are known exploited. The others keep the record the rules wrote. **Write now** in **Settings, AI model** still goes through all of them. Your limits do not change, but the last fifth of each daily limit on triage questions, check plans, finding reviews and check drafts is kept for undecided known exploited matches and critical ones with a public exploit.
 
-**The migrations do not hold up a running server.** `cveFeed` 0217 to 0221, `agentapi` 0028 and `startScan` 0039 add tables, columns and two indexes, and rewrite no row. Each of those that needs a table for itself asks for 2 seconds at a time and lets the waiting queries through in between, for about 15 minutes. If a query runs longer than that, `migrate` stops with "canceling statement due to lock timeout" and that migration has changed nothing: end the query or wait, then run the update again. The two indexes are built without blocking writes, and wait for transactions that were open before them.
+**The migrations do not hold up a running server.** `cveFeed` 0217 to 0221, `agentapi` 0028 and `startScan` 0039 add tables, columns and two indexes, and rewrite no row. `cveFeed` 0222 only adds a mark to old findings, in one statement. Each of those that needs a table for itself asks for 2 seconds at a time and lets the waiting queries through in between, for about 15 minutes. If a query runs longer than that, `migrate` stops with "canceling statement due to lock timeout" and that migration has changed nothing: end the query or wait, then run the update again. The two indexes are built without blocking writes, and wait for transactions that were open before them.
 
 **Update steps that end their worker are given up.** A step that was started three times and never came back, usually for lack of memory, no longer holds up the ones after it. The activity log names it and the command to run by hand.
 
@@ -42,10 +42,14 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 
 1. Set **Settings, Updates** to Manual, or the updater brings the new version back.
 2. Take a backup: `make db-backup`.
-3. In the installation folder: `git fetch --tags`, `git checkout v1.5.6.1`, `make up`. The built-in scanner goes back to its older image with it. Your own Sentinels can stay on the newer version.
+3. In the installation folder: `git fetch --tags` and `git checkout v1.5.6.1`. Then build and start it with the Compose files of this installation:
+   - A plain installation: `make up`.
+   - An installation with a Compose overlay of its own (the hosted setup, a server behind a host proxy): never `make up`, which reads `docker-compose.yml` only. Use `env -i PATH="$PATH" HOME="$HOME" docker compose -p cvengine --env-file .env.vps -f docker-compose.yml -f docker-compose.vps.yml up -d --build`, with the `-p`, `--env-file` and `-f` options your installation uses.
+
+   The built-in scanner goes back to its older image with it. Your own Sentinels can stay on the newer version.
 4. Look at **Administration, System status**: the version, the scanner and the queues.
 
-Only a server that ran a test build of this version from before January 2027 has the older, stricter links. There, before step 3 and with the new version still running, undo two sets of migrations, as the owner of the database: `docker compose run --rm --no-deps migrate python3 manage.py migrate cveFeed 0216`, then the same with `migrate agentapi 0027`. That deletes the AI cost per project and the record of what was scanned today, nothing else.
+Only a server that ran a test build of this version from before January 2027 has the older, stricter links. There, before step 3 and with the new version still running, undo two sets of migrations, as the owner of the database: `docker compose run --rm --no-deps migrate python3 manage.py migrate cveFeed 0216`, then the same with `migrate agentapi 0027`. An installation with an overlay adds the same `-p`, `--env-file` and `-f` options as in step 3, before `run`. That deletes the AI cost per project and the record of what was scanned today, nothing else.
 
 After a rollback, rows of the new tables can name a project or a task that is gone. The older release does not read them. When you update again, the weekly maintenance removes them (`prune_left_behind`).
 

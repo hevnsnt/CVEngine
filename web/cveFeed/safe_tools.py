@@ -16,6 +16,7 @@ Two ways a switch reaches the scanner:
 What a check that is off proved before stays open and on the host, with the day it was proven (``cveFeed.kept_findings``).
 """
 import os
+from urllib.parse import urlsplit
 
 SINCE = 16  # the Sentinel contract whose tasks can carry the switches
 FEATURE = 'safe_tools'  # what a Sentinel that leaves these out by itself says in its ``info.features``: a build can say contract 16 and not have them
@@ -120,6 +121,25 @@ def syn_only(port):
     return str(port).isdigit() and int(port) in INDUSTRIAL_PORTS and not allowed(NMAP_INDUSTRIAL)
 
 
+def url_port(where):
+    """The TCP port a request to ``where`` goes to: a URL, ``host:port`` or a name by itself. None when it names none and has no scheme, or is not readable."""
+    text = str(where or '').strip()
+    try:
+        if '://' in text:
+            parts = urlsplit(text)
+            return parts.port or {'http': 80, 'https': 443}.get(parts.scheme)
+        from cvengine_scanner import flags
+        key = flags.nuclei_label_key(text)
+        return key[1] if key else None
+    except ValueError:
+        return None
+
+
+def left_alone(where):
+    """``syn_only`` for a stored address: a page found on such a port before this rule is still a request to the port."""
+    return syn_only(url_port(where))
+
+
 def udp_left_out():
     """The UDP ports the sweep does not ask now."""
     return (frozenset() if allowed(SNMP) else frozenset((SNMP_PORT,))) | (frozenset() if allowed(NMAP_INDUSTRIAL) else INDUSTRIAL_UDP_PORTS)
@@ -174,6 +194,25 @@ def done_with(service, kind):
     return ':'.join((service, *task_options(kind))) if task_options(kind) else ''
 
 
+# the kinds whose ports are only looked at for being open, or left out by the Sentinel itself
+_LISTS_PORTS = ('nmap', 'naabu', 'nmap_full', 'nmap_udp', 'nmap_verify', 'openvas', 'bbot_discovery', 'discover')
+_ADDRESSES = ('url', 'urls', 'script_urls', 'base', 'bases', 'targets')
+
+
+def _asks_left_alone(part):
+    """Whether a task's target, or anything in it, names a port that gets no request: as ``port``, or in an address (``_ADDRESSES``)."""
+    if isinstance(part, (list, tuple)):
+        return any(_asks_left_alone(one) for one in part)
+    if not isinstance(part, dict):
+        return False
+    for key, value in part.items():
+        if key == 'port' and syn_only(value):
+            return True
+        if key in _ADDRESSES and any(left_alone(one) for one in (value if isinstance(value, (list, tuple)) else (value,)) if isinstance(one, str)):
+            return True
+    return any(_asks_left_alone(value) for value in part.values())
+
+
 def no_longer_allowed(kind, target):
     """Why a queued task may not be handed out as it is, or '': it was made before an update, or while a switch was on that is off now."""
     target = target if isinstance(target, dict) else {}
@@ -184,7 +223,7 @@ def no_longer_allowed(kind, target):
     for switch, field in _SWITCHES.get(kind, ()):
         if target.get(field) and not allowed(switch):
             return f'{switch} is off now'
-    if kind == 'nmap_verify' and any(syn_only(port) for port in target.get('ports') or ()):
+    if kind == 'nmap_verify' and any(syn_only(port) for port in target.get('ports') or ()) or kind not in _LISTS_PORTS and _asks_left_alone(target):
         return INDUSTRIAL_OFF
     if kind == 'bbot_discovery':
         presets, runs = set(target.get('presets') or ()), set(target.get('modules') or ())

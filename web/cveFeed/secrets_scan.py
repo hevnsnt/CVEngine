@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 
 from django.utils import timezone
 
+from cveFeed import safe_tools
+
 logger = logging.getLogger(__name__)
 
 KIND = 'secrets_scan'
@@ -77,10 +79,10 @@ def plan(project, domain_id=None, hosts=None, force=False, changed=()):
         if not host:
             continue
         entry = found.setdefault(host, {'urls': [], 'script_urls': [], 'domain_id': row['domain_id']})
-        if _scannable(row) and len(entry['urls']) < MAX_URLS:
+        if _scannable(row) and len(entry['urls']) < MAX_URLS and not safe_tools.left_alone(row['url']):
             entry['urls'].append(row['url'][:2000])
         for url in ((row['evidence'] or {}).get('script_urls') or [])[:MAX_SCRIPT_URLS] if row['path'] == '/' else ():
-            if isinstance(url, str) and url not in entry['script_urls'] and len(entry['script_urls']) < MAX_SCRIPT_URLS:
+            if isinstance(url, str) and not safe_tools.left_alone(url) and url not in entry['script_urls'] and len(entry['script_urls']) < MAX_SCRIPT_URLS:
                 entry['script_urls'].append(url[:2000])
     banned = exclusions.excluded_names(project)
     gate = Gate()

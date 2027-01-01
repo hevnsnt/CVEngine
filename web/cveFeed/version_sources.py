@@ -40,7 +40,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from cveFeed import version_catalogue as catalogue, web_answers, whole_text
+from cveFeed import safe_tools, version_catalogue as catalogue, web_answers, whole_text
 
 logger = logging.getLogger(__name__)
 
@@ -148,7 +148,7 @@ def _at_pages(host, source, urls):
                 or not _PAGE_PATH.match(path) or path.startswith('//') or any(seg in ('.', '..') for seg in path.split('/'))):
             continue
         base = f'{parts.scheme}://{parts.netloc.lower()}'
-        if base in bases:
+        if base in bases or safe_tools.left_alone(base):
             continue
         bases.add(base)
         out.append((source.at_page(path), base))

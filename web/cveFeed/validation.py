@@ -50,7 +50,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from agentapi import once_a_day
-from cveFeed import outside_checks, proof, triage
+from cveFeed import outside_checks, proof, safe_tools, triage
 from cveFeed.safeyaml import load_template
 
 logger = logging.getLogger(__name__)
@@ -632,8 +632,10 @@ def plan_checks(subject, signature, template=('', '')):
             checks.append(_check('nmap_sv', f'nmap service detection on port {port}', argv, shlex.join(argv), f'{ip}:{port}', f'{ip}:{port}',
                                  signature, NMAP_TIMEOUT, ip=ip, port=port, project_id=subject.get('project_id')))
     elif kind == 'route_auth' and subject.get('url'):
+        if safe_tools.left_alone(subject['url']):
+            notes.append(f'The page was not asked again: {safe_tools.INDUSTRIAL_OFF}.')
         checks.append(_http_check(subject['url'], signature, subject.get('unattended', True)))
-    return checks, notes
+    return [c for c in checks if c], notes
 
 
 def _probe_checks(subject, signature):
@@ -659,7 +661,7 @@ def _script_read_check(subject, signature):
     bases = []
     for base in subject.get('bases') or ([subject['url']] if subject.get('url') else []):
         parsed = urlparse(base or '')
-        if parsed.scheme in ('http', 'https') and _safe_host(parsed.hostname or ''):
+        if parsed.scheme in ('http', 'https') and _safe_host(parsed.hostname or '') and not safe_tools.left_alone(base):
             bases.append(f'{parsed.scheme}://{parsed.netloc}')
     bases = list(dict.fromkeys(bases))
     if not bases:
@@ -678,7 +680,7 @@ def _script_read_check(subject, signature):
 
 def _http_check(url, signature, unattended=True):
     parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https') or not _safe_host(parsed.hostname or ''):
+    if parsed.scheme not in ('http', 'https') or not _safe_host(parsed.hostname or '') or safe_tools.left_alone(url):
         return None
     argv = ['curl', '-g', '-I', '-k', '--max-time', '6', url]  # the equivalent a person can repeat (-g: brackets and braces in a URL are not curl ranges); the check itself is a Sentinel's page_read
     return _check('http_head', 'HTTP banner check (HEAD, GET only if HEAD is refused)', argv, shlex.join(argv), url, url, signature, 15, url=url, unattended=bool(unattended))
@@ -788,7 +790,6 @@ def run_nmap_sv(check):
     the check ``failed`` (retried later, never read as clean): it never runs here."""
     from agentapi import sentinel_dispatch
     from cvengine.resources import ScannerUnavailable
-    from cveFeed import safe_tools
     params = check['params']
     port = params['port']
     if safe_tools.syn_only(port):  # nothing was sent, so it says nothing about the finding: never a miss
@@ -960,6 +961,8 @@ def run_db_probe(check):
     from cveFeed import db_exposure
     from dashboard.models import Project
     params = check['params']
+    if params['db'] == 'mysql' and not safe_tools.allowed(safe_tools.MYSQL):  # no task is made for it
+        return {'status': 'failed', 'ours': True, 'error': safe_tools.MYSQL_OFF, 'summary': f'not run: {safe_tools.MYSQL_OFF}'}
     label = db_exposure.CHECKS[params['db']]
     project = Project.objects.get(pk=params['project_id'])
     result = sentinel_dispatch.dispatch_or_none(project, 'db_probe', {'address': params['ip'], 'port': params['port'], 'db': db_exposure.DB_KEYS[label]},

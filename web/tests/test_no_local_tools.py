@@ -157,6 +157,7 @@ ALLOWED = {
         'cveFeed/held_templates.py',  # names the templates a pass must leave out and the tags it sends instead; it starts nothing
         'cveFeed/internal_scan.py',
         'cveFeed/js_libraries.py',  # 1.3.3 JS library evidence (develop): a docstring naming evidence sources, runs nothing
+        'cveFeed/kept_findings.py',  # finding sources stored in the database, runs nothing
         'cveFeed/ledger.py',
         'cveFeed/management/commands/backfill_panel_versions.py',  # re-reads stored panel template findings for the version they extracted, runs nothing
         'cveFeed/management/commands/backfill_secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
@@ -167,8 +168,10 @@ ALLOWED = {
         'cveFeed/migrations/0049_weekly_deep_nuclei.py',
         'cveFeed/migrations/0079_nuclei_templates_every_six_hours.py',
         'cveFeed/migrations/0175_drop_nuclei_template_refresh.py',  # removes the old template refresh schedule; runs nothing
+        'cveFeed/migrations/0222_findings_already_off_the_page.py',  # finding sources stored in the database, runs nothing
         'cveFeed/models.py',
         'cveFeed/network_detection.py',  # the network detection pass (contract 10): reads the result lines a Sentinel returned and fills what the port scan left out of a port row, runs nothing
+        'cveFeed/not_seen.py',  # finding sources stored in the database, runs nothing
         'cveFeed/notify.py',
         'cveFeed/nuclei_fp.py',  # 1.3.5 scanner false positives (develop): judges nuclei results already returned, runs nothing
         'cveFeed/nuclei_scan.py',  # T8 nuclei: ledger service keys (nuclei-light, nuclei-cve) and the finding source/module value, stored data, plus activity text naming the pass; runs nothing
@@ -231,6 +234,7 @@ ALLOWED = {
         'cveFeed/management/commands/seed_scale_fixture.py',  # scale fixture: names the ledger services 'naabu' as stored data values (synthetic rows for scripts/scale), runs nothing
         'cveFeed/port_stage.py',  # the ledger service and Port source of the discovery pass, and the discovery pass's own activity text: data values, runs nothing
         'cveFeed/report_data.py',
+        'cveFeed/safe_tools.py',  # a task kind name whose ports are only looked at for being open; runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/tunables.py',  # 1.3.2 tunables registry (develop): setting names and help text, runs nothing
