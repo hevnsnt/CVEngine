@@ -1552,10 +1552,13 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
             tested.extend(rows.values_list("pk", flat=True))  # what the result may close as not reproduced, or reopen (cveFeed.fp_rules)
         address = hit_address(outcome, latest_of(latest, name)) if result == "vulnerable" else ""
         rows.update(template_result=result, template_id=template_id, template_tested_at=now, template_address=address)
-        if result == "no_match" and template_id and not CVEMatch.objects.filter(
-                cve_entry=cve, subdomain__name=name, subdomain__target_domain__project_id=project, template_result="vulnerable").exists():
-            from cveFeed import not_seen
-            not_seen.after_check(getattr(project, "pk", project), "nuclei-cve", template_id, [name])  # no confirmation stands: its finding stops following the host
+        if result == "no_match" and template_id:
+            # the check ran to the end on this host and did not match. Only a confirmation on the host's current scan stands against that: the match of an older
+            # scan is the very hit this run answers
+            current = [sub.pk for (host, _domain), sub in latest.items() if host == name]
+            if not CVEMatch.objects.filter(cve_entry=cve, subdomain_id__in=current, template_result="vulnerable").exists():
+                from cveFeed import not_seen
+                not_seen.after_check(getattr(project, "pk", project), "nuclei-cve", template_id, [name])  # its finding stops following the host
         if unproven:  # read before the write: only a real smoke-to-fire change is rescored and paged
             proved += [m.pk for m in CVEMatch.objects.filter(pk__in=unproven).select_related("cve_entry", "triage")
                        if not threat.unproven(m) and threat.match_heat(m) == threat.FIRE]

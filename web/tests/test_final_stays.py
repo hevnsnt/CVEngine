@@ -45,8 +45,10 @@ class Base(KeptBase):
 
 
 def stream(lines=(), **said):
+    """A pass as a current Sentinel reports it: every target answered throughout and callbacks were on, unless ``said`` names something else."""
     def run(path, **kwargs):
         run.unreached, run.not_checked, run.waiting, run.known, run.refused = (said.get(k, set()) for k in ('unreached', 'not_checked', 'waiting', 'known', 'refused'))
+        run.answered, run.callbacks = (said.get(k, {HOST}) for k in ('answered', 'callbacks'))
         return iter(lines)
     run.reviewed = True
     return run

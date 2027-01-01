@@ -842,12 +842,13 @@ def _same_product(token, tokens):
 
 # ----------------------------------------------------------------------------- storing
 
-def store_openvas(sub, cpes_by_port, os_cpe=''):
+def store_openvas(sub, cpes_by_port, os_cpe='', complete=True):
     """After an OpenVAS scan of ``sub``: store the application CPEs gvmd's Host Details recorded (``{port: [cpe, ...]}``, port 0 where the
-    detail named no port) under ``vsrc:openvas``, and drop what a port no longer states. Returns whether anything moved."""
+    detail named no port) under ``vsrc:openvas``, and drop what a port no longer states, unless the scan left tests out (``complete`` False): then what it does not
+    name may only not have been asked. Returns whether anything moved."""
     from cveFeed.models import ProbeObservation
     changed = False
-    if sub.target_domain_id is not None:  # a port the details no longer name loses its readings
+    if complete and sub.target_domain_id is not None:  # a port the details no longer name loses its readings
         stored = set(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=_host(sub), probe=OPENVAS_PROBE)
                      .values_list('port', flat=True))
         for port in stored - set(cpes_by_port):
@@ -855,7 +856,7 @@ def store_openvas(sub, cpes_by_port, os_cpe=''):
     for port, cpes in sorted(cpes_by_port.items()):
         said = f'OpenVAS Host Details{f" (OS {os_cpe[:120]})" if os_cpe else ""}'
         readings = [cpe_reading(c, 'openvas', evidence=f'{said}: {c}') for c in dict.fromkeys(cpes) if isinstance(c, str)]
-        changed = store_port(sub, OPENVAS_PROBE, port, readings) or changed
+        changed = store_port(sub, OPENVAS_PROBE, port, readings, drop=complete) or changed
     return changed
 
 
@@ -863,9 +864,10 @@ def _host(sub):
     return sub.name.lower().rstrip('.')
 
 
-def store_port(sub, probe, port, readings, now=None):
+def store_port(sub, probe, port, readings, now=None, drop=True):
     """Store one port's first-party ``readings`` of ``sub`` under ``probe`` (products become technologies, runtimes go to the runtime rules:
-    ``version_sources.store_readings``) and drop that probe's rows of the port the source no longer states. Returns whether anything moved."""
+    ``version_sources.store_readings``) and drop that probe's rows of the port the source no longer states (not when ``drop`` is False). Returns whether anything
+    moved."""
     from cveFeed import tech_links, version_sources
     from cveFeed.models import ProbeObservation
     gone = []
@@ -873,6 +875,8 @@ def store_port(sub, probe, port, readings, now=None):
         return False
     readings = [r for r in readings if r][:MAX_READINGS_PER_PORT]
     changed = version_sources.store_readings(sub, probe, readings, port=port, now=now)[1] if readings else False
+    if not drop:
+        return changed
     kept = {(version_sources.kind_of(r), r['label']) for r in version_sources.expand(readings) if r['kind'] != 'java'}
     for row in ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=_host(sub), probe=probe, port=port):
         if (row.kind, row.product) not in kept:

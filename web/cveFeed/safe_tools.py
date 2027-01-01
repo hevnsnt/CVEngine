@@ -20,8 +20,8 @@ from urllib.parse import urlsplit
 
 SINCE = 16  # the Sentinel contract whose tasks can carry the switches
 FEATURE = 'safe_tools'  # what a Sentinel that leaves these out by itself says in its ``info.features``: a build can say contract 16 and not have them
-# the further name a kind needs: a test build that says ``safe_tools`` still let OpenVAS try default passwords and community names
-KIND_FEATURES = {'openvas': 'safe_openvas'}
+# the further name a kind needs. ``safe_openvas``, which two test builds said, let some tests that attack run
+KIND_FEATURES = {'openvas': 'openvas_reads_only'}
 
 NODE2SHELL = 'CVENGINE_NODE2SHELL'
 WPSCAN = 'CVENGINE_WPSCAN_ACTIVE'
@@ -87,7 +87,7 @@ SNMP_PORT = 161
 _PARTS_OFF = {
     'ssh_probe': ((SSH, 'the checks that try passwords or run a command'),),
     'wpscan': ((WPSCAN, 'the active search for user names, debug logs, open registration and folder listings'),),
-    'openvas': ((OPENVAS, 'the tests that sign in, write or can crash a service'), (SNMP, f'SNMP on port {SNMP_PORT}'),
+    'openvas': ((OPENVAS, 'the tests that attack, sign in, write or can crash a service'), (SNMP, f'SNMP on port {SNMP_PORT}'),
                 (NMAP_INDUSTRIAL, 'the ports of industrial and building controllers')),
     'db_probe': ((MYSQL, 'MySQL, which only a sign-in as root can ask'),),
     'nmap_udp': ((SNMP, f'SNMP on port {SNMP_PORT}'),

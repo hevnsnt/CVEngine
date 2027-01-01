@@ -1586,8 +1586,18 @@ def _begin(stream):
     stream.refused = set()  # the part of it whose name the Sentinel refused (it resolves to an address no Sentinel scans): not scanned, and the stage says why
     stream.waiting = set()  # the targets whose same work is under way elsewhere, or rests: neither done nor failed, they stay due
     stream.known = set()  # the targets a run of the last day answered whose findings are in the store already: they are not reported again
+    stream.answered = set()  # the targets the Sentinel says answered every request (``cveFeed.not_seen``): none from an older Sentinel, which does not know
+    stream.callbacks = set()  # the targets whose Sentinel says that the checks that wait for a callback could see one
     stream.handed = []  # what the call yielded that the stage has to store (``handed_of``), then says so with ``stream.stored()``
     stream.stored = _stored_by(stream)
+
+
+def _said_of(stream, data, items):
+    """Keep on ``stream`` what the run behind ``data`` says about its own pass over ``items``."""
+    answered = {str(t).strip().lower() for t in data.get('answered') or ()}
+    stream.answered.update(t for t in items if t.strip().lower() in answered)
+    if data.get('callbacks') is True:
+        stream.callbacks.update(items)
 
 
 def _read_pass(stream, result, chunk, labels, kind, kwargs):
@@ -1599,6 +1609,7 @@ def _read_pass(stream, result, chunk, labels, kind, kwargs):
     stream.waiting.update(waiting_of(result))
     for items, data, fresh in parts_of(result, chunk):
         stream.unreached.update(_unreachable_of(data, items))
+        _said_of(stream, data, items)
         mine = {t.strip().lower() for t in items}
         named = [row for row in _not_checked_of(data) if data is result or str(row.get('target')).strip().lower() in mine]
         stream.refused.update(_refused_of(named, items))
@@ -1700,6 +1711,7 @@ def signed_in_stream(scan, kind, timeout=None):
                     raise ScannerUnavailable(kind, 'the built-in scanner returned no result for a signed-in pass')
                 run.handed += handed_of(result)
                 for _urls, data, fresh in parts_of(result, chunk):
+                    _said_of(run, data, _urls)
                     if not fresh:
                         run.known.update(_urls)
                     for finding in data.get('findings', []) if fresh else ():

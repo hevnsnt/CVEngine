@@ -148,6 +148,7 @@ ALLOWED = {
         'cveFeed/confirm_guide.py',  # 1.3.3 confirmation guide (develop): tells a person how to check a finding by hand, runs nothing
         'cveFeed/counts.py',
         'cveFeed/coverage_topup.py',
+        'cveFeed/cve_fixed.py',  # a finding source stored in the database, runs nothing
         'cveFeed/detection.py',
         'cveFeed/detection_commands.py',
         'cveFeed/diagnostics.py',
@@ -260,6 +261,7 @@ ALLOWED = {
         'cveFeed/kept_findings.py',  # finding source and probe name stored in the database, runs nothing
         'cveFeed/ledger.py',  # ledger kind names (freshness windows) are data values, runs nothing
         'cveFeed/management/commands/close_fixed_findings.py',  # reads stored probe rows by source, runs nothing
+        'cveFeed/migrations/0222_findings_already_off_the_page.py',  # a finding source and a ledger service stored in the database, runs nothing
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool
         'cveFeed/report_data.py',  # the stage key of the report labels is a data value, runs nothing
         'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing

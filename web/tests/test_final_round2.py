@@ -59,7 +59,15 @@ class RescanTests(Shipped, KeptBase):
         with mock.patch('cveFeed.held_templates.held', return_value=True):
             self.assertIn('held', self.text(source='nuclei', template_id='x', template='http/cves/2024/x.yaml'))
         with mock.patch('cveFeed.held_templates.held', return_value=False):
-            self.assertIn('A rescan closes the finding.', self.text(source='nuclei', template_id='x', template='http/cves/2024/x.yaml'))
+            text = self.text(source='nuclei', template_id='x', template='http/cves/2024/x.yaml')
+        self.assertIn('leaves the host page with the next scan after its check ran again in full', text)
+        self.assertNotIn('closes the finding.', text)
+
+    def test_the_check_of_one_cve_says_what_ends_it_and_who_closes_it(self):
+        text = self.text(source='nuclei-cve', template_id='lab-check', name='CVE-2026-1111: x')
+        for part in ('ran again in full and did not match', 'a version outside the range of the CVE was read on the same service', 'until a person closes it'):
+            self.assertIn(part, text)
+        self.assertNotIn('closes the finding.', text)
 
 
 class ReviewsOfADayTests(Lab):

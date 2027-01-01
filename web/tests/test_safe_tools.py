@@ -353,7 +353,7 @@ class OpenvasTests(Shipped, OpenvasFixture, TestCase):
     def test_a_scan_that_left_a_test_out_closes_nothing_it_found(self):
         with mock.patch.dict(os.environ, {safe_tools.OPENVAS: '1'}):
             self.run_scan([APACHE, self.DEFAULT, self.WRITES])
-        self.run_scan([], scanned={APACHE['host']})
+        self.run_scan([], scanned={APACHE['host']}, silent=[self.WRITING_OID])
         state = dict(Vulnerability.objects.filter(source='openvas', scan_history=self.scan_obj).values_list('template_id', 'open_status'))
         self.assertEqual(state, {f'openvas:{APACHE["oid"]}': False, f'openvas:{self.DEFAULT["oid"]}': True, f'openvas:{self.WRITING_OID}': True})
         self.assertEqual(ProbeObservation.objects.filter(outcome='absent').count(), 1)

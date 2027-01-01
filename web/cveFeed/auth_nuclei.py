@@ -172,8 +172,12 @@ def run_authenticated(scan, scope, targets, stream, tags=None, severities=None, 
                         dispatched.stored()  # every finding of the chunk is in the store: the once-a-day guard may count it as done
                     ledger.record(ledger_name, chunk, project, scan)
                     known = getattr(dispatched, 'known', None) or ()  # answered by an earlier run, which noted what it did not see
-                    not_seen.after_pass(project, [not_seen.target_of(scan_flags.host_of({'host': i.url}), i.url) for i in items if i.url not in known], reported, tags,
-                                        severities, getattr(dispatched, 'reviewed', False) is True, signed=True)
+
+                    def targets_of(urls):
+                        return [not_seen.target_of(scan_flags.host_of({'host': url}), url) for url in urls or ()]
+                    not_seen.after_pass(project, targets_of(i.url for i in items if i.url not in known), reported, tags, severities,
+                                        getattr(dispatched, 'reviewed', False) is True, signed=True, answered=targets_of(getattr(dispatched, 'answered', None)),
+                                        callbacks=targets_of(getattr(dispatched, 'callbacks', None)))
                     scanned += chunk
             except ScannerUnavailable as exc:  # no Sentinel that may read the sign-in can take it and nuclei may not run here: not a failure, the targets stay due
                 message = auth_checks.safe_error(exc, values)

@@ -90,9 +90,12 @@ def earlier_copy(lookup):
 
 def move_onto(row, lookup, defaults):
     """Move ``row`` onto the scan, host row and target of ``lookup`` and refresh its evidence from ``defaults``. Returns False when the move
-    would collide with a row filed meanwhile (the caller then creates as before)."""
-    for key in LOCATION:
-        setattr(row, key, lookup.get(key))
+    would collide with a row filed meanwhile (the caller then creates as before). A row on a newer scan keeps its place: a long pass files on the scan that was
+    the newest when it began, and a daily scan that finished since has taken the finding along."""
+    newer = lookup.get('scan_history')
+    if newer is None or row.scan_history_id is None or row.scan_history_id <= newer.pk:
+        for key in LOCATION:
+            setattr(row, key, lookup.get(key))
     for key, value in defaults.items():
         if key != 'discovered_date':  # the first time it was seen stays
             setattr(row, key, value)

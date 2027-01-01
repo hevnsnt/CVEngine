@@ -813,6 +813,8 @@ def describe_vulnerability(v, cves=(), cwes=(), tags=(), port=None, products=Non
     except the response's status code, parsed, never quoted. ``products`` (``fingerprint_products`` of its host, read for a template
     finding of medium or higher) is what the host's fingerprint names: the prompt is given it as a fact (``nuclei_product_facts``)."""
     kind = kind_of_vulnerability(v)
+    from cveFeed import not_seen
+    tags = [t for t in tags if t != not_seen.TAG]  # a note about our own checks: no part of the finding, so setting it or taking it off asks the model nothing
     names = _vuln_names(v)
     values = list((v.extracted_results or [])[:5])
     signed = [_s(e, 120, names) for e in values]  # what the signature hashes: unchanged, so the verdicts already stored keep their key

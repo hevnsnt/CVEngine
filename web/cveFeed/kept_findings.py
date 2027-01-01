@@ -16,7 +16,7 @@ finding, and what is left then is queued (``cveFeed.tasks.keep_findings``).
 
 Not kept: a finding whose address, port or service is gone from the host (``_there``), and one that was tested again and not seen. The SSH inspection, OpenVAS
 and node2shell close that one themselves; for WPScan ``_answered`` decides; the nuclei passes, the check of one CVE and the database check note it on the finding
-(``cveFeed.not_seen``).
+(``cveFeed.not_seen``). A finding of the check of one CVE also ends when its service runs a version outside the range of the CVE now (``cveFeed.cve_fixed``).
 """
 import logging
 import re
@@ -32,6 +32,7 @@ NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE = 'node2shell', 'ssh-probe', 'wpscan'
 NUCLEI, NUCLEI_CVE = 'nuclei', 'nuclei-cve'
 SOURCES = (NODE2SHELL, SSH, WPSCAN, OPENVAS, DATABASE, NUCLEI, NUCLEI_CVE)
 MYSQL_TEMPLATE = 'db-exposure-mysql'  # the one finding of the database check whose check is off as shipped
+HTTP_DATABASES = ('elasticsearch', 'couchdb')  # a probe that names HTTP on their port has not named another service
 NOTE = re.compile(r'^(Proven|Last seen) on (\d{4}-\d{2}-\d{2})\. ([^\n]+)(?:\n\n|$)')
 PROVEN = r'^Proven on [0-9]{4}-[0-9]{2}-[0-9]{2}\. '  # the same, for PostgreSQL
 _PORT = re.compile(r':(\d{1,5})(?:/(tcp|udp))?$')
@@ -117,9 +118,25 @@ def _there(row, sub):
     if row.source == OPENVAS and not found:  # OpenVAS looks at ports the port scan never asked: one without a row was not read, and is not gone
         return True
     found = [p for p in found if p.state == 'open']
+    if row.source == DATABASE:
+        return any(not _other_database(row, p) for p in found)
     if row.source != SSH:
         return bool(found)
     return any(not _other_service(p) for p in found)
+
+
+def _other_database(row, port):
+    """Whether a service probe made after ``row`` was found named something else than its database on ``port``. A name guessed from the port number says nothing,
+    nor does plain HTTP where the database itself speaks it (Elasticsearch, CouchDB)."""
+    from cveFeed import db_exposure
+    from cveFeed.source_versions import text_date
+    name, label = (port.service_name or '').lower(), (row.template_id or '').removeprefix('db-exposure-')
+    if name in ('', 'unknown', 'tcpwrapped') or (port.extra or {}).get('method') != 'probed' or label in f'{name} {port.product or ""}'.lower():
+        return False
+    if (db_exposure.checker_for(port) or '').lower() == label or (label in HTTP_DATABASES and name.startswith('http')):
+        return False
+    read = text_date(port)
+    return not (read and row.discovered_date and read < row.discovered_date)
 
 
 def _other_service(port):
@@ -225,13 +242,19 @@ def _finished(scan):
 
 
 def _carry(scan, subs, sources, here, wanted, one_by_one=False):
+    from cveFeed import not_seen
     from startScan.models import Vulnerability
-    kept = _select(scan, subs, sources, here, wanted)
+    ended = {}
+    kept = _select(scan, subs, sources, here, wanted, ended)
+    if ended and _finished(scan):
+        for why in dict.fromkeys(ended.values()):
+            not_seen.mark([pk for pk, said in ended.items() if said == why], why)
     count = 0
     for k in kept:
         if k.row.scan_history_id == scan.pk:
             count += Vulnerability._base_manager.filter(pk=k.row.pk, open_status=True).update(description=k.description)
-    moves = [k for k in kept if k.row.scan_history_id != scan.pk]
+    # by host and the scan they come from: ``_move`` writes one statement for each such group of a batch
+    moves = sorted((k for k in kept if k.row.scan_history_id != scan.pk), key=lambda k: (k.sub.pk, k.row.scan_history_id, k.row.pk))
     if not moves or not _finished(scan):
         return count
     if one_by_one:
@@ -312,9 +335,9 @@ def _addresses(sub):
     return {ip.address for ip in sub.ip_addresses.all()}
 
 
-def _select(scan, subs, sources, here, wanted):
-    """The findings ``carry`` keeps, as ``Kept``. Reads only."""
-    from cveFeed import finding_lifecycle, not_seen, proof
+def _select(scan, subs, sources, here, wanted, ended=None):
+    """The findings ``carry`` keeps, as ``Kept``. Reads only. ``ended``: a dict that gets ``{finding id: why}`` of the ones a version read since ends."""
+    from cveFeed import cve_fixed, finding_lifecycle, not_seen, proof
     from startScan.models import Subdomain, Vulnerability
     if subs is None:
         subs = Subdomain.objects.filter(scan_history=scan).prefetch_related('ip_addresses__ports')
@@ -339,10 +362,14 @@ def _select(scan, subs, sources, here, wanted):
     runs, states = _wordpress(project, lower) if any(r.source == WPSCAN for r in rows) else ({}, {})
     seen_by_openvas = _observations(project, lower) if any(r.source == OPENVAS for r in rows) else {}
     shown = proof.findings_shown_among([r.pk for r in rows])
+    # a finding of the single CVE check whose service was updated since: its check is not sent to this host any more, so the version ends it
+    updated = cve_fixed.fixed([r for r in rows if r.source == NUCLEI_CVE], by_name) if any(r.source == NUCLEI_CVE for r in rows) else {}
+    if ended is not None:
+        ended.update(updated)
     kept = []
     for row in rows:
         sub, key = by_name.get(row.subdomain.name.lower()), _key(row)
-        if sub is None or key in filed or finding_lifecycle.engine_fixed(row) or (wanted is not None and not wanted(row)):
+        if sub is None or key in filed or row.pk in updated or finding_lifecycle.engine_fixed(row) or (wanted is not None and not wanted(row)):
             continue
         filed.add(key)
         if not _there(row, sub) or (row.source == WPSCAN and _answered(row, runs, states)):

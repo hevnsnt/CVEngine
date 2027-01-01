@@ -1,21 +1,36 @@
 """A scanner finding whose check ran again and did not report it.
 
 ``cveFeed.kept_findings`` keeps an open finding on its host until somebody looked for it again and did not see it. For the nuclei passes, the check of one CVE
-and the database check this is where that is written down: the tag ``TAG`` on the finding. Nothing is closed by it. The finding just does not follow the host to its
-next scan, and the tag goes when a check reports the finding again (``cvengine.tasks.save_vulnerability``).
+and the database check this is where that is written down: the day (``Vulnerability.not_seen_at``), how it was learned (``not_seen_why``) and, once it is certain
+enough, the tag ``TAG``. Nothing is closed by it. A finding with the tag does not follow the host to its next scan; the findings list, Situations, the email and the
+API keep showing it, with the day beside it (``note_of``). All of it goes when a check reports the finding again (``cvengine.tasks.save_vulnerability``).
 
 A pass says it only of what it is known to have asked: the target was reached, and the template is one the pass runs (``asked``). When that is not certain the
 finding stays. The daily passes ask for a few templates by tag, so most findings of the weekly pass are answered by the next weekly pass.
+
+A host can stop answering in the middle of a pass. A Sentinel that says which targets answered every request (``answered`` of its result) is believed at the first
+miss. For any other target, and for every target of an older Sentinel, the first miss only notes the day, and a second full pass at least ``SECOND_PASS`` later
+ends the finding.
 """
 import logging
+from datetime import timedelta
 
 from django.db import transaction
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
 TAG = 'not-seen-again'
 # The template types a web target gets (``flags.nuclei_web_flags`` leaves the raw ones out). Any other type is not taken as asked.
 WEB_TYPES = ('http/', 'ssl/', 'dns/')
+# Templates nuclei leaves out by itself (its own ignore file) unless the run names the tag.
+LEFT_OUT_BY_NUCLEI = frozenset({'fuzz', 'local', 'txt-service', 'bruteforce', 'dos', 'intrusive'})
+# Templates that need the target to call back: with callbacks off they run and can see nothing.
+CALLBACK = frozenset({'oast', 'oob', 'interactsh'})
+SECOND_PASS = timedelta(hours=20)  # two passes of one outage are one miss
+WHY_LEN = 300
+AGAIN = 'Its check ran again on this host and did not report it.'
+ONCE = 'Its check ran again on this host and did not report it, but it is not certain that the host answered every request. A second full pass decides.'
 
 
 def q():
@@ -25,8 +40,22 @@ def q():
     return Q(Exists(VulnerabilityTags.objects.filter(vuln_tags=OuterRef('pk'), name=TAG)))
 
 
-def mark(ids):
-    """Tag the findings ``ids``. Returns how many."""
+def note_of(row):
+    """``{'day', 'why'}`` of a finding (a row, or a ``values`` dict with both columns) that a check looked for and did not see, or None. What every page, the
+    email and the API show beside it."""
+    def read(name):
+        return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
+    when = read('not_seen_at')
+    return {'day': when.date().isoformat(), 'why': read('not_seen_why') or ''} if when else None
+
+
+def text_of(note):
+    """The note in a few words, for a title or a line of text: ``not seen again on 2026-12-31``."""
+    return f'not seen again on {note["day"]}' if note else ''
+
+
+def mark(ids, why=AGAIN):
+    """These open findings are not there any more, as far as a check can tell: tag them, with the day and ``why``. Returns how many."""
     from startScan.models import Vulnerability, VulnerabilityTags
     ids = list(ids)
     if not ids:
@@ -34,13 +63,24 @@ def mark(ids):
     tag, _made = VulnerabilityTags.objects.get_or_create(name=TAG)
     link = Vulnerability.tags.through
     link.objects.bulk_create([link(vulnerability_id=pk, vulnerabilitytags_id=tag.pk) for pk in ids], ignore_conflicts=True)
+    rows = Vulnerability._base_manager.filter(pk__in=ids)
+    rows.filter(not_seen_at__isnull=True).update(not_seen_at=timezone.now())  # the first day it was missed stays
+    rows.update(not_seen_why=why[:WHY_LEN])
     return len(ids)
+
+
+def note(ids):
+    """A first miss that is not certain: the day, and no tag."""
+    from startScan.models import Vulnerability
+    return Vulnerability._base_manager.filter(pk__in=list(ids), not_seen_at__isnull=True).update(not_seen_at=timezone.now(), not_seen_why=ONCE)
 
 
 def clear(vuln):
     """A check reports ``vuln`` again."""
     from startScan.models import Vulnerability
     Vulnerability.tags.through.objects.filter(vulnerability_id=vuln.pk, vulnerabilitytags__name=TAG).delete()
+    Vulnerability._base_manager.filter(pk=vuln.pk, not_seen_at__isnull=False).update(not_seen_at=None, not_seen_why='')
+    vuln.not_seen_at, vuln.not_seen_why = None, ''  # the caller saves this object again
 
 
 def asked(tags, severities, full):
@@ -62,7 +102,7 @@ def asked(tags, severities, full):
                 return {}
     index, stopped = template_index.load()['templates'], held_templates.held_paths()
     return {index[path]['id']: (path, own) for path, own in held_templates._approved(read_only, credentials).items()
-            if path not in stopped and index[path].get('id') and (not send or own & send)}
+            if path not in stopped and index[path].get('id') and (not send or own & send) and not (own & LEFT_OUT_BY_NUCLEI - send)}
 
 
 def target_of(name, url):
@@ -74,49 +114,58 @@ def target_of(name, url):
     return name if number is None or number in flags.NUCLEI_DEFAULT_PORTS else f'{name}:{number}'
 
 
-def after_pass(project, reached, reported, tags, severities, full, labels=None, signed=False):
-    """A nuclei pass looked at the targets ``reached`` and reported the findings ``reported`` (ids): tag the open ones it asked for and did not see. ``labels``: what
-    speaks on each ``host:port`` (``nuclei_services.labels_for``). ``signed``: the pass was signed in, and only such a one answers for what is seen signed in. Never
-    raises: an error leaves the findings where they are."""
+def after_pass(project, reached, reported, tags, severities, full, labels=None, signed=False, answered=(), callbacks=()):
+    """A nuclei pass looked at the targets ``reached`` and reported the findings ``reported`` (ids): mark or note the open ones it asked for and did not see.
+    ``labels``: what speaks on each ``host:port`` (``nuclei_services.labels_for``). ``signed``: the pass was signed in, and only such a one answers for what is
+    seen signed in. ``answered``: the targets whose Sentinel says that they answered every request. ``callbacks``: the targets whose Sentinel says that
+    callback checks were on. Never raises: an error leaves the findings where they are."""
     try:
         with transaction.atomic():
-            return _after_pass(project, reached, reported, tags, severities, full, labels or {}, signed)
+            return _after_pass(project, reached, reported, tags, severities, full, labels or {}, signed, _lower(answered), _lower(callbacks))
     except Exception:  # noqa: BLE001
         logger.exception('could not note which findings a nuclei pass did not see again')
         return 0
 
 
-def _after_pass(project, reached, reported, tags, severities, full, labels, signed):
+def _lower(targets):
+    return {str(t).strip().lower() for t in targets or ()}
+
+
+def _after_pass(project, reached, reported, tags, severities, full, labels, signed, answered, callbacks):
     from cvengine_scanner import flags, nuclei_allowlist
 
     from cveFeed import auth_checks
     from startScan.models import Vulnerability
-    targets = {t.strip().lower() for t in reached}
+    targets = _lower(reached)
     names = {flags.host_of({'host': t}) for t in reached} - {''}
     if not names:
         return 0
     rows = Vulnerability._base_manager.filter(target_domain__project_id=project, subdomain__name__in=names, source='nuclei', open_status=True) \
         .exclude(pk__in=list(reported)).exclude(q())
     seen_signed_in = set(rows.filter(tags__name=auth_checks.SEEN_TAG).values_list('pk', flat=True))
-    rows = list(rows.values_list('pk', 'subdomain__name', 'http_url', 'template_id'))
+    rows = list(rows.values_list('pk', 'subdomain__name', 'http_url', 'template_id', 'not_seen_at'))
     if not rows:
         return 0
     runs = asked(tags, severities, full)
     listed = nuclei_allowlist.load_allowlist()['templates']
     classes = {t.strip().lower(): label for t, label in labels.items()}
     wanted = {str(t).lower() for t in tags or ()}
-    gone = []
-    for pk, name, url, template in rows:
+    before = timezone.now() - SECOND_PASS
+    gone, first = [], []
+    for pk, name, url, template, missed in rows:
         target = target_of(name, url).lower()
         if target not in targets or (pk in seen_signed_in) != signed:
             continue
         key = flags.nuclei_label_key(target)
         service = flags.NUCLEI_WEB if key is None else flags.nuclei_service_class(key[1], classes.get(target))
         if service == flags.NUCLEI_WEB:
-            if template in runs and runs[template][0].startswith(WEB_TYPES):
-                gone.append(pk)
-        elif not wanted and not severities and service in ((listed.get(template) or {}).get('classes') or ()):
-            gone.append(pk)  # a port that is not web gets the listed templates of its own service
+            path, own = runs.get(template) or ('', frozenset())
+            looked = path.startswith(WEB_TYPES) and (target in callbacks or not set(own) & CALLBACK)
+        else:  # a port that is not web gets the listed templates of its own service
+            looked = not wanted and not severities and service in ((listed.get(template) or {}).get('classes') or ())
+        if looked:
+            (gone if target in answered or (missed is not None and missed <= before) else first).append(pk)
+    note(first)
     return mark(gone)
 
 
@@ -140,7 +189,8 @@ def after_database(project, subs, template_id, url):
     try:
         with transaction.atomic():
             return mark(Vulnerability._base_manager.filter(target_domain__project_id=project, subdomain__name__in=[s.name for s in subs], source='db_exposure',
-                                                           template_id=template_id, http_url=url, open_status=True).exclude(q()).values_list('pk', flat=True))
+                                                           template_id=template_id, http_url=url, open_status=True).exclude(q()).values_list('pk', flat=True),
+                        'The service asks for a login now.')
     except Exception:  # noqa: BLE001
         logger.exception('could not note that %s is closed now', url)
         return 0
