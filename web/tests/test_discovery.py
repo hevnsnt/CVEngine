@@ -794,6 +794,10 @@ class NucleiLedgerTests(TestCase):
 		out = nuclei_scan.run_nuclei(second.id, stream=stream)
 		self.assertEqual(seen, [['shared.example.test']])  # the second run had nothing left to scan
 		self.assertEqual(out['reused'], 1)
+		self.assertFalse(Vulnerability.objects.filter(scan_history=second).exists())  # it follows when the scan ends, not before
+		from cveFeed import kept_findings
+		ScanHistory.objects.filter(pk=second.pk).update(scan_status=2)
+		kept_findings.carry(second)
 		copied = Vulnerability.objects.get(scan_history=second)
 		self.assertEqual((copied.name, copied.target_domain.name, copied.subdomain.scan_history_id), ('Example RCE', 'two.test', second.id))
 		self.assertTrue(AgentActivity.objects.filter(message__contains='reused 1 finding(s) on 1 host(s) scanned in the last 24h').exists())

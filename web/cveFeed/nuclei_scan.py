@@ -136,6 +136,7 @@ def reuse_findings(scan, project, targets):
     closed finding stays closed. A reuse is not a new sighting, so ``seen_again`` is not called. Older copies of the same finding are left for
     ``manage.py dedupe_findings``. Returns (findings moved, hosts they were on)."""
     from django.db import IntegrityError, transaction
+    from cveFeed import not_seen
     from cveFeed.finding_lifecycle import IDENTITY
     from startScan.models import Subdomain, Vulnerability
     hosts = {host_of({'host': t}) for t in targets}
@@ -150,7 +151,7 @@ def reuse_findings(scan, project, targets):
     rows = Vulnerability.objects
     have = {key(r) for r in rows.filter(scan_history=scan).values('subdomain__name', *IDENTITY)}
     # every scan used to store its own copy of a finding, so the newest row comes first and older ones are skipped
-    source = rows.filter(target_domain__project_id=project, subdomain__name__in=hosts).exclude(scan_history=scan) \
+    source = rows.filter(target_domain__project_id=project, subdomain__name__in=hosts).exclude(scan_history=scan).exclude(not_seen.q()) \
         .order_by('-id').values('id', 'subdomain__name', *IDENTITY)
     moved, moved_hosts = 0, set()
     for row in source.iterator(chunk_size=500):
@@ -166,6 +167,36 @@ def reuse_findings(scan, project, targets):
         moved += 1
         moved_hosts.add(host)
     return moved, len(moved_hosts)
+
+
+def _shown_here(scan, project, targets):
+    """``reuse_findings`` for a scan that has finished (the weekly pass files on one). The pages read finished scans only, so a running one moves nothing: its
+    findings follow in the transaction that ends it (``cveFeed.kept_findings``), and a scan that is stopped takes none off the host. Returns what it says either
+    way: (findings, hosts they are on)."""
+    from cvengine.state_machines import SUCCESS
+    from startScan.models import ScanHistory, Vulnerability
+    if ScanHistory._base_manager.filter(pk=scan.pk, scan_status=SUCCESS).exists():
+        return reuse_findings(scan, project, targets)
+    from cveFeed import not_seen
+    hosts = {host_of({'host': t}) for t in targets} - {''}
+    names = list(Vulnerability.objects.filter(target_domain__project_id=project, subdomain__name__in=hosts, source='nuclei', open_status=True,
+                                              scan_history_id__lt=scan.pk).exclude(not_seen.q()).values_list('subdomain__name', flat=True))
+    return len(names), len(set(names))
+
+
+def _looked_at(chunk, stream):
+    """The targets of ``chunk`` this very run looked at, as ``record_reached`` counts them (asked before it: that empties ``stream.not_checked``). One answered by
+    an earlier run is not among them: what that run did not see was noted then."""
+    partly = {str(row.get('target') or '').strip().lower() for row in getattr(stream, 'not_checked', ()) if isinstance(row, dict)}
+    other = set().union(*(getattr(stream, name, None) or () for name in ('unreached', 'waiting', 'known', 'refused')))
+    return [t for t in chunk if t not in other and t.strip().lower() not in partly]
+
+
+def _not_seen_again(scan, project, looked_at, stream, reported, tags, severities):
+    """Note the findings a pass over ``looked_at`` asked for and did not report (``cveFeed.not_seen``)."""
+    from cveFeed import not_seen, nuclei_services
+    if looked_at:
+        not_seen.after_pass(project, looked_at, reported, tags, severities, getattr(stream, 'reviewed', False) is True, nuclei_services.labels_for(scan, looked_at))
 
 
 def _waiting_message(exc, left):
@@ -314,7 +345,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
     new = 0
     reused = hosts_reused = 0
     if covered:
-        reused, hosts_reused = reuse_findings(scan, project, [t for t in targets if t in covered])
+        reused, hosts_reused = _shown_here(scan, project, [t for t in targets if t in covered])
         if reused:
             activity.log('run_check', f'Nuclei on {domain.name}: reused {reused} finding(s) on {hosts_reused} host(s) scanned in '
                          f'the last {ledger.ttl_label(service)}', project=project, scan_id=scan.id)
@@ -333,6 +364,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
     screen = nuclei_fp.RunScreen(echo_ports=_echo_ports(subs), project=project, scan=scan)
     from cveFeed.panel_versions import Collector
     panels = Collector()  # an info-level panel hit's extracted version is a version reading of the host too (cveFeed.panel_versions)
+    reported = set()  # the findings this pass reported: any other one it asked for was not seen again (``_not_seen_again``)
 
     def save(line):
         nonlocal new
@@ -349,6 +381,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
         vuln, created = save_vulnerability(
             target_domain=domain, scan_history=scan, subdomain=sub,
             http_url=line.get('matched-at') or line.get('host') or host, **data)
+        reported.add(vuln.pk)
         if not created and not screen.is_unscreened(line):
             nuclei_fp.screened(vuln)  # a hit an earlier run could not screen passed the screen now: it leaves the review queue
         panels.offer(line, sub)
@@ -397,11 +430,13 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
                     panels.flush()  # the chunk's panel versions, stored and their hosts correlated again
                     known = getattr(stream, 'known', None)
                     if known:  # answered by a run of the last day that stored its findings: they are shown on this scan too, as for the ledger's own
-                        again = reuse_findings(scan, project, known)
+                        again = _shown_here(scan, project, known)
                         reused, hosts_reused = reused + again[0], hosts_reused + again[1]
                 finally:
                     os.unlink(path)
+                looked_at = _looked_at(chunk, stream)
                 record_reached(service, chunk, project, scan, stream)
+                _not_seen_again(scan, project, looked_at, stream, reported, tags, severities)
                 scanned += chunk
         except ScannerUnavailable as exc:  # no scanner could take it and this kind may not run here: not the targets' failure, they stay due
             logger.warning('nuclei for scan %s is waiting for a scanner: %s', scan_id, exc)

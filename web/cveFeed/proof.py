@@ -246,12 +246,17 @@ def finding_shown_q():
 
 
 def finding_hit_q():
-    """A scanner finding a validation confirmed. Not one of a template that is known to show no flaw, or that nobody judged: that hit is asked for its answer
-    (``finding_shown_q``) like any other."""
+    """A scanner finding a validation confirmed, on an address the host has now: the one the finding names, or the one the hit was made on. Not one of a template
+    that is known to show no flaw, or that nobody judged: that hit is asked for its answer (``finding_shown_q``) like any other."""
+    from django.db.models import Exists, OuterRef
+
     from cveFeed import template_proof
     from cveFeed.threat import NUCLEI_SOURCES
+    from startScan.models import Vulnerability
     weak = _any_text((*template_proof.never_proof_ids(), *template_proof.unread_ids()))
-    return Q(triage__validation_status='hit') & ~(Q(source__in=NUCLEI_SOURCES) & Q(template_id__in_array=weak))
+    here = Q(ip_address__isnull=True) | Q(ip_address='') | _present('ip_address', finding=True)
+    there = Vulnerability._base_manager.filter(pk=OuterRef('pk')).order_by().alias(hit_on=_text('triage__validation_evidence', 'last_hit', 'address'))
+    return Q(triage__validation_status='hit') & ~(Q(source__in=NUCLEI_SOURCES) & Q(template_id__in_array=weak)) & (here | Q(Exists(there.filter(_present('hit_on', finding=True)))))
 
 
 def findings_shown_among(ids):

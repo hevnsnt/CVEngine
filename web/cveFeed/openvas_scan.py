@@ -95,11 +95,6 @@ def not_run(target, evidence):
     return family in left_out or any(not safe_tools.carries('openvas', target, switch) for switch in needs(evidence))
 
 
-def left_out_now(evidence):
-    """``not_run`` for a scan that would be made now."""
-    return not_run({'excluded_families': excluded_families(), **safe_tools.task_options('openvas')}, evidence)
-
-
 CVE_RE = re.compile(r'^CVE-\d{4}-\d{4,7}$')  # bounded: CveId.name holds 100 characters
 _CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _TAILNET = [ipaddress.ip_network(n) for n in ('100.64.0.0/10', 'fd7a:115c:a1e0::/48')]
@@ -939,7 +934,7 @@ def _product(oid, udp=False):
 
 # ----------------------------------------------------------------------------- storing results
 
-def record_observations(project_id, domain_id, host, found, scanned_now, target=None):
+def record_observations(project_id, domain_id, host, found, scanned_now, target=None, address=''):
     """The durable record of one scanned host: an observation per (port, OID) found now, and the ones found before and not now flipped to
     ``absent``, but for the ones of a test the scan's task (``target``) left out (``not_run``). ``found`` is the host's parsed results that name a CVE; the observation is the dedupe key and carries what is needed to
     rebuild the finding on a later scan's host row."""
@@ -955,7 +950,8 @@ def record_observations(project_id, domain_id, host, found, scanned_now, target=
         evidence['cpe'] = item.get('cpe') or ''  # a Sentinel-reported result has none
         ProbeObservation.objects.update_or_create(
             project_id=project_id, host=host, probe=PROBE, port=port_number, kind=OBS_KIND, product=_product(item['oid'], udp)[:120],
-            defaults={'domain_id': domain_id, 'outcome': 'found', 'confidence': item['qod'] / 100, 'source': 'openvas', 'evidence': evidence, 'observed_at': now})
+            defaults={'domain_id': domain_id, 'outcome': 'found', 'confidence': item['qod'] / 100, 'source': 'openvas', 'evidence': evidence, 'observed_at': now,
+                      'address': address[:64]})  # the server that was tested: the name can point to another one tomorrow
     if scanned_now:
         stale = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=PROBE, kind=OBS_KIND, outcome='found')
         by_snmp = bool(target) and not safe_tools.carries('openvas', target, safe_tools.SNMP) and _answered_snmp(project_id, host)
@@ -989,19 +985,31 @@ def _description(ev):
     return '\n\n'.join(part for part in (head, ev.get('summary'), ev.get('insight'), ('Affected: ' + ev['affected']) if ev.get('affected') else '') if part)[:6000]
 
 
-def apply_observations(sub):
+def _tested_on(sub, obs):
+    """The address ``obs`` was made on. A result stored before that was kept: the one address the host had then, '' when it had several."""
+    from cveFeed.models import sole_address
+    from startScan.models import Subdomain
+    if obs.address:
+        return obs.address
+    rows = Subdomain.objects.filter(target_domain__project_id=obs.project_id, name__iexact=obs.host, scan_history__isnull=False)
+    then = rows.filter(scan_history__start_scan_date__lte=obs.observed_at).order_by('-scan_history_id').first() or rows.order_by('scan_history_id').first()
+    return sole_address(then or sub)
+
+
+def apply_observations(sub, file=True):
     """Make the Vulnerability rows and CVE matches of ``sub`` agree with the stored observations: save what was found (fresh), resolve what a
-    later complete scan no longer found. Idempotent; the one code path for a fresh import and for a new scan's host row. Returns
+    later complete scan no longer found. Idempotent; the one code path for a fresh import and for a new scan's host row. ``file`` is False for the row of a scan
+    that is still running: the findings themselves follow when it ends (``cveFeed.kept_findings``), or they would leave the host page until then. Returns
     ``(findings, evidence, resolved)``."""
     from cveFeed import correlation
-    from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation, sole_address
+    from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation
     from cvengine.tasks import save_vulnerability
     domain = sub.target_domain
     cutoff = timezone.now() - timedelta(days=FRESH_DAYS)
     observations = list(ProbeObservation.objects.filter(project_id=domain.project_id, host=sub.name.lower(), probe=PROBE, kind=OBS_KIND))
     live = [o for o in observations if o.outcome == 'found' and o.observed_at >= cutoff]
     gone = [o for o in observations if o.outcome == 'absent']
-    keep, matches, rows = set(), set(), []
+    keep, matches, rows, tested = set(), set(), [], {}
     known = {c.cve_id: c for c in CVEEntry.objects.filter(cve_id__in={c for o in live for c in o.evidence.get('cves', [])})
              .exclude(status__icontains='reject').exclude(local_only=True).only('id', 'cve_id', 'affected')}
     for obs in live:
@@ -1010,13 +1018,15 @@ def apply_observations(sub):
         template_id = f'openvas:{ev["oid"]}'
         keep.add((template_id, where))
         hard = confirmed(ev)
-        save_vulnerability(
-            target_domain=domain, scan_history=sub.scan_history, subdomain=sub, http_url=where, name=f'OpenVAS: {ev["name"]}'[:500],
-            severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None, ip_address=None,  # seen again: not where it was before
-            remediation=ev.get('solution') or None, source=SOURCE, template_id=template_id, type='openvas', cvss_score=ev['severity'] or None,
-            cvss_metrics=ev.get('cvss_vector') or None, extracted_results=[ev['result']] if ev.get('result') else None, cve_ids=list(ev['cves']),
-            references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'],
-            request=f'OpenVAS NVT {ev["oid"]} ({ev["name"]}) against {where}'[:2000], response=ev.get('result') or None)
+        address = _tested_on(sub, obs)
+        if file:
+            save_vulnerability(
+                target_domain=domain, scan_history=sub.scan_history, subdomain=sub, http_url=where, name=f'OpenVAS: {ev["name"]}'[:500],
+                severity=severity_level(ev['severity']), description=_description(ev), impact=ev.get('impact') or None, ip_address=address or None,
+                remediation=ev.get('solution') or None, source=SOURCE, template_id=template_id, type='openvas', cvss_score=ev['severity'] or None,
+                cvss_metrics=ev.get('cvss_vector') or None, extracted_results=[ev['result']] if ev.get('result') else None, cve_ids=list(ev['cves']),
+                references=list(ev.get('urls') or []), tags=['openvas', 'qod-confirmed' if hard else 'qod-unconfirmed'],
+                request=f'OpenVAS NVT {ev["oid"]} ({ev["name"]}) against {where}'[:2000], response=ev.get('result') or None)
         # The OID and port stay the match's key (``matched_product``, one row per NVT and port, as resolve_missing reads it); what the NVT
         # identified (the detected product and the installed version it printed) is recorded beside it, so the version is the row's own
         # and the product is not a guess (correlation.invalid_identity_reason never compares an OpenVAS match's name: the NVT tested it).
@@ -1030,6 +1040,7 @@ def apply_observations(sub):
             if cve is None:
                 continue
             matches.add((cve.id, product))
+            tested[(cve.id, product)] = (obs.observed_at, address)
             rows.append({'cve_entry_id': cve.id, 'subdomain_id': sub.id, 'source': SOURCE, 'matched_product': product,
                          'matched_version': '' if protocol_cpe(seen) else seen['installed_version'][:100],
                          'version_in_range': True if linked else None, 'confidence': 0.95 if linked else min(0.5, ev['qod'] / 100),
@@ -1039,15 +1050,16 @@ def apply_observations(sub):
                                       **({'generic_check': True} if generic else {}), **({'reference_check': True} if reference else {}),
                                       **{k: v for k, v in seen.items() if v}}})
     correlation.save_matches(rows)
-    now = timezone.now()
     for row in rows:
         hard = confirmed(row['evidence']) and not row['evidence'].get('generic_check')
+        # when and where OpenVAS looked, not when and where this runs: a stored result says nothing about a server the name points to since
+        when, address = tested[(row['cve_entry_id'], row['matched_product'])]
         mine = CVEMatch.objects.filter(subdomain_id=sub.id, cve_entry_id=row['cve_entry_id'], source=SOURCE, matched_product=row['matched_product'])
         if hard:
-            mine.update(template_result='vulnerable', template_id=('openvas:' + row['evidence']['oid'])[:128], template_tested_at=now,
-                        template_address=sole_address(sub))
+            mine.update(template_result='vulnerable', template_id=('openvas:' + row['evidence']['oid'])[:128], template_tested_at=when,
+                        template_address=address)
         else:
-            mine.filter(template_id__startswith='openvas:').update(template_result='', template_tested_at=now)  # a drop in quality un-confirms it
+            mine.filter(template_id__startswith='openvas:').update(template_result='', template_tested_at=when)  # a drop in quality un-confirms it
     # Only what a complete scan of the host answered "no longer there" is resolved (an observation that merely went stale is left alone).
     absent = {(f'openvas:{o.evidence["oid"]}', f'{sub.name}:{o.evidence["port"]}') for o in gone if o.evidence.get('oid')}
     products = {f'OpenVAS NVT {o.evidence["oid"]} on {o.evidence["port"]}'[:255] for o in gone if o.evidence.get('oid')} | {p for _c, p in matches}
@@ -1134,7 +1146,7 @@ def _apply_import(run, items, scanned, no_cve, unusable, partial=False):
             summary['hosts_not_scanned'] += 1
             continue
         found = [i for i in items if i['cves'] and _same_address(i['address'], address)]
-        record_observations(run.project_id, sub.target_domain_id, host, found, scanned_now=not partial,
+        record_observations(run.project_id, sub.target_domain_id, host, found, scanned_now=not partial, address=address,
                             target=run.sentinel_task.target if run.sentinel_task_id and run.sentinel_task else None)
         findings, evidence, resolved = apply_observations(sub)
         summary['hosts_scanned'] += 1
@@ -1193,7 +1205,7 @@ def _import_reported(context):
 INFRASTRUCTURE_ERRORS = ('no gmp login', 'gvmd could not be reached', 'gvmd refused the gmp login', 'the default gvm login', 'gvmd would not set a password',
                          'gvmd has no user', 'gvmd answered with an error', 'the connection to gvmd failed', 'is still syncing', 'feed is not loaded',
                          'not in gvmd yet', 'does not list the openvas scanner', 'port list yet', 'scan configuration', 'is the gvm stack up',
-                         'gmp login', 'did not accept the login', 'the task was stopped', 'are not loaded yet', 'selects no nvts')
+                         'gmp login', 'did not accept the login', 'the task was stopped', 'are not loaded yet', 'selects no nvts', 'no scan starts')
 
 
 def infrastructure_failure(status, reason):
@@ -1316,9 +1328,8 @@ def poll_sentinel(run):
 
 
 def carry_forward(scan):
-    """Hosts are stored once per scan, so a fresh host row has no OpenVAS findings until this runs. A no-op while the add-on is off. The findings of a test that
-    is off now are kept however old they are (``kept_findings``), with the day they were found: no later scan looks for them."""
-    from cveFeed import kept_findings
+    """Hosts are stored once per scan, so a fresh host row has no OpenVAS evidence until this runs. A no-op while the add-on is off. Only the CVE matches are made
+    here: the findings stay on the host's last finished scan until this one ends, and follow then, however old they are (``kept_findings``)."""
     from cveFeed.models import ProbeObservation
     from startScan.models import Subdomain
     try:
@@ -1327,12 +1338,8 @@ def carry_forward(scan):
         cutoff = timezone.now() - timedelta(days=FRESH_DAYS)
         hosts = set(ProbeObservation.objects.filter(project_id=scan.domain.project_id, probe=PROBE, kind=OBS_KIND, outcome='found', observed_at__gte=cutoff)
                     .values_list('host', flat=True))
-        carried = sum(apply_observations(sub)[0] for sub in Subdomain.objects.filter(scan_history=scan, name__in=hosts).select_related('target_domain', 'scan_history')) if hosts else 0
-        left_out = {(o.host, f'openvas:{o.evidence.get("oid")}') for o in ProbeObservation.objects.filter(
-            project_id=scan.domain.project_id, probe=PROBE, kind=OBS_KIND, outcome='found') if left_out_now(o.evidence or {})}
-        if left_out:
-            kept_findings.carry(scan, sources=(SOURCE,), wanted=lambda v: (v.subdomain.name.lower(), v.template_id) in left_out)
-        return carried
+        return sum(apply_observations(sub, file=False)[0]
+                   for sub in Subdomain.objects.filter(scan_history=scan, name__in=hosts).select_related('target_domain', 'scan_history')) if hosts else 0
     except Exception:  # noqa: BLE001 - never fatal to the scan
         logger.exception('could not carry the OpenVAS findings onto scan %s', getattr(scan, 'pk', None))
         return 0

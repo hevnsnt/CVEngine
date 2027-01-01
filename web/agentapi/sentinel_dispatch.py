@@ -1628,6 +1628,7 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
             _require_network_detection(project, kind, kwargs, internal=True)
             labels = nuclei_services.labels_for(scan, targets)  # once for the whole stream, not once per chunk
             new = _knows_reviewed(project, kind, internal=True)
+            internal_stream.reviewed = new  # which template set the pass ran (``cveFeed.not_seen``)
             chunks = _stream_chunks(kind, targets, labels, kwargs, new)  # every target is sent: a stage that marks its whole list scanned must not have dropped the tail
             with contextlib.closing(dispatch_many(project, kind, chunks, prepare=lambda chunk: (_nuclei_target(kind, chunk, kwargs, scan, labels, internal=True, reviewed=new), []), scan=scan,
                                                   internal=True, timeout=timeout, labeler=_targets_label)) as results:
@@ -1655,6 +1656,7 @@ def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
         # one task per chunk of MAX_ADDRESSES targets and at most MAX_SERVICE_PORTS ports that are not web, several at once: the caller marks the whole list
         # scanned, so none may be dropped
         new = _knows_reviewed(project, kind)
+        stream.reviewed = new  # which template set the pass ran (``cveFeed.not_seen``)
         chunks = _stream_chunks(kind, targets, labels, kwargs, new)
 
         def prepare(chunk):
@@ -1687,6 +1689,7 @@ def signed_in_stream(scan, kind, timeout=None):
         _begin(run)  # ``run.stored()``: the stage stored what this call yielded
         kwargs = {k: v for k, v in kwargs.items() if k != 'secret_file'}
         new = _knows_reviewed(project, kind, signed_in=True)
+        run.reviewed = new  # which template set the pass ran (``cveFeed.not_seen``)
         for credential, _domains in auth_checks.entries_for(items):
             urls = _sendable(kind, [item.url for item in items if item.credential.pk == credential.pk], kwargs, new)
             for chunk in _chunks(urls):
@@ -1697,6 +1700,8 @@ def signed_in_stream(scan, kind, timeout=None):
                     raise ScannerUnavailable(kind, 'the built-in scanner returned no result for a signed-in pass')
                 run.handed += handed_of(result)
                 for _urls, data, fresh in parts_of(result, chunk):
+                    if not fresh:
+                        run.known.update(_urls)
                     for finding in data.get('findings', []) if fresh else ():
                         yield _finding_to_nuclei_line(finding)
     _begin(run)

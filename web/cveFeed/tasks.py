@@ -1996,6 +1996,24 @@ def validate_sweep():
     return {"queued": queued}
 
 
+@app.task(name="keep_findings", bind=False, queue="cve_feed_queue")
+def keep_findings(scan_id, tries=1):
+    """The findings that could not be moved when scan ``scan_id`` ended (``cveFeed.kept_findings.carry``, which queues this). At most five times; the next scan
+    of the host moves them as well."""
+    from cveFeed import kept_findings
+    from startScan.models import ScanHistory
+    scan = ScanHistory.objects.select_related('domain').filter(pk=scan_id).first()
+    if scan is None:
+        return {'status': 'gone'}
+    try:
+        return {'status': 'done', 'kept': kept_findings.keep_now(scan)}
+    except Exception:  # noqa: BLE001
+        logger.exception('the findings of scan %s could not be moved (try %s)', scan_id, tries)
+        if tries < 5:
+            keep_findings.apply_async((scan_id, tries + 1), countdown=300 * tries)
+        return {'status': 'failed', 'tries': tries}
+
+
 @app.task(name="run_hygiene", bind=False, queue="cve_feed_queue")
 def run_hygiene_task(domain_id):
     """Certificate, TLS and SPF/DKIM/DMARC review of one target (see cveFeed.hygiene)."""
