@@ -45,6 +45,13 @@ function statusCard(data, redraw) {
   return c;
 }
 
+// The line beside a project. Only the status says whether the scan failed: a finished one has a remark too when it did not cover everything.
+export function lastScanText(run) {
+  if (run.status === "failed") return `last scan failed${run.error ? `: ${run.error}` : ""}`;
+  if (run.status === "running") return `last scan running (${run.progress}%)`;
+  return `last scan ${run.status}${run.error ? `: ${run.error}` : ""}`;
+}
+
 function projectRow(org, project, save, on) {
   const id = `ov-p${project.id}`;
   const row = el("label", "ov-row", null, { for: id });
@@ -56,10 +63,7 @@ function projectRow(org, project, save, on) {
   text.append(el("span", "", project.name));
   if (project.via_org) text.append(el("span", "note", "covered by the organization; untick to leave it out"));
   else if (project.excluded && org.enabled) text.append(el("span", "note", "left out of the organization's scan"));
-  else if (project.last_run) {
-    const r = project.last_run;
-    text.append(el("span", "note", r.error ? `last scan failed: ${r.error}` : `last scan ${r.status}${r.status === "running" ? ` (${r.progress}%)` : ""}`));
-  }
+  else if (project.last_run) text.append(el("span", "note", lastScanText(project.last_run)));
   row.append(box, text);
   return row;
 }
