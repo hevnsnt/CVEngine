@@ -81,7 +81,9 @@ def needs(evidence):
     """The switches (``safe_tools``) without which a scan leaves out what gave ``evidence``, a stored result: its test, or the port it is about."""
     number, _slash, protocol = str(evidence.get('port') or '').partition('/')
     family = str(evidence.get('family') or '')
-    risky = evidence.get('oid') in openvas_left_out.OIDS or family.lower() in {name.lower() for name in LOGIN_FAMILIES}
+    # a test that only speaks when one of the left-out detections read the product counts as left out with it: its silence is no answer
+    oid = evidence.get('oid')
+    risky = oid in openvas_left_out.OIDS or oid in openvas_left_out.SILENT_OIDS or family.lower() in {name.lower() for name in LOGIN_FAMILIES}
     controller = number.isdigit() and int(number) in (safe_tools.INDUSTRIAL_UDP_PORTS if protocol == 'udp' else safe_tools.INDUSTRIAL_PORTS)
     snmp = family in SNMP_FAMILIES or (number, protocol) == (str(safe_tools.SNMP_PORT), 'udp') or evidence.get('over_snmp') is True
     return [switch for switch, wanted in ((safe_tools.OPENVAS, risky), (safe_tools.NMAP_INDUSTRIAL, controller), (safe_tools.SNMP, snmp)) if wanted]

@@ -60,6 +60,9 @@ class NothingClosesTests(Shipped, KeptBase):
 
     def test_a_result_of_a_left_out_test_stays_and_any_other_ends(self):
         self.assertEqual(self.outcome(), 'absent')
+        silent = '1.3.6.1.4.1.25623.1.0.' + openvas_left_out.SILENT[0]  # runs, but says nothing without a detection that is left out
+        self.assertNotIn(silent, openvas_left_out.OIDS)
+        self.assertEqual(self.outcome(oid=silent), 'found')
         for changes in ({'oid': '1.3.6.1.4.1.25623.1.0.140054'}, {'family': 'SNMP'}, {'port': '161/udp', 'port_number': 161}):
             self.assertEqual(self.outcome(**changes), 'found', changes)
         os.environ.update(dict.fromkeys((safe_tools.OPENVAS, safe_tools.SNMP), '1'))
