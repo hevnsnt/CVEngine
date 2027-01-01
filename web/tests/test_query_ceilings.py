@@ -129,7 +129,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/crypto-readiness': (200, 12), 'projects/(?P<slug>[-\\w]+)/crypto-readiness/export': (200, 12),
     'projects/(?P<slug>[-\\w]+)/situations/(?P<host>[^/]+)': (200, 17), 'projects/(?P<slug>[-\\w]+)/vulnerabilities': (200, 14),
     'projects/(?P<slug>[-\\w]+)/matches': (200, 17), 'projects/(?P<slug>[-\\w]+)/triage': (200, 10),
-    'projects/(?P<slug>[-\\w]+)/findings/(?P<kind>match|vulnerability|route|hygiene)/(?P<finding_id>\\d+)': (200, 22),
+    'projects/(?P<slug>[-\\w]+)/findings/(?P<kind>match|vulnerability|route|hygiene)/(?P<finding_id>\\d+)': (200, 23),  # one more: with check validation on as shipped, the finding asks whether a check can run
     'projects/(?P<slug>[-\\w]+)/findings/(?P<kind>match|vulnerability|hygiene)/(?P<finding_id>\\d+)/retest': (200, 11),
     'projects/(?P<slug>[-\\w]+)/findings/(?P<kind>match|vulnerability|hygiene)/(?P<finding_id>\\d+)/comments': (200, 12),
     'projects/(?P<slug>[-\\w]+)/findings/(?P<kind>match|vulnerability|hygiene)/(?P<finding_id>\\d+)/audit': (200, 12), 'reporting/scopes': (200, 13),
@@ -155,7 +155,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50': (200, 73),
     'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50': (200, 74), 'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50': (200, 58),
     'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200': (200, 70), 'projects/(?P<slug>[-\\w]+)/findings ?type=all&page=1&page_size=50': (200, 21),
-    'projects/(?P<slug>[-\\w]+)/findings ?type=all&group=cve&page=1&page_size=50': (200, 19),  # one more: what the proof rules say is read once for the list
+    'projects/(?P<slug>[-\\w]+)/findings ?type=all&group=cve&page=1&page_size=50': (200, 20),  # one more: what the proof rules say is read once for the list; one more with check validation on
     'projects/(?P<slug>[-\\w]+)/findings ?page_size=0&type=all': (200, 10), 'projects/(?P<slug>[-\\w]+)/matches ?page_size=200': (200, 17),
     'projects/(?P<slug>[-\\w]+)/vulnerabilities ?page_size=200': (200, 14), 'projects/(?P<slug>[-\\w]+)/scans ?page_size=200': (200, 14),
     'projects/(?P<slug>[-\\w]+)/situations ?page_size=200': (200, 10), 'projects/(?P<slug>[-\\w]+)/sentinel-tasks ?page_size=200': (200, 14),
@@ -202,7 +202,7 @@ MCP = {
     'list_routes': (200, 12), 'list_certificates': (200, 12), 'list_hygiene_findings': (200, 12), 'list_secrets': (200, 13),
     'get_secret': (200, 18), 'list_changes': (200, 12), 'list_activity': (200, 12), 'stats_history': (200, 11),
     'list_cves': (200, 11), 'get_cve': (200, 10), 'get_cve_path': (200, 40), 'get_cve_decision': (200, 50), 'list_cve_decisions': (200, 14), 'get_cve_detection': (200, 10), 'list_generated_templates': (200, 10),
-    'list_cve_matches': (200, 19), 'get_finding': (200, 24), 'list_triage': (200, 12), 'get_remediation_work': (200, 16),
+    'list_cve_matches': (200, 19), 'get_finding': (200, 25), 'list_triage': (200, 12), 'get_remediation_work': (200, 16),  # one more: with check validation on as shipped, get_finding asks whether a check can run
     'list_finding_comments': (200, 14), 'get_finding_retest': (200, 13), 'finding_audit': (200, 14), 'get_project_settings': (200, 13),
     'get_runzero_sync': (200, 13), 'list_suppliers': (200, 12), 'search_supplier_technology': (200, 11), 'list_supplier_technologies': (200, 11),
     'list_supplier_findings': (200, 12), 'list_members': (200, 12), 'list_host_inventories': (200, 13), 'list_my_assignments': (200, 13),
