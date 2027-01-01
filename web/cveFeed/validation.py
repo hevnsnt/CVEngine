@@ -174,7 +174,7 @@ def _multipart_value(text, start):
     return ''
 
 
-def _password_field_problem(text, literal_names):
+def _fixed_login_field(text, literal_names):
     """The name of a password field of a form, JSON, XML or multipart body (or query string) in ``text`` that is given a fixed value, else ``''``. Read as
     written and URL-decoded (``p%61ssword=x``): a field is fixed if either reading says so."""
     if not isinstance(text, str) or len(text) > 200_000:
@@ -245,7 +245,7 @@ def credential_problem(yaml_text):
                     if sep and _literal_credential_header(name, value, names):
                         return f'{refuse} (the {name.strip()[:40]} header has a fixed value)'
             if lowered in CREDENTIAL_BODY_KEYS:
-                field = _password_field_problem(node, names)
+                field = _fixed_login_field(node, names)
                 if field:
                     return f'{refuse} (the {field} field has a fixed value)'
         return ''

@@ -754,11 +754,14 @@ def _stage(scan, title, name, run, failed=lambda result: bool(result.get('error'
     return result
 
 
-def _waiting_for_scanner(scan, what, exc, result):
+def _waiting_for_scanner(scan, what, exc, result, tried=False):
     """A stage no scanner could take, and whose kind never runs on this server: nothing ran, nothing is recorded in
-    the ledger (the targets stay due) and the stage is not a failure. ``result`` (no ``error``) is what the stage reports, plus why it did not run."""
+    the ledger (the targets stay due) and the stage is not a failure. ``result`` (no ``error``) is what the stage reports, plus why it did not run.
+    ``tried``: a scanner did take it and did not finish it; the line about that task, just before this one, says why."""
     from cveFeed import activity
-    message = (f'not scanned: {exc.refusal}' if hasattr(exc, 'refusal') else f'no scanner could take this work ({exc.kind}); the targets stay due until one can')
+    message = (f'not scanned: {exc.refusal}' if hasattr(exc, 'refusal') else
+               f'a scanner took this work and did not finish it ({exc.kind}); the targets stay due until one does' if tried else
+               f'no scanner could take this work ({exc.kind}); the targets stay due until one can')
     logger.warning('%s of scan %s is waiting for a scanner: %s', what, scan.id, exc)
     activity.log('run_check', f'{what} for {scan.domain.name} is waiting: {message}', project=scan.domain.project_id, scan_id=scan.id)
     return {**result, 'skipped': message}
@@ -946,12 +949,12 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         return gone
     from cveFeed import secrets_scan
 
-    def run_secrets():  # Kingfisher over the routes just probed and the front pages' own scripts, in a scanner only (docs/SECRETS-PLAN.md 6.1)
+    def run_kingfisher():  # Kingfisher over the routes just probed and the front pages' own scripts, in a scanner only (docs/SECRETS-PLAN.md 6.1)
         try:
             return secrets_scan.run_for_scan(scan_id, force=again)
         except resources.ScannerUnavailable as exc:  # no scanner takes it, and it never runs here: the stage waits, the hosts stay due
-            return _waiting_for_scanner(scan, 'Secrets scan', exc, {'hosts': 0})
-    secrets_result = _stage(scan, 'Secrets scan (Kingfisher)', 'secrets_scan', run_secrets, fallback={'hosts': 0})
+            return _waiting_for_scanner(scan, 'Secrets scan', exc, {'hosts': 0}, tried=not (exc.waiting or exc.no_scanner))
+    secrets_result = _stage(scan, 'Secrets scan (Kingfisher)', 'secrets_scan', run_kingfisher, fallback={'hosts': 0})
     if stopped(scan_id):
         return gone
     from cveFeed import ssh_scan

@@ -163,7 +163,7 @@ class RedactTextTests(FixedKey):
             out = sr.redact_text('found ' + KEY)
             self.assertEqual(out, 'found AIza\u2026[redacted 39 chars, google_api_key]')
             self.assertEqual(sr.redact_text(out), out)
-            self.assertEqual(sr.mask_secret('hunter2-hunter2', 'x'), '\u2026[redacted 15 chars, x]')
+            self.assertEqual(sr.redacted_value('hunter2-hunter2', 'x'), '\u2026[redacted 15 chars, x]')
 
     def test_a_bare_pem_header_is_not_masked_but_a_key_body_is(self):
         for text in ('words: ["-----BEGIN RSA PRIVATE KEY-----"]', 'a -----BEGIN PRIVATE KEY----- header, then -----END PRIVATE KEY-----',
@@ -261,21 +261,21 @@ class AdversarialInputTests(unittest.TestCase):
 
 class MaskSecretTests(FixedKey):
     def test_a_known_shape_keeps_its_public_prefix(self):
-        out = sr.mask_secret(KEY, 'google-api-key')
+        out = sr.redacted_value(KEY, 'google-api-key')
         self.assertTrue(out.startswith('AIza\u2026[redacted 39 chars, google_api_key, fp:'))
         self.assertNotIn(KEY[4:], out)
 
     def test_an_unknown_shape_takes_the_hint_and_has_no_prefix(self):
-        out = sr.mask_secret('hunter2-hunter2-hunter2', 'Weird-Template')
+        out = sr.redacted_value('hunter2-hunter2-hunter2', 'Weird-Template')
         self.assertTrue(out.startswith('\u2026[redacted 23 chars, weird_template, fp:'))
         self.assertNotIn('hunter2', out)
-        self.assertIn(', secret, fp:', sr.mask_secret('hunter2-hunter2-hunter2'))
+        self.assertIn(', secret, fp:', sr.redacted_value('hunter2-hunter2-hunter2'))
 
     def test_empty_stays_empty(self):
-        self.assertEqual((sr.mask_secret(''), sr.mask_secret(None), sr.mask_secret('  ')), ('', '', ''))
+        self.assertEqual((sr.redacted_value(''), sr.redacted_value(None), sr.redacted_value('  ')), ('', '', ''))
 
     def test_a_value_that_only_contains_a_secret_is_masked_whole(self):
-        out = sr.mask_secret('prefix text ' + KEY)
+        out = sr.redacted_value('prefix text ' + KEY)
         self.assertNotIn('prefix text', out)
         self.assertIn('redacted 51 chars', out)
 

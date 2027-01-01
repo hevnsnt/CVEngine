@@ -3,7 +3,7 @@
 Scanners find real credentials on a target (a nuclei token template extracts the key itself, a discovery module's badsecrets prints the secret it
 decoded). The AI provider is a third party, so no raw secret may leave in a prompt. Two layers, both pure (no Django, no I/O):
 
-  * ``mask_secret(value, hint)``: the whole value of a finding known to be a secret becomes
+  * ``redacted_value(value, hint)``: the whole value of a finding known to be a secret becomes
     ``AIza…[redacted 39 chars, google_api_key, fp:1a2b3c4d]``: the public prefix of the format (when it has one), the length, the class of
     secret and a short keyed fingerprint. The model can still reason "a Google API key is exposed", and the same secret always gets the
     same mask, so two findings of one key still read as one.
@@ -182,7 +182,7 @@ def classify(value):
     return 'secret', ''
 
 
-def mask_secret(value, hint=''):
+def redacted_value(value, hint=''):
     """The mask of ``value``, a value known to be a secret (the extracted result of a token template, a discovery secret): the public prefix of
     its format when it has one, its length, its kind and a keyed fingerprint. Empty stays empty."""
     text = str(value if value is not None else '').strip()
@@ -222,7 +222,7 @@ def mask_extracted(values, template_id='', tags=()):
         text = '' if value is None else str(value)
         if level == 'strong' or (level == 'weak' and len(text.strip()) >= WEAK_MIN_LENGTH and not re.search(r'\s', text.strip())
                                            and not _VERSIONISH.match(text.strip())):
-            out.append(mask_secret(text, template_id or 'secret'))
+            out.append(redacted_value(text, template_id or 'secret'))
         else:
             out.append(redact_text(text))
     return out
