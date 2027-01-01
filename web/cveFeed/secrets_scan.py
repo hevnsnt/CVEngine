@@ -22,10 +22,13 @@ from urllib.parse import urlsplit
 
 from django.utils import timezone
 
+from cveFeed import safe_tools
+
 logger = logging.getLogger(__name__)
 
 KIND = 'secrets_scan'
 SERVICE = 'secrets-scan'
+FAILED_SERVICE = 'secrets-scan-failed'  # a host that gave the read nothing (it is down, or refused): asked again after a day, not by every run of its target
 MAX_HOSTS = 25
 MAX_URLS = 60  # contract 13's ceilings (a Sentinel of contract 12 or older still reads 20 pages and 8 scripts a host)
 MAX_SCRIPT_URLS = 24
@@ -57,10 +60,10 @@ def _scannable(route):
     return (200 <= status < 300 or status == 404) and sensitive.is_text(route['content_type'])
 
 
-def plan(project, domain_id=None, hosts=None, force=False):
+def plan(project, domain_id=None, hosts=None, force=False, changed=()):
     """``{host: {'urls': [...], 'script_urls': [...], 'domain_id': id}}`` for the web hosts that are due (of one target, or the named ``hosts``):
     routes checked by the route check, hosts that pass the route check's own vetting, the organization's exclusions and the bug bounty gate, and
-    (unless ``force``) not read within the ledger's TTL."""
+    (unless ``force``, or the host is one of ``changed``) not read within the ledger's TTL."""
     from cveFeed import exclusions, ledger, route_auth
     from cveFeed.bounty_gate import Gate
     from cveFeed.models import RouteAuth
@@ -76,16 +79,16 @@ def plan(project, domain_id=None, hosts=None, force=False):
         if not host:
             continue
         entry = found.setdefault(host, {'urls': [], 'script_urls': [], 'domain_id': row['domain_id']})
-        if _scannable(row) and len(entry['urls']) < MAX_URLS:
+        if _scannable(row) and len(entry['urls']) < MAX_URLS and not safe_tools.left_alone(row['url']):
             entry['urls'].append(row['url'][:2000])
         for url in ((row['evidence'] or {}).get('script_urls') or [])[:MAX_SCRIPT_URLS] if row['path'] == '/' else ():
-            if isinstance(url, str) and url not in entry['script_urls'] and len(entry['script_urls']) < MAX_SCRIPT_URLS:
+            if isinstance(url, str) and not safe_tools.left_alone(url) and url not in entry['script_urls'] and len(entry['script_urls']) < MAX_SCRIPT_URLS:
                 entry['script_urls'].append(url[:2000])
     banned = exclusions.excluded_names(project)
     gate = Gate()
     keep = {h: e for h, e in found.items() if e['urls'] and h not in banned and route_auth.host_allowed(h, project) and not gate.refusal(project, h)}
     if not force and keep:
-        fresh = ledger.fresh(SERVICE, list(keep), project)
+        fresh = (ledger.fresh(SERVICE, list(keep), project) | ledger.fresh(FAILED_SERVICE, list(keep), project)) - set(changed)
         keep = {h: e for h, e in keep.items() if ledger._norm(h) not in fresh}
     return keep
 
@@ -111,12 +114,14 @@ def run_for_scan(scan_id, force=False, dispatch=None):
     ``dispatch(project, target, hosts, scan)`` replaces ``sentinel_dispatch.dispatch_or_none`` in tests. Raises ``ScannerUnavailable`` when no scanner
     can take the kind (the stage then waits; it never runs here)."""
     from agentapi import sentinel_dispatch
-    from cveFeed import activity
-    from startScan.models import ScanHistory
+    from cveFeed import activity, ledger
+    from startScan.models import ScanHistory, Subdomain
     scan = ScanHistory.objects.select_related('domain__project__org').get(pk=scan_id)
     project = scan.domain.project
     summary = {'hosts': 0, 'tasks': 0, 'findings': 0, 'secrets': 0, 'waiting': 0}
-    rows = plan(project.pk, domain_id=scan.domain_id, force=force)
+    # ``force`` is for the hosts of this scan (a re-test of the ones that changed); the other hosts of the target are read when they are due
+    changed = {ledger._norm(n) for n in Subdomain.objects.filter(scan_history=scan).values_list('name', flat=True)} if force else ()
+    rows = plan(project.pk, domain_id=scan.domain_id, changed=changed)
     if not rows:
         activity.log('run_check', f'Secrets scan skipped for {scan.domain.name}: no web host is due', project=project.pk, scan_id=scan.id)
         return summary
@@ -363,6 +368,7 @@ def _record(hosts, result, project_pk, scan=None):
     missed = [h for h in hosts if h not in set(read)]
     if missed:
         ledger.record(SERVICE, missed, project_pk, scan, status='failed')
+        ledger.record(FAILED_SERVICE, missed, project_pk, scan)
     return read
 
 

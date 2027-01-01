@@ -9,7 +9,7 @@ fingerprint pass stays the top 1000 plus EXTRA_PORTS; this task is the only ``-p
 
 A failed or timed-out sweep records its attempt in ``full_scan_started_at`` but does not advance
 ``full_scanned_at``: only successful coverage is fresh. The in-flight lease delays retries of a stuck host, and an IP whose
-sweeps keep failing backs off (``full_scan_retry_at``: 6 hours after the first failure, doubling, at most 7 days) and goes
+sweeps keep failing backs off (``full_scan_retry_at``: a day after the first failure, doubling, at most 7 days) and goes
 behind the clean never-swept IPs, so a few dead addresses cannot hold the one sweep slot. Waiting too long for memory or a
 pause is not the address's failure and does not count.
 
@@ -31,7 +31,7 @@ IN_FLIGHT_SECONDS = WAIT_SECONDS + 3600  # a sweep whose start is more recent th
 # never pick that IP again (this, not the global claim, is what stops the same host being swept twice if the claim lapses)
 MAX_CANDIDATES = 500  # IPs looked at per pick: the scope checks resolve names, so they are bounded
 MAX_NAMES_CHECKED = 5  # hostnames of one IP resolved to see that none points somewhere a scanner must not touch
-FAILURE_BACKOFF_HOURS = 6  # after the first failed sweep; doubles per further failure
+FAILURE_BACKOFF_HOURS = 24  # after the first failed sweep; doubles per further failure
 MAX_BACKOFF_HOURS = 7 * 24
 DEFAULT_INVESTIGATE_MAX = 50
 # the default intensity 7, as the pipeline's fingerprint pass (cvengine_scanner.flags): 5 left out the rarer probes that name a less
@@ -81,19 +81,21 @@ def active_attached(ip):
 
 def candidates():
     """In-scope IpAddress rows, in sweep order: ``full_scanned_at`` oldest first with never-swept first, then the fewest failed
-    sweeps, then the most open ports, then id; an IP backing off after failures is left out until its retry time. In scope
+    sweeps, then the most open ports, then id; an IP swept inside its window (``ledger`` kind ``nmap-full``) is not due, and one backing off after failures is left out until its retry time. In scope
     means attached to a Subdomain of a target that belongs to a project, and not a CDN address."""
     from datetime import timedelta
 
     from django.db.models import Count, Exists, F, OuterRef, Q
     from startScan.models import IpAddress
+    from cveFeed import ledger
     from cveFeed.conductor import bounty_blocked_projects
+    covered = timezone.now() - timedelta(seconds=max(24 * 3600, ledger.ttl('nmap-full')))  # swept inside its window (14 days, never less than one): not due
     attached = active_attached(OuterRef('pk')).exclude(target_domain__project_id__in=bounty_blocked_projects())  # a bug bounty project that has not confirmed automated testing is never swept
     # a sweep is in flight when it started after its last finish (or was never finished) and that start is recent
     in_flight = (Q(full_scan_started_at__isnull=False) & Q(full_scan_started_at__gte=timezone.now() - timedelta(seconds=IN_FLIGHT_SECONDS))
                  & (Q(full_scanned_at__isnull=True) | Q(full_scanned_at__lt=F('full_scan_started_at'))))
     return (IpAddress.objects.filter(Exists(attached), is_cdn=False, address__isnull=False).exclude(in_flight)
-            .exclude(full_scan_retry_at__gt=timezone.now())
+            .exclude(full_scan_retry_at__gt=timezone.now()).exclude(full_scanned_at__gt=covered)
             .annotate(open_count=Count('ports', filter=Q(ports__state__in=OPEN), distinct=True))
             .order_by(F('full_scanned_at').asc(nulls_first=True), 'full_scan_failures', '-open_count', 'id'))
 
@@ -179,7 +181,7 @@ def sweep_ip(ip, pipeline=None):
     or timed-out sweep; ``full_scanned_at`` advances only on success). ``pipeline(domain_id, names)`` runs the re-test of the hosts on this IP.
     Nothing runs on this server: with no scanner able to take the sweep it waits and the address is swept later."""
     from agentapi import sentinel_dispatch
-    from cveFeed import activity, port_inventory, port_stage
+    from cveFeed import activity, port_ask, port_inventory, port_stage
     from cvengine.resources import ScannerUnavailable
     address = ip.address
     project = _project_of(ip)
@@ -231,6 +233,8 @@ def sweep_ip(ip, pipeline=None):
         except Exception:  # noqa: BLE001 - never lets the investigation undo the sweep or stop the rotation
             logger.exception('background full scan: investigating %s failed', address)
             result['investigation'] = {'error': 'investigation failed'}
+    # known ports no service probe ever asked: "known" says nothing about what runs there. What was just investigated is not asked twice
+    port_ask.after_sweep(ip, project, found - set((result.get('investigation') or {}).get('ports') or ()))
     return result
 
 
@@ -265,7 +269,8 @@ def _sentinel_fingerprint(ip, project_id, ports):
     """The host records of the -sV pass on ``ports`` of ``ip`` on a scanner (``nmap_verify`` at the intensity of ``FINGERPRINT_FLAGS``)."""
     from agentapi import sentinel_dispatch
     _require_current_scope([ip.address], ip.org_id)
-    target = sentinel_dispatch.nmap_verify_target(ip.address, ports, intensity=int(FINGERPRINT_FLAGS[FINGERPRINT_FLAGS.index('--version-intensity') + 1]))
+    target = sentinel_dispatch.nmap_verify_target(ip.address, ports, intensity=int(FINGERPRINT_FLAGS[FINGERPRINT_FLAGS.index('--version-intensity') + 1]),
+                                                  host_timeout=240)  # port_ask.BATCH ports that all hold the line take about 165 seconds, the default is 90
     return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), target)
 
 
@@ -293,17 +298,20 @@ def investigate(ip, new_ports, project, pipeline=None):
        so findings have a scan to hang on, the per-scan dedupe works, and none of it passes for a full discovery. The re-test ledger
        (one per host per 24 hours) keeps a host that was just tested from being tested again.
     ``pipeline(domain_id, names)`` replaces the queueing of that task (tests run the pipeline inline)."""
-    from cveFeed import activity, ledger, port_inventory, retest
+    from cveFeed import activity, ledger, port_ask, port_inventory, retest
     from cveFeed.models import ServiceRun
     from datetime import timedelta
     ports = sorted(set(new_ports))[:investigate_max()]
     out = {'ports': ports, 'capped': len(set(new_ports)) > len(ports)}
-    try:
-        hosts = _sentinel_fingerprint(ip, project, ports)
-        out['fingerprinted'] = port_inventory.persist_inventory(hosts, org_id=ip.org_id).get('ports', 0)
-    except Exception as exc:  # noqa: BLE001 - the ports are recorded; their versions arrive with the next fingerprint
-        logger.warning('could not fingerprint new ports %s on %s', ports, ip.address, exc_info=True)
-        out['fingerprint_error'] = str(exc)[:200]
+    asked = [p for p in ports if not port_ask.never_asked(p)]
+    for start in range(0, len(asked), port_ask.BATCH):  # no more at once than a task can finish when they all hold the line
+        batch = asked[start:start + port_ask.BATCH]
+        try:
+            hosts = _sentinel_fingerprint(ip, project, batch)
+            out['fingerprinted'] = out.get('fingerprinted', 0) + port_inventory.persist_inventory(hosts, org_id=ip.org_id).get('ports', 0)
+        except Exception as exc:  # noqa: BLE001 - the ports are recorded; their versions arrive with the next fingerprint
+            logger.warning('could not fingerprint new ports %s on %s', batch, ip.address, exc_info=True)
+            out['fingerprint_error'] = str(exc)[:200]
     rows = active_attached(ip).values_list(
         'target_domain_id', 'name', 'target_domain__project_id')
     by_domain, projects = {}, {}

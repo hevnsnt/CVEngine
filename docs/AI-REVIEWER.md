@@ -156,8 +156,8 @@ when it lands.
 5. **The server checks and applies it.** A Celery task continues the stage: the stage's own validator checks the reply (`validate_triage`
    for a triage), and the answer is applied exactly as the stage applied it when it asked the model itself, through the same rules
    (`apply_rules`, the version-only ceiling, the heat caps, the tenancy rules on shared answers). A reply the validator rejects goes back to
-   the model once, with why it was rejected and the reply fenced (`finding_triage_repair`); a second rejection, or a provider failure, is
-   handled as a provider error was: the rows go to `error` with a diagnostic and the sweep asks again. Once applied, the job keeps its
+   the model once, with why it was rejected and the reply fenced (`finding_triage_repair`). A provider failure puts the rows in `error` with a
+   diagnostic and the sweep asks again; a second rejection does too, but is not asked again on the same evidence ([Asked once](#asked-once)). Once applied, the job keeps its
    counts and drops its question and answer.
 
 Nothing is lost on the way. A lease that runs out puts the job back in the queue (three times, then it fails and the stage asks again); an
@@ -196,7 +196,7 @@ Settings > AI model: the connection test and the model list (see [Later](#later)
 
 **Validation planning waits; it never waits for ever.** A validation request (Validate now, and the automatic Fire, Smoke and Ice validations)
 that needs the AI's choice of checks queues a `validation_plan` job (one per evidence: a second request for the same evidence waits for the same
-answer, and an answer of the last 24 hours is used again without asking) and goes back to the queue in the state `queued` with
+answer, and an answer to the same question is used again without asking for as long as its job is kept, 30 days) and goes back to the queue in the state `queued` with
 `result.waiting` naming the job. It holds no worker, spends no attempt and runs no check while it waits. The answer, the job's failure or its
 expiry sends the request on (`validation_plan.resume_parked`), and it continues where it stopped: a request that waited for its second plan (the
 choice after the first checks' observations) keeps what its first round did and does not run those checks again. It waits at most ten
@@ -262,22 +262,89 @@ Size of each system prompt, in characters (about 3.5 characters a token), before
 | `rdp_screenshot` | 160 | 554 |
 | `operations_check` (container) | 1179 | 1537 |
 
+## Asked once
+
+The same question on the same evidence is asked once. What counts as the same evidence, by stage:
+
+| Stage | The question is new when | Not a new question |
+| --- | --- | --- |
+| `finding_triage` | the finding's evidence signature changes (its CVE's KEV listing, score and exploit are in it), one of its own checks reads something its evidence does not say (another version, or it did not reproduce; the prompt then shows the reading), or a person asks for a new review | a rescan's copy, a clock, a day count or a token in the evidence, an automatic validation that read nothing new |
+| `finding_review` | the finding's evidence, or a port, service, version, technology, HTTP status or title of its host changes, its CVE is listed as known exploited, gets another score or a public exploit, a check says something new, or a new note arrives | a new screenshot, another address behind a CDN, a day count in the title, the feed's daily refresh, a check that waits or could not run |
+| `validation_plan` | the finding's evidence, the CVE, the checks on offer, the host's ports or technologies, or what the first checks saw changes | the daily re-check that saw the same. An answer is used for as long as its job is kept (30 days) |
+| `cve_detection` | what the model is shown about the CVE changes | a change it is never shown, such as a seventh reference. The precondition question is asked once per CVE and wording; a question the provider failed on is asked again after a day. The periodic runs ask only about CVEs a host of this server matches (for a precondition, an open match) or that are known exploited |
+| `host_review` | the host's services, its open findings, what the CVE feed says of them (known exploited, score, public exploit) or the result of a check changes | a check that is only queued, was held back or could not run |
+
+**Two answers that could not be used.** A question the model answered twice outside the schema is held, not closed: it is asked again when another model or provider is configured, after seven days, or when the evidence changes. A finding takes an answer the same question got elsewhere at once. An outage is no answer and is asked again.
+
+**After an update.** Reviews stored before the CVE feed's word was part of the key still answer, except for a CVE that is known exploited, has a public exploit or a score of 9 or more and that the feed wrote about since: those are read once more.
+
+**A host the last full scan did not see.** Its findings stay open, but they are out of the current inventory: the lists, the proof queue, triage and the finding reviewer leave them out alike. They are read again as soon as a scan sees the host. A scan that failed or still runs hides nothing.
+
+**The first host review call.** Six in ten host reviews used to be asked twice, on the main model. The prompt told the model to use "one of the schema's codes" and Anthropic, OpenAI and OpenRouter are not sent the schema unless structured output is turned on, so the model had to guess the code and the whole answer was refused. The prompt now names every reason code with its meaning and asks for notes shorter than the room they have. A few slips are put right on the server instead of asking again: a note that is too long is cut, an unknown reason code becomes `other`, and a finding that names itself as its duplicate names none. **A reply the server put right never closes a finding and never starts a step:** when a reply calls any finding a false positive or names a step, one slip anywhere in it sends it back ([the fields](#what-a-reply-may-do)). The whole note is searched for an identifier planted in the host before it is cut. A verdict, a confidence or a ref is never guessed. Every repair is counted with its reason, and every correction too ([AI-USAGE.md](AI-USAGE.md#effectiveness)).
+
+### What a reply may do
+
+Only a reply that is right as it came may close a finding, mark it as a false positive, lower it or start a step. A reply the server had to fill in, correct or cut is stored and counted, and decides nothing. "Refused" means it is no answer: the model is asked once more with the reason, and a second one like it leaves everything open. "Holds" means that in a reply that would close a finding or start a step, nothing in the reply acts: the model is asked once more too.
+
+**Host review** (`cveFeed/host_reply.py`)
+
+| Field | Missing, empty or null | Unknown value or wrong type | Too long | About itself, or against another field |
+|---|---|---|---|---|
+| the reply | refused | more than one JSON object that differ, a key twice, a key the schema does not have: refused | cut off: refused | |
+| `findings` | refused (an empty list is an answer that decides nothing) | refused | more entries than findings: refused | the same `ref` twice: refused |
+| `ref` | refused | refused | refused | |
+| `verdict`, `confidence` | refused | refused, also in other upper or lower case | refused | |
+| `reason_code` | holds | holds | holds | a false positive with `confirmed_by_evidence`, `plausible_exposure` or `remediated`: holds |
+| `same_as` | holds when missing or null; empty is right, unless the reason is a duplicate | a ref not in the packet: refused; "none": holds | refused | itself: holds; two or more findings that are each the duplicate of the next: holds; a finding this reply does not answer: holds |
+| `note` | holds; so does filler such as "n/a" on a false positive | refused | holds, and the whole note is searched for planted identifiers before it is cut | |
+| `next_step`, its `action` | refused | refused | refused | an action or target that was not offered is stored as refused |
+| its `target` | holds when missing or null | a ref not in the packet: refused; "none": holds | refused | |
+| its `reason_code` | holds | holds | holds | an action with `nothing_to_do`: holds |
+| its `note` | holds when missing or null | refused | holds | |
+| `host_note` | holds when missing or null | refused | holds | |
+
+**Finding review** (`cveFeed/reviewer.py`)
+
+| Field | What the server does |
+|---|---|
+| `verdict`, `confidence` | missing or unknown: refused |
+| `reason_code` | unknown, or missing on a false positive: refused. One that speaks for the finding, or `duplicate` (a review of one finding cannot say of which other): stays open |
+| `note`, `whole_note` | missing, empty, filler or longer than 1,200 characters: stays open. The container sends the note whole beside the cut one, and the server searches all of it for planted identifiers. From an older container, a note that fills its room counts as cut |
+| `review_key` | not the finding's current one: the answer is stale and applied to nothing |
+| `notes_effect` | missing: taken, and nothing is said about the notes |
+
+**Triage** (`cvengine/ai_providers.py`)
+
+| Field | What the server does |
+|---|---|
+| `classification` | missing or unknown: refused. `likely_false_positive` and `not_applicable` must be written exactly |
+| `reason` | missing, empty or too long on those two: refused. On the others a long one is cut |
+| `severity_adjust` | not -1, 0 or 1: refused. -1 needs a `severity_reason` that fits. 1 together with one of those two classifications: refused |
+| `validation_steps` | an unknown kind or key, or more than 5: refused |
+
+A second refused triage answer counts as needs validation. None of this replaces the rules that hold a closure whatever the reply says: hard evidence, a person's work, planted instructions, and a confidence that is not high.
+
 ## Finding review in detail
 
-- **Which findings.** Every finding with a triage record whose remediation status is open or in progress: CVE matches (Fire, Smoke and Ice),
-  scanner findings and hygiene findings. Web routes have no remediation workflow and are left out. Fire comes first, then Smoke, then the rest
+- **Which findings.** Every finding of the current inventory with a triage record whose remediation status is open or in progress: CVE matches (Fire, Smoke and Ice),
+  scanner findings and hygiene findings. A copy a later scan replaced is not read. Web routes have no remediation workflow and are left out. Undecided
+  matches of known exploited CVEs come first, then undecided critical ones with a public exploit ([AI-USAGE.md](AI-USAGE.md#what-the-ai-works-on-first)), then Fire, Smoke and the rest
   (the finding's heat as every list shows it, a heat a person set included: a KEV match or a hot scanner finding before a cold CVE match), then
   CVE matches before the other kinds, newest first. Each project with open findings gets an equal share of every batch, so one large project
   cannot use the whole daily cap while another has work.
 - **The daily cap counts the finding reviewer's own reviews.** `review_daily_max` counts the reviews the finding reviewer wrote today, refusals
-  included; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
+  included, and the ones handed out that have no answer yet; the verdicts a host review writes (up to 60 per host) count against `host_review_daily_max` only, so a few host reviews no longer use
   up the finding reviewer's day.
-- **Every review shows in the AI activity feed.** A closure and a dispute write their own lines; any other verdict writes one `confirm` line that names the finding, the verdict in a few words and that it was kept open. A host review writes one line per host, not one per finding.
-- **Once per state.** A review is keyed by the finding's evidence key and its host's state (`changes.review_fingerprint`: IPs, ports
-  with service and version, technologies, HTTP status and title, but not the screenshot, which a scan takes again and whose hash moves without
+- **A call always ends in time.** `GET findings/next` reads the open findings of the current scans by their indexes, never every finding ever recorded, and looks at the
+  first 400 and then at most 2,000 more, from where the last call stopped. Building the packets stops after 25 seconds and the rest is handed out by the
+  next call. The container waits 60 seconds.
+- **The reviews of an hour are one line in the AI activity feed.** A closure and a dispute write their own lines; the other verdicts are counted in one `confirm` line per project and hour. A host review writes one line per host, not one per finding.
+- **Once per state.** A review is keyed by the finding's evidence key and the facts of its host (`changes.facts_fingerprint`: ports
+  with service and version, technologies, HTTP status and title, but not the addresses, which a CDN changes at will, and not the screenshot, which a scan takes again and whose hash moves without
   the host changing; a new picture has its own step). The same key is never reviewed twice, and two rows of one finding (a rescan's copy) with
-  the same key are handed out once. A new port, a new version, a new HTTP status or title, or new evidence makes a new key, and the finding is
-  read again.
+  the same key are handed out once. A new port, a new version, a new HTTP status or title, new evidence, a KEV listing, another score, a public exploit or
+  a check that says something new makes a new key, and the finding is read again.
+- **One that cannot be described holds nothing back.** A finding whose packet cannot be built is passed over for an hour (the log says which) and the next ones are read.
 - **What the model sees.** The finding kind and its heat, with the reason for that heat. The facts the triage built, with host names removed.
   The host context. The earlier triage classification, with its reason marked as model-written. The hard-evidence facts and the read-only
   validation results, which cvENGINE computed itself. Any injection flags. Whether the server could close the finding at all. The newest notes

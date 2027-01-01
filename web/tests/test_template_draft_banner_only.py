@@ -39,6 +39,7 @@ class BannerOnlyRuleTests(TestCase):
 class BannerOnlyDraftTests(TestCase):
     def run_tests(self, cve):
         with mock.patch('cveFeed.validation.resolve_template', return_value=(None, 'no installed template covers it')), \
+                mock.patch('cveFeed.templatevalidate.enabled', return_value=True), \
                 mock.patch.object(templategen, 'generate_template', return_value=mock.Mock(pk=1)) as draft:
             out = templategen.run_cve_tests(cve, ['www.example.test'], ai=True)
         return out, draft

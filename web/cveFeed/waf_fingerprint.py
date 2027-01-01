@@ -16,6 +16,8 @@ import logging
 import os
 from urllib.parse import urlsplit
 
+from cveFeed import ledger, safe_tools
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'wafw00f'
@@ -51,7 +53,8 @@ def web_sites(scan):
         parts = urlsplit(sub.http_url or '')
         scheme = parts.scheme if parts.scheme in ('http', 'https') else 'https'
         netloc = parts.netloc if parts.scheme in ('http', 'https') and parts.netloc else sub.name
-        sites.append((sub, f'{scheme}://{netloc}/'))
+        if not safe_tools.left_alone(f'{scheme}://{netloc}/'):
+            sites.append((sub, f'{scheme}://{netloc}/'))
     return sites
 
 
@@ -93,10 +96,11 @@ def persist_waf_result(project, host, result, scan=None):
     return {'named': named, 'generic': result.get('generic') is True and not products, 'recorded': True}
 
 
+@ledger.reads
 def run_for_scan(scan_id, force=False):
     """Fingerprint the WAF in front of every web host this scan found on a Sentinel, bounded and TTL-gated. Each product is stored as a technology of
     the host. Returns a summary dict; never raises. With no scanner able to take the work the hosts stay due and the summary says so."""
-    from cveFeed import activity, ledger
+    from cveFeed import activity, ledger, tech_carry
     from startScan.models import ScanHistory
     if not enabled():
         return {'checked': 0, 'skipped': 'disabled'}
@@ -107,7 +111,6 @@ def run_for_scan(scan_id, force=False):
         return {'checked': 0}
     covered = set() if force else ledger.fresh(SERVICE, [s.name for s, _ in sites], project.id)
     if covered:  # not asked again inside the window: the products its last run named stay on this scan's rows (cveFeed.tech_carry)
-        from cveFeed import tech_carry
         tech_carry.carry(scan, project.id, {name: name for name in covered}, SERVICE)
     todo = [(s, u) for s, u in sites if s.name not in covered][:max_hosts()]
     if not todo:
@@ -117,6 +120,7 @@ def run_for_scan(scan_id, force=False):
     try:
         sentinel_dispatch.scanner_or_local(project, 'waf')  # raises when no scanner can take it: the kind never runs here
     except ScannerUnavailable as exc:  # the hosts stay due
+        tech_carry.carry_waiting(scan, project.id, [s.name for s, _ in todo], SERVICE)
         return {'checked': len(sites), 'tested': 0, 'reused': len(covered), 'skipped': f'no scanner could take this work ({exc.kind})'}
     running = activity.log('run_check', f'Fingerprinting the web application firewall of {len(todo)} host(s) of {domain.name}',
                            project=project, status='running', scan_id=scan.id)
@@ -148,6 +152,7 @@ def run_for_scan(scan_id, force=False):
         + (f'; {len(todo) - tested} waiting: no scanner could take this work ({waiting.kind})' if waiting else '')))
     out = {'checked': len(sites), 'tested': tested, 'named': named, 'generic': generic, 'errors': 0, 'reused': len(covered)}
     if waiting:
+        tech_carry.carry_waiting(scan, project.id, [sub.name for (sub, _url), result in zip(todo, results) if result is None], SERVICE)
         out['skipped'] = f'no scanner could take this work ({waiting.kind})'
     return out
 

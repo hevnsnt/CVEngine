@@ -16,13 +16,15 @@ a low dangling NS record) plus those findings.
 import re
 from unittest import mock
 
-from cveFeed import report_data, report_digest, situations
+from cveFeed import emergency_rule, report_data, report_digest, situations, template_proof, threat
 from cveFeed.models import HygieneFinding
 from startScan.models import CveId, Vulnerability
 from tests.test_report_email_digest import END
 from tests.test_report_risk_order import RiskScene
 
 TOP = 10
+APP_CVE = 'CVE-2021-41773'  # a template of the release that is judged to show the flaw (cveFeed.template_proof): a hit of one nobody judged is likely at most
+UNKNOWN_CVE = 'CVE-2099-5100'  # a template no list names
 # the order on this scene, which the three surfaces must all give (the PDF's issue titles)
 EXPECTED_TOP = [
     'CVE-2099-4253 in NGINX Open Source',  # proven: a template check reproduced it
@@ -43,10 +45,10 @@ class AgreementScene(RiskScene):
                                                       name='Dangling CNAME record to an unclaimed app', severity=3, open_status=True,
                                                       http_url='https://shop.acme.test/', discovered_date=END, description='Anyone can claim the target.\n\ncvENGINE check: the target is at a provider anyone can claim')
         app = self.host('app.acme.test', address='203.0.113.121')
-        self.nuclei = Vulnerability.objects.create(subdomain=app, target_domain=domain, scan_history=app.scan_history, source='nuclei', template_id='CVE-2099-5100',
+        self.nuclei = Vulnerability.objects.create(subdomain=app, target_domain=domain, scan_history=app.scan_history, source='nuclei', template_id=APP_CVE,
                                                    name='Example App path traversal', severity=2, open_status=True, http_url='https://app.acme.test/../../etc/passwd',
                                                    discovered_date=END, response='HTTP/1.1 200 OK\r\n\r\nroot:x:0:0:root:/root:/bin/sh', description='Path traversal.')
-        self.nuclei.cve_ids.add(CveId.objects.get_or_create(name='CVE-2099-5100')[0])
+        self.nuclei.cve_ids.add(CveId.objects.get_or_create(name=APP_CVE)[0])
         self.host('vpn.acme.test', address='203.0.113.122')
         self.renego = HygieneFinding.objects.create(
             domain=domain, host='vpn.acme.test:443', check_name='tlsa_secure_client_renego', severity=2,
@@ -139,11 +141,57 @@ class ReproducedIsProvenTests(AgreementScene):
         from cveFeed.models import Triage
         Triage.objects.filter(match=self.proven).update(validation_status='none')
         self.proven.template_result = 'vulnerable'
+        self.proven.template_address = '203.0.113.5'  # where the check found it: the address www has
+        self.proven.evidence = {'result': 'what the host answered'}
         self.proven.save()
         issues, email, found = self.surfaces()
         self.assertEqual(found[('match', self.proven.pk)][0], 'proven')
         self.assertEqual(issues[0]['title'], 'CVE-2099-4253 in NGINX Open Source')
         self.assertEqual((email[0]['risk'], email[0]['proven']), ('Proven', True))
+
+
+class UnjudgedTemplateTests(AgreementScene):
+    """A hit of a template nobody judged (``cveFeed.template_proof``) is likely on every surface, ranks with the likely known exploited ones and is no
+    emergency, until its stored answer holds what only the flaw gives."""
+    PAGE = ('GET /app/ HTTP/1.1\r\nHost: app.acme.test\r\n\r\n', 'HTTP/1.1 200 OK\r\n\r\n<title>Example App</title>')
+    FILE = ('GET /../../etc/passwd HTTP/1.1\r\nHost: app.acme.test\r\n\r\n', 'HTTP/1.1 200 OK\r\n\r\nroot:x:0:0:root:/root:/bin/sh')
+
+    def hit(self, template_id, exchange):
+        """The finding of the scene as a hit of ``template_id``, on a known exploited CVE."""
+        from cveFeed.models import CVEEntry
+        CVEEntry.objects.update_or_create(cve_id=template_id, defaults={'cvss': 9.1, 'kev': True, 'title': 'Example App path traversal'})
+        Vulnerability.objects.filter(pk=self.nuclei.pk).update(template_id=template_id, request=exchange[0], response=exchange[1])
+        self.nuclei.cve_ids.set([CveId.objects.get_or_create(name=template_id)[0]])
+        issues, email, found = self.surfaces()
+        ids = sorted(self.scope(self.org_admin, org='acme-org').ids)
+        app = next(row for row in situations.listing(ids, size=200)['results'] if row['host'] == 'app.acme.test')
+        return issues, email, found, app, emergency_rule.items(ids, vulnerabilities=[self.nuclei.pk])
+
+    def test_its_hit_is_likely_ranks_below_the_proven_ones_and_sends_no_emergency_email(self):
+        unread = next(i for i in template_proof.unread_ids() if i.startswith('CVE-'))
+        for template_id in (UNKNOWN_CVE, unread):  # on no list, and on the list of known exploited templates still to be read
+            with self.subTest(template_id):
+                issues, email, found, app, emergency = self.hit(template_id, self.PAGE)
+                self.assertEqual(found[('vulnerability', self.nuclei.pk)][0], 'likely')
+                self.assertEqual(app['rank_reason'], 'Likely real, known exploited, internet-facing')
+                self.assertEqual(emergency, ({}, set()))
+                issue = next(i for i in issues if i['title'] == 'Example App path traversal')
+                self.assertEqual((issue['risk'], issue['kev']), ('Likely', True))
+                row = next(r for r in email if _email_title(r) == 'Example App path traversal')  # the weekly email still names it
+                self.assertEqual((row['risk'], row['proven']), ('Likely', False))
+                titles = [i['title'] for i in issues]
+                self.assertEqual(titles[:2], EXPECTED_TOP[:2])  # the two proven ones
+                self.assertLess(titles.index('Example App path traversal'), titles.index('Expired TLS certificate'))
+                stored = Vulnerability.objects.get(pk=self.nuclei.pk)
+                self.assertIn('its answer is not known to show the flaw', threat.finding_heat_reason(stored, threat.finding_heat(stored)))
+
+    def test_the_answer_only_the_flaw_gives_makes_the_same_hit_proven(self):
+        issues, email, found, app, emergency = self.hit(UNKNOWN_CVE, self.FILE)
+        self.assertEqual(found[('vulnerability', self.nuclei.pk)][0], 'proven')
+        self.assertTrue(app['rank_reason'].startswith('Proven by a check, known exploited'), app['rank_reason'])
+        self.assertEqual(emergency, ({('vulnerability', self.nuclei.pk): 'exploited_cve'}, set()))
+        self.assertEqual(next(i for i in issues if i['title'] == 'Example App path traversal')['risk'], 'Proven')
+        self.assertTrue(next(r for r in email if _email_title(r) == 'Example App path traversal')['proven'])
 
 
 class ObservedExposureTests(AgreementScene):
@@ -216,7 +264,7 @@ class OneFindingOnEverySurfaceTests(AgreementScene):
 
     def test_a_scanner_finding_naming_a_kev_cve_is_known_exploited(self):
         from cveFeed.models import CVEEntry
-        CVEEntry.objects.update_or_create(cve_id='CVE-2099-5100', defaults={'cvss': 9.1, 'kev': True, 'title': 'Example App path traversal'})
+        CVEEntry.objects.update_or_create(cve_id=APP_CVE, defaults={'cvss': 9.1, 'kev': True, 'title': 'Example App path traversal'})
         issues, _email, _found = self.surfaces()
         listing = situations.listing(sorted(self.scope(self.org_admin, org='acme-org').ids), size=200)['results']
         app = next(row for row in listing if row['host'] == 'app.acme.test')

@@ -499,6 +499,7 @@ export function versionBlock(d, { onChange, builtin = false }) {
   const keeping = updateLine(d);
   if (keeping) box.append(keeping);
   if (d.credential_filter && d.credential_filter.note) box.append(el("p", "msg err ss-detail", d.credential_filter.note));
+  if (d.reviewed_sets && d.reviewed_sets.note) box.append(el("p", "note ss-detail", d.reviewed_sets.note));
   if (d.contract && d.contract.note)
     box.append(el("p", d.contract.state === "unsupported" ? "msg err ss-detail" : "note ss-detail", d.contract.note));
   const machine = machineText(d.machine);

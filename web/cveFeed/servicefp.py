@@ -14,6 +14,8 @@ HTTPOptions, FourOhFourRequest: read by the header readers and Recog's ``http_he
 """
 import re
 
+from cveFeed import whole_text
+
 MAX_TEXT = 4000      # Port.extra['servicefp']: what search reads
 MAX_REPLIES = 12
 _SEGMENT = re.compile(r'%r\(([A-Za-z0-9_-]{1,40}),([0-9A-Fa-f]{1,6}),"')
@@ -64,7 +66,10 @@ def decode(banner):
         if not found:
             break
         reply, end = _unescape(text[found.end():])
-        out.append((found.group(1), reply.replace('\x00', '')))
+        # nmap states the length of the whole reply and prints about its first 900 characters, and the scanner clips the fingerprint: a reply shorter than
+        # it says was cut, and its last word with it
+        cut = len(reply) < int(found.group(2), 16)
+        out.append((found.group(1), whole_text.whole(reply.replace('\x00', ''), len(reply) + 1, cut=cut)))
         pos = found.end() + end + 1
     return out
 

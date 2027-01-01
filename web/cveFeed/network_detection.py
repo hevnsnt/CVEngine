@@ -32,6 +32,8 @@ import os
 import re
 import tempfile
 
+from cveFeed import ledger
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'nuclei-netdetect'
@@ -292,6 +294,7 @@ def _port_reading(port, product, version, template, number):
 
 # ----------------------------------------------------------------------------- the pipeline stage
 
+@ledger.reads
 def run_for_scan(scan_id, stream, force=False):
     """The pipeline stage: send the scan's non-web ports of a detectable class to a Sentinel through ``stream`` (``sentinel_dispatch.wrap_nuclei_stream(scan,
     'nuclei_light')``, called with ``network_detection=True``), store what comes back (``ingest``) and correlate each host that changed. Ports this project's

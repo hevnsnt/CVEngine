@@ -43,6 +43,7 @@ ALLOWED = {
     'nmap': [
         'agentapi/mcp.py',
         'agentapi/models.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_adopt.py',  # the kind name as a data key of the adopter registry and in its docstring: files a Sentinel's result, runs nothing
         'agentapi/sentinel_broker.py',
@@ -66,6 +67,7 @@ ALLOWED = {
         'cveFeed/distro.py',
         'cveFeed/distro_releases.py',  # distro release inference: mentions nmap's stored OS CPE in a docstring, runs nothing
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
+        'cveFeed/fullscan.py',  # the ledger service name 'nmap-full' (a stored data value), runs nothing
         'cveFeed/host_assessment.py',  # 1.3.2 assessment batches (develop): comments about the dispatched stages, runs nothing
         'cveFeed/host_context.py',
         'cveFeed/host_inventory.py',
@@ -87,12 +89,16 @@ ALLOWED = {
         'cveFeed/port_inventory.py',  # the scanner library's parser module name and the stored Port source / OS source values: data, runs nothing
         'cveFeed/port_stage.py',  # the fingerprint ledger service name 'nmap-fast' (a stored data value) and kind names: runs nothing
         'cveFeed/probes.py',
+        'cveFeed/proof.py',  # reads the version out of the stored sentence "nmap reports nginx 1.18.0" a validation step wrote, runs nothing
         'cveFeed/rdp_shot.py',
         'cveFeed/report_data.py',
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
         'cveFeed/route_auth.py',
         'cveFeed/runzero_sync.py',
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/service_intel.py',
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
+        'cveFeed/service_signatures.py',  # signatures over text a port scan already stored (titles, greetings, fingerprints): names the scan as their source, runs nothing
         'cveFeed/servicefp.py',  # decodes the service fingerprint a Sentinel's port scan stored as a port's banner (its format is the tool's), runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
@@ -105,6 +111,8 @@ ALLOWED = {
         'cveFeed/udp_scan.py',
         'cveFeed/validation.py',
         'cveFeed/validation_plan.py',
+        'cveFeed/version_spans.py',  # reads a version range a stored port states ("9.6.0 or later") and says who prints it, runs nothing
+        'cveFeed/web_identity.py',  # a docstring says why the port scan's last product text stays on a port row, runs nothing
         'cveFeed/windows_builds.py',  # reads the NTLM and SMB script output the port scan stored (the Windows build) and says nmap's OS guess is never read, runs nothing
         'cveFeed/work_planner.py',  # 1.4 work planner: the check-to-tool table of the coverage rules, queues Sentinel tasks, runs nothing
         'cvengine/ai_providers.py',
@@ -122,12 +130,14 @@ ALLOWED = {
         'agentapi/ai_checks.py',  # 1.4.0 AI-written checks on Sentinels: the rules a nuclei_validate task must keep, runs nothing (the Sentinel runs the tool)
         'agentapi/mcp.py',
         'agentapi/models.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_broker.py',
         'agentapi/sentinel_settings.py',  # FA-2b: a comment on the ``credential_filter`` feature a Sentinel declares; runs nothing
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'agentapi/services.py',
         'agentapi/system_status.py',
+        'cveFeed/activity.py',  # the text of activity lines that are folded, runs nothing
         'cveFeed/ai_disclosure.py',  # AI and your data page: says in words which AI job picks nuclei templates and what it is sent; runs nothing
         'cveFeed/apps.py',
         'cveFeed/auth_checks.py',
@@ -138,14 +148,17 @@ ALLOWED = {
         'cveFeed/confirm_guide.py',  # 1.3.3 confirmation guide (develop): tells a person how to check a finding by hand, runs nothing
         'cveFeed/counts.py',
         'cveFeed/coverage_topup.py',
+        'cveFeed/cve_fixed.py',  # a finding source stored in the database, runs nothing
         'cveFeed/detection.py',
         'cveFeed/detection_commands.py',
         'cveFeed/diagnostics.py',
         'cveFeed/discovery.py',
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
         'cveFeed/fullscan.py',
+        'cveFeed/held_templates.py',  # names the templates a pass must leave out and the tags it sends instead; it starts nothing
         'cveFeed/internal_scan.py',
         'cveFeed/js_libraries.py',  # 1.3.3 JS library evidence (develop): a docstring naming evidence sources, runs nothing
+        'cveFeed/kept_findings.py',  # finding sources stored in the database, runs nothing
         'cveFeed/ledger.py',
         'cveFeed/management/commands/backfill_panel_versions.py',  # re-reads stored panel template findings for the version they extracted, runs nothing
         'cveFeed/management/commands/backfill_secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
@@ -156,25 +169,31 @@ ALLOWED = {
         'cveFeed/migrations/0049_weekly_deep_nuclei.py',
         'cveFeed/migrations/0079_nuclei_templates_every_six_hours.py',
         'cveFeed/migrations/0175_drop_nuclei_template_refresh.py',  # removes the old template refresh schedule; runs nothing
+        'cveFeed/migrations/0222_findings_already_off_the_page.py',  # finding sources stored in the database, runs nothing
         'cveFeed/models.py',
         'cveFeed/network_detection.py',  # the network detection pass (contract 10): reads the result lines a Sentinel returned and fills what the port scan left out of a port row, runs nothing
+        'cveFeed/not_seen.py',  # finding sources stored in the database, runs nothing
         'cveFeed/notify.py',
         'cveFeed/nuclei_fp.py',  # 1.3.5 scanner false positives (develop): judges nuclei results already returned, runs nothing
         'cveFeed/nuclei_scan.py',  # T8 nuclei: ledger service keys (nuclei-light, nuclei-cve) and the finding source/module value, stored data, plus activity text naming the pass; runs nothing
         'cveFeed/nuclei_templates.py',
         'cveFeed/panel_versions.py',  # reads the result lines and stored findings of panel templates for the version they extracted, runs nothing
         'cveFeed/performance_review.py',
+        'cveFeed/proof.py',  # names the source of a finding a nuclei template filed (a stored word), runs nothing
         'cveFeed/reaper.py',
         'cveFeed/report_data.py',
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
         'cveFeed/reviewer.py',  # AI reviewer: names nuclei as a finding kind and the template refresh task, runs nothing
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/safeyaml.py',
         'cveFeed/secret_redaction.py',  # 1.3.2 secret masking (develop): names the tools whose output it masks, runs nothing
         'cveFeed/secrets_catalog.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
         'cveFeed/secrets_inventory.py',  # 1.4 secrets inventory: names the nuclei findings it files and masks (rule ids, the finding's source), runs nothing
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/settings_api.py',  # the setting name of the model for the nuclei tag choice (nuclei_model) and its audit action: names the tool, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/setup_questions.py',  # FA-10: the update question and its note name the tool in words an administrator reads; runs nothing
+        'cveFeed/situations.py',  # SCANNERS: the stored source names of the findings whose answer the ranking asks for, runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state, among them a network detection template's (vsrc:nuclei), and names them as reading sources, runs nothing
         'cveFeed/supplier_scan.py',
@@ -182,6 +201,7 @@ ALLOWED = {
         'cveFeed/tasks.py',
         'cveFeed/tech_links.py',  # the technology link source vocabulary: names which pass's stored result linked a technology, runs nothing
         'cveFeed/template_gates.py',  # 1.3.5 template gates (develop): holds back a nuclei template's hit on a patched version, runs nothing
+        'cveFeed/template_proof.py',  # which nuclei templates show the flaw itself: reads stored template texts and verdicts, runs nothing
         'cveFeed/templategen.py',  # T8 nuclei: the AI prompt that asks for a nuclei template, the template library path and the nuclei-cve finding source; runs nothing
         'cveFeed/threat.py',  # 1.3.3 heat policy (develop): names the scanners whose findings carry CVEs, runs nothing
         'cveFeed/triage.py',
@@ -203,6 +223,7 @@ ALLOWED = {
     'naabu': [
         'agentapi/mcp.py',
         'agentapi/models.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_adopt.py',  # the kind name as a data key of the adopter registry and in its docstring: files a Sentinel's result, runs nothing
         'agentapi/sentinel_broker.py',
@@ -214,6 +235,7 @@ ALLOWED = {
         'cveFeed/management/commands/seed_scale_fixture.py',  # scale fixture: names the ledger services 'naabu' as stored data values (synthetic rows for scripts/scale), runs nothing
         'cveFeed/port_stage.py',  # the ledger service and Port source of the discovery pass, and the discovery pass's own activity text: data values, runs nothing
         'cveFeed/report_data.py',
+        'cveFeed/safe_tools.py',  # a task kind name whose ports are only looked at for being open; runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/tunables.py',  # 1.3.2 tunables registry (develop): setting names and help text, runs nothing
@@ -222,22 +244,29 @@ ALLOWED = {
     ],
     'wpscan': [
         'agentapi/mcp.py',  # capability list in a tool description names the kind, runs nothing
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',  # capability and task kind lists in the route help name the kind, runs nothing
         'agentapi/sentinel_broker.py',  # the kind name as a data value: result cleaner and token scrub, runs nothing
         'agentapi/sentinel_dispatch.py',  # the kind name as a data value (NEVER_LOCAL, ceilings, dispatch of the task), runs nothing
+        'agentapi/sentinel_settings.py',  # a comment naming the work an older Sentinel is not given, runs nothing
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'cveFeed/api_credentials.py',  # the stored credential service key is the kind name, a data value
         'cveFeed/check_coverage.py',  # ledger kinds and the check id are data values, runs nothing
         'cveFeed/confirm_guide.py',  # matches the finding source stored in the database, runs nothing
+        'cveFeed/coverage_topup.py',  # check ids of the coverage account (data values), runs nothing
         'cveFeed/discovery.py',  # the pipeline stage name and its result key are data values, runs nothing
         'cveFeed/finding_confirm.py',  # Confirm it yourself guides for scanner and hygiene findings: the read-only commands a person runs, as text; runs nothing
         'cveFeed/finding_lifecycle.py',  # finding source and template id prefix stored in the database, runs nothing
         'cveFeed/host_context.py',  # reads the stored probe name, runs nothing
+        'cveFeed/kept_findings.py',  # finding source and probe name stored in the database, runs nothing
         'cveFeed/ledger.py',  # ledger kind names (freshness windows) are data values, runs nothing
         'cveFeed/management/commands/close_fixed_findings.py',  # reads stored probe rows by source, runs nothing
+        'cveFeed/migrations/0222_findings_already_off_the_page.py',  # a finding source and a ledger service stored in the database, runs nothing
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool
         'cveFeed/report_data.py',  # the stage key of the report labels is a data value, runs nothing
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/scan_concurrency.py',  # a comment naming the WPScan sweep among the classic lane's one-at-a-time tasks, runs nothing
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state (the port scan's CPEs and scripts, the TLS audit's banners, the WordPress scan's headers, a discovery's CPEs) and names them as reading sources, runs nothing
@@ -249,6 +278,7 @@ ALLOWED = {
     ],
     'testssl': [
         'agentapi/mcp.py',
+        'agentapi/once_a_day.py',  # the once-a-day guard: task kind names as data values, runs nothing
         'agentapi/rest.py',
         'agentapi/sentinel_broker.py',
         'agentapi/sentinel_dispatch.py',
@@ -261,7 +291,9 @@ ALLOWED = {
         'cveFeed/management/commands/rewrite_tls_findings.py',  # the update step that rewrites stored TLS audit findings from their evidence: names the tool in its help, runs nothing
         'cveFeed/match_explain.py',  # explains a match to a person: reads the stored finding source 'testssl' and writes a sentence, runs nothing
         'cveFeed/migrations/0094_testssl_schedule.py',
+        'cveFeed/proof.py',  # names the closure a later TLS audit wrote (a stored reason) as a reading, runs nothing
         'cveFeed/report_data.py',
+        'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state (the port scan's CPEs and scripts, the TLS audit's banners, the WordPress scan's headers, a discovery's CPEs) and names them as reading sources, runs nothing
@@ -297,6 +329,7 @@ ALLOWED = {
         'cveFeed/report_data.py',  # 1.4 T8: report labels for the ledger keys 'bbot' and 'bbot-deep' (data values), runs nothing
         'cveFeed/result_cuts.py',  # 1.4 contract 5: the names of what a result cut (a result kind or a limit), in plain words; runs nothing
         'cveFeed/reviewer.py',  # AI reviewer: names bbot as a finding kind to review, runs nothing
+        'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
         'cveFeed/secrets_catalog.py',  # 1.4 secrets inventory: names the bbot findings it files and masks (rule ids, the finding's source), runs nothing
         'cveFeed/secrets_inventory.py',  # 1.4 secrets inventory: names the bbot findings it files and masks (rule ids, the finding's source), runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
@@ -308,6 +341,7 @@ ALLOWED = {
         'cveFeed/threat.py',  # 1.3.5 heat rules (develop): names the sources whose severity heat is not held back, runs nothing
         'cveFeed/triage.py',  # 1.4 T8: finding kind 'bbot' (a stored data value), runs nothing
         'cveFeed/upgrade_backfills.py',  # 1.4 secrets inventory: names the bbot findings it files and masks (rule ids, the finding's source), runs nothing
+        'cveFeed/web_answers.py',  # one stored answer per web port for every check; a docstring says why the discovery never filled the web server field, runs nothing
         'cvengine/resources.py',  # 1.4 T8: heavy-job kind names 'bbot-deep', 'bbot-standard', 'bbot-passive' now unused: lead decides with the tunables that name them (one-line tables shared with other tools), runs nothing
         'cvengine/tasks.py',  # 1.4 T8: stores a Sentinel's discovery results with source 'bbot' (a stored data value), runs nothing
         'dashboard/models.py',  # widened guard (targetApp, startScan, scanEngine, dashboard): the discovery settings: names the discovery tool in field help and choices, runs nothing

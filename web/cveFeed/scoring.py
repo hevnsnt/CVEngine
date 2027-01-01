@@ -381,10 +381,11 @@ def _has_public_ip(sub):
 def _exposure(sub):
     """``exposure_line``'s input for a host: whether it has a public address, the ports a port scan saw open on its public addresses, and whether
     its web service answered (httpx), or None for a host with no public address."""
+    from startScan.models import open_services
     public = _public_ips(sub)
     if not public:
         return None
-    ports = sorted({p.number for ip in public for p in ip.ports.all() if p.number and (p.state or 'open') == 'open'})
+    ports = sorted({p.number for ip in public for p in open_services(ip) if p.number})
     return {'public': True, 'open_ports': ports, 'web': bool(getattr(sub, 'http_status', 0))}
 
 

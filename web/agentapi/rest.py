@@ -24,6 +24,8 @@ from agentapi import inventory
 from agentapi import sentinel_broker as sentinels
 from agentapi import sentinel_dispatch
 from agentapi import sentinel_stream
+from agentapi import ai_effectiveness
+from agentapi import service_inventory
 from agentapi import services as svc
 from agentapi import suppliers
 from agentapi import system_status
@@ -361,6 +363,10 @@ ROUTES = [
      lambda r, c, slug, host, **k: inventory.get_inventory(c, slug, host=host, params=r.GET)),
     ('GET', r'projects/(?P<slug>[-\w]+)/search', 'Search hosts: words, tech: (which hosts run a product, from every source and under any of its names, a platform through what runs on it; @unknown, @known or a release after @: tech:php@unknown, tech:wordpress@7.1), port:, product:, service:, os:, cve:, ip: (CIDR), host:, vuln:, sev:, auth:, sensitive:, secret:, zombie:, country:, java: (java:17, java:17.0.9, java:8u392, a vendor or a source; any and unknown are tech:java and tech:java@unknown), component:, runtime: and vsource: (what the version sources of the host state: component:grafana, runtime:python@3.8, vsource:prometheus-metrics), comma for OR within one filter (port:80,443), -negation; sorted by score (sort=name); heat=fire|smoke|ice|clean|unscanned narrows the page, facets.heat always counts every value; facets=port,product,tech,os,country (facet_size=10) adds the same whole-match counts for those; names=a.example,b.example (or acme/a.example in _all) keeps only those hosts, by exact name, at most 200; archived hosts are left out unless archived=1 (include them) or archived=only (the archived hosts alone)',
      lambda r, c, slug, **k: svc.search_hosts(c, slug, r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/services', 'Service inventory: how much of what the project exposes is identified and versioned (cveFeed.service_records). coverage: services (distinct address, port and transport), identified, with_version, version_range, hidden_by_service, version_not_read_yet, edge_only, not_identified, and the same per product. results: each service with its outcome (version, range, hidden, pending, edge, unidentified), product, version or range, vendor, CPE, who read it and when, the reason its version is not known and the next check. Filter with outcome and q; page_size 0 answers the measure alone. Shared for up to 5 minutes.',
+     lambda r, c, slug, **k: service_inventory.service_inventory(c, slug, r.GET)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/ai/effectiveness', 'What the AI work of the project came to, for the last 1, 7 and 30 days (cveFeed.ai_outcomes): calls and list price by stage, open findings proven and ruled out (each counted once), calls and cost per decision, versions learned, how often a host review was asked twice and why; and needs_a_fact, what the open findings still wait for. Shared for up to 5 minutes.',
+     lambda r, c, slug, **k: ai_effectiveness.effectiveness(c, slug)),
     ('GET', r'projects/(?P<slug>[-\w]+)/hosts/export', 'Download every discovered host of the project as a file to hand to a penetration testing company, streamed with no row cap: ?format=csv|txt|cvengine (default csv: host, IP addresses, open TCP and UDP ports, services, web URLs, project, organization, target, first and last seen; no findings, notes or owners. txt: every host name then every IP address, unique and sorted, for nmap -iL; cvengine: a .txt file in the Add targets paste format of another cvENGINE, ##Organization, #Project, each target as stored with its = mark, the -domain exclusions of the organization and the discovered hosts as =host lines, or a ZIP of numbered parts that each import on their own when it is over the import limits, with X-Export-Parts and X-Export-Split saying so), ?scope=external|all (default external: leaves out hosts and addresses that are internal or private), ?archived=0|1 (default 0). Hosts the organization removed and excluded are never listed. The answer carries X-Export-Hosts (the number of hosts) and is written to the audit log',
      lambda r, c, slug, **k: host_export.response(c, r.GET, slug=slug)),
     ('GET', r'orgs/(?P<org>[-\w]+)/hosts/export', 'The same download for every project of the organization that you can access (never a project you cannot see), with the Project and Organization columns telling them apart; ?format, ?scope and ?archived as for projects/{slug}/hosts/export',
@@ -504,7 +510,9 @@ ROUTES = [
      lambda r, c, slug, host, **k: svc.get_situation(c, slug, host)),
     ('GET', r'projects/(?P<slug>[-\w]+)/vulnerabilities', 'Scanner findings (severity, open filters)',
      lambda r, c, slug, **k: svc.list_vulnerabilities(c, slug, r.GET)),
-    ('GET', r'projects/(?P<slug>[-\w]+)/matches', 'CVE-on-host matches (status, verdict, host filters)',
+    ('GET', r'projects/(?P<slug>[-\w]+)/cves/(?P<cve_id>CVE-[0-9]{4}-[0-9]+|CVE-[A-Za-z0-9-]+)/path', 'One CVE from its publication to a decision on every host that runs '
+     'its product: proven, ruled out (and why) or undecided (and the exact missing fact)', lambda r, c, slug, cve_id, **k: svc.get_cve_path(c, slug, cve_id)),
+    ('GET', r'projects/(?P<slug>[-\w]+)/matches', 'CVE-on-host matches, proven first (status, verdict, host, proof=proven|might_be_affected|ruled_out filters)',
      lambda r, c, slug, **k: svc.list_matches(c, slug, r.GET)),
     ('POST', r'projects/(?P<slug>[-\w]+)/matches/(?P<match_id>\d+)/validate',
      'Queue the owned match for bounded template checks and AI review',
@@ -668,7 +676,7 @@ ROUTES = [
      lambda r, c, **k: reviewer_api.config(r, c)),
     ('GET', r'reviewer/findings/next', 'AI reviewer token only: up to ?limit= (at most 25) review packets of open findings not yet reviewed in their current state, each leased for 15 minutes: {packets: [{ref, review_key, kind, trusted: {...}, untrusted: {...}}]}',
      lambda r, c, **k: reviewer_api.next_findings(r, c)),
-    ('POST', r'reviewer/findings/(?P<ref>t\d{1,12})/verdict', 'AI reviewer token only: one verdict {review_key, verdict, confidence, reason_code, note, model, usage: {input_tokens, output_tokens}}; answers {outcome: closed|recorded|disputed|held, reason, review_id}, 409 when the finding or its host changed since the packet or it already has a verdict, 429 at the daily cap, 413 over 4 KB; the same report again answers the same and adds no row',
+    ('POST', r'reviewer/findings/(?P<ref>t\d{1,12})/verdict', 'AI reviewer token only: one verdict {review_key, verdict, confidence, reason_code, note, whole_note (the note before it was cut), model, usage: {input_tokens, output_tokens}}; answers {outcome: closed|recorded|disputed|held, reason, review_id}, 409 when the finding or its host changed since the packet or it already has a verdict, 429 at the daily cap, 413 over 4 KB; the same report again answers the same and adds no row',
      lambda r, c, ref, **k: reviewer_api.verdict(r, c, ref, _body(r))),
     ('POST', r'reviewer/findings/(?P<ref>t\d{1,12})/refusal', 'AI reviewer token only: the model gave no usable answer for one finding {review_key, category, model} (refused, empty, cut off twice, outside the schema); recorded with no verdict, counted against the daily cap, and the finding is not handed out again until its host changes or 24 hours pass; answers {outcome: refused, reason, review_id}, 409 when the finding or its host changed since the packet',
      lambda r, c, ref, **k: reviewer_api.refusal(r, c, ref, _body(r) if len(r.body or b'') <= reviewer_api.MAX_REFUSAL_BODY else None)),
@@ -690,9 +698,9 @@ ROUTES = [
     ('DELETE', r'sentinel', 'Unregister this token\'s Sentinel and hand its tasks back', lambda r, c, **k: sentinels.unregister(c)),
     ('POST', r'sentinel/heartbeat', 'Say the Sentinel is alive; extends the leases of its running tasks (same call as agent/heartbeat). Optional {running: [task ids]}: its own tasks accepted over 120 seconds ago and not listed are ended as expired',
      lambda r, c, **k: sentinels.heartbeat(c, _body(r))),
-    ('GET', r'sentinel/secret-rules/bundle', 'Sentinel token only: the instance\'s custom secret rules as Kingfisher YAML (application/yaml, ETag = the sha256 in quotes, If-None-Match answers 304; 404 when there are none)',
+    ('GET', r'sentinel/secret-rules/bundle', 'Sentinel token only: the built-in and the instance\'s custom secret rules as Kingfisher YAML (application/yaml, ETag = the sha256 in quotes, If-None-Match answers 304; 404 when there are none)',
      lambda r, c, **k: secrets_api.rules_bundle_response(c, r.headers.get('If-None-Match'))),
-    ('GET', r'secrets/rules', 'App Admin: the secrets scan\'s custom rules and skip lists {rules_yaml, rule_ids, skip_words, skip_regex, bundle_sha256, updated_at}',
+    ('GET', r'secrets/rules', 'App Admin: the secrets scan\'s custom rules and skip lists {rules_yaml, rule_ids, builtin_rule_ids, skip_words, skip_regex, bundle_sha256, updated_at}',
      lambda r, c, **k: secrets_api.secret_rules(c)),
     ('PUT', r'secrets/rules', 'App Admin: change {rules_yaml, skip_words, skip_regex} (each optional). Rules may have only name, id (custom.*), pattern, min_entropy, confidence, keywords, examples: never a validation. Audited',
      lambda r, c, **k: secrets_api.set_secret_rules(c, _body(r))),

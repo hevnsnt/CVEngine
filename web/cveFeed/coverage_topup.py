@@ -136,7 +136,8 @@ def host_coverage_due(project, at, limit=1, need_count=True):
     # six correlated checks below ran once per host per scan, every minute for every project
     # Internal inventory has its own Sentinel-only scan cadence. A host assessment
     # here would try the external pipeline and cannot repair missing internal stages.
-    rows = (Subdomain.objects.filter(latest_scan_q()).filter(target_domain__project=project)
+    refused = [] if need_count else list(_refused_lately(project, at))  # they are counted as a backlog, but never hold the front of the queue
+    rows = (Subdomain.objects.filter(latest_scan_q()).filter(target_domain__project=project).exclude(pk__in=refused)
             .exclude(scan_history__tasks__contains=[INTERNAL_PIPELINE_TASK])
             .exclude(target_domain__discovery_mode=Domain.DISCOVERY_MANUAL)  # manual only: no automatic assessment, so it is no backlog either
             .annotate(covered=Exists(completed), recent_attempt=Exists(attempts), active_scan=Exists(active),
@@ -162,6 +163,55 @@ def top_up(now=None, only_sentinel_projects=False):
     from agentapi import sentinel_broker
     with sentinel_broker.memoised_rights():  # the Sentinels' rights and slots are worked out once for the whole sweep, not once per project and per call
         return _top_up(now, only_sentinel_projects)
+
+
+REFUSED_SECONDS = 3600  # a host a gate refused (excluded, outside the program's scope, manual only) is asked about again after this long
+REFUSED_ROUNDS = 8      # how often one pass asks for more hosts because the ones it was given were refused; each round asks for more than the last
+_NOT_REFUSED = ('already queued', 'broker enqueue failed', 'a batch holds')  # why ``enqueue_batch`` leaves out a host that no gate refused
+
+
+def _refused_key(project):
+    return f'cve:topup:refused:{project.pk}'
+
+
+def _refused_lately(project, now):
+    """``{Subdomain id: until}`` of the hosts a gate refused lately. A refused host never gets an assessment, so without this it stayed the first of the due
+    hosts for ever, and enough of them took every free place."""
+    try:
+        return {pk: until for pk, until in (cache.get(_refused_key(project)) or {}).items() if until > now}
+    except Exception:  # noqa: BLE001 - without the cache they are asked about again at once
+        return {}
+
+
+def _queue_due(project, now, places, size, due, source):
+    """Queue up to ``places`` runs of ``size`` hosts from ``due(limit)``, which leaves out the hosts refused lately. The place of a refused host goes to the
+    next one in the same pass. Returns ``(hosts queued, runs queued)``."""
+    from cveFeed.host_assessment import batches, enqueue_batch
+    hosts = runs = refused = 0
+    for _round in range(REFUSED_ROUNDS):
+        turned_down = {}
+        for group in batches(due((places - runs) * size + 2 * refused), size):  # hosts of one target are one run: the Sentinel gets many targets per task
+            if runs >= places:
+                break
+            try:
+                jobs, skipped = enqueue_batch(project, group, source=source)
+            except (ValueError, RuntimeError) as exc:
+                logger.info('could not queue the due hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
+                continue
+            if skipped:
+                logger.info('project %s: the due hosts %s were not queued', project.pk, [sub.pk for sub, _why in skipped])
+            turned_down.update({sub.pk: now + timedelta(seconds=REFUSED_SECONDS) for sub, why in skipped if not why.startswith(_NOT_REFUSED)})
+            if jobs:
+                hosts, runs = hosts + len(jobs), runs + 1
+        if turned_down:
+            refused += len(turned_down)
+            try:
+                cache.set(_refused_key(project), {**_refused_lately(project, now), **turned_down}, REFUSED_SECONDS)
+            except Exception:  # noqa: BLE001 - not remembered, so the same hosts would only be refused again
+                break
+        if not turned_down or runs >= places:
+            break
+    return hosts, runs
 
 
 CURSOR_KEY = 'cvengine:topup:cursor'  # the last project a sweep looked at: the next sweep carries on after it
@@ -193,7 +243,7 @@ def _remember_cursor(pk):
 
 def _top_up(now, only_sentinel_projects):
     from cveFeed.conductor import bounty_blocked_projects
-    from cveFeed.host_assessment import active_slots, batch_size_for, batches, caps, enqueue_batch
+    from cveFeed.host_assessment import active_slots, batch_size_for, caps, held
     from cveFeed.scan_control import pause_requested
     from cveFeed import unresolved_archive
     from startScan.models import Subdomain
@@ -222,120 +272,163 @@ def _top_up(now, only_sentinel_projects):
         last = project.pk
         if only_sentinel_projects and not sentinel_broker.project_slots(project):
             continue
+        if held(project):  # no Sentinel took its last DNS lookup: its hosts stay due and are tried again after a rest
+            continue
         result['projects_checked'] += 1
         free = min(caps(project)[1] - active_slots(project), budget)  # runs this project may start
         if free <= 0:
             continue
         size = batch_size_for(project)
-        _, due_ids = host_coverage_due(project, now, limit=free * size, need_count=False)  # up to ``size`` hosts for each run
-        if not due_ids:
-            continue
-        subs = {s.pk: s for s in Subdomain.objects.filter(pk__in=due_ids).select_related('target_domain')}
-        for group in batches([subs[i] for i in due_ids if i in subs], size):  # hosts of one target are one run: the Sentinel gets many targets per task
-            if budget <= 0 or free <= 0:
-                break
-            try:
-                jobs, skipped = enqueue_batch(project, group, source='topup')
-            except (ValueError, RuntimeError) as exc:
-                logger.info('coverage top-up could not queue hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
-                continue
-            for sub, why in skipped:
-                logger.info('coverage top-up could not queue host %s of project %s: %s', sub.pk, project.pk, why)
-            if jobs:
-                result['hosts_queued'] += len(jobs)
-                result['batches_queued'] += 1
-                budget -= 1
-                free -= 1
+
+        def due(limit, project=project):
+            _, ids = host_coverage_due(project, now, limit=limit, need_count=False)
+            subs = Subdomain.objects.select_related('target_domain').in_bulk(ids) if ids else {}
+            return [subs[i] for i in ids if i in subs]
+        hosts, runs = _queue_due(project, now, free, size, due, 'topup')
+        result['hosts_queued'] += hosts
+        result['batches_queued'] += runs
+        budget -= runs
     if last is not None:
         _remember_cursor(last)
     if result['hosts_queued']:
         from cveFeed import activity
-        runs = f" in {result['batches_queued']} run{'s' if result['batches_queued'] != 1 else ''}" if result['batches_queued'] != result['hosts_queued'] else ''
-        activity.log('discovery', f"Coverage top-up queued {result['hosts_queued']} host assessment"
-                     f"{'s' if result['hosts_queued'] != 1 else ''}{runs} across {result['projects_checked']} project"
-                     f"{'s' if result['projects_checked'] != 1 else ''}", status='done',
-                     hosts_queued=result['hosts_queued'])
+        activity.rollup('discovery', 'top-up', {'hosts': result['hosts_queued']},
+                        lambda t: f"Coverage top-up queued {t['hosts']:,} host assessment{'s' if t['hosts'] != 1 else ''} in the last hour: their first pass was not complete")
     return result
 
 
-REFRESH_GAP_DEFAULT_HOURS = 6  # a host is not assessed again by the refresh until this long after its last assessment started
-REFRESH_PER_RUN = 20           # most assessments one refresh pass queues across all projects
+REFRESH_GAP_DEFAULT_HOURS = 24  # the least time between two automatic assessments of a host; never less, whatever is saved (``tunables``: ``floor``)
+REFRESH_PER_RUN = 20            # most assessments one refresh pass queues across all projects
+DUE_PAGE = 200                  # hosts whose checks are read in one go (``check_coverage.load``)
+DUE_LOOK = 2000                 # rested hosts one pass looks at per project; the next pass goes on after them
+LOOKED_SECONDS = 3600           # a rested host with nothing due is looked at again after this long
+
+# The checks an assessment runs, by their id in ``cveFeed.check_coverage``: one of them past its window is what makes a host due. The slow background sweeps
+# (full port, UDP, TLS audit, OpenVAS, deep nuclei) and the per-target checks have their own schedule and are no reason to assess a host.
+ASSESSED_CHECKS = frozenset(('nmap', 'rdp-screenshot', 'ssh-inspection', 'java-runtime', 'version-sources', 'db-exposure', 'nuclei-tech', 'nuclei-netdetect', 'nuclei',
+                             'waf', 'web-routes', 'secrets-scan', 'version-probes', 'wp-detect', 'wpscan', 'node2shell', 'cve-correlation'))
 
 
 def refresh_gap():
-    """How long a host rests between refresh assessments (what an App Admin saved on Settings, configMaxxing, else
-    ``CVENGINE_SENTINEL_REFRESH_GAP_HOURS``, default 6; ``0`` turns the refresh off). Read on every pass (``cveFeed.tunables``)."""
+    """How long a host rests between two automatic assessments (what an App Admin saved on Settings, configMaxxing, else
+    ``CVENGINE_SENTINEL_REFRESH_GAP_HOURS``, default 24 and never less; ``0`` turns repeat assessments off). Read on every pass (``cveFeed.tunables``)."""
     from cveFeed import tunables
     hours = float(tunables.value('sentinel_refresh_gap_hours', REFRESH_GAP_DEFAULT_HOURS))
-    return None if hours <= 0 else timedelta(hours=hours)
+    return None if hours <= 0 else timedelta(hours=max(24.0, hours))
 
 
-def stalest_hosts(project, now, limit, gap):
-    """Up to ``limit`` ``Subdomain`` rows of ``project``'s current inventory whose last host assessment started longest ago (never assessed first),
-    leaving out a host assessed inside ``gap``. One row per host name. This is for hosts that already have their first-pass coverage: the ones that
-    miss it are ``host_coverage_due``'s.
+def rested_hosts(project, now, gap):
+    """``[(last assessment or None, Subdomain id, host name)]`` of ``project``'s current inventory, one per host name, never assessed first and then the longest ago:
+    the hosts not assessed inside ``gap``. Hosts that are archived, or that were found to have no address lately, are left out.
 
-    Four plain reads joined here, not one query. The single query (a correlated "last assessment of this host name" sub-select, a ``Lower(name)`` anti-join
-    for archived hosts and a sort on the sub-select) took 129 seconds for a project of 12,700 host rows on the VPS, because ``HostAssessment`` has no
-    index on the host and every outer row scanned the project's assessments again. The CVE-feed lane ran it for every project every minute and could do
-    nothing else while it ran (11/10). Each read below takes well under a second."""
-    from django.db.models import Max
+    Plain reads joined here, not one query. The single query (a correlated "last assessment of this host name" sub-select, a ``Lower(name)`` anti-join
+    for archived hosts and a sort on the sub-select) took 129 seconds for a project of 12,700 host rows on the VPS, because every outer row scanned the
+    project's assessments again. The CVE-feed lane ran it for every project every minute and could do nothing else while it ran (11/10)."""
+    from django.db.models import Max, Q
 
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import HostAssessment, HostState
+    from cveFeed.unresolved_archive import COUNTS_FOR
     from startScan.models import Subdomain
     from targetApp.models import Domain
 
-    memo = f'stale:{int(gap.total_seconds())}'  # one answer per gap: a shorter gap finds hosts a longer one leaves out
-    if _idle_known(memo, project):  # no host was stale a moment ago, the inventory is as it was, and finding that out was slow (it reads the whole inventory): the same answer
-        return []
-    started = _monotonic()
-    current = list(Subdomain.objects.filter(latest_scan_q(), target_domain__project=project)
-                   .exclude(target_domain__discovery_mode=Domain.DISCOVERY_MANUAL)  # manual only: never assessed on its own (host_assessment._admit refuses it too)
-                   .values_list('id', 'name'))
+    current = (Subdomain.objects.filter(latest_scan_q(), target_domain__project=project)
+               .exclude(target_domain__discovery_mode=Domain.DISCOVERY_MANUAL)  # manual only: never assessed on its own (host_assessment._admit refuses it too)
+               .order_by('id').values_list('id', 'name'))
     last = dict(HostAssessment._base_manager.filter(project=project).order_by().values('host').annotate(at=Max('created_at')).values_list('host', 'at'))
-    # An archived host is never assessed (host_assessment._admit refuses it), so it never gets a newer assessment and stays the stalest host for ever: left in,
-    # a few hundred of them filled the whole candidate window, every pass queued nothing and logged a line per host, and the Sentinels idled while real hosts
-    # waited (the owner's VPS, 2026-11-09).
-    archived = set(HostState.objects.filter(project=project, archived_at__isnull=False).values_list('host', flat=True))
-    cutoff = now - gap
-    epoch = now.min.replace(tzinfo=now.tzinfo) if now.tzinfo else now.min
-    candidates = []
+    # An archived host is never assessed (host_assessment._admit refuses it), so it never gets a newer assessment and would stay the stalest for ever.
+    out_of_it = set(HostState.objects.filter(project=project).filter(Q(archived_at__isnull=False) | Q(unresolved_checks__gte=1, unresolved_last_at__gte=now - COUNTS_FOR))
+                    .values_list('host', flat=True))
+    cutoff, epoch = now - gap, now.min.replace(tzinfo=now.tzinfo) if now.tzinfo else now.min
+    seen, rows = set(), []
     for pk, name in current:
         lowered = name.lower()
-        if lowered in archived:
-            continue
-        at = last.get(lowered)
-        if at is None or at < cutoff:
-            candidates.append((at is not None, at or epoch, pk, lowered))  # never assessed first, then the longest ago, then by id
-    candidates.sort()
-    chosen = candidates[:limit * 4]
-    rows = Subdomain.objects.select_related('target_domain').in_bulk([c[2] for c in chosen])
-    seen, out = set(), []
-    for _flag, _at, pk, lowered in chosen:
-        if lowered in seen or pk not in rows:
+        if lowered in out_of_it or lowered in seen:
             continue
         seen.add(lowered)
-        row = rows[pk]
-        row.lowered = lowered
-        out.append(row)
-        if len(out) >= limit:
-            break
-    if not out:
-        _idle_remember(memo, project, _monotonic() - started)
+        at = last.get(lowered)
+        if at is None or at < cutoff:
+            rows.append((at is not None, at or epoch, pk, lowered))
+    rows.sort()
+    return [(at if assessed else None, pk, lowered) for assessed, at, pk, lowered in rows]
+
+
+def _changed_since(project, hosts, now):
+    """The hosts of ``{name: last assessment or None}`` whose evidence changed after that assessment (``cveFeed.changes``: the kinds a re-test reacts to). One indexed
+    query, of the changes since the oldest of them, at most 30 days back."""
+    from cveFeed.models import AssetChange
+    from cveFeed.retest import TRIGGER_KINDS
+    known = {name: at for name, at in hosts.items() if at is not None}
+    if not known:
+        return set()
+    since = max(min(known.values()), now - timedelta(days=30))
+    rows = AssetChange.objects.filter(project=project, host__in=list(known), detected_at__gt=since, kind__in=TRIGGER_KINDS).values_list('host', 'detected_at')
+    return {host.lower() for host, at in rows if host.lower() in known and at > known[host.lower()]}
+
+
+def why_due(project, rows, now):
+    """``{Subdomain id: why}`` for the hosts of ``rows`` (``rested_hosts``) that have a reason to be assessed: a check an assessment runs is past its ledger window, never
+    ran or failed last time (``check_coverage``, the same account the host page shows), or the host's evidence changed since its last assessment."""
+    from cveFeed import check_coverage
+    from startScan.models import Subdomain
+    changed = _changed_since(project, {name: at for at, _pk, name in rows}, now)
+    subs = list(Subdomain.objects.filter(pk__in=[pk for _at, pk, _name in rows]).select_related('target_domain', 'scan_history')
+                .prefetch_related('ip_addresses__ports', 'technologies'))
+    evidence = check_coverage.load([(sub, (), project.pk) for sub in subs], now=now)
+    out = {}
+    for sub in subs:
+        if sub.name.lower() in changed:
+            out[sub.pk] = 'its evidence changed'
+            continue
+        checks = check_coverage.coverage(evidence.facts[sub.pk], evidence)['checks']
+        due = next((c['label'] for c in checks if c['id'] in ASSESSED_CHECKS and c['state'] == 'due'
+                    and not check_coverage.waits_for_update(c['id'], project.pk, evidence)), None)  # an assessment can not end that wait
+        if due:
+            out[sub.pk] = f'{due} is due'
     return out
 
 
-def refresh_for_sentinels(now=None):
-    """Keep the Sentinels busy when no host is missing first-pass coverage. Every host assessment sends its stages to a Sentinel first, so a
-    Sentinel works only while assessments are in flight, and once every host has its first pass nothing creates one: it would sit idle. For each
-    project a live Sentinel covers, this fills the project's Sentinel-scaled assessment cap (``host_assessment.caps``) with the hosts assessed
-    longest ago, none inside ``refresh_gap()``. The stages go to a Sentinel and fall back to this server only when it cannot take them. The usual
-    gates apply in ``host_assessment.enqueue`` (exclusions, archived hosts, bug bounty scope and its confirmation, internal hosts). Returns a
-    summary; never raises for one project."""
+def due_hosts(project, now, limit, gap):
+    """Up to ``limit`` ``Subdomain`` rows of ``project`` to assess again: rested for ``gap`` and with a reason (``why_due``). An empty answer is normal: a Sentinel with
+    nothing to do is idle, and that is fine."""
+    memo = f'due-again:{int(gap.total_seconds())}'
+    if limit <= 0 or _idle_known(memo, project):  # nothing was due a moment ago, the inventory is as it was, and finding that out was slow: the same answer
+        return []
+    started = _monotonic()
+    from startScan.models import Subdomain
+    looked_key = f'cve:topup:looked:{project.pk}'  # hosts that had nothing due when they were looked at: not worked out again every minute
+    try:
+        looked = {pk: until for pk, until in (cache.get(looked_key) or {}).items() if until > now}
+    except Exception:  # noqa: BLE001
+        looked = {}
+    refused = _refused_lately(project, now)
+    rows = [row for row in rested_hosts(project, now, gap) if row[1] not in looked and row[1] not in refused][:DUE_LOOK]
+    chosen = []
+    for start in range(0, len(rows), DUE_PAGE):
+        page = rows[start:start + DUE_PAGE]
+        why = why_due(project, page, now)
+        looked.update({pk: now + timedelta(seconds=LOOKED_SECONDS) for _at, pk, _name in page if pk not in why})
+        chosen += [pk for _at, pk, _name in page if pk in why]
+        if len(chosen) >= limit:
+            break
+    try:
+        cache.set(looked_key, looked, LOOKED_SECONDS)
+    except Exception:  # noqa: BLE001 - without the cache the next pass works it out again
+        pass
+    if not chosen:
+        _idle_remember(memo, project, _monotonic() - started)
+        return []
+    found = Subdomain.objects.select_related('target_domain').in_bulk(chosen[:limit])
+    return [found[pk] for pk in chosen[:limit] if pk in found]
+
+
+def assess_due(now=None):
+    """Assess again the hosts that are due (``due_hosts``), oldest first, for each project a live Sentinel covers and up to its assessment cap (``host_assessment.caps``).
+    It never makes work to keep a Sentinel busy. The usual gates apply in ``host_assessment.enqueue`` (exclusions, archived hosts, bug bounty scope and its
+    confirmation, internal hosts), and the run itself does only the stages that are due. Returns a summary; never raises for one project."""
     from agentapi import sentinel_broker
     from cveFeed.conductor import bounty_blocked_projects
-    from cveFeed.host_assessment import active_slots, batch_size_for, batches, caps, enqueue_batch
+    from cveFeed.host_assessment import active_slots, batch_size_for, caps, held
     from cveFeed.scan_control import pause_requested
 
     now = now or timezone.now()
@@ -355,39 +448,25 @@ def refresh_for_sentinels(now=None):
     for project in _projects(bounty_blocked_projects()):
         if budget <= 0:
             break
-        if not sentinel_broker.project_slots(project):
+        if not sentinel_broker.project_slots(project) or held(project):
             continue
         free = min(caps(project)[1] - active_slots(project), budget)
         if free <= 0:
             continue
-        size = batch_size_for(project)
-        cand = stalest_hosts(project, now, free * size, gap)
-        for group in batches(cand, size):
-            if budget <= 0 or free <= 0:
-                break
-            try:
-                jobs, skipped = enqueue_batch(project, group, source='refresh')
-            except (ValueError, RuntimeError) as exc:
-                logger.info('refresh could not queue hosts %s of project %s: %s', [g.pk for g in group], project.pk, exc)
-                continue
-            for sub, why in skipped:
-                logger.info('refresh could not queue host %s of project %s: %s', sub.pk, project.pk, why)
-            if jobs:
-                out['refreshed'] += len(jobs)
-                budget -= 1
-                free -= 1
+        hosts, runs = _queue_due(project, now, free, batch_size_for(project), lambda limit, project=project: due_hosts(project, now, limit, gap), 'refresh')
+        out['refreshed'] += hosts
+        budget -= runs
     if out['refreshed']:
         from cveFeed import activity
-        activity.log('discovery', f"Refresh queued {out['refreshed']} host assessment{'s' if out['refreshed'] != 1 else ''} so the Sentinels keep working",
-                     status='done', hosts_queued=out['refreshed'])
+        activity.rollup('discovery', 'due-hosts', {'hosts': out['refreshed']},
+                        lambda t: f"Queued {t['hosts']:,} host assessment{'s' if t['hosts'] != 1 else ''} in the last hour: a check of each was due again")
     return out
 
 
 def feed_sentinels(now=None):
-    """Once a minute, keep the Sentinels working: first the hosts missing a first pass (``top_up`` over the projects they cover, with the
-    Sentinel-scaled caps), then, with the pool still short of those caps, the stalest hosts again (``refresh_for_sentinels``). A Sentinel that
-    works through its tasks has the next ones already waiting, and one that has run out of new hosts is given old ones to re-check, instead of
-    idling. Does nothing without a live Sentinel."""
+    """Once a minute, hand the Sentinels the work that is due: first the hosts missing a first pass (``top_up`` over the projects they cover, with the
+    Sentinel-scaled caps), then, with the pool still short of those caps, the hosts with a check past its window (``assess_due``). A Sentinel that
+    works through its tasks has the next ones already waiting; one that has run out of due work is idle. Does nothing without a live Sentinel."""
     from agentapi import sentinel_broker
     with sentinel_broker.memoised_rights():  # top_up joins this block, so the rights built for the slot count are the ones it reuses
         slots = sentinel_broker.total_slots()
@@ -398,7 +477,7 @@ def feed_sentinels(now=None):
         if waiting >= wanted:
             return {'skipped': 'queue is deep enough', 'slots': slots, 'waiting': waiting}
         out = {**top_up(now, only_sentinel_projects=True), 'slots': slots, 'waiting': waiting, 'wanted': wanted}
-        out['refresh'] = refresh_for_sentinels(now)
+        out['refresh'] = assess_due(now)
         return out
 
 

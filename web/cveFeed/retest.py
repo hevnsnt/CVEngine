@@ -62,6 +62,53 @@ def scanner_wait_max_age():
     return timedelta(hours=_env_int('CVENGINE_SCANNER_REQUEUE_MAX_HOURS', DEFAULT_SCANNER_WAIT_MAX_HOURS))
 
 
+MAX_WAIT_STEP = timedelta(hours=4)
+
+READ_AGAIN = 'read-again'  # DeferredRetest.signature of a host that changed inside the 24 hours of its last read: read when they are over (``queue_read_again``)
+READ_AGAIN_MARGIN = timedelta(minutes=10)
+WITHOUT_CHANGE = ('scanner-wait', READ_AGAIN)  # signatures of hosts that did not change: their run does only what is still due (``scanner_wait.SIGNATURE``)
+
+
+def queue_read_again(scan):
+    """Queue the hosts of ``scan`` with a check that is due because the host changed, and that was last read inside 24 hours, for the time those hours are over:
+    the once-a-day guard answered the re-test with a read from before the change (``ledger.reads``). Without this they would wait for their next daily
+    assessment, up to a day longer. Returns how many were queued; never raises."""
+    from agentapi import once_a_day
+    from cveFeed import ledger
+    from cveFeed.models import DeferredRetest, ServiceRun
+    from startScan.models import Subdomain
+    now = timezone.now()
+    try:
+        rows = list(ServiceRun.objects.filter(project_id=scan.domain.project_id, status=ledger.DUE, service__in=ledger.GUARDED, finished_at__gt=now - once_a_day.WINDOW)
+                    .values_list('asset', 'finished_at')[:20000])
+        if not rows:
+            return 0
+        read = {}
+        for asset, at in rows:
+            for name in {once_a_day.host_in(asset.split('|', 1)[0]), *(once_a_day.host_in(part) for part in asset.split('|')[2:])}:
+                read[name] = max(at, read.get(name, at))
+        due = {}
+        for name, address in Subdomain.objects.filter(scan_history=scan).values_list('name', 'ip_addresses__address'):
+            at = max((read[n] for n in (name.lower(), (address or '').lower()) if n in read), default=None)
+            if at is not None:
+                due[name.lower()] = max(at, due.get(name.lower(), at))
+        DeferredRetest.objects.bulk_create([DeferredRetest(project_id=scan.domain.project_id, domain=scan.domain, scan=scan, host=host, signature=READ_AGAIN,
+                                                           next_attempt_at=at + once_a_day.WINDOW + READ_AGAIN_MARGIN) for host, at in due.items()], ignore_conflicts=True)
+        return len(due)
+    except Exception:  # noqa: BLE001 - the ledger still says due: the daily assessment reads them
+        logger.exception('could not queue the changed hosts of scan %s to be read again', scan.pk)
+        return 0
+
+
+def next_wait(rows, now=None):
+    """When hosts whose scanner was missing again are tried next: after half the time they have waited so far (at least ``scanner_wait.delay()``, at most
+    ``MAX_WAIT_STEP``), so a long outage costs a few tries, not one every ten minutes."""
+    from cveFeed import scanner_wait
+    now = now or timezone.now()
+    oldest = min((row.created_at for row in rows), default=now)
+    return now + max(scanner_wait.delay(), min(MAX_WAIT_STEP, (now - oldest) / 2))
+
+
 def _worth_it(row):
     """Whether one change row is a reason to test again."""
     before, after = row['before'] or {}, row['after'] or {}
@@ -176,7 +223,8 @@ def dispatch_deferred_retests(limit=None):
         if not chosen:
             return {'queued': 0}
         first = chosen[0]
-        batch = list(due.select_for_update(skip_locked=True).filter(domain_id=first.domain_id, scan_id=first.scan_id)
+        waited = models.Q(signature__in=WITHOUT_CHANGE)  # hosts that changed and hosts that only waited never share a run: only the first are forced
+        batch = list(due.select_for_update(skip_locked=True).filter(waited if first.signature in WITHOUT_CHANGE else ~waited, domain_id=first.domain_id, scan_id=first.scan_id)
                      .annotate(heat=heat).order_by('-heat', 'created_at', 'id')[:min(limit or max_hosts(), max_hosts())])
         ids, names = [r.id for r in batch], [r.host for r in batch]
         # Commit this claim before publishing: a fast worker must be able to see it.

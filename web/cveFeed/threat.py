@@ -286,7 +286,7 @@ REASON_PATCHED = "the host's distribution has patched it"
 REASON_VERSION_UNKNOWN = "the CVE publishes no affected version range: kept for review"
 REASON_JAVA_UNKNOWN = "the Java runtime's version could not be read from outside: kept for review"
 REASON_RUNTIME_UNKNOWN = "the language runtime's version could not be read from outside: kept for review"
-REASON_RANGE_READ = "only a range of the appliance's builds could be read from outside: kept for review"
+REASON_RANGE_READ = "only a range of releases could be read from outside: kept for review"
 REASON_BUNDLED = "the bundled component's version is only inferred from the product release: kept for review"
 REASON_WINDOWS_PATCH = "the Windows release is known, but its patch level cannot be read from outside: kept for review"
 REASON_PATCH_LEVEL = ("on the KEV or with a public exploit, and the product and its line are read from outside, but its patch level cannot be: "
@@ -330,12 +330,14 @@ def heat_reason(match, heat=None, person=True):
     if match_policy.patch_level_unknown(match) and heat_policy() != LEGACY_POLICY and is_hot(cve.kev, cve.exploit_db) and heat != ICE:
         return REASON_PRODUCT_UNVERSIONED if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG) else REASON_PATCH_LEVEL
     if match_policy.version_unknown(match):
+        if match_policy.evidence_flag(match.evidence, 'version_hidden'):
+            return match_policy.REASON_VERSION_HIDDEN  # cveFeed.last_versions
         if match_policy.evidence_flag(match.evidence, 'java_unknown'):
             return REASON_JAVA_UNKNOWN
         if match_policy.evidence_flag(match.evidence, match_policy.UNVERSIONED_FLAG):
             return REASON_PRODUCT_UNVERSIONED_COLD
         if match_policy.evidence_flag(match.evidence, 'range_read'):
-            return REASON_RANGE_READ  # an edge appliance's build read only as a range (cveFeed.edge_builds)
+            return REASON_RANGE_READ  # a version read only as a range (cveFeed.version_spans, cveFeed.edge_builds)
         if match_policy.evidence_flag(match.evidence, 'windows_patch_unknown'):
             return REASON_WINDOWS_PATCH  # a Windows release with no update revision (cveFeed.windows_builds)
         if match_policy.evidence_flag(match.evidence, 'bundled_inferred'):
@@ -345,7 +347,8 @@ def heat_reason(match, heat=None, person=True):
         return REASON_REPORTED_ONLY
     capped_why = triage_cap_reason(match, heat)
     if heat_policy() != LEGACY_POLICY and heat == FIRE and reproduced(match) and not is_hot(cve.kev, cve.exploit_db):
-        return f"{REASON_REPRODUCED} ({match_policy.proof_of(match) or 'a check hit'})"
+        said = match_policy.proof_of(match)
+        return f"not on the KEV; {said}" if said == match_policy.CHECK_NOT_SHOWN else f"{REASON_REPRODUCED} ({said or 'a check hit'})"
     if heat_policy() == LEGACY_POLICY:
         why = "legacy heat policy: KEV, a public exploit, CVSS and EPSS"
         if capped_why and (heat == ICE or not match_policy.is_version_only(match)):  # the triage cap is what holds it
@@ -534,15 +537,23 @@ def finding_heat_reason(vuln, heat, hot_names=None, person=True):
             return REASON_NOT_VALIDATED
         return capped_why
     if heat == FIRE and not set(names) & set(hot_names if hot_names is not None else hot_cve_names(names)) and finding_reproduced(vuln):
-        return REASON_FINDING_REPRODUCED
+        return REASON_FINDING_REPRODUCED if _shows_flaw(vuln) else REASON_FINDING_MATCHED
     if heat == ICE and not capped_why:
         return REASON_NOT_HOT
     if capped_why and (heat == ICE or finding_confirmed(vuln)):  # the triage cap is what holds it (an unconfirmed one is smoke anyway)
         return capped_why
     if heat == FIRE:
-        return "on the KEV or a public exploit is known; confirmed by the scanner" if finding_confirmed(vuln) else \
-            "on the KEV or a public exploit is known"
+        if not finding_confirmed(vuln):
+            return "on the KEV or a public exploit is known"
+        return "on the KEV or a public exploit is known; " + ("confirmed by the scanner" if _shows_flaw(vuln) else "a scanner check matched, and its answer is not known to show the flaw")
     return "on the KEV or a public exploit is known; not confirmed (a version or banner inference)"
+
+
+def _shows_flaw(vuln):
+    """Whether the stored answer of a scanner finding that names a CVE shows the flaw (``cveFeed.proof.finding_shown``). One that is not stored is judged on its
+    fields alone."""
+    from cveFeed import proof
+    return proof.finding_shown(vuln) if getattr(vuln, "pk", None) else True
 
 
 def finding_heat_rank_expr(capped=True, prefix=""):
@@ -635,6 +646,7 @@ REASON_TRIAGE_PENDING = "triage has not finished: smoke at most until it has"
 REASON_TRIAGE_NEEDS_VALIDATION = "triage says it needs validation: smoke at most until a check confirms it"
 REASON_NOT_VALIDATED = "a scanner match no validation has reproduced: smoke until one does"
 REASON_FINDING_REPRODUCED = "not on the KEV, but the check that found it showed the flaw on this host, which is a known exploit here"
+REASON_FINDING_MATCHED = "not on the KEV; a scanner check matched on this host, and its answer is not known to show the flaw"
 
 
 def _triage_row(obj):
@@ -748,9 +760,10 @@ BBOT_LOW_CONFIDENCE_TAG = BBOT_CONFIDENCE_TAG + "low"
 
 
 def finding_proves_itself(vuln):
-    """Whether a scanner finding is its own proof: cvENGINE's own checks (``SELF_CHECKED_SOURCES``; a bbot finding bbot rated LOW is not), a finding whose template saw the target call
+    """Whether a scanner finding's heat needs no second check: cvENGINE's own checks (``SELF_CHECKED_SOURCES``; a bbot finding bbot rated LOW is not), a finding whose template saw the target call
     back (``nuclei_priority.oast_proven``), a nuclei hit with its stored response from a
-    template that is not a detection or version template and that the catch-all screen did not flag, or a confirmed OpenVAS result. Reads
+    template that is not a detection or version template, that is not known to show no flaw (``template_proof.never_proof_ids``) and that the catch-all screen
+    did not flag, or a confirmed OpenVAS result. This rates; whether a page may say Proven is ``cveFeed.proof.finding_shown``. Reads
     prefetched ``tags`` when loaded."""
     from cveFeed.nuclei_priority import oast_proven
     source = getattr(vuln, "source", "") or ""
@@ -764,13 +777,17 @@ def finding_proves_itself(vuln):
     if source == OPENVAS_SOURCE:
         return OPENVAS_CONFIRMED_TAG in tags
     template = (getattr(vuln, "template_id", "") or "").lower()
+    from cveFeed.template_proof import never_proof_ids
     return (bool(getattr(vuln, "response", "") or "") and UNSCREENED_TAG not in tags and not tags & set(DETECTION_TAGS)
-            and not any(word in template for word in DETECTION_TEMPLATE_WORDS))
+            and not any(word in template for word in DETECTION_TEMPLATE_WORDS) and vuln.template_id not in never_proof_ids())
 
 
 def finding_proves_itself_q(prefix=""):
     """The database form of ``finding_proves_itself`` over Vulnerability rows (``prefix`` reaches the finding from another model)."""
     from django.db.models import Exists, OuterRef, Q
+
+    from cveFeed.proof import _any_text
+    from cveFeed.template_proof import never_proof_ids
     from startScan.models import VulnerabilityTags
     p = prefix
 
@@ -780,7 +797,8 @@ def finding_proves_itself_q(prefix=""):
     for word in DETECTION_TEMPLATE_WORDS[1:]:
         detection_template |= Q(**{p + "template_id__icontains": word})
     nuclei = (Q(**{p + "source__in": NUCLEI_SOURCES, p + "response__isnull": False}) & ~Q(**{p + "response": ""})
-              & ~tagged(UNSCREENED_TAG, *DETECTION_TAGS) & ~detection_template)
+              & ~tagged(UNSCREENED_TAG, *DETECTION_TAGS) & ~detection_template
+              & ~Q(**{p + "template_id__isnull": False, p + "template_id__in_array": _any_text(never_proof_ids())}))
     self_checked = Q(**{p + "source__in": SELF_CHECKED_SOURCES}) & ~(Q(**{p + "source": "bbot"}) & tagged(BBOT_LOW_CONFIDENCE_TAG))
     return (self_checked | nuclei | (Q(**{p + "source": OPENVAS_SOURCE}) & tagged(OPENVAS_CONFIRMED_TAG))
             | oast_proven_q(p))

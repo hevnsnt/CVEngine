@@ -249,6 +249,12 @@ def _backport_state(match):
 
 # --- why it is shown, and how sure cvENGINE is --------------------------------------------------------------------------------------------
 
+def _shown(match):
+    """Whether a check showed the flaw itself on the host as it is now (``cveFeed.proof``). True for a match that is not stored: it is judged on its fields."""
+    from cveFeed import proof
+    return not match.pk or proof.facet_of(match) == 'proven'
+
+
 def _validation_status(match):
     from cveFeed.match_policy import _validation_status
     return _validation_status(match)
@@ -395,16 +401,26 @@ def _runtime_assessment(match):
                                               'release may not use the affected package. Not confirmed: nothing tested for the flaw itself.')
 
 
+def _hidden_assessment(match):
+    """A CVE of the version a service stated before it stopped stating one (cveFeed.last_versions)."""
+    from cveFeed import last_versions
+    version, when = last_versions.last_known(match)
+    return 'version_hidden', NOT_CONFIRMED, (
+        f'{_plain(match.matched_product, 80) or "The service"} stated version {_plain(version, 40)}' + (f' on {when}' if when else '')
+        + f', which is affected by {_cve_id(match) or "this CVE"}. It still answers as the same product and no longer states a version. Hiding a version is not a fix, so '
+          'this is not closed. Not confirmed either: an update may have come with it. The version on the host decides it.')
+
+
 def _range_assessment(match):
-    """A CVE matched to an edge appliance's build RANGE (cveFeed.edge_builds): never more than a candidate."""
+    """A CVE matched to a RANGE of releases (cveFeed.version_spans, cveFeed.edge_builds): never more than a candidate."""
     ev = _ev(match)
     cve_id = _cve_id(match) or 'this CVE'
     rng = ev.get('build_range') if isinstance(ev.get('build_range'), dict) else {}
     candidates = ', '.join(_plain(c, 30) for c in (rng.get('candidates') or [])[:8])
     basis = _plain(rng.get('basis'), 200)
     why = (f'What an outside check read: {basis or "a range of builds"}' + (f' (the releases it can be: {candidates})' if candidates else '')
-           + f'. A release of that range is affected by {cve_id}, but which release this appliance runs was not read. Not confirmed, and it '
-           'never raises the host\'s heat on its own: the appliance\'s own version page or CLI decides it in a minute.')
+           + f'. A release of that range is affected by {cve_id}, but which release runs here was not read. Not confirmed, and it '
+           'never raises the host\'s heat on its own: the software\'s own version page or command line decides it in a minute.')
     return 'range_read', NOT_CONFIRMED, why
 
 
@@ -616,6 +632,10 @@ def _assessment(match, family, key, package):
         fixed = f'; the fixed build is {fix["fixed_build"]}' if fix.get('fixed_build') else '; no fixed build is listed yet'
         return ('distro_vulnerable', LIKELY, f"{fam}'s security tracker lists the installed {pkg} build as affected{fixed}. That is the "
                                              'distribution\'s own word, not just the version.')
+    if ev.get('version_hidden'):
+        return _hidden_assessment(match)
+    if ev.get('range_read') and match.source in ('port', 'tech'):
+        return _range_assessment(match)
     if match.source == 'java':
         return _java_assessment(match)
     if match.source == 'runtime':
@@ -639,14 +659,20 @@ def _assessment(match, family, key, package):
             return ('generic_check', NOT_CONFIRMED, f'The OpenVAS check saw a behavior{quality}, not the product: it identified no product or '
                                                     f'version, and the advisories it lists belong to several vendors. It does not show that {cve_id} '
                                                     'applies to this host. Not confirmed.')
+        if match.template_result == 'vulnerable' and not _shown(match):
+            return ('openvas_version', LIKELY, f'OpenVAS read the installed version or saw the product{quality}. It did not see the flaw itself on the host as '
+                                               'it is now. Not confirmed.')
         if match.template_result == 'vulnerable':
             return ('openvas_confirmed', CONFIRMED, f'OpenVAS tested the host directly{quality}: an active or authenticated check saw the flaw, '
                                                     'not only a version. Confirmed by a check.')
         backport = _backport_words(family, key)
         return ('openvas_version', NOT_CONFIRMED, f'OpenVAS inferred this from the version it read{quality}, not from a test of the flaw. '
                                                   + (backport + ' ' if backport else '') + 'Not confirmed: nothing tested for the flaw itself.')
-    if match.source == 'testssl':
+    if match.source == 'testssl' and _shown(match):
         return ('tls_check', CONFIRMED, 'testssl.sh saw the weakness in this service\'s TLS handshake. Confirmed by a check, not just a version.')
+    if (match.template_result == 'vulnerable' or _validation_status(match) == 'hit') and not _shown(match):
+        return ('version_only', NOT_CONFIRMED, 'A check matched, but it is not known to show the flaw, or the host has another address since. Not confirmed on '
+                                               'the host as it is now.')
     if match.template_result == 'vulnerable':
         template = str(match.template_id or '')
         named = f' (template {template})' if template and confirm_guide._TEMPLATE.match(template) else ''
@@ -662,7 +688,8 @@ def _assessment(match, family, key, package):
     if match.source == 'tech' and ev.get('version_source') == 'body':
         return ('library_file', NOT_CONFIRMED, 'The version was read from the library file the page loads, so the version is certain; whether '
                                                'the page uses the affected function is not. Not confirmed: nothing tested for the flaw itself.')
-    template_note = ' A version check read the same version on the host again.' if match.template_result == 'version_only' else ''
+    template_note = ' A version check read the same version on the host again.' if match.template_result == 'version_only' else \
+        ' A check matched too, and a patched host can give the same answer.' if match.template_result == 'presence' else ''
     backport = _backport_words(family, key)
     return ('version_only', NOT_CONFIRMED, f'This is based only on {where}.{template_note} ' + (backport + ' ' if backport else '')
             + 'Not confirmed: cvENGINE did not test for the flaw itself.')

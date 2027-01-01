@@ -19,13 +19,14 @@ from agentapi import sentinel_broker as sb
 from agentapi import sentinel_dispatch as dispatch
 from cvengine.resources import ScannerUnavailable
 from agentapi.auth import create_token
-from agentapi.models import Agent, SentinelEnrollment, SentinelTask
+from agentapi.models import Agent, ScannerWork, SentinelEnrollment, SentinelTask
 from cveFeed import nuclei_scan
 from cveFeed import openvas_scan as ov
 from cveFeed.models import HostAssessment, HostState, OpenvasRun, ServiceRun
 from dashboard.models import Project
 from startScan.models import Subdomain
 from tests.test_openvas import Fixture
+from tests.fake_scanner import safe_info
 from tests.test_sentinel_dispatch import DispatchBase, _answer_queued_task
 from tests.test_sentinels import SentinelBase, register_sentinel
 
@@ -45,8 +46,10 @@ class LightNucleiPolicyTests(DispatchBase):
         from dashboard.models import ScanPolicy
         ScanPolicy.objects.create(allow_credential_checks=False)  # these tests start with credential checks off (on by default since dashboard 0042)
 
-    def dispatched(self, kind, **kwargs):
-        self.make_sentinel([kind])
+    def dispatched(self, kind, contract=None, **kwargs):
+        agent = self.make_sentinel([kind])
+        agent.info = {**agent.info, **({'contract_version': contract} if contract else {})}
+        agent.save(update_fields=['info'])
         stream = dispatch.wrap_nuclei_stream(self.scan, kind, timeout=5)
         with mock.patch('agentapi.sentinel_dispatch.time.sleep', side_effect=_answer_queued_task({'outcome': 'done', 'findings': []})):
             list(stream(_targets_file('www.example.test'), **kwargs))
@@ -58,14 +61,14 @@ class LightNucleiPolicyTests(DispatchBase):
         self.assertEqual(target['targets'], ['www.example.test'])
 
     def test_a_targeted_pass_keeps_its_own_tags_and_severities(self):
-        target = self.dispatched('nuclei_targeted', tags=['wordpress', 'cms'], severities=['high', 'critical'])
-        self.assertEqual((target['tags'], target['severities']), (['cms', 'wordpress'], ['high', 'critical']))
+        target = self.dispatched('nuclei_targeted', tags=['jira', 'grafana'], severities=['high', 'critical'])  # no held template carries either tag
+        self.assertEqual((target['tags'], target['severities']), (['grafana', 'jira'], ['high', 'critical']))
 
     def test_a_pass_with_no_severities_sends_the_local_default_not_an_empty_list(self):
         # An empty list makes the client run every severity, ``unknown`` included; the local run's default is info to critical.
         self.assertEqual(scan_flags.NUCLEI_SEVERITIES, 'info,low,medium,high,critical')
-        target = self.dispatched('nuclei_targeted', tags=['wordpress'])
-        self.assertEqual((target['tags'], target['severities']), (['wordpress'], ['info', 'low', 'medium', 'high', 'critical']))
+        target = self.dispatched('nuclei_targeted', tags=['jira'])
+        self.assertEqual((target['tags'], target['severities']), (['jira'], ['info', 'low', 'medium', 'high', 'critical']))
         for severities in (None, []):
             with mock.patch('cveFeed.validation.all_templates_allowed', return_value=False):
                 target = dispatch._nuclei_target('nuclei_deep', ['www.example.test'], {'tags': ['cve'], 'severities': severities})
@@ -76,7 +79,7 @@ class LightNucleiPolicyTests(DispatchBase):
     def test_every_nuclei_task_carries_the_servers_excluded_tags_and_template_policy(self):
         with mock.patch('cveFeed.validation.all_templates_allowed', return_value=False):
             for kind in ('nuclei_light', 'nuclei_targeted'):
-                target = self.dispatched(kind)
+                target = self.dispatched(kind, contract=15)  # one that cannot be given the judged set (tests.test_held_templates has the newer one)
                 self.assertEqual(target['etags'], ['dos', 'default-login', 'bruteforce'], kind)  # the tags no run runs: dos always, the credential tags unless a person allowed them
                 self.assertEqual(target['template_policy'], {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': 'index'}, kind)  # the Sentinel builds the set from the template index
 
@@ -114,7 +117,10 @@ class LightNucleiPolicyTests(DispatchBase):
 
     def test_a_policy_that_allows_every_template_is_said_so(self):
         with mock.patch('cveFeed.validation.all_templates_allowed', return_value=True):
-            target = dispatch._nuclei_target('nuclei_targeted', ['www.example.test'], {})
+            held = dispatch._nuclei_target('nuclei_targeted', ['www.example.test'], {})
+            with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+                target = dispatch._nuclei_target('nuclei_targeted', ['www.example.test'], {})
+        self.assertEqual(held['template_policy'], {'rev': nuclei_scan.TEMPLATE_POLICY_REV, 'read_only': True, 'source': 'index'})  # held for a Sentinel that cannot be told more
         self.assertEqual(target['template_policy'], {'rev': nuclei_scan.ALL_TEMPLATES_REV, 'read_only': False, 'source': 'index'})
 
     def test_the_internal_light_pass_is_the_quick_one_too(self):
@@ -551,6 +557,7 @@ class OpenvasQueuedTaskTests(Fixture, TestCase):
         user = User.objects.create_user('sentinel-owner-q', password='x')
         token, _raw = create_token(user, 'sentinel-token-q')
         return Agent.objects.create(token=token, name='gvm-queued', kind='scanner', status='active', capabilities=['openvas'], last_seen=timezone.now(),
+                                    info=safe_info(),
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []})
 
     def dispatched(self):
@@ -575,7 +582,9 @@ class OpenvasQueuedTaskTests(Fixture, TestCase):
         self.assertEqual(run.status, 'failed')
         self.assertEqual(SentinelTask.objects.get(pk=run.sentinel_task_id).status, 'expired')
         self.assertFalse(ServiceRun.objects.filter(service=ov.FAILED_SERVICE).exists())
-        self.assertEqual(self.tick()['status'], 'running')  # the slot is free: the next batch is handed out again
+        self.assertIn('skipped', self.tick())  # nobody took it: the same hosts rest a quarter of an hour
+        ScannerWork.objects.update(retry_at=timezone.now())
+        self.assertEqual(self.tick()['status'], 'running')  # the slot is free: the batch is handed out again
 
     def test_when_every_sentinel_is_gone_the_task_is_given_up_after_the_grace(self):
         run = self.dispatched()

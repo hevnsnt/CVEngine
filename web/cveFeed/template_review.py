@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 MAX_REASON = 2000
 MAX_REPORT_HITS = 200  # stored confirmations read again in one report
 MAX_CHAIN = 50  # rows followed along a revision chain
-RESULTS = ("vulnerable", templategen.VERSION_ONLY_RESULT, "no_match", "error")
+RESULTS = ("vulnerable", templategen.VERSION_ONLY_RESULT, templategen.PRESENCE_RESULT, "no_match", "error")
 _ID_LINE = re.compile(r"^id[ \t]*:[^\n]*$", re.M)
 
 

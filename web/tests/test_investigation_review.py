@@ -156,7 +156,7 @@ class WordPressVerdictTests(WordPressFixture, TestCase):
         def runner(url, token):
             calls.append(url)
             if len(calls) == 1:
-                raise RuntimeError('The URL supplied redirects to: https://www.rt.test/blog/')
+                raise wpscan_scan.RedirectsElsewhere('https://www.rt.test/blog/')  # as the runner says it; the bare error of any other failure is not read
             return PLUGIN_REPORT
         sub = Subdomain.objects.get(scan_history=self.scan_obj, name='rt.test')
         with mock.patch('cveFeed.route_auth.host_allowed', return_value=True), \

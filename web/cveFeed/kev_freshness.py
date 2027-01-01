@@ -17,7 +17,7 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 FRESH_HOURS = 24
-REREAD_LOCK_SECONDS = 6 * 3600  # one re-read of a host per this many seconds, however many correlations hold its matches
+REREAD_LOCK_SECONDS = 24 * 3600  # one re-read of a host a day, however many CVEs ask for its version
 MAX_REREAD_HOSTS = 50           # hosts one call asks to be read again
 
 
@@ -64,7 +64,9 @@ def hold(rows, now=None):
     because they are KEV matches made from a technology fingerprint older than FRESH_HOURS that nothing has read again since."""
     from cveFeed.models import CVEEntry
     from startScan.models import Technology
-    candidates = [r for r in rows if r.get('source') == 'tech' and r.get('matched_version')]
+    # a range read, or the version a service stated last (``last_versions``), raises nothing: it is kept for validation, and no reading will ever repeat it
+    candidates = [r for r in rows if r.get('source') == 'tech' and r.get('matched_version')
+                  and not any((r.get('evidence') or {}).get(flag) for flag in ('range_read', 'version_hidden'))]
     if not candidates:
         return list(rows), []
     now = now or timezone.now()
@@ -123,17 +125,18 @@ def request_reread(subdomain_ids):
 
 def reread(subdomain_ids):
     """Read the version of each host again, through a Sentinel, with the web probes a scan runs for its products (the front page's headers and generator, the
-    WordPress probe and the like), then correlate it again whatever they found, so a held KEV match is raised on a fresh reading or not at
-    all. A host of a passive or manual only target, an excluded or archived host, or one whose project is paused is left for its next scan.
-    Returns the number of hosts read."""
-    from cveFeed import probes
+    WordPress probe and the like) and, for a service that shows its product and no version, the service-version read of that one port at the host's current
+    address; then correlate it again whatever they found, so a held KEV match is raised on a fresh reading or not at
+    all. A host of a passive or manual only target, an excluded or archived host, one no validation may be queued for (``validation_gate``), or one whose
+    project is paused is left for its next scan. Returns the number of hosts read."""
+    from cveFeed import probes, validation_gate
     from cveFeed.archive_rediscovery import archived_names
     from cveFeed.exclusions import excluded_names, normalize
     from cveFeed.match_policy import unversioned_products
     from cvengine import resources
     from startScan.models import Subdomain
     from targetApp.models import Domain
-    read, banned = 0, {}
+    read, banned, held = 0, {}, {}
     subs = Subdomain.objects.filter(pk__in=list(subdomain_ids)[:MAX_REREAD_HOSTS]).select_related('target_domain').prefetch_related(
         'technologies', 'ip_addresses__ports')
     for sub in subs:
@@ -148,10 +151,15 @@ def reread(subdomain_ids):
         name = normalize(sub.name)
         if (name and name in banned[project]) or sub.name.lower() in archived_names(project):
             continue
+        if project not in held:  # the scope once per project too, for every host of this call
+            held[project] = validation_gate.refusals(project, [s.name for s in subs if s.target_domain and s.target_domain.project_id == project])
+        if sub.name in held[project]:
+            continue
         from cveFeed.correlation import split_name_version
         leads = [{'name': split_name_version(t.name)[0], 'source': 'tech'} for t in sub.technologies.all() if ':' in t.name]
         leads += unversioned_products(sub)
-        plan = [e for e in probes.plan_for_host(sub, leads) if e['family'] == 'http']
+        ips, _moved = validation_gate.current_ips(project, sub.name, sub)
+        plan = [e for e in probes.plan_for_host(sub, leads) if e['family'] == 'http' or e['target'].get('ip') in ips]
         for entry in plan:
             try:
                 probes.run_one(project, target.id, sub, entry)

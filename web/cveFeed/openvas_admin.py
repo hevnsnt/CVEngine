@@ -97,7 +97,7 @@ def openvas_get(request):
         'sentinels': sentinel_readiness(), 'last_run': latest_run(),
         'running': OpenvasRun.objects.filter(status='running').exists(),
         'floor': {'max_hosts_per_task': openvas_scan.max_hosts(), 'max_hours': openvas_scan.max_hours(),
-                  'confirmed_qod': openvas_scan.CONFIRMED_QOD, 'excluded_families': list(openvas_scan.EXCLUDED_FAMILIES)},
+                  'confirmed_qod': openvas_scan.CONFIRMED_QOD, 'excluded_families': openvas_scan.excluded_families()},
         'links': [link_dict(link) for link in links],
         'projects': [{'id': p.id, 'name': p.name, 'slug': p.slug, 'org': p.org.name if p.org else ''}
                      for p in Project.objects.select_related('org').order_by('name') if p.id not in linked],

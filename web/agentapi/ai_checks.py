@@ -129,9 +129,12 @@ def approval_problem(mode, text, builtin=True, project=None, targets=None):
     read-only text, else any text when Settings allows every template (an installed template is sent by path instead: ``installed_problem``).
     For a Sentinel that is not the built-in scanner: the content rules (``content_problem``) and then the approval record of exactly this text,
     bound to the task's tenant and targets (``binding_problem``)."""
-    from cveFeed import templategen, validation
+    from cveFeed import held_templates, outside_checks, templategen, validation
     if mode not in MODES or not isinstance(text, str) or not text:
         return 'template not validated: not a check'
+    held = outside_checks.owner_hold(text=text)  # only the owner can allow it, whatever approved it (cveFeed.held_templates)
+    if held:
+        return f'template not validated: {held}'
     if not builtin:
         return content_problem(mode, text) or binding_problem(mode, text, project, targets)
     if mode == 'validate':
@@ -140,7 +143,9 @@ def approval_problem(mode, text, builtin=True, project=None, targets=None):
     if _approved_generated(text):
         return ''
     problem = validation.readonly_problem(text)
-    if problem and builtin and validation.all_templates_allowed() and (validation.credential_checks_allowed() or not validation.credential_problem(text)):
+    # every template that only reads or was judged is allowed then (``owner_hold`` above judged an installed one by its text); a text that is no installed template
+    # and is not read-only was not judged
+    if problem and (held_templates.installed_as(text) or outside_checks.unjudged_allowed()) and validation.all_templates_allowed() and (validation.credential_checks_allowed() or not validation.credential_problem(text)):
         return ''  # every template is allowed, but one that sends a credential of its own still needs "Allow checks that send credentials"
     return problem
 

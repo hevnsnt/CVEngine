@@ -12,7 +12,7 @@ from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from agentapi import scanner_state, sentinel_broker, sentinel_contract, sentinel_dispatch
+from agentapi import scanner_state, sentinel_broker, sentinel_dispatch
 from agentapi.auth import create_token
 from agentapi.models import Agent, SentinelTask
 from cveFeed import conductor, tls_audit, wpscan_scan
@@ -21,6 +21,7 @@ from dashboard.models import Org, Project, ProjectMembership
 from scanEngine.models import EngineType
 from targetApp.models import Domain
 from tests import probe_scanner
+from tests.fake_scanner import safe_info
 from tests.test_route_auth import RouteFixture
 from tests.test_system_status import call, patched
 from tests.test_tls_audit import CLEAN
@@ -75,7 +76,7 @@ class SentinelWorld(FallbackEnv):
         last_seen = {'now': timezone.now(), 'old': timezone.now() - timedelta(hours=2), None: None}[seen]
         agent = Agent.objects.create(token=token, name=f'sentinel-{self.count}', kind='scanner', status=status, capabilities=capabilities,
                                      scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []}, last_seen=last_seen,
-                                     info={'contract_version': sentinel_contract.version()})
+                                     info=safe_info())
         if builtin:
             patcher = mock.patch('agentapi.sentinel_broker.builtin_pk', return_value=agent.pk)
             patcher.start()

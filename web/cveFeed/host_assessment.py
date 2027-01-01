@@ -345,9 +345,10 @@ def enqueue(project, sub, *, source='manual', user=None, unattended=None):
     try:
         task = _publish(assess_host, job.pk, person)
         HostAssessment.objects.filter(pk=job.pk, status='queued').update(celery_id=task.id)
-        from cveFeed import activity
-        activity.log('discovery', f'Host assessment #{job.pk} queued for {host}{" at the front of the queue" if person else ""}', project=project.pk,
-                     status='queued')
+        if user is not None:  # what a sweep queues is one line of the sweep's (``coverage_topup``)
+            from cveFeed import activity
+            activity.log('discovery', f'Host assessment #{job.pk} queued for {host}{" at the front of the queue" if person else ""}', project=project.pk,
+                         status='queued')
     except Exception as exc:
         logger.exception('could not enqueue host assessment %s', job.pk)
         HostAssessment.objects.filter(pk=job.pk).update(status='failed', finished_at=timezone.now(),
@@ -435,7 +436,6 @@ def enqueue_batch(project, subs, *, source='topup'):
     task_id = str(uuid.uuid4())  # the rows share it: a batch is one Celery task (the reaper and ``active_slots`` read the group from it)
     ids = [job.pk for job in jobs]
     HostAssessment.objects.filter(pk__in=ids).update(celery_id=task_id)
-    from cveFeed import activity
     from cveFeed.tasks import assess_hosts
     try:
         assess_hosts.apply_async(args=[ids], task_id=task_id, queue='discovery_queue', priority=ASSESS_PRIORITY)
@@ -444,9 +444,6 @@ def enqueue_batch(project, subs, *, source='topup'):
         HostAssessment.objects.filter(pk__in=ids).update(status='failed', finished_at=timezone.now(),
                                                          error=f'broker enqueue failed: {type(exc).__name__}')
         return [], skipped + [(sub, f'broker enqueue failed: {type(exc).__name__}') for sub, _ in created]
-    names = [job.host for job in jobs]
-    activity.log('discovery', f'Host assessments #{ids[0]} to #{ids[-1]} queued as one run for {len(ids)} host{"s" if len(ids) != 1 else ""} of '
-                 f'{domain.name} ({", ".join(names[:3])}{", ..." if len(names) > 3 else ""})', project=project.pk, status='queued')
     return list(HostAssessment.objects.filter(pk__in=ids).order_by('pk')), skipped
 
 
@@ -475,8 +472,17 @@ BATCH_STOPPED = 'Stopped with the run it was part of: another host of that run w
 REFUSED = {'status': 'inconclusive', 'error': 'host is absent, excluded, outside scope, or scanning is paused'}
 
 
+OUTCOMES = ('completed', 'inconclusive', 'failed', 'stopped')
+
+
+def _outcome_text(totals):
+    n = sum(totals.values())
+    return f'Assessed {n:,} host{"s" if n != 1 else ""} in the last hour: ' + ', '.join(f'{totals[k]:,} {k}' for k in OUTCOMES if totals.get(k))
+
+
 def _finish(job, result):
-    """Store one host's outcome: its status, its streak of attempts with no scannable address, and the activity line."""
+    """Store one host's outcome: its status, its streak of attempts with no scannable address, and the activity: a line of its own for a person's request and for
+    a failure, a count on the project's hourly line for every automatic one."""
     from cveFeed import activity
     from cveFeed.unresolved_archive import record_attempt
     state = result.get('status')
@@ -486,6 +492,10 @@ def _finish(job, result):
     record_attempt(job.project, job.domain, job.host, result)
     HostAssessment.objects.filter(pk=job.pk, status='running').update(
         status=status, result=result, error=str(result.get('error') or '')[:300], finished_at=timezone.now())
+    if job.requested_by_id is None:
+        activity.rollup('discovery', 'assessments', {status: 1}, _outcome_text, project=job.project_id)
+        if status != 'failed':
+            return status
     activity.log('discovery', f'Host assessment #{job.pk} {status} for {job.host}' +
                  (f': {str(result.get("error"))[:160]}' if result.get('error') else ''),
                  project=job.project_id, status='failed' if status == 'failed' else 'done', scan_id=result.get('scan_id'))
@@ -507,25 +517,83 @@ def _failed(job, exc):
     return {'status': 'failed', 'error': activity.diagnostic(f'Host assessment #{job.pk}', f'{type(exc).__name__}: {exc}', type(exc).__name__)}
 
 
+HOLD_KEY = 'cve:assess:hold:'
+HOLD_FIRST, HOLD_MAX = 10 * 60, 6 * 3600  # seconds a project's automatic assessments rest after a DNS lookup no Sentinel took; doubles each time
+
+
+def held(project):
+    """Whether the automatic assessments of this project rest now, because no Sentinel took the last DNS lookup (``_not_run``). The rest ends with the outage: a
+    Sentinel that has a free slot for the lookups leaves only its first ten minutes, so a new host is assessed as soon as a scanner is there."""
+    from django.core.cache import cache
+    from agentapi import sentinel_broker
+    try:
+        now, state = timezone.now(), cache.get(f'{HOLD_KEY}{project.pk}')
+        if not state or state['until'] <= now:
+            return False
+        return not (_first_rest_over(state, now) and sentinel_broker.capacity_state(project, 'dns_resolve')['state'] == 'free')
+    except Exception:  # noqa: BLE001 - without the cache there is no rest
+        return False
+
+
+def _first_rest_over(state, now):
+    return now >= state['until'] - timedelta(seconds=state['seconds']) + timedelta(seconds=HOLD_FIRST)
+
+
+def _not_run(jobs):
+    """No Sentinel took the DNS lookup of these automatic assessments: nothing ran, so their rows go away instead of reading ``inconclusive`` (the hosts stay
+    due), and the project's next automatic assessment waits: ten minutes, then twice as long each time, at most six hours. One line says so."""
+    from django.core.cache import cache
+    from cveFeed import activity
+    project_id, now = jobs[0].project_id, timezone.now()
+    HostAssessment.objects.filter(pk__in=[job.pk for job in jobs], status='running').delete()
+    key = f'{HOLD_KEY}{project_id}'
+    try:
+        state = cache.get(key) or {'seconds': 0, 'until': now}
+        if state['until'] <= now or _first_rest_over(state, now):  # a second batch that was already on its way does not lengthen the rest
+            seconds = min(HOLD_MAX, state['seconds'] * 2 or HOLD_FIRST)
+            state = {'seconds': seconds, 'until': now + timedelta(seconds=seconds)}
+            cache.set(key, state, 2 * HOLD_MAX)
+            activity.log('discovery', f'No Sentinel took the DNS lookups of the hosts that are due; they stay due and are tried again when one is free, in {seconds // 60} minutes at the latest',
+                         project=project_id, status='waiting')
+    except Exception:  # noqa: BLE001
+        logger.exception('could not set the rest of the assessments of project %s', project_id)
+    return {'status': 'not_run', 'hosts': len(jobs)}
+
+
+def _ran(project_id):
+    """A lookup was answered: the project's automatic assessments no longer rest."""
+    from django.core.cache import cache
+    try:
+        cache.delete(f'{HOLD_KEY}{project_id}')
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def execute(job_id, celery_id=None):
-    from cveFeed.discovery import run_host_pipeline
+    from cveFeed.discovery import NOT_RUN, run_host_pipeline
 
     now = timezone.now()
     if not HostAssessment.objects.filter(pk=job_id, status='queued').update(status='running', started_at=now):
         return {'status': 'stopped_or_already_started'}
     job = HostAssessment.objects.select_related('domain', 'project').get(pk=job_id)
     from cveFeed import activity
-    activity.log('discovery', f'Host assessment #{job.pk} started for {job.host}', project=job.project_id, status='running')
+    if job.requested_by_id is not None:  # an automatic one is counted when it ends (``_finish``)
+        activity.log('discovery', f'Host assessment #{job.pk} started for {job.host}', project=job.project_id, status='running')
     try:
         if _unassessable(job):
             result = dict(REFUSED)
         else:
-            outcome = run_host_pipeline(job.domain_id, [job.host], celery_id=celery_id, retest=True, force=True, hygiene=True,
+            # only a person's own request (``front``) bypasses the ledger's freshness windows; an automatic one runs the stages that are due
+            outcome = run_host_pipeline(job.domain_id, [job.host], celery_id=celery_id, retest=job.front, force=job.front, hygiene=True,
                                         assessment_id=job_id, by_person=job.requested_by_id is not None, initiated_by_id=job.requested_by_id if job.front else None,
                                         then=('host_assessment.one', {'job_id': job_id}))
+            if outcome.get('status') != NOT_RUN:
+                _ran(job.project_id)
             from agentapi import stage_runs
             if stage_runs.is_waiting(outcome):  # its stages wait on Sentinels without this worker: the callback finishes the assessment
                 return outcome
+            if outcome.get('status') == NOT_RUN:
+                return _not_run([job])
             result = _diagnosed(job, outcome)
     except Exception as exc:
         logger.exception('host assessment %s failed', job_id)
@@ -574,7 +642,7 @@ def execute_batch(job_ids, celery_id=None):
     address, dropped by a gate): each gets its own outcome and the rest the run's. A stage that failed is every host's, as the scan is shared,
     and a run that is stopped (the scan, or a pause) stops them all. Returns ``{'hosts': n, 'statuses': {status: count}}``."""
     from cveFeed import activity
-    from cveFeed.discovery import run_host_pipeline
+    from cveFeed.discovery import NOT_RUN, run_host_pipeline
 
     claimed = []
     for pk in dict.fromkeys(job_ids):
@@ -585,11 +653,12 @@ def execute_batch(job_ids, celery_id=None):
     jobs = list(HostAssessment.objects.select_related('domain', 'project').filter(pk__in=claimed).order_by('pk'))
     groups = {}
     for job in jobs:  # enqueue_batch makes one target; a row that is not is still never run with another target's
-        groups.setdefault((job.domain_id, job.requested_by_id), []).append(job)
+        groups.setdefault((job.domain_id, job.requested_by_id, job.front), []).append(job)
     statuses = {}
-    for (domain_id, requested_by), group in groups.items():
-        activity.log('discovery', f'Host assessments #{group[0].pk} to #{group[-1].pk} started as one run for {len(group)} host'
-                     f'{"s" if len(group) != 1 else ""} of {group[0].domain.name}', project=group[0].project_id, status='running')
+    for (domain_id, requested_by, front), group in groups.items():
+        if requested_by is not None:
+            activity.log('discovery', f'Host assessments #{group[0].pk} to #{group[-1].pk} started as one run for {len(group)} host'
+                         f'{"s" if len(group) != 1 else ""} of {group[0].domain.name}', project=group[0].project_id, status='running')
         try:
             eligible = []
             for job in group:
@@ -600,12 +669,19 @@ def execute_batch(job_ids, celery_id=None):
                     eligible.append(job)
             if not eligible:
                 continue
-            outcome = run_host_pipeline(domain_id, [job.host for job in eligible], celery_id=celery_id, retest=True, force=True, hygiene=True,
+            outcome = run_host_pipeline(domain_id, [job.host for job in eligible], celery_id=celery_id, retest=front, force=front, hygiene=True,
                                         assessment_ids=[job.pk for job in eligible], by_person=requested_by is not None,
+                                        initiated_by_id=requested_by if front else None,
                                         then=('host_assessment.batch', {'job_ids': [job.pk for job in eligible]}))
+            if outcome.get('status') != NOT_RUN:
+                _ran(group[0].project_id)
             from agentapi import stage_runs
             if stage_runs.is_waiting(outcome):  # the stages wait on Sentinels without this worker: the callback settles these hosts
                 statuses['waiting'] = statuses.get('waiting', 0) + len(eligible)
+                continue
+            if outcome.get('status') == NOT_RUN:
+                _not_run(eligible)
+                statuses[NOT_RUN] = statuses.get(NOT_RUN, 0) + len(eligible)
                 continue
             _settle_batch(eligible, outcome, statuses)
         except Exception as exc:

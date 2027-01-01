@@ -189,7 +189,8 @@ class HostFilterCurrentIdsTests(TestCase):
 
 	def test_the_match_statements_no_longer_carry_the_current_scans_rule(self):
 		# the rule runs once, over the named hosts (one statement on the host table); the match statements filter by their ids
-		with CaptureQueriesContext(connection) as ctx:
+		# the notice of checks that wait for a setting is about the whole project, shared for ten minutes, and never filtered by host (cveFeed.check_outcome)
+		with mock.patch('cveFeed.check_outcome.waiting', return_value=None), CaptureQueriesContext(connection) as ctx:
 			body = self.get('matches', host='www.acme')
 		self.assertGreater(body['count'], 0)
 		match_sql = [q['sql'] for q in ctx.captured_queries if q['sql'].lstrip().upper().startswith('SELECT') and 'FROM "cveFeed_cvematch"' in q['sql']]

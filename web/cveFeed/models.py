@@ -260,10 +260,13 @@ class CVEMatch(models.Model):
 
     # What a nuclei template test said about this host for this CVE: vulnerable | no_match | error, or "" when untested. version_only: a
     # version-class template (cveFeed.templategen.template_evidence) matched, which reads the version again and is not hard evidence.
-    TEMPLATE_RESULTS = ("vulnerable", "no_match", "error", "version_only")
+    # presence: a template matched that is not known to show the flaw (cveFeed.template_proof): a page or a product is there, nothing more.
+    TEMPLATE_RESULTS = ("vulnerable", "no_match", "error", "version_only", "presence")
     template_result = models.CharField(max_length=12, blank=True, default="")
     template_id = models.CharField(max_length=128, blank=True, default="")
     template_tested_at = models.DateTimeField(null=True, blank=True)
+    # The address the host had when the check confirmed it (template_result vulnerable). A host that left it is not proven any more (cveFeed.proof)
+    template_address = models.CharField(max_length=64, blank=True, default="", db_default="")
 
     # What the distribution says about this host's package release (cveFeed.distro): patched | vulnerable | unknown | no_data, or backport
     # (Red Hat ships a fixed build for the host's release, and the installed build is not known: it needs validation, never proof).
@@ -321,6 +324,17 @@ class CVEMatch(models.Model):
 
     def __str__(self):
         return f"{self.cve_entry.cve_id} ~ {self.subdomain} ({self.confidence:.2f})"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.template_result == "vulnerable" and not self.template_address and self.subdomain_id:
+            self.template_address = sole_address(self.subdomain)
+        super().save(*args, **kwargs)
+
+
+def sole_address(subdomain):
+    """The one address the inventory holds for a host now, or '' when it holds none or several: which of them answered is not known then."""
+    found = {address for address in subdomain.ip_addresses.values_list("address", flat=True) if address}
+    return found.pop() if len(found) == 1 else ""
 
 
 class OnDemandValidation(models.Model):
@@ -506,12 +520,22 @@ class GeneratedTemplate(models.Model):
     # the hash of the CVE data and detection record it was written from (templategen.draft_input_hash): a draft refused because the CVE data does
     # not say what an affected host shows holds its CVE until that hash changes (templategen.fixture_hold_reason)
     input_hash = models.CharField(max_length=16, blank=True, db_default='', default='')
+    # whether a hit of this text is known to show the flaw (cveFeed.templategen.written_evidence): worked out whenever the row is saved. NULL: not worked
+    # out yet (a row from before the column), which reads as not known
+    shows_flaw = models.BooleanField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
 
     def __str__(self):
         return f"{self.template_id} [{self.status}]"
+
+    def save(self, *args, **kwargs):
+        from cveFeed import templategen
+        self.shows_flaw = bool(self.yaml) and templategen.written_evidence(self.yaml) == templategen.BEHAVIOR_EVIDENCE
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = {*kwargs["update_fields"], "shows_flaw"}
+        super().save(*args, **kwargs)
 
 
 class GeneratedTemplateReview(models.Model):
@@ -602,7 +626,7 @@ class ServiceRun(models.Model):
     asset = models.CharField(max_length=255)
     project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, null=True, blank=True, related_name="+")
     scan = models.ForeignKey("startScan.ScanHistory", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
-    status = models.CharField(max_length=10, default="done")  # done | failed
+    status = models.CharField(max_length=10, default="done")  # done | failed | due (the host changed after the run finished_at tells of: cveFeed.ledger.DUE)
     finished_at = models.DateTimeField(default=timezone.now)
 
     objects = models.Manager()
@@ -784,6 +808,7 @@ class ProbeObservation(models.Model):
     version = models.CharField(max_length=100, blank=True, default="")
     variant = models.CharField(max_length=60, blank=True, default="")  # identity: nginx, ingress-nginx, nginx-ui ...
     port = models.IntegerField(default=0)  # 0: not specific to one port
+    address = models.CharField(max_length=64, blank=True, default="", db_default="")  # the one address the host had when it was read; '' for none, several or not known
     url = models.CharField(max_length=500, blank=True, default="")  # the path or URL that answered, host name removed
     outcome = models.CharField(max_length=12, default="found")
     confidence = models.FloatField(default=0.0)
@@ -1485,12 +1510,35 @@ class AIUsage(models.Model):
     reasoning_tokens = models.PositiveIntegerField(null=True, blank=True)
     finding_kind = models.CharField(max_length=16, blank=True, default='', db_default='')  # a triage call's finding kind (cve_match, nuclei, ...)
     service_tier = models.CharField(max_length=16, blank=True, default='', db_default='')  # the tier the provider billed (flex is half price), '' when not reported
+    # the project the call was made for (cveFeed.ai_outcomes: cost per decision); None for work every project shares (a CVE's record) and for a
+    # call recorded before the column was there
+    # db_constraint=False: after a rollback the older release deletes projects and does not know this column (``maintenance.prune_left_behind``)
+    project = models.ForeignKey('dashboard.Project', on_delete=models.SET_NULL, null=True, blank=True, related_name='+', db_index=False, db_constraint=False)
     started_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         indexes = [models.Index(fields=['started_at', 'provider', 'model'], name='aiusage_time_model_idx'),
                    # the AI and your data page groups the last 30 days by stage: with stage in the index that is an index-only scan
-                   models.Index(fields=['started_at', 'stage'], name='aiusage_time_stage_idx')]
+                   models.Index(fields=['started_at', 'stage'], name='aiusage_time_stage_idx'),
+                   models.Index(fields=['project', 'started_at'], name='aiusage_project_time_idx')]
+
+
+class FindingDecision(models.Model):
+    """When a finding that was open was decided (cveFeed.ai_outcomes): one row per flaw that was ever open in a project, a CVE on
+    a host (``ai_outcomes.flaw_key``), so a rescan's new copy is the same row and a proof read again is not a second decision. A match ruled out from the start has no row."""
+
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+", db_index=False, db_constraint=False)  # as AIUsage.project
+    key = models.CharField(max_length=64)
+    state = models.CharField(max_length=10, default="open")  # open | proven | ruled_out
+    decided_at = models.DateTimeField(null=True, blank=True)  # None while open, and for one decided before the counting began
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["project", "key"], name="uniq_findingdecision_project_key")]
+        indexes = [models.Index(fields=["project", "decided_at"], name="findingdecision_at_idx")]
+
+    def __str__(self):
+        return f"{self.key[:12]} {self.state}"
 
 
 class AIJob(models.Model):
@@ -2200,6 +2248,8 @@ class CVEDetection(models.Model):
     ai_problems = models.JSONField(default=list, blank=True)  # what validation dropped from the model's answer, or why the model could not be asked
     ai_failures = models.PositiveSmallIntegerField(default=0, db_default=0)  # failed asks in a row (cveFeed.detection_author.AI_BACKOFF); 0 after an answer
     ai_retry_at = models.DateTimeField(null=True, blank=True)  # the back-off: not asked again before this; None with failures at the limit means given up
+    precond_asked_at = models.DateTimeField(null=True, blank=True)  # when a question for a precondition rule was last answered (cveFeed.precond_author)
+    precond_question = models.CharField(max_length=40, blank=True, default="", db_default="")  # and the words it was answered for (``question_key``)
     ai_input_hash = models.CharField(max_length=16, blank=True, default="", db_default="")  # what the CVE said when the model last read it: a change re-asks
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -32,7 +32,8 @@ class Scene(Base):
         self.proven = CVEMatch.objects.create(cve_entry=plain, subdomain=self.www, matched_product='NGINX Open Source', matched_version='1.31.1', confidence=.9,
                                               source='port', version_in_range=True)
         Triage.objects.create(project=self.web, domain=self.domains['acme-web'], host=self.www.name, kind='cve_match', match=self.proven, status='triaged',
-                              validation_status='hit', validation_steps=[{'result': 'hit', 'label': 'template check for CVE-2099-4253', 'ran_at': NOW.isoformat()}])
+                              validation_status='hit', validation_steps=[{'result': 'hit', 'label': 'template check for CVE-2099-4253', 'ran_at': NOW.isoformat()}],
+                              validation_evidence={'last_hit': {'address': '203.0.113.5', 'check_id': 'cve-2099-4253', 'at': NOW.isoformat(), 'kept': True}})  # the address www has
         # likely: a known-exploited CVE whose version alone says it is there (Smoke), on seven hosts, one CVE each
         self.likely_hosts = []
         for i in range(7):

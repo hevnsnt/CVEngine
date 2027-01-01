@@ -139,10 +139,12 @@ def classify(candidate, default, own):
 def web_base(ip):
     """``(scheme, port)`` of the address's preferred web service (443, then 80, then the other web ports by number) or None. The same reading
     of an address's open ports as ``route_auth.web_bases``."""
-    from cveFeed import route_auth
+    from cveFeed import route_auth, safe_tools
     from startScan.models import open_ports
     found = set()
     for port in open_ports(ip):
+        if safe_tools.syn_only(port.number):
+            continue
         service, product = (port.service_name or '').lower(), (port.product or '').lower()
         if port.number in route_auth.WEB_PORTS or service in route_auth.HTTP_SERVICE_NAMES or 'http' in product:
             https = ('https' in service or 'ssl' in service or route_auth.WEB_PORTS.get(port.number) == 'https'

@@ -108,7 +108,7 @@ class AuthoringTests(TestCase):
 		with mock.patch.object(detection, 'installed_template_ids', return_value=[]):
 			detection_author.author_rules()
 		provider = self.provider(good_ai())
-		self.assertEqual(ai_queue.asking(detection_author.author_with_ai, provider, per_run=2), 2)  # the hottest first: hot and bare
+		self.assertEqual(ai_queue.asking(detection_author.author_with_ai, provider, per_run=2, within_budget=False), 2)  # the hottest first: hot and bare
 		row = CVEDetection.objects.get(cve_entry=self.hot)
 		self.assertEqual(row.source, 'ai')
 		ids = [c['id'] for c in row.strategy['remote_checks']]
@@ -117,8 +117,8 @@ class AuthoringTests(TestCase):
 		self.assertFalse(CVEDetection.objects.get(cve_entry=self.cold).ai_attempted_at)  # the budget ran out before the cold one
 		prompt = provider.complete.call_args_list[0].args[1]
 		self.assertIn('untrusted data', prompt)
-		self.assertEqual(ai_queue.asking(detection_author.author_with_ai, provider, per_run=5), 1)  # every tier is covered, coldest last
-		self.assertEqual(ai_queue.asking(detection_author.author_with_ai, provider, per_run=5), 0)  # once per CVE
+		self.assertEqual(ai_queue.asking(detection_author.author_with_ai, provider, per_run=5, within_budget=False), 1)  # every tier is covered, coldest last
+		self.assertEqual(ai_queue.asking(detection_author.author_with_ai, provider, per_run=5, within_budget=False), 0)  # once per CVE
 		self.assertEqual(provider.complete.call_count, 3)
 
 	def test_the_daily_budget_stops_the_asking(self):

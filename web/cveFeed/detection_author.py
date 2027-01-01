@@ -44,6 +44,16 @@ def hot_q():
     return Q(kev=True) | Q(epss_reached=True) | Q(exploit_db=True) | Q(cvss__gte=9.0)
 
 
+def in_use_q(prefix=''):
+    """The CVEs the periodic runs ask a model about: known exploited, or matched to a host of this server. ``prefix`` is the lookup path to the CVE
+    (``cve_entry__`` from a record). A record for a CVE nothing here has is read by nobody, and there are hundreds of thousands: a server wrote two
+    thousand of them a day. Those keep the record the rules wrote, and are asked about when a host matches or the CVE is listed as known exploited."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed.models import CVEMatch
+    return Q(**{prefix + 'kev': True}) | Q(Exists(CVEMatch.objects.filter(cve_entry=OuterRef(prefix.replace('__', '') or 'pk'))))
+
+
 def _priority(qs):
     return qs.order_by(F('kev').desc(nulls_last=True), F('exploit_db').desc(nulls_last=True), F('epss_reached').desc(nulls_last=True),
                        F('cvss').desc(nulls_last=True), F('published_at').desc(nulls_last=True), '-id')
@@ -291,6 +301,19 @@ def input_hash(cve):
     return hashlib.sha1(json.dumps(parts, default=str).encode()).hexdigest()[:16]
 
 
+def question_hash(cve):
+    """The question itself, as one short key: what ``user_parts`` shows the model about the CVE. A feed that rewrites a field the model is never
+    shown (one more reference past the sixth, a package url) is the same question, so the record is not revised for it."""
+    import hashlib
+    return 'q' + hashlib.sha1(json.dumps(user_parts(cve)[1]['data'], sort_keys=True, default=str).encode()).hexdigest()[:15]
+
+
+def same_question(cve, stored):
+    """Whether the model already read ``cve`` as it stands: ``stored`` is the key kept with its answer, of either form (``input_hash`` is what
+    records written before ``question_hash``, and records of the check bank, hold)."""
+    return bool(stored) and stored in (question_hash(cve), input_hash(cve))
+
+
 def user_parts(cve, current=None, guidance=''):
     """The user message of one detection question, as the parts of an AI job (cveFeed.ai_jobs): what cvENGINE says itself as text, the
     CVE feed's data, the current record and an administrator's guidance fenced by the AI reviewer container."""
@@ -382,14 +405,16 @@ def progress():
     now = timezone.now()
     # every record the model has not written yet, its question queued or not: a queued question is not an answer (not given up ones)
     waiting = CVEDetection.objects.filter(ai_model='', ai_failures__lt=AI_MAX_FAILURES).exclude(source='manual')
+    without = CVEEntry.objects.filter(detection__isnull=True)
     daily = daily_limit()
-    pending = waiting.count() + CVEEntry.objects.filter(detection__isnull=True).count()
+    pending = waiting.filter(in_use_q('cve_entry__')).count() + without.filter(in_use_q()).count()
+    not_asked = waiting.count() + without.count() - pending  # no host has them and nobody is known to use them: ``in_use_q``
     answered = ai_answered_last_day(now)
     # the days left at the pace the model really answered in the last day; the day's limit only when it is the slower of the two. None when
     # the model answered nothing in the last day: no pace to estimate from.
     pace = min(answered, daily) if daily else 0
     return {'cves': totals['total'], 'local_only': totals['local'], 'rules': by_source.get('rules', 0), 'ai': by_source.get('ai', 0),
-            'manual': by_source.get('manual', 0), 'ai_pending': pending,
+            'manual': by_source.get('manual', 0), 'ai_pending': pending, 'ai_not_asked': not_asked,
             'bank': bank, 'bank_saving_usd': check_bank.saving_usd(bank),  # of ``ai``: written by a model elsewhere (cveFeed.check_bank)
             'ai_last_day': ai_used_last_day(now), 'ai_answered_last_day': answered, 'ai_queued': queued_questions(),
             'daily_budget': daily, 'days_left': (-(-pending // pace) if pending and pace else 0 if not pending else None)}
@@ -448,7 +473,7 @@ def _apply_answer(row, strategy, problems, model, hash_):
 def _ask(row, parts, purpose, priority):
     from cveFeed import ai_jobs
     return ai_jobs.enqueue('cve_detection', 'cve_detection', system=SYSTEM_PROMPT, parts=parts, project=None, priority=priority,
-                           context={'record': row.pk, 'purpose': purpose, 'input_hash': input_hash(row.cve_entry)},
+                           context={'record': row.pk, 'purpose': purpose, 'input_hash': question_hash(row.cve_entry)},
                            dedupe=f'cve_detection:{row.pk}:{purpose}')
 
 
@@ -459,17 +484,19 @@ def enrich_with_ai(row, ai=True):
     record as a suggestion. ``ai`` false means no AI. Returns True when the question was queued."""
     if not ai:
         return False
+    from cveFeed import ai_value
     now = timezone.now()
     if not _claim_ai(row, now):
         return False
-    _ask(row, user_parts(row.cve_entry, row.strategy if row.ai_model else None), 'author', priority=8)
+    _ask(row, user_parts(row.cve_entry, row.strategy if row.ai_model else None), 'author', priority=ai_value.of_cve(row.cve_entry_id, other=8))
     return True
 
 
 def revise_with_guidance(row, guidance):
     """An administrator's new guidance for one CVE: the model revises the record with it (the same validation as any answer), when the AI
     reviewer container answers. Not counted against the daily budget. Returns the queued job."""
-    return _ask(row, user_parts(row.cve_entry, row.strategy or {}, guidance), 'guidance', priority=4)
+    from cveFeed import ai_value
+    return _ask(row, user_parts(row.cve_entry, row.strategy or {}, guidance), 'guidance', priority=ai_value.PERSON)
 
 
 def _job_model(job):
@@ -499,7 +526,7 @@ def job_answer(job, text):
     if job.context.get('purpose') == 'guidance':
         CVEDetection.objects.filter(pk=row.pk).update(ai_attempted_at=timezone.now())
     # its scope is applied now (_apply_answer); the matches a local-only answer rules out are closed by the next authoring run
-    _apply_answer(row, strategy, problems, _job_model(job), job.context.get('input_hash') or input_hash(row.cve_entry))
+    _apply_answer(row, strategy, problems, _job_model(job), job.context.get('input_hash') or question_hash(row.cve_entry))
     return None
 
 
@@ -541,9 +568,9 @@ def _record_failure(row, category, problems=()):
 
 
 def author_with_ai(ai=True, per_run=None, within_budget=True):
-    """Spend the AI budget: first the CVEs a scan can match (attackers' favourites first: known exploited, public exploit, exploit
-    probability, score), then the ones only usable from the host itself. Every tier is covered; the daily budget is the only limit. Each
-    question is queued for the AI reviewer container. Returns how many were queued."""
+    """Queue questions for the AI reviewer container, within the day's budget: first the CVEs a scan can match (attackers' favourites first: known
+    exploited, public exploit, exploit probability, score), then the ones only usable from the host itself. The periodic run asks only about CVEs in use
+    here (``in_use_q``); an administrator's explicit "write N now" (``within_budget`` false) goes on into the rest. Returns how many were queued."""
     if not ai:
         return 0
     per_run = per_run_for(daily_limit()) if per_run is None else per_run
@@ -562,6 +589,8 @@ def author_with_ai(ai=True, per_run=None, within_budget=True):
     pool = (CVEEntry.objects.filter(detection__isnull=False).filter(due_q(now, 'detection__')).exclude(detection__source='manual')
             .exclude(detection__ai_model__startswith='bank:')
             .annotate(on_a_host=Exists(CVEMatch.objects.filter(cve_entry=OuterRef('pk')))))
+    if within_budget:
+        pool = pool.filter(in_use_q())
     # matchable before local-only; then a CVE attackers use (known exploited, a public exploit) or one matched to a host in any project; then
     # known exploited, public exploit, exploit probability, score, newest
     pool = pool.annotate(urgent=Case(When(Q(kev=True) | Q(exploit_db=True) | Q(on_a_host=True), then=Value(1)), default=Value(0),
@@ -583,8 +612,13 @@ def mark_changed_for_revision(limit=200):
     """Queue another model pass for hot records whose CVE changed since the model read it (a new score, a known-exploited listing, new
     affected versions, a longer description): the record is revised, not left to go stale. Returns how many were queued."""
     rows = (CVEDetection.objects.filter(cve_entry__synced_at__gt=F('ai_attempted_at')).exclude(ai_model='').exclude(source='manual')
-            .filter(cve_entry__in=CVEEntry.objects.filter(hot_q())).select_related('cve_entry').order_by('ai_attempted_at')[:limit])
-    changed = [row.pk for row in rows if input_hash(row.cve_entry) != row.ai_input_hash]
+            .filter(in_use_q('cve_entry__'), cve_entry__in=CVEEntry.objects.filter(hot_q())).select_related('cve_entry').order_by('ai_attempted_at'))
+    changed = []
+    for row in rows.iterator(chunk_size=200):  # past the ones that only look changed (synced again, same words): with a plain limit they hid the rest
+        if not same_question(row.cve_entry, row.ai_input_hash):
+            changed.append(row.pk)
+            if len(changed) >= limit:
+                break
     if changed:
         CVEDetection.objects.filter(pk__in=changed).update(ai_attempted_at=None, ai_failures=0, ai_retry_at=None)
     return len(changed)

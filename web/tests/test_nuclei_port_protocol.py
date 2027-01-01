@@ -110,20 +110,25 @@ class DeepBase(DispatchBase):
 
 
 class DeepTaskTests(DeepBase):
-    """A deep task for a host with ports 22, 25, 143 and 443."""
+    """The deep tasks for a host with ports 22, 25, 143 and 443: its web targets in one, with tags that leave the held templates out
+    (tests.test_held_templates), and its other ports in one with the tags the pass asked for."""
+
+    def two(self, targets):
+        """``(web task, service task)``; nothing is dropped and nothing is sent twice."""
+        web, rest = self.dispatched('nuclei_deep', targets)
+        self.assertEqual(sorted(web['targets'] + rest['targets']), sorted(targets))
+        return web, rest
 
     def test_the_task_says_what_speaks_on_every_port_and_no_target_is_dropped(self):
         built, weekly = self.targets()
         for targets in (built, weekly):
             self.assertEqual({HOST, f'{HOST}:22', f'{HOST}:25', f'{HOST}:143', f'{HOST}:587', f'{HOST}:993', f'{HOST}:8080', f'{HOST}:8443', f'{HOST}:9999'} - set(targets), set())
-            (task,) = self.dispatched('nuclei_deep', targets)
-            self.assertEqual(task['targets'], targets)  # the server drops nothing: every target of today's list is still sent
-            self.assertEqual(task['services'], {f'{HOST}:22': 'ssh', f'{HOST}:25': 'smtp', f'{HOST}:143': 'imap', f'{HOST}:587': 'smtp', f'{HOST}:993': 'tls',
+            web, rest = self.two(targets)  # the server drops nothing: every target of today's list is still sent
+            self.assertEqual({**web['services'], **rest['services']}, {f'{HOST}:22': 'ssh', f'{HOST}:25': 'smtp', f'{HOST}:143': 'imap', f'{HOST}:587': 'smtp', f'{HOST}:993': 'tls',
                                                 f'{HOST}:8080': 'web', f'{HOST}:8443': 'web', f'{HOST}:9999': 'unknown'})
 
     def test_http_templates_reach_the_web_ports_only(self):
-        (task,) = self.dispatched('nuclei_deep', self.targets()[1])
-        classes = {target: task['services'].get(target, 'web') for target in task['targets']}
+        classes = {target: task['services'].get(target, 'web') for task in self.two(self.targets()[1]) for target in task['targets']}
         self.assertEqual({t for t, klass in classes.items() if klass == 'web'}, {HOST, f'{HOST}:8080', f'{HOST}:8443'})  # the ports that speak http, and the bare host
         for target, klass in classes.items():
             if klass not in ('web', 'unknown'):  # what the Sentinel runs on it: its own protocol's template types, never http
@@ -132,26 +137,28 @@ class DeepTaskTests(DeepBase):
                 self.assertTrue(set(types) <= {'tcp', 'javascript', 'ssl'}, (target, types))
 
     def test_the_ssh_port_gets_only_ssh_templates_and_a_web_port_keeps_every_template(self):
-        (task,) = self.dispatched('nuclei_deep', self.targets()[1])
+        web, task = self.two(self.targets()[1])
         self.assertEqual(scan_flags.NUCLEI_SERVICES[task['services'][f'{HOST}:22']], (('ssh', 'openssh'), ('tcp', 'javascript')))
         self.assertEqual(scan_flags.nuclei_service_selection('ssh', task['tags'])['tags'], ['openssh', 'ssh'])  # a deep pass names no tags
         self.assertEqual(task['tags'], [])
-        self.assertEqual(task['services'][f'{HOST}:8080'], 'web')
+        self.assertEqual(web['services'][f'{HOST}:8080'], 'web')  # "every template" but the held ones: tests.test_held_templates counts them
 
     def test_the_per_service_budget_is_in_the_task(self):
         for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
-            (task,) = self.dispatched(kind, [HOST, f'{HOST}:22'])
-            self.assertEqual(task['budget'], {'pause_ms': 500, 'seconds': 300, 'web_rate': 25}, kind)
-            self.assertEqual(task['budget'], scan_flags.NUCLEI_SERVICE_BUDGET)
-            self.assertGreaterEqual(task['budget']['pause_ms'], 500)  # one template run at a time on a service, at least this long between two
-            self.assertLess(task['budget']['web_rate'], 150)  # one web host never gets the whole global rate
+            for task in self.dispatched(kind, [HOST, f'{HOST}:22']):
+                self.assertEqual(task['budget'], {'pause_ms': 500, 'seconds': 300, 'web_rate': 25}, kind)
+                self.assertEqual(task['budget'], scan_flags.NUCLEI_SERVICE_BUDGET)
+                self.assertGreaterEqual(task['budget']['pause_ms'], 500)  # one template run at a time on a service, at least this long between two
+                self.assertLess(task['budget']['web_rate'], 150)  # one web host never gets the whole global rate
 
     def test_the_task_validates_against_the_contract(self):
         check = Draft202012Validator(contract.target_schema('nuclei_deep'))
         for kind in ('nuclei_light', 'nuclei_targeted', 'nuclei_deep'):
-            (task,) = self.dispatched(kind, self.targets()[1])
-            self.assertEqual(list(Draft202012Validator(contract.target_schema(kind)).iter_errors(task)), [], kind)
-            json.dumps(task)
+            tasks = self.dispatched(kind, self.targets()[1])
+            self.assertTrue(tasks)
+            for task in tasks:
+                self.assertEqual(list(Draft202012Validator(contract.target_schema(kind)).iter_errors(task)), [], kind)
+                json.dumps(task)
         self.assertTrue(check.is_valid(self.dispatched('nuclei_deep', [HOST])[0]))  # a task of bare hosts has no services at all
 
     def test_a_bare_host_and_an_address_have_no_label_and_stay_web(self):
@@ -199,8 +206,9 @@ class ManyPortsTests(DeepBase):
     def test_thirty_service_ports_go_in_tasks_of_at_most_six_and_none_is_dropped(self):
         targets = [HOST] + [f'{HOST}:{n}' for n in range(30000, 30030)]
         tasks = self.dispatched('nuclei_deep', targets)
-        self.assertEqual(len(tasks), 5)
-        for task in tasks:
+        self.assertEqual(len(tasks), 6)  # the web host in one, the 30 ports in five
+        self.assertEqual(tasks[0]['targets'], [HOST])
+        for task in tasks[1:]:
             self.assertLessEqual(len([t for t in task['targets'] if task['services'].get(t, 'web') != 'web']), scan_flags.NUCLEI_SERVICE_MAX_PORTS)
         self.assertEqual([t for task in tasks for t in task['targets']], targets)  # every target of the list is sent, in order, once
         self.assertEqual(nuclei_services.MAX_SERVICE_PORTS, scan_flags.NUCLEI_SERVICE_MAX_PORTS)
@@ -313,7 +321,8 @@ class NoCheckExistsTests(DispatchBase):
 
         def fake_many(project, kind_, chunks, **kw):
             calls.append(chunks)
-            return (row for row in [(0, result)])
+            # the answer is that of the last task, the one with the service ports: the web host goes in a task of its own before it
+            return (row for row in [*((i, {'findings': []}) for i in range(len(chunks) - 1)), (len(chunks) - 1, result)])
         with mock.patch.object(dispatch, 'any_scanner_for', return_value=True), mock.patch.object(dispatch, 'dispatch_many', fake_many), \
                 mock.patch.object(nuclei_services, 'labels_for', return_value=labels), \
                 mock.patch.object(dispatch, 'signed_in_stream', return_value=None):

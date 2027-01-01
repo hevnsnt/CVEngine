@@ -21,7 +21,7 @@ from agentapi.models import Agent, SentinelDefaults, SentinelTask
 from agentapi.services import ApiError, Ctx
 from dashboard.models import AuditLog, ProjectMembership
 from cvengine import resources
-from tests.fake_scanner import FakeScanner, LocalFallback
+from tests.fake_scanner import FakeScanner, LocalFallback, safe_info
 from tests.test_agentapi import call, tool_call
 from tests.test_openvas import Fixture as OpenvasFixture
 from tests.test_sentinel_dispatch import DispatchBase
@@ -50,7 +50,7 @@ class PolicyBase(DispatchBase):
         ProjectMembership.objects.create(user=user, project=self.project, role='user')  # what lets its scope reach the project
         return Agent.objects.create(token=token, name=name, kind='scanner', status='active', capabilities=list(caps), last_seen=timezone.now(),
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    info={'contract_version': sentinel_contract.version()}, **fields)
+                                    info=safe_info(), **fields)
 
     def manage(self, agent, settings):
         agent.refresh_from_db()
@@ -73,7 +73,7 @@ class PolicyBase(DispatchBase):
 
 class DenyTests(PolicyBase):
     def test_the_external_sentinel_takes_openvas_when_the_built_in_one_is_denied_it(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.manage(fake.agent, {'kinds': {'openvas': {'mode': 'deny', 'max_concurrent': None}}})
         task = self.queue('openvas')
@@ -85,7 +85,7 @@ class DenyTests(PolicyBase):
         self.assertEqual(taken.agent_id, outside.pk)
 
     def test_denying_a_kind_on_the_external_one_leaves_it_to_the_built_in_one(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.manage(fake.agent, {'kinds': {'openvas': {'mode': 'allow', 'max_concurrent': None}}})
         self.manage(outside, {'kinds': {'openvas': {'mode': 'deny', 'max_concurrent': None}}})
@@ -103,7 +103,7 @@ class DenyTests(PolicyBase):
         self.assertEqual(eff.refusal(self.queue('openvas')), ('capability', 'openvas'))
 
     def test_both_denied_the_state_says_disabled_and_every_message_names_it(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.deny_everywhere(fake, outside)
         state = sb.capacity_state(self.project, 'openvas', why=True)
@@ -116,7 +116,7 @@ class DenyTests(PolicyBase):
         self.assertTrue(dispatch.any_scanner_for(self.project, 'nmap'))  # only the kind is off
 
     def test_the_stage_waits_with_a_message_naming_the_cause_when_the_kind_may_not_run_here(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.deny_everywhere(fake, outside)
         with LocalFallback('none'):
@@ -127,7 +127,7 @@ class DenyTests(PolicyBase):
         self.assertFalse(SentinelTask.objects.exists())  # nothing was queued for a Sentinel that was told not to take it
 
     def test_a_kind_turned_off_everywhere_waits_with_the_reason_and_nothing_is_recorded(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.deny_everywhere(fake, outside)
         with self.assertRaises(resources.ScannerUnavailable) as raised:
@@ -165,7 +165,7 @@ class DenyTests(PolicyBase):
         self.assertIn('cooling off after repeated failures', state['message'])
 
     def test_the_banner_says_disabled_not_offline_for_a_kind_turned_off_everywhere(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.deny_everywhere(fake, outside)
         with LocalFallback('none'):
@@ -183,7 +183,7 @@ class DenyTests(PolicyBase):
             self.assertEqual(scanner_state.status(admin=False, snapshot=snapshot)['disabled'], ['openvas'])
 
     def test_a_kind_off_on_one_sentinel_and_offline_on_another_is_offline_on_the_banner(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.manage(fake.agent, {'kinds': {'openvas': {'mode': 'deny', 'max_concurrent': None}}})
         Agent.objects.filter(pk=outside.pk).update(last_seen=timezone.now() - timedelta(hours=1))
@@ -197,13 +197,13 @@ class DenyTests(PolicyBase):
         self.assertIn('Remote-1 has it but is offline', state['message'])
 
     def test_a_sweep_of_a_kind_turned_off_says_so(self):
-        fake = FakeScanner(kinds=['wpscan']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['wpscan']).start_for(self)
         self.manage(fake.agent, {'kinds': {'wpscan': {'mode': 'deny', 'max_concurrent': None}}})
         with LocalFallback('none'):
             self.assertEqual(scanner_state.skip_note('wpscan', timezone.now()), 'wpscan is turned off on every Sentinel that has it; the targets stay due')
 
     def test_the_overview_of_the_system_status_names_each_kind(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.manage(fake.agent, {'kinds': {'openvas': {'mode': 'deny', 'max_concurrent': None}}})
         self.manage(outside, {'kinds': {'openvas': {'mode': 'deny', 'max_concurrent': None}}})
@@ -218,7 +218,7 @@ class DenyTests(PolicyBase):
 
 class DefaultsTests(PolicyBase):
     def test_the_built_in_scanner_ships_with_openvas_denied_and_an_own_allow_overrides_it(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         self.assertNotIn('openvas', sb.effective(fake.agent).caps)
         self.assertIn('nmap', sb.effective(fake.agent).caps)
         kind = sb.kind_report(fake.agent)['openvas']
@@ -234,13 +234,13 @@ class DefaultsTests(PolicyBase):
         self.assertNotIn('openvas', sb.effective(fake.agent).caps)
 
     def test_the_shipped_default_is_for_the_built_in_scanner_only(self):
-        FakeScanner(kinds=['openvas']).start_for(self)
+        FakeScanner(safe_tools=True, kinds=['openvas']).start_for(self)
         outside = self.external('Remote-1')
         self.assertIn('openvas', sb.effective(outside).caps)
         self.assertEqual(sb.kind_report(outside)['openvas']['source'], 'default')
 
     def test_an_administrator_changes_each_class_default_and_a_null_restores_the_shipped_one(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         out = ss.set_defaults(self.root, {'builtin_kinds': {}, 'external_kinds': {'nmap': {'mode': 'deny', 'max_concurrent': None},
                                                                                    'openvas': {'mode': 'prefer', 'max_concurrent': 1}}})
@@ -399,7 +399,7 @@ class LegacyTests(PolicyBase):
         self.assertEqual(raised.exception.status, 400)
 
     def test_the_wire_reply_to_the_sentinel_still_carries_disabled_kinds_derived_from_the_policy(self):
-        fake = FakeScanner(kinds=['openvas', 'nmap']).start_for(self)
+        fake = FakeScanner(safe_tools=True, kinds=['openvas', 'nmap']).start_for(self)
         outside = self.external('Remote-1')
         self.manage(outside, {'kinds': {'nmap': {'mode': 'deny', 'max_concurrent': 1}, 'naabu': {'mode': 'prefer', 'max_concurrent': None}}})
         outside.refresh_from_db()
@@ -729,7 +729,7 @@ class OpenvasTickTests(OpenvasFixture, TestCase):
     """The OpenVAS tick used to ``continue`` past a project with no eligible Sentinel without a word: it names the state now, once per tick."""
 
     def test_one_line_per_tick_names_why_nothing_was_dispatched(self):
-        FakeScanner(kinds=['openvas']).start_for(self)  # the built-in scanner has OpenVAS denied by default
+        FakeScanner(safe_tools=True, kinds=['openvas']).start_for(self)  # the built-in scanner has OpenVAS denied by default
         with self.assertLogs('cveFeed.openvas_scan', level=logging.INFO) as logs:
             out = self.tick()
         lines = [m for m in logs.output if 'OpenVAS tick' in m]

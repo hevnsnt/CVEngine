@@ -401,7 +401,7 @@ const sections = {
     drawBudget();
     const gp = s.cve_guidance;
     const guideNote = el("p", "note", gp
-      ? `${gp.cves.toLocaleString()} CVEs: guidance written by rules for ${gp.rules.toLocaleString()}, by the model for ${gp.ai.toLocaleString()}, by a person for ${gp.manual.toLocaleString()}. ${gp.local_only.toLocaleString()} are only usable from the host itself and never matched. ${gp.ai_pending.toLocaleString()} still wait for the model${gp.days_left ? `: about ${gp.days_left.toLocaleString()} day${gp.days_left === 1 ? "" : "s"} at the pace of the last day` : ""}. In the last day the model answered ${(gp.ai_answered_last_day ?? 0).toLocaleString()} and ${gp.ai_last_day.toLocaleString()} were asked, of a limit of ${gp.daily_budget.toLocaleString()} a day.${gp.bank ? ` ${gp.bank.toLocaleString()} of the model's records came from the shared check bank and were checked on import${gp.bank_saving_usd != null ? `, saving about $${gp.bank_saving_usd} at your model's price` : ""}.` : ""}`
+      ? `${gp.cves.toLocaleString()} CVEs: guidance written by rules for ${gp.rules.toLocaleString()}, by the model for ${gp.ai.toLocaleString()}, by a person for ${gp.manual.toLocaleString()}. ${gp.local_only.toLocaleString()} are only usable from the host itself and never matched. ${gp.ai_pending.toLocaleString()} still wait for the model${gp.days_left ? `: about ${gp.days_left.toLocaleString()} day${gp.days_left === 1 ? "" : "s"} at the pace of the last day` : ""}.${gp.ai_not_asked ? ` ${gp.ai_not_asked.toLocaleString()} more match no host here and are not known exploited: they keep the rules' guidance, and the model is asked when that changes or when you press Write now.` : ""} In the last day the model answered ${(gp.ai_answered_last_day ?? 0).toLocaleString()} and ${gp.ai_last_day.toLocaleString()} were asked, of a limit of ${gp.daily_budget.toLocaleString()} a day.${gp.bank ? ` ${gp.bank.toLocaleString()} of the model's records came from the shared check bank and were checked on import${gp.bank_saving_usd != null ? `, saving about $${gp.bank_saving_usd} at your model's price` : ""}.` : ""}`
       : "CVE guidance progress is not available yet.");
     // product name mappings written by AI and checked by rules (alias_author.settings_summary): the held and refused ones with their reasons
     const nm = s.name_mappings;
@@ -1387,8 +1387,10 @@ const sections = {
 
   async scan_policy(m) {
     const policy = await api("GET", "scan_policy");
+    const held = policy.templates || {};
+    const old = held.old_sentinels || [];
     const everything = check(
-      "Let scans run every Nuclei template that is installed (turn off to run only the read-only ones)",
+      "Let scans also run the Nuclei templates that were judged to change nothing (turn off to run only the read-only ones)",
       policy.nuclei_all_templates,
     );
     const credentials = check(
@@ -1400,13 +1402,27 @@ const sections = {
       el(
         "p",
         "note",
-        "By default scans run the whole template library Nuclei ships, including checks that send requests other than plain reads. Turn this off to run only templates that read (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
+        "On by default. Scans run the templates that send a plain read, and the ones that send more and were judged to change nothing on a host. The build of this release judged them from their text with an AI model, not a person. The plain reads were not judged one by one. The same rule holds for written checks. Turn this off to run only the read-only ones (plain GET, HEAD or OPTIONS requests to the scanned host). Templates the AI writes always stay read-only, and Nuclei's denial-of-service templates stay excluded.",
       ),
       everything.wrap,
       el(
         "p",
         "note",
-        "On by default. Some templates try a product's vendor default username and password against its login form, so a panel, router or console still on its factory login is found. Turn this off and scans never run them, and the targeted pass never picks them.",
+        held.unjudged_on
+          ? "The owner of this server allowed every template, also the ones that change something on a host and the ones that were not judged."
+          : `Whatever is set here, ${held.owner ? "" : `${held.changes || 0} templates that change something on a host, ${held.unsure || 0} that may, and `}${held.unjudged || 0} that were not judged yet do not run by themselves. Only the owner of the server can allow them, in the server's environment (see CHECK-BANK.md in the docs).${held.logins ? ` ${held.logins} more that sign in with a vendor's password, a built-in account or a made-up name wait for CVENGINE_TEMPLATE_LOGINS=1.` : ""}`,
+      ),
+      old.length
+        ? el(
+            "p",
+            "msg err",
+            `${old.length === 1 ? "This Sentinel is" : "These Sentinels are"} too old for the full set and run${old.length === 1 ? "s" : ""} only the read-only templates until updated: ${old.slice(0, 10).join(", ")}${old.length > 10 ? ` and ${old.length - 10} more` : ""}.`,
+          )
+        : "",
+      el(
+        "p",
+        "note",
+        "On by default. Lets scans use the templates that try a product's vendor default username and password. On its own this runs none of them: they are held like the others above until the owner of the server allows them (CVENGINE_TEMPLATE_LOGINS=1). Turn this off and scans never run any of them, and the targeted pass never picks them.",
       ),
       credentials.wrap,
       button("Save", async () => {

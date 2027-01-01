@@ -528,7 +528,7 @@ class CleanupTests(TenancyFixture):
 		again.assert_not_called()
 
 
-SECRET_TITLE = 'Acme Payroll Portal'
+PAGE_TITLE_OF_A = 'Acme Payroll Portal'
 
 
 def echoing_provider(classification):
@@ -579,7 +579,7 @@ class SharedTextTests(Rv392Fixture):
 
 	def test_a_cve_match_answer_shares_its_class_never_its_words(self, _log):
 		from startScan.models import Subdomain
-		Subdomain.objects.filter(pk=self.a.sub.pk).update(page_title=SECRET_TITLE)
+		Subdomain.objects.filter(pk=self.a.sub.pk).update(page_title=PAGE_TITLE_OF_A)
 		Subdomain.objects.filter(pk=self.b.sub.pk).update(page_title='Victim intranet')
 		mine, theirs = self.widget_match(self.a), self.widget_match(self.b)
 		mine, theirs = (CVEMatch.objects.select_related('subdomain__target_domain').get(pk=m.pk) for m in (mine, theirs))
@@ -587,41 +587,41 @@ class SharedTextTests(Rv392Fixture):
 		self.assertEqual(pairs[0][1]['signature'], pairs[1][1]['signature'])  # a floor: no host text in the key, but the prompt shows it
 		p = echoing_provider('needs_validation')
 		self.triage(triage.with_cves([mine]), provider=p)
-		self.assertIn(SECRET_TITLE, p.calls[0])
-		self.assertIn(SECRET_TITLE, json.dumps(self.detail(self.a, 'match', mine.pk)))  # the project it was reached in keeps the words
+		self.assertIn(PAGE_TITLE_OF_A, p.calls[0])
+		self.assertIn(PAGE_TITLE_OF_A, json.dumps(self.detail(self.a, 'match', mine.pk)))  # the project it was reached in keeps the words
 		p2 = echoing_provider('needs_validation')
 		self.triage(triage.with_cves([theirs]), provider=p2)
 		self.assertEqual(len(p2.calls), 0)  # the classification is still shared: one question
 		self.assertEqual(Triage.objects.get(match=theirs).classification, 'needs_validation')
 		shown = self.detail(self.b, 'match', theirs.pk)
-		self.assertNotIn(SECRET_TITLE, json.dumps(shown))
+		self.assertNotIn(PAGE_TITLE_OF_A, json.dumps(shown))
 		self.assertEqual(shown['ai']['reason'], triage.SHARED_REASON)
 		theirs.refresh_from_db()
-		self.assertNotIn(SECRET_TITLE, theirs.ai_reason)
+		self.assertNotIn(PAGE_TITLE_OF_A, theirs.ai_reason)
 		# ... nor on into the shared correlation table and a third host's new match
 		self.assertEqual(MatchVerdict.objects.get(cve_entry=self.widget_cve()).ai_reason, triage.SHARED_REASON)
 		third = Tenant('third', self.a.scan.scan_type)
 		correlation.save_matches([{'cve_entry_id': self.widget_cve().pk, 'subdomain_id': third.sub.pk, 'source': 'port',
 								   'matched_product': 'Widget Server', 'matched_version': '5.2', 'version_in_range': True, 'confidence': 0.5,
 								   'scan_history_id': third.scan.pk, 'distro_status': 'no_data', 'distro_fixed_version': '', 'evidence': {'source': 'port'}}])
-		self.assertNotIn(SECRET_TITLE, self.match_of(third).ai_reason)
+		self.assertNotIn(PAGE_TITLE_OF_A, self.match_of(third).ai_reason)
 
 	def test_a_route_answer_shares_its_class_never_its_words(self, _log):
-		a = self.route(self.a, SECRET_TITLE, '/admin/')
+		a = self.route(self.a, PAGE_TITLE_OF_A, '/admin/')
 		b = self.route(self.b, 'Victim admin', '/admin/')
 		self.triage([a], provider=echoing_provider('likely'))
 		p2 = echoing_provider('likely')
 		self.triage([b], provider=p2)
 		self.assertEqual(len(p2.calls), 1)  # a route's prompt shows its page title, which the signature lacks: B asks its own question
-		self.assertNotIn(SECRET_TITLE, json.dumps(p2.calls))
+		self.assertNotIn(PAGE_TITLE_OF_A, json.dumps(p2.calls))
 		shown = self.detail(self.b, 'route', b.pk)
 		self.assertEqual(shown['ai']['classification'], 'likely')
-		self.assertNotIn(SECRET_TITLE, json.dumps(shown))  # B shows its own answer's words, never A's
+		self.assertNotIn(PAGE_TITLE_OF_A, json.dumps(shown))  # B shows its own answer's words, never A's
 
 	def test_a_report_shows_no_other_projects_words(self, _log):
 		from cveFeed import report_data
 		from startScan.models import Subdomain
-		Subdomain.objects.filter(pk=self.a.sub.pk).update(page_title=SECRET_TITLE)
+		Subdomain.objects.filter(pk=self.a.sub.pk).update(page_title=PAGE_TITLE_OF_A)
 		mine, theirs = self.widget_match(self.a), self.widget_match(self.b)
 		self.triage(triage.with_cves([CVEMatch.objects.select_related('subdomain__target_domain').get(pk=mine.pk)]),
 					provider=echoing_provider('needs_validation'))
@@ -630,7 +630,7 @@ class SharedTextTests(Rv392Fixture):
 			m = CVEMatch.objects.select_related('cve_entry', 'subdomain', 'triage__verdict').get(pk=match.pk)
 			m.sev = 3
 			entry = report_data._match_entry(m, 'fire')
-			self.assertEqual(SECRET_TITLE in json.dumps(entry, default=str), leaks)
+			self.assertEqual(PAGE_TITLE_OF_A in json.dumps(entry, default=str), leaks)
 
 
 @mock.patch('cveFeed.activity.log', return_value=None)
@@ -760,7 +760,7 @@ class ReleaseReviewTests(Rv392Fixture):
 
 	def test_release_takes_another_organizations_words_off(self, _log):
 		from cveFeed import verdict_tenancy
-		words = f'The host serves "{SECRET_TITLE}".'
+		words = f'The host serves "{PAGE_TITLE_OF_A}".'
 		mine, theirs = self.widget_match(self.a), self.widget_match(self.b)
 		pairs = triage.track(triage.with_cves([mine, theirs]))
 		verdict = TriageVerdict.objects.create(kind='cve_match', signature=pairs[0][0].signature, classification='likely', reason=words,
@@ -876,7 +876,7 @@ class SharedWordsLaterTests(Rv392Fixture):
 		Project.objects.filter(pk=self.b.project.pk).update(org=self.a.org)  # one organization at the upgrade
 		cve = self.widget_cve()
 		MatchVerdict.objects.create(cve_entry=cve, matched_product='Widget Server', matched_version='5.2', version_in_range=True, source='port',
-									ai_verdict='uncertain', ai_reason=f'The host serves "{SECRET_TITLE}".', ai_model='m')
+									ai_verdict='uncertain', ai_reason=f'The host serves "{PAGE_TITLE_OF_A}".', ai_model='m')
 		verdict_tenancy.release_once()
 		newcomer = Tenant('newcomer', self.a.scan.scan_type)
 		correlation.save_matches([{'cve_entry_id': cve.pk, 'subdomain_id': newcomer.sub.pk, 'source': 'port', 'matched_product': 'Widget Server',
@@ -887,17 +887,17 @@ class SharedWordsLaterTests(Rv392Fixture):
 
 	def test_a_triage_answer_never_writes_its_words_to_the_shared_table(self, _log):
 		from startScan.models import Subdomain
-		Subdomain.objects.filter(pk=self.a.sub.pk).update(page_title=SECRET_TITLE)
+		Subdomain.objects.filter(pk=self.a.sub.pk).update(page_title=PAGE_TITLE_OF_A)
 		mine = CVEMatch.objects.select_related('subdomain__target_domain').get(pk=self.widget_match(self.a).pk)
 		self.triage(triage.with_cves([mine]), provider=echoing_provider('needs_validation'))
-		self.assertIn(SECRET_TITLE, Triage.objects.get(match=mine).reason)  # its own finding keeps the words
+		self.assertIn(PAGE_TITLE_OF_A, Triage.objects.get(match=mine).reason)  # its own finding keeps the words
 		self.assertEqual(list(MatchVerdict.objects.values_list('ai_reason', flat=True)), [triage.SHARED_REASON])
 
 	def test_the_migration_takes_the_words_off_the_shared_table_and_the_matches_it_seeded(self, _log):
 		import importlib
 
 		from django.apps import apps
-		words = f'The host serves "{SECRET_TITLE}".'
+		words = f'The host serves "{PAGE_TITLE_OF_A}".'
 		cve = self.widget_cve()
 		for in_range in (True, None):
 			MatchVerdict.objects.create(cve_entry=cve, matched_product='Widget Server', matched_version='5.2' if in_range else '5.3',
@@ -943,7 +943,7 @@ class ReleaseRulesTests(Rv392Fixture):
 	def test_a_single_organization_still_loses_other_projects_words(self, _log):
 		from cveFeed import verdict_tenancy
 		Project.objects.filter(pk=self.b.project.pk).update(org=self.a.org)
-		words = f'The host serves "{SECRET_TITLE}".'
+		words = f'The host serves "{PAGE_TITLE_OF_A}".'
 		mine, theirs = self.widget_match(self.a), self.widget_match(self.b)
 		pairs = triage.track(triage.with_cves([mine, theirs]))
 		verdict = TriageVerdict.objects.create(kind='cve_match', signature=pairs[0][0].signature, classification='needs_validation', reason=words,

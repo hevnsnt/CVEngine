@@ -59,6 +59,32 @@ if (mount) {
     box.append(el("h2", "", title), content);
     return box;
   };
+  // what the AI work came to (cveFeed/ai_outcomes.py): one block per project, decisions first, then the calls behind them
+  const effectivenessPanel = (list) => {
+    const box = el("div");
+    list.forEach((p) => {
+      const card = el("div", "card ai-usage-details", null, { "data-keep-key": `effect:${p.project}` });
+      card.append(el("h3", "", p.name));
+      card.append(wrap([
+        { label: "Period", render: (r) => r.days === 1 ? "24 hours" : `${r.days} days` },
+        { label: "Proven", render: (r) => count(r.proven) },
+        { label: "Ruled out", render: (r) => count(r.ruled_out) },
+        { label: "Versions learned", render: (r) => count(r.versions_learned) },
+        { label: "AI calls", render: (r) => count(r.calls) },
+        { label: "Cost", render: (r) => r.usd == null ? "Not priced" : `${money(r.usd)}${r.unpriced_calls ? ` (${count(r.unpriced_calls)} calls not priced)` : ""}` },
+        { label: "Cost per decision", render: (r) => !r.decisions ? "No decision yet" : r.usd_per_decision == null ? "Not priced" : money(r.usd_per_decision) },
+        { label: "Host reviews asked twice", render: (r) => r.repairs.share == null ? "None asked" : `${count(r.repairs.asked_twice)} of ${count(r.repairs.host_reviews)}` },
+        { label: "Calls by stage", render: (r) => r.stages.map((s) => `${s.stage} ${count(s.calls)}${s.usd == null ? "" : ` (${money(s.usd)})`}`).join(", ") || "None" },
+      ], p.periods));
+      const need = p.needs_a_fact;
+      card.append(el("p", "note", need.findings ? `${count(need.findings)} open findings need a fact: ${need.facts.map((f) => `${f.text} (${count(f.findings)})`).join(", ")}.`
+        : "No open finding waits for a fact."));
+      box.append(card);
+    });
+    box.append(el("p", "note", "A decision is a finding that was open and is now proven or ruled out, counted once. Cost is the list price of the calls made for the project; "
+      + "calls every project shares, such as the record of a CVE, are not in it."));
+    return box;
+  };
   // key: the stable name of the disclosure (its summary has no number today, but the key must not depend on the words)
   const expandable = (key, title, content) => {
     const box = el("details", "card ai-usage-details", null, { "data-keep-key": key });
@@ -147,6 +173,7 @@ if (mount) {
         built.append(el("p", "card ai-usage-check-share", data.budget.check_line, { "data-keep-key": "check-share" }));
       }
       if (data.pipeline && !data.pipeline.error) built.append(pipelinePanel(data.pipeline));
+      if ((data.effectiveness || []).length) built.append(section("What the AI work came to", effectivenessPanel(data.effectiveness)));
       const cards = el("div", "ai-usage-grid", null, { "data-keep-key": "metrics" });
       const successRate = data.attempts ? `${Math.round(data.successes / data.attempts * 100)}%` : "-";
       const inputTokens = data.models.reduce((sum, row) => sum + (row.input_sum || 0), 0);

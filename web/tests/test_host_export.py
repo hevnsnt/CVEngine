@@ -48,7 +48,7 @@ class Base(TestCase):
         cls.other = Org.objects.create(name='Other Corp', slug='hx-other')
         cls.web = Project.objects.create(name='Acme Web', slug='hx-web', insert_date=now, org=cls.acme)
         cls.api = Project.objects.create(name='Acme API', slug='hx-api', insert_date=now, org=cls.acme)
-        cls.secret = Project.objects.create(name='Other Secret', slug='hx-secret', insert_date=now, org=cls.other)
+        cls.foreign = Project.objects.create(name='Other Secret', slug='hx-secret', insert_date=now, org=cls.other)
         mk = lambda n: User.objects.create_user(n, password='x')
         cls.alice, cls.boss, cls.eve, cls.root = mk('hx_alice'), mk('hx_boss'), mk('hx_eve'), mk('hx_root')
         cls.root.is_superuser = True
@@ -58,7 +58,7 @@ class Base(TestCase):
         OrgMembership.objects.create(user=cls.eve, org=cls.other, role='admin')
         cls.t = {n: create_token(u, n)[1] for n, u in (('alice', cls.alice), ('boss', cls.boss), ('eve', cls.eve), ('root', cls.root))}
         _, cls.t_ro = create_token(cls.alice, 'readonly', read_only=True)
-        cls.dom = {p.slug: Domain.objects.create(name=f'{p.slug}.example.com', project=p, insert_date=now) for p in (cls.web, cls.api, cls.secret)}
+        cls.dom = {p.slug: Domain.objects.create(name=f'{p.slug}.example.com', project=p, insert_date=now) for p in (cls.web, cls.api, cls.foreign)}
         cls.seen = now - timedelta(days=3)
 
     def host(self, project, name, *addresses, ports=(), seen=None):
@@ -89,7 +89,7 @@ class Base(TestCase):
         HostExclusion.objects.create(org=self.acme, host='gone.example.com')
         self.apihost = self.host(self.api, 'api.example.com', '203.0.113.30', ports=[('203.0.113.30', 443, 'https', 'envoy', '')])
         self.dup = self.host(self.api, 'www.example.com', '203.0.113.10')
-        self.hidden = self.host(self.secret, 'hidden.example.com', '203.0.113.99')
+        self.hidden = self.host(self.foreign, 'hidden.example.com', '203.0.113.99')
         cve = CVEEntry.objects.create(cve_id='CVE-2099-7', cvss=9.8, title='nginx bug', published_at=timezone.now(), affected=[])
         CVEMatch.objects.create(cve_entry=cve, subdomain=self.www, confidence=0.9, matched_product='nginx', matched_version='1.24.0', version_in_range=True)
         Vulnerability.objects.create(target_domain=self.dom['hx-web'], subdomain=self.www, name=FINDING, severity=4, http_url='https://www.example.com/', open_status=True)

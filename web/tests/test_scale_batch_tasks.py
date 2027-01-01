@@ -75,6 +75,9 @@ class HotSweepCostTests(TestCase):
         self.patch = mock.patch.dict(os.environ, {'CVENGINE_AUTO_VALIDATE_ALL_MATCHES': '0'})
         self.patch.start()
         self.addCleanup(self.patch.stop)
+        ready = mock.patch('cveFeed.validation_gate.scanner_ready', return_value=True)  # the project has no Sentinel of its own here
+        ready.start()
+        self.addCleanup(ready.stop)
 
     def candidates(self, n, start=0):
         rows = []

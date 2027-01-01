@@ -11,7 +11,9 @@ import { attachRowMenu } from "/staticfiles/cve/rowmenu.js";
 import { fold, glance } from "/staticfiles/cve/finding-glance.js";
 import { fmtDateTime, fmtDay, fmtTime, zoneLabel } from "/staticfiles/cve/prefs.js";
 import { isNewSince, newTag, newToggle, sinceLastVisit } from "/staticfiles/cve/seen.js";
+import { serviceCount, unprovenLine } from "/staticfiles/cve/ports-logic.js";
 import { featureLine } from "/staticfiles/cve/service-features-logic.js";
+import { measureLine, productLine, recordLines, serviceName } from "/staticfiles/cve/service-record-logic.js";
 import { tldrcveConditions, tldrcveCredit, tldrcveFixed, tldrcveRows, tldrcveSummary } from "/staticfiles/cve/tldrcve-logic.js";
 import {
   ask,
@@ -119,6 +121,13 @@ const kevBadge = (heatCapped) => {
 // why a CVE finding has its heat, from the server (threat.heat_reason): "on the KEV; version not proven", "not on the KEV and no known
 // exploit", "on the KEV; version proven: template hit". Text only (el() sets textContent).
 const heatWhy = (reason) => (reason ? el("span", "note heat-why", reason, { title: `Why this heat: ${reason}` }) : null);
+// where a CVE match stands (cveFeed.proof): Proven, Ruled out, or Might be affected with the one missing fact in the tooltip
+const proofBadge = (p) => {
+  if (!p) return null;
+  const b = badge(p.label, p.state === "proven" ? "fire" : p.state === "ruled_out" ? "success" : "");
+  b.title = p.fact ? `Missing: ${p.fact.text}` : p.summary;
+  return b;
+};
 const heatBadge = (heat, reason) => {
   const b = badge(heat, heat);
   if (reason) b.title = `Why ${heat}: ${reason}`;
@@ -1100,14 +1109,16 @@ const surfaceCard = (h, openServices) => {
     [ip.os, ip.country, ip.is_cdn ? "CDN" : ""].filter(Boolean).forEach((t) => top.append(el("span", "chip", t)));
     row.append(top);
     const chips = el("div", "surface-ports");
-    if (!ip.ports.length) chips.append(el("span", "note", "No open ports recorded"));
+    const unproven = unprovenLine(ip);
+    if (!ip.ports.length && !unproven) chips.append(el("span", "note", "No open ports recorded"));
     ip.ports.forEach((p) => {
       const b = el("button", "svc-chip", null, { type: "button", title: "Open in Services" });
-      b.append(el("b", "", p.protocol === "udp" ? `${p.number}/udp` : String(p.number)), el("span", "", [p.product || p.service, p.version].filter(Boolean).join(" ") || p.protocol || "tcp"));
+      b.append(el("b", "", p.protocol === "udp" ? `${p.number}/udp` : String(p.number)), el("span", "", serviceName(p) || p.protocol || "tcp"));
       b.onclick = openServices;
       chips.append(b);
     });
     row.append(chips);
+    if (unproven) row.append(el("div", "note", unproven));
     box.append(row);
   });
   return box;
@@ -1116,12 +1127,14 @@ const surfaceCard = (h, openServices) => {
 const coverageLine = (c) => {
   if (!c) return "";
   if (c.paused) return `no checks apply while the host is ${c.paused}`;
-  if (!c.applicable) return "no check applies yet";
+  const off = (c.checks || []).filter((x) => x.state === "off").map((x) => x.label);  // applies, and is off as shipped because it can harm a host
+  const notRun = off.length ? `; not tested, off by default: ${off.join(", ")}` : "";
+  if (!c.applicable) return `no check applies yet${notRun}`;
   const due = (c.checks || []).filter((x) => x.state === "due").map((x) => x.label);
   const shown = due.slice(0, 4).join(", ") + (due.length > 4 ? ` and ${due.length - 4} more` : "");
   const none = (c.no_check || []).map((x) => x.port);
   const noCheck = none.length ? `; no check exists for the service on port${none.length > 1 ? "s" : ""} ${none.slice(0, 6).join(", ")}${none.length > 6 ? ` and ${none.length - 6} more` : ""}` : "";
-  return `${c.done} of ${c.applicable} applicable checks done` + (due.length ? `; due: ${shown}` : "") + noCheck;
+  return `${c.done} of ${c.applicable} applicable checks done` + (due.length ? `; due: ${shown}` : "") + notRun + noCheck;
 };
 // "Attribution" (cveFeed.attribution): how sure cvENGINE is the name is the organization's own, the flags, and the first signals behind it.
 const ATTRIBUTION_FLAGS = { shared_cdn: "shared CDN", third_party_saas: "third-party service", ip_reassigned: "address may have been reassigned",
@@ -1803,11 +1816,13 @@ function renderFinding(d, cfg, row) {
     excerpts.forEach(([k, v]) => requestFold.body.append(excerpt(EXCERPT_LABEL[k] || k, v)));
   }
 
-  const seenFold = fold("Seen and history", `First seen ${shortDate(d.first_seen)}, last seen ${shortDate(d.last_seen)}${d.history.length ? `, ${d.history.length} change${d.history.length === 1 ? "" : "s"} on this host` : ""}`);
+  const missed = d.not_seen ? `, not seen again on ${d.not_seen.day}` : "";
+  const seenFold = fold("Seen and history", `First seen ${shortDate(d.first_seen)}, last seen ${shortDate(d.last_seen)}${missed}${d.history.length ? `, ${d.history.length} change${d.history.length === 1 ? "" : "s"} on this host` : ""}`);
   const seen = seenFold.body;
   seen.append(kvBox([
     { label: "First seen", value: shortDate(d.first_seen) },
     { label: "Last seen", value: shortDate(d.last_seen) },
+    ...(d.not_seen ? [{ label: "Not seen again", value: `${d.not_seen.day}. ${d.not_seen.why}` }] : []),
   ]));
   if (!d.history.length) seen.append(el("p", "note", "No inventory changes are recorded for this host."));
   d.history.forEach((c) => {
@@ -2292,7 +2307,14 @@ function findingPage(mount, cfg) {
   const pane = el("section", "split-pane card");
   pane.setAttribute("aria-live", "polite");
   split.append(side, pane);
-  mount.append(split);
+  // what waits in this project for the person-only setting (cveFeed.check_outcome.waiting): one line for the list, never one per CVE
+  const checksWaiting = el("p", "note checks-waiting");
+  checksWaiting.hidden = true;
+  const paintChecksWaiting = (w) => {
+    checksWaiting.hidden = !(w && w.text);
+    checksWaiting.textContent = (w && w.text) || "";
+  };
+  mount.append(checksWaiting, split);
   const rows = el("div", "host-rows");
   // Bulk status change for CVE matches, scanner findings and hygiene findings through one server route
   // (POST findings/status, up to 200 items per request, per-item results). A server without that route still handles CVE
@@ -2526,6 +2548,7 @@ function findingPage(mount, cfg) {
     onLoaded: (data, reset, quiet) => {
       countLine.textContent = `${data.count} ${data.count === 1 ? cfg.noun : cfg.plural}`;
       lh.refresh();
+      if (data && "checks_waiting" in data) paintChecksWaiting(data.checks_waiting);
       if (cfg.onLoaded) cfg.onLoaded(data, reset, quiet);
     },
     prepare: async (items) => {
@@ -3571,7 +3594,7 @@ const pages = {
           { label: "HTTP status", value: (h) => h.http_status },
           { label: "Addresses", value: (h) => h.ips.map((ip) => ip.address) },
           { label: "Open ports", value: ports },
-          { label: "Services", value: (h) => h.ips.flatMap((ip) => ip.ports.map((p) => `${p.number} ${[p.product || p.service, p.version].filter(Boolean).join(" ")}`.trim())) },
+          { label: "Services", value: (h) => h.ips.flatMap((ip) => ip.ports.map((p) => `${p.number} ${serviceName(p)}`.trim())) },
           { label: "CVE matches", value: (h) => h.cve_matches || 0 },
           { label: "Open findings", value: (h) => h.vuln_count || 0 },
           { label: "Owner", value: (h) => (h.profile || {}).owner },
@@ -3662,6 +3685,20 @@ const pages = {
     metaRow.append(countLine, metaTools);
     const lh = listHead({ page: "hosts", lead: [q], panelNodes: [sortBy, views.node, ...(searches ? [searches.node] : []), namesPick, heatChips, scopeChips, archivedChips], meta: metaRow });
     side.append(lh.head, bulk.bar, rows, gallery);
+    if (!ALL)
+      // how much of what the project exposes is identified and versioned (cveFeed.service_records); the list works without it
+      api("GET", `${base}/services?${query({ page_size: 0 })}`)
+        .then((d) => {
+          const line = measureLine(d.coverage);
+          if (!line) return;
+          const box = el("details", "note service-measure", null, { "data-keep-key": "service-measure" });
+          const summary = el("summary", "", null, { title: line }); // closed it takes two lines at most, whatever the numbers are: the rows keep their place
+          summary.append(el("span", "", line));
+          box.append(summary);
+          (d.coverage.products || []).slice(0, 25).forEach((p) => box.append(el("div", "", productLine(p))));
+          lh.head.after(box);
+        })
+        .catch(() => {});
     split.classList.toggle("gallery", galleryOn); // painted once the list exists (see below)
     const byId = new Map();
     let hostTab = new URLSearchParams(location.search).get("tab") || "overview"; // ?tab=web: a link from a score line opens that tab
@@ -4086,7 +4123,7 @@ const pages = {
         h.labels.forEach((l) => chips.append(el("span", "chip", l.label, l.detail ? { title: l.detail } : {})));
         hdr.append(chips);
       }
-      const openPorts = h.ips.reduce((n, ip) => n + ip.ports.length, 0);
+      const openPorts = serviceCount(h);
       const stats = el("div", "tiles");
       stats.style.margin = "14px 0 0";
       stats.append(
@@ -4197,7 +4234,7 @@ const pages = {
         );
         S.services.append(el("p", "note", "Not added as targets: they may be out of scope."));
       }
-      const portTotal = h.ips.reduce((n, ip) => n + ip.ports.length, 0);
+      const portTotal = serviceCount(h);
       S.services.append(el("h3", "sec", `Services (${portTotal})`));
       if (!h.ips.length) S.services.append(el("p", "note", "No IP addresses resolved yet."));
       h.ips.forEach((ip) => {
@@ -4213,20 +4250,25 @@ const pages = {
         S.services.append(el("div", "note", `full port scan: ${fullScanAgo(ip.full_scanned_at)}${ip.full_scanned_at ? ` (${ip.full_scan_ports} open)` : ""}`));
         if ((ip.udp_unanswered || []).length)
           S.services.append(el("div", "note", `UDP ${ip.udp_unanswered.join(", ")}: no answer (open or filtered, not counted as open)`));
+        const unproven = unprovenLine(ip);
+        if (unproven) S.services.append(el("div", "note", unproven));
         (ip.cut_notes || []).forEach((note) => S.services.append(el("div", "note", `The scanner cut its report for this address: ${note}`)));
         ip.ports.forEach((p) => {
           const card = el("div", "svc");
           const top = el("div", "svc-top");
           top.append(
             el("span", "svc-port", `${p.number}/${p.protocol || "tcp"}`),
-            el("span", "svc-name", [p.product || p.service, p.version].filter(Boolean).join(" ") + (p.tunnel === "ssl" ? " (TLS)" : "")),
+            el("span", "svc-name", serviceName(p) + (p.tunnel === "ssl" ? " (TLS)" : "")),
           );
           card.append(top);
+          recordLines(p).forEach((line) => card.append(el("div", "note", line)));
           if (p.info) card.append(el("div", "note", p.info));
           const pkg = distroLine(p.distro);
           if (pkg) card.append(el("div", "note", pkg));
-          if (p.cpe) card.append(el("div", "note mono", p.cpe));
-          if (p.banner) card.append(el("pre", "banner", p.banner));
+          const cpe = (p.record && p.record.cpe) || p.cpe;
+          if (cpe) card.append(el("div", "note mono", cpe));
+          const said = (p.record && p.record.raw) || p.banner;
+          if (said) card.append(el("pre", "banner", said));
           Object.entries(p.scripts || {}).forEach(([id, text]) => {
             const det = el("details", "nse", null, { "data-keep-key": `nse:${id}` });
             det.append(el("summary", "mono", id), el("pre", "banner", text));
@@ -4269,6 +4311,8 @@ const pages = {
             : el("span", "", v.name);
           line.append(badge(v.severity, v.severity), label);
           if (v.classification) line.append(aiBadge({ classification: v.classification, status: "triaged" }, { project: projectOf(h), kind: "vulnerability", id: v.id }));
+          if (v.kept) line.append(el("div", "note", `${v.kept.proven ? "Proven" : "Last seen"} on ${v.kept.proven_at}. ${v.kept.why}`));
+          if (v.not_seen) line.append(el("div", "note", `Not seen again on ${v.not_seen.day}. ${v.not_seen.why}`));
           S.findings.append(line);
         });
       };
@@ -4711,7 +4755,7 @@ const pages = {
         heat: f.heat,
         title: VG.isVersionGroup(f) ? VG.groupTitle(f.group) : f.type === "cve" && projectOf(f) ? cveAnchor(projectOf(f), f.title, f.id) : f.title,
         lead: [badge(VG.isVersionGroup(f) ? f.group.severity : f.severity, VG.isVersionGroup(f) ? f.group.severity : f.severity)],
-        meta: [badge(TYPE_LABEL[f.type] || f.type), VG.isVersionGroup(f) ? badge(`${f.group.cves} CVEs`, "info") : FG.isGroup(f) ? badge(`${f.group.hosts} hosts`, "info") : null, f.internal ? internalBadge() : null, f.kev ? kevBadge(f.heat_capped) : null, f.type === "cve" ? heatWhy(f.heat_reason) : null, aiBadge(f.triage, { project: projectOf(f), kind: f.kind, id: f.id }), validationBadge(f.triage),
+        meta: [badge(TYPE_LABEL[f.type] || f.type), VG.isVersionGroup(f) ? badge(`${f.group.cves} CVEs`, "info") : FG.isGroup(f) ? badge(`${f.group.hosts} hosts`, "info") : null, f.internal ? internalBadge() : null, f.kev ? kevBadge(f.heat_capped) : null, f.type === "cve" && !FG.isGroup(f) && !VG.isVersionGroup(f) ? proofBadge(f.proof) : null, f.type === "cve" ? heatWhy(f.heat_reason) : null, aiBadge(f.triage, { project: projectOf(f), kind: f.kind, id: f.id }), validationBadge(f.triage),
                !FG.isGroup(f) ? statusBadge(f) : null, agentTag(f.agent_task), projChip(f)],
         notes: VG.isVersionGroup(f)
           ? [rowLine(VG.joinNames(f.group.host_names || []), ""), groupHosts(f)]
@@ -4800,7 +4844,7 @@ const pages = {
         heat: m.cve.tier,
         title: projectOf(m) ? cveAnchor(projectOf(m), m.cve.cve_id, m.id) : m.cve.cve_id,
         lead: [heatBadge(m.cve.tier, m.heat_reason)],
-        meta: [m.cve.kev ? kevBadge(m.cve.heat_capped) : null, heatWhy(m.heat_reason), m.host_reported ? badge("Reported by the host", "success") : null, aiBadge(m.triage, { project: projectOf(m), kind: "match", id: m.id }), validationBadge(m.triage), statusBadge({ ...m, status: m.remediation_status }), agentTag(m.agent_task), projChip(m)],
+        meta: [proofBadge(m.proof), m.cve.kev ? kevBadge(m.cve.heat_capped) : null, heatWhy(m.heat_reason), m.host_reported ? badge("Reported by the host", "success") : null, aiBadge(m.triage, { project: projectOf(m), kind: "match", id: m.id }), validationBadge(m.triage), statusBadge({ ...m, status: m.remediation_status }), agentTag(m.agent_task), projChip(m)],
         notes: [rowLine(m.host ? hostLink(m.host, projectOf(m), m.host_label) : "-", ` · ${[m.product, m.version].filter(Boolean).join(" ") || "-"}`), m.cve.short_description || "Description unavailable in the CVE feed."],
       }),
     });

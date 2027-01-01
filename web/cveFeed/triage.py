@@ -36,7 +36,7 @@ from urllib.parse import urlparse
 
 from django.utils import timezone
 
-from cveFeed import match_policy, review_policy
+from cveFeed import kept_findings, match_policy, review_policy
 from cveFeed.secret_redaction import mask_extracted, redact_text
 from cvengine.ai_providers import clean_text
 
@@ -92,6 +92,8 @@ def hard_evidence(kind, facts):
                 quality = ', '.join(str(x) for x in (f'QoD {facts["check_qod"]}' if facts.get('check_qod') is not None else '',
                                                      facts.get('check_qod_type') or '') if x)
                 raise_to('confirmed', 'an OpenVAS check' + (f' ({quality})' if quality else '') + ' confirmed it on this host')
+            elif facts.get('flaw_shown') is False:
+                raise_to('likely', 'a nuclei template check matched this host, and its answer is not known to show the flaw')
             else:
                 raise_to('confirmed', 'a nuclei template check matched this host')
         if facts.get('distro_status') == 'vulnerable':
@@ -104,9 +106,12 @@ def hard_evidence(kind, facts):
             raise_to('needs_validation', match_policy.unknown_why(facts) if any(facts.get(f) for f in match_policy.UNKNOWN_FLAGS)
                      else 'the advisory gives no affected version range, so the version of the CVE is not known')
     elif kind == 'nuclei':
-        if facts.get('source') == 'nuclei-cve':
+        if facts.get('source') == 'nuclei-cve' and facts.get('flaw_shown') is not False:
             raise_to('confirmed', 'a CVE template check matched this host')
-        if facts.get('matcher_name'):
+        if facts.get('matcher_name') and facts.get('flaw_shown') is False:
+            raise_to('likely' if facts.get('severity', 0) >= MEDIUM else 'needs_validation',
+                     f'a template matcher fired ({facts["matcher_name"]}), and its answer is not known to show the flaw')
+        elif facts.get('matcher_name'):
             raise_to('confirmed' if facts.get('severity', 0) >= MEDIUM else 'needs_validation',
                      f'a template matcher fired ({facts["matcher_name"]})')
         elif facts.get('severity', 0) >= MEDIUM:
@@ -304,15 +309,15 @@ def overridden(verdict, row):
 
 
 def version_unknown_outcome(java_unknown=False, runtime_unknown=False, bundled_inferred=False, range_read=False, windows_patch_unknown=False,
-                            product_unversioned=False):
+                            product_unversioned=False, version_hidden=False):
     """The stored answer for a CVE match whose advisory gives no usable version range, whose Java runtime's (``java_unknown``) or language
     runtime's (``runtime_unknown``) version was not read, whose bundled component's version is only inferred (``bundled_inferred``), or whose
     edge appliance build was read only as a range (``range_read``), or whose Windows release is known with its patch level unknown
-    (``windows_patch_unknown``): needs validation, with the reason shown to the reader. Not a model answer,
+    (``windows_patch_unknown``), or whose service stated an affected version before and states none now (``version_hidden``): needs validation, with the reason shown to the reader. Not a model answer,
     so nothing of the model is recorded."""
     reason = match_policy.unknown_reason({'java_unknown': java_unknown, 'runtime_unknown': runtime_unknown, 'bundled_inferred': bundled_inferred,
                                            'range_read': range_read, 'windows_patch_unknown': windows_patch_unknown,
-                                           match_policy.UNVERSIONED_FLAG: product_unversioned})
+                                           match_policy.UNVERSIONED_FLAG: product_unversioned, 'version_hidden': version_hidden})
     return {'classification': 'needs_validation', 'reason': reason, 'model_classification': '',
             'model_reason': '', 'overridden': False, 'impact': '', 'severity_adjust': 0, 'severity_reason': '', 'remediation': '',
             'validation_notes': [], 'invalid_output': False}
@@ -579,7 +584,9 @@ def describe_cve_match(m):
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'runtime_unknown'):
         facts['runtime_unknown'] = True  # a language runtime's version was not read from outside (cveFeed.version_sources)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'range_read'):
-        facts['range_read'] = True  # only a range of an edge appliance's builds was read from outside (cveFeed.edge_builds)
+        facts['range_read'] = True  # only a range of releases was read from outside (cveFeed.version_spans, cveFeed.edge_builds)
+    if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'version_hidden'):
+        facts['version_hidden'] = True  # the service stated an affected version before and states none now (cveFeed.last_versions)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, 'windows_patch_unknown'):
         facts['windows_patch_unknown'] = True  # the Windows release is known, its update revision is not (cveFeed.windows_builds)
     if facts['version_unknown'] and match_policy.evidence_flag(evidence, match_policy.UNVERSIONED_FLAG):
@@ -592,6 +599,9 @@ def describe_cve_match(m):
     if proof:
         facts['library_proof'] = proof
     facts.update(remote_facts(m))
+    if facts['template_result'] == 'vulnerable' and getattr(m, 'pk', None):  # what the page says of the hit decides what the classification may say (cveFeed.proof)
+        from cveFeed import proof as rule
+        facts['flaw_shown'] = rule.facet_of(m) == 'proven'
     payload = {
         'product': _s(m.matched_product, 120, names), 'version': _s(m.matched_version, 120, names),
         'version_in_range': m.version_in_range, 'source': _s(m.source, 20),
@@ -638,7 +648,7 @@ def describe_cve_match(m):
               'source': m.source, 'distro': facts['distro_status'], 'template_vulnerable': facts['template_result'] == 'vulnerable',
               **({'version_unknown': True} if facts['version_unknown'] else {}),
               **({'preconditions': facts['preconditions']} if preconditions else {}),  # a new reading of a needed feature asks again
-              **({'library': hashlib.sha1(json.dumps(library, sort_keys=True).encode()).hexdigest()[:16]} if library else {}),
+              **({'library': library_key(library)} if library else {}),
               **({'openvas': [scanner.get('qod'), scanner.get('qod_type'), scanner.get('fixed_version', '')]} if scanner else {}),
               'intelligence': intelligence_key(cve)}
     cvss = cve.cvss
@@ -733,6 +743,12 @@ LIBRARY_SOURCES = {'body': 'stated by the script file itself (its banner or its 
                              'page\'s files state')}
 
 
+def library_key(library):
+    """The short key of a ``library_brief`` in a question's signature: a changed brief asks again. A lookup key, not a protection. Never another
+    digest: every stored record holds this one, and a new one clears its class, its validation result and the heat a person set."""
+    return hashlib.sha1(json.dumps(library, sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:16]
+
+
 def library_brief(evidence, names=()):
     """What a JavaScript library match's evidence says about where its version came from and the other copies on the page
     (cveFeed.js_libraries), for the prompt: paths only, no host. Empty for any other match."""
@@ -797,6 +813,8 @@ def describe_vulnerability(v, cves=(), cwes=(), tags=(), port=None, products=Non
     except the response's status code, parsed, never quoted. ``products`` (``fingerprint_products`` of its host, read for a template
     finding of medium or higher) is what the host's fingerprint names: the prompt is given it as a fact (``nuclei_product_facts``)."""
     kind = kind_of_vulnerability(v)
+    from cveFeed import not_seen
+    tags = [t for t in tags if t != not_seen.TAG]  # a note about our own checks: no part of the finding, so setting it or taking it off asks the model nothing
     names = _vuln_names(v)
     values = list((v.extracted_results or [])[:5])
     signed = [_s(e, 120, names) for e in values]  # what the signature hashes: unchanged, so the verdicts already stored keep their key
@@ -825,10 +843,17 @@ def describe_vulnerability(v, cves=(), cwes=(), tags=(), port=None, products=Non
     else:
         matcher = _s(v.matcher_name, 120, names)
         facts = {'source': source, 'matcher_name': matcher, 'severity': severity}
+        if kind == 'nuclei' and cves and getattr(v, 'pk', None):
+            from cveFeed import proof as rule
+            facts['flaw_shown'] = rule.finding_shown(v)
+        # a nuclei finding comes and goes with its weekly pass: the sentence about the day it was seen is not part of the question, or each turn would ask it again
+        text = v.description
+        if source in (kept_findings.NUCLEI, kept_findings.NUCLEI_CVE, 'nmap'):
+            text = kept_findings.NOTE.sub('', text or '')
         payload = {'template_id': _s(v.template_id, 120, names), 'name': _prose(v.name, 200, names), 'severity': SEVERITY_NAMES.get(severity),
                    'matcher_name': matcher, 'extracted_results': extracted, 'cve_ids': sorted(_s(c, 40) for c in cves)[:10],
                    'cwe_ids': sorted(_s(c, 40) for c in cwes)[:10], 'tags': sorted(_s(t, 40) for t in tags)[:15],
-                   'description': _prose(redact_text(v.description), 1500, names), 'path': _path_only(v.http_url, names),
+                   'description': _prose(redact_text(text), 1500, names), 'path': _path_only(v.http_url, names),
                    'http_status': _status_of(v.response), 'source': _s(source, 40)}
         fields = {'source': source, 'template_id': v.template_id or '', 'matcher': v.matcher_name or '', 'name': v.name,
                   'cves': sorted(cves), 'severity': severity, 'extracted': sorted(stable_text(e, tokens=False) for e in signed)}
@@ -1429,6 +1454,61 @@ def request_fresh_review(row, d, nonce):
     row.save(update_fields=['review_nonce', 'evidence_key', 'updated_at'])
 
 
+CHECK_NONCE = 'check:'  # the review nonce of a finding whose own checks read something new, followed by a digest of what they read (``check_mark``)
+_NEWS = ('no_match', 'version_changed', 'observed', 'hit')  # step results that can say something the finding's evidence does not
+_HTTP_VERSION = re.compile(r'HTTP/\d(?:\.\d)?', re.I)
+
+
+def own_checks(row, d):
+    """What cvENGINE's own checks of this finding read that its evidence does not say: ``[{check, result, read}]``, for the prompt. A version read
+    again, a check that did not run and the record of a library's file are no news."""
+    names, version, out = _names(d.get('host')), str((d.get('payload') or {}).get('version') or ''), []
+    for step in row.validation_steps or []:
+        if not isinstance(step, dict) or step.get('result') not in _NEWS:
+            continue
+        read = _s(step.get('summary'), 160, names)
+        if step['result'] == 'observed' and version and re.search(rf'(?<![\w.]){re.escape(version)}(?![\w.])', _HTTP_VERSION.sub('', read)):
+            continue
+        out.append({'check': _s(step.get('kind'), 20), 'result': step['result'], 'read': read})
+    return sorted(out, key=lambda s: (s['check'], s['result'], s['read']))[:6]
+
+
+def check_mark(row, d):
+    """The nonce of the question that shows the model ``own_checks``, or '' with nothing new. The same readings give the same mark, so a daily check
+    that reads what it read yesterday asks nothing (``stable``: neither does a clock or a counter in what it printed). What the triage reads of the
+    CVE's detection record is in it (as in ``strategy_key``), so an answer given under other guidance is not taken for this question."""
+    read = own_checks(row, d)
+    if not read:
+        return ''
+    record = [(d['payload'].get('cve') or {}).get('guidance'), d['facts'].get('max_remote_state')]
+    return CHECK_NONCE + hashlib.sha1(json.dumps([stable(read), record], sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def ask_about_checks(row, d):
+    """After an automatic validation: when the finding's own checks read something the model was not shown, ask for a fresh review that shows it.
+    Returns whether it did (the caller tracks the finding again). Before, every validation asked again under a number of its own, but the prompt
+    held nothing of what the check had read: the same question was paid for, and the new reading was never looked at."""
+    mark = check_mark(row, d)
+    if not mark or mark == row.review_nonce:
+        return False
+    request_fresh_review(row, d, mark)
+    return True
+
+
+def _own_question(row, d):
+    """Make ``d`` the question this row asks: its review nonce in the signature and the evidence key, and, for a review its checks or a person asked
+    for, what the checks read (``own_checks``). Every other nonce is shared by findings of many hosts, so nothing of one row is shown under it."""
+    nonce = row.review_nonce
+    if not nonce:
+        return
+    d['signature'] = effective_signature(d, nonce)
+    d['evidence_key'] = evidence_key_for(d['kind'], d['signature_fields'], nonce)
+    if nonce.startswith(PERSON_NONCE) or (nonce.startswith(CHECK_NONCE) and nonce == check_mark(row, d)):
+        read = own_checks(row, d)
+        if read:
+            d['payload'] = {**d['payload'], 'own_checks': read}
+
+
 def _rereview_fields(d, now):
     """The asset evidence is unchanged but the signature is not (new feed intelligence, or a new decision scheme): queue a fresh
     AI review and keep the verdict, classification, validation record and legacy CVE verdict until that review replaces them."""
@@ -1466,6 +1546,8 @@ def _inherited_fields(twin, d, now):
               'validated_at': twin.validated_at or (twin.created_at if twin.validation_status == 'no_check' else None),
               'attempts': twin.attempts, 'next_attempt_at': twin.next_attempt_at, 'confidence_adjust': twin.confidence_adjust,
               'carried_from': twin.match_id,
+              # a mark of what the finding's own checks read goes with their steps (``check_mark``); a person's or a record's request was answered
+              'review_nonce': twin.review_nonce if (twin.review_nonce or '').startswith(CHECK_NONCE) else '',
               # what a retest found stays with the finding across a rescan of the same evidence (cveFeed.fix_retest)
               'retest_state': twin.retest_state, 'retest_at': twin.retest_at, 'retest_reason': twin.retest_reason, 'retest_sentinel': twin.retest_sentinel,
               # a heat a person set stays with the finding across rescans of the same evidence (threat.manual_heat)
@@ -1595,11 +1677,12 @@ def _track(findings):
         for f, d in described:
             fk = KIND_FK[d['kind']]
             row = existing[fk].get(f.pk)
-            if row is not None and row.review_nonce:
-                d['signature'] = effective_signature(d, row.review_nonce)
-                d['evidence_key'] = evidence_key_for(d['kind'], d['signature_fields'], row.review_nonce)
+            if row is not None:
+                _own_question(row, d)
             if row is None:
                 twin = twins.get(f.pk)
+                if twin is not None and (twin.review_nonce or '').startswith(CHECK_NONCE):
+                    _own_question(twin, d)  # what the checks read stays with the finding across a rescan, as their steps do: no new question
                 fields = _inherited_fields(twin, d, now) if twin is not None else {k: v for k, v in _reset_fields(d, now).items() if k != 'updated_at'}
                 if twin is not None and isinstance(f, CVEMatch) and _carried_verdict(twin.match, f):
                     carried_verdicts.append((f, twin.match))
@@ -1705,10 +1788,12 @@ def collect_for_scan(scan):
     its route check just looked at."""
     from django.db.models import Q
 
+    from cveFeed import kept_findings
     from cveFeed.models import CVEMatch, RouteAuth
     from startScan.models import Vulnerability
     found = with_cves(CVEMatch.objects.filter(subdomain__scan_history=scan).select_related('subdomain__target_domain'))
     found += vulnerabilities(Vulnerability.objects.filter(scan_history=scan))
+    found += kept_findings.waiting(scan)  # on this host too as soon as the scan ends
     routes = RouteAuth.objects.filter(project_id=scan.domain.project_id, domain=scan.domain, auth_state='open',
                                       checked_at__gte=scan.start_scan_date).filter(
         Q(sensitive_score__gt=0) | Q(path__iregex=ADMIN_PATH.pattern)).select_related('domain')
@@ -1742,9 +1827,22 @@ def _count_repair(claim, kind):
                               finished_at=now)
 
 
-def _reserve_call(kind, signature, project_id, lease=timedelta(minutes=10)):
+def _has_room(worth, project_id):
+    """Whether today's limits leave room for one more question worth ``worth`` (``ai_value``): lesser ones stop at the share kept for undecided KEV and
+    exploited matches, and one of those takes the place of a lesser question that is only queued when the limit itself is reached. Call it under the lock."""
+    from cveFeed import ai_jobs, ai_value
+    for scope, limit in ((project_id, 'TRIAGE_MAX_PER_PROJECT_DAY'), (None, 'TRIAGE_MAX_PER_DAY')):
+        if ai_value.room(worth, asked_today(scope), cap(limit)):
+            continue
+        if worth > ai_value.EXPLOIT or not ai_jobs.give_way(('triage', 'local_checks'), scope) or not ai_value.room(worth, asked_today(scope), cap(limit)):
+            return False
+    return True
+
+
+def _reserve_call(kind, signature, project_id, lease=timedelta(minutes=10), worth=5):
     """Atomically claim an evidence signature and reserve all daily budgets. A claim whose question is queued for the AI reviewer container
-    is held for as long as the job may wait (``CLAIM_TTL``); it is finished when the answer is applied or the job fails or expires."""
+    is held for as long as the job may wait (``CLAIM_TTL``); it is finished when the answer is applied or the job fails or expires. ``worth``: what the
+    question is worth (``ai_value``; a lesser one unless said)."""
     from django.db import connection, transaction
     from cveFeed.models import TriageCall, TriageVerdict
     with transaction.atomic():
@@ -1759,8 +1857,7 @@ def _reserve_call(kind, signature, project_id, lease=timedelta(minutes=10)):
             return 'cached', verdict
         if TriageCall.objects.filter(kind=kind, signature=signature, status='running').exists():
             return 'inflight', None
-        today = _triage_calls_today()
-        if today.count() >= cap('TRIAGE_MAX_PER_DAY') or today.filter(project_id=project_id).count() >= cap('TRIAGE_MAX_PER_PROJECT_DAY'):
+        if not _has_room(worth, project_id):
             return 'capped', None
         return 'reserved', TriageCall.objects.create(
             kind=kind, signature=signature, project_id=project_id, expires_at=now + lease)
@@ -2350,9 +2447,10 @@ def _error_diagnostic(error, stage, group, provider=None, claim=None):
     diagnostic_id = hashlib.sha256(f'{stage}:{category}:{signature}:{now.isoformat()}'.encode()).hexdigest()[:12]
     data = {'id': diagnostic_id, 'time': now.isoformat(), 'stage': stage, 'category': category,
             'finding_ids': [row.pk for row, _ in group][:20], 'provider': name, 'model': model,
-            'attempt_id': getattr(claim, 'pk', None), 'outcome': 'retry_scheduled',
+            'attempt_id': getattr(claim, 'pk', None),
+            'outcome': 'held_for_new_evidence_or_model' if category == 'schema_invalid' else 'retry_scheduled',
             'action': 'Check AI provider settings and retry; share this diagnostic without credentials.'}
-    for key in ('http_status', 'stop_reason', 'output_length', 'digest', 'reason', 'attempts'):
+    for key in ('http_status', 'stop_reason', 'output_length', 'digest', 'reason', 'attempts', 'asked_with'):
         value = getattr(error, key, None)
         if value is not None:
             data[key] = value
@@ -2388,7 +2486,66 @@ def _ask(key, group, claim):
                'finding_kind': d['kind'], 'facts': d['facts'], 'rows': [[r.pk, rd['signature']] for r, rd in group], 'asked': asked}
     return ai_jobs.enqueue('triage', 'finding_triage', system=TRIAGE_SYSTEM_PROMPT,
                            parts=triage_parts(d['kind'], d['payload'], d.get('host_context') or None), schema=triage_schema(),
-                           options=TRIAGE_OPTIONS, context=context, project=row.project_id, dedupe=f'triage:{key[0]}:{key[1]}', priority=3)
+                           options=TRIAGE_OPTIONS, context=context, project=row.project_id, dedupe=f'triage:{key[0]}:{key[1]}', priority=_worth(group))
+
+
+def _worth(group, matches=None):
+    """What the answer for one signature group is worth (``ai_value``): the most urgent undecided match in it, or a person's wait for it."""
+    from cveFeed import ai_value
+    from cveFeed.models import CVEMatch
+    ids = [row.match_id for row, _ in group if row.match_id]
+    if matches is None:
+        matches = CVEMatch.objects.select_related('cve_entry').in_bulk(ids)
+    worth = min((ai_value.of_match(matches.get(row.match_id), row) for row, _ in group), default=ai_value.REST)
+    return min(worth, ai_value.PERSON) if any(person_waits(row) for row, _ in group) else worth
+
+
+PERSON_NONCE = 'person:'           # the review nonce of a validation a person asked for (``person_nonce``)
+PERSON_WAITS = timedelta(days=1)   # how long after asking a person is taken to wait for the answer
+
+
+def person_nonce(job):
+    """The review nonce of a validation request a person made: it asks the question afresh, and says who waits for it and since when. Work the system
+    starts sets none: the same evidence is the same question, and it is asked once."""
+    return f'{PERSON_NONCE}{job.pk}:{int(timezone.now().timestamp())}'
+
+
+def person_waits(row):
+    """Whether a person asked for a fresh review of this row (``person_nonce``) within the last ``PERSON_WAITS``. The nonce stays on the row, so an
+    older one, a changed detection record's (``STRATEGY_NONCE``) and the plain numbers automatic validations used to set are nobody's wait."""
+    nonce = row.review_nonce or ''
+    asked = nonce.rsplit(':', 1)[-1] if nonce.startswith(PERSON_NONCE) else ''
+    return asked.isdigit() and timezone.now().timestamp() - int(asked) < PERSON_WAITS.total_seconds()
+
+
+REFUSED_TWICE = '"category": "schema_invalid"'  # in the diagnostic of a row (``_error_diagnostic``) whose question got two unusable answers
+
+
+def answered_unusably(row, current=None, now=None):
+    """Whether the model already answered this row's question, twice, outside the schema, so it is not asked again for now. New evidence (``track``
+    resets the row), a person's request (a new signature), another model or ``ai_jobs.REFUSED_FOR`` asks it, and an answer the same question got
+    elsewhere is taken at once (``run_triage``). An error of the provider (an outage, a refused key) was no answer and is asked again."""
+    from django.utils.dateparse import parse_datetime
+    from cveFeed import ai_jobs
+    if row.status != 'error' or REFUSED_TWICE not in (row.reason or ''):
+        return False
+    try:
+        said = json.loads(row.reason)
+        at = parse_datetime(said.get('time') or '')  # the diagnostic's own time: a rescan's new row of the finding inherits it
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return ai_jobs.still_refused(said.get('asked_with'), at, 'finding_triage', now, current)
+
+
+def _refused_rows(qs):
+    """The ids of the rows of ``qs`` that wait because their question was refused twice (``answered_unusably``) and has no stored answer yet."""
+    from django.db.models import Exists, OuterRef
+    from cveFeed import ai_jobs
+    from cveFeed.models import TriageVerdict
+    answered = TriageVerdict.objects.filter(kind=OuterRef('kind'), signature=OuterRef('signature'), invalid_output=False)
+    rows = qs.filter(status='error', reason__contains=REFUSED_TWICE).filter(~Exists(answered)).only('id', 'status', 'reason')
+    current = ai_jobs.asked_with('finding_triage')
+    return [row.pk for row in rows.iterator(chunk_size=2000) if answered_unusably(row, current)]
 
 
 # --------------------------------------------------------------------------------------------- the answers (cveFeed.ai_jobs)
@@ -2418,8 +2575,7 @@ def _job_group(job):
             if finding is None:
                 continue
             d = describe(finding)
-            if row.review_nonce:
-                d['signature'] = effective_signature(d, row.review_nonce)
+            _own_question(row, d)
             if d['signature'] == want[row.pk]:
                 group.append((row, d))
     finally:
@@ -2502,7 +2658,7 @@ def _triage_answer(job, text):
     group = _job_group(job)
     if parsed is None:
         _job_error(job, claim, group, SimpleNamespace(category='schema_invalid', output_length=len(str(text)), digest=ai_jobs.digest(text),
-                                                      reason=reason, attempts=2))
+                                                      reason=reason, attempts=2, asked_with=ctx.get('asked_with') or None))
         settle_validations(job, 'failed')
         return None
     outcome = apply_rules(ctx['finding_kind'], ctx['facts'], parsed)
@@ -2552,8 +2708,7 @@ def job_admit(job):
         if connection.vendor == 'postgresql':
             with connection.cursor() as cursor:
                 cursor.execute('SELECT pg_advisory_xact_lock(%s)', [21860073])
-        today = _triage_calls_today()
-        if today.count() >= cap('TRIAGE_MAX_PER_DAY') or today.filter(project_id=claim.project_id).count() >= cap('TRIAGE_MAX_PER_PROJECT_DAY'):
+        if not _has_room(job.priority, claim.project_id):
             return False
         TriageCall.objects.filter(pk=claim.pk).update(started_at=timezone.now())
     return True
@@ -2616,6 +2771,8 @@ def run_triage(pairs, provider=False, scan_id=None):
             groups.setdefault((d['kind'], d['signature']), []).append((row, d))
     if not groups:
         return stats
+    # rows whose question was refused twice: a stored answer is still theirs, but the question is not asked for them alone
+    held = {row.pk for group in groups.values() for row, _ in group if row.status == 'error' and answered_unusably(row)}
     known = {(v.kind, v.signature): v for v in TriageVerdict.objects.filter(signature__in=[sig for _, sig in groups],
                                                                           invalid_output=False)}
     # A stored answer that would close or lower a row and was reached elsewhere (answer_reusable) is not applied to it, and the row is not left
@@ -2653,7 +2810,8 @@ def run_triage(pairs, provider=False, scan_id=None):
         for key, group in own.items():
             groups.setdefault(key, []).extend(group)
     state = {'provider': False, 'run': 0}
-    for key in sorted(groups, key=lambda k: (groups[k][0][1]['priority'], k[1])):
+    # undecided KEV matches first, then critical ones with an exploit (``ai_value``), then the finding's own priority: a cap cuts off the rest
+    for key in sorted(groups, key=lambda k: (_worth(groups[k], matches), groups[k][0][1]['priority'], k[1])):
         group = groups[key]
         verdict = known.get(key)
         if verdict is None and group[0][1]['facts'].get('version_unknown'):
@@ -2663,7 +2821,8 @@ def run_triage(pairs, provider=False, scan_id=None):
                                                                                     bool(group[0][1]['facts'].get('bundled_inferred')),
                                                                                     bool(group[0][1]['facts'].get('range_read')),
                                                                                     bool(group[0][1]['facts'].get('windows_patch_unknown')),
-                                                                                    bool(group[0][1]['facts'].get(match_policy.UNVERSIONED_FLAG))),
+                                                                                    bool(group[0][1]['facts'].get(match_policy.UNVERSIONED_FLAG)),
+                                                                                    bool(group[0][1]['facts'].get('version_hidden'))),
                                                   'deterministic-policy',
                                                   (group[0][0].project_id, group[0][0].host))
         if verdict is None and info_template(group[0][1]):
@@ -2677,6 +2836,8 @@ def run_triage(pairs, provider=False, scan_id=None):
             stats['cached'] += len(group)
             applied += _apply(verdict, group, released)
             continue
+        if held and all(row.pk in held for row, _ in group):
+            continue  # answered twice, unusably, and nobody else asks: it waits (``answered_unusably``)
         if scan_id is not None and resources.abort_requested(scan_id):
             stats['stopped'] = True
             stats['queued'] += len(group)
@@ -2692,7 +2853,7 @@ def run_triage(pairs, provider=False, scan_id=None):
             stats['queued'] += len(group)
             continue
         try:
-            admission, claim = _reserve_call(key[0], key[1], project_id, lease=CLAIM_TTL)
+            admission, claim = _reserve_call(key[0], key[1], project_id, lease=CLAIM_TTL, worth=_worth(group, matches))
         except Exception:
             logger.exception('triage: could not reserve provider budget')
             stats['errors'] += len(group)
@@ -2808,7 +2969,7 @@ def backfill(project_id, limit=BACKFILL_LIMIT):
 
 def sweep(project_id=None, provider=False, limit=None):
     """Triage the rows that still wait: pending (over a cap earlier, or new), error (a provider failure) and, when a provider is now
-    configured, not_triaged; oldest first, within the caps. Rows whose evidence changed since are reset by ``track`` first, so they
+    configured, not_triaged; the most valuable first (``ai_value``), then the oldest, within the caps. Rows whose evidence changed since are reset by ``track`` first, so they
     are judged on what they hold now. One ``run_check`` activity line per call (scoped to ``project_id``, or instance-wide when it is
     ``None``) makes this periodic pass visible on the Activity page, settled 'done' with the counts or 'failed' with the reason -
     previously an unhandled exception here only reached the worker log (``cveFeed.tasks.triage_pending``'s own catch-all), invisible
@@ -2821,11 +2982,16 @@ def sweep(project_id=None, provider=False, limit=None):
     if _resolve_provider(provider) is not None:
         wanted.append('not_triaged')
     from django.db.models import Q
+    from cveFeed import ai_value
     qs = Triage.objects.filter(Q(status__in=wanted) | Q(verdict__invalid_output=True)).filter(
         ~Q(kind='cve_match') | (Q(match__isnull=False) & latest_scan_q('match__subdomain__')))
     if project_id is not None:
         qs = qs.filter(project_id=project_id)
-    rows = list(qs.order_by('updated_at', 'id')[:limit or cap('TRIAGE_MAX_PER_RUN') * 5])
+    refused = _refused_rows(qs)
+    if refused:
+        qs = qs.exclude(pk__in=refused)
+    # the most valuable first, then the oldest: oldest first alone let thousands of low value findings use up each day's calls
+    rows = list(qs.annotate(worth=ai_value.match_expr()).order_by('worth', 'updated_at', 'id')[:limit or cap('TRIAGE_MAX_PER_RUN') * 5])
     if not rows:
         return {'rows': 0}
     from cveFeed import activity

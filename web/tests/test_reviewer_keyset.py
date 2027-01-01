@@ -17,13 +17,16 @@ from targetApp.models import Domain
 from tests.test_reviewer import Fixture
 
 
-def _due_in_by_offset(project_id, limit, now):
-    """The OFFSET paging ``reviewer._due_in`` used before, kept here as the reference the cursor must agree with."""
+def _due_in_by_offset(project_id, limit, now, *_ranked):
+    """A plain sort of the whole open set, read page by page with OFFSET: the reference ``reviewer._due_in`` must agree with. (``reviewer`` used
+    this before; the order now begins with what the finding is worth, ``ai_value``.)"""
     from django.db.models import Case, IntegerField, Value, When
+    from cveFeed import ai_value
     rank = Case(*[When(kind=k, then=Value(v)) for k, v in reviewer.KIND_ORDER.items()], default=Value(9), output_field=IntegerField())
+    worth = Case(When(match__isnull=False, then=ai_value.match_expr()), default=Value(ai_value.REST), output_field=IntegerField())
     qs = (Triage.objects.filter(reviewer.open_q(), project_id=project_id).exclude(kind='route_auth')
-          .annotate(heat_rank=reviewer.heat_rank_expr(), kind_rank=rank)
-          .order_by('-heat_rank', 'kind_rank', '-last_seen', '-id')
+          .annotate(worth=worth, heat_rank=reviewer.heat_rank_expr(), kind_rank=rank)
+          .order_by('worth', '-heat_rank', 'kind_rank', '-last_seen', '-id')
           .only('id', 'kind', 'project_id', 'host', 'evidence_key', 'signature'))
     picked = []
     offset = 0
@@ -32,10 +35,10 @@ def _due_in_by_offset(project_id, limit, now):
         if not rows:
             break
         offset += reviewer.WINDOW
-        fingerprints = reviewer._fingerprints({(t.project_id, t.host) for t in rows})
-        seen_all = reviewer._reviewed(rows, fingerprints)
+        states = reviewer._host_states({(t.project_id, t.host) for t in rows})
+        seen_all = reviewer._reviewed(rows, states)
         for row in rows:
-            key = reviewer.review_key(row, fingerprints.get((row.project_id, row.host), ''))
+            key = reviewer.review_key(row, states.get((row.project_id, row.host), ('', ''))[0])
             seen = seen_all.get((row.project_id, row.host, key), [])
             if seen and not (all(outcome == reviewer.REFUSED for outcome, _ in seen) and now - seen[0][1] >= reviewer.REFUSED_WAIT):
                 continue
@@ -49,6 +52,10 @@ def _due_in_by_offset(project_id, limit, now):
 
 def _heat_sorts(queries):
     return sum(1 for q in queries if 'CASE WHEN' in q['sql'] and 'ORDER BY' in q['sql'] and 'cveFeed_triage' in q['sql'])
+
+
+def _ranked_reads(queries):
+    return sum(1 for q in queries if 'AS "worth"' in q['sql'])
 
 
 class KeysetFixture(Fixture):
@@ -157,7 +164,7 @@ class SelectionTests(KeysetFixture):
 
 
 class QueryCountTests(KeysetFixture):
-    def test_the_heat_sort_runs_at_most_twice_however_many_pages_are_walked(self):
+    def test_the_open_set_is_ranked_once_however_many_pages_are_walked(self):
         FindingReview.objects.filter(project=self.proj).delete()
         fingerprint = self.state.fingerprint
         for row in Triage.objects.filter(reviewer.open_q(), project=self.proj):
@@ -179,17 +186,17 @@ class QueryCountTests(KeysetFixture):
         self.assertEqual(new, old)
         self.assertEqual(sorted(pk for pk, _ in new), sorted(new_rows))
         self.assertGreaterEqual(_heat_sorts(before.captured_queries), 5)  # one sort of the whole open set per page of three
-        self.assertEqual(_heat_sorts(after.captured_queries), 2)  # the first page and the ids, once
+        self.assertEqual(_ranked_reads(after.captured_queries), 3)  # the open set is read once for each kind of finding, not once a page
         self.assertLessEqual(len(after.captured_queries), len(before.captured_queries))
 
-    def test_a_first_page_that_holds_the_batch_is_one_sorted_read(self):
+    def test_a_first_page_that_holds_the_batch_is_three_ranked_reads_and_one_page(self):
         cache.clear()
         with CaptureQueriesContext(connection) as queries:
             picked = reviewer._due_in(self.proj.pk, 1, self.now)
         self.assertEqual(len(picked), 1)
-        self.assertEqual(_heat_sorts(queries.captured_queries), 1)
+        self.assertEqual(_ranked_reads(queries.captured_queries), 3)
         ours = [q for q in queries.captured_queries if 'cveFeed_tunablesettings' not in q['sql']]  # the heat thresholds, read once a process
-        self.assertEqual(len(ours), 4)  # the page, its host fingerprints, its reviews, and the project's review policy (one read, cached; issue 1159)
+        self.assertLessEqual(len(ours), 12)  # the current hosts, the open ids and their rank by kind; then the page, its hosts, its reviews and the project's review policy
 
 
 class ProjectListTests(KeysetFixture):
@@ -206,7 +213,7 @@ class ProjectListTests(KeysetFixture):
         Project.objects.create(name='Rev5', slug='rev-proj-5', insert_date=now, org=self.org)  # nothing at all
         old = sorted(Triage.objects.filter(reviewer.open_q()).exclude(kind='route_auth').order_by().values_list('project_id', flat=True).distinct())
         seen = []
-        with mock.patch.object(reviewer, '_due_in', side_effect=lambda pid, limit, now: seen.append(pid) or []):
+        with mock.patch.object(reviewer, '_due_in', side_effect=lambda pid, *args: seen.append(pid) or []):
             reviewer.due(25, now=now)
         self.assertEqual(seen, old)
         self.assertIn(self.proj.pk, seen)

@@ -9,9 +9,11 @@ discovery graph and the live feed while it happens.
 import logging
 import os
 from contextlib import contextmanager
+from datetime import datetime
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 
 from cveFeed import scanner_wait, snapshot_cache
@@ -752,11 +754,14 @@ def _stage(scan, title, name, run, failed=lambda result: bool(result.get('error'
     return result
 
 
-def _waiting_for_scanner(scan, what, exc, result):
+def _waiting_for_scanner(scan, what, exc, result, tried=False):
     """A stage no scanner could take, and whose kind never runs on this server: nothing ran, nothing is recorded in
-    the ledger (the targets stay due) and the stage is not a failure. ``result`` (no ``error``) is what the stage reports, plus why it did not run."""
+    the ledger (the targets stay due) and the stage is not a failure. ``result`` (no ``error``) is what the stage reports, plus why it did not run.
+    ``tried``: a scanner did take it and did not finish it; the line about that task, just before this one, says why."""
     from cveFeed import activity
-    message = (f'not scanned: {exc.refusal}' if hasattr(exc, 'refusal') else f'no scanner could take this work ({exc.kind}); the targets stay due until one can')
+    message = (f'not scanned: {exc.refusal}' if hasattr(exc, 'refusal') else
+               f'a scanner took this work and did not finish it ({exc.kind}); the targets stay due until one does' if tried else
+               f'no scanner could take this work ({exc.kind}); the targets stay due until one can')
     logger.warning('%s of scan %s is waiting for a scanner: %s', what, scan.id, exc)
     activity.log('run_check', f'{what} for {scan.domain.name} is waiting: {message}', project=scan.domain.project_id, scan_id=scan.id)
     return {**result, 'skipped': message}
@@ -833,20 +838,33 @@ def _resume_pipeline(context):
                 return {'scan_id': scan_id, 'status': FAILED, 'error': str(exc)[:290]}
 
 
-def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_run=None, db_exposure_checks=None,
-                provider=False, cve_runner=None, hygiene=True, retest=False,
-                force=False, hygiene_host=None, wpscan_runner=None, rdp_reader=None,
-                by_person=False, screenshot_queuer=None):
+def _run_stages(scan_id, found, due_only=False, **kwargs):
+    """Everything after discovery (``_stages``). ``due_only`` is a run that finishes what an earlier one of the same hosts could not: work that waited for a
+    scanner, or a read the once-a-day guard put off. Nothing on the hosts changed for it, so it forces nothing and repeats no failed try of the last day."""
+    from cveFeed import ledger
+    with ledger.only_due(due_only):
+        return _stages(scan_id, found, due_only=due_only, **kwargs)
+
+
+def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_run=None, db_exposure_checks=None,
+            provider=False, cve_runner=None, hygiene=True, retest=False,
+            force=False, hygiene_host=None, wpscan_runner=None, rdp_reader=None,
+            by_person=False, screenshot_queuer=None, due_only=False, changed_at=None):
     """Everything after discovery: nmap, the exposure check, the light nuclei pass, the web route auth check, correlation, the targeted nuclei pass, AI triage of what the scan produced (which queues the read-only
     validation checks, one task per project) and (unless ``hygiene`` is off) the hygiene sweep of the target. Shared by a full discovery and by the new-hosts pipeline;
-    the stop flag is honoured between stages."""
-    from cveFeed import db_exposure, nuclei_scan, service_intel
+    the stop flag is honoured between stages. ``changed_at`` (ISO time) is when the hosts of a re-test changed, None for now."""
+    from cveFeed import db_exposure, ledger, nuclei_scan, service_intel
     from cvengine import resources
     from startScan.models import ScanActivity, ScanHistory
     gone = {'scan_id': scan_id, 'status': 'aborted'}
     if stopped(scan_id):
         return gone
     scan = ScanHistory.objects.select_related('domain').get(pk=scan_id)
+    again = bool(force or (retest and not due_only))  # the hosts changed, or a person asked: read whatever the ledger says
+    if again or changed_at:
+        # what was read before is due from here on, so a stage that waits for a scanner now is finished by a later run that forces nothing
+        since = datetime.fromisoformat(changed_at) if changed_at else scan.start_scan_date
+        _once('reopen', lambda: ledger.reopen(scan, since, everything=force))
 
     nmap_kwargs = {'force': True} if force else {}
     if port_stage_run:  # a stage double (tests): replaces the Sentinel-backed port stage
@@ -859,7 +877,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     rdp_kwargs = {}
     if rdp_reader:
         rdp_kwargs['reader'] = rdp_reader
-    if retest or force:
+    if again:
         rdp_kwargs['force'] = True
     rdp_result = None
     if rdp_shot.rdp_candidates(scan):  # only hosts nmap already confirmed are RDP without NLA
@@ -871,7 +889,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     shot_result = None
     if (screenshot_queuer or web_shot.has_work_for_scan(scan)):  # a web page to photograph: queued here, taken by a Sentinel (the screenshot drain hands it over; its own queue)
         shot_result = _stage(scan, 'Web screenshots', 'web_screenshot',
-                             lambda: (screenshot_queuer or web_shot.queue_for_scan)(scan_id, by_person=by_person or scan.initiated_by_id is not None, force=retest or force),
+                             lambda: (screenshot_queuer or web_shot.queue_for_scan)(scan_id, by_person=by_person or scan.initiated_by_id is not None, force=again),
                              fallback={'queued': 0})
         if stopped(scan_id):
             return gone
@@ -905,7 +923,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         def run_netdetect():
             try:
                 stream = sentinel_dispatch.wrap_nuclei_stream(scan, 'nuclei_light')  # a Sentinel's, always (a test's light_stream is the tech pass's)
-                return network_detection.run_for_scan(scan_id, stream, force=bool(retest or force))
+                return network_detection.run_for_scan(scan_id, stream, force=again)
             except resources.ScannerUnavailable as exc:  # no Sentinel runs it (none live, or only older ones): the ports stay due, the stage does not fail
                 return _waiting_for_scanner(scan, network_detection.TITLE, exc, {'targets': 0, 'ports': 0, 'readings': 0})
         netdetect_result = _stage(scan, network_detection.TITLE, network_detection.STAGE, run_netdetect, fallback={'targets': 0, 'ports': 0, 'readings': 0})
@@ -913,7 +931,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
             return gone
     from cveFeed import waf_fingerprint
     waf_kwargs = {}
-    if retest or force:
+    if again:
         waf_kwargs['force'] = True
     waf_result = None
     if waf_fingerprint.enabled() and waf_fingerprint.web_sites(scan):  # the product behind a host's firewall
@@ -923,7 +941,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
             return gone
     from cveFeed import route_auth
     route_kwargs = {}
-    if retest or force:
+    if again:
         route_kwargs['force'] = True  # the re-tested hosts' routes are asked again now, not after the 24 hour ledger window
     route_result = _stage(scan, 'Web route auth check', 'route_auth_scan', lambda: route_auth.run_route_auth(scan_id, **route_kwargs),
                           fallback={'routes': 0})
@@ -931,19 +949,19 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         return gone
     from cveFeed import secrets_scan
 
-    def run_secrets():  # Kingfisher over the routes just probed and the front pages' own scripts, in a scanner only (docs/SECRETS-PLAN.md 6.1)
+    def run_kingfisher():  # Kingfisher over the routes just probed and the front pages' own scripts, in a scanner only (docs/SECRETS-PLAN.md 6.1)
         try:
-            return secrets_scan.run_for_scan(scan_id, force=bool(retest or force))
+            return secrets_scan.run_for_scan(scan_id, force=again)
         except resources.ScannerUnavailable as exc:  # no scanner takes it, and it never runs here: the stage waits, the hosts stay due
-            return _waiting_for_scanner(scan, 'Secrets scan', exc, {'hosts': 0})
-    secrets_result = _stage(scan, 'Secrets scan (Kingfisher)', 'secrets_scan', run_secrets, fallback={'hosts': 0})
+            return _waiting_for_scanner(scan, 'Secrets scan', exc, {'hosts': 0}, tried=not (exc.waiting or exc.no_scanner))
+    secrets_result = _stage(scan, 'Secrets scan (Kingfisher)', 'secrets_scan', run_kingfisher, fallback={'hosts': 0})
     if stopped(scan_id):
         return gone
     from cveFeed import ssh_scan
 
     def run_ssh():  # a read-only look at the SSH services the port stage found, in a scanner only (cveFeed.ssh_scan)
         try:
-            return ssh_scan.run_for_scan(scan_id, force=bool(retest or force))
+            return ssh_scan.run_for_scan(scan_id, force=again)
         except resources.ScannerUnavailable as exc:  # no scanner takes it, and it never runs here: the stage waits, the endpoints stay due
             return _waiting_for_scanner(scan, 'SSH inspection', exc, {'endpoints': 0})
     ssh_result = _stage(scan, 'SSH inspection', 'ssh_probe', run_ssh, fallback={'endpoints': 0})
@@ -951,7 +969,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         return gone
     from cveFeed import probes, wpscan_scan
     probe_kwargs = {}
-    if retest or force:
+    if again:
         probe_kwargs['force'] = True
     probe_result = _stage(scan, 'Version and identity probes', 'version_probes', lambda: probes.run_for_scan(scan_id, **probe_kwargs),
                           fallback={'hosts': 0})  # finds the version of what the stages above saw without one, before correlation reads it
@@ -961,7 +979,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
 
     def run_java():  # the Java runtime the hosts give away (stored data first, then the Sentinel's reads), before correlation reads it
         try:
-            return java_runtime.run_for_scan(scan_id, force=bool(retest or force))
+            return java_runtime.run_for_scan(scan_id, force=again)
         except resources.ScannerUnavailable as exc:  # the passive readings are stored; the active reads stay due for a scanner
             return _waiting_for_scanner(scan, 'Java runtime', exc, {'hosts': 0})
     java_result = _stage(scan, 'Java runtime', 'java_runtime', run_java, fallback={'hosts': 0})
@@ -971,7 +989,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
 
     def run_versions():  # the versions hosts state at their version sources (stored headers first, then the Sentinel's reads), before correlation
         try:
-            return version_sources.run_for_scan(scan_id, force=bool(retest or force))
+            return version_sources.run_for_scan(scan_id, force=again)
         except resources.ScannerUnavailable as exc:  # the passive readings are stored; the reads stay due for a scanner
             return _waiting_for_scanner(scan, 'Version sources', exc, {'hosts': 0})
     versions_result = _stage(scan, 'Version sources', 'version_sources', run_versions, fallback={'hosts': 0})
@@ -980,7 +998,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     from cveFeed import subdir_apps
     _once('subdir_apps', lambda: subdir_apps.carry_forward(scan))  # the versioned applications the background subdirectory sweep found, on this scan's fresh host rows
     wp_kwargs = {'runner': wpscan_runner} if wpscan_runner else {}
-    if retest or force:
+    if again:
         wp_kwargs['force'] = True
     wpscan_result = _stage(scan, 'WordPress detection and scan', 'wpscan', lambda: wpscan_scan.run_wpscan(scan_id, **wp_kwargs),
                            fallback={'sites': 0})  # every host with any sign of WordPress, and the names grouped with it
@@ -988,7 +1006,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         return gone
     from cveFeed import node2shell_scan
     n2s_kwargs = {}
-    if retest or force:
+    if again:
         n2s_kwargs['force'] = True
     node2shell_result = None
     if node2shell_scan.enabled() and node2shell_scan.node_sites(scan):  # only for hosts already fingerprinted as Node.js or Express
@@ -1008,6 +1026,8 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         return gone
     from cveFeed import openvas_scan
     _once('openvas_carry', lambda: openvas_scan.carry_forward(scan))  # the optional OpenVAS add-on's findings are evidence on this scan's host rows too (a no-op while it is off)
+    # what node2shell, the SSH inspection, WPScan and OpenVAS found before and did not look for in this scan (off, or not due) is moved onto its hosts when the scan
+    # ends, below (``kept_findings``)
 
     def run_targeted():
         try:
@@ -1017,7 +1037,7 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
         if force:
             targeted_kwargs['force'] = True
         return nuclei_scan.run_targeted_nuclei(scan_id, provider=provider, light_techs=light_result.get('techs'),
-                                               cve_runner=cve_runner, force_cve_checks=retest or force, **targeted_kwargs)
+                                               cve_runner=cve_runner, force_cve_checks=again, **targeted_kwargs)
     targeted_result = _stage(scan, 'AI-targeted nuclei scan', 'nuclei_targeted_scan', run_targeted, fallback={'targets': 0, 'findings': 0})
 
     if stopped(scan_id):
@@ -1047,15 +1067,23 @@ def _run_stages(scan_id, found, light_stream=None, targeted_stream=None, port_st
     # ``failed_stages`` (assessments and re-tests read that); failing the whole scan would hide every host it found and keep
     # correlating the previous scan's ports and technologies.
     failed_names = list(ScanActivity.objects.filter(scan_of=scan, status=FAILED).values_list('name', flat=True))
-    # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success.
-    if not SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
-                     error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else None):
+    # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success. The findings that no
+    # check looked for again move in the same transaction: the pages read finished scans, so nobody sees the host without them.
+    from cveFeed import kept_findings
+    with transaction.atomic():
+        ended = SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
+                          error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else None)
+        if ended:
+            kept_findings.carry(scan)
+    if not ended:
         return gone
     scan.refresh_from_db(fields=['scan_status', 'stop_scan_date', 'error_message'])
     snapshot_cache.bump_on_commit()  # the scan's hosts are now the target's current inventory: the live screen's counts move with it
     found['status'] = scan.scan_status
     found['error'] = scan.error_message or ''
     found['failed_stages'] = failed_names
+    from cveFeed import retest as retests
+    _once('read_again', lambda: retests.queue_read_again(scan))
     if hygiene and not hygiene_host:
         run_hygiene_task.delay(scan.domain_id)  # certificates and email authentication for what was just found
     result = {**found, 'nmap': nmap_result, 'db_exposure': db_result, 'nuclei_light': light_result, 'network_detection': netdetect_result, 'route_auth': route_result, 'secrets_scan': secrets_result,
@@ -1090,16 +1118,40 @@ def _announce(scan, result, summary=True):
 
 # --- new hosts found between scans -------------------------------------------------------------------------------
 
+NOT_RUN = 'not_run'  # the status of an automatic host run whose DNS lookup no Sentinel took: no scan row, no activity line, the hosts stay due
+
+
+def _resolve_first(domain, names):
+    """``(pairs, errors)`` for the hosts of an automatic run, before anything about it is written; None when no Sentinel took the lookup."""
+    from agentapi import probe_dispatch
+    from cveFeed import activity
+    from cvengine import resources
+    errors = {}
+    try:
+        with activity.muted():
+            pairs = probe_dispatch.resolve_for(domain, names, errors=errors)
+    except resources.ScannerUnavailable as exc:
+        if not hasattr(exc, 'refusal'):
+            return None
+        return set(), {name: str(exc.refusal)[:120] for name in names}
+    return pairs, errors
+
+
 @scanner_wait.requeues(_named_hosts)
 def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=False, source_scan_id=None,
                       force=False, hygiene=False, assessment_id=None, by_person=False, assessment_ids=None, then=None, initiated_by_id=None,
-                      **stage_kwargs):
+                      due_only=False, changed_at=None, **stage_kwargs):
     """Take a handful of new hosts of a target (certificate transparency found them between scans) through the same stages
     a discovery ends with: resolve and record them, then nmap, the database exposure check, the light nuclei pass, CVE
     correlation and the targeted nuclei pass. The ledger still dedupes each scanner per asset, so a host or IP covered
     recently is not scanned again. A ScanHistory carries the run (queued, then running) so it shows in Scans and can be
     stopped; the stop flag is honoured between stages. ``retest`` marks a run started because these hosts changed (see
-    cveFeed.retest): its CVE checks ignore the ledger. ``by_person`` marks a run a person asked for: any other run does nothing for a bug
+    cveFeed.retest): its CVE checks, route checks, screenshots and every stage that reads what a host runs ignore the ledger, while the port scan and
+    the general template passes run what is due; the scanner kinds the once-a-day guard knows are still sent at most once a day, and a host the guard answered
+    from before the change stays due and is read when the 24 hours are over (``ledger.reads``, ``retest.queue_read_again``). ``due_only`` (with ``retest``) marks a
+    run of hosts that did not change, only waited: it forces nothing. ``changed_at`` is when they changed. ``force`` ignores the ledger everywhere and counts only
+    with ``by_person``: an automatic run never repeats work inside its window. When no Sentinel takes the DNS lookup of an automatic assessment or re-test
+    the answer is ``NOT_RUN`` and nothing at all is written. ``by_person`` marks a run a person asked for: any other run does nothing for a bug
     bounty project whose owner has not confirmed automated testing, and no run scans a host the program's scope does not name
     (cveFeed.bounty_gate). Returns the stage results.
 
@@ -1111,6 +1163,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
     When a stage hands its work to Sentinels and gives the worker back (``agentapi.stage_runs``) this returns the ``waiting`` marker; the callback
     finishes the stages and hands the result to the continuation ``then`` (``(name, {args})``), which is where a caller does with it what it
     would have done with the return value."""
+    from agentapi import once_a_day
     from cveFeed import activity
     from cvengine.tasks import persist_bbot_result
     from startScan.models import ScanActivity, ScanHistory
@@ -1150,11 +1203,21 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
     engine = pick_engine()
     if engine is None:
         raise RuntimeError('no scan engine is configured')
+    force = bool(force and by_person)  # only a person's own request ignores the ledger
+    strict = force or bool(assessment_ids)  # an assessment needs an address to scan: a host without one ends inconclusive
+    answers = None
+    if resolver is None and not by_person and (assessment_ids or retest):
+        # The hosts are in the inventory already, so nothing is lost by asking first: when no Sentinel takes the lookup there is no scan, no line and no
+        # outcome to write, and the hosts simply stay due (the caller waits longer before the next try).
+        answers = _resolve_first(domain, wanted)
+        if answers is None:
+            return {'status': NOT_RUN, 'hosts': 0, 'error': 'no Sentinel took the DNS lookup; nothing was scanned and the hosts stay due'}
     now = timezone.now()
     scan = ScanHistory.objects.create(domain=domain, scan_type=engine, start_scan_date=now, scan_status=QUEUED,
                                       initiated_by_id=initiated_by_id if by_person else None,  # the person a host assessment is for: its Sentinel tasks go first
                                       results_dir='/usr/src/scan_results',
-                                      tasks=[HOST_PIPELINE_TASK, RETEST_TASK] if retest else [HOST_PIPELINE_TASK],
+                                      tasks=[HOST_PIPELINE_TASK] + ([RETEST_TASK] if retest else [])
+                                      + ([once_a_day.PERSON_TASK] if by_person and not assessment_ids and not initiated_by_id else []),
                                       celery_ids=[celery_id] if celery_id else [])
     if assessment_ids:
         from cveFeed.models import HostAssessment
@@ -1170,13 +1233,18 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
         with resources.scan_context(scan.id):
             found = {'scan_id': scan.id, 'status': SUCCESS, 'error': '', 'hosts': len(wanted)}
             hosts_text = f'({", ".join(wanted[:3])}{", ..." if len(wanted) > 3 else ""})'
-            activity.log('discovery', (f'Re-testing {len(wanted)} changed host{"s" if len(wanted) != 1 else ""} of {domain.name} {hosts_text}'
-                                       + (f' after scan #{source_scan_id}' if source_scan_id else '')) if retest else
-                         f'Scanning {len(wanted)} new host{"s" if len(wanted) != 1 else ""} of {domain.name} {hosts_text}',
-                         project=domain.project_id, scan_id=scan.id)
+            if not assessment_ids:  # an assessment has its own line
+                many = 's' if len(wanted) != 1 else ''
+                after = f' after scan #{source_scan_id}' if source_scan_id else ''
+                activity.log('discovery', f'Scanning {len(wanted)} host{many} of {domain.name} {hosts_text} again{after}: only the checks that are still due' if due_only else
+                             f'Re-testing {len(wanted)} changed host{many} of {domain.name} {hosts_text}{after}' if retest else
+                             f'Scanning {len(wanted)} new host{many} of {domain.name} {hosts_text}',
+                             project=domain.project_id, scan_id=scan.id)
             lookup_errors = {}
             lookups_waited = False  # the lookups only waited for a free Sentinel slot
-            if resolver is None:  # a Sentinel resolves them (dns_resolve, agentapi.probe_dispatch): the kind has no local path
+            if answers is not None:
+                pairs, lookup_errors = answers
+            elif resolver is None:  # a Sentinel resolves them (dns_resolve, agentapi.probe_dispatch): the kind has no local path
                 from agentapi import probe_dispatch
                 try:
                     pairs = probe_dispatch.resolve_for(domain, wanted, errors=lookup_errors, scan=scan)
@@ -1199,7 +1267,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
                     for name, reason in lookup_errors.items():  # that host's own outcome: the other hosts of the batch are not held to it
                         per_host[name] = {'scan_id': scan.id, 'status': 'inconclusive', 'hosts': 1, 'resolved': 0, 'lookup_errors': 1,
                                           'error': f'DNS could not answer any lookup ({reason}); nothing was recorded'}
-            if force:
+            if strict:
                 from targetApp.target_types import is_scannable_ip
                 pairs = {(name, address) for name, address in pairs if is_scannable_ip(address, project=domain.project_id if name == address else None)}
             persist_bbot_result(bbot_lib.BbotResult(subdomains=set(wanted), resolutions=pairs),
@@ -1207,7 +1275,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
             ScanActivity.objects.filter(pk=step.pk).update(status=SUCCESS, time=timezone.now())
             resolved_names = {name for name, _ in pairs}
             found['resolved'] = len(resolved_names)
-            if force and len(assessment_ids) > 1:
+            if strict and len(assessment_ids) > 1:
                 for name in wanted:
                     if name not in resolved_names:  # no scannable address: this host did nothing, the others carry on
                         per_host[name] = {'scan_id': scan.id, 'status': 'inconclusive', 'hosts': 1, 'resolved': 0,
@@ -1219,12 +1287,13 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
                                else f'DNS could not answer any lookup ({next(iter(lookup_errors.values()))}); nothing was recorded')
                     SCAN.move(ScanHistory.objects.filter(pk=scan.pk), FAILED, stop_scan_date=timezone.now(), error_message=message[:290])
                     return {**found, 'status': 'inconclusive', 'error': message, **({'per_host': per_host} if per_host else {})}
-            if force and not pairs:
+            if strict and not pairs:
                 message = 'No scannable IP address resolved; no active checks ran'
                 SCAN.move(ScanHistory.objects.filter(pk=scan.pk), FAILED, stop_scan_date=timezone.now(), error_message=message)
                 return {**found, 'status': 'inconclusive', 'error': message, **({'per_host': per_host} if per_host else {})}
-            scanned = [n for n in wanted if n in resolved_names] if force else wanted  # the hosts the stages have something to do for
+            scanned = [n for n in wanted if n in resolved_names] if strict else wanted  # the hosts the stages have something to do for
             kwargs = dict(hygiene=hygiene, hygiene_host=scanned if assessment_ids else None, retest=retest, force=force, by_person=by_person,
+                          **({'due_only': True} if due_only else {}), **({'changed_at': changed_at} if changed_at else {}),
                           **stage_kwargs)
             from agentapi import stage_runs
             # the stages wait on Sentinels without this worker when they can; ``then`` is what the caller does with the result then

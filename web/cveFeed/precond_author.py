@@ -21,6 +21,7 @@ closure and adjust path decides them, with ``rule_out`` set from ``can_close``. 
 A person's manual record is never overwritten: ``store`` writes only records whose source is not ``manual``.
 """
 import datetime
+import hashlib
 import json
 import logging
 import re
@@ -40,7 +41,7 @@ MODULE_NAME = re.compile(r'\A[A-Za-z0-9][A-Za-z0-9_.+ -]{0,63}\Z')
 PRECOND_CLOSED = 'Closed automatically: precondition rule not met'  # the lead of an OS precondition closure
 AUTOMATIC_MODEL = 'deterministic-correlation'  # what correlation.close_invalid_correlation writes
 DAILY_SHARE = 4  # preconditions may use at most a quarter of the day's CVE questions; the rest is the authoring pass's
-PRIMARY_DEDUPE = 'precond:{pk}:author'  # one CVE is asked once: the existence of this job means the CVE was asked
+PRIMARY_DEDUPE = 'precond:{pk}:author'  # one open question per CVE; ``_asked`` reads from its jobs whether it was answered
 SECOND_DEDUPE = 'precond-second:{pk}:author'  # the second, independent model's question (it counts in the day's budget too)
 SECOND_MODEL_ENV = 'CVENGINE_PRECOND_SECOND_MODEL'  # the second model's name; unset means no second opinion, so no requirement can close
 
@@ -457,18 +458,58 @@ def _enqueue(row, parts, dedupe, context, options=None):
                            context={'record': row.pk, 'precond': True, 'cve': row.cve_entry_id, **context}, options=options, dedupe=dedupe)
 
 
+def question_key(cve):
+    """The words a precondition question shows the model, as one short key: other words are another question."""
+    return hashlib.sha1(json.dumps(_cve_parts(cve), sort_keys=True, default=str).encode()).hexdigest()
+
+
+FAILED_WAIT = datetime.timedelta(days=1)  # a question the provider failed on (an outage, a refused key) is no answer: it is asked again after this
+FAILED_MAX = 3                            # and at most this often while its failed jobs are kept (``ai_jobs.KEEP``)
+
+
+def _asked(rows):
+    """``(record ids whose question was answered, record ids that wait)`` of ``rows``, from their jobs. Answered: a job was applied for the words the
+    record's CVE has now, with an answer that could be used. Waiting: a question is open, failed a moment ago or too often, or got two unusable
+    answers from the model still in use (for as long as its job is kept)."""
+    from cveFeed import ai_jobs
+    from cveFeed.models import AIJob
+    by_dedupe = {PRIMARY_DEDUPE.format(pk=r.pk): r for r in rows}
+    now, answered, waits, failures, model = timezone.now(), set(), set(), {}, ai_jobs.asked_with('cve_detection')
+    jobs = AIJob.objects.filter(kind='cve_detection', dedupe__in=list(by_dedupe)).exclude(status='expired')
+    for dedupe, status, finished, context in jobs.values_list('dedupe', 'status', 'finished_at', 'context'):
+        row, context = by_dedupe[dedupe], context or {}
+        if status == 'applied':
+            asked = context.get('question')  # a job from before the key was kept answers for the words as they are
+            if asked and asked != question_key(row.cve_entry):
+                continue
+            if not context.get('unusable'):
+                answered.add(row.pk)
+            elif context.get('asked_with') == model:
+                waits.add(row.pk)
+        elif status == 'failed':
+            failures.setdefault(row.pk, []).append(finished or now)
+        else:
+            waits.add(row.pk)
+    waits |= {pk for pk, at in failures.items() if len(at) >= FAILED_MAX or now - max(at) < FAILED_WAIT}
+    return answered, waits
+
+
 def author_precond(per_run=None):
-    """Ask the model, once per CVE, for a precondition rule: the CVEs whose words the rules do not read, most dangerous first, within the
-    day's share (``budget_left``). Returns how many were queued."""
-    from django.db.models import Exists, F, OuterRef
-    from cveFeed.models import AIJob, CVEDetection, CVEMatch
+    """Ask the model for a precondition rule: the CVEs with an open match on a host whose words the rules do not read, most dangerous first, within the
+    day's share (``budget_left``). A precondition only ever decides a match, so a CVE no host has is asked about when it gets one. One question per CVE and wording: an answer is kept on the record (``precond_asked_at`` and ``precond_question``), a question
+    the provider failed on is not, and an advisory whose words changed is asked again. Returns how many were queued."""
+    from django.db.models import Exists, F, OuterRef, Q
+    from cveFeed.models import CVEDetection, CVEMatch
     allowed = budget_left() if per_run is None else min(per_run, budget_left())
     if allowed <= 0:
         return 0
-    pool = (CVEDetection.objects.exclude(source='manual').exclude(strategy={}).exclude(strategy__has_key='precond')
+    # the answer is written on the record: the finished job is deleted after ``ai_jobs.KEEP`` (30 days), and with only the job to go by every CVE
+    # whose answer left no rule was asked the same question again each month
+    pool = (CVEDetection.objects.filter(Q(precond_asked_at__isnull=True) | Q(cve_entry__synced_at__gt=F('precond_asked_at')))
+            .exclude(source='manual').exclude(strategy={}).exclude(strategy__has_key='precond')
             .filter(cve_entry__local_only=False).select_related('cve_entry')
-            .annotate(on_a_host=Exists(CVEMatch.objects.filter(cve_entry_id=OuterRef('cve_entry_id'))))
-            .order_by('-on_a_host', F('cve_entry__kev').desc(nulls_last=True), F('cve_entry__exploit_db').desc(nulls_last=True),
+            .filter(Exists(CVEMatch.objects.filter(cve_entry_id=OuterRef('cve_entry_id'), remediation_status__in=('open', 'in_progress'))))
+            .order_by(F('cve_entry__kev').desc(nulls_last=True), F('cve_entry__exploit_db').desc(nulls_last=True),
                       F('cve_entry__cvss').desc(nulls_last=True), '-id'))
     queued, offset = 0, 0
     while queued < allowed and offset < 5000:
@@ -476,18 +517,27 @@ def author_precond(per_run=None):
         if not chunk:
             break
         offset += len(chunk)
-        asked = set(AIJob.objects.filter(kind='cve_detection', dedupe__in=[PRIMARY_DEDUPE.format(pk=r.pk) for r in chunk])
-                    .exclude(status='expired').values_list('dedupe', flat=True))
+        answered, waits = _asked(chunk)
+        done = []
+        for row in chunk:
+            words = question_key(row.cve_entry)
+            if row.pk in answered or (row.precond_asked_at is not None and row.precond_question in ('', words)):
+                answered.add(row.pk)  # answered for these very words: written on the record, which outlives the job
+                row.precond_asked_at, row.precond_question = timezone.now(), words
+                done.append(row)
+        if done:
+            CVEDetection.objects.bulk_update(done, ['precond_asked_at', 'precond_question'], batch_size=200)
+            offset -= len(done)  # they left the pool
         for row in chunk:
             if queued >= allowed:
                 break
             cve = row.cve_entry
-            if PRIMARY_DEDUPE.format(pk=row.pk) in asked:
+            if row.pk in answered or row.pk in waits:
                 continue
             if detection_classes.feature_preconditions(cve.title or '', cve.original_description or cve.summary or ''):
                 continue  # the words name the precondition: the rules decide it, no question needed
             try:
-                _enqueue(row, _cve_parts(cve), PRIMARY_DEDUPE.format(pk=row.pk), {'purpose': 'primary'})
+                _enqueue(row, _cve_parts(cve), PRIMARY_DEDUPE.format(pk=row.pk), {'purpose': 'primary', 'question': question_key(cve)})
                 queued += 1
             except Exception:  # noqa: BLE001 - one CVE must not stop the rest
                 logger.exception('precondition question failed for %s', cve.cve_id)
@@ -512,6 +562,8 @@ def job_answer(job, text):
             # sent back once with why the rule was refused (as a detection answer is); the second answer is the one that counts
             return ai_jobs.Retry('cve_detection', repair_parts(job.packet.get('parts') or [], text, '; '.join(problems[:5]) or
                                                               'not a usable precondition rule'))
+        if job.context.get('purpose') == 'primary':
+            ai_jobs.remember(job, unusable=True)  # no answer to keep on the record (``_asked``)
         logger.info('precondition rule for %s not stored: %s', cve.cve_id, '; '.join(problems[:3]))
         return None
     model = _job_model(job)
@@ -529,7 +581,8 @@ def job_answer(job, text):
 
 
 def job_failure(job, category, detail):
-    """A failed precondition question is not asked again: its dedupe key stays, so a CVE gets one question. A missing answer stores no rule;
+    """The provider failed on a precondition question: nothing was answered, so nothing is written on the record and it is asked again later
+    (``_asked``). A missing answer stores no rule;
     a failed second question leaves the first rule's requirements unable to close (``agreement`` says so)."""
     logger.info('precondition question %s failed (%s)', job.pk, category)
     return None

@@ -11,6 +11,8 @@ place), and the first filing wrote the rows the result names.
 Addresses are documentation ranges only (192.0.2.0/24, 2001:db8::/32) and the names are example names."""
 import json
 from pathlib import Path
+from unittest import mock
+
 from django.apps import apps
 from django.core.cache import cache
 from django.test import override_settings
@@ -20,7 +22,7 @@ from agentapi import address_guard, sentinel_adopt
 from agentapi import sentinel_broker as broker
 from agentapi import sentinel_contract as contract
 from agentapi.models import SentinelTask
-from cveFeed import exclusions
+from cveFeed import exclusions, safe_tools
 from startScan.models import IpAddress, Port, Subdomain
 from tests.fake_scanner import SHARED_FIXTURE, FakeScanner, fixture
 from tests.test_address_guard import World
@@ -39,7 +41,10 @@ FILES_ROWS = {'nmap': (Port, 1), 'naabu': (Port, 1)}
 
 
 def target_of(kind):
-    return json.loads((TARGETS / f'{SHARED_FIXTURE.get(kind, kind)}.json').read_text())
+    target = json.loads((TARGETS / f'{SHARED_FIXTURE.get(kind, kind)}.json').read_text())
+    if kind == 'bbot_discovery':  # the library's fixture names none: as shipped the server leaves these out, and hands out no task that would run them
+        target['exclude_modules'] = sorted({*target.get('exclude_modules', ()), *safe_tools.bbot_left_out('deep')})
+    return target
 
 
 def snapshot():
@@ -61,10 +66,13 @@ def changed(before, after):
 class EveryKindRoundTrip(World):
     def setUp(self):
         super().setUp()
+        switched_on = mock.patch.dict('os.environ', {'CVENGINE_NODE2SHELL': '1'})  # off as shipped: its task is not handed out then
+        switched_on.start()
+        self.addCleanup(switched_on.stop)
         exclusions._bump() if hasattr(exclusions, '_bump') else None
         builtin_kinds = [k for k in contract.KINDS if k not in BUILTIN_DENIED]
-        self.fake = FakeScanner(kinds=builtin_kinds, responders={k: self.streamed for k in contract.STREAMED}).start_for(self)
-        self.outside = FakeScanner(kinds=sorted(BUILTIN_DENIED), external=True, scope={'projects': [self.project.slug]}).start_for(self)
+        self.fake = FakeScanner(safe_tools=True, kinds=builtin_kinds, responders={k: self.streamed for k in contract.STREAMED}).start_for(self)
+        self.outside = FakeScanner(safe_tools=True, kinds=sorted(BUILTIN_DENIED), external=True, scope={'projects': [self.project.slug]}).start_for(self)
 
     def streamed(self, task):
         """A streamed kind posts its batches while it runs, then the result that closes it names how many it sent."""

@@ -159,7 +159,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <tbody>{% for h in r.hosts %}<!--cv:row-->
       <tr><td>{% if h.href %}<a class="host" href="{{ h.href }}">{{ h.host_label|default:h.host }}</a>{% else %}{{ h.host_label|default:h.host }}{% endif %}{% if h.alias %}<br><span class="mute small">{{ h.alias }}</span>{% endif %}{% if h.project %}<br><span class="mute small">{{ h.project }}</span>{% endif %}{% if h.technologies %}<br><span class="mute small">{{ h.technologies|join:", " }}</span>{% endif %}</td>
         <td><span class="chip c-{{ h.heat }}">{{ h.heat }}</span></td><td class="num">{{ h.score }}</td><td class="num">{{ h.findings }}</td>
-        <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}<br><span class="mute small">{{ h.addresses }} address{{ h.addresses|pluralize:"es" }}</span></td>
+        <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}{% for note in h.ports_notes %}<br><span class="mute small">{{ note }}</span>{% endfor %}<br><span class="mute small">{{ h.addresses }} address{{ h.addresses|pluralize:"es" }}</span></td>
         <td>{{ h.owner|default:"not set" }}{% if h.criticality and h.criticality != 'unknown' %}<br><span class="mute small">{{ h.criticality }} criticality</span>{% endif %}</td></tr>{% endfor %}
 <!--cv:end-->    </tbody>
   </table><!--cv:finish-->
@@ -285,7 +285,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
   {% if r.data_notices %}<h3>Third-party data</h3>
   {% for n in r.data_notices %}<p class="data-notice">{{ n }}</p>{% endfor %}{% endif %}
   <h3>Approach</h3>
-  <p>cvENGINE assesses hosts from the outside, the way an unauthenticated attacker on the internet would see them. It discovers hosts and subdomains, finds open ports and identifies the services and versions behind them, runs read-only template checks against web services, and reviews TLS certificates and mail records. Scans run from cvENGINE itself or from Sentinels, small scanning agents the client deploys; a Sentinel placed inside a network sees that network&rsquo;s hosts the same outside-in way.</p>
+  <p>cvENGINE assesses hosts from the outside, the way an unauthenticated attacker on the internet would see them. It discovers hosts and subdomains, finds open ports and identifies the services and versions behind them, runs template checks against web services, and reviews TLS certificates and mail records. Scans run from cvENGINE itself or from Sentinels, small scanning agents the client deploys; a Sentinel placed inside a network sees that network&rsquo;s hosts the same outside-in way.</p>
   <p>Each detected product and version is compared with the CVE advisories that name it. A version inside an advisory&rsquo;s affected range is a <b>version match</b>: a strong lead, not proof, because vendors and Linux distributions often fix a flaw without changing the version number. Where a safe check exists, cvENGINE runs it to reproduce the issue on the host; a reproduced issue is <b>confirmed</b>, and the exact command is printed under its evidence so it can be repeated. An AI model helps triage findings and drafts the impact and remediation text; it never sets severity, CVSS or exploitation data, and candidates it classed as a likely false positive are left out of this report.</p>
   {% if r.method.services %}
   <h3>Checks run</h3>
@@ -320,7 +320,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
     <li><b>Version-based findings.</b> A backported patch, a hidden banner or a false version can make a version match wrong in either direction. Treat it as a lead to confirm on the host.</li>
     <li><b>Outside-in and unauthenticated.</b> cvENGINE does not log in, cannot see software that does not answer on the network, and finds nothing on hosts that were out of scope, excluded, unreachable or not yet scanned. No finding is not the same as safe.</li>
     <li><b>Point in time.</b> Results are as of the scan dates above. A status of fixed is what a person recorded, until a later scan agrees.</li>
-    <li><b>Checks are read-only.</b> Template checks and probes do not exploit, change or damage anything. A check that could not run leaves a finding as a version match.</li>
+    <li><b>Checks that may change a host are held.</b> Unless the owner of the server allows it, a check known or suspected to change a host or crash a service does not run. A check that runs may use a flaw to read a file or a value as proof. The verdicts come from an AI model that read the checks, not from a person. A finding whose check is held or could not run stays a version match.</li>
     <li><b>Left out.</b> Candidates the triage classed as a likely false positive or not applicable, CVE matches the AI ruled out, and informational detections are not listed{% if not r.include_closed %}, nor are findings marked fixed, accepted risk or false positive{% endif %}.</li>
   </ul>
   <h3>Limits of this report</h3>
@@ -362,7 +362,7 @@ secrets, closed findings). What goes into it, and the severity rules, are in cve
   <table class="grid compact">
     <thead><tr><th>Host</th>{% if r.scope_kind == 'org' %}<th>Project</th>{% endif %}<th>Heat</th><th>Open ports</th><th class="num">Findings</th></tr></thead>
     <tbody>{% for h in r.hosts %}<tr><td>{% if h.href %}<a class="host" href="{{ h.href }}">{{ h.host_label|default:h.host }}</a>{% else %}{{ h.host_label|default:h.host }}{% endif %}{% if h.alias %} ({{ h.alias }}){% endif %}</td>{% if r.scope_kind == 'org' %}<td>{{ h.project }}</td>{% endif %}<td>{{ h.heat }}</td>
-      <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}</td><td class="num">{{ h.findings }}</td></tr>{% endfor %}</tbody>
+      <td>{% if h.port_count %}{{ h.ports|join:", " }}{% if h.ports_more %} +{{ h.ports_more }} more{% endif %}{% else %}<span class="mute">none open</span>{% endif %}{% for note in h.ports_notes %}<br><span class="mute small">{{ note }}</span>{% endfor %}</td><td class="num">{{ h.findings }}</td></tr>{% endfor %}</tbody>
   </table>
   {% else %}<p class="mute">No hosts in the current inventory.</p>{% endif %}{% endif %}
 </section>

@@ -159,8 +159,10 @@ def enabled():
 
 
 def ports():
-    """The UDP ports a scanner sweeps: the scanner library's curated list (``DEFAULT_PORTS``)."""
-    return list(DEFAULT_PORTS)
+    """The UDP ports a scanner sweeps now: the scanner library's curated list (``DEFAULT_PORTS``), with SNMP and the industrial ports only while the owner of the
+    server allows them (``safe_tools``), whether or not the pinned library still lists them."""
+    from cveFeed import safe_tools
+    return sorted({*DEFAULT_PORTS, safe_tools.SNMP_PORT, *safe_tools.INDUSTRIAL_UDP_PORTS} - safe_tools.udp_left_out())
 
 
 def _store():
@@ -419,8 +421,9 @@ def forget_ipv6_state():
 
 
 def _addr_digest(address):
+    """The part of a stored flag's key that names the address: a lookup key, not a protection. Another digest loses the stored flags (each is held for a day)."""
     import hashlib
-    return hashlib.sha1(normalize_address(address).encode()).hexdigest()[:20]
+    return hashlib.sha256(normalize_address(address).encode()).hexdigest()[:20]
 
 
 def _is_global_unicast(address):
@@ -758,7 +761,7 @@ def scan_ip(ip, pipeline=None):
         if live and all(sentinel_no_route_to(agent, address) for agent in live):
             ledger.record(NO_IPV6_SERVICE, [asset])
             return {'ip': address, 'ok': False, 'error': 'NoIpv6Route', 'unreachable': 'ipv6', 'quiet': True}
-    running = activity.log('run_check', f'Background UDP scan of {address} ({len(ports())} ports: DNS, NTP, SNMP, IKE and the like)',
+    running = activity.log('run_check', f'Background UDP scan of {address} ({len(ports())} ports: DNS, NTP, IKE and the like)',
                            project=project, status='running')
     try:
         from agentapi import sentinel_dispatch

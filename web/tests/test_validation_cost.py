@@ -16,7 +16,7 @@ from cveFeed.models import CVEMatch, ServiceRun, Triage, ValidationBudget
 from startScan.models import Port, Technology
 from tests.test_validation import ValidationBase
 
-FINDING_QUERY_CEILING = 52  # one finding with two checks, measured at 49 (66 before); a query per host, address or step would pass it
+FINDING_QUERY_CEILING = 58  # one finding with two checks, measured at 57: where the host is now, and the read kept for the host's other findings
 
 
 def _updates(ctx, table):
@@ -37,7 +37,7 @@ class FindingQueryCostTests(ValidationBase):
 
 	def test_each_finding_costs_a_bounded_number_of_queries(self):
 		for n in range(6):
-			self.match(name=f'h{n}.v.test')
+			self.match(name=f'h{n}.v.test', ip=f'203.0.113.{n + 10}')  # an address each: hosts on one address share its port read
 		rows = sorted(self.rows(), key=lambda r: r.pk)
 		self.cost(rows[:1])  # the day's budget rows are made by the first check
 		three, more = self.cost(rows[1:4]), self.cost(rows[4:6])

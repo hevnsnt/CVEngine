@@ -108,7 +108,9 @@ class NudgeTests(Base):
         response = client.post('/cve/nudges/wordpress-token/', {'action': 'hide', 'next': '/cve/about/'})
         self.assertEqual((response.status_code, response['Location']), (302, '/cve/about/'))
         self.assertEqual(client.get('/cve/nudges/wordpress-token/').status_code, 405)
-        self.assertEqual(client.post('/cve/nudges/wordpress-token/', {'action': 'hide', 'next': 'https://evil.example/'})['Location'], '/cve/')
+        for target in ('https://evil.example/', '//evil.example/', '/\\evil.example/', 'javascript:alert(1)', ''):
+            self.assertEqual(client.post('/cve/nudges/wordpress-token/', {'action': 'hide', 'next': target})['Location'], '/cve/', target)
+        self.assertEqual(client.post('/cve/nudges/wordpress-token/', {'action': 'hide'})['Location'], '/cve/')
         later = timezone.now() + timedelta(days=29)
         with mock.patch('django.utils.timezone.now', return_value=later), mock.patch('django.utils.timezone.localdate', return_value=later.date()):
             self.assertIsNone(nudge_of(self.page()))

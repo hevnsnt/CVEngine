@@ -28,14 +28,14 @@ class DefaultsTests(TestCase):
         ProjectSettings.objects.create(project=project, inventory_create_hosts=False)
         self.assertIs(inventory.project_policy(project)['create_hosts'], False)
 
-    def test_node2shell_and_the_confirming_resolvers_are_on_without_any_setting(self):
+    def test_the_confirming_resolvers_are_on_and_node2shell_is_off_without_any_setting(self):
         import os
 
         from cveFeed import hygiene, node2shell_scan
         with mock.patch.dict('os.environ', {}):
             os.environ.pop('CVENGINE_NODE2SHELL', None)
             os.environ.pop('CVENGINE_HYGIENE_CONFIRM_RESOLVERS', None)
-            self.assertTrue(node2shell_scan.enabled())
+            self.assertFalse(node2shell_scan.enabled())  # it triggers the flaw it looks for (cveFeed.safe_tools)
             self.assertEqual(hygiene.confirm_resolvers(), ('1.1.1.1', '8.8.8.8'))
 
 

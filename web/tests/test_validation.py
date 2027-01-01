@@ -43,7 +43,8 @@ def index_of(templates):
 			if problem:
 				entry[verdict] = number(problem)
 		entries[path] = entry
-	return {'nuclei_templates': 'test', 'rules': 1, 'reasons': reasons, 'templates': entries, 'sha256': hashlib.sha256(repr(sorted(entries.items())).encode()).hexdigest()}
+	from cveFeed import held_templates
+	return {'nuclei_templates': held_templates._unread()['nuclei_templates'], 'rules': 1, 'reasons': reasons, 'templates': entries, 'sha256': hashlib.sha256(repr(sorted(entries.items())).encode()).hexdigest()}
 
 
 def using_index(templates):
@@ -197,7 +198,11 @@ class CredentialInATemplateTests(TestCase):
 		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
 		self.assertEqual(ai_checks.approval_problem('test', self.FINE['placeholder'], builtin=True), '')
 		ScanPolicy.objects.update(allow_credential_checks=True)
-		self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
+		self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))  # a text that is no installed template and not read-only: it was not judged
+		with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+			self.assertEqual(ai_checks.approval_problem('test', hostile, builtin=True), '')
+			ScanPolicy.objects.update(allow_credential_checks=False)
+			self.assertTrue(ai_checks.approval_problem('test', hostile, builtin=True))
 
 	def test_the_template_policy_revisions_moved_so_hosts_are_judged_again(self):
 		self.assertNotIn(nuclei_scan.TEMPLATE_POLICY_REV, ('readonly-1', 'readonly-2', 'readonly-3', 'readonly-4'))
@@ -230,9 +235,13 @@ class AllTemplatesSettingTests(TestCase):
 		from dashboard.models import ScanPolicy
 		ref = templategen.INSTALLED_PREFIX + 'write.yaml'
 		with using_index({'safe.yaml': GET_TEMPLATE, 'write.yaml': GET_TEMPLATE.replace('method: GET', 'method: POST')}):
-			self.assertIn('not read-only', validation.approved_template(ref)[1])
+			self.assertIn('not judged yet', validation.approved_template(ref)[1])
 			ScanPolicy.objects.update(nuclei_all_templates=True)
-			self.assertEqual(validation.approved_template(ref), ('', ''))  # approved; its text is read by the Sentinel from its own image
+			self.assertIn('not judged yet', validation.approved_template(ref)[1])  # Settings alone does not let it run (cveFeed.held_templates)
+			with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+				self.assertEqual(validation.approved_template(ref), ('', ''))  # approved; its text is read by the Sentinel from its own image
+				ScanPolicy.objects.update(nuclei_all_templates=False)
+				self.assertIn('not read-only', validation.approved_template(ref)[1])  # and the flags alone do not either
 	def test_the_coverage_key_changes_with_the_setting(self):
 		from dashboard.models import ScanPolicy
 		with using_index({'safe.yaml': GET_TEMPLATE}), mock.patch('cveFeed.validation.resolve_template', return_value=(templategen.INSTALLED_PREFIX + 'safe.yaml', '')):
@@ -298,9 +307,9 @@ class ReadOnlyTemplateTests(unittest.TestCase):
 							  (('max-redirects: true',), 'max-redirects'), (('host-redirects: yes please',), 'true or false'),
 							  (('redirects: true', 'host-redirects: true'), 'other hosts')):
 			self.assertIn(reason, validation.readonly_problem(self.with_redirects(*lines)), lines)
-		# the AI-written template gate still allows no redirect at all
+		# an AI-written template states its bound: without one it is refused
 		doc = yaml.safe_load(self.with_redirects('host-redirects: true'))
-		self.assertIn('host-redirects', templategen.destination_check(doc))
+		self.assertIn('needs max-redirects', templategen.draft_redirect_problem(doc))
 
 	def test_detecting_an_interactsh_server_is_in_band_but_fetching_one_is_not(self):
 		tech = GET_TEMPLATE.replace('words: ["nginx/1.18.0"]', 'part: header\n        words: ["X-Interactsh-Version"]')
@@ -447,7 +456,7 @@ class TemplateResolutionTests(TestCase):
 		with using_index({'http/cves/2099/CVE-2099-1.yaml': GET_TEMPLATE.replace('method: GET', 'method: POST')}):
 			path, reason = validation.resolve_template('CVE-2099-1')
 		self.assertEqual(path, '')
-		self.assertIn('POST', reason)
+		self.assertIn('it can do more than read', reason)
 	def test_a_generated_template_needs_a_valid_row_and_the_gate(self):
 		path = self.write(self.generated, 'cve-2099-1.yaml', GET_TEMPLATE)
 		self.assertEqual(validation.resolve_template('CVE-2099-1')[0], '')  # no row at all
@@ -492,11 +501,11 @@ class ValidationBase(TestCase):
 			patched.start()
 			self.addCleanup(patched.stop)
 
-	def match(self, name='www.v.test', version='1.18.0', in_range=True, port=443, source='port', cve=None, **kw):
+	def match(self, name='www.v.test', version='1.18.0', in_range=True, port=443, source='port', cve=None, ip='203.0.113.7', **kw):
 		sub = Subdomain.objects.create(name=name, target_domain=self.domain)
 		return CVEMatch.objects.create(
 			cve_entry=cve or self.cve, subdomain=sub, matched_product='nginx', matched_version=version, version_in_range=in_range, source=source,
-			evidence={'ip': '203.0.113.7', 'port': port, 'range': {'introduced': '1.0.0', 'fixed': '1.20.0'}}, **kw)
+			evidence={'ip': ip, 'port': port, 'range': {'introduced': '1.0.0', 'fixed': '1.20.0'}}, **kw)
 
 	def rows(self, **kw):
 		findings = triage.with_cves(CVEMatch.objects.select_related('subdomain__target_domain'))
@@ -862,7 +871,7 @@ class RunValidationTests(ValidationBase):
 
 	def test_per_run_per_project_and_per_day_caps(self):
 		for n in range(4):
-			self.match(name=f'h{n}.v.test')
+			self.match(name=f'h{n}.v.test', ip=f'203.0.113.{n + 10}')  # an address each: hosts on one address share its port read
 		self.rows()
 		runners, calls = self.runners('no_match')
 		with mock.patch.dict('os.environ', {'CVENGINE_VALIDATE_MAX_PER_RUN': '3'}):
@@ -936,12 +945,12 @@ class OnDemandKeepsTriageTests(ValidationBase):
 		p.complete.return_value = text
 		return p
 
-	def run_job(self, match, provider):
+	def run_job(self, match, provider, source='automatic', version='1.18.0'):
 		from cveFeed import tasks
 		from cveFeed.models import OnDemandValidation
-		job = OnDemandValidation.objects.create(match=match, project=self.project, evidence_signature='x', priority=9)
+		job = OnDemandValidation.objects.create(match=match, project=self.project, evidence_signature='x', priority=9, source=source)
 		plan = {'check_kinds': ['nmap_sv'], 'reason': 'x', 'source': 'rules', 'generate_template': False}
-		observed = {'status': 'observed', 'summary': 'nmap reports nginx', 'observed': {'product': 'nginx', 'version': '1.18.0'}}
+		observed = {'status': 'observed', 'summary': f'nmap reports nginx {version}', 'observed': {'product': 'nginx', 'version': version}}
 		with mock.patch('cveFeed.validation_plan.plan', return_value=(plan, None)), \
 				mock.patch('cveFeed.validation_authority.require_authority'), \
 				mock.patch.dict(validation.RUNNERS, {'nmap_sv': lambda check: observed}), \
@@ -971,14 +980,26 @@ class OnDemandKeepsTriageTests(ValidationBase):
 		self.assertEqual(CVEMatch.objects.get(pk=m.pk).ai_verdict, 'uncertain')
 		self.assertEqual(row.validation_status, 'observed')  # and the validation still ran and was recorded
 
-	def test_a_validation_with_the_ai_on_still_reviews_the_evidence_afresh(self):
+	def test_a_validation_a_person_asked_for_still_reviews_the_evidence_afresh(self):
 		from tests.test_triage import reply
 		m, before = self.triaged_match()
-		self.run_job(m, self.provider(reply('likely_false_positive')))
+		self.run_job(m, self.provider(reply('likely_false_positive')), source='manual')
 		row = Triage.objects.get(match=m)
 		self.assertEqual(row.status, 'triaged')
 		self.assertNotEqual(row.verdict_id, before.verdict_id)  # a new question, under the request's nonce
 		self.assertIn('AI said likely false positive', row.verdict.reason)
+
+	def test_a_validation_the_system_started_keeps_the_answer_when_its_check_says_nothing_new(self):
+		from tests.test_triage import reply
+		m, before = self.triaged_match()
+		self.run_job(m, self.provider(reply('likely_false_positive')))
+		self.assertEqual(Triage.objects.get(match=m).verdict_id, before.verdict_id)
+
+	def test_a_validation_the_system_started_asks_again_when_its_check_reads_another_version(self):
+		from tests.test_triage import reply
+		m, before = self.triaged_match()
+		self.run_job(m, self.provider(reply('likely_false_positive')), version='1.27.3')
+		self.assertNotEqual(Triage.objects.get(match=m).verdict_id, before.verdict_id)
 
 
 class DispatchTests(ValidationBase):
@@ -1013,7 +1034,7 @@ class TemplateOutcomeFeedTests(ValidationBase):
 	def test_auto_fire_template_tests_feed_the_validation_record(self):
 		m = self.match()
 		(row,) = self.rows()
-		outcomes = [{'host': 'www.v.test', 'vulnerable': True, 'output': '{}', 'hit': hit()}]
+		outcomes = [{'host': 'www.v.test', 'vulnerable': True, 'output': '{}', 'hit': hit(), 'template_evidence': templategen.BEHAVIOR_EVIDENCE}]
 		with mock.patch('cveFeed.validation.resolve_template', return_value=('/t/cve-2099-1.yaml', '')), \
 				mock.patch.object(templategen, '_test_chunk', return_value=outcomes):
 			templategen.run_cve_tests(self.cve, ['www.v.test'], project=self.project.id)

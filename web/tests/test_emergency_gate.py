@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from cveFeed import emergency_email, emergency_rule, exposure_alerts, needs_now, overview, situations
 from cveFeed.dangling_dns import NOTE_MARKER
-from cveFeed.models import CVEEntry, CVEMatch, EmergencyAlert, FindingReview, HygieneFinding, SecretFinding, SecretOccurrence, Triage
+from cveFeed.models import CVEEntry, CVEMatch, EmergencyAlert, FindingReview, HygieneFinding, SecretFinding, SecretOccurrence, Triage, sole_address
 from startScan.models import Port, ScanHistory
 from targetApp.models import Domain
 from tests import test_alert_links, test_hygiene_cleartext
@@ -33,7 +33,7 @@ class ManyPortHostTests(test_hygiene_cleartext.Base):
     def many_port_host(self, name, address, banner_514):
         sub, ip = self.host(name, address, (514, 'shell', {'banner': banner_514, 'extra': {'method': 'table'}}))
         for number in range(20000, 20130):  # the sweep kept 130 open ports: the many-port note's count
-            ip.ports.add(Port.objects.create(number=number, service_name='unknown', state='open', protocol='tcp', extra={'method': 'table'}))
+            ip.ports.add(Port.objects.create(number=number, service_name='tcpwrapped', state='open', protocol='tcp', extra={'method': 'probed'}))
         return sub, ip
 
     def test_port_514_with_no_greeting_raises_nothing_and_the_host_is_one_quiet_note(self):
@@ -65,7 +65,7 @@ class ManyPortHostTests(test_hygiene_cleartext.Base):
         run(self.domain)
         old.refresh_from_db()
         self.assertEqual(old.status, 'resolved')
-        self.assertTrue(old.remediation_note.startswith('Closed automatically: this address answers on every port (131 open)'), old.remediation_note)
+        self.assertTrue(old.remediation_note.startswith('Closed automatically: this address answers on every port (130 ports were asked and said nothing)'), old.remediation_note)
         from cveFeed.closure import closure_of
         note, _user, _when, automatic = closure_of('hygiene', old)
         self.assertTrue(automatic)
@@ -103,7 +103,7 @@ class GateTests(test_alert_links.Base):
     def match(self, host, cve='CVE-2099-7101', kev=True, exploit=False, reproduced=True):
         entry = CVEEntry.objects.get_or_create(cve_id=cve, defaults=dict(cvss=9.8, kev=kev, exploit_db=exploit, published_at=timezone.now(), affected=[]))[0]
         return CVEMatch.objects.create(cve_entry=entry, subdomain=self.host(host), scan_history=self.scan, confidence=0.9, version_in_range=True,
-                                       template_result='vulnerable' if reproduced else '')
+                                       template_result='vulnerable' if reproduced else '', evidence={'result': 'what the host answered'})
 
     def send(self, later=timedelta(minutes=5)):
         EmergencyAlert.objects.filter(status='pending').update(created_at=timezone.now() - later)
@@ -155,7 +155,7 @@ class GateTests(test_alert_links.Base):
         m = self.match('soon.al.test', 'CVE-2099-7107', reproduced=False)
         emergency_email.record('new', [m.pk])
         self.assertEqual(self.send()['waiting'], 1)
-        CVEMatch.objects.filter(pk=m.pk).update(template_result='vulnerable')  # the verification pass reproduced it
+        CVEMatch.objects.filter(pk=m.pk).update(template_result='vulnerable', template_address=sole_address(m.subdomain))  # the verification pass reproduced it
         self.assertEqual(self.send()['sent'], 1)
 
     def test_a_finding_that_closed_before_sending_sends_nothing(self):
@@ -280,7 +280,7 @@ class DanglingRecordTests(test_alert_links.Base):
         self.db = self.vuln(host='db.example.test', scan=self.ex_scan)
         entry = CVEEntry.objects.create(cve_id='CVE-2099-7120', cvss=9.8, kev=True, published_at=timezone.now(), affected=[])
         self.exploit = CVEMatch.objects.create(cve_entry=entry, subdomain=self.host('exploit.example.test', self.ex_scan), scan_history=self.ex_scan,
-                                               confidence=0.9, version_in_range=True, template_result='vulnerable')
+                                               confidence=0.9, version_in_range=True, template_result='vulnerable', evidence={'result': 'what the host answered'})
         guess = CVEEntry.objects.create(cve_id='CVE-2099-7121', cvss=9.8, kev=True, published_at=timezone.now(), affected=[])
         CVEMatch.objects.create(cve_entry=guess, subdomain=self.host('guess.example.test', self.ex_scan), scan_history=self.ex_scan, confidence=0.9,
                                 version_in_range=True)  # a version match on the KEV: likely

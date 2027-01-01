@@ -24,14 +24,15 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
     Ports are kept per IP: update_or_create_port matches by number alone, which would write the product and version
     seen on one IP's 443 onto every IP's 443. ``os_reliable`` says whether the operating system guesses in ``inventory`` were measured
     from a network that can be believed: None for a scan this server ran itself (see cveFeed.os_detection: behind Docker Desktop's
-    network the guess describes the network, so it is not stored), True for a Sentinel's result.
+    network the guess describes the network, so it is not stored), True for a Sentinel's result. A host record says ``service_probe`` when the run
+    asked every open port it lists what runs there (nmap ``-sV``): only such a run can find a port silent (cveFeed.port_flood).
 
     One transaction for the chunk, and a handful of statements per host whatever its port count: the IP rows of the chunk are read at once, a
     host's ports once, the ports it shares with another IP in one look, then one save of the address, one insert of the new ports and their links,
     one update of the ports that changed (only the columns that changed) and one update of the ports it closed."""
     from django.db import transaction
 
-    from cveFeed import os_detection
+    from cveFeed import os_detection, port_trim
     from cveFeed.host_inventory import keeps_reported_os
     from startScan.models import TCP_PROTOCOLS
     from startScan.ip_rows import get_or_create_ip
@@ -40,7 +41,7 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
     from_here = os_reliable is None
     if from_here:
         os_reliable = not os_detection.unreliable()
-    hosts = [host for host in inventory if host.get('ip')]
+    hosts, judge = [host for host in inventory if host.get('ip')], []
     with transaction.atomic():
         known = _ips_of([host['ip'] for host in hosts], org_id)
         for host in hosts:
@@ -88,6 +89,13 @@ def persist_inventory(inventory, source='nmap', org_id=None, os_reliable=None):
             written, linked = _persist_ports(ip_obj, host, source, now, TCP_PROTOCOLS)
             ports_written += written
             close_unreported_ports(ip_obj, host, ports=linked)
+            if port_trim.unsettled(linked):
+                judge.append(ip_obj.pk)
+    if judge:  # an address that accepts everything has new ports, or one of them is proven now (cveFeed.port_flood)
+        try:
+            port_trim.settle(judge)
+        except Exception:  # noqa: BLE001 - the inventory is stored, and every reader applies the rule itself until the next report settles it
+            logger.exception('could not settle the ports of %d address(es)', len(judge))
     return {'ports': ports_written, 'hosts_with_os': hosts_with_os}
 
 
@@ -123,7 +131,9 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
 
     from django.db import transaction
 
-    from startScan.models import IpAddress, Port
+    from cveFeed.port_ask import never_asked
+    from cveFeed.port_flood import WRAPPED_PORTS, proven
+    from startScan.models import LISTENING_STATES, UNPROVEN, IpAddress, Port
     from startScan.port_rows import create_port, create_ports, release_ports
     through = IpAddress.ports.through
     linked = [] if getattr(ip_obj, '_created_now', False) else list(ip_obj.ports.order_by('id'))  # the IP's own ports, oldest first, as a lookup by number then id finds them
@@ -133,6 +143,13 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     conflict = {}  # {id(new port): the columns its record writes onto a port of the same key another writer stored meanwhile}
     known = set(before)  # existing rows, and (by id()) the rows this run created: what a lookup in the database would have found by now
     seen = lambda port: (port.pk in known) if port.pk else (id(port) in known)  # noqa: E731
+    probed = bool(host.get('service_probe')) and not host.get('timedout')  # this run asked each open port what runs there (nmap -sV), not only whether it is open
+
+    def note_asked(port, rec, protocol):
+        """Keep when a service probe asked an open TCP port, answered or not: only such a port can be silent (cveFeed.port_flood). A raw print port and,
+        unless the owner allows it, an industrial one are never sent data, so they were not asked."""
+        if protocol == 'tcp' and rec.get('state', 'open') == 'open' and (probed or rec.get('method') == 'probed') and not never_asked(rec['number']):
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k != 'ask'} | {'asked': int(now.timestamp())}
     for rec in host.get('ports', []):
         if not rec.get('number'):
             continue
@@ -145,6 +162,11 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             unlink.append(port.pk)  # a row shared with other IPs by older code: give this IP its own
             linked.remove(port)
             port = None
+        if port is not None and not probed and _unprobed(rec) and rec.get('state') == 'open' and port.pk in before \
+                and before[port.pk]['state'] not in LISTENING_STATES and not proven(port):
+            # it was closed and is open again: what the last service probe did not hear says nothing about what listens there now
+            port.service_name = None
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in ('asked', 'ask', 'method')}
         if port is not None and _unprobed(rec) and (port.product or (port.extra or {}).get('method') == 'probed' or port.service_extra):
             # a run with no -sV (the -p- sweep, a port discovery pass) knows only that the port is open: what a fingerprinting pass found (distro,
             # package release, CPEs, TLS tunnel, the service name) is not what this run says, and must not be overwritten by a port-table guess.
@@ -154,6 +176,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
                 if rec.get(field):
                     setattr(port, field, rec[field])
             port.last_seen = now
+            note_asked(port, rec, protocol)
             stored.append(port)
             continue
         if port is None:
@@ -166,14 +189,23 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             # a different product answers on this port now: the version, CPE and banner belonged to the old one, and a scan that
             # reports none for the new one must not leave them behind to be matched against its CVEs
             port.version = port.service_extra = port.cpe = port.banner = ''
+            # its page title, headers and service fingerprint are the old one's words too: read again they named it on this port for good. The Java
+            # runtime, the certificate and what else the row holds are dated and checked where they are read
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY, *PRODUCT_TEXTS)}
         elif seen(port) and rec.get('product') and rec.get('method') == 'probed' and not rec.get('version') and not _cpe_version(rec):
             # the same product answered and no longer states a version (server_tokens off, an upgrade): the old version, and the CPE
             # that carried it, are not what runs there now, unless a fresh first-party reading of the same product on this port states it
             # (the network detection pass filled it: nmap's probe does not read it, the template does)
-            port.version, port.cpe = _read_version(ip_obj, port, rec['product']), ''
+            read = _read_version(ip_obj, port, rec['product'])
+            if read or not _tolerated(port, now):
+                port.version, port.cpe = read, ''
         for field in ('protocol', 'state', 'product', 'version', 'service_extra', 'cpe'):
             if rec.get(field):
                 setattr(port, field, rec[field])
+        if rec.get('version') or _cpe_version(rec):  # stated again: nothing is missing any more
+            port.extra = {k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY)}
+        text_at = dict((port.extra or {}).get('text_at') or {})  # when each text of the port was read (source_versions.text_date): a later scan may print none
+        text_at.update({kind: now.isoformat() for kind in ('product', 'banner', 'version_scripts') if rec.get(kind)})
         info = distro_lib.parse_distro(rec.get('product', ''), rec.get('version', ''), rec.get('service_extra', ''),
                                        rec.get('cpes') or [rec.get('cpe', '')], rec.get('banner') or port.banner or '')
         # everything the scanner said, not just the first CPE: the OS CPE carries the distro release, and "table" means the service
@@ -191,6 +223,7 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
         if kept_scripts:
             port.extra['scripts'] = kept_scripts  # this run's reviewed NSE output; a run with none kept leaves the last in place
             port.extra['script_text'] = '\n'.join(kept_scripts.values())  # flat text for search, without the script ids
+            text_at['scripts'] = now.isoformat()
         if rec.get('banner'):
             port.banner = rec['banner']
             store_servicefp(port)
@@ -198,9 +231,12 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
             # what nmap's version category scripts printed on their own (never reviewed output): kept as text for banner: and tech: search
             port.extra['version_scripts'] = {k: v for k, v in rec['version_scripts'].items() if isinstance(v, str)}
             port.extra['version_script_text'] = '\n'.join(port.extra['version_scripts'].values())[:8000]
+        if text_at:
+            port.extra['text_at'] = text_at
         # the distro reading: the four columns, and the rest of it (source package, codename, how the release was read, another publisher's build)
         # for the host page and search
         store_distro(port, info)
+        note_asked(port, rec, protocol)
         port.source = source
         port.last_seen = now
         fit_columns(port)
@@ -212,6 +248,8 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
     changed, columns = [], set()
     for port in linked:
         if port.pk in before:
+            if before[port.pk]['state'] == UNPROVEN and port.state == 'open' and not proven(port):
+                port.state = UNPROVEN  # still open and still silent: it stays set aside, and only the time it was asked is new
             diff = {f for f in _PORT_FIELDS if getattr(port, f) != before[port.pk][f]}
             if diff:
                 changed.append(port)
@@ -248,6 +286,10 @@ def _persist_ports(ip_obj, host, source, now, tcp_protocols):
                     if new:
                         port.pk = port.id = None
                     failed.add(id(port))
+    if len(linked) >= WRAPPED_PORTS:  # port_trim.settle may have set a port aside between the read above and the write: what was read from it now decides
+        read = [port.pk for port in changed if port.state == 'open' and proven(port)]
+        if read:
+            Port.objects.filter(pk__in=read, state=UNPROVEN).update(state='open')
     linked = [port for port in linked if id(port) not in failed or port.pk]
     return sum(1 for port in stored if id(port) not in failed), linked
 
@@ -304,6 +346,48 @@ def store_distro(port, info):
     return before != (port.distro, port.distro_release, port.package_release, port.upstream_version, kept)
 
 
+OMITTED_KEY = 'version_omitted'   # Port.extra: the version stands although the newest answer left it out ({'version', 'read_at', 'at'})
+EARLIER_KEY = 'earlier_version'   # Port.extra: a version two answers left out: no longer the port's, kept with its date ({'version', 'read_at', 'omitted_at'})
+# Port.extra: text the scan read from the product that answered, and when: dropped with the product
+PRODUCT_TEXTS = ('scripts', 'script_text', 'version_scripts', 'version_script_text', 'servicefp', 'text_at')
+OMITTED_AGAIN = 20 * 3600         # seconds between the two answers: two probes of one night are one answer
+
+
+def forget_product(port, was):
+    """Take the product off ``port``: another one answers there now (``web_identity.retire_older``). ``was`` stays as history (``extra.replaced``)."""
+    for field in ('product', 'version', 'service_extra', 'cpe', 'banner', 'distro', 'distro_release', 'package_release', 'upstream_version'):
+        setattr(port, field, '')
+    port.extra = {**{k: v for k, v in (port.extra or {}).items() if k not in (OMITTED_KEY, EARLIER_KEY, 'distro', 'cpes', *PRODUCT_TEXTS)}, 'replaced': was}
+    port.save(update_fields=['product', 'version', 'service_extra', 'cpe', 'banner', 'distro', 'distro_release', 'package_release', 'upstream_version', 'extra'])
+
+
+def _tolerated(port, now):
+    """Whether ``port``'s version stands although this fingerprint of the same product states none. One answer that leaves it out is often the probe's
+    doing (a lower intensity, a proxy's own error, a cut connection), so the first is noted and the version kept, marked and dated
+    (``extra.version_omitted``); a second one, at least ``OMITTED_AGAIN`` later, clears it and leaves it as history (``extra.earlier_version``)."""
+    from django.utils.dateparse import parse_datetime
+    from cveFeed.correlation import parse_cpe
+    from cveFeed import network_detection
+    extra = dict(port.extra) if isinstance(port.extra, dict) else {}
+    if isinstance(extra.get(network_detection.FILL_KEY), dict):  # a detection template filled it, the port scan never stated it: ``_read_version`` decides
+        return False
+    version = (port.version or '').strip() or (parse_cpe(port.cpe or '') or ('', '', ''))[2]
+    if not version:
+        return False
+    held = extra.get(OMITTED_KEY)
+    if not isinstance(held, dict) or held.get('version') != version:
+        from cveFeed.source_versions import text_date
+        read_at = text_date(port)  # not when the port was last seen open: a scan without a service probe moves that alone
+        port.extra = {**extra, OMITTED_KEY: {'version': version, 'read_at': read_at.isoformat() if read_at else '', 'at': now.isoformat()}}
+        return True
+    since = parse_datetime(str(held.get('at') or ''))
+    if since is not None and (now - since).total_seconds() < OMITTED_AGAIN:
+        return True
+    extra.pop(OMITTED_KEY, None)
+    port.extra = {**extra, EARLIER_KEY: {'version': version, 'read_at': str(held.get('read_at') or ''), 'omitted_at': now.isoformat()}}
+    return False
+
+
 def _read_version(ip_obj, port, product):
     """The version a fresh first-party reading of ``product`` states for ``port`` (the network detection pass's reading,
     ``source_versions.NUCLEI_PROBE``: it filled it into the row, ``cveFeed.network_detection``), or ''. Fresh: seen inside the pass's ledger
@@ -357,16 +441,17 @@ def close_unreported_ports(ip_obj, host, ports=None):
     came back), and only for TCP ports inside the set the run probed, so a top-1000 run never closes 8443 it did not try and a
     silent or unreachable host (everything "filtered") does not wipe what was open last time. ``ports``: the IP's ports when the caller
     holds them already (else they are read). Returns the ports closed."""
-    from startScan.models import Port
+    from startScan.models import LISTENING_STATES, Port
     scanned = host.get('scanned')
-    if not scanned or host.get('timedout'):  # a host the scanner gave up on was not probed to the end: what it did not list is not closed
+    # a host the scanner gave up on was not probed to the end, and a list cut to its lowest ports leaves open ones out: what is not listed is not closed
+    if not scanned or host.get('timedout') or host.get('port_list_truncated'):
         return 0
     reported = {rec['number'] for rec in host.get('ports', []) if rec.get('number')}
     answered = any(rec.get('state') == 'open' for rec in host.get('ports', [])) or 'closed' in (host.get('extraports') or ())
     if host.get('status', 'up') != 'up' or not answered:
         return 0
     closing = [port for port in (ip_obj.ports.all() if ports is None else ports)
-               if port.number in scanned and port.number not in reported and port.protocol in ('', 'tcp') and port.state in ('', 'open')]
+               if port.number in scanned and port.number not in reported and port.protocol in ('', 'tcp') and port.state in LISTENING_STATES]
     if closing:
         Port.objects.filter(pk__in=[port.pk for port in closing]).update(state='closed')
         for port in closing:

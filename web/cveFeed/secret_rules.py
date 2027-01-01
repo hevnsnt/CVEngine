@@ -8,10 +8,16 @@
   starts with ``DEFAULT_SKIP_WORDS``.
 * **Known-public keys** are not listed here: they are the inventory's ``public_by_design`` and ``accepted`` statuses, keyed by fingerprint.
 
+* **Built-in rules** (``BUILTIN_RULES``): the few keys Kingfisher has no rule for. They keep to the same subset, so they never validate, and go out in the same
+  bundle after the instance's own rules (``merged``). An App Admin does not see them in the text to edit; ``describe`` names them.
+
 App Admins only; every change is audited (``secrets.rules.updated``).
 """
 import hashlib
+import logging
 import re
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 64 * 1024
 MAX_RULES = 100
@@ -21,6 +27,23 @@ MAX_SKIP_REGEX, SKIP_REGEX_LEN = 50, 200
 RULE_KEYS = ('name', 'id', 'pattern', 'min_entropy', 'confidence', 'keywords', 'examples')
 CUSTOM_ID = re.compile(r'^custom\.[a-z0-9][a-z0-9._-]{0,100}$')
 DEFAULT_SKIP_WORDS = ('EXAMPLE', 'PLACEHOLDER', 'your-api-key', 'xxxxxxxx', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY')
+
+
+_UUID = r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b'
+_ZEN = r'zens(?:crape|erp)'
+_IS = r'["\'`]?\s{0,4}[:=,]\s{0,4}["\'`]?'  # what stands between the name of a value and the value
+# A Zenscrape or Zenserp key is a plain UUID, so only the text beside it tells it from any other: a name that holds the service's (``zenserp_key = "..."``), or an
+# ``apikey`` within 200 characters of the service's address, after it (a URL, a header of a fetch call) or before it, or a form field named after the service.
+# The form field does a second job: in an HTML page Kingfisher checks a match again against ``name = value`` alone, where the service's address is gone, and drops
+# it. It leaves out a rule whose pattern holds ``<input`` (``has_self_identifying_shape`` in Kingfisher 2.19.1 to 2.25.0), so keep that part.
+BUILTIN_RULES = (
+    {'name': 'StackHawk API key', 'id': 'custom.cvengine.stackhawk-api-key', 'pattern': r'\b(hawk\.[0-9A-Za-z_-]{20}\.[0-9A-Za-z_-]{20})\b', 'min_entropy': 3.0,
+     'confidence': 'medium', 'keywords': ['hawk.']},
+    {'name': 'Zenscrape or Zenserp API key', 'id': 'custom.cvengine.zenscrape-zenserp-api-key',
+     'pattern': rf'(?i)(?:{_ZEN}[\w.-]{{0,40}}{_IS}{_UUID}|{_ZEN}\.com[\s\S]{{0,200}}?\bapi[_-]?key{_IS}{_UUID}|\bapi[_-]?key{_IS}{_UUID}[\s\S]{{0,200}}?{_ZEN}\.com'
+                rf'|<input\b[^>]{{0,200}}?{_ZEN}[^>]{{0,200}}?\bvalue{_IS}{_UUID})',
+     'min_entropy': 2.5, 'confidence': 'medium', 'keywords': ['zenscrape', 'zenserp']},
+)
 
 
 class RulesError(ValueError):
@@ -107,9 +130,26 @@ def current():
     return SecretScanRules.objects.order_by('id').first() or SecretScanRules.objects.create(skip_words=list(DEFAULT_SKIP_WORDS), skip_regex=[])
 
 
+def merged(text):
+    """The rules a Sentinel runs: the instance's own ``text`` and after them the built-in ones. A Sentinel of any version takes at most ``MAX_BYTES``, and a bundle it
+    cannot take fails the whole secrets scan, so when both do not fit the instance's own rules go alone, exactly as stored. So does a stored text that no longer
+    passes the check. An own rule with the id of a built-in one takes its place."""
+    import yaml
+    try:
+        ids = check_rules(text)
+    except RulesError:
+        return text
+    rules = (yaml.safe_load(text)['rules'] if ids else []) + [rule for rule in BUILTIN_RULES if rule['id'] not in ids]
+    out = yaml.safe_dump({'rules': rules}, allow_unicode=True, sort_keys=False, width=MAX_BYTES)
+    if len(rules) > MAX_RULES or len(out.encode()) > MAX_BYTES:
+        logger.warning('secrets scan: the built-in rules are left out, the custom rules leave no room for them')
+        return text
+    return out
+
+
 def bundle():
-    """``(text, sha256)`` of the custom rules, or ``(None, None)`` when there are none."""
-    text = current().rules_yaml or ''
+    """``(text, sha256)`` of the rules a Sentinel runs beside Kingfisher's own, or ``(None, None)`` when there are none."""
+    text = merged(current().rules_yaml or '')
     if not text.strip():
         return None, None
     data = text.encode()
@@ -128,7 +168,13 @@ def describe():
     return {'rules_yaml': row.rules_yaml or '', 'rule_ids': _ids_quietly(row.rules_yaml), 'skip_words': list(row.skip_words or []),
             'skip_regex': list(row.skip_regex or []), 'bundle_sha256': bundle()[1],
             'updated_at': row.updated_at.isoformat() if row.pk and row.updated_at else None, 'max_bytes': MAX_BYTES,
-            'default_skip_words': list(DEFAULT_SKIP_WORDS)}
+            'default_skip_words': list(DEFAULT_SKIP_WORDS), 'builtin_rule_ids': _builtin_ids(row.rules_yaml or '')}
+
+
+def _builtin_ids(text):
+    """The built-in rules that go out with the instance's own ``text``."""
+    sent, own = _ids_quietly(merged(text)), _ids_quietly(text)
+    return [rule['id'] for rule in BUILTIN_RULES if rule['id'] in sent and rule['id'] not in own]
 
 
 def _ids_quietly(text):

@@ -302,7 +302,7 @@ tr.row-sev td:first-child { border-left-width: 1.2mm; border-left-style: solid; 
       <tr>
         <td class="num-col">{{ forloop.counter }}</td>
         <td class="mono">{{ ip.address }}</td>
-        <td>{% for p in ip.ports.all %}{{ p.number }}/{{ p.service_name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+        <td>{% for p in ip.services %}{{ p.number }}/{{ p.service_name }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
         <td>{% if ip.geo_iso %}{{ ip.geo_iso }}{% endif %}</td>
         <td>{% if ip.is_cdn %}CDN{% endif %}</td>
       </tr>
@@ -321,7 +321,7 @@ tr.row-sev td:first-child { border-left-width: 1.2mm; border-left-style: solid; 
     <p class="meta">HTTP status: <span class="st {% if h.http_status >= 200 and h.http_status < 300 %}st-2{% elif h.http_status >= 300 and h.http_status < 400 %}st-3{% elif h.http_status >= 400 and h.http_status < 500 %}st-4{% elif h.http_status >= 500 and h.http_status < 600 %}st-5{% else %}st-o{% endif %}">{{ h.http_status|default_if_none:"-" }}</span></p>
     {% if h.page_title %}<p class="meta">Page title: {{ h.page_title }}</p>{% endif %}
     {% for ip in h.ip_addresses.all %}
-    <p class="ipline"><span class="mono">{{ ip.address }}</span>{% if ip.ports.all %}: {% for p in ip.ports.all %}{{ p.number }}/{{ p.service_name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}</p>
+    <p class="ipline"><span class="mono">{{ ip.address }}</span>{% if ip.services %}: {% for p in ip.services %}{{ p.number }}/{{ p.service_name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}</p>
     {% endfor %}
     {% if show_vuln and h.report_vulnerability_names %}
     <h4>Findings</h4>

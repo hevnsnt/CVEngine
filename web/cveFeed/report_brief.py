@@ -201,7 +201,10 @@ def _describe(entry, g, base, slug, project, cve_text, vuln_text):
         action = 'Revoke the secret, issue a new one, and remove it from where it was found.'
     else:
         title = situations.fix_text(lead, host)[1].rstrip('.')
-        what = f'{title} on {host}.' if host.lower() not in title.lower() else f'{title}.'
+        what = f'{title} on {host}' if host.lower() not in title.lower() else title
+        from cveFeed import not_seen
+        missed = not_seen.text_of(lead.get('not_seen'))
+        what = f'{clean(what, 180)} ({missed}).' if missed else f'{what}.'
         text = vuln_text.get(lead['id'], {}) if lead['kind'] == 'vulnerability' else {}
         why = _sentence(text.get('description'), 150) or _why_cve(lead, g.get('internal'), '')
         label = situations.fix_label(lead)

@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from agentapi import sentinel_broker
 from agentapi import sentinel_dispatch as dispatch
-from cveFeed import cleartext, hygiene, nuclei_fp, nuclei_scan, tls_audit
+from cveFeed import cleartext, hygiene, nuclei_fp, nuclei_scan, port_flood, tls_audit
 from cveFeed.models import HygieneFinding
 from dashboard.models import Org, Project
 from scanEngine.models import EngineType
@@ -264,12 +264,12 @@ class CleartextBannerTests(TestCase):
         self.assertEqual(self.checks(), set())
 
     def test_a_fingerprint_without_a_banner_on_an_address_that_accepts_everything_is_not_a_finding(self):
-        silent = [(n, '', {'extra': {'method': 'table'}}) for n in range(40000, 40000 + cleartext.ACCEPT_ALL_PORTS)]
+        silent = [(n, 'tcpwrapped', {'extra': {'method': 'probed'}}) for n in range(40000, 40000 + port_flood.WRAPPED_PORTS)]
         self.host('front.example.test', '198.51.100.21', [(21, 'ftp', {'extra': {'method': 'probed'}}), *silent])
         self.assertEqual(self.checks(), set())
 
     def test_a_greeting_is_still_a_finding_even_on_such_an_address(self):
-        silent = [(n, '', {'extra': {'method': 'table'}}) for n in range(40000, 40000 + cleartext.ACCEPT_ALL_PORTS)]
+        silent = [(n, 'tcpwrapped', {'extra': {'method': 'probed'}}) for n in range(40000, 40000 + port_flood.WRAPPED_PORTS)]
         self.host('ftp.example.test', '198.51.100.22', [(21, 'ftp', {'extra': {'method': 'probed'}, 'banner': '220 ProFTPD Server ready.'}), *silent])
         found = cleartext.findings_for(self.domain)
         self.assertEqual({(f.host, f.check) for f in found}, {('ftp.example.test', cleartext.FTP)})

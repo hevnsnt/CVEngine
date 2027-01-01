@@ -19,7 +19,8 @@ What each kind lands through is the persistence the stage itself uses (never a s
 * ``bbot_discovery``: the batches the Sentinel posted before it ended go through the discovery stage's own ``_flush``, and the ledger says discovery
   is done when the run was complete.
 
-A kind with no adopter keeps its result on the task row and the ledger schedules the host again as usual.
+A kind with no adopter keeps its result on the task row and the ledger schedules the host again as usual. ``once_a_day.file_left`` files the result of a
+finished task no stage came back for (its pass failed, waited or was stopped) through the same adopters.
 """
 import logging
 
@@ -78,6 +79,9 @@ def adopt(task, result, agent=None):
     try:
         with transaction.atomic():
             filed = fn(task, result, agent) or {}
+            if filed.get('unfiled') is None:
+                from agentapi import once_a_day
+                once_a_day.confirm([(task.pk, None)])  # in the store: the once-a-day guard may count the work as done
     except Exception:  # noqa: BLE001 - one result that cannot be filed must not turn a Sentinel's report into an error
         logger.exception('adopting a %s result of task %s failed', task.kind, task.pk)
         return {'adopted': False, 'error': 'the result could not be filed'}
@@ -94,9 +98,13 @@ def _nmap(task, result, agent):
     inventory = sentinel_dispatch.nmap_inventory(result, chunk)
     reliable = sentinel_dispatch.os_reliable(sentinel_dispatch.Result(result, agent_id=getattr(agent, 'pk', None)))
     done = persist_inventory(inventory, org_id=org_id_of_project(task.project_id), os_reliable=reliable) if inventory else {}
-    if inventory:
-        ledger.record(port_stage.FAST_SERVICE, [host['ip'] for host in inventory], task.project_id, task.scan)
-    return {'hosts': len(inventory), 'ports': (done or {}).get('ports', 0)}
+    finished = sentinel_dispatch.finished_addresses(inventory)  # a host the scanner gave up on stays due
+    if finished:
+        features = sentinel_dispatch._store_nmap_features(task.project, result, finished)
+        ledger.record(port_stage.FAST_SERVICE, finished, task.project_id, task.scan)
+        if not features:
+            return {'hosts': len(finished), 'ports': (done or {}).get('ports', 0), 'unfiled': 'service features'}
+    return {'hosts': len(finished), 'ports': (done or {}).get('ports', 0)}
 
 
 @adopter('naabu')
@@ -118,13 +126,13 @@ def _naabu(task, result, agent):
 @adopter('nuclei_light', 'nuclei_targeted', 'nuclei_deep')
 def _nuclei(task, result, agent):
     from agentapi import sentinel_dispatch
-    from cveFeed import nuclei_fp
+    from cveFeed import nuclei_fp, template_gates
     from cvengine_scanner.flags import host_of
     from cvengine.tasks import parse_nuclei_result, save_vulnerability
     from startScan.models import Subdomain
     scan = task.scan
     if scan is None:
-        return {'findings': 0}
+        return {'findings': 0, 'unfiled': 'its scan is gone'} if result.get('findings') else {'findings': 0}
     from agentapi import sentinel_broker
     if sentinel_broker.network_detection_task(task):  # the network detection pass: what it read fills the ports, as the stage would have (no finding is filed)
         from cveFeed import network_detection, probes
@@ -154,6 +162,8 @@ def _nuclei(task, result, agent):
         data['tags'] = [*(data.get('tags') or []), nuclei_fp.UNSCREENED_TAG]
         host = host_of(line)
         sub = by_name.get(host) or by_ip.get(host)
+        if template_gates.held_back(line, sub):
+            continue  # as the stage does: a template that matches patched releases too, on a host whose release is patched
         save_vulnerability(target_domain=domain, scan_history=scan, subdomain=sub, http_url=line.get('matched-at') or line.get('host') or host, **data)
         panels.offer(line, sub)
         if techs is not None and techs.offer(line, sub):

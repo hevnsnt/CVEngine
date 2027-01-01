@@ -15,7 +15,6 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from agentapi import sentinel_contract
 from agentapi.auth import create_token
 from agentapi.models import Agent
 from cveFeed import work_planner
@@ -24,6 +23,7 @@ from dashboard.models import Org, Project
 from scanEngine.models import EngineType
 from startScan.models import IpAddress, Port, ScanHistory, Subdomain
 from targetApp.models import Domain
+from tests.fake_scanner import safe_info
 
 SHAPE = (600, 520, 420, 300, 250, 200, 150, 120, 100, 80, 60, 60, 50, 30, 10)  # hosts per project: 15 projects, 2,950 hosts
 TICK_SECONDS = 1.0
@@ -83,7 +83,7 @@ class LoadTests(TestCase):
         for slots in (3, 5):
             token, _raw = create_token(user, f'load-{slots}')
             Agent.objects.create(token=token, name=f'load-{slots}', kind='scanner', status='active', max_concurrent=slots, capabilities=['ssh_probe', 'secrets_scan'],
-                                 last_seen=timezone.now(), info={'contract_version': sentinel_contract.version()}, scope={'instance': True})
+                                 last_seen=timezone.now(), info=safe_info(), scope={'instance': True})
 
     def measure(self):
         profile = cProfile.Profile()

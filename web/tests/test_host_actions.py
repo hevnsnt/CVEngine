@@ -296,6 +296,18 @@ class HostActionTests(Fixture):
 
 
 class DraftTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        on = mock.patch('cveFeed.templatevalidate.enabled', return_value=True)  # a person turned validation of AI-written checks on
+        on.start()
+        self.addCleanup(on.stop)
+
+    def test_no_draft_is_offered_while_nothing_may_validate_one(self):
+        self.decidable()
+        with self.offer_ready(), mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')), \
+                mock.patch('cveFeed.templatevalidate.enabled', return_value=False):
+            self.assertNotIn('draft_check', self.offered())
+
     def offer_ready(self):
         AIProviderSettings.objects.create(provider='anthropic', api_key='sk-test-key', enabled=True)
         return mock.patch('agentapi.sentinel_dispatch.nuclei_validate_ready', return_value=None)

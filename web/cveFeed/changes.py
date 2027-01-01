@@ -28,6 +28,7 @@ def host_state(sub):
     """The snapshot of one prefetched Subdomain (``ip_addresses__ports``, ``technologies``):
     ``{"ips": {ip: {"ports": {"443/tcp": {service, product, version}}}}, "techs": [...], "http": {status, title}}``.
     Only open ports count, and only addresses a scanner may touch."""
+    from cveFeed.port_flood import sort_ports
     from targetApp.target_types import is_scannable_ip
     ips, project = {}, None
     for ip in sub.ip_addresses.all():
@@ -39,9 +40,10 @@ def host_state(sub):
             if not project or not is_scannable_ip(address, project=project):  # a tailnet device of this host's own project
                 continue
         ports = ips.setdefault(address, {'ports': {}})['ports']
-        for port in ip.ports.all():
-            if (port.state or '') not in ('', 'open'):
-                continue
+        services, unproven = sort_ports(ip.ports.all())
+        if unproven:
+            ips[address]['accepts_all'] = True  # the ports nothing was read from are not in the snapshot (cveFeed.port_flood)
+        for port in services:
             ports[f'{port.number}/{port.protocol or "tcp"}'] = {
                 'service': port.service_name or '', 'product': port.product or '', 'version': port.version or ''}
     state = {'ips': ips, 'techs': sorted({t.name for t in sub.technologies.all() if t.name})}
@@ -73,6 +75,21 @@ def review_fingerprint(state, stored=None):
     return fingerprint({k: v for k, v in state.items() if k != 'screenshot'})
 
 
+def facts_fingerprint(state, stored=None):
+    """``review_fingerprint`` without what moves while the host stays the same: which address answered (a CDN rotates them, the ports are what
+    counts, and no address is ever shown to the reviewer) and the clock, a day count or a token in the page title. With the addresses in the key
+    every scan of a host behind a CDN made each of its findings a new question, a billed AI call on unchanged evidence. Ports, services, products,
+    versions, technologies, the HTTP status and the title's words still make a new key. A state that records none of these keeps ``stored``."""
+    from cveFeed.triage import stable_text
+    if not isinstance(state, dict) or not (state.get('ips') or state.get('techs') or state.get('http')):
+        return review_fingerprint(state, stored)
+    ports = {(key, p.get('service') or '', p.get('product') or '', p.get('version') or '')
+             for ip in (state.get('ips') or {}).values() for key, p in ((ip or {}).get('ports') or {}).items()}
+    http = state.get('http') or {}
+    facts = [sorted(ports), sorted(state.get('techs') or []), http.get('status') or 0, stable_text(http.get('title') or '')]
+    return hashlib.sha1(json.dumps(['facts', facts]).encode()).hexdigest()
+
+
 def _port_number(key):
     try:
         return int(str(key).split('/')[0])
@@ -93,6 +110,8 @@ def diff_states(before, after):
         for key in sorted(set(a_ports) - set(b_ports), key=lambda k: (_port_number(k) or 0, k)):
             out.append(('port_opened', ip, _port_number(key), None, {'port': key, **a_ports[key]}))
         for key in sorted(set(b_ports) - set(a_ports), key=lambda k: (_port_number(k) or 0, k)):
+            if (a_ips.get(ip) or {}).get('accepts_all') and key.endswith('/tcp') and not b_ports[key].get('product'):
+                continue  # still accepts connections, like every port of the address: found not to be a service, not closed
             out.append(('port_closed', ip, _port_number(key), {'port': key, **b_ports[key]}, None))
         for key in sorted(set(a_ports) & set(b_ports), key=lambda k: (_port_number(k) or 0, k)):
             was, now = b_ports[key], a_ports[key]

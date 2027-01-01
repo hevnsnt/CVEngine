@@ -483,8 +483,11 @@ def cve_seed_import(request):
 
 def scan_policy_get(request):
     from dashboard.models import ScanPolicy
+    from agentapi import sentinel_broker
+    from cveFeed import held_templates
     row = ScanPolicy.current()
-    return {'nuclei_all_templates': row.nuclei_all_templates, 'allow_credential_checks': row.allow_credential_checks}
+    return {'nuclei_all_templates': row.nuclei_all_templates, 'allow_credential_checks': row.allow_credential_checks,
+            'templates': {**held_templates.counts(), 'old_sentinels': sentinel_broker.reviewed_missing()}}
 
 
 def scan_policy_put(request):
@@ -694,7 +697,25 @@ def ai_usage_get(request):
     out = snapshot(int(days), with_cost=cost == '1')  # ?cost=0 (the usage page): without cost_by_stage_day, which the page does not show
     from cveFeed import pipeline_health
     out['pipeline'] = pipeline_health.summary()  # the AI pipeline panel: one cached summary (two minutes), shared with the system status
+    out['effectiveness'] = _ai_effectiveness()
     return out
+
+
+EFFECTIVENESS_PROJECTS = 25
+
+
+def _ai_effectiveness():
+    """What the AI work came to in each project (``ai_outcomes.effectiveness``, shared for five minutes), the projects with the most calls first."""
+    from datetime import timedelta
+    from django.db.models import Count
+    from django.utils import timezone
+    from cveFeed import ai_outcomes
+    from cveFeed.models import AIUsage
+    from dashboard.models import Project
+    busiest = list(AIUsage.objects.filter(started_at__gte=timezone.now() - timedelta(days=30), project__isnull=False).order_by().values('project')
+                   .annotate(n=Count('id')).order_by('-n', 'project').values_list('project', flat=True)[:EFFECTIVENESS_PROJECTS])
+    names = Project.objects.in_bulk(busiest)
+    return [{'project': names[pk].slug, 'name': names[pk].name, **ai_outcomes.effectiveness(pk, shared=True)} for pk in busiest if pk in names]
 
 
 def ai_usage_rate_put(request):

@@ -196,6 +196,22 @@ _SCHEMES = {'dicom-exposed': 'dicom', 'x11-access': 'x11', 'vnc-no-auth': 'vnc',
             'rmi-dumpregistry': 'rmi', 'ldap-rootdse': 'ldap'}
 
 
+def _not_asked(port, scan):
+    """What to say before a finding that rests on the stored answer of a controller, or '': its port is not asked now (``safe_tools.syn_only``), and the answer is
+    from before this scan. An older Sentinel still asks, and then the answer is this scan's. In the words the host page reads (``kept_findings.NOTE``)."""
+    from django.utils.dateparse import parse_datetime
+    from cveFeed import safe_tools
+    if not safe_tools.syn_only(port.number):
+        return ''
+    held = (port.extra or {}).get('text_at')
+    stamp = held.get('scripts') if isinstance(held, dict) else None
+    read_at = parse_datetime(stamp) if isinstance(stamp, str) else None
+    if read_at is not None and scan.start_scan_date and read_at >= scan.start_scan_date:
+        return ''
+    why = f'Nothing was asked in the newest scan: {safe_tools.INDUSTRIAL_OFF}. The finding is the answer that is stored.'
+    return (f'Last seen on {read_at.date().isoformat()}. ' if read_at is not None else '') + why + '\n\n'
+
+
 def _record_exposures(scan, sub, ip, port):
     """The findings the industrial, medical and exposure scripts proved on one port (``cveFeed.exposure_scripts``). Returns how many were new."""
     from cveFeed import exposure_scripts
@@ -206,7 +222,7 @@ def _record_exposures(scan, sub, ip, port):
         _vuln, created = save_vulnerability(
             target_domain=scan.domain, scan_history=scan, subdomain=sub, http_url=f'{scheme}://{ip.address}:{port.number}',
             name=proof.name, severity=proof.severity, source='nmap', template_id=proof.check, type=scheme,
-            description=proof.description + ' nmap read: ' + '; '.join(proof.lines[:3]), remediation=proof.remediation,
+            description=_not_asked(port, scan) + proof.description + ' nmap read: ' + '; '.join(proof.lines[:3]), remediation=proof.remediation,
             extracted_results=proof.lines, tags=proof.tags,
             request=f'nmap exposure scripts against {ip.address}:{port.number} (check {proof.check})',
             response='\n'.join(proof.lines)[:5000] or None)

@@ -1,12 +1,13 @@
 """How the AI investigates a lead: the host's metadata goes into the prompts, version and identity probes are planned and run without an AI, an AI
 closure needs concrete grounds, and nothing a scanned host says is trusted."""
 import json
+from datetime import timedelta
 from unittest import mock
 
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
-from cveFeed import host_context, port_inventory, probes, triage, validation, validation_plan
+from cveFeed import host_context, port_inventory, probes, template_proof, triage, validation, validation_plan
 from cveFeed.models import CVEEntry, CVEMatch, ProbeObservation, RouteAuth, Triage
 from startScan.models import IpAddress, Subdomain, Technology, Waf
 from tests.fake_scanner import FakeScanner, LocalFallback, assert_ran_nowhere_locally
@@ -252,12 +253,22 @@ class ClosureGroundsTests(ContextFixture, TestCase):
         self.observe('identity', 'nginx', variant='nginx', confidence=0.4)
         self.assertEqual(probes.lookalike_conflict(self.fresh(), self.match), '')
 
-    def test_a_template_hit_still_floors_the_finding_whatever_the_grounds(self):
+    def hit(self, template_id):
+        """A template hit on the address the host has now, its answer kept, on a host whose web fingerprint names Cloudflare."""
         self.sub.waf.add(Waf.objects.create(name='Cloudflare'))
-        CVEMatch.objects.filter(pk=self.match.pk).update(template_result='vulnerable')
+        CVEMatch.objects.filter(pk=self.match.pk).update(template_result='vulnerable', template_id=template_id, template_address=self.sub.ip_addresses.first().address,
+                                                         evidence={'result': 'what the host answered'})
         self.match.refresh_from_db()
-        row = self.judge()
+        return self.judge()
+
+    def test_a_template_hit_still_floors_the_finding_whatever_the_grounds(self):
+        row = self.hit('CVE-2021-41773')  # a template that is judged to show the flaw (cveFeed.template_proof)
         self.assertEqual(row.classification, 'confirmed')
+
+    def test_a_hit_of_a_template_nobody_judged_floors_it_at_likely(self):
+        row = self.hit(next(i for i in template_proof.unread_ids() if i.startswith('CVE-')))
+        self.assertEqual(row.classification, 'likely')
+        self.assertIn('a nuclei template check matched this host, and its answer is not known to show the flaw', row.hard_evidence)
 
     def test_a_new_probe_result_re_asks_without_erasing_the_record(self):
         row = self.judge()
@@ -310,7 +321,7 @@ class ValidationIntegrationTests(ContextFixture, TestCase):
         self.sub.technologies.add(Technology.objects.create(name='nginx'))
         check = next(c for c in validation.plan_checks(self.subject(), 'sig', ('', 'x'))[0] if c['kind'] == 'fact_probe')
         def nginx(task):  # the Sentinel's answer: what it read from the error page (the reading itself is the Sentinel's, cvengine_scanner.probes)
-            return {'outcome': 'done', 'touched': ['www.rt.test'], 'refused': [], 'probes': [
+            return {'outcome': 'done', 'own_port': True, 'touched': ['www.rt.test'], 'refused': [], 'probes': [
                 {'id': p['id'], 'observations': [{'kind': 'version', 'product': 'nginx', 'version': '1.24.0', 'variant': '', 'outcome': 'found', 'confidence': 0.9,
                                                   'source': 'body:error-page', 'port': 0, 'url': '/', 'evidence': {}}]} for p in task['target']['probes']]}
         LocalFallback('none').apply(self)
@@ -376,9 +387,14 @@ class NmapPersistTests(TestCase):
         self.assertEqual(port.tls['subject'], 'commonName=a.example.test')
         self.assertEqual(port.version, '1.24.0')
 
-    def test_a_version_that_stops_being_stated_is_cleared_not_kept(self):
+    def test_a_version_that_stops_being_stated_is_cleared_by_the_second_answer(self):
         self.persist()
-        port = self.persist(version='')  # server_tokens off: same product, no version, no versioned CPE
+        port = self.persist(version='')  # server_tokens off, or one poor answer: the version stands, marked
+        self.assertEqual((port.version, port.extra[port_inventory.OMITTED_KEY]['version']), ('1.24.0', '1.24.0'))
+        port.extra[port_inventory.OMITTED_KEY]['at'] = (timezone.now() - timedelta(hours=21)).isoformat()
+        port.save(update_fields=['extra'])
+        port = self.persist(version='')  # a day later the same: no version, no versioned CPE
+        self.assertEqual(port.extra[port_inventory.EARLIER_KEY]['version'], '1.24.0')
         self.assertEqual((port.product, port.version, port.cpe), ('nginx', '', 'cpe:/a:igor_sysoev:nginx'))  # the old versioned CPE is gone, the new bare one stays
 
     def test_a_flaky_run_with_no_product_keeps_the_last_good_version(self):

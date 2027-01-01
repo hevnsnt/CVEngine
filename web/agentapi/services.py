@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 from typing import Optional
 
 from django.contrib.postgres.expressions import ArraySubquery
-from django.db.models import AutoField, Lookup
+from django.db.models import AutoField, BigAutoField, CharField, Lookup, TextField
 from django.utils import timezone
 
 from cveFeed import feed_notice, match_policy, result_cuts
@@ -1737,13 +1737,15 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
         links.update(other_links.get(other.pk) or {})
     links.update((shared['links'] if shared and 'links' in shared else _technology_links([sub.pk])).get(sub.pk) or {})
     http, hosting_info, details = _host_record(sub, ips, techs, root, links)
+    from cveFeed import service_records
+    records = _service_records(sub, ips, links, root, shared)
     on_ip = (shared or {}).get('names_on_ip', {})
     countries = (shared or {}).get('countries', {})
     archived = ((shared or {}).get('archive') or {}).get((sub.target_domain.project_id if sub.target_domain else None, sub.name.lower())) or {}
     host_key = (sub.target_domain.project_id if sub.target_domain else None, sub.name.lower())
     rdp_shots_by_port = ((shared or {}).get('rdp_shots') or {}).get(host_key) or {}
     static_rdp = {r.port: r for r in ((shared or {}).get('shots') or {}).get(host_key, []) if r.scheme == 'rdp'}  # an RDP port that requires NLA: the outcome, not nothing
-    from cveFeed import host_context, subdir_apps
+    from cveFeed import host_context, kept_findings, not_seen, subdir_apps
     probe_rows = ((shared or {}).get('probes') or {}).get(host_key) or []
     unverified = _unverified_products(sub, others, ips)
     from cveFeed import internal_view
@@ -1799,19 +1801,24 @@ def _host(sub, others=(), labels=(), profile=None, excluded=False, root=None, sh
                      'full_scan_ports': e['ip'].full_scan_ports,
                      # UDP ports nothing answered on (open or filtered): shown as a note, never as a service
                      'udp_unanswered': sorted(p.number for p in e['ip'].ports.all() if p.state == 'open|filtered' and p.protocol == 'udp'),
+                     # an address that accepts connections on every port: ``ports`` holds its real services, the line says so and the raw count stays (cveFeed.port_flood)
+                     **_unproven_ports(e['ip']),
                      # what the last fingerprint pass cut for this address (a port list past its cap, a clipped banner, nmap's time limit), in words (cveFeed.result_cuts)
                      'cut_notes': [result_cuts.words(c) for c in result_cuts.clean(((e['ip'].fingerprint or {}).get('result_cuts') or {}).get('nmap'))],
                      'ports': [
                 {'number': p.number, 'service': p.service_name, 'protocol': p.protocol, 'product': p.product,
-                 'version': p.version, 'cpe': p.cpe, 'os': p.os_guess, 'banner': (p.banner or '')[:500], 'tunnel': (p.extra or {}).get('tunnel') or '',
-                 'info': p.service_extra or '', 'scripts': {k: str(v)[:800] for k, v in list(((p.extra or {}).get('scripts') or {}).items())[:12]},
+                 'version': p.version, 'cpe': p.cpe, 'os': p.os_guess, 'banner': service_records.without_cookies((p.banner or '')[:500]),
+                 'tunnel': (p.extra or {}).get('tunnel') or '', 'info': p.service_extra or '',
+                 'scripts': {k: service_records.without_cookies(str(v)[:800]) for k, v in list(((p.extra or {}).get('scripts') or {}).items())[:12]},
                  'db': (p.extra or {}).get('db') or None,
                  # the distribution package build the banner names (cveFeed.distro): the release, the source package and its exact build
                  'distro': _port_distro_field(p),
                  'http': p.http or None, 'tls': p.tls or None,
+                 # what every stage read about the service, merged: product, version or range, who says so and when, or why it is not known (cveFeed.service_records)
+                 'record': records.get((addr, p.number, p.protocol or 'tcp')),
                  'rdp_screenshot': _rdp_screenshot_field(sub, rdp_shots_by_port.get(p.number), static_rdp.get(p.number))} for p in e['ports']]} for addr, e in ips.items()],
             'vulns': [{'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)), 'url': v.http_url,
-                       'classification': _classification_of(v)} for v in vulns][:15],
+                       'classification': _classification_of(v), 'kept': kept_findings.note_of(v.description), 'not_seen': not_seen.note_of(v)} for v in vulns][:15],
             # the list above is capped and includes informational detections; these are the real counts, split the way the Scanner
             # findings page and the dashboard split them: findings (low or worse) and informational detections
             # a finding the triage dismissed (``counts.dismissed_q``) stays in the list above with its classification but is not counted, as on every other surface
@@ -1871,6 +1878,19 @@ def _attribution_block(sub, ips, shared, host_key):
                                  'webserver': sub.webserver or '', 'cdn_name': sub.cdn_name or '', 'is_cdn': bool(sub.is_cdn),
                                  'imported': bool(sub.is_imported_subdomain), 'discovered': sub.discovered_date, 'addresses': addresses,
                                  'certificates': certs, 'zombie': bool(lifecycle.get('zombie')), 'unresolved': bool(lifecycle.get('unresolved'))})
+
+
+def _unproven_ports(ip):
+    """``{'open_ports_total', 'unproven_ports', 'unasked_ports', 'ports_note'}`` of an address: every TCP port that accepts a connection; how many were set
+    aside, because a service probe asked them and heard nothing on an address that accepts everything (0 for an ordinary address: a quiet port there is
+    listed like any other); how many of the listed ones no service probe asked yet; and the line that stands for those set aside."""
+    from cveFeed import port_flood
+    from startScan.models import TCP_PROTOCOLS
+    rows = ip.ports.all()
+    services, unproven = port_flood.sort_ports(rows)
+    tcp = [p for p in services if p.protocol in TCP_PROTOCOLS]
+    return {'open_ports_total': len(tcp) + len(unproven), 'unproven_ports': len(unproven), 'unasked_ports': sum(map(port_flood.unasked, tcp)),
+            'ports_note': port_flood.note_for(rows)}
 
 
 def _port_distro_field(port):
@@ -2051,6 +2071,21 @@ def _rdp_screenshot_field(sub, shot, static=None):
             'captured_at': shot.captured_at.isoformat() if shot.captured_at else None}
 
 
+def _service_records(sub, ips, links, root, shared):
+    """The merged service records of the host's ports (``cveFeed.service_records``), ``{(address, port, protocol): record}``, from rows the page read already.
+    A host is shown without them rather than not at all."""
+    from cveFeed import service_records
+    key = (sub.target_domain.project_id if sub.target_domain else None, sub.name.lower())
+    routes = ((shared or {}).get('root_rows') or {}).get(key) or ([root] if root else [])
+    try:
+        return service_records.for_host(sub, [e['ip'] for e in ips.values()], ((shared or {}).get('probes') or {}).get(key) or (), routes,
+                                        [{'name': name, **info} for name, info in (links or {}).items()], service_records._fronted(sub),
+                                        read_at=((shared or {}).get('asked') or {}).get(key))
+    except Exception:  # noqa: BLE001 - the port rows below still say what the port scan read
+        logger.exception('service records of host %s', sub.pk)
+        return {}
+
+
 def _host_record(sub, ips, techs, root, links=None):
     """``(http, hosting, technology_details)`` for one host: the Shodan-style part of the record. What the host row stores wins; what
     the web route check saw on the root page (its status, title, Server and X-Powered-By headers) fills what the row lacks, so a host
@@ -2110,14 +2145,17 @@ def library_details(record, version):
     return out
 
 
-def _roots_for(project, subs):
-    """``{(project id, lowercase host): the newest root-page RouteAuth row}`` for a page of hosts: one query."""
+def _roots_for(project, subs, every=None):
+    """``{(project id, lowercase host): the newest root-page RouteAuth row}`` for a page of hosts: one query. ``every`` (a dict) receives all of each
+    host's root rows, one per web port, for the service records."""
     from cveFeed.models import RouteAuth
     out = {}
     wanted = {s.name.lower() for s in subs}
     for row in RouteAuth.objects.filter(project_id__in=_pids_of(project, subs), host__in=wanted, path='/', retired_at__isnull=True) \
             .order_by('checked_at', 'id'):
         key = (row.project_id, row.host)
+        if every is not None:
+            every.setdefault(key, []).append(row)
         # the https answer speaks for the host; an http redirect only when nothing else was seen
         if key not in out or row.url.startswith('https') or not out[key].url.startswith('https'):
             out[key] = row
@@ -2166,7 +2204,7 @@ def _shared_for(project, subs):
     versions = version_sources.readings_for(_pids_of(project, subs), {s.name.lower() for s in subs})  # what its version sources state (one query)
     from agentapi import dns_crosscheck
     unconfirmed = dns_crosscheck.held_for(_pids_of(project, subs), {s.name for s in subs})  # DNS answers one source gave that are not on the host yet (one query)
-    from cveFeed import service_features
+    from cveFeed import service_features, service_records
     features = service_features.readings_for(_pids_of(project, subs), {s.name.lower() for s in subs})  # HTTP/2 and later features per port (one query)
     link_cpes, links = {}, _technology_links([s.pk for s in subs])  # where each technology came from (cveFeed.tech_links), one query
     for sub_id, by_name in links.items():
@@ -2175,7 +2213,7 @@ def _shared_for(project, subs):
                 link_cpes.setdefault(sub_id, []).append((name, info['version'], info['cpe']))
     return {'names_on_ip': names, 'countries': countries, 'archive': archive, 'rdp_shots': rdp_shots, 'shots': shots, 'legacy_shots': legacy_shots,
             'probes': probe_rows, 'vhosts': vhosts, 'java': java, 'versions': versions, 'unconfirmed': unconfirmed, 'link_cpes': link_cpes,
-            'links': links, 'features': features}
+            'links': links, 'features': features, 'asked': service_records.last_asked(_pids_of(project, subs), {s.name.lower() for s in subs})}
 
 
 def _technology_links(sub_ids):
@@ -2280,6 +2318,9 @@ def _name_siblings(project, subs):
 
 
 @AutoField.register_lookup
+@BigAutoField.register_lookup
+@CharField.register_lookup
+@TextField.register_lookup
 class _InArray(Lookup):
     """``id__in_array=ArraySubquery(...)``: ``id = ANY(ARRAY(subquery))``. The subquery runs once and its ids are looked up in the array, where
     ``id IN (subquery)`` lets Postgres rescan the subquery for every row when it misjudges how many rows it returns."""
@@ -2407,7 +2448,9 @@ def _hosts_page(project, qs, params, extra=None, coverage=True, load=None, page_
     _prime_secrets(subs, *others.values())
     labels = _labels_for(project, subs)
     profiles, excluded, tags = _profiles_for(project, subs, others)
-    roots, shared = _roots_for(project, subs), _shared_for(project, subs)
+    root_rows = {}
+    roots, shared = _roots_for(project, subs, root_rows), _shared_for(project, subs)
+    shared['root_rows'] = root_rows
     shared['tags'] = tags
     shared['host_names'] = _host_names_for(subs)  # the names each IP host answers to, for the page at once
     shared['hot'] = _hot_names_for(subs, *others.values())  # the hot CVE ids among the page's findings, one query
@@ -2437,10 +2480,12 @@ def host_group(project, sub):
     key = (project.id, sub.name.lower())
     others = _name_siblings(project, [sub])
     profiles, excluded, tags = _profiles_for(project, [sub], others)
-    shared = {**_shared_for(project, [sub]), 'tags': tags, 'inventories': _inventories_for(project, [sub], others),
+    root_rows = {}
+    root = _roots_for(project, [sub], root_rows).get(key)
+    shared = {**_shared_for(project, [sub]), 'root_rows': root_rows, 'tags': tags, 'inventories': _inventories_for(project, [sub], others),
               'coverage': _coverage_for([sub], others, project), 'coverage_rich': True}  # the single host also names each address, port or CVE judged
     return _host(sub, others[sub.id], _labels_for(project, [sub]).get(key, ()),
-                 profiles.get(key), key in excluded, _roots_for(project, [sub]).get(key), shared)
+                 profiles.get(key), key in excluded, root, shared)
 
 
 def _mark_zombies(project, page):
@@ -2462,7 +2507,7 @@ def _mark_zombies(project, page):
             h['archive_checked_at'] = _iso(row.get('archive_checked_at'))
             h['archive_check_status'] = row.get('archive_check_status') or ''
             h['archive_assessment_id'] = row.get('archive_assessment_id')
-        return _mark_secrets(project, page)
+        return _mark_leak_counts(project, page)
     states = {row['host']: row for row in HostState.objects.filter(project=project, host__in=names).values(
         'host', 'zombie_since', 'archived_at', 'archive_reason', 'pinned', 'archive_checked_at',
         'archive_check_status', 'archive_assessment_id')}
@@ -2475,10 +2520,10 @@ def _mark_zombies(project, page):
         h['archive_checked_at'] = _iso(row.get('archive_checked_at'))
         h['archive_check_status'] = row.get('archive_check_status') or ''
         h['archive_assessment_id'] = row.get('archive_assessment_id')
-    return _mark_secrets(project, page)
+    return _mark_leak_counts(project, page)
 
 
-def _mark_secrets(project, page):
+def _mark_leak_counts(project, page):
     """Set ``secrets`` on a page of hosts: how many exposed secrets that count (cveFeed.secrets_inventory) each one serves now, for the host's
     Secrets chip. One query for the page."""
     from django.db.models import Count
@@ -3684,8 +3729,9 @@ def _cve_match_ids(v):
 
 
 def _vuln(v):
+    from cveFeed import not_seen
     return {'id': v.id, 'name': v.name, 'severity': SEVERITY_NAMES.get(v.severity, str(v.severity)),
-            'url': v.http_url, 'host': v.subdomain.name if v.subdomain else None, 'open': v.open_status,
+            'url': v.http_url, 'host': v.subdomain.name if v.subdomain else None, 'open': v.open_status, 'not_seen': not_seen.note_of(v),
             'cves': [c.name for c in v.cve_ids.all()], 'cve_matches': _cve_match_ids(v), 'discovered': _iso(v.discovered_date),
             'description': v.description, 'remediation': v.remediation, 'source': v.source, **feed_notice.row_fields(v.source),
             'remediation_status': v.remediation_status, 'remediation_note': v.remediation_note,
@@ -4401,8 +4447,61 @@ def _match(m):
             **_closure_fields('match', m),
             'first_seen': _iso(_seen(m, 'first_seen', m.created_at)), 'last_seen': _iso(_seen(m, 'last_seen', m.updated_at)),
             'triage': _triage_brief(_triage_of(m)),
+            'proof': _proof_state(m),
             'retest': _retest_of(m),
             'explain': _explain(m)}
+
+
+def _proof_state(m, whole=False):
+    """Where a match stands (cveFeed.proof): proven, ruled out, or might be affected with the one fact that is missing. ``whole`` adds the proof record
+    and the check that would settle it (the finding's own page). None when it cannot be worked out: it never fails the row."""
+    from cveFeed import proof
+    try:
+        return proof.decide(m, _triage_of(m)) if whole else proof.row_state(m, _triage_of(m))
+    except Exception:  # noqa: BLE001 - a gap here must not cost the match its row
+        import logging
+        logging.getLogger(__name__).warning('could not decide match %s', m.pk, exc_info=True)
+        return None
+
+
+def _checks_waiting(project):
+    """What waits in the project for the person-only setting that lets AI-written checks be validated (cveFeed.check_outcome.waiting): said once for the
+    list, never once per CVE. None when it cannot be read: it never fails the list."""
+    from cveFeed import check_outcome
+    try:
+        return check_outcome.waiting(sorted(project.ids) if _is_all(project) else [project.pk])
+    except Exception:  # noqa: BLE001 - a notice must not cost the page its rows
+        import logging
+        logging.getLogger(__name__).warning('could not count the checks that wait for the setting', exc_info=True)
+        return None
+
+
+def _known_proof(project, current_ids=None):
+    """What the proof rules say of the project's matches, or of those on the hosts in ``current_ids``, read once for a whole list (``cveFeed.proof.known``)."""
+    from cveFeed import proof
+    from cveFeed.models import CVEMatch
+    qs = _scoped(CVEMatch.objects.all(), project, 'subdomain__target_domain__project')
+    return proof.known(qs if current_ids is None else qs.filter(subdomain__id__in_array=_id_array(current_ids)))
+
+
+def _proof_param(params, known=None):
+    from cveFeed import proof
+    wanted = str(params.get('proof') or 'all').strip().lower()
+    if wanted != 'all' and wanted not in proof.FACETS:
+        raise ApiError(400, f'proof must be all, {", ".join(proof.FACETS[:-1])} or {proof.FACETS[-1]}')
+    return None if wanted == 'all' else proof.facet_q(wanted, known=known)
+
+
+def get_cve_path(ctx, slug, cve_id):
+    """The path of one CVE in one project (cveFeed.proof.cve_path): published, listed, matched, the hosts considered, and each host proven, ruled out
+    (and why) or undecided (and the exact missing fact)."""
+    from cveFeed import proof
+    from cveFeed.models import CVEEntry
+    project, _ = get_one_project(ctx, slug)
+    cve = CVEEntry.objects.filter(cve_id=str(cve_id).upper()).first()
+    if not cve:
+        raise ApiError(404, 'CVE not found')
+    return proof.cve_path(cve, project.pk)
 
 
 def _explain(m, hint=None):
@@ -4434,7 +4533,13 @@ def _agent_task_annotations():
             'agent_task_agent': Subquery(active.values('agent__name')[:1])}
 
 
-def _matches_qs(project, current_ids=None, counting=False):
+def _proven_rank(known=None):
+    """The first key of the default order of every finding list: proven, then known exploited and undecided (``cveFeed.proof.lead_rank_expr``)."""
+    from cveFeed import proof
+    return proof.lead_rank_expr(known=known)
+
+
+def _matches_qs(project, current_ids=None, counting=False, known=None):
     """``current_ids``: the ids of the current inventory's hosts when the caller has them already (``cveFeed.inventory_counts``), so the current-scans filter is not
     evaluated again inside the statement; the ``host`` filter reads them first too (``_current_named_ids``). They are passed as one array parameter (``_id_array``),
     not one placeholder per id. ``counting``: only the rows that count (scope and current inventory), none of what a list row shows (related rows, comment
@@ -4447,8 +4552,9 @@ def _matches_qs(project, current_ids=None, counting=False):
         latest_scan_q('subdomain__') if current_ids is None else Q(subdomain__id__in_array=_id_array(current_ids)))
     if counting:
         return qs
+    from cveFeed import proof
     qs = qs.select_related('cve_entry', 'subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee') \
-        .annotate(comment_count=_comment_count_annotation('match'), **_agent_task_annotations()).order_by('-confidence', '-id')
+        .annotate(comment_count=_comment_count_annotation('match'), proof_facet=proof.facet_expr(known=known), **_agent_task_annotations()).order_by('-confidence', '-id')
     # the host's target joined in either case: a list row reads its project (``_finding_row``) and must not ask for it row by row
     return qs.select_related('subdomain__target_domain__project') if _is_all(project) else qs.select_related('subdomain__target_domain')
 
@@ -4477,7 +4583,9 @@ def list_matches(ctx, slug, params):
     group_by = str(params.get('group_by') or 'none').strip().lower()
     if group_by not in MATCH_GROUP_BY:
         raise ApiError(400, 'group_by must be none or product')
-    qs = _matches_qs(project, _current_named_ids(project, params['host']) if params.get('host') else None, counting=group_by == 'product')
+    named = _current_named_ids(project, params['host']) if params.get('host') else None
+    known = _known_proof(project, named)
+    qs = _matches_qs(project, named, counting=group_by == 'product', known=known)
     if params.get('status') == 'closed':  # any closing status: fixed, accepted_risk or false_positive
         from cveFeed.counts import CLOSED
         qs = qs.filter(remediation_status__in=CLOSED)
@@ -4499,11 +4607,17 @@ def list_matches(ctx, slug, params):
         qs = qs.filter(cve_entry__cve_id__iexact=params['cve'].strip()[:40])
     if _kev_only(params):
         qs = qs.filter(cve_entry__kev=True)
+    proven = _proof_param(params, known)
+    if proven is not None:
+        qs = qs.filter(proven)
+    qs = qs.annotate(proven=_proven_rank(known))
     if group_by == 'product':
         return _grouped_matches(project, qs, params)
     # what each row's explanation reads about its host's distribution (match_explain.host_hint): a few queries for the page, none per row
-    qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')
-    return paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
+    qs = qs.prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports') \
+        .order_by('-proven', '-confidence', '-id')  # what a check proved, then known exploited and undecided
+    out = paginate_narrow(qs, params, _tagged(_match, lambda m: m.subdomain.target_domain.project) if _is_all(project) else _match)
+    return {**out, 'checks_waiting': _checks_waiting(project)}
 
 
 def _version_sites(rows):
@@ -4639,6 +4753,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     dashboard and the reports count; ``keep_dismissed`` keeps those rows for a caller that counts them apart (the PDF report's ruled-out line)."""
     from django.db.models import Case, F, IntegerField, Q, Value, When
 
+    from cveFeed import proof
     from cveFeed.models import HygieneFinding
     from cveFeed.threat import CRITICAL_CVSS, HIGH_CVSS, finding_heat_rank_expr, match_heat_rank_expr, severity_heat_rank_expr
     from startScan.models import Vulnerability
@@ -4654,6 +4769,9 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     key = _finding_key_param(params)
     if key:
         wanted = 'cve'  # a finding key names a CVE match (the scanner and hygiene findings have no key yet)
+    proof_q = _proof_param(params)
+    if proof_q is not None:
+        wanted = 'cve'  # proven, might be affected and ruled out are states of a CVE match (cveFeed.proof)
     diff = _diff_param(params)
     if diff != 'all':
         wanted = 'cve'  # the diff state is a CVE match's (cveFeed.finding_diff); a scanner or hygiene finding has none
@@ -4679,8 +4797,14 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
     if wanted in ('all', 'cve'):
         # the host filter reads the current hosts it names first (``_current_named_ids``): the same rows, without the per-row plan a name filter caused
         named = _current_named_ids(project, params['host']) if params.get('host') and current_ids is None else current_ids
-        qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting)) \
-            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at')}))
+        known = None
+        if proof_q is not None or not counting:  # a count-only request ranks and labels nothing, so without the filter it needs no answer
+            known = proof.Known() if proof_q is None and str(params.get('page_size') or '') == '0' else _known_proof(project, named if diff != 'resolved' else None)
+        qs = (_resolved_matches(project) if diff == 'resolved' else _matches_qs(project, named, counting, known)) \
+            .annotate(heat_rank=match_heat_rank_expr(), sev=cve_band, **({} if counting else {'when': F('created_at'), 'proven': _proven_rank(known),
+                                                                                            'proof_facet': proof.facet_expr(known=known)}))
+        if proof_q is not None:
+            qs = qs.filter(_proof_param(params, known))
         if diff in ('new', 'changed', 'unchanged'):
             qs = qs.filter(diff_state=diff)
         if kev:
@@ -4688,7 +4812,8 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if key:
             qs = qs.filter(finding_key=key)
         if status == 'actionable':
-            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('match'))
+            qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED) \
+                .exclude(counts_lib.held_q('match') & Q(cve_entry__kev=False))  # a known exploited CVE is never only in the review queue
             qs = qs if keep_dismissed else qs.exclude(counts_lib.dismissed_q())
         elif status == 'review':
             qs = qs.exclude(ai_verdict='not_affected').exclude(remediation_status__in=CLOSED).filter(counts_lib.held_q('match'))
@@ -4706,7 +4831,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         else:
             qs = qs.select_related('subdomain', 'triage__verdict', 'triage__heat_override_by', 'remediation_by', 'assignee',
                                    'target_domain__project' if everywhere else 'target_domain') \
-                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'),
+                .annotate(heat_rank=finding_heat_rank_expr(), sev=F('severity'), when=F('discovered_date'), proven=proof.scanner_rank_expr(),
                           comment_count=_comment_count_annotation('vulnerability'))
         if status == 'actionable':
             qs = qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(counts_lib.held_q('vulnerability'))
@@ -4727,7 +4852,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
             qs = qs.annotate(sev=F('severity'), **({'heat_rank': severity_heat_rank_expr()} if heat != 'all' else {}))
         else:
             qs = qs.select_related('domain__project' if everywhere else 'domain', 'triage__verdict', 'remediation_by', 'assignee') \
-                .annotate(heat_rank=severity_heat_rank_expr(), sev=F('severity'), when=F('first_seen'),
+                .annotate(heat_rank=severity_heat_rank_expr(), sev=F('severity'), when=F('first_seen'), proven=Value(0, output_field=IntegerField()),
                           comment_count=_comment_count_annotation('hygiene'))
         if status == 'actionable':
             # a planning item (counts.PLANNING_CHECKS: a key exchange that is not post-quantum) is listed under status=all and on Crypto readiness
@@ -4758,7 +4883,7 @@ def _finding_sources(project, params, current_ids=None, counting=False, keep_dis
         if severity != 'all':
             qs = qs.filter(sev=inverse[severity])
         from cveFeed import reviewer
-        sources[key] = qs if counting else qs.annotate(**reviewer.newest_review_row_q('triage__')).order_by('-heat_rank', '-sev', F('when').desc(nulls_last=True), '-id')
+        sources[key] = qs if counting else qs.annotate(**reviewer.newest_review_row_q('triage__')).order_by('-proven', '-heat_rank', '-sev', F('when').desc(nulls_last=True), '-id')
     return sources
 
 
@@ -4812,11 +4937,14 @@ def _finding_row(kind, obj):
         extra = {'key': obj.finding_key or None, 'diff': 'resolved' if obj.resolved_in_host else (obj.diff_state or None), 'cvss': cve.cvss, 'description': _cve_description(cve, 160), 'kev': bool(cve.kev), 'exploit': bool(cve.exploit_db),
                  'version_only': match_policy.is_version_only(obj), 'version_proven': match_policy.version_proven(obj),
                  'heat_capped': heat != validation_heat(obj),  # held below the heat it would have once proven
-                 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
+                 'proof': _proof_state(obj), 'heat_reason': heat_reason(obj, heat), 'port': port, 'protocol': protocol if port else None, 'url': url}
     elif kind == 'scanner':
         title, host, note = obj.name, obj.subdomain.name if obj.subdomain else None, obj.source or ''
+        from cveFeed import not_seen
+        missed = not_seen.note_of(obj)  # its check looked again and did not see it: said beside it, never hidden
+        note = ', '.join(x for x in (note, not_seen.text_of(missed)) if x)
         port, url = scanner_location(obj)
-        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {'port': port, 'url': url}
+        status, extra = ('closed' if not obj.open_status else obj.remediation_status), {'port': port, 'url': url, 'not_seen': missed}
         from cveFeed.threat import manual_heat_reason
         manual = manual_heat_reason(obj)  # a heat set by hand says who and why (no extra query: the list joins the row and the user)
         if manual:
@@ -4906,7 +5034,7 @@ def _with_priority(key, qs):
         project = 'subdomain__target_domain__project_id' if key == 'cve' else 'target_domain__project_id'
         profile = HostProfile.objects.filter(project_id=OuterRef(project), host=Lower(OuterRef('subdomain__name')))
     crit = Coalesce(Subquery(profile.annotate(n=rank).values('n')[:1]), Value(2), output_field=IntegerField())
-    return qs.annotate(reach=reach, crit=crit).order_by('-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
+    return qs.annotate(reach=reach, crit=crit).order_by('-proven', '-heat_rank', '-reach', '-crit', '-sev', F('when').desc(nulls_last=True), '-id')
 
 
 GROUP_MODES = ('none', 'cve', 'product')  # group=cve: the same script on sibling hosts is one row (cveFeed.finding_groups); group=product: the CVE
@@ -4946,9 +5074,9 @@ def list_findings(ctx, slug, params):
     for key, qs in sources.items():  # the top ``stop`` of each source holds the top ``stop`` of the merged order
         # the order is cut on the ordering columns alone, and only the page's rows are loaded whole (``page_slice``): the wide related rows of the top
         # ``stop`` of every source were joined and sorted before
-        merged += [(key, *row) for row in (qs.values_list('pk', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
+        merged += [(key, *row) for row in (qs.values_list('pk', 'proven', 'heat_rank', 'reach', 'crit', 'sev', 'when')[:stop] if stop > start else [])]
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)  # not now().replace(year=1970): that raises on 29 February
-    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6] or epoch, row[1]), reverse=True)
+    merged.sort(key=lambda row: (row[2], row[3], row[4], row[5], row[6], row[7] or epoch, row[1]), reverse=True)  # proven first, then the heat
     wanted = merged[start:stop]
     loaded = {key: {obj.pk: obj for obj in sources[key].filter(pk__in=[row[1] for row in wanted if row[0] == key])} for key in {row[0] for row in wanted}}
     everywhere = _is_all(project)
@@ -4963,7 +5091,8 @@ def list_findings(ctx, slug, params):
         results.append(row)
     _attach_reviews(results)
     out = {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page,
-           'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results}
+           'page_size': size, 'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'retest': _retest_counts(project), 'results': results,
+           **({'checks_waiting': _checks_waiting(project)} if size else {})}  # a count-only poll shows no list to put it on
     if params.get('alert'):  # an old email's link: what closed since it was sent, and why (cveFeed.alert_links.closed_since)
         from cveFeed import alert_links
         out['alert_closed'] = alert_links.closed_since(params['alert'], sources)
@@ -4978,7 +5107,7 @@ def _next_page(total, page, size):
 
 FINDING_COUNTS_SECONDS = 15  # how long the counts of a count-only Findings request are shared; a finding closed, reopened or given a heat drops them at once
 # (the revision bump). A page of rows always counts afresh, so its counts and its rows agree.
-FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key', 'diff')  # every parameter the sources are built from
+FINDING_COUNT_PARAMS = ('type', 'ai', 'kev', 'status', 'heat', 'severity', 'host', 'internal', 'alert', 'ids', 'key', 'diff', 'proof')  # every parameter the sources are built from
 
 
 def _finding_counts(project, params, sources):
@@ -5040,7 +5169,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
     start, stop = (page - 1) * size, page * size  # every row is reachable: the rows above this page are read by their ordering columns only
     epoch = datetime(1970, 1, 1, tzinfo=dt_timezone.utc)
     merged = []
-    keys = ('pk', 'heat_rank', 'sev', 'when')
+    keys = ('pk', 'proven', 'heat_rank', 'sev', 'when')
     if stop > start:
         merged += [('cve', g) for g in built[:stop]]
         if overflow and len(built) < stop:  # past the pass's cap: the remaining matches, one row each, in the list's order
@@ -5053,7 +5182,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
         key, item = pair
         if key == 'cve':
             return finding_groups.sort_key({**item['rep'], 'when': item['rep'].get('when') or item['rep'].get('created_at')} if by == 'product' else item['rep'])
-        return (item[1], item[2], item[3] or epoch, item[0])
+        return (item[1], item[2], item[3], item[4] or epoch, item[0])
     merged.sort(key=order, reverse=True)
     page_items = merged[start:stop]
     # only this page's rows are loaded whole
@@ -5085,7 +5214,7 @@ def _grouped_findings(project, sources, counts, page, size, by='cve'):
             row['project'], row['project_name'] = (owner.slug, owner.name) if owner else (None, None)
         results.append(row)
     _attach_reviews(results)
-    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page, 'page_size': size,
+    return {'count': total, 'total': total, 'truncated': False, **_next_page(total, page, size), 'page': page, 'page_size': size, 'checks_waiting': _checks_waiting(project),
             'counts': {key: counts.get(key, 0) for key in FINDING_TYPES}, 'group': by, 'row_counts': row_counts,
             'findings_total': sum(counts.values()), 'groups': len(multi), 'grouped_findings': sum(len(g['members']) for g in multi),
             # group=product: the rows are the distinct issues (a group of version-only matches on one product version of a host is one fix, every other
@@ -5813,7 +5942,8 @@ def work_items(ctx, slug, params):
     if tier:  # the tier is a filter of the query (the database form of the heat every list shows), not of the 2,000 rows that happened to rank first
         from cveFeed.threat import HEAT_RANK, match_heat_rank_expr
         qs = qs.annotate(_heat_rank=match_heat_rank_expr()).filter(_heat_rank=HEAT_RANK[tier]) if tier in HEAT_RANK else qs.none()
-    rows = list(qs.select_related('cve_entry', 'subdomain', 'triage').order_by('-confidence', '-id')[:WORK_ITEMS_WINDOW + 1])
+    from cveFeed import proof
+    rows = list(qs.annotate(lead=proof.after_versions_expr()).select_related('cve_entry', 'subdomain', 'triage').order_by('lead', '-confidence', '-id')[:WORK_ITEMS_WINDOW + 1])
     truncated = len(rows) > WORK_ITEMS_WINDOW  # more matches than the window: the list below is the best-ranked part of them, and says so
     rows = rows[:WORK_ITEMS_WINDOW]
     # a host's addresses matter to the asset test only when an asset is a network (``AssetFilter.matches``): read them for the window in one query then
@@ -6149,7 +6279,11 @@ def _how_found_match(m):
         steps.append(_kv('Distribution', label_for(m.distro_status, m.distro_fixed_version, ev.get('distro_fix'))
                          or ', '.join(f'{k} {v}' for k, v in (ev.get('distro') or {}).items() if v)))
     if m.template_result:
-        steps.append(_kv('Template check', f'{m.template_result.replace("_", " ")}' + (f' ({m.template_id})' if m.template_id else '')
+        from cveFeed import proof
+        said = m.template_result.replace('_', ' ')
+        if m.template_result == 'vulnerable' and proof.facet_of(m) != 'proven':
+            said = 'matched, and its answer is not known to show the flaw on the host as it is now'
+        steps.append(_kv('Template check', said + (f' ({m.template_id})' if m.template_id else '')
                          + (f', tested {_iso(m.template_tested_at)}' if m.template_tested_at else '')))
     else:
         steps.append(_kv('Template check', 'not tested'))
@@ -6288,6 +6422,7 @@ def finding_detail(ctx, slug, kind, finding_id):
     """Everything about one finding: why it matters, how it was found (the evidence chain), when it was first and last seen with the
     host's change history, the AI classification (and the model's own words when the rules overrode it), the fix, and every
     validation check that ran with its exact command and result. Request and response excerpts appear here and nowhere in a list."""
+    from cveFeed import not_seen
     from cveFeed import triage as triage_lib
     project, _ = get_one_project(ctx, slug)
     obj = _finding_obj(project, kind, finding_id)
@@ -6359,6 +6494,8 @@ def finding_detail(ctx, slug, kind, finding_id):
         'ai_review': _review_of(t),
         'severity': SEVERITY_NAMES.get(base) if base is not None else None, 'severity_ai': severity_ai,
         'first_seen': _iso(first), 'last_seen': _iso(last), 'history': _history(project, host),
+        # {'day', 'why'}: a check looked for this open finding again and did not see it, and how that was learned (cveFeed.not_seen); null otherwise
+        'not_seen': not_seen.note_of(obj) if kind == 'vulnerability' else None,
         'why_it_matters': tls_what or text['impact'],  # a TLS audit finding: the catalogue's own words, not the model's
         # a hygiene finding's own plain description; testssl.sh's raw result string is how_found.excerpts.testssl_output, never the description
         'description': obj.detail if kind == 'hygiene' else '',
@@ -6386,6 +6523,7 @@ def finding_detail(ctx, slug, kind, finding_id):
         # how to confirm it by hand, for every kind (a CVE match, a TLS audit result, a scanner, hygiene or route finding): never empty
         'confirm': _confirm_for(kind, obj, tls_guide, title, host, text['validation_notes']),
         'explain': _explain(obj) if kind == 'match' else None,
+        'proof': _proof_state(obj, whole=True) if kind == 'match' else None,  # proven (with its record), ruled out, or the one missing fact
         'validation': {'status': _triage_brief(t)['validation_status'] if t else 'none', 'steps': steps, 'evidence': evidence,
                        'validated': _iso(t.validated_at) if t else None, 'next_attempt': _iso(t.next_attempt_at) if t else None,
                        'confidence_adjust': t.confidence_adjust if t else 0.0, 'automatic': _automatic_plan(kind, obj, t)},
@@ -6457,8 +6595,25 @@ def _automatic_plan(kind, obj, t):
             lane, out['why'] = '', 'only Fire and Smoke matches are validated automatically on this server'
     elif not lane and out['check']:
         out['why'] = 'only open Fire and Smoke findings are checked automatically'
+    host = getattr(getattr(obj, 'subdomain', None), 'name', '') or t.host
+    if lane and host and t.project_id:
+        held = _held_reason(t.project_id, host)
+        if held:  # nothing is queued for it: never shown in a lane as if it were being worked
+            lane, out['why'] = '', f'automatic validation is held: {held}'
     out['lane'] = lane
     return out
+
+
+def _held_reason(project_id, host):
+    """Why no validation is queued for ``host`` by itself (``cveFeed.validation_gate``), in words, or ''. '' too when it cannot be read: never a failed page."""
+    from cveFeed import validation_gate
+    try:
+        reason = validation_gate.refusals(project_id, [host]).get(host) or ('' if validation_gate.scanner_ready(project_id) else validation_gate.NO_SCANNER)
+        return validation_gate.HELD_TEXT[reason] if reason else ''
+    except Exception:  # noqa: BLE001 - a hint on the page
+        import logging
+        logging.getLogger(__name__).warning('could not read whether validation of %s is held', host, exc_info=True)
+        return ''
 
 
 MAX_COMMENT_LENGTH = 4000
@@ -6795,6 +6950,9 @@ def validate_match_now(ctx, slug, match_id):
         raise ApiError(404, 'match not found')
     if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith('Closed automatically:'):
         raise ApiError(409, 'this candidate correlation is closed; it will be reconsidered if the product evidence changes')
+    from cveFeed import validation_gate
+    if validation_gate.address_held(project.pk, [match.subdomain.name]):  # nobody's request goes to an address the organization does not scan
+        raise ApiError(409, "this host is on the organization's do-not-scan address list, so no validation is queued for it")
     with transaction.atomic():
         Project.objects.select_for_update().get(pk=project.pk)
         now = timezone.now()

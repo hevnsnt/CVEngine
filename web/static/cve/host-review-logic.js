@@ -65,6 +65,10 @@ export function heldBecause(finding) {
   if (/critical scanner/.test(held)) return "a person closes critical scanner findings";
   if (/contradicts the earlier verdict/.test(held)) return "an earlier review called it real";
   if (/of the same evidence on other hosts said it is real/.test(held)) return "earlier reviews of the same evidence on other hosts said it is real";
+  if (/note was longer than its room/.test(held)) return "the AI's reason was cut off";
+  if (/gave no reason in its note/.test(held)) return "the AI gave no reason";
+  if (/speaks for the finding/.test(held)) return "the AI's reason speaks for the finding";
+  if (/^called a duplicate/.test(held)) return "the AI did not name the finding it repeats";
   return "cvENGINE keeps it open";
 }
 

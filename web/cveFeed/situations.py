@@ -368,40 +368,36 @@ def _exposure_q():
 
 
 def _observed_q():
-    """A scanner finding that is an exposure cvENGINE observed directly, so it is proven: a database that answered without credentials, a dangling
-    DNS record whose target anyone can claim (``_takeover_q``)."""
-    return Q(source=SOURCE_DB) | _takeover_q()
+    """A scanner finding that is an exposure cvENGINE observed directly, so it is proven: a database that answered without credentials, an SSH session opened
+    without a valid sign-in, a dangling DNS record whose target anyone can claim (``_takeover_q``)."""
+    from cveFeed.proof import ssh_session_q
+    return Q(source=SOURCE_DB) | ssh_session_q() | _takeover_q()
 
 
 def _template_confirmed_vuln_q():
-    """A scanner finding that names a CVE and is its own proof (``threat.finding_proves_itself_q``: a template scanner's hit that kept the exchange that showed
-    the flaw from a template that is not a detection template, a confirmed OpenVAS result, cvENGINE's own checks): the template check reproduced the
-    CVE on the host, which is fire (``threat.finding_reproduced``), so it is proven."""
+    """A scanner finding that names a CVE and whose stored answer shows the flaw (``cveFeed.proof.finding_shown_q``, the one rule for every page)."""
     from django.db.models import CharField, Exists, Func, OuterRef
     from django.db.models.functions import Upper
 
-    from cveFeed.threat import CVE_NAME_BLANKS, finding_proves_itself_q
+    from cveFeed.proof import finding_shown_q
+    from cveFeed.threat import CVE_NAME_BLANKS
     from startScan.models import CveId
     trimmed = Func(F('name'), Value(CVE_NAME_BLANKS), function='BTRIM', output_field=CharField())
     names = CveId.objects.filter(cve_ids=OuterRef('pk')).annotate(upper=Upper(trimmed)).exclude(upper='')
-    return Q(Exists(names)) & finding_proves_itself_q()
+    return Q(Exists(names)) & finding_shown_q()
 
 
 def match_proven_q():
-    """A CVE match that is proven: a check reproduced it (``threat.reproduced_q``: a template hit that showed the flaw, or a validation hit)."""
-    from cveFeed.threat import reproduced_q
-    return reproduced_q()
+    """A CVE match that is proven: a check showed the flaw itself on the host as it is now (``cveFeed.proof.shown_q``), as every other page says it."""
+    from cveFeed.proof import shown_q
+    return shown_q()
 
 
 def vulnerability_proven_q():
-    """A scanner finding that is proven: a validation hit, an exposure observed directly (``_observed_q``) or a CVE a template check reproduced
-    (``_template_confirmed_vuln_q``)."""
-    return Q(triage__validation_status=VALIDATION_HIT) | _vuln_observed_q()
-
-
-def _vuln_observed_q():
-    """What proves a scanner finding without its Triage row: ``_observed_q`` or ``_template_confirmed_vuln_q`` (the ``observed`` flag of the ranking)."""
-    return _observed_q() | _template_confirmed_vuln_q()
+    """A scanner finding that is proven: a validation hit (``cveFeed.proof.finding_hit_q``), an exposure observed directly (``_observed_q``) or a CVE whose flaw
+    the stored answer shows (``_template_confirmed_vuln_q``)."""
+    from cveFeed.proof import finding_hit_q
+    return finding_hit_q() | _observed_q() | _template_confirmed_vuln_q()
 
 
 def finding_tier(kind, likely):
@@ -510,7 +506,7 @@ MANUAL_HEAT = (FIRE, SMOKE, ICE)  # a heat a person set: the ``set_by_you`` of a
 FIELDS = {  # what one row of each source carries: enough to count its host (``_aggregate``) and to draw it as an item (``ITEM_OF``)
     'match': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'cve_entry__cve_id', 'cve_entry__kev', 'cve_entry__exploit_db', 'matched_product', 'matched_version',
               'triage__heat_override', 'triage__id'),
-    'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'kev', 'triage__heat_override', 'triage__id'),
+    'vulnerability': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'name', 'source', 'kev', 'triage__heat_override', 'triage__id', 'not_seen_at', 'not_seen_why'),
     'hygiene': ('pk', 'pid', 'lname', 'tier', 'sev', 'heat', 'first', 'title', 'check_name'),
     'secret': ('pid', 'lname', 'finding_id', 'finding__masked', 'finding__provider', 'finding__kind', 'sev', 'first', 'tier'),
 }
@@ -537,6 +533,9 @@ def _flag(q):
     return Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
 
 
+SCANNERS = ('nuclei', 'nuclei-cve', 'openvas', 'node2shell')  # the sources whose finding can name a CVE its stored answer shows (``cveFeed.proof.finding_shown_q``)
+
+
 def _ranking_values(kind, qs, disputed):
     """``_values`` for the ranking's one pass. A match's and a scanner finding's tier is worked out here from the columns ``_tier_case`` reads
     (``tier_of``) instead of in SQL: the tier CASE repeats the whole heat expression (a dozen subqueries for a scanner finding), so Postgres planned
@@ -550,11 +549,22 @@ def _ranking_values(kind, qs, disputed):
                                               output_field=BooleanField()),
                          priority_platform=Case(When(evidence__no_update_listed=True, then=Value(True)), default=Value(False),
                                                 output_field=BooleanField()))
-        fields += ['template_result', 'priority_ransom', 'priority_platform']
+        fields += ['pk', 'template_result', 'priority_ransom', 'priority_platform']
     if kind == 'vulnerability':
-        qs = qs.annotate(observed=_flag(_vuln_observed_q()), exposed=_flag(_exposure_q()))
+        qs = qs.annotate(observed=_flag(_observed_q()), exposed=_flag(_exposure_q()))
         fields += ['observed', 'exposed']
     rows = list(qs.values(*fields))
+    from cveFeed import proof
+    if kind == 'match':  # the proof rule is asked for the few rows a check confirmed, not once per row of the inventory (``match_proven_q``)
+        shown = proof.shown_among([r['pk'] for r in rows if r['template_result'] == 'vulnerable' or r['triage__validation_status'] == VALIDATION_HIT])
+        for r in rows:
+            r['shown'] = r['pk'] in shown
+    if kind == 'vulnerability':  # the same: ``vulnerability_proven_q`` for the rows one statement can still prove
+        from startScan.models import Vulnerability
+        asked = [r['pk'] for r in rows if not r['observed'] and (r['source'] in SCANNERS or r['triage__validation_status'] == VALIDATION_HIT)]
+        shown = set(Vulnerability._base_manager.filter(proof._among('', asked)).filter(vulnerability_proven_q()).order_by().values_list('pk', flat=True)) if asked else ()
+        for r in rows:
+            r['shown'] = r['pk'] in shown
     disputed = set(disputed)
     for r in rows:
         r['tier'] = tier_of(r, disputed)
@@ -563,14 +573,14 @@ def _ranking_values(kind, qs, disputed):
 
 def tier_of(row, disputed):
     """The tier of one match or scanner finding row, exactly as ``finding_tier`` gives it in SQL (``tests/test_situations_fast.py`` compares the two): a heat a
-    person set to ice is minor, a check's hit, a template hit that showed the flaw (a match's ``template_result``) and what proves a scanner finding
-    by itself (``observed``: an open database, a takeover-able dangling record, a CVE its template reproduced) proven, any
+    person set to ice is minor, a check that showed the flaw (``shown``: ``match_proven_q``, ``vulnerability_proven_q``) and an exposure observed directly
+    (``observed``: an open database, a takeover-able dangling record) proven, any
     other exposure exposure, then likely when a person set
     fire or smoke or the heat is smoke or worse and the AI reviewer does not demote it (``disputed``: ``disputed_ids``)."""
     override = row['triage__heat_override']
     if override == ICE:
         return MINOR
-    if row['triage__validation_status'] == VALIDATION_HIT or row.get('observed') or row.get('template_result') == 'vulnerable':
+    if (row['shown'] if 'shown' in row else row['triage__validation_status'] == VALIDATION_HIT) or row.get('observed'):
         return PROVEN
     if row.get('exposed'):
         return EXPOSURE
@@ -879,8 +889,17 @@ def _match_item(r):
 def _vulnerability_item(r):
     name = (r['name'] or '').lower()
     what = 'database' if r['source'] == SOURCE_DB else 'dns' if name.startswith(DANGLING_NAMES) and r['tier'] in (PROVEN, EXPOSURE, HYGIENE) else 'finding'
+    from cveFeed import not_seen
+    missed = not_seen.note_of(r)
     return _item('vulnerability', r['pk'], r['name'], r['tier'], r['sev'], r['heat'], r['first'], what, kev=bool(r.get('kev')), manual=bool(r['triage__heat_override']),
-                 triage=r['triage__id'])
+                 triage=r['triage__id'], **({'not_seen': missed} if missed else {}))
+
+
+def _named(item):
+    """An item's title as a sentence names it: with the day its check looked again and did not see it, when that is so (``cveFeed.not_seen``)."""
+    from cveFeed import not_seen
+    missed = not_seen.text_of(item.get('not_seen'))
+    return f"{item['title']} ({missed})" if missed else item['title']
 
 
 def _hygiene_item(r):
@@ -1016,9 +1035,9 @@ def _headline(top, shown, n):
     shown = shown[:TOP]
     first = shown[0]
     if top == PROVEN:
-        return f"Proven: {first['title']}{_more(n[PROVEN])}"
+        return f"Proven: {_named(first)}{_more(n[PROVEN])}"
     if top == LIKELY:
-        return f"Likely real: {first['title']}{_more(n[LIKELY])}"
+        return f"Likely real: {_named(first)}{_more(n[LIKELY])}"
     if top == HYGIENE:
         return f"Fix soon: {_exposed_phrase([i for i in shown if i['tier'] == HYGIENE], n[HYGIENE], HYGIENE_WORDS) or _plural(n[HYGIENE], 'item', 'items')}"
     if top == EXPOSURE:
@@ -1047,15 +1066,15 @@ def narrative(g, items):
         first = proven[0]
         how = f" ({first['proof']['check']}{', ' + first['proof']['at'][:10] if first['proof'].get('at') else ''})" if first.get('proof') else ''
         kev = ', and it is on the known-exploited list' if first.get('kev') else ''
-        parts.append(f"A check reproduced {first['title']}{_more(n[PROVEN])} on it{how}{kev}.")
+        parts.append(f"A check reproduced {_named(first)}{_more(n[PROVEN])} on it{how}{kev}.")
     elif top == LIKELY and likely:
         first = likely[0]
         kev = ' (on the known-exploited list)' if first.get('kev') else ''
         lead = 'Nothing is proven yet, but ' if not n[PROVEN] else ''
         if n[LIKELY] == 1:
-            parts.append(f"{lead}1 finding looks real: {first['title']}{kev}.")
+            parts.append(f"{lead}1 finding looks real: {_named(first)}{kev}.")
         else:
-            parts.append(f"{lead}{n[LIKELY]} findings look real, the first being {first['title']}{kev}.")
+            parts.append(f"{lead}{n[LIKELY]} findings look real, the first being {_named(first)}{kev}.")
     elif top == HYGIENE:
         phrase = _exposed_phrase([i for i in items if i['tier'] == HYGIENE], n[HYGIENE], HYGIENE_WORDS)
         parts.append(f"It has {phrase}." if phrase else f"It has {_plural(n[HYGIENE], 'high-priority hygiene issue', 'high-priority hygiene issues')}.")
@@ -1214,7 +1233,7 @@ def _row(g, items, rank, slug, project_name, cap):
         'findings': [{'kind': i['kind'], 'id': i['id'], 'title': i['title'], 'tier': TIER_NAMES[i['tier']], 'severity': SEVERITY_NAMES.get(i['severity_n'], str(i['severity_n'])),
                       'heat': HEAT_NAMES.get(i['heat_n'], ''), 'known_exploited': bool(i.get('kev')), 'set_by_you': bool(i.get('manual')),
                       'first_seen': i['first'].isoformat() if i['first'] else None, 'proof': i.get('proof'), 'link': _link(slug, i),
-                      'emergency': i.get('emergency') or ''} for i in shown],
+                      'emergency': i.get('emergency') or '', 'not_seen': i.get('not_seen')} for i in shown],
         # the first of the host's findings that the emergency email's rule (cveFeed.emergency_rule) qualifies, '' for none: what an email may name
         'emergency': next((i['emergency'] for i in items if i.get('emergency')), ''),
     }

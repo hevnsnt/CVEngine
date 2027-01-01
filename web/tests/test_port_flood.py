@@ -17,9 +17,10 @@ class PortFloodTests(TestCase):
         self.two = Domain.objects.create(name='two.example.test', project=project, insert_date=now)
 
     def flooded_address(self, address, ports):
+        """``ports`` ports a service probe asked, each of which accepted the connection and closed it without a word."""
         ip = IpAddress.objects.create(address=address)
         for number in range(1, ports + 1):
-            ip.ports.add(Port.objects.create(number=number, state='open', protocol='tcp'))
+            ip.ports.add(Port.objects.create(number=number, state='open', protocol='tcp', service_name='tcpwrapped', extra={'method': 'probed'}))
         return ip
 
     def host(self, domain, name, ip):
@@ -52,7 +53,7 @@ class PortFloodTests(TestCase):
         """Each host reads its addresses' counts from one count of the crowded addresses: the queries do not grow with the flooded hosts."""
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
-        ports = [Port.objects.create(number=n, state='open', protocol='tcp') for n in range(1, port_flood.THRESHOLD + 3)]
+        ports = [Port.objects.create(number=n, state='open', protocol='tcp', service_name='tcpwrapped', extra={'method': 'probed'}) for n in range(1, port_flood.THRESHOLD + 3)]
 
         def flooded(address):
             ip = IpAddress.objects.create(address=address)

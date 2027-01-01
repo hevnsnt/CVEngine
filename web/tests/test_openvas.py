@@ -16,12 +16,13 @@ from django.utils import timezone
 from agentapi import sentinel_dispatch as dispatch
 from agentapi.auth import create_token
 from agentapi.models import Agent, SentinelTask
+from cveFeed import kept_findings
 from cveFeed import openvas_scan as ov
 from cveFeed.models import CVEEntry, CVEMatch, OpenvasOrg, OpenvasProject, OpenvasRun, OpenvasSettings, ProbeObservation, ScanControl, ServiceRun
 from dashboard.models import AuditLog, Org, OrgMembership, Project
 from startScan.models import ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
-from tests.fake_scanner import LocalFallback, assert_ran_nowhere_locally
+from tests.fake_scanner import LocalFallback, assert_ran_nowhere_locally, safe_info
 from tests.test_route_auth import RouteFixture
 from tests.test_settings import send
 from tests.test_tenancy import client_for
@@ -121,7 +122,7 @@ class Fixture(RouteFixture):
             token, _raw = create_token(user, f'sentinel-token-ov-{Agent.objects.count()}')
             agent = Agent.objects.create(token=token, name=f'gvm-sentinel-{Agent.objects.count()}', kind='scanner', status='active',
                                          scope={'orgs': [], 'projects': [self.project.slug] if scope_project else [], 'hosts': []},
-                                         capabilities=list(capabilities), last_seen=timezone.now())
+                                         capabilities=list(capabilities), last_seen=timezone.now(), info=safe_info())
             if capabilities == ('openvas',) and scope_project:
                 self._sentinel = agent
             return agent
@@ -130,8 +131,9 @@ class Fixture(RouteFixture):
     def tick(self):
         return ov.tick(resolve=self.resolve, blocked=lambda h: False)
 
-    def run_scan(self, results, scanned=None, partial=False, stale=0):
-        """A whole sweep through a Sentinel: hand the due batch over (forgetting earlier runs), let the Sentinel report ``results`` (a list of the\n        ``APACHE`` style dicts) for ``scanned`` addresses (default: those with a result), import the report. Returns the import's answer."""
+    def run_scan(self, results, scanned=None, partial=False, stale=0, silent=()):
+        """A whole sweep through a Sentinel: hand the due batch over (forgetting earlier runs), let the Sentinel report ``results`` (a list of the\n        ``APACHE`` style dicts) for ``scanned`` addresses (default: those with a result), import the report. Returns the import's answer. The Sentinel says of
+        every test the task asks about that it spoke, but for the OIDs ``silent`` (None: it does not say it of any)."""
         self.make_sentinel()
         ServiceRun.objects.all().delete()
         self.assertEqual(self.tick()['status'], 'running')
@@ -140,7 +142,8 @@ class Fixture(RouteFixture):
         from agentapi.sentinel_broker import _clean_openvas_result
         items = [as_item(r) for r in results]
         task.result = _clean_openvas_result({'results': items, 'scanned_addresses': sorted(scanned if scanned is not None else {i['address'] for i in items}),
-                                             'without_cve': sum(1 for i in items if not i['cves']), 'unusable': 0, 'partial': partial, 'nvt_cache_stale': stale})  # as the broker stores it
+                                             'without_cve': sum(1 for i in items if not i['cves']), 'unusable': 0, 'partial': partial, 'nvt_cache_stale': stale,
+                                             **({} if silent is None else {'tests_ran': [o for o in task.target['known_tests'] if o not in silent]})})  # as the broker stores it
         task.status = 'done'
         task.save(update_fields=['result', 'status'])
         return self.tick()
@@ -298,7 +301,7 @@ class SweepTests(Fixture, TestCase):
         task = run.sentinel_task
         self.assertEqual((task.kind, task.project_id, task.status), ('openvas', self.project.id, 'queued'))
         self.assertEqual(set(task.target['hosts']), {'93.184.216.5', '93.184.216.6'})  # numeric addresses only, never a name
-        self.assertEqual(task.target['excluded_families'], ['Denial of Service', 'Brute force attacks'])
+        self.assertEqual(task.target['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts', 'SNMP'])
         self.assertEqual(task.target['preferences'], {'max_checks': '4', 'max_hosts': '1'})
         self.assertEqual((run.status, run.project_id), ('running', self.project.id))
         self.assertEqual(run.hosts, {'93.184.216.5': 'www.rt.test', '93.184.216.6': 'api.rt.test'})
@@ -571,7 +574,7 @@ class SentinelDispatchTests(Fixture, TestCase):
         self.assertEqual(task.kind, 'openvas')
         self.assertEqual(task.project_id, self.project.id)
         self.assertEqual(set(run.hosts.values()), {'www.rt.test', 'api.rt.test'})
-        self.assertEqual(task.target['excluded_families'], list(ov.EXCLUDED_FAMILIES))
+        self.assertEqual(task.target['excluded_families'], ov.excluded_families())
         self.assertEqual(task.target['max_hours'], ov.budget_hours(2))
         self.assertEqual(sorted(task.target['hosts'].values()), ['api.rt.test', 'www.rt.test'])
 
@@ -725,6 +728,7 @@ class NoLocalPathTests(Fixture, TestCase):
             self.assertEqual((out['status'], out['via']), ('running', 'sentinel'))  # the slot is free again: the same hosts go to a Sentinel at once
             self.assertFalse(ServiceRun.objects.filter(service=ov.FAILED_SERVICE).exists())  # they stay due, not failed for three days
             OpenvasRun.objects.filter(sentinel_task__isnull=False).update(status='done')
+            SentinelTask.objects.filter(kind='openvas').update(status='done')  # a run that is over has no task under way: the once-a-day guard would wait for it
 
     def test_a_sentinel_run_is_not_touched_by_that_closing(self):
         self.make_sentinel()
@@ -757,6 +761,9 @@ class CarryForwardTests(Fixture, TestCase):
         sub = Subdomain.objects.get(scan_history=later, name='www.rt.test')
         self.assertFalse(Vulnerability.objects.filter(subdomain=sub).exists())
         self.assertEqual(ov.carry_forward(later), 2)
+        self.assertFalse(Vulnerability.objects.filter(subdomain=sub).exists())  # they stay with the scan the pages read until this one ends
+        ScanHistory.objects.filter(pk=later.pk).update(scan_status=2)
+        kept_findings.carry(later)
         self.assertEqual(Vulnerability.objects.filter(subdomain=sub, source='openvas').count(), 2)
         self.assertEqual(CVEMatch.objects.get(subdomain=sub, cve_entry=self.cve).template_result, 'vulnerable')
         self.assertEqual(ov.carry_forward(later), 2)  # idempotent
@@ -776,6 +783,8 @@ class CarryForwardTests(Fixture, TestCase):
         Vulnerability.objects.update(remediation_status='accepted_risk', remediation_note='known')
         later = self.scan(names=('www.rt.test',), ip='93.184.216.5')
         ov.carry_forward(later)
+        ScanHistory.objects.filter(pk=later.pk).update(scan_status=2)
+        kept_findings.carry(later)
         new = Vulnerability.objects.get(subdomain__scan_history=later, source='openvas')
         self.assertEqual((new.remediation_status, new.remediation_note), ('accepted_risk', 'known'))
 
@@ -821,7 +830,7 @@ class SettingsApiTests(Fixture, TestCase):
         for gone in ('sentinel_only', 'password_set', 'username', 'transport', 'state'):  # a local engine this server no longer has: nothing to show
             self.assertNotIn(gone, data)
         self.assertEqual(data['floor']['confirmed_qod'], 95)
-        self.assertEqual(data['floor']['excluded_families'], ['Denial of Service', 'Brute force attacks'])
+        self.assertEqual(data['floor']['excluded_families'], ['Denial of Service', 'Brute force attacks', 'Default Accounts', 'SNMP'])
         self.assertIn(self.pid, [p['id'] for p in data['projects']])
 
 
@@ -1134,7 +1143,7 @@ class InternalNetworkTests(Fixture, TestCase):
         token, _raw = create_token(user, f'ov-token-{"-".join(capabilities)}')
         return Agent.objects.create(token=token, name='-'.join(capabilities), kind='scanner', status='active',
                                     scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    capabilities=list(capabilities), last_seen=timezone.now(),
+                                    capabilities=list(capabilities), last_seen=timezone.now(), info=safe_info(),
                                     network='internal' if 'network:internal' in capabilities else 'external')  # the server grants it, a Sentinel only claims it
 
     def test_the_internal_batch_holds_only_the_declared_internal_targets(self):
@@ -1442,7 +1451,7 @@ class BudgetTests(Fixture, TestCase):
         OpenvasRun.objects.create(project=self.project, status='running', sentinel_task=task, hosts={'93.184.216.5': 'www.rt.test'})
         out = ov.poll_sentinel(OpenvasRun.objects.get())
         self.assertEqual((out['status'], out['partial']), ('done', True))
-        self.assertIn('time budget', OpenvasRun.objects.get().error)
+        self.assertIn('did not cover everything; the results found so far were kept', OpenvasRun.objects.get().error)  # the Sentinel does not say why: time, or parts left out
 
     def sentinel_run(self, **result):
         from agentapi.models import SentinelTask
@@ -1499,7 +1508,7 @@ class SentinelViewTests(Fixture, TestCase):
     def agent(self, name, capabilities, info=None, status='active', seen=True):
         token, _raw = create_token(self.owner, f'tok-{name}')
         return Agent.objects.create(token=token, name=name, kind='scanner', status=status, scope={'orgs': [], 'projects': [self.project.slug], 'hosts': []},
-                                    capabilities=capabilities, info=info or {}, last_seen=timezone.now() if seen else None)
+                                    capabilities=capabilities, info={**safe_info(), **(info or {})}, last_seen=timezone.now() if seen else None)
 
     def page(self):
         r = client_for(self.root).get('/cve/api/settings/openvas')

@@ -9,6 +9,8 @@ this install has not finished, one per run, in the order listed, and records eac
 * Each backfill is idempotent (running it again finds nothing to change), so a run cut short by a restart is simply run again.
 * A backfill that fails is tried again at the next run, at most ``MAX_ATTEMPTS`` times; after that it is recorded as given up, with an
   error line in the activity feed, so a backfill that cannot succeed never loops.
+* A backfill that keeps its place (``backfill_port_texts``) stops before the task's time limit with ``Unfinished``: that is no failure, and the
+  next run, queued at once, goes on where it stopped.
 * Every outcome is a line in the activity feed (and the log), with the command's own summary.
 * ``CVENGINE_AUTO_BACKFILLS=0`` turns it off (the commands still work by hand).
 
@@ -18,6 +20,8 @@ import io
 import logging
 import os
 import socket
+
+from django.core.management.base import CommandError
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,7 @@ BACKFILLS = (
     'rerate_dangling_dns',                # 1.3.5: dangling-DNS findings rated by what an outsider can claim (read-only DNS and HTTP checks)
     'backfill_secrets_inventory',         # 1.4: the secrets stored token and bbot findings carry, filed in the inventory and masked in place
     'trim_flooded_ports',                 # 1.4: addresses that answer on every port keep the lowest 100 stored ports, as a Sentinel report does (memory)
+    'recheck_installed_version_hits',     # confirmations by a check that is not known to show the flaw become version or presence reads
     'recheck_template_hits',              # 1.4.2: AI-written checks' confirmations that only read a version string become version reads
     'backfill_java_runtimes',             # the Java runtime existing hosts give away without a request, and their runtime CVE matches
     'backfill_version_sources',           # the versions, runtimes, SNMP releases and bundled components existing hosts already state, and their matches
@@ -66,14 +71,22 @@ BACKFILLS = (
     'audit_finding_hosts',                # the open findings of hosts gone from the current inventory (or archived): closed as fixed, reopened when the host is back
     'reenable_guard_disabled_users',      # 1.5.0: accounts the old abuse guard disabled, enabled again (only those; tokens stay revoked)
     'recheck_secrets',                    # stored secrets triaged: restricted and unusable ones closed, every open one's hosts queued for a check
+    'backfill_port_texts',                # products and versions in the page titles, headers, greetings and service fingerprints stored ports keep (re-correlated)
+    'reopen_missed_checks',               # CVE matches an older release closed because one check missed: a miss rules nothing out, so they open again
+    'judge_version_readings',             # versions earlier validations read, judged against every affected range of the CVE: ruled out, or named as affected
     'close_known_false_positives',        # CVE matches cvENGINE's own rules show are not real (backport, CDN edge banner, not reproduced) close
+    'settle_unproven_ports',              # ports that were asked and said nothing, on addresses that accept every connection: no longer services
     'rerate_findings',                    # 1.3.5: rescore hosts for the new heat rules, clear stale fire marks (last: counts everything above)
 )
 MAX_ATTEMPTS = 3
 CLAIM_KEY = 'cvengine:upgrade-backfills'
 CLAIM_TTL = 3900  # longer than the task's time limit, so a crashed run's claim expires on its own
 DONE_PREFIX = 'bf:'      # BackgroundCursor lane present once the backfill finished (or was given up)
-ATTEMPT_PREFIX = 'bfa:'  # BackgroundCursor lane whose last_pk counts the failed attempts
+ATTEMPT_PREFIX = 'bfa:'  # BackgroundCursor lane whose last_pk counts the attempts that did not end well: failed, or never came back
+
+
+class Unfinished(CommandError):
+    """A backfill stopped at its own time budget with its place kept (``BackgroundCursor``): run it again to go on."""
 
 
 def enabled():
@@ -86,7 +99,7 @@ def _lane(prefix, name):
 
 def pending():
     """The backfills this install has not finished, in the order they run: a backfill that failed goes after the ones not yet tried,
-    so one that keeps failing never holds the others back."""
+    so one that keeps failing, or ends its worker each time, never holds the others back."""
     from cveFeed.models import BackgroundCursor
     rows = dict(BackgroundCursor.objects.filter(lane__startswith='bf').values_list('lane', 'last_pk'))
     todo = [name for name in BACKFILLS if _lane(DONE_PREFIX, name) not in rows]
@@ -99,19 +112,36 @@ def _summary(text):
 
 
 def run_one(name, call=None):
-    """Apply one backfill and record the outcome. Returns ``'done'``, ``'failed'`` (tried again later) or ``'given_up'``."""
+    """Apply one backfill and record the outcome. Returns ``'done'``, ``'failed'`` (tried again later), ``'partial'`` (stopped at its
+    time budget, goes on at the next run) or ``'given_up'``."""
     from django.core.management import call_command
     from cveFeed import activity
     from cveFeed.models import BackgroundCursor
     call = call or call_command
     out = io.StringIO()
+    # counted before it starts: a step that ends its worker (out of memory, the hard time limit) never comes back to say it failed. It was started again
+    # at every worker start, and the steps after it never ran
+    attempts, _ = BackgroundCursor.objects.get_or_create(lane=_lane(ATTEMPT_PREFIX, name))
+    earlier = attempts.last_pk
+    if earlier >= MAX_ATTEMPTS:
+        BackgroundCursor.objects.get_or_create(lane=_lane(DONE_PREFIX, name))
+        activity.log('run_check', f'Update step {name} was started {earlier} times and did not end: its worker stopped each time (often too little memory). '
+                                  f'It was given up; run "python3 manage.py {name}" to see what it would change', status='failed')
+        return 'given_up'
+    attempts.last_pk = earlier + 1
+    attempts.save(update_fields=['last_pk', 'updated_at'])
     try:
         call(name, apply=True, stdout=out, stderr=out)
+    except Unfinished as exc:
+        if earlier:  # it kept its place and goes on: no failed attempt
+            attempts.last_pk = earlier
+            attempts.save(update_fields=['last_pk', 'updated_at'])
+        else:
+            attempts.delete()
+        activity.log('run_check', f'Update step {name}: {exc}')
+        return 'partial'
     except Exception as exc:  # noqa: BLE001 - one backfill's failure must not stop the others or the worker
         logger.exception('upgrade backfill %s failed', name)
-        attempts, _ = BackgroundCursor.objects.get_or_create(lane=_lane(ATTEMPT_PREFIX, name))
-        attempts.last_pk += 1
-        attempts.save(update_fields=['last_pk', 'updated_at'])
         if attempts.last_pk < MAX_ATTEMPTS:
             activity.log('run_check', f'Update step {name} failed ({type(exc).__name__}); it is tried again at the next worker start '
                                       f'(attempt {attempts.last_pk} of {MAX_ATTEMPTS})', status='failed')
@@ -120,6 +150,7 @@ def run_one(name, call=None):
         activity.log('run_check', f'Update step {name} failed {MAX_ATTEMPTS} times and was given up ({type(exc).__name__}); '
                                   f'run "python3 manage.py {name}" to see what it would change', status='failed')
         return 'given_up'
+    attempts.delete()
     BackgroundCursor.objects.get_or_create(lane=_lane(DONE_PREFIX, name))
     summary = _summary(out.getvalue())
     activity.log('run_check', f'Update step {name} applied' + (f': {summary}' if summary else ''))

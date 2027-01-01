@@ -207,6 +207,8 @@ def _follow_signal_changes(changes):
         for ids in scoring._chunks(moved, scoring.CHUNK):
             scoring.rescore_for_matches(CVEMatch.objects.filter(cve_entry_id__in=ids).select_related('subdomain__target_domain'))
         notify.cves_turned_hot(turned_hot)
+        if turned_hot:
+            chase_cves.delay(turned_hot)
     except Exception:  # noqa: BLE001 - the CVEs are stored; scores catch up at the daily pass
         logger.exception('could not follow up %d CVEs whose signals changed', len(moved))
 
@@ -899,6 +901,7 @@ def sync_threat_intel():
                                         .order_by('subdomain__target_domain__project_id', 'subdomain__name'), rescored)
     if result.get('signals_turned_hot'):  # a CVE that joined the KEV or gained an exploit: its proven matches turned fire, paged once
         from cveFeed import notify
+        chase_cves.delay(list(result['signals_turned_hot']))
         notify.cves_turned_hot(result['signals_turned_hot'])
     if created:
         auto_fire_new_cves.delay([c.pk for c in created])
@@ -925,6 +928,8 @@ def correlate_cve_rows(cves):
     if not cves:
         return 0
     correlate_hot_cves(cves)
+    from cveFeed import proof
+    proof.judge_readings(cves=[c.pk for c in cves])  # what validations read before is judged by the ranges the CVEs have now
     qs = CVEMatch.objects.filter(cve_entry__in=cves).filter(latest_scan_q('subdomain__')).select_related(
         'cve_entry', 'subdomain__target_domain').order_by('id')
     asked = 0
@@ -936,6 +941,18 @@ def correlate_cve_rows(cves):
         open_pairs = [(row, d) for row, d in triage.track(chunk) if row.match_id not in closed]
         asked += triage.run_triage(open_pairs)['asked'] if open_pairs else 0
     return asked
+
+
+@app.task(name='chase_cves', bind=False, queue='cve_feed_queue')
+def chase_cves(cve_pks):
+    """A stored CVE joined the KEV or gained an exploit, or a new one arrived so: match it to the current hosts, put its matches first in the
+    validation queue and ask the hosts that hide the version for it (``cveFeed.proof.chase``)."""
+    from cveFeed import proof
+    try:
+        return proof.chase(cve_pks)
+    except Exception as exc:  # noqa: BLE001 - the sweep and the next scan pick the CVE up all the same
+        logger.exception('could not chase %d CVE(s)', len(cve_pks or ()))
+        return {'error': str(exc)[:200]}
 
 
 RECORRELATE_BATCH = 100      # CVEs matched in one walk of the inventory
@@ -1191,6 +1208,11 @@ def auto_fire_new_cves(new_cve_pks=None):
         finally:
             hit_batch.leave(batch)  # the last test to finish (or this, if none were queued) sends the one message
     notify.fire_matches(since, cve_ids=[c.pk for c in cves])  # one message, after the verdicts
+    from cveFeed import proof
+    fresh = set(new_cve_pks or ())
+    urgent = [c.pk for c in cves if c.pk in fresh and proof.urgency(c) != 'other']
+    if urgent:  # a new CVE already on the KEV or critical with an exploit: its matches go first and the hosts that hide the version are asked
+        chase_cves.delay(urgent)
     logger.info(f"auto-fire complete: {fired} CVEs ({len(cves)} correlated)")
     return {"fired": fired} if cfg else {"skipped": "auto-fire disabled", "announced_for": len(cves)}
 
@@ -1289,6 +1311,17 @@ def _skip_on_demand_validation(job, progress, cve_id, reason):
     return result
 
 
+def _draft_check(job, cve, provider, detail):
+    """Ask for a draft check of a validation request (``validation_plan.generate_candidate``) and log it. A check that cannot exist, or that waits for the
+    person-only setting, was said once already (``check_outcome.say``): the request's result carries it, and no line is written for each request."""
+    from cveFeed import activity, validation_plan
+    candidate = validation_plan.generate_candidate(job.project_id, cve, provider)
+    if candidate['status'] not in ('not_needed', 'waiting'):
+        activity.log('write_check', f'Validation request #{job.pk}: template candidate {candidate["status"]}; not run on the host', project=job.project_id,
+                     cve_id=cve.cve_id, status='failed' if candidate['status'] in ('invalid', 'failed') else 'done', candidate_id=candidate.get('id'), **detail)
+    return candidate
+
+
 def _park_on_demand(job, done_before, plan, round_number, line):
     """The request waits for its AI plan (``validation_plan.park``): it goes back to the queue and is sent on when the answer, or the job's
     failure, is in (or by the nudge after ``validation_plan.PLAN_WAIT``). Nothing is spent while it waits: no attempt, no check."""
@@ -1305,7 +1338,7 @@ def validate_match_on_demand(request_id):
     from django.db import transaction
     from django.utils import timezone
     from cveFeed import activity, correlation, triage, validation, validation_plan
-    from cveFeed.validation_authority import require_authority
+    from cveFeed.validation_authority import by_person, require_authority
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import CVEMatch, OnDemandValidation, ServiceRun, Triage
     from targetApp.target_types import scannable_hosts
@@ -1334,7 +1367,7 @@ def validate_match_on_demand(request_id):
         if narrowed_names(job.project_id, [match.subdomain.name]):  # held only under a target that is now exactly one host
             return _skip_on_demand_validation(job, progress, cve_id, 'host_only_scope')
         from cveFeed.conductor import bounty_blocked_projects
-        if job.source != 'manual' and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
+        if not by_person(job) and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
             return _skip_on_demand_validation(job, progress, cve_id, 'bounty_not_confirmed')
         # a match an earlier script read closed is read again (the page may have changed back): Validate now re-checks it, and a read that
         # finds an affected copy running reopens it (validation._reopen_on_script_read)
@@ -1351,10 +1384,11 @@ def validate_match_on_demand(request_id):
                             check_state='no_check', ai_state='not_needed', assessment_status='closed_not_applicable')
             return result
         row, described = triage.track(triage.with_cves([match]))[0]
-        triage.request_fresh_review(row, described, str(job.pk))
-        row, _ = triage.track(triage.with_cves([match]))[0]
+        if by_person(job):  # a person gets a fresh answer. Work the system started asks nothing twice: the same evidence has its answer already
+            triage.request_fresh_review(row, described, triage.person_nonce(job))
+            row, _ = triage.track(triage.with_cves([match]))[0]
         OnDemandValidation.objects.filter(pk=job.pk, status='running').update(evidence_signature=row.signature)
-        unattended = job.source != 'manual'  # the bug bounty gate holds a run the system started to the project's confirmation
+        unattended = not by_person(job)  # the bug bounty gate holds a run the system started to the project's confirmation
         subject = validation.subject_for(row, match, unattended=unattended)
         template = validation.resolve_template(match.cve_entry.cve_id)
         available_checks, plan_notes = validation.plan_checks(subject, row.signature, template)
@@ -1370,7 +1404,7 @@ def validate_match_on_demand(request_id):
             planning = activity.log('confirm', f'Validation request #{job.pk}: choosing permitted checks for {cve_id}',
                                     project=job.project_id, cve_id=cve_id, status='running', **detail)
             plan, provider = validation_plan.plan(job.project_id, row, match.cve_entry, subject, available_checks, template, host=host,
-                                                  waiting=waiting)
+                                                  waiting=waiting, person=by_person(job))
             if plan.get('source') == 'pending':
                 activity.settle(planning, 'done', f'Validation request #{job.pk}: waiting for the AI reviewer container to choose the checks')
                 return _park_on_demand(job, done_before, plan, 1, progress)
@@ -1385,22 +1419,19 @@ def validate_match_on_demand(request_id):
                 return _skip_on_demand_validation(job, progress, cve_id, 'historical')
             candidate = None
             if plan['generate_template']:
-                draft_step = activity.log('write_check', f'Validation request #{job.pk}: testing an AI-written template draft for {cve_id}',
-                                          project=job.project_id, cve_id=cve_id, status='running', **detail)
-                candidate = validation_plan.generate_candidate(job.project_id, match.cve_entry, provider)
-                activity.settle(draft_step, 'failed' if candidate['status'] in ('invalid', 'failed') else 'done',
-                                f'Validation request #{job.pk}: template candidate {candidate["status"]}; '
-                                'not run on the host', candidate_id=candidate.get('id'))
+                candidate = _draft_check(job, match.cve_entry, provider, detail)
             if not checks and template[1] == 'no template covers this CVE':
-                plan_notes.append('No permitted template covers this CVE; an AI draft runs on a host only after it passes the automatic fixture test and second-pass review.')
+                from cveFeed import check_outcome
+                plan_notes.append('No permitted template covers this CVE. ' + check_outcome.of(match.cve_entry, template)['text'])
             if not checks:
                 plan_notes.append(plan['reason'])
             if not any(check['kind'] in ('fact_probe', 'script_read') for check in available_checks):
                 from cveFeed import probes
                 plan_notes.append(probes.unaddressable(match.subdomain, match.cve_entry) or
                                   'No version or identity probe applies: the host exposes no web service or service port to ask for this product.')
-            # Refresh only this finding's planned checks, not other hosts that share its signature.
-            for check in checks:
+            # A person's request runs its checks afresh (this finding's planned ones only, not other hosts that share its signature). Work the
+            # system started leaves the ledger alone: the same check is not sent to the same host twice in a day.
+            for check in checks if job.source == 'manual' else ():
                 ServiceRun.objects.filter(project_id=job.project_id, service=check['service'], asset=check['asset']).delete()
             row.validation_status, row.attempts, row.next_attempt_at = 'pending', 0, None
             row.save(update_fields=['validation_status', 'attempts', 'next_attempt_at', 'updated_at'])
@@ -1439,7 +1470,7 @@ def validate_match_on_demand(request_id):
             second_step = activity.log('confirm', f'Validation request #{job.pk}: reviewing observations and choosing the next check',
                                        project=job.project_id, cve_id=cve_id, status='running', **detail)
             second, provider = validation_plan.plan(job.project_id, row, match.cve_entry, subject, remaining, template,
-                                                    observations=observations, host=host, waiting=waiting)
+                                                    observations=observations, host=host, waiting=waiting, person=by_person(job))
             if second.get('source') == 'pending':
                 activity.settle(second_step, 'done', f'Validation request #{job.pk}: waiting for the AI reviewer container to choose the next check')
                 first = {'plan': plan, 'plans': plans, 'candidate': candidate, 'check_result': check_result, 'selected': sorted(selected),
@@ -1450,14 +1481,9 @@ def validate_match_on_demand(request_id):
             activity.settle(second_step, 'done', f'Validation request #{job.pk}: {second["reason"]}',
                             check_kinds=second['check_kinds'], plan_source=second['source'])
             if second['generate_template'] and candidate is None:
-                draft_step = activity.log('write_check', f'Validation request #{job.pk}: testing an AI-written template draft for {cve_id}',
-                                          project=job.project_id, cve_id=cve_id, status='running', **detail)
-                candidate = validation_plan.generate_candidate(job.project_id, match.cve_entry, provider)
-                activity.settle(draft_step, 'failed' if candidate['status'] in ('invalid', 'failed') else 'done',
-                                f'Validation request #{job.pk}: template candidate {candidate["status"]}; not run on the host',
-                                candidate_id=candidate.get('id'))
+                candidate = _draft_check(job, match.cve_entry, provider, detail)
             for check in remaining:
-                if check['kind'] in next_kinds:
+                if check['kind'] in next_kinds and job.source == 'manual':
                     ServiceRun.objects.filter(project_id=job.project_id, service=check['service'], asset=check['asset']).delete()
             require_authority(job)
             next_result = (validation.run_validation(job.project_id, [row.pk], selected_kinds=next_kinds, unattended=unattended)
@@ -1479,6 +1505,8 @@ def validate_match_on_demand(request_id):
         # Rebuild the signature after checks, so a fresh template hit is part of the AI review.
         match.refresh_from_db()
         row, described = triage.track(triage.with_cves([match]))[0]
+        if not by_person(job) and triage.ask_about_checks(row, described):  # the checks read something new: asked about, with the reading in the prompt
+            row, described = triage.track(triage.with_cves([match]))[0]
         ai_progress = activity.log('confirm', f'Validation request #{job.pk}: AI review started for {cve_id}',
                                    project=job.project_id, cve_id=cve_id, status='running', **detail)
         try:
@@ -1686,7 +1714,7 @@ def run_upgrade_backfills():
     another one holding the claim returns; that one queues the rest. Returns the outcome."""
     from cveFeed import upgrade_backfills
     result = upgrade_backfills.run_next()
-    if result['state'] in ('done', 'failed', 'given_up') and result['remaining']:
+    if result['state'] in ('done', 'failed', 'partial', 'given_up') and result['remaining']:
         # a failure waits before the next try (it is tried again after the others, at most MAX_ATTEMPTS times)
         run_upgrade_backfills.apply_async(countdown=600 if result['state'] == 'failed' else 5)
     return result
@@ -1771,7 +1799,9 @@ def retest_fixed_finding(retest_id):
     stored retest, never from an argument."""
     from cveFeed import fix_retest
     try:
-        return fix_retest.run(retest_id)
+        from agentapi import once_a_day
+        with once_a_day.person():  # a person marked it fixed or pressed Retest: the answer must be from now, never the one stored before the fix
+            return fix_retest.run(retest_id)
     except Exception as exc:  # noqa: BLE001 - never a task failure; the sweep tries a retest that could not finish again
         logger.exception('retest %s failed', retest_id)
         from django.utils import timezone
@@ -1805,7 +1835,7 @@ def automatic_validate_finding(job_id):
     """Review a persisted non-CVE finding; its owning project and target are never task arguments."""
     from django.utils import timezone
     from cveFeed import activity, hot_validation, triage, validation
-    from cveFeed.validation_authority import require_authority
+    from cveFeed.validation_authority import by_person, require_authority
     from cveFeed.diagnostics import worker_failure
     from cveFeed.models import AutomaticValidation, Triage
     from targetApp.target_types import scannable_hosts
@@ -1824,7 +1854,7 @@ def automatic_validate_finding(job_id):
         ai_connected = bool(triage._resolve_provider(False))
         require_authority(job)
         from cveFeed.conductor import bounty_blocked_projects
-        if job.source != 'manual' and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
+        if not by_person(job) and job.project_id in bounty_blocked_projects():  # only a person's own request runs in a bug bounty project that has not confirmed automated testing
             return _skip_automatic_validation(job, progress, 'bounty_not_confirmed')
         row = Triage.objects.get(pk=job.triage_id, project_id=job.project_id)
         fresh_row = Triage.objects.select_related(
@@ -1847,10 +1877,11 @@ def automatic_validate_finding(job_id):
         from targetApp.models import narrowed_names
         if row.host and narrowed_names(job.project_id, [row.host]):  # held only under a target that is now exactly one host
             return _skip_automatic_validation(job, progress, 'host_only_scope')
-        # This is a new automatic assessment of the current evidence. A prior shared verdict
-        # must not short circuit its AI review, while later sweeps still deduplicate this job.
-        triage.request_fresh_review(row, described, str(job.pk))
-        row, described = triage.track([finding])[0]
+        # A person gets a fresh answer, also where a shared verdict exists. Work the system started asks nothing twice: evidence that did not change
+        # has its answer already, and something new the checks below read is asked about (``triage.ask_about_checks``).
+        if by_person(job):
+            triage.request_fresh_review(row, described, triage.person_nonce(job))
+            row, described = triage.track([finding])[0]
         AutomaticValidation.objects.filter(pk=job.pk, status='running').update(signature=row.signature)
         check_state = 'no_check'
         checks = {'ran': 0, 'reused': 0, 'no_check': 1}
@@ -1860,7 +1891,7 @@ def automatic_validate_finding(job_id):
                 activity.log('validate', f'Automatic validation #{job.pk}: running approved checks',
                              project=job.project_id, job_id=job.pk, finding_id=row.pk)
             require_authority(job)
-            checks = validation.run_validation(job.project_id, [row.pk], unattended=job.source != 'manual')
+            checks = validation.run_validation(job.project_id, [row.pk], unattended=not by_person(job))
             row.refresh_from_db()
             check_state = ('no_check' if checks.get('no_check') and not checks.get('ran') else
                            'observed' if row.validation_status == 'observed' else
@@ -1870,6 +1901,8 @@ def automatic_validate_finding(job_id):
                          project=job.project_id, job_id=job.pk, finding_id=row.pk, check_state='no_check')
         findings = triage.load_findings([row])
         row, described = triage.track(findings)[0]
+        if not by_person(job) and triage.ask_about_checks(row, described):  # the checks read something new: asked about, with the reading in the prompt
+            row, described = triage.track(findings)[0]
         stage = 'ai_review'
         if ai_connected:
             activity.log('confirm', f'Automatic validation #{job.pk}: AI review started', project=job.project_id,
@@ -1961,6 +1994,24 @@ def validate_sweep():
             validate_findings.delay(project_id, ids)
             queued += 1
     return {"queued": queued}
+
+
+@app.task(name="keep_findings", bind=False, queue="cve_feed_queue")
+def keep_findings(scan_id, tries=1):
+    """The findings that could not be moved when scan ``scan_id`` ended (``cveFeed.kept_findings.carry``, which queues this). At most five times; the next scan
+    of the host moves them as well."""
+    from cveFeed import kept_findings
+    from startScan.models import ScanHistory
+    scan = ScanHistory.objects.select_related('domain').filter(pk=scan_id).first()
+    if scan is None:
+        return {'status': 'gone'}
+    try:
+        return {'status': 'done', 'kept': kept_findings.keep_now(scan)}
+    except Exception:  # noqa: BLE001
+        logger.exception('the findings of scan %s could not be moved (try %s)', scan_id, tries)
+        if tries < 5:
+            keep_findings.apply_async((scan_id, tries + 1), countdown=300 * tries)
+        return {'status': 'failed', 'tries': tries}
 
 
 @app.task(name="run_hygiene", bind=False, queue="cve_feed_queue")
@@ -2283,13 +2334,17 @@ def assess_hosts(self, assessment_ids):
 
 @app.task(name="retest_hosts", bind=True, queue="discovery_queue")
 def retest_hosts(self, domain_id, names, source_scan_id=None, deferred_ids=None):
-    """Hosts that just changed, through the host pipeline again with the CVE checks forced (see cveFeed.retest)."""
+    """Hosts that just changed, through the host pipeline again with the CVE checks forced (see cveFeed.retest). Hosts that only waited for a scanner, or for
+    the once-a-day guard, go through it for what is still due and nothing else."""
     from django.utils import timezone
+    from cveFeed import retest as retest_rules
     from cveFeed.discovery import run_host_pipeline
     from cveFeed.models import DeferredRetest
+    from cveFeed import scanner_wait
     from cveFeed.bounty_gate import Gate
     from targetApp.models import Domain
-    if Gate().project_blocked(Domain.objects.values_list('project_id', flat=True).filter(pk=domain_id).first()):  # a bug bounty project that has not confirmed automated testing
+    person = scanner_wait.persons_scan(deferred_ids)  # a run a person asked for waited for a scanner: the second try is still that person's request
+    if person is None and Gate().project_blocked(Domain.objects.values_list('project_id', flat=True).filter(pk=domain_id).first()):  # a bug bounty project that has not confirmed automated testing
         DeferredRetest.objects.filter(pk__in=deferred_ids or [], domain_id=domain_id).update(status='failed', updated_at=timezone.now())
         return {'status': 'skipped', 'error': 'the bug bounty engagement has not confirmed automated testing'}
     rows = list(DeferredRetest.objects.filter(pk__in=deferred_ids or [], domain_id=domain_id,
@@ -2299,9 +2354,14 @@ def retest_hosts(self, domain_id, names, source_scan_id=None, deferred_ids=None)
     if rows and DeferredRetest.objects.filter(pk__in=[r.pk for r in rows], status__in=['dispatching', 'queued']).update(
             status='running', updated_at=timezone.now()) != len(rows):
         return {'status': 'skipped', 'error': 'retest request was already claimed'}
+    changed = [r for r in rows if r.signature not in retest_rules.WITHOUT_CHANGE]  # none: the hosts only waited, for a scanner or for the guard's 24 hours
+    due_only = bool(rows) and (not changed or max(r.attempts for r in changed) > 1)  # a second try of a changed host does what the first left due
+    changed_at = min(r.created_at for r in changed).isoformat() if changed else None
     then = ('retest.finish', {'domain_id': domain_id, 'names': list(names), 'row_ids': [r.pk for r in rows], 'deferred_ids': list(deferred_ids or [])})
     try:
-        outcome = run_host_pipeline(domain_id, names, celery_id=self.request.id, retest=True, source_scan_id=source_scan_id, then=then)
+        outcome = run_host_pipeline(domain_id, names, celery_id=self.request.id, retest=True, source_scan_id=source_scan_id, then=then,
+                                    due_only=due_only, changed_at=changed_at,
+                                    by_person=person is not None, initiated_by_id=person.initiated_by_id if person else None)
     except Exception as exc:
         logger.exception('retest host pipeline failed')
         outcome = {'status': 'failed', 'error': str(exc)[:200]}
@@ -2315,16 +2375,16 @@ def _finish_retest(outcome, domain_id, names, row_ids, deferred_ids):
     """What ``retest_hosts`` does with the pipeline's outcome (also its continuation when the stages waited on Sentinels)."""
     from datetime import timedelta
     from django.utils import timezone
-    from cveFeed.discovery import SUCCESS
+    from cveFeed.discovery import NOT_RUN, SUCCESS
     from cveFeed.models import DeferredRetest
     from cveFeed import ledger, retest
     from cveFeed import scanner_wait as retest_scanner_wait
     rows = list(DeferredRetest.objects.filter(pk__in=row_ids)) if row_ids else []
     if rows:
         good = outcome.get('status') == SUCCESS and not outcome.get('error')
-        waited = [r.pk for r in rows if r.signature == retest_scanner_wait.SIGNATURE] if outcome.get('scanner_waited') else []
+        waited = [r.pk for r in rows if outcome.get('status') == NOT_RUN or (outcome.get('scanner_waited') and r.signature == retest_scanner_wait.SIGNATURE)]
         if waited:  # hosts queued again because a scanner was missing, and it was missing again: they stay pending, without spending an attempt
-            DeferredRetest.objects.filter(pk__in=waited).update(status='pending', attempts=0, next_attempt_at=timezone.now() + retest_scanner_wait.delay(),
+            DeferredRetest.objects.filter(pk__in=waited).update(status='pending', attempts=0, next_attempt_at=retest.next_wait(rows),
                                                                 updated_at=timezone.now())
             rows = [r for r in rows if r.pk not in set(waited)]
         if not rows:
@@ -2410,10 +2470,19 @@ def weekly_deep_nuclei():
             return {'status': 'failed', 'error': 'the installed Sentinel library has no nuclei template index'}
         host_service = f'nuclei-deep-host:{revision}'
         target_service = f'nuclei-deep-target:{revision}'
+        forms = {}  # project id -> whether a Sentinel of it can take the full judged set (else the pass is the smaller one every Sentinel can follow)
         for sub in rows:
             project_id = sub.target_domain.project_id
             if sub.name in ledger.fresh(host_service, [sub.name], project_id):
                 continue
+            # a pass with the smaller set covers the host until a Sentinel can take the full one: then it is due again, a day after that pass at the earliest
+            small = f'{host_service}:{nuclei_scan.SMALL_SET}'
+            if project_id not in forms:
+                forms[project_id] = nuclei_scan.full_set(sub.target_domain.project)
+            if sub.name in ledger.fresh(small, [sub.name], project_id):
+                ran = ledger.last_run(small, [sub.name], project_id).get(sub.name.lower())
+                if not forms[project_id] or (ran and ran > timezone.now() - timezone.timedelta(days=1)):
+                    continue
             if not scannable_hosts([sub.name], project=project_id) or gate.refusal(project_id, sub.name):
                 continue
             hostnames, _ips, ports = nuclei_scan.scan_targets(sub.scan_history)
@@ -2424,7 +2493,8 @@ def weekly_deep_nuclei():
             BackgroundCursor.objects.filter(lane='weekly_nuclei').update(last_pk=sub.pk, updated_at=timezone.now())
             from agentapi import stage_runs
             # the host's chunks wait on Sentinels without holding this worker (agentapi.stage_runs): the callback finishes the host
-            context = {'sub_id': sub.pk, 'targets': targets, 'host_service': host_service, 'target_service': target_service}
+            form = '' if forms[project_id] else f':{nuclei_scan.SMALL_SET}'
+            context = {'sub_id': sub.pk, 'targets': targets, 'host_service': host_service + form, 'target_service': target_service + form}
             return stage_runs.run('nuclei.weekly', context, first=lambda: _weekly_deep_host(context), project=project_id,
                                   scan=sub.scan_history_id)
         BackgroundCursor.objects.filter(lane='weekly_nuclei').update(last_pk=rows[-1].pk, updated_at=timezone.now())
@@ -2479,10 +2549,19 @@ _register_weekly()
 def background_full_scan():
     """Every few minutes: sweep all 65,535 TCP ports of the one in-scope IP that was swept longest ago (never-swept first), under
     the lowest-priority heavy job, and let only one such sweep run at a time (see cveFeed.fullscan). CVENGINE_FULLSCAN=0 turns it off."""
-    from cveFeed import fullscan, udp_scan
+    from cveFeed import fullscan, port_ask, udp_scan
     result = fullscan.run()
     udp_scan.kick()  # the UDP sweep rides this firing, on a queue and a switch of its own
+    port_ask.kick()  # and so does the run that asks open ports what runs there
     return result
+
+
+@app.task(name='ask_open_ports', bind=False, queue='vhost_queue')
+def ask_open_ports():
+    """Queued by the background full scan's firing: ask the open ports nobody asked yet, and the ones set aside a week ago, what runs there, in small
+    batches (see ``cveFeed.port_ask``). It waits on scanners, so it runs beside the other slow sweeps and never holds up the feed workers."""
+    from cveFeed import port_ask
+    return port_ask.run()
 
 
 @app.task(name='udp_scan_sweep', bind=False, queue='udp_queue')
@@ -2627,7 +2706,17 @@ def ai_jobs_housekeeping():
         out['plans_nudged'] = validation_plan.nudge_parked()  # validation requests whose AI plan is late go on with the deterministic one
     except Exception:  # noqa: BLE001 - housekeeping only
         logger.warning('could not nudge the validation requests waiting for their plan', exc_info=True)
+    from cveFeed import ai_outcomes, ledger
+    if ledger.sweep_claim('ai_outcomes', ai_outcomes.HOUR_CLAIM):
+        ai_outcomes_hourly.delay()
     return out
+
+
+@app.task(name="ai_outcomes_hourly", bind=False, queue="cve_feed_queue", time_limit=900, soft_time_limit=840)
+def ai_outcomes_hourly():
+    """Once an hour (from ``ai_jobs_housekeeping``): what was decided in each project, as one line in its activity feed (``cveFeed.ai_outcomes``)."""
+    from cveFeed import ai_outcomes
+    return ai_outcomes.hourly()
 
 
 @app.task(name="host_review_sweep", bind=False, queue="cve_feed_queue", time_limit=900, soft_time_limit=840)
@@ -2869,6 +2958,10 @@ def _reap_stuck_jobs():
         activity.log('discovery', f'Queued {scans} discovery scan{"s" if scans != 1 else ""} again: their worker message was lost, most likely in a restart',
                      status='done', requeued=scans)
         counts['ScanHistory:requeued'] = scans
+    from agentapi import once_a_day
+    left = once_a_day.file_left()  # results whose stage failed or was stopped before it stored them
+    if left:
+        counts['SentinelTask:filed'] = left
     return counts
 
 

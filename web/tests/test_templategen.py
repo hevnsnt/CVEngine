@@ -218,6 +218,8 @@ class RecordOutcomesTests(TestCase):
 			CVEMatch.objects.create(cve_entry=self.cve, subdomain=sub, matched_product='nginx', confidence=0.9)
 
 	def _run(self, outcomes, project=None):
+		# as a check that is known to show the flaw reports a hit (cveFeed.template_proof)
+		outcomes = [{'template_evidence': templategen.BEHAVIOR_EVIDENCE, **o} if o['vulnerable'] else o for o in outcomes]
 		with mock.patch('cveFeed.validation.resolve_template', return_value=('/t/cve-2099-5.yaml', '')), \
 				mock.patch.object(templategen, '_test_chunk', return_value=outcomes):
 			return templategen.run_cve_tests(self.cve, [o['host'] for o in outcomes], project=project or self.project.id)
@@ -225,6 +227,7 @@ class RecordOutcomesTests(TestCase):
 	def test_missing_installed_template_stays_a_draft_without_customer_execution(self):
 		from types import SimpleNamespace
 		with mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')), \
+				mock.patch('cveFeed.templatevalidate.enabled', return_value=True), \
 				mock.patch.object(templategen, 'generate_template', return_value=SimpleNamespace(pk=7)) as generate, \
 				mock.patch.object(templategen, '_test_chunk') as run:
 			result = templategen.run_cve_tests(self.cve, ['www.t.test'], ai=True, project=self.project.id)
@@ -332,7 +335,7 @@ class GenerationBudgetTests(TestCase):
 
 	def test_scan_path_reports_the_budget_instead_of_calling_the_ai(self):
 		GeneratedTemplate.objects.create(cve_entry=self.cve, yaml='')
-		with mock.patch('cveFeed.validation.resolve_template', return_value=(None, 'no installed template')):
+		with mock.patch('cveFeed.validation.resolve_template', return_value=(None, 'no installed template')), mock.patch('cveFeed.templatevalidate.enabled', return_value=True):
 			outcome = templategen.run_cve_tests(self.cve, ['www.acme.example'], ai=True, project=None)
 		self.assertEqual(outcome['source'], 'none')
 		self.assertIn('already attempted', outcome['reason'])
@@ -494,12 +497,12 @@ class ValidateBeforeSaveTests(TestCase):
 		tmpl = GeneratedTemplate.objects.get(cve_entry=self.cve)  # one row: the attempt of this CVE
 		self.assertEqual(tmpl.status, 'draft')
 
-	def test_a_second_refusal_is_final_and_named(self):
+	def test_the_last_refusal_is_final_and_named(self):
 		from tests import ai_queue
 		redirecting = GOOD.replace('    matchers:', '    redirects: true\n    matchers:')
 		provider = self.provider(redirecting)
 		ai_queue.asking(templategen.generate_template, provider, self.cve)
-		self.assertEqual(provider.complete.call_count, 2)  # one repair, never a third request
+		self.assertEqual(provider.complete.call_count, 1 + templategen.MAX_GATE_REPAIRS)  # the repairs, never one more
 		tmpl = GeneratedTemplate.objects.get(cve_entry=self.cve)
 		self.assertEqual(tmpl.status, 'invalid')
 		self.assertTrue(tmpl.validation_reason.startswith('static check:'))

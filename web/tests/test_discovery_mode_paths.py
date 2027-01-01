@@ -219,9 +219,9 @@ class ManualOnlyHostsTests(DiscoveryModeBase):
 		self.assertEqual(list(HostAssessment.objects.values_list('host', flat=True)), ['www.auto.hosts.test'])
 
 	def test_the_refresh_leaves_manual_only_hosts_out(self):
-		got = coverage_topup.stalest_hosts(self.p1, NOW, 10, timedelta(hours=1))
+		got = coverage_topup.due_hosts(self.p1, NOW, 10, timedelta(hours=1))
 		self.assertEqual(got, [])
-		self.assertEqual([s.pk for s in coverage_topup.stalest_hosts(self.p2, NOW, 10, timedelta(hours=1))], [self.auto_host.pk])
+		self.assertEqual([s.pk for s in coverage_topup.due_hosts(self.p2, NOW, 10, timedelta(hours=1))], [self.auto_host.pk])
 
 	def test_the_deep_scan_gate_does_not_wait_for_a_backlog_nothing_will_work_off(self):
 		self.assertTrue(coverage_topup.backlog_exists(NOW))  # the other project's host is waiting for its first pass

@@ -73,7 +73,7 @@ SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "version or a safe response marker with matchers (never exploit, never write or "
     "delete data, no code/javascript/headless/file protocols, no interactsh). Requests may "
     "target only the scanned host: http paths must be {{BaseURL}} or {{BaseURL}}/path; network checks may only read banners without sending inputs. Network hosts "
-    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects, host-redirects, max-redirects key, even false; "
+    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects key; host-redirects needs max-redirects 1-3; "
     "no port or read key in network blocks. " + sentinel_rules() + UNTRUSTED_NOTICE)
 
 
@@ -114,7 +114,8 @@ CONTENT_MATCHERS = {"word", "regex", "binary", "xpath", "json"}
 SAFE_VARS = {"BaseURL", "RootURL", "Hostname", "Host", "Port", "FQDN", "Scheme", "Path", "randstr"}
 MAX_REQUESTS = 6
 # Installed templates may follow redirects on the same host (nuclei's host-redirects), a few hops at most; following them
-# to another host (redirects: true) stays refused. AI-written templates get no redirects at all.
+# to another host (redirects: true) stays refused. An AI-written template gets the same, with its bound written out and only on a plain
+# GET or HEAD (``draft_redirect_problem``): a hop on the host that was asked is still a read of that host.
 HOST_REDIRECT_KEYS = {"host-redirects", "max-redirects", "redirects"}
 MAX_HOST_REDIRECTS = 3
 _VAR_RE = re.compile(r"\{\{\s*([^}]*?)\s*\}\}")
@@ -140,6 +141,22 @@ def _host_redirect_problem(key, value):
         return "" if value is False else "redirects to other hosts are not allowed"
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_HOST_REDIRECTS:
         return f"max-redirects must be 0 to {MAX_HOST_REDIRECTS}"
+    return ""
+
+
+def draft_redirect_problem(doc):
+    """Why an AI draft may not follow the redirects it asks for, or ''. Following one is an ordinary read when nuclei keeps it on the same host and
+    port (``host-redirects``; it compares the two and stops at another), the request is a GET or HEAD built from ``path`` (a raw request is sent as
+    written) and the number of hops is stated and small. The Sentinel's own rules hold the same bound (``check_allowlist``)."""
+    for proto in ("http", "requests"):
+        for block in doc.get(proto) or []:
+            if not isinstance(block, dict) or block.get("host-redirects") is not True:
+                continue
+            if block.get("raw") or str(block.get("method", "GET")).upper() not in ("GET", "HEAD"):
+                return "host-redirects is allowed only on a GET or HEAD request written with path"
+            hops = block.get("max-redirects")
+            if type(hops) is not int or not 1 <= hops <= MAX_HOST_REDIRECTS:
+                return f"host-redirects needs max-redirects, 1 to {MAX_HOST_REDIRECTS}"
     return ""
 
 
@@ -292,6 +309,16 @@ def matcher_check(doc):
     return ""
 
 
+def yaml_problem(error):
+    """Why a template is not YAML, for the CVE page and for the AI's repair: the place and the parser's short phrase for it. The text of the exception is
+    left out: it also quotes the lines of the document."""
+    if not isinstance(error, yaml.MarkedYAMLError):
+        return "invalid YAML: it holds a character YAML does not allow"
+    mark = error.problem_mark
+    place = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    return f"invalid YAML{place}: {error.problem or 'it cannot be read'}"
+
+
 def static_check(yaml_text, expected_cve_id=None):
     """Return (ok, reason). Pure: no I/O, so the safety gate is unit-testable."""
     if not yaml_text or len(yaml_text.encode()) > MAX_TEMPLATE_BYTES:
@@ -299,7 +326,7 @@ def static_check(yaml_text, expected_cve_id=None):
     try:
         doc = load_template(yaml_text)
     except yaml.YAMLError as e:
-        return False, f"invalid YAML: {e}"
+        return False, yaml_problem(e)
     except RecursionError:  # a document nested thousands deep is no template
         return False, "invalid YAML: nested too deeply"
     if not isinstance(doc, dict):
@@ -321,7 +348,7 @@ def static_check(yaml_text, expected_cve_id=None):
         return False, "info.name and a valid info.severity are required"
     if not (set(doc) & ALLOWED_PROTOCOLS):
         return False, "no http/network/dns/ssl protocol section"
-    reason = destination_check(doc) or matcher_check(doc)
+    reason = destination_check(doc, allow_host_redirects=True) or draft_redirect_problem(doc) or matcher_check(doc)
     if reason:
         return False, reason
     lowered = yaml_text.lower()
@@ -338,9 +365,14 @@ def static_check(yaml_text, expected_cve_id=None):
 # this classifier positively recognises as a plain read decided by a version; anything else, anything it cannot read, every ssl, dns,
 # flow or unknown block is BEHAVIOR_EVIDENCE, so a genuine hit is never downgraded.
 VERSION_EVIDENCE, BEHAVIOR_EVIDENCE = "version", "behavior"
+# a check that matched and is not known to show the flaw (cveFeed.template_proof): it says that a page or a product is there. Never a confirmation
+PRESENCE_EVIDENCE = "presence"
 # what a version-class hit is recorded as on the CVE match (template_result): it is not "vulnerable", so it is not hard evidence
 # (match_policy.has_hard_evidence), does not lift the heat, confirm the triage row, record a nuclei-cve finding or page
 VERSION_ONLY_RESULT = "version_only"
+# ... and a presence hit: like a version hit it is no hard evidence, and it does not prove the version either
+PRESENCE_RESULT = "presence"
+UNPROVEN_RESULTS = {VERSION_EVIDENCE: VERSION_ONLY_RESULT, PRESENCE_EVIDENCE: PRESENCE_RESULT}
 _TEMPLATE_KEYS = {"id", "info", "http", "requests", "tcp", "network", "variables", "stop-at-first-match", "self-contained"}
 _PLAIN_PATH = re.compile(r"^(?:\{\{(?:BaseURL|RootURL)\}\})?(?:/[A-Za-z0-9_.~+-]*)*$")  # a static path: no query, no escapes, no variables
 _HOST_VALUE = "{{Hostname}}"  # the one request header a version check may set: any other header value can carry a payload
@@ -613,6 +645,89 @@ def _template_evidence(text):
     return VERSION_EVIDENCE
 
 
+# what upstream tags a template that decides by the version it reads and never asks for the flaw
+VERSION_TAGS = frozenset({"passive", "vd", "version-detect"})
+_PLAIN_QUERY_PATH = re.compile(r"^(?:\{\{(?:BaseURL|RootURL)\}\})?(?:/[A-Za-z0-9_.~+-]*)*(?:\?[A-Za-z0-9_.=&-]*)?$")
+
+
+def installed_shows_no_flaw(path):
+    """Why a hit of the installed template at ``path`` (a ``validation.resolve_template`` path) is known, before it runs, to be no proof, or ''. Read from
+    what is known of the pinned release (``cveFeed.template_proof``) and from the tags of the template index: no text is on this server. '' for a
+    template that is proof, and for one nothing is known of: the text that ran decides that one (``installed_evidence``)."""
+    from cvengine_scanner import template_index
+
+    from cveFeed import template_proof
+    relative = installed_relative(path)
+    if relative is None:
+        return ""
+    known = template_proof.installed(relative)
+    if known is not None:
+        return "" if known["proof"] else known["why"]
+    entry = template_index.entry_for(relative)
+    return template_proof.READS_VERSION if entry and VERSION_TAGS & set(entry.get("tags") or []) else ""
+
+
+def installed_version_only(path):
+    """Whether a hit of the installed template at ``path`` is known to be no proof (``installed_shows_no_flaw``)."""
+    return bool(installed_shows_no_flaw(path))
+
+
+def installed_evidence(text):
+    """What a hit of an installed template shows. BEHAVIOR_EVIDENCE only when it is known that the template shows the flaw (``template_proof.judge``: the
+    reviewed list, or the strict rule on its own requests and matchers). Every other one is VERSION_EVIDENCE when it is decided by a version, or
+    PRESENCE_EVIDENCE: it says a page or a product is there, and a patched host can say the same."""
+    from cveFeed import template_proof
+    if template_proof.judge(text)["proof"]:
+        return BEHAVIOR_EVIDENCE
+    if template_evidence(text) == VERSION_EVIDENCE:
+        return VERSION_EVIDENCE
+    try:
+        doc = load_template(text)
+        tags = (doc.get("info") or {}).get("tags") or ""
+        if VERSION_TAGS & {t.strip().lower() for t in (tags if isinstance(tags, list) else str(tags).split(","))}:
+            return VERSION_EVIDENCE  # upstream itself calls it a version check
+        blocks = doc.get("http") or doc.get("requests") or []
+        if blocks and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks)):
+            return VERSION_EVIDENCE
+    except Exception:  # noqa: BLE001 - a field of an unexpected shape: what it reads is not known
+        logger.debug("could not read an installed template", exc_info=True)
+    return PRESENCE_EVIDENCE
+
+
+def written_evidence(text, template_id=""):
+    """What a hit of a check written here shows (an AI draft that passed its gates, or one of the release's own, ``outside_checks``): the version when it
+    is decided by one (``template_evidence``), the flaw only when that is known (the strict rule, or the reviewed reasons of the release's own checks),
+    else that a page or a product is there. The word of the model that wrote the check, and of its fixture, is not knowledge."""
+    from cveFeed import template_proof
+    static = template_evidence(text)
+    if static == VERSION_EVIDENCE:
+        return VERSION_EVIDENCE
+    return BEHAVIOR_EVIDENCE if template_proof.rule_reason(text) or template_proof.is_bank_text(text) else PRESENCE_EVIDENCE
+
+
+def _needs_version(block):
+    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version."""
+    if str(block.get("method", "GET")).upper() not in ("GET", "HEAD") or block.get("headers") or block.get("body"):
+        return False
+    sent = [str(p) for p in block.get("path") or []]
+    for raw in block.get("raw") or []:
+        lines = [x for x in str(raw).replace("\r\n", "\n").strip().split("\n") if x.strip()]
+        first = lines[0].split()
+        if len(first) != 3 or first[0] not in ("GET", "HEAD") or not all(_plain_header(*x.split(":", 1)) for x in lines[1:]):
+            return False
+        sent.append(first[1])
+    if not sent or not all(_PLAIN_QUERY_PATH.match(p.strip()) and ".." not in p for p in sent):
+        return False
+
+    def compares(matcher):
+        exprs = [str(e) for e in matcher.get("dsl") or []]
+        held = ["compare_versions(" in e and "||" not in _COMPARE.sub("", e) for e in exprs]
+        every = str(matcher.get("condition", "or")).lower() == "and"
+        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held))
+    needed = [compares(m) for m in block.get("matchers") or []]
+    return bool(needed) and (any(needed) if str(block.get("matchers-condition", "or")).lower() == "and" else all(needed))
+
+
 def approved_text(path):
     """The text of the approved template at ``path`` (``validation.approved_template``), or '' when it cannot be read or is not approved."""
     try:
@@ -767,20 +882,57 @@ def hit_evidence(template_text, outcome, static=None):
 
 
 def outcome_evidence(template_text, outcome, static):
-    """What one test outcome of a template shows: ``static`` (its ``template_evidence``) for a miss or an error, ``hit_evidence`` for a hit."""
-    if static == VERSION_EVIDENCE or not template_text or not outcome.get("vulnerable") or outcome.get("error"):
+    """What one test outcome of a template shows: ``static`` (its ``template_evidence``) for a miss or an error, ``hit_evidence`` for a hit. An answer that
+    only the flaw gives (``template_proof.answer_shows``) shows it, whatever is known of the template."""
+    if not template_text or not outcome.get("vulnerable") or outcome.get("error"):
         return static
+    from cveFeed import template_proof
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    if hit_shows(hit, template_proof.known_no(template_text)):
+        return BEHAVIOR_EVIDENCE
+    if static == VERSION_EVIDENCE:
+        return static
+    if static == PRESENCE_EVIDENCE:  # the answer may still say more exactly what was read: the version string alone
+        return VERSION_EVIDENCE if hit_evidence(template_text, outcome, BEHAVIOR_EVIDENCE) == VERSION_EVIDENCE else static
+    if not template_proof.response_shows(template_proof.judge(template_text), hit.get("response")):
+        return PRESENCE_EVIDENCE  # no answer was kept, or it lacks the mark that makes a loose match proof
     return hit_evidence(template_text, outcome, static)
 
 
+def hit_shows(hit, known_no=False):
+    """``template_proof.answer_shows`` of a result line. A callback says nothing for a template a review called no proof (``known_no``)."""
+    from cveFeed import template_proof
+    interaction = hit.get("interaction") if isinstance(hit.get("interaction"), dict) and not known_no else None
+    return template_proof.answer_shows(hit.get("request"), hit.get("response"), interaction)
+
+
+def is_unjudged(outcome):
+    """Whether a test outcome matched and it is not known whether only the flaw gives that answer (``template_proof.unjudged``). It is no proof, it lowers no
+    earlier confirmation, and it closes nothing."""
+    return is_presence_hit(outcome) and bool(outcome.get("unjudged"))
+
+
+def _mark_unjudged(text, outcome, installed):
+    """Put ``unjudged`` on a presence hit that is not known to be no proof: ``installed`` for a template of the release, ``written`` for an AI-written one."""
+    from cveFeed import template_proof
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    if is_presence_hit(outcome) and template_proof.unjudged(text, hit.get("response")):
+        outcome["unjudged"] = "installed" if installed else "written"
+
+
 def is_confirmed(outcome):
-    """Whether a template test outcome demonstrates the flaw: it matched, and the template is not a version-class one."""
-    return bool(outcome.get("vulnerable")) and outcome.get("template_evidence") != VERSION_EVIDENCE
+    """Whether a template test outcome demonstrates the flaw: it matched, and its hit is neither a version read nor a presence read."""
+    return bool(outcome.get("vulnerable")) and outcome.get("template_evidence") not in UNPROVEN_RESULTS
 
 
 def is_version_hit(outcome):
     """Whether a template test outcome matched only a version string (a version-class template)."""
     return bool(outcome.get("vulnerable")) and outcome.get("template_evidence") == VERSION_EVIDENCE
+
+
+def is_presence_hit(outcome):
+    """Whether a template test outcome matched, and nothing shows that only the flaw gives that answer."""
+    return bool(outcome.get("vulnerable")) and outcome.get("template_evidence") == PRESENCE_EVIDENCE
 
 
 _TEMPLATE_INDEX = {}  # roots -> (signature, {cve_id_lower: [paths]})
@@ -919,29 +1071,31 @@ def _run_on_scanner(path, hosts, project):
             return _not_tested(hosts, problem)
         outcomes = sentinel_dispatch.try_template_test(text, hosts, project)
     try:
-        static = template_evidence(text) if text else BEHAVIOR_EVIDENCE
-    except Exception:  # noqa: BLE001 - never downgrade on a template this cannot read
-        static = BEHAVIOR_EVIDENCE
+        static = (installed_evidence(text) if relative is not None else written_evidence(text)) if text else PRESENCE_EVIDENCE
+    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
+        static = PRESENCE_EVIDENCE
     for outcome in outcomes:
-        outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else BEHAVIOR_EVIDENCE
+        outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
         outcome["template_static"] = static
+        _mark_unjudged(text, outcome, relative is not None)
     return outcomes
 
 
 def with_evidence(path, outcomes):
     """``outcomes`` with ``template_evidence`` on each that has none yet (``_run_on_scanner`` sets it from the text that ran): read from the approved text
-    at ``path``, an AI-written template's. An installed template's text is not on this server, so it is behaviour: never a downgrade."""
+    at ``path``, an AI-written template's. An installed template's text is not on this server: a hit of one that came with no reading is no proof."""
     if all('template_evidence' in o for o in outcomes):
         return outcomes
     text = approved_text(path)
     try:
-        static = template_evidence(text) if text else BEHAVIOR_EVIDENCE
-    except Exception:  # noqa: BLE001 - never downgrade on a template this cannot read
-        static = BEHAVIOR_EVIDENCE
+        static = written_evidence(text) if text else PRESENCE_EVIDENCE
+    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
+        static = PRESENCE_EVIDENCE
     for outcome in outcomes:
         if 'template_evidence' not in outcome:
-            outcome['template_evidence'] = outcome_evidence(text, outcome, static) if text else BEHAVIOR_EVIDENCE
+            outcome['template_evidence'] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
             outcome.setdefault('template_static', static)
+            _mark_unjudged(text, outcome, False)
     return outcomes
 
 
@@ -1007,6 +1161,9 @@ def cve_info_for(cve):
             "cvss": cve.cvss, "affected": affected, "references": cve.references}
 
 
+BANK_WRITER = 'cvengine:check-bank'  # GeneratedTemplate.ai_model of a draft the release shipped (cveFeed.outside_checks)
+
+
 class TemplateBudgetExceeded(Exception):
     """No AI template is written now: the CVE had an attempt recently, or the daily budget is spent."""
 
@@ -1046,10 +1203,14 @@ def _generation_lease(cve):
     from cveFeed.models import AIJob
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), status__in=AIJob.OPEN).count()
     # a person's or agent's revision (``supersedes`` set) asked the AI to write nothing: it is not part of the generation budget
-    written = GeneratedTemplate.objects.filter(created_at__gte=now - datetime.timedelta(days=1), supersedes__isnull=True).count()
+    # and a check the release shipped (``outside_checks.ensure_drafts``) cost no request either
+    written = GeneratedTemplate.objects.filter(created_at__gte=now - datetime.timedelta(days=1), supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
     # a draft sent back once to fix what the safety gate refused (``job_answer``) was a second paid request
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), attempt__gt=1).count()
-    if written + asked + repairs >= generation_limit('TEMPLATE_GEN_MAX_PER_DAY'):
+    from cveFeed import ai_value
+    limit = generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
+    used = written + asked + repairs
+    if used >= limit or (not ai_value.room(ai_value.GAP, used, limit) and not ai_value.urgent_cve(cve.pk)):  # the last ones are kept for KEV and exploited matches
         raise TemplateBudgetExceeded('the daily AI template budget is spent')
     if AIJob.objects.filter(kind='template_generation', dedupe=f'template:{cve.pk}', status__in=AIJob.OPEN).exists():
         raise TemplateBudgetExceeded(f'an AI check for {cve.cve_id} is already being written')
@@ -1069,7 +1230,7 @@ def generate_template(cve, project=None, candidate_only=True):
         raise ValueError('an AI template requires independently reviewed positive fixture evidence before installation')
     from django.core.cache import cache
     from agentapi import sentinel_dispatch
-    from cveFeed import activity, ai_jobs
+    from cveFeed import activity, ai_jobs, ai_value
     skip = skip_draft_reason(cve)  # every caller (auto fire, a validation request, a host action) is held to the same rule
     if skip:
         raise TemplateBudgetExceeded(skip)
@@ -1081,9 +1242,9 @@ def generate_template(cve, project=None, candidate_only=True):
         job = ai_jobs.enqueue('template_generation', 'template_generation', system=SYSTEM_PROMPT, parts=prompt_parts(cve_info_for(cve)),
                               options={'redact_reply': False}, context={'cve': cve.pk, 'project': project, 'input_hash': draft_input_hash(cve)},
                               project=project,
-                              dedupe=f'template:{cve.pk}', priority=7)
-        activity.log('write_check', f'Asked the AI reviewer container to write a nuclei check for {cve.cve_id}', project=project,
-                     cve_id=cve.cve_id)
+                              dedupe=f'template:{cve.pk}', priority=ai_value.of_cve(cve.pk, other=7))
+        activity.rollup('write_check', 'asked', {'asked': 1}, lambda t: f'Asked the AI to write {t["asked"]:,} check{"" if t["asked"] == 1 else "s"} in '
+                        f'the last hour; last: {cve.cve_id}', project=project)
         return job
     finally:
         cache.delete(key)
@@ -1122,7 +1283,7 @@ def _repair_room():
     day = now - datetime.timedelta(days=1)
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=day, status__in=AIJob.OPEN).count()
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=day, attempt__gt=1).count()
-    written = GeneratedTemplate.objects.filter(created_at__gte=day, supersedes__isnull=True).count()
+    written = GeneratedTemplate.objects.filter(created_at__gte=day, supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
     return written + asked + repairs < generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
 
 
@@ -1134,7 +1295,11 @@ def gate_problem(text, cve_id):
     ok, reason = static_check(text, expected_cve_id=cve_id)
     if not ok:
         return f"static check: {reason}"
+    from cveFeed import outside_checks
     from cveFeed.validation import own_target_problem
+    held = outside_checks.owner_hold(text=text)
+    if held:
+        return held
     return check_allowlist.allowlist_problem(text) or own_target_problem(text)
 
 
@@ -1217,6 +1382,9 @@ def repair_hint(reason):
     """A plain instruction for the one repair request, from the gate's reason: a writer told only \"forbidden key 'redirects'\" tends to answer
     with ``redirects: false``, which the gate refuses the same way."""
     reason = str(reason or "")
+    if "redirects" in reason:
+        return (f"Delete every redirects key. If the page redirects on the same host, a GET or HEAD with path may set host-redirects: true and "
+                f"max-redirects: 1 to {MAX_HOST_REDIRECTS}; another host is never followed.")
     found = re.search(r"forbidden key '([^']{1,40})'|not on the allowlist: '([^']{1,40})'", reason)
     if found:
         key = found.group(1) or found.group(2)
@@ -1224,6 +1392,9 @@ def repair_hint(reason):
     if "port" in reason:
         return "Name no port: no port key, and no :port after {{Hostname}}; the check reads only the port it is run against."
     return ""
+
+
+MAX_GATE_REPAIRS = 2  # how often one answer is sent back for the safety gate, each time with the exact reason and within the day's budget
 
 
 def repair_parts(parts, reply, reason):
@@ -1239,8 +1410,8 @@ def repair_parts(parts, reply, reason):
 def job_answer(job, text):
     """The model's template arrived: gated as before (static check, then the syntax check and the benign fixture on a scanner:
     nothing unvalidated ever exists under GENERATED_DIR) and saved as a draft or as invalid. A draft the deterministic gate refuses is sent
-    back to the AI once with the reason (``repair_parts``), when the day's budget has room for that request; the second answer is the one
-    that counts. A draft no scanner could check now waits in the ``syntax`` stage for ``cveFeed.templatevalidate`` to check it again: the
+    back to the AI with the reason (``repair_parts``), up to ``MAX_GATE_REPAIRS`` times and while the day's budget has room; the last answer is the
+    one that counts. A draft no scanner could check now waits in the ``syntax`` stage for ``cveFeed.templatevalidate`` to check it again: the
     paid answer is not thrown away and the CVE is not blocked for a week by a check that never ran."""
     from cveFeed.models import CVEEntry, GeneratedTemplate
     from cveFeed import activity, ai_jobs
@@ -1254,9 +1425,9 @@ def job_answer(job, text):
         activity.log('write_check', f'The AI-written check for {cve.cve_id} was cleaned before the safety gate: {"; ".join(cleaned)[:200]}',
                      project=project, cve_id=cve.cve_id)
     problem = gate_problem(text, cve.cve_id)
-    if problem and job.attempt == 1 and _repair_room():
+    if problem and job.attempt <= MAX_GATE_REPAIRS and _repair_room():
         activity.log('write_check', f'The AI-written check for {cve.cve_id} failed the safety gate ({plain_reason(problem, limit=200)}); '
-                     'it was sent back to the AI once to fix it', project=project, cve_id=cve.cve_id)
+                     'it was sent back to the AI with the reason to fix it', project=project, cve_id=cve.cve_id)
         return ai_jobs.Retry('template_generation', repair_parts(job.packet.get('parts') or [], text, problem))
     ok, reason = static_check(text, expected_cve_id=cve.cve_id)
     tmpl = GeneratedTemplate(cve_entry=cve, yaml=text, ai_model=_job_model(job)[:128], input_hash=str(job.context.get('input_hash') or '')[:16],
@@ -1320,7 +1491,9 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
     log: a vulnerable host gets a Vulnerability (source 'nuclei-cve', linked to the CVE, with the matched request and response as
     evidence), and every tested host's CVEMatch records the result ("vulnerable", "no_match", or "error" when it could not be
     tested). A hit that only read a version string (``template_evidence``, or the hit itself: ``hit_evidence``) is recorded as
-    VERSION_ONLY_RESULT and makes no finding: it read the version again, it did not show the flaw. Only a "vulnerable" result replaces a
+    VERSION_ONLY_RESULT and makes no finding: it read the version again, it did not show the flaw. A hit nothing shows to be the flaw's own answer
+    (``template_proof``) is recorded as PRESENCE_RESULT, with no finding either, except the hit of an installed template nobody has judged
+    (``is_unjudged``): it files its finding, which keeps the answer and is not called proven, and lowers nothing. Only a "vulnerable" result replaces a
     "vulnerable" one (from nuclei, OpenVAS or the TLS audit): a miss, an error or another template's version hit of a later run never lowers
     a confirmation. The one exception is the same check read correctly: a version hit of the template that recorded the confirmation
     (``template_id`` the same) replaces it, the nuclei-cve finding that template filed for the CVE on the host is closed automatically as a
@@ -1356,7 +1529,7 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
     template_id = (template_id or "")[:128]
     for name, outcome in by_host.items():
         # a version-class template's hit is the version read again (template_evidence): recorded as such, never as "vulnerable"
-        result = ("error" if outcome.get("error") else VERSION_ONLY_RESULT if is_version_hit(outcome)
+        result = ("error" if outcome.get("error") else VERSION_ONLY_RESULT if is_version_hit(outcome) else PRESENCE_RESULT if is_presence_hit(outcome)
                   else "vulnerable" if outcome["vulnerable"] and name not in gated else "no_match")
         rows = CVEMatch.objects.filter(cve_entry=cve, subdomain__name=name, subdomain__target_domain__project_id=project)
         if result != "vulnerable":
@@ -1364,7 +1537,10 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
             # that answered this time), or another template's version hit, never lowers it, whichever tester made it. The same template's
             # version hit does: it is the same check, now read for what it showed (hit_evidence)
             standing = Q(template_result="vulnerable")
-            if result == VERSION_ONLY_RESULT and template_id:
+            if result == "no_match":  # but a confirmation made on an address the host left is about another machine: the miss answers for this one
+                from cveFeed import proof
+                standing &= ~Q(pk__in=list(rows.filter(proof.left_q()).values_list("pk", flat=True)))
+            if result in (VERSION_ONLY_RESULT, PRESENCE_RESULT) and template_id and not is_unjudged(outcome):  # not known is no reason to lower one
                 same = list(rows.filter(template_result="vulnerable", template_id=template_id).values_list("pk", flat=True))
                 if same:
                     corrected.append((name, same, outcome))
@@ -1374,15 +1550,23 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
                     if result == VERSION_ONLY_RESULT and threat.heat_policy() != threat.LEGACY_POLICY else set())
         if result in ("no_match", "vulnerable"):
             tested.extend(rows.values_list("pk", flat=True))  # what the result may close as not reproduced, or reopen (cveFeed.fp_rules)
-        rows.update(template_result=result, template_id=template_id, template_tested_at=now)
+        address = hit_address(outcome, latest_of(latest, name)) if result == "vulnerable" else ""
+        rows.update(template_result=result, template_id=template_id, template_tested_at=now, template_address=address)
+        if result == "no_match" and template_id:
+            # the check ran to the end on this host and did not match. Only a confirmation on the host's current scan stands against that: the match of an older
+            # scan is the very hit this run answers
+            current = [sub.pk for (host, _domain), sub in latest.items() if host == name]
+            if not CVEMatch.objects.filter(cve_entry=cve, subdomain_id__in=current, template_result="vulnerable").exists():
+                from cveFeed import not_seen
+                not_seen.after_check(getattr(project, "pk", project), "nuclei-cve", template_id, [name])  # its finding stops following the host
         if unproven:  # read before the write: only a real smoke-to-fire change is rescored and paged
             proved += [m.pk for m in CVEMatch.objects.filter(pk__in=unproven).select_related("cve_entry", "triage")
                        if not threat.unproven(m) and threat.match_heat(m) == threat.FIRE]
     for (name, _domain_id), sub in latest.items():
         outcome = by_host[name]
         hit = outcome.get("hit")
-        if not (is_confirmed(outcome) and hit) or name in gated:
-            continue  # only a hit that shows the flaw is a confirmed finding
+        if not ((is_confirmed(outcome) or (is_unjudged(outcome) and outcome["unjudged"] == "installed")) and hit) or name in gated:
+            continue  # a hit that shows the flaw, or one of an installed template nobody has judged: filed with its answer, never called proven
         try:
             data = parse_nuclei_result(hit)
         except (KeyError, TypeError, AttributeError):
@@ -1409,6 +1593,24 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
         from cveFeed import fp_rules
         fp_rules.apply_after_commit(tested)
     return saved
+
+
+def latest_of(latest, name):
+    """The newest stored row of the host ``name`` in ``latest`` (``{(name, target): row}``), or None."""
+    return next((sub for (host, _domain), sub in latest.items() if host == name), None)
+
+
+def hit_address(outcome, sub=None):
+    """The address a hit was made on: the one the scanner reports, the one in the matched URL, else the host's only stored one. '' when it is not known."""
+    import ipaddress
+    hit = outcome.get("hit") if isinstance(outcome, dict) and isinstance(outcome.get("hit"), dict) else {}
+    for value in (hit.get("ip"), _host_key(hit.get("matched-at")), _host_key(hit.get("host"))):
+        try:
+            return str(ipaddress.ip_address(str(value or "").strip()))
+        except ValueError:
+            continue
+    stored = {ip.address for ip in sub.ip_addresses.all() if ip.address} if sub is not None else set()
+    return stored.pop() if len(stored) == 1 else ""
 
 
 def stale_generated_template(template_id="", path=""):
@@ -1448,10 +1650,10 @@ VERSION_HIT_NOTE = ("Closed automatically: the template check only read the vers
 def close_version_hit_findings(cve, host, project, template_ids, note=VERSION_HIT_NOTE, by="template_evidence"):
     """Close, automatically and as a false positive, the nuclei-cve findings ``template_ids`` filed for ``cve`` on ``host`` of ``project``,
     once a hit of that template is known to have read only the version string (``hit_evidence``), or once the template was retired
-    (``note`` RETIRED_NOTE, ``cveFeed.template_review``). Only a finding still open that nobody set is closed (``REMEDIATION.move`` from open,
-    no ``remediation_by``): one a person changed keeps their decision. Each closure is written to the finding's audit trail with no user.
+    (``note`` RETIRED_NOTE, ``cveFeed.template_review``). Only a finding still open that nobody works is closed (``REMEDIATION.move`` from open,
+    no ``remediation_by``, no assignee, no comment): one a person changed or took keeps their decision. Each closure is written to the finding's audit trail with no user.
     Returns the ids closed."""
-    from cveFeed.models import FindingAuditEvent
+    from cveFeed.models import FindingAuditEvent, FindingComment
     from cvengine.state_machines import REMEDIATION
     from startScan.models import Vulnerability
     ids = [t for t in template_ids if t]
@@ -1459,13 +1661,15 @@ def close_version_hit_findings(cve, host, project, template_ids, note=VERSION_HI
         return []
     found = list(Vulnerability._base_manager.filter(source="nuclei-cve", subdomain__name=host, target_domain__project_id=project,
                                                     template_id__in=ids, cve_ids__name__iexact=cve.cve_id, remediation_status="open",
-                                                    remediation_by__isnull=True).values_list("pk", flat=True).distinct())
+                                                    remediation_by__isnull=True, assignee__isnull=True).values_list("pk", flat=True).distinct())
+    taken = set(FindingComment.objects.filter(finding_kind="vulnerability", finding_id__in=found).values_list("finding_id", flat=True))
+    found = [pk for pk in found if pk not in taken]
     if not found:
         return []
     now = timezone.now()
     closed = []
     for pk in found:  # one by one, so the audit trail names only the rows that really moved
-        if REMEDIATION.move(Vulnerability._base_manager.filter(pk=pk, remediation_by__isnull=True), "false_positive", only_from=("open",),
+        if REMEDIATION.move(Vulnerability._base_manager.filter(pk=pk, remediation_by__isnull=True, assignee__isnull=True), "false_positive", only_from=("open",),
                             remediation_note=note, remediation_updated_at=now):
             closed.append(pk)
     FindingAuditEvent.objects.bulk_create([
@@ -1473,6 +1677,22 @@ def close_version_hit_findings(cve, host, project, template_ids, note=VERSION_HI
                           before={"status": "open"}, after={"status": "false_positive", "note": note, "by": by})
         for pk in closed])
     return closed
+
+
+def other_proof(row, template_ids):
+    """Whether the Triage ``row`` holds a validation hit that is not one of the checks ``template_ids``: another check showed the finding by itself."""
+    if row.validation_status != "hit":
+        return False
+    names = {str(t).lower() for t in template_ids if t}
+    kept = row.validation_evidence if isinstance(row.validation_evidence, dict) else {}
+    for step in row.validation_steps or []:
+        if not isinstance(step, dict) or step.get("result") != "hit":
+            continue
+        kind = step.get("kind")
+        by = kept.get(kind) if isinstance(kept.get(kind), dict) else {}
+        if kind != "nuclei_template" or (by.get("check_id") and str(by["check_id"]).lower() not in names):
+            return True
+    return False
 
 
 def retriage(match_ids):
@@ -1495,8 +1715,13 @@ def version_hit_corrected(cve, host, project, template_ids, match_ids):
     """What follows once a confirmation a template recorded is read again as a version hit (``record_outcomes``, the one-time
     ``recheck_template_hits``): its nuclei-cve finding is closed (``close_version_hit_findings``), the matches' triage starts over
     (``retriage``), the host is rescored and the activity feed says why. The matches' remediation status is never touched. Returns the
-    finding ids closed."""
+    finding ids closed. A match another check confirmed by itself (``other_proof``) keeps its proof: its triage does not start over and its finding stays."""
     from cveFeed import activity, scoring
+    from cveFeed.models import Triage
+    held = {row.match_id for row in Triage.objects.filter(match_id__in=list(match_ids)) if other_proof(row, template_ids)}
+    match_ids = [pk for pk in match_ids if pk not in held]
+    if not match_ids:
+        return []
     closed = []
     try:
         closed = close_version_hit_findings(cve, host, project, template_ids)
@@ -1504,8 +1729,8 @@ def version_hit_corrected(cve, host, project, template_ids, match_ids):
         logger.exception("could not close the %s version-only template findings on %s", cve.cve_id, host)
     retriage(match_ids)
     scoring.rescore_quietly(project, [host])
-    activity.log("validate", f"The {cve.cve_id} check on {host} only read the version string: its earlier match is now recorded as a version "
-                             "read, not a confirmation" + (f", and finding #{', #'.join(map(str, closed))} was closed as a false positive"
+    activity.log("validate", f"The {cve.cve_id} check on {host} did not show the flaw itself, only a version or a page: its earlier match is no longer "
+                             "recorded as a confirmation" + (f", and finding #{', #'.join(map(str, closed))} was closed as a false positive"
                                                            if closed else ""),
                  project=project, cve_id=cve.cve_id, vulnerable=False)
     return closed
@@ -1538,14 +1763,17 @@ def retired_check_corrected(cve, host, project, template_ids, match_ids):
 
 def stored_hit(project_id, host, cve_id, template_ids, match_ids):
     """The response (and request) a confirmed hit of one of ``template_ids`` on ``host`` recorded, or None: the nuclei-cve finding's copy (8
-    KiB), else the validation step's (4 KiB). Read by ``recheck_template_hits`` and by the template review (``cveFeed.template_review``)."""
+    KiB; with its callback, ``interaction``, when it has one), else the validation step's (4 KiB). Read by ``recheck_template_hits`` and by the
+    template review (``cveFeed.template_review``)."""
+    from django.db.models import Q
+
     from cveFeed.models import Triage
     from startScan.models import Vulnerability
     row = (Vulnerability._base_manager.filter(source='nuclei-cve', subdomain__name=host, target_domain__project_id=project_id,
                                               template_id__in=[t for t in template_ids if t], cve_ids__name__iexact=cve_id)
-           .exclude(response__isnull=True).exclude(response='').order_by('-id').values('request', 'response').first())
+           .filter(Q(response__gt='') | Q(oast_interaction__has_key='protocol')).order_by('-id').values('request', 'response', 'oast_interaction').first())
     if row:
-        return {'request': row['request'] or '', 'response': row['response']}
+        return {'request': row['request'] or '', 'response': row['response'] or '', **({'interaction': row['oast_interaction']} if row['oast_interaction'] else {})}
     for evidence in Triage.objects.filter(match_id__in=match_ids).order_by('-id').values_list('validation_evidence', flat=True):
         step = evidence.get('nuclei_template') if isinstance(evidence, dict) else None
         if isinstance(step, dict) and isinstance(step.get('response'), str) and step['response'].strip():
@@ -1601,8 +1829,19 @@ def undecided_reason(cve):
 
 def skip_draft_reason(cve):
     """Why no AI draft is worth asking for ``cve`` (no check from outside, a version match is the check, or no record says a check from outside
-    decides it), or ''."""
-    return not_remote_reason(cve) or banner_only_reason(cve) or undecided_reason(cve)
+    decides it, or its installed check is held), or ''."""
+    return not_remote_reason(cve) or banner_only_reason(cve) or undecided_reason(cve) or held_draft_reason(cve.cve_id)
+
+
+def held_draft_reason(cve_id):
+    """Why no AI check is written for this CVE, or '': its installed check is held (``cveFeed.held_templates``), and a check written in its place would have
+    to do the same to the host. The hold must not start paid AI work the install did not do before."""
+    from cveFeed import held_templates
+    from cveFeed.validation import resolve_template
+    held = held_templates.for_cve(cve_id)
+    if not held or resolve_template(cve_id)[0]:  # another installed check of the CVE may run
+        return ''
+    return f'the installed check of this CVE is held ({held}), and no AI check is written in its place'
 
 
 # The reason ``templatevalidate`` gives a draft whose fixture the AI could not write from the CVE data. Asking again for the same CVE data gets
@@ -1622,13 +1861,17 @@ def draft_input_hash(cve):
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
-def fixture_hold_reason(cve, input_hash=None):
+def fixture_hold_reason(cve, input_hash=None, rows=None):
     """Why ``cve`` is not asked for a draft again, or '': an earlier draft was refused because the CVE data does not say what an affected host
     shows (``FIXTURE_UNKNOWN_REASON``) and the CVE data and record are the same as then (``draft_input_hash``). A draft stored before the hash was
-    kept has none and holds nothing beyond the usual ``TEMPLATE_GEN_CVE_DAYS``."""
+    kept has none and holds nothing beyond the usual ``TEMPLATE_GEN_CVE_DAYS``. ``rows``: the CVE's drafts, newest first, when the caller has them."""
     from cveFeed.models import GeneratedTemplate
-    refused = (GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_INVALID, validation_reason=FIXTURE_UNKNOWN_REASON)
-               .exclude(input_hash='').order_by('-created_at', '-id').values_list('input_hash', 'created_at').first())
+    if rows is not None:
+        refused = next(((r['input_hash'], r['created_at']) for r in rows if r['input_hash'] and r['status'] == GeneratedTemplate.STATUS_INVALID
+                        and r['validation_reason'] == FIXTURE_UNKNOWN_REASON), None)
+    else:
+        refused = (GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_INVALID, validation_reason=FIXTURE_UNKNOWN_REASON)
+                   .exclude(input_hash='').order_by('-created_at', '-id').values_list('input_hash', 'created_at').first())
     if refused is None or refused[0] != (input_hash or draft_input_hash(cve)):
         return ''
     return (f'the AI check drafted for {cve.cve_id} on {refused[1]:%Y-%m-%d} was refused because the CVE data does not say what an affected '
@@ -1652,30 +1895,27 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
     else:
         if not ai:
             return {"source": "none", "template": "", "results": [], "reason": reason or "no AI provider configured"}
-        local = not_remote_reason(cve)
-        if local:  # a draft could only be refused at its fixture: the CVE data cannot say what an affected host shows from outside
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {local}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": local, "not_remote": True}
-        banner = banner_only_reason(cve)
-        if banner:  # a version read is all the record names: a draft would be refused at its fixture the same way
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {banner}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": banner, "banner_only": True}
-        undecided = undecided_reason(cve)
-        if undecided:  # no record yet, or it names nothing a template can be tested on: a later pass asks once the record says so
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {undecided}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": undecided, "undecided": True}
+        from cveFeed import check_outcome
+        outcome = check_outcome.of(cve, (safe_path, reason), ai=ai)
+
+        def none(why, **more):  # every way out names what becomes of the check, and says it once (``check_outcome.say``)
+            check_outcome.say(cve, outcome, project)
+            return {"source": "none", "template": "", "results": [], "reason": why, "outcome": outcome, **more}
+        for key, why in (('not_remote', not_remote_reason(cve)), ('banner_only', banner_only_reason(cve)), ('undecided', undecided_reason(cve))):
+            if why:  # a draft could only be refused at its fixture: the CVE data does not say what an affected host shows from outside
+                return none(why, **{key: True})
+        if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):
+            return none(outcome['reason'] or outcome['text'])  # no model is asked for a check that nothing may validate, or that cannot exist
         try:
             job = generate_template(cve, project=project, candidate_only=True)
         except (TemplateBudgetExceeded, ScannerUnavailable) as exc:
-            reason = str(exc) if isinstance(exc, TemplateBudgetExceeded) else f'no scanner could check it now ({exc.kind})'
-            activity.log('write_check', f'Not writing a nuclei check for {cve.cve_id}: {reason}', project=project, cve_id=cve.cve_id)
-            return {"source": "none", "template": "", "results": [], "reason": reason}
-        return {"source": "candidate", "template": "", "results": [], "job": job.pk,
+            return none(str(exc) if isinstance(exc, TemplateBudgetExceeded) else f'no scanner could check it now ({exc.kind})')
+        return {"source": "candidate", "template": "", "results": [], "job": job.pk, "outcome": outcome,
                 "reason": "an AI draft is being written; it is validated automatically when it lands and is never run on a host until every gate has passed"}
     results = []
     # what a hit of this template shows: the flaw, or the version string only. The template alone says so for the shapes ``template_evidence`` lists; for
     # any other, each hit is asked itself (``hit_evidence``). ``_run_on_scanner`` reads it from the text that ran and puts it on each outcome
-    static = BEHAVIOR_EVIDENCE
+    static = PRESENCE_EVIDENCE
     from targetApp.target_types import scannable_hosts
     hosts = scannable_hosts(hosts, project=project)  # whatever called us: exclusions, archives and scope (a name is judged by the Sentinel that runs it)
     for start in range(0, len(hosts), CHUNK_HOSTS):
@@ -1690,13 +1930,16 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
             handle.done_message = (f'{errors} of {len(outcomes)} checks failed for {cve.cve_id}' if errors else
                                    f'{sum(o["vulnerable"] for o in outcomes)} of {len(outcomes)} hosts matched {cve.cve_id}'
                                    + (' (a version check: the version only)' if static == VERSION_EVIDENCE
-                                      else f' ({versions} of them on the version string only)' if versions else ''))
+                                      else f' ({versions} of them on the version string only)' if versions
+                                      else ' (none of them shows the flaw itself)' if any(map(is_presence_hit, outcomes)) else ''))
         results.extend(outcomes)
     for outcome in results:
         host = outcome['host']
         activity.log('validate', (f'Check failed for {host} and {cve.cve_id}: {outcome["error"]}' if outcome.get('error')
                                   else f'Template matched only the version string for {cve.cve_id} on {host}: the version is in range, '
                                        'the flaw itself was not shown' if is_version_hit(outcome)
+                                  else f'Template matched on {host} for {cve.cve_id}, and a patched host can give the same answer: the flaw itself was not shown'
+                                  if is_presence_hit(outcome)
                                   else f'Template matched {cve.cve_id} on {host}' + (', seen while authenticated' if outcome.get('authenticated') else '')
                                   if outcome['vulnerable']
                                   else f'Template did not match {cve.cve_id} on {host}'),

@@ -112,7 +112,7 @@ class HarnessServeTests(NoRealSleep, DispatchBase):
         targets = {'nmap': {'addresses': ['192.0.2.10']}, 'naabu': {'addresses': ['192.0.2.10']}, 'testssl': fixture_target('testssl'),
                    'nmap_udp': {'address': '192.0.2.10'}, 'wpscan': fixture_target('wpscan'),
                    'nuclei_light': {'targets': [HOST]}, 'nuclei_targeted': {'targets': [HOST]}, 'nuclei_deep': {'targets': [HOST]}}
-        with FakeScanner(kinds=list(targets)) as fake:
+        with FakeScanner(safe_tools=True, kinds=list(targets)) as fake:
             for kind, target in targets.items():
                 result = self.dispatch(kind, target)
                 self.assertEqual(result['outcome'], 'done', kind)
@@ -145,8 +145,8 @@ class HarnessModeTests(NoRealSleep, DispatchBase):
         LocalFallback('none').apply(self)
         self.no_real_sleep()
 
-    def go(self, kind='nmap'):
-        return dispatch.dispatch_or_none(self.project, kind, {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'], scan=self.scan)
+    def go(self, kind='nmap', ip='192.0.2.10'):
+        return dispatch.dispatch_or_none(self.project, kind, {'addresses': [ip]}, ips=[ip], scan=self.scan)
 
     def test_fail_reports_an_error_so_the_task_ends_failed_and_the_stage_must_wait(self):
         with FakeScanner(kinds=['nmap'], mode='fail', error='nmap exited with status 1') as fake:
@@ -217,7 +217,7 @@ class HarnessModeTests(NoRealSleep, DispatchBase):
                 self.go()
             self.assertIn('nmap', scanner_state.waiting_kinds())
             fake.go_online()
-            self.assertEqual(self.go()['outcome'], 'done')
+            self.assertEqual(self.go(ip='192.0.2.11')['outcome'], 'done')  # an address not scanned today: the first one would be answered from its stored result
             self.assertNotIn('nmap', scanner_state.waiting_kinds())
         self.assertEqual(list(SentinelTask.objects.order_by('id').values_list('status', flat=True)), ['done', 'done'])
 
@@ -448,7 +448,7 @@ class NucleiTargetedServedTests(StageBase, NoScannerBase):
 
     def test_the_scanner_serves_a_finding_and_the_pass_stores_the_vulnerability(self):
         self.arm('nuclei_targeted')
-        with FakeScanner(kinds=['nuclei_targeted'], responders={'nuclei_targeted': lambda task: for_host(fixture('nuclei_targeted', version=4), HOST)}) as fake:
+        with FakeScanner(kinds=['nuclei_targeted'], contract_version=15, responders={'nuclei_targeted': lambda task: for_host(fixture('nuclei_targeted', version=4), HOST)}) as fake:
             result = self.run_pass(dispatch.wrap_nuclei_stream(self.scan, 'nuclei_targeted'))
         self.assertGreaterEqual(result['groups'], 1, 'the fixture must form a group, or this proves nothing')
         self.assertServed(fake, *['nuclei_targeted'] * result['groups'])
@@ -458,7 +458,12 @@ class NucleiTargetedServedTests(StageBase, NoScannerBase):
         vuln = Vulnerability.objects.get(scan_history=self.scan)
         self.assertEqual((vuln.name, vuln.severity), ('Tech detect', 0))
         self.assertTrue(ServiceRun.objects.filter(service__startswith='nuclei', status='done').exists())
-        self.assertIn('wordpress', {tag.lower() for tag in fake.served[0]['target']['tags']})
+        # held templates carry the tag wordpress, so a scanner that cannot be told what to leave out gets the other tags of the WordPress templates
+        from cvengine_scanner import template_index
+        aimed = {tag for entry in template_index.approved(True, True).values() if 'wordpress' in (entry.get('tags') or ()) for tag in entry['tags']}
+        sent = {tag.lower() for tag in fake.served[0]['target']['tags']}
+        self.assertTrue(sent & aimed)
+        self.assertNotIn('wordpress', sent)
 
     def test_with_the_scanner_offline_the_pass_waits_and_the_targets_stay_due(self):
         self.arm('nuclei_targeted')
@@ -485,6 +490,7 @@ class NucleiDeepServedTests(StageBase, NoScannerBase):
         ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2)  # weekly_deep_nuclei reads finished scans only
         Subdomain.objects.filter(pk=self.sub.pk).update(target_domain=self.domain)
         for patcher in (mock.patch('cveFeed.nuclei_scan.approved_revision', return_value='rev1'),
+                        mock.patch('cveFeed.nuclei_scan.full_set', return_value=True),  # the smaller set of an older scanner: tests.test_held_earlier_proof
                         mock.patch('targetApp.target_types.scannable_hosts', side_effect=lambda names, **kw: names),
                         mock.patch('cveFeed.nuclei_scan.scan_targets', return_value=({HOST}, set(), set()))):
             patcher.start()
@@ -565,7 +571,7 @@ class UdpServedTests(StageBase, UdpBase):
 
     def test_the_scanner_serves_a_report_and_the_sweep_stores_the_udp_ports(self):
         self.arm('nmap_udp')
-        with FakeScanner(kinds=['nmap_udp'], responders={'nmap_udp': {'outcome': 'done', 'xml': UDP_XML}}) as fake:
+        with FakeScanner(safe_tools=True, kinds=['nmap_udp'], responders={'nmap_udp': {'outcome': 'done', 'xml': UDP_XML}}) as fake:
             out = udp_scan.run()
         self.assertServed(fake, 'nmap_udp')
         self.assertEqual([(row['ip'], row['ok']) for row in out['scanned']], [(IP, True)])
@@ -576,7 +582,7 @@ class UdpServedTests(StageBase, UdpBase):
 
     def test_with_the_scanner_offline_the_sweep_waits_and_the_address_stays_due(self):
         self.arm('nmap_udp')
-        with FakeScanner(kinds=['nmap_udp'], mode='offline') as fake:
+        with FakeScanner(safe_tools=True, kinds=['nmap_udp'], mode='offline') as fake:
             out = udp_scan.run()
             self.assertIn('no scanner is online for nmap_udp', out['skipped'])
             self.reach_the_stage_handler()  # a stale read of the scanner's state: the address itself still waits
@@ -609,7 +615,7 @@ class WpscanServedTests(StageBase, RouteFixture, TestCase):
 
     def test_the_scanner_serves_the_fixture_and_the_stage_records_the_site(self):
         self.arm('wpscan')
-        with FakeScanner(kinds=['http_probe', 'wpscan'], responders={'http_probe': lambda task: probe_scanner.result(task, probe_scanner.not_found)}) as fake:
+        with FakeScanner(safe_tools=True, kinds=['http_probe', 'wpscan'], responders={'http_probe': lambda task: probe_scanner.result(task, probe_scanner.not_found)}) as fake:
             out = self.go()
         self.assertServed(fake, 'http_probe', 'wpscan')  # the WordPress probe is a Sentinel's task too: this server asked no site for anything
         self.assertEqual([p['probe'] for p in fake.served[0]['target']['probes']], ['wordpress-detect', 'wordpress-detect'])
@@ -623,7 +629,7 @@ class WpscanServedTests(StageBase, RouteFixture, TestCase):
 
     def test_a_scanner_that_cannot_run_the_probe_still_scans_the_sites_that_show_wordpress_and_the_rest_stay_due(self):
         self.arm('wpscan')
-        with FakeScanner(kinds=['wpscan']) as fake:  # no http_probe: the probe waits
+        with FakeScanner(safe_tools=True, kinds=['wpscan']) as fake:  # no http_probe: the probe waits
             out = self.go()
         self.assertServed(fake, 'wpscan')
         self.assertEqual((out['probed'], out['probe_waiting'], out['scanned']), (0, 'http_probe', 1))
@@ -632,7 +638,7 @@ class WpscanServedTests(StageBase, RouteFixture, TestCase):
 
     def test_with_the_scanner_offline_the_stage_waits_and_the_site_stays_due(self):
         self.arm('wpscan')
-        with FakeScanner(kinds=['http_probe', 'wpscan'], mode='offline') as fake:
+        with FakeScanner(safe_tools=True, kinds=['http_probe', 'wpscan'], mode='offline') as fake:
             out = self.go()
         self.assertWaited(fake)
         self.assertNotIn('error', out)
@@ -678,7 +684,7 @@ class WpscanThoroughServedTests(StageBase, RouteFixture, TestCase):
 
     def test_the_scanner_serves_the_task_with_its_own_budget_and_the_stage_records_the_site(self):
         self.arm('wpscan_thorough')
-        with FakeScanner(kinds=['wpscan_thorough']) as fake:
+        with FakeScanner(safe_tools=True, kinds=['wpscan_thorough']) as fake:
             out = self.go()
         self.assertServed(fake, 'wpscan_thorough')
         self.assertEqual(out['done'], 1)
@@ -690,7 +696,7 @@ class WpscanThoroughServedTests(StageBase, RouteFixture, TestCase):
 
     def test_with_the_scanner_offline_the_site_stays_pending_and_nothing_runs_here(self):
         self.arm('wpscan_thorough')
-        with FakeScanner(kinds=['wpscan_thorough'], mode='offline') as fake:
+        with FakeScanner(safe_tools=True, kinds=['wpscan_thorough'], mode='offline') as fake:
             out = self.go()
         self.assertWaited(fake)
         self.assertIn('no scanner could take this work (wpscan_thorough)', out['skipped'])
@@ -701,7 +707,7 @@ class WpscanThoroughServedTests(StageBase, RouteFixture, TestCase):
 
     def test_a_scanner_without_the_kind_leaves_the_site_pending_too(self):
         self.arm('wpscan_thorough')
-        with FakeScanner(kinds=['wpscan']) as fake:  # the quick kind is not the thorough one
+        with FakeScanner(safe_tools=True, kinds=['wpscan']) as fake:  # the quick kind is not the thorough one
             out = self.go()
         self.assertEqual(fake.served, [])
         self.assertTrue(out['unavailable'])

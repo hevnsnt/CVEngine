@@ -219,20 +219,20 @@ def spend(now=None):
 
 def check_reserve(now=None, row=None, waiting=None):
     """The daily dollars reserved for writing checks: ``{'share', 'source', 'reserved_usd', 'used_usd', 'holding'}``. ``holding`` is true while
-    other AI work must wait so the reserve stays for check writing: a daily limit is set, the share is above 0, it is before RELEASE_HOUR UTC, check
+    other AI work must wait so the reserve stays for check writing, ``left`` while part of the reserve is unused: a daily limit is set, the share is above 0, it is before RELEASE_HOUR UTC, check
     work is queued (``waiting``: a callable, asked only when it matters), and the other stages have spent the daily limit less the unused reserve.
     The hard stops (``blocked``) are separate and unchanged."""
     now = now or timezone.now()
     row = _settings_row(row)
     share, source = check_share(row)
     daily = limits(row)['daily'][0]
-    out = {'share': share, 'source': source, 'reserved_usd': None, 'used_usd': None, 'holding': False}
+    out = {'share': share, 'source': source, 'reserved_usd': None, 'used_usd': None, 'holding': False, 'left': False}
     if daily is None or not share:
         return out
     spent = spend(now)
     reserved = (daily * share / 100).quantize(Decimal('0.01'))
     used = spent.get('day_checks', Decimal(0))
-    out.update(reserved_usd=str(reserved), used_usd=str(used.quantize(Decimal('0.01'))))
+    out.update(reserved_usd=str(reserved), used_usd=str(used.quantize(Decimal('0.01'))), left=used < reserved)
     if now.astimezone(dt_timezone.utc).hour >= RELEASE_HOUR:
         return out  # the end of the day: what check writing did not use flows back
     unused = max(Decimal(0), reserved - used)
@@ -240,6 +240,31 @@ def check_reserve(now=None, row=None, waiting=None):
         return out
     out['holding'] = bool(waiting()) if callable(waiting) else bool(waiting)
     return out
+
+
+# -------------------------------------------------------------------------------------------------------------------- a short budget
+
+MONTH_SHORT = Decimal('0.95')  # of the monthly limit: from here the work worth least waits, so the last of the month's money goes to what matters
+
+
+def short(now=None, row=None):
+    """Whether the AI money is running out. By the day: a daily limit is set, ``WARN_SHARE`` of it is spent and it is before ``RELEASE_HOUR`` UTC. By
+    the month: ``MONTH_SHORT`` of the monthly limit is spent (until the evening of the month's last day). Then the work worth least gives way first
+    (``ai_value.LOW`` and up stays queued), so what is left goes to undecided KEV and exploited findings, to what a person asked for and to the checks
+    they need. It raises no limit; an unreadable ledger is ``blocked``'s to handle."""
+    now = now or timezone.now()
+    try:
+        found = limits(_settings_row(row))
+        daily, monthly = found['daily'][0], found['monthly'][0]
+        evening = now.astimezone(dt_timezone.utc).hour >= RELEASE_HOUR
+        if daily and not evening and spend(now)['day'] >= daily * WARN_SHARE:
+            return True
+        if not monthly or spend(now)['month'] < monthly * MONTH_SHORT:
+            return False
+        month_start, day_start = period_starts(now)
+        return not (evening and day_start + timedelta(days=1) >= _next_month(month_start))
+    except Exception:  # noqa: BLE001 - the hard stop reads the same ledger and holds everything when it cannot
+        return False
 
 
 # -------------------------------------------------------------------------------------------------------------------------- state

@@ -30,7 +30,7 @@ class PerRunTests(TestCase):
 class QueueTopUpTests(TestCase):
     def setUp(self):
         for n in range(12):
-            cve(n)
+            cve(n, kev=True)
         with mock.patch.object(detection, 'installed_template_ids', return_value=[]):
             detection_author.author_rules()
         ai_queue.configure(cve_guidance_daily=96)  # two a run
@@ -65,10 +65,59 @@ class PriorityTests(TestCase):
         self.assertEqual([cves[pk] for pk in order], [kev.cve_id, on_host.cve_id, loud.cve_id, 'CVE-2099-8804'])  # local-only last
 
 
+class InUseTests(TestCase):
+    """A model writes about a CVE when a host of this server matches it or it is known exploited. The rest of the catalogue keeps the rules' record."""
+
+    def setUp(self):
+        self.idle, self.matched, self.kev = cve(1, cvss=9.9, exploit_db=True), cve(2, cvss=4.0), cve(3, cvss=3.0, kev=True)
+        CVEMatch.objects.create(cve_entry=self.matched, matched_product='nginx', confidence=.5)
+        with mock.patch.object(detection, 'installed_template_ids', return_value=[]):
+            detection_author.author_rules()
+        ai_queue.configure(cve_guidance_daily=1000)
+
+    def asked(self):
+        cves = dict(CVEDetection.objects.values_list('pk', 'cve_entry__cve_id'))
+        return {cves[pk] for pk in AIJob.objects.filter(kind='cve_detection', dedupe__endswith=':author').values_list('context__record', flat=True)}
+
+    def test_a_run_asks_about_what_is_in_use_only(self):
+        detection_author.author_with_ai()
+        self.assertEqual(self.asked(), {self.matched.cve_id, self.kev.cve_id})
+        self.assertEqual(detection_author.author_with_ai(), 0)
+        self.assertTrue(CVEDetection.objects.get(cve_entry=self.idle).strategy)  # it keeps the record the rules wrote
+
+    def test_a_first_match_and_a_kev_listing_bring_a_cve_in(self):
+        other = cve(4)
+        with mock.patch.object(detection, 'installed_template_ids', return_value=[]):
+            detection_author.author_rules()
+        detection_author.author_with_ai()
+        CVEMatch.objects.create(cve_entry=self.idle, matched_product='nginx', confidence=.5)
+        CVEEntry.objects.filter(pk=other.pk).update(kev=True)
+        self.assertEqual(detection_author.author_with_ai(), 2)
+        self.assertEqual(self.asked(), {c.cve_id for c in (self.idle, self.matched, self.kev, other)})
+
+    def test_an_administrators_write_now_goes_on_into_the_rest(self):
+        self.assertEqual(detection_author.author_with_ai(per_run=10, within_budget=False), 3)
+
+    def test_a_revision_is_asked_only_for_what_is_in_use(self):
+        CVEDetection.objects.update(ai_model='m', source='ai', ai_input_hash='old', ai_attempted_at=timezone.now() - timedelta(days=2))
+        CVEEntry.objects.update(cvss=9.9, synced_at=timezone.now())
+        self.assertEqual(detection_author.mark_changed_for_revision(), 2)
+        self.assertIsNotNone(CVEDetection.objects.get(cve_entry=self.idle).ai_attempted_at)
+
+    def test_a_precondition_is_asked_for_a_cve_with_an_open_match_only(self):
+        from cveFeed import precond_author
+        with mock.patch.object(precond_author, 'budget_left', return_value=10):
+            self.assertEqual(precond_author.author_precond(), 1)
+            self.assertEqual(AIJob.objects.get().context['cve'], self.matched.pk)
+            AIJob.objects.all().delete()
+            CVEMatch.objects.update(remediation_status='false_positive')
+            self.assertEqual(precond_author.author_precond(), 0)
+
+
 class ProgressTests(TestCase):
     def setUp(self):
         for n in range(10):
-            cve(n)
+            cve(n, kev=True)
         with mock.patch.object(detection, 'installed_template_ids', return_value=[]):
             detection_author.author_rules()
         ai_queue.configure(cve_guidance_daily=30000)
@@ -90,6 +139,13 @@ class ProgressTests(TestCase):
         got = detection_author.progress()
         self.assertEqual((got['ai_pending'], got['ai_queued'], got['ai_last_day'], got['ai_answered_last_day']), (10, 3, 3, 0))
         self.assertIsNone(got['days_left'])  # nothing answered in the last day: no pace to estimate from
+
+    def test_a_cve_nothing_here_has_is_not_waited_for(self):
+        cve(50)
+        with mock.patch.object(detection, 'installed_template_ids', return_value=[]):
+            detection_author.author_rules()
+        got = detection_author.progress()
+        self.assertEqual((got['ai_pending'], got['ai_not_asked']), (10, 1))
 
     def test_nothing_pending_is_zero_days(self):
         CVEDetection.objects.update(ai_model='m', source='ai')

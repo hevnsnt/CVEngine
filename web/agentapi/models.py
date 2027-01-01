@@ -192,6 +192,32 @@ class SentinelTask(models.Model):
         return f'sentinel task #{self.pk} {self.kind} ({self.status})'
 
 
+class ScannerWork(models.Model):
+    """When a scanner last finished one unit of work (``agentapi.once_a_day``): an address, a port, a target or a site, scanned in one particular way. ``key`` is
+    ``owner|kind|scope|unit``; ``kind`` and ``unit`` (cut at 255) are kept to read. ``task`` is the last task that finished it (its stored result answers the
+    same automatic work for a day), ``stored_task`` the last one whose result its stage put in the store, ``open_task`` the one doing it now, ``retry_at`` when
+    work nobody finished, or that did not reach its target, may be sent again, and ``broke`` whether a Sentinel had it then (False: nobody took it)."""
+    key = models.CharField(max_length=1000, unique=True)
+    kind = models.CharField(max_length=20)
+    unit = models.CharField(max_length=255)
+    # not enforced by the database: after a rollback the older release deletes tasks and does not know this table (``maintenance.prune_left_behind``)
+    task = models.ForeignKey(SentinelTask, on_delete=models.CASCADE, null=True, blank=True, related_name='+', db_constraint=False)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    stored_task = models.BigIntegerField(null=True, blank=True)
+    open_task = models.BigIntegerField(null=True, blank=True)
+    misses = models.PositiveSmallIntegerField(default=0, db_default=0)
+    retry_at = models.DateTimeField(null=True, blank=True)
+    broke = models.BooleanField(default=False, db_default=False)
+    updated_at = models.DateTimeField(default=timezone.now, db_default=Now())
+
+    class Meta:
+        indexes = [models.Index(fields=['open_task'], name='scannerwork_open_idx', condition=models.Q(open_task__isnull=False)),
+                   models.Index(fields=['updated_at'], name='scannerwork_updated_idx')]
+
+    def __str__(self):
+        return f'{self.kind} {self.unit}'
+
+
 class SentinelPartial(models.Model):
     """One batch of partial results a streamed task posted while it ran (``sentinel_broker.report_partial``), typed and clipped by
     ``sentinel_broker.clean_partial``, waiting for the stage that dispatched the task (``sentinel_dispatch.dispatch_stream``) to persist it. That

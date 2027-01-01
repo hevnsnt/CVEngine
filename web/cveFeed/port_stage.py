@@ -15,6 +15,8 @@ import os
 
 from cvengine_scanner.flags import MAX_OPEN_PER_IP  # noqa: F401 - a tarpit or an accept-everything firewall: more open ports than this is not a result
 
+from cveFeed import ledger
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'naabu'  # ledger service of the discovery pass (TTL 7 days); also the source its Port rows carry
@@ -39,11 +41,11 @@ def _plural(n, word):
 
 
 def known_open_ports(ips, org_id=None):
-    """``{ip: [ports]}`` the organization's inventory already holds as open for these addresses."""
-    from startScan.models import IpAddress
+    """``{ip: [ports]}`` the organization's inventory already holds as open for these addresses, proven services or not (``port_flood``)."""
+    from startScan.models import LISTENING_STATES, IpAddress
     out = {}
     for ip in IpAddress.objects.filter(address__in=list(ips), org_id=org_id).prefetch_related('ports'):
-        out[ip.address] = sorted({p.number for p in ip.ports.all() if p.state in ('', 'open') and p.protocol in ('', 'tcp')})
+        out[ip.address] = sorted({p.number for p in ip.ports.all() if p.state in LISTENING_STATES and p.protocol in ('', 'tcp')})
     return out
 
 
@@ -89,14 +91,17 @@ def discover(ips, scan, runner):
                         ledger.record(SERVICE, won, project, scan, 'failed')
                         return None
                     unfinished = {ip for ip in getattr(runner, 'unfinished', ()) if ip in won}  # a scan that ran out of time did not look: not "nothing open"
-                    ledger.record(SERVICE, [ip for ip in won if ip not in rejected and ip not in unfinished], project, scan)
+                    persist_open_ports(found, org_id)
+                    if getattr(runner, 'stored', None):
+                        runner.stored()  # in the inventory now: only from here on may the once-a-day guard and the ledger count the addresses as done
+                    waiting = set(getattr(runner, 'waiting', ()))  # the same scan is under way for a sibling project: neither done nor failed, they stay due
+                    ledger.record(SERVICE, [ip for ip in won if ip not in rejected and ip not in unfinished and ip not in waiting], project, scan)
                     if unfinished:
                         logger.warning('port discovery did not finish %s address(es): they stay due', len(unfinished))
                         ledger.record(SERVICE, sorted(unfinished), project, scan, 'failed')
                     if rejected:
                         logger.warning('port discovery discarded tarpit results for %s address(es)', len(rejected))
                         ledger.record(SERVICE, rejected, project, scan, 'failed')
-                    persist_open_ports(found, org_id)
                 lost = [i for i in todo if i not in won]  # another pipeline holds these: its result lands in the inventory
         before = known_open_ports(ips, org_id)
     except Exception:  # noqa: BLE001
@@ -117,6 +122,7 @@ def persist_open_ports(found, org_id=None):
         persist_inventory(inventory, source=SERVICE, org_id=org_id)
 
 
+@ledger.reads
 def run_for_scan(scan_id, force=False):
     """Fingerprint the scan's discovered IPs that no scan has covered recently, on a Sentinel. Only IPs are scanned, each at most once per TTL across
     all scans (see cveFeed.ledger); an IP another pipeline is scanning right now is left to it. With no scanner able to take the work the stage

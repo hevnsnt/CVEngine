@@ -304,7 +304,7 @@ class AllProjectsReadOnlyTests(AllProjectsBase):
 		_, token = create_token(self.boss, 'boss')
 		reads = [p for m, p, *_ in rest.ROUTES if m == 'GET' and 'slug' in p]
 		for pattern in reads:
-			path = re.sub(r'\(\?P<(\w+)>[^)]*\)', lambda m: {'slug': '_all', 'kind': 'match'}.get(m.group(1), '1'), pattern)
+			path = re.sub(r'\(\?P<(\w+)>[^)]*\)', lambda m: {'slug': '_all', 'kind': 'match', 'cve_id': 'CVE-2099-1'}.get(m.group(1), '1'), pattern)
 			status, body = bearer(token, 'GET', f'/api/v1/{path}')
 			self.assertIn(status, (200, 400), (path, status, body))
 

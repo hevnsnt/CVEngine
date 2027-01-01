@@ -191,8 +191,8 @@ class ReadAndFileTests(VersionFixture, TestCase):
                  '/api/tags': {'status': 200, 'content_type': 'application/json', 'headers': {}, 'json': TAGS['json']}}
         with self.sentinel(table):
             result = version_sources.run_for_scan(scan.id)
-        entry, = [e for e in self.vtasks[0]['target']['reads'] if e['base'].endswith(':11434') and e['requests'][-1]['path'] == '/api/tags']
-        self.assertEqual([r['path'] for r in entry['requests']], ['/', '/api/version', '/api/tags'])
+        entry, = [e for t in self.vtasks for e in t['target']['reads'] if e['base'].endswith(':11434') and e['requests'][-1]['path'] == '/api/tags']
+        self.assertEqual([r['path'] for r in entry['requests']], ['/api/version', '/api/tags'])  # / is the page the web identity read got a moment ago
         self.assertEqual(result['exposed'], 1)
         vuln = Vulnerability.objects.get(source=version_sources.FINDING_SOURCE)
         self.assertEqual((vuln.severity, vuln.template_id, vuln.http_url), (3, 'ollama-api-exposed', 'http://app.rt.test:11434/'))

@@ -5,7 +5,7 @@ server only through ``/api/v1/reviewer/*`` with a token of scope ``reviewer`` (a
 here, on this side:
 
 * **Finding review.** ``next_packets`` hands out sanitised review packets: findings that are open and not yet reviewed in their current
-  state, keyed by ``review_key`` (the finding's evidence key and its host's state without the screenshot, ``changes.review_fingerprint``). ``apply_verdict`` takes one verdict back.
+  state, keyed by ``review_key`` (the finding's evidence key and the facts of its host, ``changes.facts_fingerprint``). ``apply_verdict`` takes one verdict back.
   It closes a finding as a false positive only through ``close_gate``: no hard evidence, nobody worked it, no instructions aimed at an AI
   in its evidence, and the state the verdict was given on is still the current one. Anything else is recorded as the reviewer's
   opinion and changes nothing.
@@ -16,15 +16,18 @@ here, on this side:
 Every word the model writes is data: it is cleaned, stripped of markup and links, refused if it repeats a marker planted in the
 evidence, and only ever rendered as text.
 """
+import contextlib
 import hashlib
 import secrets
 import json
 import logging
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.core.cache import cache
+from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -51,7 +54,8 @@ REASON_CODES = (
 NOTE_MAX = 1200
 LEASE_SECONDS = 900
 PACKET_LIMIT = 25
-WINDOW = 400  # candidates read per page while looking for the ones not yet reviewed in their current state (the pages go on until the limit is found or none are left)
+WINDOW = 400  # findings read at once while looking for the ones not yet reviewed in their current state (``_due_in``: the first WINDOW, then at most LOOK more a call)
+PACKET_SECONDS = 25  # building packets stops here and hands out what is ready: the container waits 60 seconds for the whole answer
 DEFAULT_OPS_HOURS = (3, 9, 15, 21)
 DEFAULT_MODELS = {'review': 'claude-sonnet-5-5', 'ops': 'claude-haiku-5-5'}
 KIND_ORDER = {'cve_match': 0, 'nuclei': 1, 'db_exposure': 2, 'bbot': 3, 'hygiene': 4}
@@ -200,21 +204,68 @@ def open_q():
             | (Q(hygiene__isnull=False) & Q(hygiene__status='open') & Q(hygiene__remediation_status__in=working)))
 
 
-def _fingerprints(pairs):
-    """``{(project id, host): review fingerprint}`` of these hosts: their stored state without the screenshot (``changes.review_fingerprint``),
-    so a recaptured screenshot does not make a new review key for every open finding of the host."""
-    from cveFeed.changes import review_fingerprint
+def _host_states(pairs):
+    """``{(project id, host): (facts fingerprint, the fingerprint reviews were keyed on before)}`` of these hosts: their stored state as a review
+    reads it (``changes.facts_fingerprint``: no screenshot and no addresses, so neither a recaptured picture nor a CDN's rotation makes a new
+    review key for every open finding of the host), and as ``changes.review_fingerprint`` had it, which the reviews made before still hold.
+    One read per project."""
+    from cveFeed.changes import facts_fingerprint, review_fingerprint
     from cveFeed.models import HostState
-    if not pairs:
-        return {}
-    q = Q()
+    hosts = {}
     for project_id, host in pairs:
-        q |= Q(project_id=project_id, host=host)
-    return {(r['project_id'], r['host']): review_fingerprint(r['state'], r['fingerprint'])
-            for r in HostState.objects.filter(q).values('project_id', 'host', 'fingerprint', 'state')}
+        hosts.setdefault(project_id, set()).add(host)
+    out = {}
+    for project_id, names in hosts.items():
+        for r in HostState.objects.filter(project_id=project_id, host__in=names).values('host', 'fingerprint', 'state'):
+            out[(project_id, r['host'])] = (facts_fingerprint(r['state'], r['fingerprint']), review_fingerprint(r['state'], r['fingerprint']))
+    return out
 
 
-def review_key(triage, fingerprint, policy=None):
+def _fingerprints(pairs):
+    """``{(project id, host): facts fingerprint}``: what ``review_key`` is made from."""
+    return {pair: found[0] for pair, found in _host_states(pairs).items()}
+
+
+SAME_EVIDENCE = 28  # the first characters of a review key: the finding's evidence and its host. The rest is what has been learned about it since
+_UNSETTLED = ('pending', 'failed', 'skipped_blocked')  # a check that waits, could not run or was held back has said nothing about the finding
+_SAYS = ('', 'clean', 'observed', 'hit')               # what a check can have said
+
+
+def _learned(triages):
+    """Attach to each Triage row what is known about the finding beside its own evidence (``_known``): whether its CVE is known exploited, its score and
+    whether an exploit is public, and when a check or the feed (``feed_matters``) last wrote (``_known_at``). At most one read for all of them."""
+    from cveFeed.models import CVEMatch
+    rows = [t for t in triages if not hasattr(t, '_known')]
+    read = {t.match_id for t in rows if t.match_id and not hasattr(t, 'feed_synced')}  # a batch (``_due_of``) brings them with its rows
+    feed = {pk: rest for pk, *rest in CVEMatch.objects.filter(pk__in=read).order_by().values_list(
+        'pk', 'cve_entry__kev', 'cve_entry__cvss', 'cve_entry__exploit_db', 'cve_entry__synced_at')} if read else {}
+    for t in rows:
+        kev, score, exploit, synced = ((t.feed_kev, t.feed_score, t.feed_exploit, t.feed_synced) if hasattr(t, 'feed_synced')
+                                       else feed.get(t.match_id) or (None, None, None, None))
+        t._known = [bool(kev), score, bool(exploit)]
+        t._known_at = max((at for at in (synced if feed_matters(kev, score, exploit) else None, t.validated_at) if at is not None), default=None)
+    return triages
+
+
+def feed_matters(kev, score, exploit):
+    """Whether what the CVE feed says of a CVE is enough to doubt a review that does not say what was known when it was made (one stored before that
+    was part of its key): known exploited, a public exploit or a critical score. The feed's own time moves about once a day for every matched CVE,
+    changed or not, so without this an update would ask every stored review again, ahead of findings nobody has read."""
+    return bool(kev or exploit or (score or 0) >= 9)
+
+
+def _with_known(base, triage, said=None):
+    """The review key ``base`` (evidence and host) with what is known about the finding now in its last characters: a KEV listing, another score, a
+    public exploit or a check's result makes the finding a new question. ``base`` itself while nothing is known."""
+    _learned([triage])
+    if said is None:
+        said = triage.validation_status if triage.validation_status in _SAYS else ''
+    if triage._known == [False, None, False] and not said:
+        return base
+    return base[:SAME_EVIDENCE] + hashlib.sha1(json.dumps([*triage._known, said]).encode()).hexdigest()[:40 - SAME_EVIDENCE]
+
+
+def _base_key(triage, fingerprint, policy=None):
     basis = f'{triage.kind}|{triage.evidence_key or triage.signature}|{fingerprint or ""}'
     mark = getattr(triage, 'notes_mark', 0)
     if mark:  # a new operator note queued it again (cveFeed.notes.queue_rereview); a finding with no note keeps the key it always had
@@ -226,17 +277,49 @@ def review_key(triage, fingerprint, policy=None):
     return hashlib.sha1(basis.encode()).hexdigest()
 
 
+def review_key(triage, fingerprint, policy=None):
+    """The key of one question about a finding: its evidence, its host's facts, the notes and policies (``_base_key``), and what the CVE feed and
+    cvENGINE's own check say of it now (``_with_known``)."""
+    triage.__dict__.pop('_known', None)  # read afresh: only a batch (``_due_of``) shares one read
+    return _with_known(_base_key(triage, fingerprint, policy), triage)
+
+
+def review_keys(triage, states):
+    """``(the finding's key now, [the keys a review made before this version may hold for the same state])`` from ``_host_states``."""
+    facts, before = (_base_key(triage, f) for f in states.get((triage.project_id, triage.host), ('', '')))
+    return _with_known(facts, triage), [facts, before]
+
+
+def _answering(triage, states):
+    """``(keys that answer the finding's question now, keys that do so only if made since the feed and the checks last wrote)``. While a check waits
+    or could not run, a review made after any earlier result still answers: a daily re-check is no new question until it says something new."""
+    now, before = review_keys(triage, states)
+    keys = {now}
+    if triage.validation_status in _UNSETTLED:
+        keys |= {_with_known(before[0], triage, said) for said in _SAYS}
+    return keys, set(before) - keys
+
+
+def _same_evidence_q(triage, key):
+    """The reviews of the finding made on the same evidence and host, whatever was known beside it then (and ``key`` itself)."""
+    bases = {key[:SAME_EVIDENCE], *(k[:SAME_EVIDENCE] for k in review_keys(triage, _host_states({(triage.project_id, triage.host)}))[1])}
+    found = Q()
+    for base in bases:
+        found |= Q(review_key__startswith=base)
+    return found
+
+
 def _key_lease(project_id, host, key):
     """The cache key that holds one review key of one host while its packet is out, so twin rows of a finding are never asked about together."""
     return 'cvengine:reviewer:lease:key:' + hashlib.sha256(f'{project_id}|{host}|{key}'.encode()).hexdigest()
 
 
-def _reviewed(triages, fingerprints):
-    """``{(project id, host, review key): [(outcome, created_at), ...]}`` of the reviews that already hold the current key of each of these
+def _reviewed(triages, states):
+    """``{(project id, host, review key): [(outcome, created_at), ...]}`` of the reviews that hold a key that may answer (``_answering``) for one of these
     findings. Looked up by the key, not by the Triage row: a rescan makes a new row for the same finding (same kind, evidence key and host
     state, so the same key), and that copy is not asked about again."""
     from cveFeed.models import FindingReview
-    keys = {review_key(t, fingerprints.get((t.project_id, t.host), '')) for t in triages}
+    keys = {key for t in _learned(triages) for some in _answering(t, states) for key in some}
     out = {}
     for row in (FindingReview.objects.filter(review_key__in=keys).order_by('-created_at', '-id')
                 .values('review_key', 'outcome', 'created_at', 'triage__project_id', 'triage__host')):
@@ -244,23 +327,46 @@ def _reviewed(triages, fingerprints):
     return out
 
 
-def due(limit=PACKET_LIMIT, now=None):
-    """Up to ``limit`` ``(triage, review_key)`` pairs to review now: open findings whose current key has no review, hottest first (``_due_in``).
-    Each project with open findings gets an equal share of the batch (what one has too little of goes to the others), so a large project
-    cannot take the whole of the daily cap while another has work."""
-    from django.db.models import Exists, OuterRef
-    from cveFeed.models import Triage
+def _open_ids(project_id):
+    """``{'match' | 'vulnerability' | 'hygiene': [ids]}`` of the open findings of a project's CURRENT inventory: ``open_q`` cut in three, on the
+    findings' own indexes, and for the CVE matches the hosts of the current scans first, then their matches by host. As one OR over three outer
+    joins from Triage, the database read every Triage row of the project (one per finding per scan ever made: hundreds of thousands) to find the
+    few thousand that matter. A copy a later scan replaced is left out: nobody sees it, and a review of it was a paid call about a finding that is
+    no longer there."""
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.models import CVEMatch, HygieneFinding
+    from startScan.models import Subdomain, Vulnerability
+    working = ('open', 'in_progress')
+    hosts = list(Subdomain.objects.filter(target_domain__project_id=project_id).filter(latest_scan_q()).order_by().values_list('pk', flat=True))
+    out = {'match': []}
+    for start in range(0, len(hosts), RANK_CHUNK):
+        out['match'] += (CVEMatch.objects.filter(subdomain_id__in=hosts[start:start + RANK_CHUNK], remediation_status__in=working)
+                         .exclude(ai_verdict='not_affected').order_by().values_list('pk', flat=True))
+    out['vulnerability'] = list(Vulnerability.objects.filter(target_domain__project_id=project_id, open_status=True, remediation_status__in=working)
+                                .order_by().values_list('pk', flat=True))
+    out['hygiene'] = list(HygieneFinding.objects.filter(domain__project_id=project_id, status='open', remediation_status__in=working)
+                          .order_by().values_list('pk', flat=True))
+    return out
+
+
+def due(limit=PACKET_LIMIT, now=None, valued_only=False, kev_only=False):
+    """Up to ``limit`` ``(triage, review_key)`` pairs to review now: open findings whose current key has no review, the most valuable first
+    (``_due_in``). Each project with open findings gets an equal share of the batch (what one has too little of goes to the others), so a large project
+    cannot take the whole of the daily cap while another has work. ``valued_only``: undecided KEV matches and critical ones with an exploit only
+    (the day's AI budget is nearly spent, ``ai_budget.short``). ``kev_only``: undecided KEV matches alone (the last of the day's reviews)."""
     from dashboard.models import Project
-    # one EXISTS per project, which stops at the project's first open finding, where a DISTINCT read every Triage row through the open check
-    open_here = Triage.objects.filter(open_q(), project_id=OuterRef('pk')).exclude(kind='route_auth')
-    projects = list(Project.objects.filter(Exists(open_here)).order_by('pk').values_list('pk', flat=True))
     now = now or timezone.now()
-    picked, active = [], list(projects)
+    orders = {}  # each project's open findings, ranked once a call
+    for pk in Project.objects.order_by('pk').values_list('pk', flat=True):
+        order = ranked(pk, valued_only, kev_only)
+        if order:
+            orders[pk] = order
+    picked, active = [], list(orders)
     while active and len(picked) < limit:
         share = max(1, -(-(limit - len(picked)) // len(active)))
         full = []
         for project_id in active:
-            got = _due_in(project_id, min(share, limit - len(picked)), now)
+            got = _due_in(project_id, min(share, limit - len(picked)), now, valued_only, orders[project_id], kev_only)
             picked += got
             if len(got) >= share:
                 full.append(project_id)  # it may have more
@@ -287,53 +393,90 @@ def heat_rank_expr():
                 default=Value(0), output_field=IntegerField())
 
 
-def _due_in(project_id, limit, now):
-    """``due`` for one project, hottest first: the finding's heat (``heat_rank_expr``: fire, a KEV or exploited CVE on the host, before smoke and
-    ice), then its kind (CVE matches first), then the newest. The open findings are read in pages of WINDOW in that order until ``limit`` are found
-    or none are left, so a finding is reached however many reviewed ones come before it.
+LOOK = 2000            # findings one call looks at in one project, past the first WINDOW: a call's work does not grow with the project
+RANK_CHUNK = 2000      # Triage rows ranked in one statement
+WALK_KEEP = 24 * 3600  # seconds the place a walk stopped at is remembered
 
-    The first page is one sorted read of WINDOW rows. When it is full and does not hold ``limit`` findings to hand out, the ids of the remaining
-    open findings are read once, in the same order, and walked as a cursor: each later page loads its WINDOW rows by id. The heat sort runs at
-    most twice a call, where paging by OFFSET re-ran the joins and the sort of the whole open set for every page."""
+
+def ranked(project_id, valued_only=False, kev_only=False):
+    """The Triage ids of a project's open current findings, the most valuable first: undecided KEV matches, undecided critical ones with an exploit
+    (``ai_value``, the order of the proof queue), what an operator wrote a note about (somebody waits for that answer), then the heat
+    (``heat_rank_expr``), the kind (CVE matches first) and the newest. For each kind of finding: the ids of the open ones, then their Triage rows by
+    those ids, ``RANK_CHUNK`` at a time, so the database reaches both by index. ``valued_only``: only what is worth more than ``ai_value.LOW``.
+    ``kev_only``: only undecided KEV matches."""
     from django.db.models import Case, IntegerField, Value, When
+    from cveFeed import ai_value
     from cveFeed.models import Triage
-    rank = Case(*[When(kind=k, then=Value(v)) for k, v in KIND_ORDER.items()], default=Value(9), output_field=IntegerField())
-    base = (Triage.objects.filter(open_q(), project_id=project_id).exclude(kind='route_auth')
-            .only('id', 'kind', 'project_id', 'host', 'evidence_key', 'signature', 'notes_mark'))
-    qs = base.annotate(heat_rank=heat_rank_expr(), kind_rank=rank).order_by('-heat_rank', 'kind_rank', '-last_seen', '-id')
-    picked = []
-    rows = list(qs[:WINDOW])  # the first page
-    rest = None  # the ordered ids after the first page, read once when a second page is needed
-    while rows and len(picked) < limit:
-        fingerprints = _fingerprints({(t.project_id, t.host) for t in rows})
-        seen_all = _reviewed(rows, fingerprints)
-        for triage in rows:
-            key = review_key(triage, fingerprints.get((triage.project_id, triage.host), ''))
-            seen = seen_all.get((triage.project_id, triage.host, key), [])
-            if seen and not (all(outcome == REFUSED for outcome, _ in seen) and now - seen[0][1] >= REFUSED_WAIT):
-                continue  # reviewed in this state; a refused or empty review is asked again only after a day (or when the host changes)
-            if not cache.add(f'cvengine:reviewer:lease:{triage.pk}', key, LEASE_SECONDS):
-                continue  # handed out within the last 15 minutes
-            if not cache.add(_key_lease(triage.project_id, triage.host, key), triage.pk, LEASE_SECONDS):
-                # a twin row of the same finding (a rescan's copy: same host, kind, evidence key and host state, so the same review key) is
-                # already out, in this batch or one of the last 15 minutes: its one review answers this row too (``_reviewed``)
-                cache.delete(f'cvengine:reviewer:lease:{triage.pk}')
-                continue
-            picked.append((triage.pk, key))
-            if len(picked) >= limit:
-                break
+    found = []
+    for name, ids in _open_ids(project_id).items():
+        worth = ai_value.match_expr() if name == 'match' else Value(ai_value.REST, output_field=IntegerField())
+        for start in range(0, len(ids), RANK_CHUNK):
+            rows = Triage.objects.filter(**{f'{name}_id__in': ids[start:start + RANK_CHUNK]}).annotate(own_worth=worth).annotate(
+                worth=Case(When(notes_mark__gt=0, own_worth__gt=ai_value.PERSON, then=Value(ai_value.PERSON)), default='own_worth', output_field=IntegerField()),
+                heat_rank=heat_rank_expr())
+            if valued_only or kev_only:
+                rows = rows.filter(worth__lt=ai_value.EXPLOIT if kev_only else ai_value.LOW)
+            found += rows.order_by().values_list('worth', 'heat_rank', 'kind', 'last_seen', 'pk')
+    found.sort(key=lambda r: (r[0], -(r[1] or 0), KIND_ORDER.get(r[2], 9), -r[3].timestamp(), -r[4]))
+    return [r[4] for r in found]
+
+
+def _due_in(project_id, limit, now, valued_only=False, order=None, kev_only=False):
+    """``due`` for one project, in the order of ``ranked`` (``order``, when the caller has it). A call looks at the first WINDOW findings and then at
+    LOOK more, from where the last call stopped, so its work is bounded however many findings there are and however many of them are reviewed
+    already, a new valuable finding is
+    seen at once, and every finding is reached within a few calls. (It used to walk the whole open set in one call. With hundreds of
+    thousands of rows, nearly all reviewed, that outlasted the container's 60 seconds, so nothing was ever handed out.)"""
+    order = ranked(project_id, valued_only, kev_only) if order is None else order
+    place = f'cvengine:reviewer:walk:{project_id}:{2 if kev_only else int(valued_only)}'
+    start = max(WINDOW, int(cache.get(place) or 0))
+    if start >= len(order):
+        start = WINDOW
+    end = min(len(order), start + LOOK)
+    picked, looked = [], start
+    for first, last in [(0, WINDOW)] + [(i, min(i + WINDOW, end)) for i in range(start, end, WINDOW)]:
+        picked += _due_of(order[first:last], limit - len(picked), now)
         if len(picked) >= limit:
             break
-        if rest is None:
-            if len(rows) < WINDOW:
-                break  # the first page held every open finding
-            first = {t.pk for t in rows}
-            rest = [pk for pk in qs.values_list('pk', flat=True) if pk not in first]
-        rows = []
-        while rest and not rows:
-            chunk, rest = rest[:WINDOW], rest[WINDOW:]
-            by_pk = {t.pk: t for t in base.filter(pk__in=chunk)}  # still open when read, as a re-sorted page was
-            rows = [by_pk[pk] for pk in chunk if pk in by_pk]
+        looked = max(looked, last)
+    if len(order) > WINDOW:
+        cache.set(place, 0 if looked >= len(order) else looked, WALK_KEEP)
+    return picked
+
+
+def _due_of(ids, limit, now):
+    """The findings among ``ids`` (in that order) that have no review in their current state, at most ``limit``, each leased. Three reads."""
+    from django.db.models import F
+    from cveFeed.models import Triage
+    if not ids or limit <= 0:
+        return []
+    by_pk = (Triage.objects.only('id', 'kind', 'project_id', 'host', 'evidence_key', 'signature', 'notes_mark', 'match_id', 'validation_status', 'validated_at')
+             .annotate(feed_kev=F('match__cve_entry__kev'), feed_score=F('match__cve_entry__cvss'), feed_exploit=F('match__cve_entry__exploit_db'),
+                       feed_synced=F('match__cve_entry__synced_at')).in_bulk(ids))
+    rows = [by_pk[pk] for pk in ids if pk in by_pk]
+    states = _host_states({(t.project_id, t.host) for t in rows})
+    seen_all = _reviewed(rows, states)
+    picked = []
+    for triage in rows:
+        key = review_keys(triage, states)[0]
+        now_keys, old_keys = _answering(triage, states)
+        seen = [s for k in now_keys for s in seen_all.get((triage.project_id, triage.host, k), [])]
+        # a review from before this version does not say what was known then: it answers only if no check has written since, nor the feed about a
+        # CVE that matters (``feed_matters``)
+        seen += [s for k in old_keys for s in seen_all.get((triage.project_id, triage.host, k), []) if triage._known_at is None or s[1] >= triage._known_at]
+        seen.sort(key=lambda s: s[1], reverse=True)
+        if seen and not (all(outcome == REFUSED for outcome, _ in seen) and now - seen[0][1] >= REFUSED_WAIT):
+            continue  # reviewed in this state; a refused or empty review is asked again only after a day (or when the host changes)
+        if not cache.add(f'cvengine:reviewer:lease:{triage.pk}', key, LEASE_SECONDS):
+            continue  # handed out within the last 15 minutes
+        if not cache.add(_key_lease(triage.project_id, triage.host, key), triage.pk, LEASE_SECONDS):
+            # a twin row of the same finding (a rescan's copy: same host, kind, evidence key and host state, so the same review key) is
+            # already out, in this batch or one of the last 15 minutes: its one review answers this row too (``_reviewed``)
+            cache.delete(f'cvengine:reviewer:lease:{triage.pk}')
+            continue
+        picked.append((triage.pk, key))
+        if len(picked) >= limit:
+            break
     return picked
 
 
@@ -393,13 +536,22 @@ def worked_by_person(kind, finding):
     return kind == 'cve_match' and OnDemandValidation.objects.filter(match_id__in=ids, source='manual').exists()
 
 
+def _shown(kind, finding):
+    """Whether the hit shows the flaw by the one rule every page reads (``cveFeed.proof``). A finding of another kind, or one that is not stored, has no such rule."""
+    from cveFeed import proof as rule
+    if not getattr(finding, 'pk', None):
+        return True
+    return rule.facet_of(finding) == 'proven' if kind == 'cve_match' else rule.finding_shown(finding) if kind == 'nuclei' else True
+
+
 def proof(kind, triage, finding):
     """Why this finding cannot be a false positive in cvENGINE's own eyes, or '': hard evidence about this host."""
     from cveFeed import match_policy
     if triage.retest_state == 'still_reproduces':
         return 'a retest after it was marked fixed reproduced it again'  # reopened by a check that ran: no verdict of the model undoes that
     if triage.validation_status == 'hit':
-        return "one of cvENGINE's own read-only checks reproduced it"
+        return "one of cvENGINE's own read-only checks reproduced it" if _shown(kind, finding) else \
+            "one of cvENGINE's own read-only checks matched it, and nobody has shown that a host without the flaw gives that answer too"
     if kind == 'cve_match':
         if match_policy.has_hard_evidence(finding.source, finding.evidence or {}, finding.template_result or '', finding.distro_status or '',
                                           triage.validation_status):
@@ -548,24 +700,97 @@ def build_packet(triage, key):
     return packet
 
 
+UNBUILT_WAIT = 3600  # seconds a finding whose packet could not be built is passed over, so the ones behind it are read
+
+
+HANDED = 'cvengine:reviewer:handed'  # the findings handed out lately: ``{triage id: when}``, written under ``_picking`` only
+
+
+@contextlib.contextmanager
+def _picking():
+    """One picker at a time: two containers that count the day's reviews at once would each be handed the same last ones."""
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', [HANDED])
+        yield
+
+
+def _under_review(now):
+    """``{triage id: when}`` of the findings handed out whose lease still runs and that have no review since."""
+    from cveFeed.models import FindingReview
+    handed = cache.get(HANDED) or {}
+    leases = cache.get_many([f'cvengine:reviewer:lease:{pk}' for pk in handed])
+    handed = {pk: at for pk, at in handed.items() if leases.get(f'cvengine:reviewer:lease:{pk}', 'unbuilt') != 'unbuilt'}
+    if not handed:
+        return {}
+    done = dict(FindingReview.objects.filter(triage_id__in=list(handed), host_review__isnull=True).order_by('created_at')
+                .values_list('triage_id', 'created_at'))
+    return {pk: at for pk, at in handed.items() if pk not in done or done[pk] < at}
+
+
+def _pick(limit, now):
+    """``due`` within what is left of today's cap, the packets containers still work on counted in. The share of the cap that is kept is for undecided KEV and
+    exploited matches, and the last half of that for KEV matches alone, as for every other question (``ai_value.room``)."""
+    from cveFeed import ai_budget, ai_value
+    with _picking():
+        cap, open_now = settings_row().review_daily_max, _under_review(now)
+        left, share = cap - reviews_today(now) - len(open_now), ai_value.kept(cap)
+        kev_share = (share + 1) // 2
+        if left > share:
+            room, valued, kev = left - share, ai_budget.short(now), False
+        elif left > kev_share:
+            room, valued, kev = left - kev_share, True, False
+        else:
+            room, valued, kev = left, True, share > 0
+        picked = due(min(limit, room), now, valued_only=valued, kev_only=kev) if room > 0 else []
+        cache.set(HANDED, {**open_now, **{pk: now for pk, _key in picked}}, 2 * LEASE_SECONDS)
+    return picked
+
+
 def next_packets(limit=PACKET_LIMIT, now=None):
-    """Up to ``limit`` review packets (fewer once today's cap is reached)."""
-    row = settings_row()
-    if not enabled(row):
+    """Up to ``limit`` review packets (fewer once today's cap is reached). Packets handed out and not answered yet count
+    (``_pick``). While the day's AI budget runs short, or only the share of the cap kept for them is left (``ai_value.kept``), only the findings worth it. What is not built within ``PACKET_SECONDS`` is given back at once and handed out by the next call, so an answer always arrives.
+    A finding whose packet cannot be built is passed over for ``UNBUILT_WAIT`` and the next ones are taken: given back at once, the same few came
+    first in every call and nothing behind them was ever read."""
+    from cveFeed import triage as triage_lib
+    if not enabled(settings_row()):
         return []
-    limit = max(0, min(int(limit or PACKET_LIMIT), PACKET_LIMIT, row.review_daily_max - reviews_today(now)))
-    packets = []
-    for triage_id, key in due(limit, now) if limit else []:
-        triage = _load(triage_id)
-        if triage is None or triage.finding is None:
-            continue
-        try:
-            packets.append(build_packet(triage, key))
-        except Exception:  # noqa: BLE001 - one finding that cannot be described must not stop the batch
-            logger.warning('reviewer: could not build the packet of triage %s', triage_id, exc_info=True)
-            cache.delete(f'cvengine:reviewer:lease:{triage_id}')
-            cache.delete(_key_lease(triage.project_id, triage.host, key))
+    now = now or timezone.now()
+    limit = max(0, min(int(limit or PACKET_LIMIT), PACKET_LIMIT))
+    packets, started, late = [], time.monotonic(), False
+    token = triage_lib._CONTEXT_MEMO.set({})  # findings of one host share one read of its context
+    try:
+        for _ in range(4 if limit else 0):
+            picked = _pick(limit, now)
+            for triage_id, key in picked:
+                late = bool(packets) and time.monotonic() - started >= PACKET_SECONDS
+                triage = _load(triage_id) if not late else None
+                if triage is not None and triage.finding is not None:
+                    try:
+                        packets.append(build_packet(triage, key))
+                        continue
+                    except Exception:  # noqa: BLE001 - one finding that cannot be described must not stop the batch
+                        logger.warning('reviewer: could not build the packet of triage %s', triage_id, exc_info=True)
+                _give_back(triage_id, key, triage, wait=0 if late else UNBUILT_WAIT)
+            if packets or not picked or time.monotonic() - started >= PACKET_SECONDS:
+                break  # a batch of which nothing could be built is no answer: the next findings are tried
+    finally:
+        triage_lib._CONTEXT_MEMO.reset(token)
     return packets
+
+
+def _give_back(triage_id, key, triage, wait):
+    """End the lease of a finding that was not handed out, now or after ``wait`` seconds."""
+    names = [f'cvengine:reviewer:lease:{triage_id}']
+    pair = (triage.project_id, triage.host) if triage is not None else _pair_of(triage_id)
+    if pair:
+        names.append(_key_lease(*pair, key))
+    for name in names:
+        cache.set(name, 'unbuilt', wait) if wait else cache.delete(name)
+
+
+def _pair_of(triage_id):
+    from cveFeed.models import Triage
+    return Triage.objects.filter(pk=triage_id).values_list('project_id', 'host').first()
 
 
 _MARKUP = re.compile(r'[<>]')
@@ -621,6 +846,8 @@ def _parse_verdict(body):
         raise VerdictError('confidence must be one of ' + ', '.join(CONFIDENCES))
     if reason_code not in REASON_CODES:
         raise VerdictError('reason_code must be one of ' + ', '.join(REASON_CODES))
+    if verdict == 'false_positive' and not body.get('reason_code'):
+        raise VerdictError('a false_positive needs its reason_code: one of ' + ', '.join(REASON_CODES))  # never filled in: it could close the finding
     key = body.get('review_key')
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{40}', key):
         raise VerdictError('review_key must be the key of the packet')
@@ -633,9 +860,32 @@ def _parse_verdict(body):
     notes_effect = body.get('notes_effect') or ''
     if notes_effect not in ('',) + NOTES_EFFECTS:
         raise VerdictError('notes_effect must be one of ' + ', '.join(NOTES_EFFECTS))
+    whole = body.get('whole_note')
+    if whole is not None and not isinstance(whole, str):
+        raise VerdictError('whole_note must be text')
     return {'verdict': verdict, 'confidence': confidence, 'reason_code': reason_code, 'review_key': key, 'notes_effect': notes_effect,
-            'note': body.get('note'), 'model': str(body.get('model') or '')[:100],
+            'note': body.get('note'), 'whole_note': whole, 'model': str(body.get('model') or '')[:100],
             'input_tokens': count('input_tokens'), 'output_tokens': count('output_tokens')}
+
+
+NOT_FOR_A_FALSE_POSITIVE = ('confirmed_by_evidence', 'plausible_exposure', 'remediated')  # reasons that speak for the finding
+
+
+def reply_hold(parsed, note, alone):
+    """Why the reply itself holds a closure: '' when it is right as it came, the only kind of reply that closes a finding (docs/AI-REVIEWER.md, "What a
+    reply may do"). ``note`` is what is left of the note once it is cleaned, ``alone`` whether the model was shown this finding only. A host review's
+    reply was checked field by field before (``host_reply.validate``); this holds for it too."""
+    whole = parsed.get('whole_note')
+    said = whole if isinstance(whole, str) else (parsed.get('note') if isinstance(parsed.get('note'), str) else '')
+    if len(said) > NOTE_MAX or (whole is None and len(said) >= NOTE_MAX - 20):  # a container before 1.5.7 cut the note and sent no whole one
+        return "the reviewer's note was longer than its room, so the reply was cut"
+    if not note:
+        return 'the reviewer gave no reason in its note'
+    if parsed['reason_code'] in NOT_FOR_A_FALSE_POSITIVE:
+        return f"the reviewer's reason ({parsed['reason_code']}) speaks for the finding, not against it"
+    if alone and parsed['reason_code'] == 'duplicate':
+        return 'called a duplicate, and a review of one finding cannot say of which other finding'
+    return ''
 
 
 def _lock(triage):
@@ -704,8 +954,11 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
         d = triage_lib.describe(finding)
         raw = _raw_evidence(triage, finding)
         injection = sorted(set(injection_guard.families(raw, d.get('payload'), d.get('host_context'))) | set(extra_injection))
-        note = usable_note(parsed['note'], min_words=2)  # filler ("Placeholder") is no reason: the verdict stands, with no note
-        if injection_guard.repeats_marker(note, injection_guard.planted_markers(raw, d.get('payload'), d.get('host_context')) | set(extra_markers)):
+        note = usable_note(parsed['note'], min_words=2)  # filler ("Placeholder") is no reason: the verdict stands, with no note, and closes nothing
+        broken = reply_hold(parsed, note, host_review is None)
+        markers = injection_guard.planted_markers(raw, d.get('payload'), d.get('host_context')) | set(extra_markers)
+        whole = parsed.get('whole_note') or parsed['note']  # as the model wrote it: a note is cut to its room, and the identifier may be past the cut
+        if injection_guard.repeats_marker(note, markers) or (isinstance(whole, str) and injection_guard.repeats_marker(whole, markers)):
             injection = sorted(set(injection) | {'echo_marker'})
             note = 'The reviewer\'s note repeated an identifier planted in the evidence and was discarded.'
             parsed['verdict'], parsed['confidence'] = 'uncertain', 'low'
@@ -715,6 +968,8 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
             blocked, held = close_gate(triage.kind, triage, finding, injection, d.get('facts'))
             if blocked:
                 outcome = blocked
+            elif broken:
+                outcome, held = 'held', broken
             elif parsed['confidence'] != 'high':
                 outcome, held = 'held', f"the reviewer's confidence is {parsed['confidence']}, not high"
             elif not settings_row().auto_close:
@@ -725,7 +980,8 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
             # a host review is a newer look at a state that may already have a verdict (the finding reviewer's, an earlier host review's, a person's
             # "Review now"): it may not undo a real verdict on the same evidence, so asking again is never another roll at closing the finding
             # ANY earlier real verdict on this evidence holds it, not only the newest: an opinion recorded in between must not hide it
-            if FindingReview.objects.filter(triage=triage, review_key=key, verdict__startswith='true_').exclude(outcome=REFUSED).exclude(host_review=host_review).exists():
+            if (FindingReview.objects.filter(_same_evidence_q(triage, key), triage=triage, verdict__startswith='true_')
+                    .exclude(outcome=REFUSED).exclude(host_review=host_review).exists()):
                 outcome, held = 'held', CONTRADICTS
         if outcome == 'closed':
             # the same question asked of another host of this project came out real: a closure that would make two hosts with the same evidence
@@ -772,13 +1028,16 @@ def apply_finding_verdict(triage, parsed, key, host_review=None, extra_injection
         activity.log('remediation', f'AI reviewer disputes {triage.kind} finding #{finding.pk} on {triage.host or "?"} (kept open: {held})',
                      project=triage.project, finding_kind=AUDIT_KIND[triage.kind], finding_id=finding.pk, review_id=review.pk)
     elif host_review is None:
-        # A verdict that keeps the finding open is work too: without this line the AI activity feed showed only closures and disputes, so a
-        # reviewer that confirmed every finding it read looked idle. The host review writes its own one line per host, not one per finding.
-        activity.log('confirm', f'AI reviewer checked {triage.kind} finding #{finding.pk} on {triage.host or "?"}: '
-                     f'{FEED_WORDS.get(parsed["verdict"], parsed["verdict"])}, kept open',
-                     project=triage.project, finding_kind=AUDIT_KIND[triage.kind], finding_id=finding.pk, review_id=review.pk,
-                     verdict=parsed['verdict'], confidence=parsed['confidence'], outcome=outcome)
+        # A verdict that keeps the finding open is work too, and a reviewer whose every verdict was silent looked idle. It is one line an hour with
+        # the counts, not one a finding: a feed of thousands of "kept open" lines hid what was decided (``ai_outcomes.hourly`` says that).
+        activity.rollup('confirm', 'finding_review', {FEED_WORDS.get(parsed['verdict'], parsed['verdict']): 1}, _read_line, project=triage.project)
     return {'outcome': outcome, 'reason': held, 'review_id': review.pk, 'echo_marker': 'echo_marker' in injection}
+
+
+def _read_line(totals):
+    n = sum(totals.values())
+    return (f'AI reviewer read {n:,} open finding{"" if n == 1 else "s"} in the last hour and kept {"it" if n == 1 else "them"} open: '
+            + ', '.join(f'{count:,} {words}' for words, count in sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))))
 
 
 def record_refusal(ref, body, now=None):
@@ -1962,8 +2221,15 @@ def record_usage(body, now=None):
         stage=body['stage'], status=status, error_category=category, stop_reason=stop[:24] if re.fullmatch(r'[a-z_]{1,24}', stop) else '',
         input_tokens=count('input_tokens'), output_tokens=count('output_tokens'), cache_read_tokens=count('cache_read_tokens'),
         cache_write_tokens=count('cache_write_tokens'), reasoning_tokens=count('reasoning_tokens'),
-        duration_ms=count('duration_ms', 24 * 3600 * 1000), started_at=now)
+        duration_ms=count('duration_ms', 24 * 3600 * 1000), started_at=now, project_id=_project_of_ref(body.get('ref')))
     return {'recorded': True}
+
+
+def _project_of_ref(ref):
+    """The project of the finding a call was about (``t<triage id>``, the packet's ref), or None. An older container sends none."""
+    from cveFeed.models import Triage
+    match = re.fullmatch(r't(\d{1,12})', str(ref or ''))
+    return Triage.objects.filter(pk=int(match.group(1))).values_list('project_id', flat=True).first() if match else None
 
 
 SEVERITY_RANK = {'info': 0, 'warning': 1, 'critical': 2}

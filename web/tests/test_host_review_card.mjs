@@ -112,14 +112,18 @@ test('every reason code the server can send has a sentence, and so do the held r
   const codes = [...block.matchAll(/'([a-z_]+)',/g)].map((m) => m[1]);
   assert.ok(codes.length >= 12, codes.join());
   codes.filter((c) => c !== 'other').forEach((c) => assert.ok(logic.reasonText(c).length > 10, `${c} has a sentence`));
-  const host = readFileSync(new URL('../cveFeed/host_review.py', import.meta.url), 'utf8');
+  const host = readFileSync(new URL('../cveFeed/host_reply.py', import.meta.url), 'utf8');
   const steps = [...host.match(/STEP_REASONS = \(([^)]*)\)/)[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
   steps.forEach((c) => assert.ok(logic.STEP_WHY[c], `${c} has a sentence`));
   const actions = readFileSync(new URL('../cveFeed/host_actions.py', import.meta.url), 'utf8');
   [...actions.matchAll(/^    '([a-z_]+)': \((?:AUTO|RECOMMEND),/gm)].map((m) => m[1]).forEach((a) => assert.ok(logic.STEP_TITLES[a], `${a} has a title`));
   const held = {'hard evidence: x': 'a check reproduced it', 'a person has worked this finding': 'a person is working on it', 'its evidence carries text aimed at AI agents (override)': "this host's text contains instructions",
     "the reviewer's confidence is low, not high": 'the AI was not sure enough', 'closing false positives is turned off in Settings': 'closing false positives is switched off in Settings',
-    'a critical scanner finding is closed by a person': 'a person closes critical scanner findings', 'contradicts the earlier verdict on this state': 'an earlier review called it real'};
+    'a critical scanner finding is closed by a person': 'a person closes critical scanner findings', 'contradicts the earlier verdict on this state': 'an earlier review called it real',
+    "the reviewer's note was longer than its room, so the reply was cut": "the AI's reason was cut off", 'the reviewer gave no reason in its note': 'the AI gave no reason',
+    "the reviewer's reason (remediated) speaks for the finding, not against it": "the AI's reason speaks for the finding",
+    'called a duplicate, and a review of one finding cannot say of which other finding': 'the AI did not name the finding it repeats'};
+  Object.keys(held).slice(-4).forEach((reason) => assert.ok(py.includes(reason.replace('remediated', "{parsed['reason_code']}")), `${reason} is what the server says`));
   Object.entries(held).forEach(([reason, phrase]) => assert.equal(logic.heldBecause({outcome: 'held', held_reason: reason}), phrase));
   assert.equal(logic.heldBecause({outcome: 'disputed', held_reason: ''}), 'a check reproduced it');
   assert.equal(logic.outcomeTag({summary: 'false_positive', outcome: 'held', held_reason: 'its evidence carries text aimed at AI agents (x)'}).text, "Held: this host's text contains instructions");

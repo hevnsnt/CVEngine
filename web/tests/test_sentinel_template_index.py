@@ -55,7 +55,10 @@ class TaskTargetTests(TestCase):
     def test_the_policy_follows_the_setting(self):
         ScanPolicy.objects.update(nuclei_all_templates=True)
         target = dispatch._nuclei_target('nuclei_deep', ['www.example.com'], {})
-        self.assertFalse(target['template_policy']['read_only'])
+        self.assertTrue(target['template_policy']['read_only'])  # the templates that write are held (cveFeed.held_templates)
+        self.assertFalse(dispatch._nuclei_target('nuclei_deep', ['www.example.com:22'], {})['template_policy']['read_only'])  # not on a web target: no http template goes there
+        with mock.patch.dict('os.environ', {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}):
+            self.assertFalse(dispatch._nuclei_target('nuclei_deep', ['www.example.com'], {})['template_policy']['read_only'])
         self.assertEqual(nuclei_scan.policy_flags()[0], False)
 
     def test_the_approved_revision_moves_with_the_policy_and_the_index(self):

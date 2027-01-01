@@ -494,6 +494,11 @@ class TriageTests(unittest.TestCase):
         self.assertNotIn('rt.test', str(brief))
         self.assertEqual(triage.library_brief({'source': 'tech', 'raw_version': '1.0'}), {})
 
+    def test_the_key_of_a_brief_never_changes(self):
+        """It is in the signature of every stored answer: another digest clears the verdict, the validation result and the heat a person set."""
+        brief = {'version_source': 'the file name', 'version_confidence': 0.4, 'script': '/js/jquery-1.12.4.min.js', 'note': 'n', 'copies_unresolved': True}
+        self.assertEqual(triage.library_key(brief), 'b62f4b2bf7fe0149')
+
 
 class ReviewProbeTests(NoCache, SimpleTestCase):
     """The review's probes (1.3.2): a copy that never loads, a commented-out copy, a document.write fallback, nomodule and attribute tricks."""

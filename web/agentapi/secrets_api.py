@@ -308,7 +308,7 @@ def _etag_matches(header, sha256):
 
 
 def rules_bundle_response(ctx, if_none_match=None):
-    """``GET sentinel/secret-rules/bundle``: the custom rules as YAML, for a Sentinel's own token only; 404 when there are none, 304 when
+    """``GET sentinel/secret-rules/bundle``: the built-in and the custom rules as YAML, for a Sentinel's own token only; 404 when there are none, 304 when
     ``If-None-Match`` names the current sha256."""
     from django.http import HttpResponse, HttpResponseNotModified
 

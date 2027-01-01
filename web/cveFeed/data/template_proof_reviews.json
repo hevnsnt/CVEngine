@@ -1,0 +1,663 @@
+{
+ "about": "What a review of the text of an installed template found (first round 2026-12-31, by an AI agent, not checked by a person yet), by its path: whether a hit shows the flaw itself, why, and with must a mark the stored response has to hold. scripts/refresh_template_proof.py pins each one to the exact text it was written for.",
+ "bank_about": "The checks written here (outside_templates.json), by template id: why a hit shows the flaw.",
+ "bank": {
+  "cve-2020-5902-bank": "The answer holds the content of a file the request named, read past the sign-in.",
+  "cve-2021-41773-bank": "The server climbed out of the folder and was stopped only at the root folder. A fixed release refuses the path with 400.",
+  "cve-2021-42013-bank": "The server climbed out of the folder and was stopped only at the root folder. A fixed release refuses the path with 400.",
+  "cve-2024-55591-bank": "A script of the management page is served to a made-up token. A fixed release asks for a sign-in.",
+  "cve-2025-64446-bank": "The inner handler answers a request with no sign-in. A fixed release refuses it with 403."
+ },
+ "pins_about": "The reviews of the second round (2026-12-31, by an AI agent, not checked by a person yet), by template id: the last 12 characters of the sha256 of the exact text that was read. The review counts only while the pinned release holds that text.",
+ "pins": {
+  "CVE-2010-1871": "593863c03b17", "CVE-2013-2251": "84ac0f18c03c", "CVE-2014-0780": "8daa69fab094", "CVE-2014-6287": "284a980ed6c6",
+  "CVE-2015-7450": "3accad6408cd", "CVE-2016-10033": "883418ca40ec", "CVE-2016-3088": "0f52763eb669", "CVE-2017-1000486": "ba8e96e22eb1",
+  "CVE-2017-12615": "2d2e21b9b9c3", "CVE-2017-12617": "d9573ec77be6", "CVE-2017-17562": "6b41f2fa5f10", "CVE-2017-9791": "9db8920ccc20",
+  "CVE-2018-1000861": "fdd96917d586", "CVE-2018-15961": "4c248b2b2c95", "CVE-2018-19410": "5b76ebbf5d7b", "CVE-2018-20062": "eabfb8536e00",
+  "CVE-2018-5430": "1c8f37af6959", "CVE-2018-7602": "ea9a8b9b5b70", "CVE-2019-11580": "586cc6783ab0", "CVE-2019-19006": "4630eddaddba",
+  "CVE-2019-3396": "a4929c3e07c1", "CVE-2019-3398": "3befad78c6fb", "CVE-2019-7192": "181b3f8cfcc9", "CVE-2019-7609": "c2f64dfaadc4",
+  "CVE-2019-9082": "15185836bcd6", "CVE-2020-10148": "9a5af487cd41", "CVE-2020-10199": "ddb5e7172a11", "CVE-2020-11978": "ca8e92062ea3",
+  "CVE-2020-14883": "67061940fe7f", "CVE-2020-25213": "fc5961f0666e", "CVE-2020-29583": "abd4d876dc91", "CVE-2020-3580": "39cd2498e405",
+  "CVE-2020-5902": "c99a3323077b", "CVE-2020-6207": "99db2b0cec96", "CVE-2020-7961": "c03991e185a3", "CVE-2020-8644": "79b77202c944",
+  "CVE-2020-8657": "f7ba65241b98", "CVE-2021-21973": "a0958f98fd28", "CVE-2021-21985": "bbe79dccf89d", "CVE-2021-22017": "4864e05431b8",
+  "CVE-2021-22054": "211a045a354b", "CVE-2021-22986": "2712ff4aee59", "CVE-2021-26084": "3aeb51dae453", "CVE-2021-28799": "f28023077554",
+  "CVE-2021-3129": "81d5b4f29c0e", "CVE-2021-32030": "0da713313b65", "CVE-2021-32648": "3a5dad3f385a", "CVE-2021-33044": "5c85290b1031",
+  "CVE-2021-33045": "02950ff1be0d", "CVE-2021-36260": "c8f1d6f7a4ff", "CVE-2021-37415": "ec03d5e5cfff", "CVE-2021-40438": "cf7f21f37391",
+  "CVE-2021-40539": "8dca0b9f5a18", "CVE-2021-41773": "c46e33350d7c", "CVE-2021-42013": "05184af3feb0", "CVE-2021-42258": "c0b00a38d92c",
+  "CVE-2021-43798": "f587d5ea244f", "CVE-2021-44529": "eaf9ff0477fd", "CVE-2022-1388": "33797dc3a681", "CVE-2022-21587": "91fec9a07c75",
+  "CVE-2022-23131": "d7fd1fcc144d", "CVE-2022-26138": "9635eb1fdd85", "CVE-2022-26352": "9d3ca833dee0", "CVE-2022-29464": "0163df9c9eb4",
+  "CVE-2022-33891": "67cb5932ea98", "CVE-2022-36537": "39f9bb1dac4b", "CVE-2022-37042": "896b44bbb54d", "CVE-2022-40684": "0bd07cc549cf",
+  "CVE-2023-20198": "6b8f89342c7a", "CVE-2023-22515": "dba819612520", "CVE-2023-22518": "318b0ea5a8e7", "CVE-2023-22527": "bbdcae506b4b",
+  "CVE-2023-22952": "f961aafb2f74", "CVE-2023-26360": "bde117c620fb", "CVE-2023-27351": "40060351eb68", "CVE-2023-27524": "272f5282b18e",
+  "CVE-2023-28432": "9a9c6e4128eb", "CVE-2023-29357": "f2ab2550726b", "CVE-2023-32315": "64a2ebea7c10", "CVE-2023-34192": "b8a17567b7e9",
+  "CVE-2023-34362": "99fca8fca5d7", "CVE-2023-37580": "9892324632ef", "CVE-2023-41266": "dd6147705d48", "CVE-2023-42793": "f02926991007",
+  "CVE-2023-46747": "896e52964b8d", "CVE-2023-47246": "f07c1ae1f7a6", "CVE-2023-4966": "93fc0f084a4c", "CVE-2024-0012": "3eeeac2f89e0",
+  "CVE-2024-11680": "139b422bb9e6", "CVE-2024-1212": "afe6cf20ff72", "CVE-2024-20439": "e267daae8a8b", "CVE-2024-20767": "3ba8afc3ba3a",
+  "CVE-2024-24919": "c4dedd9bfd6f", "CVE-2024-28987": "957a08594d9b", "CVE-2024-29059": "5613de4476ed", "CVE-2024-32113": "35b75835f6be",
+  "CVE-2024-3272": "faa9e2cc5e50", "CVE-2024-38856": "511c88748ea6", "CVE-2024-4040": "503cc5d3a56f", "CVE-2024-4358": "0d870b9c52df",
+  "CVE-2024-45195": "b22ed4d3beff", "CVE-2024-48248": "96820c2d6a79", "CVE-2024-51567": "fba03bd053c9", "CVE-2024-55550": "373f5ae13329",
+  "CVE-2024-55591": "5bc4b0dbe8d5", "CVE-2024-56145": "41cec6ab34bd", "CVE-2024-6670": "c0a8faf5c6b9", "CVE-2024-7399": "741161d50695",
+  "CVE-2024-7593": "4e4f07afa94f", "CVE-2025-12480": "b3d6b92c9169", "CVE-2025-14611": "927e896e7b24", "CVE-2025-25257": "36697e27cdc2",
+  "CVE-2025-30406": "3bb9faf98177", "CVE-2025-31161": "daa3f307252e", "CVE-2025-32432": "9f1a46023f62", "CVE-2025-4427": "420959bef6c8",
+  "CVE-2025-4632": "9dee46044e84", "CVE-2025-48927": "32005030b434", "CVE-2025-55182": "606efb14e848", "CVE-2025-58360": "82b957a59709",
+  "CVE-2025-61757": "729c64a884a3", "CVE-2026-48907": "361f2026edcc", "CVE-2026-48939": "56f42ebec598", "CVE-2026-49869": "b43a13626eca",
+  "CVE-2026-5430": "a1fd983f3770", "CVE-2026-56290": "e6fa1a794c0b", "CVE-2026-56291": "99f4dbeae673", "CVE-2026-59822": "ec3507e40684",
+  "CVE-2026-76460": "048d15b4bd4e", "CVE-2026-82329": "c02011d353b5", "CVE-2025-62593": "bf7f39c2231f", "CVE-2025-68645": "72be8c4333d1",
+  "CVE-2026-102895": "f37784878589", "CVE-2026-105133": "62c1ea339c72", "CVE-2026-129243": "da799bf22389", "CVE-2020-11652": "51f108c49889",
+  "CVE-2023-45249": "1649d2d8856b", "CVE-2024-23897": "0b1619cbf231", "CVE-2026-39987": "d81a446a2c01", "CVE-2015-3306": "6bddd015cae6",
+  "CVE-2017-3881": "3faea143c60f", "CVE-2020-1938": "33d0eea1f0e2", "CVE-2022-24706": "970e88db85ab"
+ },
+ "reviews": {
+  "http/cves/2025/CVE-2025-62593.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2025/CVE-2025-68645.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2026/CVE-2026-102895.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2026/CVE-2026-105133.yaml": {"proof": true, "why": "The server refused the plain request and answered the same one past the sign-in."},
+  "http/cves/2026/CVE-2026-129243.yaml": {"proof": true, "why": "The server refused the plain request and answered the same one past the sign-in."},
+  "javascript/cves/2020/CVE-2020-11652.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "javascript/cves/2023/CVE-2023-45249.yaml": {"proof": true, "why": "The server let in the built-in account this CVE is about."},
+  "javascript/cves/2024/CVE-2024-23897.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "javascript/cves/2026/CVE-2026-39987.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "network/cves/2015/CVE-2015-3306.yaml": {"proof": true, "why": "The server copied a file with no sign-in."},
+  "network/cves/2017/CVE-2017-3881.yaml": {"proof": true, "why": "The device ran a command with no sign-in."},
+  "network/cves/2020/CVE-2020-1938.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "network/cves/2022/CVE-2022-24706.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2010/CVE-2010-1871.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2013/CVE-2013-2251.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2014/CVE-2014-0780.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2014/CVE-2014-6287.yaml": {"proof": true, "why": "The server ran the script in the search text and set the cookie it names."},
+  "http/cves/2015/CVE-2015-7450.yaml": {"proof": false, "why": "The callback shows only that the server unpacks an object it was sent, and a release with the fixed library does that too."},
+  "http/cves/2016/CVE-2016-10033.yaml": {"proof": false, "why": "It only shows that the password page took a request. Nothing of the command comes back."},
+  "http/cves/2016/CVE-2016-3088.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2017/CVE-2017-1000486.yaml": {"proof": true, "why": "The server worked out the expression in the request and set the header it names."},
+  "http/cves/2017/CVE-2017-12615.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2017/CVE-2017-12617.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2017/CVE-2017-17562.yaml": {"proof": true, "why": "The answer holds the help text of the system loader, which the request switched on."},
+  "http/cves/2017/CVE-2017-9791.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2018/CVE-2018-1000861.yaml": {"proof": true, "why": "The server ran the build script in the request and names the package it asks for."},
+  "http/cves/2018/CVE-2018-15961.yaml": {"proof": true, "why": "The uploaded page ran and answered."},
+  "http/cves/2018/CVE-2018-19410.yaml": {"proof": true, "why": "The server added the user the request asked for, with no sign-in."},
+  "http/cves/2018/CVE-2018-20062.yaml": {"proof": true, "why": "The server ran the function the request named."},
+  "http/cves/2018/CVE-2018-5430.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2018/CVE-2018-7602.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2019/CVE-2019-11580.yaml": {"proof": true, "why": "The uploaded plugin ran and answered."},
+  "http/cves/2019/CVE-2019-19006.yaml": {"proof": true, "why": "The server opened the administration page for a password that is not one."},
+  "http/cves/2019/CVE-2019-3396.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2019/CVE-2019-3398.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2019/CVE-2019-7192.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2019/CVE-2019-7609.yaml": {"proof": false, "why": "It only runs a harmless query, which a fixed release answers the same way."},
+  "http/cves/2019/CVE-2019-9082.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2020/CVE-2020-10148.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2020/CVE-2020-10199.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2020/CVE-2020-11978.yaml": {"proof": false, "why": "It only shows that the API starts a job with no sign-in. A release whose example job is fixed answers the same."},
+  "http/cves/2020/CVE-2020-14883.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2020/CVE-2020-25213.yaml": {"proof": true, "why": "The server took the uploaded file with no sign-in."},
+  "http/cves/2020/CVE-2020-29583.yaml": {"proof": true, "why": "The server let in the built-in account this CVE is about."},
+  "http/cves/2020/CVE-2020-3580.yaml": {"proof": true, "why": "The page gives the script in the request back as it was sent, so a browser runs it."},
+  "http/cves/2020/CVE-2020-5902.yaml": {"proof": true, "why": "The answer holds a file or a page that only the path past the sign-in gives."},
+  "http/cves/2020/CVE-2020-6207.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2020/CVE-2020-7961.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2020/CVE-2020-8644.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2020/CVE-2020-8657.yaml": {"proof": true, "why": "The server added the user the request asked for, with no sign-in."},
+  "http/cves/2021/CVE-2021-21973.yaml": {"proof": true, "why": "The server fetched the address in the request and shows what it got."},
+  "http/cves/2021/CVE-2021-21985.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2021/CVE-2021-22017.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2021/CVE-2021-22054.yaml": {"proof": true, "why": "The server fetched the address in the request and shows what it got."},
+  "http/cves/2021/CVE-2021-22986.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2021/CVE-2021-26084.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2021/CVE-2021-28799.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2021/CVE-2021-3129.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2021/CVE-2021-32030.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2021/CVE-2021-32648.yaml": {"proof": true, "why": "The server let in the administrator with the password the request had set."},
+  "http/cves/2021/CVE-2021-33044.yaml": {"proof": true, "why": "The server opened a session for a sign-in with no valid password."},
+  "http/cves/2021/CVE-2021-33045.yaml": {"proof": true, "why": "The server opened a session for a sign-in with no valid password."},
+  "http/cves/2021/CVE-2021-36260.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2021/CVE-2021-37415.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2021/CVE-2021-40438.yaml": {"proof": true, "why": "The server fetched the address in the request and shows what it got."},
+  "http/cves/2021/CVE-2021-40539.yaml": {"proof": true, "why": "The uploaded page ran and answered."},
+  "http/cves/2021/CVE-2021-41773.yaml": {"proof": true, "why": "The answer holds a system file or the output of a command that was sent."},
+  "http/cves/2021/CVE-2021-42013.yaml": {"proof": true, "why": "The answer holds a system file or the output of a command that was sent."},
+  "http/cves/2021/CVE-2021-42258.yaml": {"proof": true, "why": "The database reports the error in the text the request put into its query."},
+  "http/cves/2021/CVE-2021-43798.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2021/CVE-2021-44529.yaml": {"proof": true, "why": "The server ran the function the request named."},
+  "http/cves/2022/CVE-2022-1388.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2022/CVE-2022-21587.yaml": {"proof": true, "why": "The uploaded page ran and answered."},
+  "http/cves/2022/CVE-2022-23131.yaml": {"proof": true, "why": "The server accepted a session nobody signed."},
+  "http/cves/2022/CVE-2022-26138.yaml": {"proof": true, "why": "The server let in the built-in account this CVE is about."},
+  "http/cves/2022/CVE-2022-26352.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2022/CVE-2022-29464.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2022/CVE-2022-33891.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2022/CVE-2022-36537.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2022/CVE-2022-37042.yaml": {"proof": true, "why": "The uploaded page ran and answered."},
+  "http/cves/2022/CVE-2022-40684.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2023/CVE-2023-20198.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2023/CVE-2023-22515.yaml": {"proof": true, "why": "The server added the user the request asked for, with no sign-in."},
+  "http/cves/2023/CVE-2023-22518.yaml": {"proof": true, "why": "The server started a restore from the uploaded file with no sign-in."},
+  "http/cves/2023/CVE-2023-22527.yaml": {"proof": true, "why": "The server worked out the expression in the request and set the header it names."},
+  "http/cves/2023/CVE-2023-22952.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2023/CVE-2023-26360.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2023/CVE-2023-27351.yaml": {"proof": true, "why": "The server added the user the request asked for, with no sign-in."},
+  "http/cves/2023/CVE-2023-27524.yaml": {"proof": true, "why": "The server accepted a session signed with the published key."},
+  "http/cves/2023/CVE-2023-28432.yaml": {"proof": true, "why": "The answer holds the settings of the server, with its root account."},
+  "http/cves/2023/CVE-2023-29357.yaml": {"proof": true, "why": "The server accepted a token nobody signed."},
+  "http/cves/2023/CVE-2023-32315.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2023/CVE-2023-34192.yaml": {"proof": true, "why": "The page gives the script in the request back as it was sent, so a browser runs it."},
+  "http/cves/2023/CVE-2023-34362.yaml": {"proof": true, "why": "The server gave an access token for a session the request wrote into its database."},
+  "http/cves/2023/CVE-2023-37580.yaml": {"proof": true, "why": "The page gives the script in the request back as it was sent, so a browser runs it."},
+  "http/cves/2023/CVE-2023-41266.yaml": {"proof": true, "why": "The internal service answered a request that has to be signed in to reach it."},
+  "http/cves/2023/CVE-2023-42793.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2023/CVE-2023-46747.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2023/CVE-2023-47246.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2023/CVE-2023-4966.yaml": {"proof": true, "why": "The answer holds memory of the server behind its own text."},
+  "http/cves/2024/CVE-2024-0012.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2024/CVE-2024-11680.yaml": {"proof": true, "why": "The page shows the title the request set with no sign-in."},
+  "http/cves/2024/CVE-2024-1212.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2024/CVE-2024-20439.yaml": {"proof": true, "why": "The server let in the built-in account this CVE is about."},
+  "http/cves/2024/CVE-2024-20767.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2024/CVE-2024-24919.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2024/CVE-2024-28987.yaml": {"proof": true, "why": "The server let in the built-in account this CVE is about."},
+  "http/cves/2024/CVE-2024-29059.yaml": {"proof": true, "why": "The server unpacked the object in the request and set the header it names."},
+  "http/cves/2024/CVE-2024-32113.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2024/CVE-2024-3272.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2024/CVE-2024-38856.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2024/CVE-2024-4040.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2024/CVE-2024-4358.yaml": {"proof": true, "why": "The server added the user the request asked for, with no sign-in."},
+  "http/cves/2024/CVE-2024-45195.yaml": {"proof": true, "why": "The server wrote the export the request asked for and gave it back."},
+  "http/cves/2024/CVE-2024-48248.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2024/CVE-2024-51567.yaml": {"proof": true, "why": "The answer holds the output of a command that was sent."},
+  "http/cves/2024/CVE-2024-55550.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2024/CVE-2024-55591.yaml": {"proof": true, "why": "A script of the management page is served to a made-up token. A fixed release asks for a sign-in."},
+  "http/cves/2024/CVE-2024-56145.yaml": {"proof": true, "why": "The server used the folder the request named and reports its error."},
+  "http/cves/2024/CVE-2024-6670.yaml": {"proof": true, "why": "The server let in the administrator with the password the request had set."},
+  "http/cves/2024/CVE-2024-7399.yaml": {"proof": true, "why": "The uploaded page ran and answered."},
+  "http/cves/2024/CVE-2024-7593.yaml": {"proof": true, "why": "The server added the user the request asked for, with no sign-in."},
+  "http/cves/2025/CVE-2025-12480.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2025/CVE-2025-14611.yaml": {"proof": true, "why": "The answer holds a file of the server that the request named."},
+  "http/cves/2025/CVE-2025-25257.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2025/CVE-2025-30406.yaml": {"proof": true, "why": "The server unpacked the object in the request and set the header it names."},
+  "http/cves/2025/CVE-2025-31161.yaml": {"proof": true, "why": "The answer holds what only a signed-in user may see, and the check did not sign in."},
+  "http/cves/2025/CVE-2025-32432.yaml": {"proof": true, "why": "The server ran the function the request named."},
+  "http/cves/2025/CVE-2025-4427.yaml": {"proof": true, "why": "The answer names the process the request started."},
+  "http/cves/2025/CVE-2025-4632.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2025/CVE-2025-48927.yaml": {"proof": true, "why": "The server gave out a dump of its memory with no sign-in."},
+  "http/cves/2025/CVE-2025-55182.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2025/CVE-2025-58360.yaml": {"proof": true, "why": "The server tried to open the file the request named and reports it."},
+  "http/cves/2025/CVE-2025-61757.yaml": {"proof": true, "why": "The server refused the plain request and answered the same one past the sign-in."},
+  "http/cves/2026/CVE-2026-48907.yaml": {"proof": true, "why": "The answer holds a number the server worked out from the request."},
+  "http/cves/2026/CVE-2026-48939.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2026/CVE-2026-49869.yaml": {"proof": true, "why": "The server refused the plain request and answered the same one past the sign-in."},
+  "http/cves/2026/CVE-2026-5430.yaml": {"proof": true, "why": "The server accepted a token nobody signed."},
+  "http/cves/2026/CVE-2026-56290.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2026/CVE-2026-56291.yaml": {"proof": true, "why": "The file the check uploaded was read back from the server."},
+  "http/cves/2026/CVE-2026-59822.yaml": {"proof": true, "why": "The server refused the plain request and answered the same one past the sign-in."},
+  "http/cves/2026/CVE-2026-76460.yaml": {"proof": true, "why": "The server refused the plain request and answered the same one past the sign-in."},
+  "http/cves/2026/CVE-2026-82329.yaml": {"proof": true, "why": "The server accepted a token nobody signed."},
+  "http/cves/2010/CVE-2010-0738.yaml": {
+   "proof": false,
+   "why": "It compares status codes only, and a server in front can answer HEAD by itself."
+  },
+  "http/cves/2010/CVE-2010-1428.yaml": {
+   "proof": false,
+   "why": "It shows a console with no sign-in, which is a setting, not the bypass of the sign-in this CVE is about."
+  },
+  "http/cves/2010/CVE-2010-2861.yaml": {
+   "proof": true,
+   "why": "The answer is the password file of ColdFusion, read through a path that climbs out of the folder."
+  },
+  "http/cves/2015/CVE-2015-1635.yaml": {
+   "proof": true,
+   "why": "An unpatched Windows accepts the oversized range and answers 416. The update refuses the header with 400."
+  },
+  "http/cves/2016/CVE-2016-2388.yaml": {
+   "proof": false,
+   "why": "It shows that a test page is there, not the user data this CVE is about."
+  },
+  "http/cves/2016/CVE-2016-3976.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2017/CVE-2017-12637.yaml": {
+   "proof": true,
+   "why": "The answer lists the inner folders of the application, reached through a query that climbs one level up."
+  },
+  "http/cves/2017/CVE-2017-15944.yaml": {
+   "proof": true,
+   "why": "A request with no sign-in reaches a page of the management interface and the page reports success."
+  },
+  "http/cves/2017/CVE-2017-18362.yaml": {
+   "proof": false,
+   "why": "It shows that the web service page is there, not that it runs a database command."
+  },
+  "http/cves/2017/CVE-2017-5521.yaml": {
+   "proof": true,
+   "why": "The page prints the administrator name and password to a request with a made-up id."
+  },
+  "http/cves/2017/CVE-2017-5689.yaml": {
+   "proof": true,
+   "why": "A page behind the sign-in is served to an administrator name with no password."
+  },
+  "http/cves/2017/CVE-2017-7269.yaml": {
+   "proof": false,
+   "why": "It shows IIS 6.0 with WebDAV on, not whether the update is missing."
+  },
+  "http/cves/2017/CVE-2017-7921.yaml": {
+   "proof": true,
+   "why": "The device data is served to a request with a made-up auth value. A fixed release asks for a sign-in."
+  },
+  "http/cves/2018/CVE-2018-0296.yaml": {
+   "proof": true,
+   "why": "The list of session files is served through a path that climbs out of the public folder."
+  },
+  "http/cves/2018/CVE-2018-11138.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2018/CVE-2018-13379.yaml": {
+   "proof": false,
+   "why": "Its only mark is the first line of a language file, which a fixed release also sends."
+  },
+  "http/cves/2018/CVE-2018-14667.yaml": {
+   "proof": true,
+   "why": "The error names a value that was only inside the packed expression, so the server unpacked and evaluated it."
+  },
+  "http/cves/2018/CVE-2018-18809.yaml": {
+   "proof": true,
+   "why": "The answer is a settings file of the server with its database driver, read through a path that climbs out of the folder."
+  },
+  "http/cves/2018/CVE-2018-8581.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2019/CVE-2019-1003030.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2019/CVE-2019-11043.yaml": {
+   "proof": false,
+   "why": "It compares the PHP version in a header."
+  },
+  "http/cves/2019/CVE-2019-11581.yaml": {
+   "proof": false,
+   "why": "It reads a public form and the version in the page footer."
+  },
+  "http/cves/2019/CVE-2019-1653.yaml": {
+   "proof": true,
+   "why": "The router hands its whole configuration to a request with no sign-in.",
+   "must": "####sysconfig####"
+  },
+  "http/cves/2019/CVE-2019-19781.yaml": {
+   "proof": true,
+   "why": "The answer is a configuration file behind the sign-in, read through a path that climbs out of the public folder."
+  },
+  "http/cves/2019/CVE-2019-4716.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2020/CVE-2020-0618.yaml": {
+   "proof": false,
+   "why": "It shows that a report page is there. An updated server has the same page."
+  },
+  "http/cves/2020/CVE-2020-13927.yaml": {
+   "proof": true,
+   "why": "The API lists its runs to a request with no sign-in, which is the flaw. An upgrade alone keeps an old setting."
+  },
+  "http/cves/2020/CVE-2020-25078.yaml": {
+   "proof": true,
+   "why": "The camera prints the administrator name and password to a request with no sign-in."
+  },
+  "http/cves/2020/CVE-2020-2551.yaml": {
+   "proof": false,
+   "why": "It reads the version on the sign-in page. The patch does not change that version."
+  },
+  "http/cves/2020/CVE-2020-3452.yaml": {
+   "proof": true,
+   "why": "The answer is a source file of the VPN portal, read through a parameter that climbs out of the folder."
+  },
+  "http/cves/2020/CVE-2020-3952.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2020/CVE-2020-4427.yaml": {
+   "proof": false,
+   "why": "It reads a redirect that the product also sends when it is not affected."
+  },
+  "http/cves/2021/CVE-2021-20021.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2021/CVE-2021-20090.yaml": {
+   "proof": true,
+   "why": "A page behind the sign-in is served through a path that starts in the public image folder."
+  },
+  "http/cves/2021/CVE-2021-21972.yaml": {
+   "proof": true,
+   "why": "A plugin service that must ask for a sign-in answers a request with none. The fix refuses it."
+  },
+  "http/cves/2021/CVE-2021-22205.yaml": {
+   "proof": false,
+   "why": "It reads the name of a style file that belongs to a range of releases."
+  },
+  "http/cves/2021/CVE-2021-22893.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2021/CVE-2021-26085.yaml": {
+   "proof": true,
+   "why": "The answer is the application descriptor of Confluence, a file the server must never send."
+  },
+  "http/cves/2021/CVE-2021-26086.yaml": {
+   "proof": true,
+   "why": "The answer is the application descriptor of Jira, a file the server must never send."
+  },
+  "http/cves/2021/CVE-2021-34473.yaml": {
+   "proof": true,
+   "why": "The answer comes from the Exchange back end, reached past the sign-in through a confused address."
+  },
+  "http/cves/2021/CVE-2021-35464.yaml": {
+   "proof": false,
+   "why": "It shows that a page is there. A release with the flaw fixed can still have the page."
+  },
+  "http/cves/2021/CVE-2021-35587.yaml": {
+   "proof": false,
+   "why": "It reads a public page that names the product."
+  },
+  "http/cves/2021/CVE-2021-39226.yaml": {
+   "proof": true,
+   "why": "The server returns a stored snapshot for the literal text \":key\", which is the flaw itself."
+  },
+  "http/cves/2021/CVE-2021-44077.yaml": {
+   "proof": true,
+   "why": "A form behind the sign-in is served to a request with none. The fix refuses it."
+  },
+  "http/cves/2022/CVE-2022-22954.yaml": {
+   "proof": true,
+   "why": "The error page holds the content of the hosts file the sent expression read.",
+   "must": "127\\.0\\.0\\.1\\s+\\S*localhost"
+  },
+  "http/cves/2022/CVE-2022-24682.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2022/CVE-2022-24990.yaml": {
+   "proof": true,
+   "why": "The answer holds the password hash of the administrator.",
+   "must": "PWD:\\s*\\$"
+  },
+  "http/cves/2022/CVE-2022-26143.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2022/CVE-2022-27593.yaml": {
+   "proof": false,
+   "why": "Its mark is a script the product also serves by itself."
+  },
+  "http/cves/2022/CVE-2022-27924.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2022/CVE-2022-27925.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2022/CVE-2022-27926.yaml": {
+   "proof": true,
+   "why": "The page repeats the sent script tag without escaping it."
+  },
+  "http/cves/2022/CVE-2022-41352.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2023/CVE-2023-23752.yaml": {
+   "proof": true,
+   "why": "The configuration is served by the API to a request with no sign-in. A fixed release refuses it."
+  },
+  "http/cves/2023/CVE-2023-34048.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2023/CVE-2023-35078.yaml": {
+   "proof": true,
+   "why": "The list of administrators is served to a request with no sign-in."
+  },
+  "http/cves/2023/CVE-2023-35082.yaml": {
+   "proof": true,
+   "why": "The list of administrators is served to a request with no sign-in."
+  },
+  "http/cves/2023/CVE-2023-40044.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2023/CVE-2023-46805.yaml": {
+   "proof": true,
+   "why": "Data behind the sign-in is served through a path that starts at a public address of the API."
+  },
+  "http/cves/2023/CVE-2023-49103.yaml": {
+   "proof": true,
+   "why": "The page that prints the environment of the server answers, which is the flaw itself."
+  },
+  "http/cves/2024/CVE-2024-1708.yaml": {
+   "proof": false,
+   "why": "It compares the version in a header."
+  },
+  "http/cves/2024/CVE-2024-20353.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2024/CVE-2024-21410.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2024/CVE-2024-27198.yaml": {
+   "proof": true,
+   "why": "Data behind the sign-in is served to a request with none, through a made-up page address."
+  },
+  "http/cves/2024/CVE-2024-27199.yaml": {
+   "proof": true,
+   "why": "A page behind the sign-in is served through a path that starts in a public folder."
+  },
+  "http/cves/2024/CVE-2024-27443.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2024/CVE-2024-28986.yaml": {
+   "proof": false,
+   "why": "It compares the build in the address of a page file."
+  },
+  "http/cves/2024/CVE-2024-38475.yaml": {
+   "proof": true,
+   "why": "The answer is the session store or the log of the appliance, read through a rewritten address."
+  },
+  "http/cves/2024/CVE-2024-40711.yaml": {
+   "proof": false,
+   "why": "It shows that the public server information is there."
+  },
+  "http/cves/2024/CVE-2024-41713.yaml": {
+   "proof": true,
+   "why": "The list of inner services is served through a path that starts at a public address."
+  },
+  "http/cves/2024/CVE-2024-42009.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2024/CVE-2024-5217.yaml": {
+   "proof": true,
+   "why": "The page prints a line of the database settings file the sent expression read."
+  },
+  "http/cves/2024/CVE-2024-57726.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2024/CVE-2024-57727.yaml": {
+   "proof": true,
+   "why": "The answer is the server settings file with its password hash, read through a path that climbs out of the folder."
+  },
+  "http/cves/2024/CVE-2024-57728.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2024/CVE-2024-5910.yaml": {
+   "proof": true,
+   "why": "The page reports that it reset the administrator password for a request with no sign-in."
+  },
+  "http/cves/2024/CVE-2024-8963.yaml": {
+   "proof": true,
+   "why": "The user administration page is served to a request with no sign-in, through a confused address."
+  },
+  "http/cves/2025/CVE-2025-0108.yaml": {
+   "proof": true,
+   "why": "A page of the management interface is served to a request with no sign-in, through a confused address."
+  },
+  "http/cves/2025/CVE-2025-0282.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2025/CVE-2025-11371.yaml": {
+   "proof": true,
+   "why": "The answer is the settings file of the application with its key, read through a path that climbs out of the folder."
+  },
+  "http/cves/2025/CVE-2025-22457.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2025/CVE-2025-26399.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2025/CVE-2025-27915.yaml": {
+   "proof": false,
+   "why": "It compares the version in a script file."
+  },
+  "http/cves/2025/CVE-2025-31125.yaml": {
+   "proof": true,
+   "why": "The answer holds the start of a system file outside the project, in base64.",
+   "must": "base64,(?:cm9vdDp|OyBmb3IgMTYt)"
+  },
+  "http/cves/2025/CVE-2025-34026.yaml": {
+   "proof": true,
+   "why": "The management service answers a request with no sign-in, once the header that marks it as outside is dropped."
+  },
+  "http/cves/2025/CVE-2025-40536.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2025/CVE-2025-68461.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2025/CVE-2025-68613.yaml": {
+   "proof": false,
+   "why": "One way to match is the version alone."
+  },
+  "http/cves/2025/CVE-2025-8110.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-102764.yaml": {
+   "proof": false,
+   "why": "It compares the version in a public file."
+  },
+  "http/cves/2026/CVE-2026-104286.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-109619.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-119977.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-1281.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-1340.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-18577.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-20045.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-20131.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-20963.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-21589.yaml": {
+   "proof": true,
+   "why": "The answer is the application descriptor, a file the server must never send."
+  },
+  "http/cves/2026/CVE-2026-28318.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-32201.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-33017.yaml": {
+   "proof": false,
+   "why": "One way to match is the version alone."
+  },
+  "http/cves/2026/CVE-2026-42897.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-50522.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-55255.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-56164.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-59310.yaml": {
+   "proof": false,
+   "why": "It compares the version and the build."
+  },
+  "http/cves/2026/CVE-2026-61500.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-86218.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-90436.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "http/cves/2026/CVE-2026-93616.yaml": {
+   "proof": true,
+   "why": "The server accepts a character in the target version that the fix refuses by name."
+  },
+  "http/cves/2026/CVE-2026-97229.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "javascript/cves/2021/CVE-2021-27877.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "javascript/cves/2021/CVE-2021-35211.yaml": {
+   "proof": false,
+   "why": "It compares a version or a build that a page, a file or a header states."
+  },
+  "network/cves/2025/CVE-2025-14847.yaml": {
+   "proof": false,
+   "why": "It compares the version in the build information."
+  }
+ }
+}

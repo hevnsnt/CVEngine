@@ -271,10 +271,10 @@ class TopUpBatchTests(Base):
         self.assertEqual(many.call_count, 1)
         one.assert_not_called()
 
-    def test_the_refresh_batches_the_stalest_hosts_too(self):
+    def test_the_due_hosts_are_batched_too(self):
         self.hosts(self.a1, 6)
         with mock.patch('agentapi.sentinel_broker.project_slots', return_value=3), mock.patch('agentapi.sentinel_broker.total_slots', return_value=3):
-            result, many, one = self.sweep(32, coverage_topup.refresh_for_sentinels)
+            result, many, one = self.sweep(32, coverage_topup.assess_due)
         self.assertEqual(result['refreshed'], 6)
         self.assertEqual(many.call_count, 1)
         one.assert_not_called()

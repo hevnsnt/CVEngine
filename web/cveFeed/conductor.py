@@ -4,7 +4,7 @@ Scans used to start only when someone asked or when a daily/weekly sweep ran, so
 thousand hosts to look after. Every minute this keeps the discovery pipeline fed: it counts the scans that are running or queued and,
 below the wanted depth (Settings, configMaxxing, else ``CVENGINE_WORK_DEPTH``, default 3; 0 turns the conductor off), starts discovery of the targets that have gone
 longest without one. Never scanned first, then the stalest, at most one per project per round so no project starves the rest, and
-never a project whose bug bounty engagement has not confirmed automated testing, never a target scanned within ``CVENGINE_WORK_MIN_GAP_HOURS`` (default 2), one that already has a scan queued or running, one an
+never a project whose bug bounty engagement has not confirmed automated testing, never a target scanned within ``CVENGINE_WORK_MIN_GAP_HOURS`` (default 24 and never less), one that already has a scan queued or running, one an
 organization excluded, or anything while scanning is paused (including the pause an update holds).
 
 Everything else that keeps the instance busy (validation of fire and smoke matches, re-tests of changed hosts, the paced full port scan
@@ -18,7 +18,7 @@ from datetime import timedelta
 logger = logging.getLogger(__name__)
 
 DEFAULT_DEPTH = 3
-DEFAULT_MIN_GAP_HOURS = 2
+DEFAULT_MIN_GAP_HOURS = 24  # never less, whatever is saved: a target is scanned at most once a day on its own
 ROUND_KEY = 'cvengine:conductor:last'
 
 
@@ -44,9 +44,9 @@ def wanted_depth():
 
 def min_gap():
     """The least time between two conductor scans of one target: what an App Admin saved on Settings, configMaxxing, else
-    CVENGINE_WORK_MIN_GAP_HOURS, else 2 hours (``cveFeed.tunables``)."""
+    CVENGINE_WORK_MIN_GAP_HOURS, else 24 hours, and never less than 24 (``cveFeed.tunables``)."""
     from cveFeed import tunables
-    return timedelta(hours=tunables.value('work_min_gap_hours', DEFAULT_MIN_GAP_HOURS))
+    return timedelta(hours=max(24, tunables.value('work_min_gap_hours', DEFAULT_MIN_GAP_HOURS)))
 
 
 def active_scans():

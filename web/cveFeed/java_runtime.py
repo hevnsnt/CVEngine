@@ -53,6 +53,8 @@ from django.utils import timezone
 
 from cvengine_scanner import java
 
+from cveFeed import safe_tools, whole_text
+
 logger = logging.getLogger(__name__)
 
 KIND = 'java_runtime'  # the Sentinel task kind
@@ -267,8 +269,7 @@ def passive_readings(sub, ports=None, probe_rows=None):
             got = java.from_nmap_port(port.service_name, port.product, port.version, port=port.number)
             if got:
                 out.append((f'jdwp:{port.number}', got))
-        scripts = ((port.extra or {}).get('scripts') or {}) if isinstance(port.extra, dict) else {}
-        text = str(scripts.get('http-headers') or '')[:8000] if isinstance(scripts, dict) else ''
+        text = whole_text.port_scripts(port).get('http-headers') or ''
         headers = {name.lower(): value for name, value in _HEADER_LINE.findall(text)}
         for got in java.from_headers(headers, url=f'port {port.number}'):
             got['port'] = port.number
@@ -440,7 +441,7 @@ def plan(project_id, subdomains, unattended=False):
             if not is_scannable_ip(ip.address, project=project_id) or gate.refusal(project_id, ip.address, unattended=unattended, derived=True):
                 continue
             for p in open_services(ip):
-                kind = jdwp_kind(p)
+                kind = '' if safe_tools.syn_only(p.number) else jdwp_kind(p)
                 if kind:
                     endpoints.append((ip.address, p.number, kind))
         if not (bases or endpoints):

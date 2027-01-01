@@ -212,6 +212,7 @@ def build_census(now=None):
 
         def check_page(page):  # its own scope: what a page read (evidence, addresses, ports) is let go of when it returns, before the next page is read
             ev = cc.load([(s, [], project.pk) for s in page])
+            ev.explain = False  # the census reads the states only, not why a due check waits
             for sub in page:
                 h = ev.facts[sub.id]
                 h.excluded = exclusions.normalize(h.name) in banned
@@ -219,7 +220,7 @@ def build_census(now=None):
                 by_id = {c['id']: c for c in result['checks']}
                 for kind, spec in want.items():
                     check = by_id.get(spec.check_id)
-                    if check is None or check['state'] == 'not_applicable':
+                    if check is None or check['state'] in ('not_applicable', 'off'):
                         continue
                     bucket = entry['kinds'][kind]
                     if kind == 'ssh_probe':
@@ -235,7 +236,9 @@ def build_census(now=None):
                             continue
                         bucket['due'] += 1
                         if len(bucket['units']) < MAX_UNITS_PER_PROJECT_KIND:
-                            bucket['units'].append({'u': h.name, 'd': sub.target_domain_id, 's': _sort_key(h, check)})
+                            # ``w``: a web port of the host has no identity read (cveFeed.web_identity), whatever the host's own ledger row says
+                            port_due = kind == 'version_read' and any(u['state'] == 'due' and u['unit'] != h.name for u in check.get('units', []))
+                            bucket['units'].append({'u': h.name, 'd': sub.target_domain_id, 's': _sort_key(h, check), **({'w': 1} if port_due else {})})
                     else:
                         bucket['applicable'] += 1
                         if check['state'] != 'due':
@@ -570,7 +573,7 @@ def _ready_units(spec, project, entry, in_flight, limit, summary):
     if not units:
         return []
     fresh = ledger.fresh(spec.service, [u['u'] for u in units], project.pk)
-    units = [u for u in units if ledger._norm(u['u']) not in fresh]
+    units = [u for u in units if u.get('w') or ledger._norm(u['u']) not in fresh]
     if spec.kind == 'ssh_probe' and units:
         try:
             refused = exclusions.address_refusals(project.pk, [u['u'].rsplit(':', 1)[0] for u in units])

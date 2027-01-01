@@ -47,7 +47,7 @@ Host search (everything above) answers "which of my hosts...". To look up a CVE 
 
 | Filter | Matches | Example |
 | --- | --- | --- |
-| `port:` | An **open** port number | `port:3306` |
+| `port:` | An **open** port number (on an address that accepts connections on every port, not the ports that were asked and said nothing) | `port:3306` |
 | `proto:` | Hosts with an open port over `tcp` or `udp`. A UDP port counts only when it answered, never when it stayed silent (`open\|filtered`). | `proto:udp` |
 | `product:` | Software nmap saw on a port | `product:openssh` |
 | `service:` | Service name on a port | `service:ssh` |

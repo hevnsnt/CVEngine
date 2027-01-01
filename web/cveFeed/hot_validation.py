@@ -16,7 +16,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from cveFeed import activity, match_policy, triage
+from cveFeed import activity, match_policy, triage, validation_gate
 from cveFeed.correlation import latest_scan_q
 from cveFeed.models import AutomaticValidation, HotValidationCursor, OnDemandValidation, Triage
 from cveFeed.threat import FIRE, HEAT_RANK, ICE, LEGACY_POLICY, SMOKE, finding_heat, finding_heat_rank_expr, heat_policy, hot_q, validation_heat
@@ -102,8 +102,10 @@ def tier_for(row):
     ``threat.validation_heat``: the heat the match would have once proven, so KEV still decides how soon it is checked."""
     if row.kind == 'cve_match' and row.match_id:
         match = row.match
-        if match.ai_verdict == 'not_affected' or match.distro_status == 'patched' or not match.subdomain_id:
+        if match.distro_status == 'patched' or not match.subdomain_id:
             return None
+        if match.ai_verdict == 'not_affected' and ((match.ai_reason or '').startswith(CLOSED_BY_RULE) or not _urgent(match.cve_entry)):
+            return None  # closed by the engine. A model's word rules nothing out: an urgent CVE is still checked
         # the validation lane, not the heat shown: a known-exploited match whose version is not proven shows smoke but is validated in the
         # fire lane, first, because a validation hit is how it earns fire
         return validation_heat(match)
@@ -139,7 +141,41 @@ def manual_eligible(row):
     return False
 
 
+PROOF_KEV, PROOF_EXPLOIT = 'proof-kev', 'proof-exploit'
+PROOF_STEPS = (PROOF_KEV, PROOF_EXPLOIT)  # what every sweep looks at before the lanes: undecided KEV matches, then undecided critical ones with an exploit
+CRITICAL = 9.0
+
+
+CLOSED_BY_RULE = 'Closed automatically:'
+
+
+def _urgent(cve):
+    return bool(cve.kev or (cve.exploit_db and (cve.cvss or 0) >= CRITICAL))
+
+
+def undecided_q(prefix='match__'):
+    """The CVE matches nothing has decided yet: no check showed the flaw at an address the host has now (``proof.shown_q``: a hit on an address it left, or
+    by a check that shows no flaw, is none), and nothing ruled the host out. A model's verdict of not affected is not a reading, so it decides nothing."""
+    from cveFeed import proof
+    return (~proof.shown_q(prefix) & ~Q(**{prefix + 'ai_verdict': 'not_affected', prefix + 'ai_reason__startswith': CLOSED_BY_RULE})
+            & ~Q(**{prefix + 'distro_status': 'patched'}) & Q(**{prefix + 'remediation_status': 'open'}))
+
+
+def _proof_rows(step):
+    """The undecided current matches of one proof step. A match whose version is not known is one of them here (the lanes leave it out): the version
+    is the fact that is missing, and the version read a validation plans is how it is found. Without that, 155 of 229 KEV matches of one server were
+    never looked at by the sweep."""
+    from targetApp.models import in_target_scope_q
+    hot = (Q(match__cve_entry__kev=True) if step == PROOF_KEV
+           else Q(match__cve_entry__exploit_db=True, match__cve_entry__cvss__gte=CRITICAL) & ~Q(match__cve_entry__kev=True))
+    return (Triage.objects.filter(Q(match__isnull=False) & hot & undecided_q() & ~Q(match__source=HOST_REPORTED)
+                                  & ~Q(match__cve_entry__local_only=True) & latest_scan_q('match__subdomain__') & in_target_scope_q('match__subdomain__'))
+            .select_related('match__cve_entry', 'match__subdomain__target_domain').order_by('pk'))
+
+
 def _candidate_rows(lane):
+    if lane in PROOF_STEPS:
+        return _proof_rows(lane)
     from targetApp.models import in_target_scope_q
     # a finding on a name kept under a target that is now exactly one host (=example.com) is never validated automatically through it
     match_scope, vuln_scope = in_target_scope_q('match__subdomain__'), in_target_scope_q('vulnerability__subdomain__')
@@ -184,6 +220,19 @@ def _candidate_rows(lane):
 def _active_count(project_id):
     return (OnDemandValidation.objects.filter(project_id=project_id, status__in=('queued', 'running')).count()
             + AutomaticValidation.objects.filter(project_id=project_id, status__in=('queued', 'running')).count())
+
+
+def moved(rows):
+    """The pks of the CVE match ``rows`` a check confirmed on an address the host does not have now (``proof.left_q``): they are due again there, whatever ran
+    before the move. Asked only for the rows that hold a confirmation."""
+    from cveFeed import proof
+    ids = [row.pk for row in rows if row.match_id and (row.validation_status == 'hit' or row.match.template_result == 'vulnerable')]
+    return set(Triage.objects.filter(pk__in=ids).filter(proof.left_q('match__')).values_list('pk', flat=True)) if ids else set()
+
+
+def _asked_lately(job, now):
+    """Whether a job of the finding is waiting, running, or ended less than a day ago: a host that moved is checked again at most once a day."""
+    return job is not None and (job.status in ('queued', 'running') or (job.finished_at or job.created_at) > now - timedelta(days=1))
 
 
 def _recently_handled(job, signature, now):
@@ -291,14 +340,33 @@ def _changed_since(row, job):
     return bool(match is not None and match.updated_at and when and match.updated_at > when)
 
 
-def enqueue(row, lane, source='automatic'):
+def _take_over(job, priority, source, requested_by):
+    """Whether the queued ``job`` is sent once more for this request: it goes up in the queue, or a person now asks for what nobody had asked for, and the job
+    becomes that person's. A job that is running is left alone."""
+    from cveFeed.validation_authority import by_person
+    claims = requested_by is not None and not by_person(job)
+    if job.status != 'queued' or not (claims or job.priority > priority):
+        return False
+    fields = {'priority': min(job.priority, priority), **({'source': source, 'requested_by': requested_by} if claims else {})}
+    if not type(job).objects.filter(pk=job.pk, status='queued').update(**fields):
+        return False  # a worker started it in the meantime
+    for name, value in fields.items():
+        setattr(job, name, value)
+    return True
+
+
+def enqueue(row, lane, source='automatic', first=False, requested_by=None):
     """Idempotent dispatch of this persisted finding. No target argument reaches the broker. ``source`` is who asked: ``automatic`` (the sweep) or
-    ``host_review`` (the AI host review's chosen step, ``cveFeed.host_actions``): neither is a person's work, and both run under the unattended gates."""
+    ``host_review`` (the AI host review's chosen step, ``cveFeed.host_actions``): neither is a person's work, and both run under the unattended gates,
+    unless ``requested_by`` names the person who started the step (``validation_authority.by_person``).
+    ``first``: proof work on a KEV or exploited CVE (``PROOF_STEPS``): it takes the first priority and the full project cap whatever its lane."""
     from cveFeed.tasks import automatic_validate_finding, validate_match_on_demand
 
-    priority = PRIORITY[lane]
-    cap = PROJECT_ICE_CAP if lane == ICE else PROJECT_ACTIVE_CAP
+    priority = PRIORITY[FIRE if first else lane]
+    cap = PROJECT_ICE_CAP if lane == ICE and not first else PROJECT_ACTIVE_CAP
     now = timezone.now()
+    if row.host and validation_gate.refusals(row.project_id, [row.host]):
+        return 'held'  # scope, a narrowed target or an unconfirmed bug bounty: asked before a job exists, never by the job
     with transaction.atomic():
         row = Triage.objects.select_for_update(of=('self',)).select_related(
             'match__cve_entry', 'match__subdomain__target_domain', 'vulnerability', 'route', 'hygiene').get(pk=row.pk)
@@ -309,27 +377,26 @@ def enqueue(row, lane, source='automatic'):
             return 'stale'
         row.signature = signature  # every comparison below is with the evidence the finding has now, not the one last tracked
         if row.match_id:
+            left = bool(moved([row]))
             previous = OnDemandValidation.objects.filter(match_id=row.match_id).order_by('-id').first()
             carried = _carried_job(row) if previous is None else None
             if previous and previous.status in ('queued', 'running'):
-                if previous.status == 'queued' and previous.priority > priority:
-                    previous.priority = priority
-                    previous.save(update_fields=['priority'])
+                if _take_over(previous, priority, source, requested_by):
                     job, task, promoted = previous, validate_match_on_demand, True
                 else:
                     return 'inflight'
-            elif _recently_handled(previous, row.signature, now):
+            elif _asked_lately(previous, now) if left else _recently_handled(previous, row.signature, now):
                 return 'fresh'
-            elif carried is not None and carried.status not in ('queued', 'running') and _job_current(carried, now):
+            elif not left and carried is not None and carried.status not in ('queued', 'running') and _job_current(carried, now):
                 return 'fresh'  # the finding's earlier match was handled, and that stands for this one (its evidence is the same)
-            elif previous is None and _inherited_fresh(row, now):
+            elif not left and previous is None and _inherited_fresh(row, now):
                 # the row's own inherited validation is looked at whether or not an earlier match's job is known: that job may be a day
                 # old (the AI could not answer) while the validation this row carries is minutes old (issue 338)
                 return 'fresh'
             else:
                 if not match_is_current(row.match_id):
                     return 'stale'  # a later scan replaced this match: nothing to validate
-                if _inside_min_gap(row, now):
+                if not left and _inside_min_gap(row, now):
                     return 'min_gap'
                 if _active_count(row.project_id) >= cap:
                     return 'project_cap'
@@ -338,15 +405,13 @@ def enqueue(row, lane, source='automatic'):
                     attempts = next_attempt_number(carried, row.signature, lambda j: row.signature)
                 else:
                     attempts = next_attempt_number(previous, row.signature, lambda j: j.evidence_signature)
-                job = OnDemandValidation.objects.create(match_id=row.match_id, project_id=row.project_id, source=source,
+                job = OnDemandValidation.objects.create(match_id=row.match_id, project_id=row.project_id, source=source, requested_by=requested_by,
                     evidence_signature=row.signature, priority=priority, attempts=attempts)
                 task, promoted = validate_match_on_demand, False
         else:
             previous = AutomaticValidation.objects.filter(triage=row).order_by('-id').first()
             if previous and previous.status in ('queued', 'running'):
-                if previous.status == 'queued' and previous.priority > priority:
-                    previous.priority = priority
-                    previous.save(update_fields=['priority'])
+                if _take_over(previous, priority, source, requested_by):
                     job, task, promoted = previous, automatic_validate_finding, True
                 else:
                     return 'inflight'
@@ -355,7 +420,7 @@ def enqueue(row, lane, source='automatic'):
             else:
                 if _active_count(row.project_id) >= cap:
                     return 'project_cap'
-                job = AutomaticValidation.objects.create(triage=row, project_id=row.project_id, source=source,
+                job = AutomaticValidation.objects.create(triage=row, project_id=row.project_id, source=source, requested_by=requested_by,
                     signature=row.signature, priority=priority,
                     attempts=next_attempt_number(previous, row.signature, lambda j: j.signature))
                 task, promoted = automatic_validate_finding, False
@@ -431,28 +496,34 @@ def _latest_jobs(rows):
     return out
 
 
-def _settled(row, lane, jobs, active, now):
+def _settled(row, lane, jobs, active, now, first=False, left=False):
     """The outcome label of a candidate that ``enqueue`` would only turn away, or None when it might queue or promote a job and must be looked at under
     its lock. Read from the page's jobs and the projects' active counts, so the many candidates a sweep turns away (a project at its cap, a finding whose
     validation is running or finished a day ago) cost no statement each."""
     job = jobs.get(row.pk)
     if job is not None and job.status in ('queued', 'running'):
-        return None if job.status == 'queued' and job.priority > PRIORITY[lane] else 'inflight'
-    if job is not None and _recently_handled(job, row.signature, now) and not _changed_since(row, job):
+        return None if job.status == 'queued' and job.priority > PRIORITY[FIRE if first else lane] else 'inflight'
+    if job is not None and (_asked_lately(job, now) if left else _recently_handled(job, row.signature, now) and not _changed_since(row, job)):
         return 'fresh'
-    if active.get(row.project_id, 0) >= (PROJECT_ICE_CAP if lane == ICE else PROJECT_ACTIVE_CAP):
+    if active.get(row.project_id, 0) >= (PROJECT_ICE_CAP if lane == ICE and not first else PROJECT_ACTIVE_CAP):
         return 'project_cap'
     return None
 
 
 def sweep(page=PAGE, max_jobs=MAX_ENQUEUE):
+    """One pass of the ordered queue of proof work, at most ``max_jobs`` new validations: undecided KEV matches (``PROOF_KEV``), undecided critical
+    matches with an exploit (``PROOF_EXPLOIT``), then the checks (refused drafts written again, CVEs with an undecided host and no check:
+    ``cveFeed.proof.check_work``), then the lanes (Fire, Smoke, Ice: every other unproven finding). Nothing is queued for a host that may not be scanned
+    (``held``) or in a project no live Sentinel can validate for (``no_scanner``)."""
     page = max(1, min(int(page), PAGE))
     max_jobs = max(1, min(int(max_jobs), MAX_ENQUEUE))
     stats = {'projects': _backfill_projects(), 'fire': 0, 'smoke': 0, 'ice': 0, 'promoted': 0,
-             'fresh': 0, 'inflight': 0, 'project_cap': 0, 'failed': 0, 'stale': 0, 'min_gap': 0}
+             'fresh': 0, 'inflight': 0, 'project_cap': 0, 'failed': 0, 'stale': 0, 'min_gap': 0, 'held': 0, 'no_scanner': 0, 'proof': 0}
     active = _active_counts()
     now = timezone.now()
-    for lane in (FIRE, SMOKE, ICE) if validate_all_matches() else (FIRE, SMOKE):
+    ready, seen, holds = {}, set(), {}
+    for lane in (*PROOF_STEPS, FIRE, SMOKE, ICE) if validate_all_matches() else (*PROOF_STEPS, FIRE, SMOKE):
+        first = lane in PROOF_STEPS
         cursor, _ = HotValidationCursor.objects.get_or_create(lane=lane)
         base = _candidate_rows(lane)
         rows = list(base.filter(pk__gt=cursor.last_pk)[:page])
@@ -460,17 +531,34 @@ def sweep(page=PAGE, max_jobs=MAX_ENQUEUE):
             cursor.last_pk = 0
             rows = list(base[:page])
         jobs = _latest_jobs(rows)
+        held, left = validation_gate.held_reasons(rows), moved(rows)
         last = None
         for row in rows:
             if stats[FIRE] + stats[SMOKE] + stats[ICE] >= max_jobs:
                 break  # next sweep starts with the first deferred row
             last = row
-            result = _settled(row, lane, jobs, active, now) or enqueue(row, lane)
+            if row.pk in seen:
+                continue  # a proof step looked at it a moment ago
+            own = tier_for(row) if first else lane
+            if first:
+                seen.add(row.pk)
+            if row.project_id not in ready:
+                ready[row.project_id] = validation_gate.scanner_ready(row.project_id)
+            if own is not None and (row.pk in held or not ready[row.project_id]):
+                reason = held.get(row.pk) or validation_gate.NO_SCANNER
+                holds.setdefault(row.project_id, {}).setdefault(reason, set()).add(row.pk)
+            result = ('stale' if own is None else 'held' if row.pk in held else 'no_scanner' if not ready[row.project_id]
+                      else _settled(row, own, jobs, active, now, first, row.pk in left) or enqueue(row, own, first=first))
             if result in stats:
                 stats[result] += 1
             elif result == 'queued':
-                stats[lane] += 1
+                stats[own] += 1
+                stats['proof'] += int(first)
                 active[row.project_id] = active.get(row.project_id, 0) + 1
+        if lane == PROOF_EXPLOIT and stats['proof'] < max_jobs:  # the urgent matches left room: the checks they lack, before other findings
+            from cveFeed import proof
+            stats.update(proof.check_work())
         if last is not None:  # the cursor moves once per lane, to the last row looked at (it was moved after every row)
             HotValidationCursor.objects.filter(lane=lane).update(last_pk=last.pk, updated_at=timezone.now())
+    validation_gate.say_held({pid: {reason: len(pks) for reason, pks in found.items()} for pid, found in holds.items()}, looked_at=ready)
     return stats

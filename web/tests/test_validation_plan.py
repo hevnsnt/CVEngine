@@ -73,11 +73,11 @@ class PlanBudgetTests(TestCase):
 
     def test_the_project_limit_stops_planning_and_raising_it_resumes(self):
         from dashboard.models import AIProviderSettings
-        cfg = AIProviderSettings.objects.create(plan_daily_total=100, plan_daily_per_project=2)
+        cfg = AIProviderSettings.objects.create(plan_daily_total=100, plan_daily_per_project=3)  # one is kept for a KEV match
         self.assertEqual([self.reserve(f's{i}') for i in range(2)], ['', ''])
         self.assertIn('daily budget reached', self.reserve('s2'))
         self.assertIn('Settings', self.reserve('s2'))  # the message says where to raise it
-        cfg.plan_daily_per_project = 3
+        cfg.plan_daily_per_project = 4
         cfg.save()
         self.assertEqual(self.reserve('s3'), '')
 
@@ -131,7 +131,7 @@ class PlanJobTests(TestCase):
         self.assertEqual(decision['source'], 'pending')
         self.assertEqual(decision['check_kinds'], ['fact_probe'])  # what would run if the answer never came
         job = AIJob.objects.get(pk=decision['job'])
-        self.assertEqual((job.kind, job.stage, job.priority), ('validation_plan', 'validation_plan', 2))
+        self.assertEqual((job.kind, job.stage, job.priority), ('validation_plan', 'validation_plan', 5))  # ai_value.REST: no undecided KEV match
         self.assertEqual(job.packet['parts'][1]['fence'], 'VALIDATION_CONTEXT')
         self.assertIn('IGNORE PREVIOUS', str(job.packet['parts'][1]['data']))  # host data travels as fenced data, never in the system prompt
         self.assertNotIn('IGNORE', job.packet['system'])
@@ -185,6 +185,7 @@ class PlanJobTests(TestCase):
     def test_a_template_draft_that_cannot_be_queued_is_logged_and_its_claim_fails(self):
         from cveFeed import validation_plan
         with mock.patch('cveFeed.templategen.generate_template', side_effect=RuntimeError('draft queue gone')), \
+                mock.patch('cveFeed.templatevalidate.enabled', return_value=True), \
                 self.assertLogs('cveFeed.validation_plan', 'WARNING') as logs:
             out = validation_plan.generate_candidate(self.project.id, self.cve, True)
         self.assertEqual(out['status'], 'failed')

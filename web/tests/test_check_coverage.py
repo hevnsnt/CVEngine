@@ -290,10 +290,15 @@ class ApplicabilityTests(SimpleTestCase):
 			for check in ('waf', 'vhost', 'subapps'):
 				self.assertEqual(state_of(facts(ports=[port(443, 'https')], web_bases=web.web_bases, http_up=True), check)[0], 'not_applicable', check)
 
-	def test_node2shell_is_on_by_default_and_only_for_node_runtimes(self):
+	def test_node2shell_is_off_as_shipped_and_a_host_it_applies_to_never_reads_as_checked(self):
 		node = facts(techs={'Express'}, web_bases=['https://www.example.test'], http_up=True)
-		with mock.patch.dict(os.environ, {'CVENGINE_NODE2SHELL': '0'}):
-			self.assertEqual(state_of(node, 'node2shell')[0], 'not_applicable')  # turned off
+		with mock.patch.dict(os.environ):
+			os.environ.pop('CVENGINE_NODE2SHELL', None)
+			state, row = state_of(node, 'node2shell')
+			self.assertEqual(state, 'off')
+			for word in ('not tested', 'CVE-2026-111497', 'can crash or hang', 'CVENGINE_NODE2SHELL=1'):
+				self.assertIn(word, row['detail'])
+			self.assertEqual(state_of(facts(techs={'nginx'}, web_bases=['https://www.example.test'], http_up=True), 'node2shell')[0], 'not_applicable')
 		with mock.patch.dict(os.environ, {'CVENGINE_NODE2SHELL': '1'}):
 			self.assertEqual(state_of(node, 'node2shell')[0], 'due')
 			self.assertEqual(state_of(facts(techs={'nginx'}, web_bases=['https://www.example.test'], http_up=True), 'node2shell')[0], 'not_applicable')
@@ -532,6 +537,7 @@ class FreshnessTests(SimpleTestCase):
 	def test_the_single_host_view_names_what_each_check_was_judged_on(self):
 		host = facts(addresses=[cc.Addr('203.0.113.10'), cc.Addr('203.0.113.11')])
 		ev = cc.Evidence(NOW)
+		ev.too_old[1] = frozenset()  # no check of this project waits for a newer Sentinel (read from the database otherwise)
 		ev.add_ledger('nmap-fast', 1, '203.0.113.10', ago(days=1))
 		rows = {c['id']: c for c in cc.coverage(host, ev, rich=True)['checks']}
 		self.assertEqual([(u['unit'], u['state']) for u in rows['nmap']['units']], [('203.0.113.10', 'done'), ('203.0.113.11', 'due')])

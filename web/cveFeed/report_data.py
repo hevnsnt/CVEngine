@@ -289,12 +289,14 @@ def _proof(triage):
     """What ran against the host, newest evidence of it first: the steps that showed the finding (with the exact command a person can
     repeat), then what else was checked. Each is {label, command, result, when, summary}."""
     steps = list((triage.validation_steps if triage else None) or [])
+    # a CVE match is shown by a check that hit alone: a version read again in the range (reaffirmed) or a service seen (observed) is not the flaw
+    proving = ('hit',) if triage and triage.match_id else PROVING
     steps.sort(key=lambda s: str(s.get('ran_at') or ''), reverse=True)
-    steps.sort(key=lambda s: s.get('result') not in PROVING)  # stable: the steps that showed it first, each group newest first
+    steps.sort(key=lambda s: s.get('result') not in proving)  # stable: the steps that showed it first, each group newest first
     out = []
     for step in steps[:4]:
         out.append({'label': clean(step.get('label'), 120), 'command': clean(step.get('display'), 500),
-                    'result': clean(step.get('result'), 24), 'proved': step.get('result') in PROVING,
+                    'result': clean(step.get('result'), 24), 'proved': step.get('result') in proving,
                     'when': clean(str(step.get('ran_at') or '')[:16].replace('T', ' '), 20), 'summary': clean(step.get('summary'), 240)})
     return out
 
@@ -365,7 +367,8 @@ def match_basis(m):
     """``(basis sentence, confirmed)`` of a CVE match: what the finding rests on, as the report and the CSV say it."""
     from agentapi import services as svc
     t = svc._triage_of(m)
-    confirmed = m.template_result == 'vulnerable' or bool(t and t.validation_status == 'hit')
+    from cveFeed import proof
+    confirmed = proof.flagged(m, t) and proof.facet_of(m) == 'proven'  # what a check wrote counts only while it shows the flaw on this host
     return ('Confirmed: a check on the host reproduced it' if confirmed else
             'Reported by the host itself (its own inventory)' if m.source == 'host' else
             'Version-based: the detected version is inside the advisory range; not reproduced'), confirmed
@@ -411,12 +414,15 @@ def _vulnerability_entry(v, heat):
     from cveFeed.triage import verdict_text
     t = svc._triage_of(v)
     text = verdict_text(t.verdict if t else None, t)
-    confirmed = bool(t and t.validation_status == 'hit')
+    from cveFeed import proof as rule
+    confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(v)
+    names_cve = bool(v.cve_ids.all())
     proof = _proof(t)
     if v.curl_command:
-        proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': True,
+        proof.append({'label': 'Request the scanner sent', 'command': clean(v.curl_command, 500), 'result': 'detected', 'proved': not names_cve or rule.finding_shown(v),
                       'when': _stamp(v.discovered_date)[:16], 'summary': ''})
-    return {'kind': 'Scanner finding', 'title': clean(v.name, 200), 'subtitle': clean(v.source, 60),
+    from cveFeed import not_seen
+    return {'kind': 'Scanner finding', 'title': clean(v.name, 200), 'subtitle': clean(', '.join(x for x in (v.source, not_seen.text_of(not_seen.note_of(v))) if x), 60),
             'host': clean(v.subdomain.name if v.subdomain else (v.target_domain.name if v.target_domain else ''), 200), 'heat': heat,
             'severity': svc.SEVERITY_NAMES.get(v.severity, ''), 'cves': [clean(c.name, 40) for c in v.cve_ids.all()][:8],
             'cvss': v.cvss_score, 'signals': [],
@@ -631,6 +637,7 @@ def _instance(kind, obj, everywhere):
     tracking. ``obj`` stays on the row (``_obj``) for the write-up; it is dropped before the data leaves ``collect``."""
     from agentapi import services as svc
     from cveFeed import match_policy
+    from cveFeed import proof as rule
     heat = HEAT_NAMES.get(obj.heat_rank, '')
     host = clean(_host_of(kind, obj), 200)
     detail, cvss, kev, exploit, cve_ids, kev_phrase = '', None, False, False, [], ''
@@ -655,7 +662,7 @@ def _instance(kind, obj, everywhere):
         product_key = clean((obj.matched_product or '').strip(), 80)
     elif kind == 'scanner':
         t = svc._triage_of(obj)
-        confirmed = bool(t and t.validation_status == 'hit')
+        confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(obj)
         basis = 'Confirmed' if confirmed else 'Detected'
         base = SCANNER_LEVELS.get(obj.severity, 'info')
         level = rate('scanner', heat, base, confirmed=confirmed)
@@ -686,7 +693,8 @@ def _instance(kind, obj, everywhere):
            'confirmed': confirmed, 'detail': detail, 'cvss': cvss, 'kev': kev, 'exploit': exploit, 'cves': cve_ids, 'product_key': product_key,
            'kev_phrase': kev_phrase, 'open': _is_open(kind, obj), 'first_seen': _date(first), 'tracking': _tracking(obj), '_obj': obj,
            # the risk the email and the Situations page give it (``_risk_tiers``), and what breaks ties there: heat, then the raw severity
-           'tier': 0, 'urgency': 0, 'heat_n': obj.heat_rank or 0, 'sev': getattr(obj, 'sev', None) or 0,
+           'tier': 0, 'urgency': 0, 'heat_n': 0 if kind == 'cve' and match_policy.range_only(obj) else obj.heat_rank or 0,  # a range of releases after every version
+            'sev': getattr(obj, 'sev', None) or 0,
            # a scanner or configuration finding about exactly one CVE joins that CVE's issue when there is one (``_issues``)
            'fold': ('cve', cve_ids[0]) if kind != 'cve' and len(cve_ids) == 1 else None}
     if kind == 'scanner' and not obj.open_status and obj.remediation_status == 'open':
@@ -940,7 +948,7 @@ def _writeup(issue, caps):
         # the generic upgrade line, unless the remediation text already names a fixed release
         named = any(v and v in out['remediation'] for v in entry['fixed_in'])
         out['upgrade'] = '' if named else _upgrade_text(product, entry['fixed_in'])
-        unconfirmed = next((m for m in members if not m['confirmed']), None)
+        unconfirmed = next((m for m in members if m['kind'] == 'cve' and not m['confirmed']), None)  # the guide is one of a CVE match, not of a scanner finding folded in
         if unconfirmed is not None:
             out['confirm'] = _confirm(unconfirmed['_obj']) if unconfirmed is not rep else entry['confirm']
     elif kind == 'scanner':
@@ -1163,6 +1171,7 @@ def _host_row(h, findings_by_host, detail, everywhere=False):
     row = {'host': clean(h['host'], 200), 'host_label': clean(h.get('host_label') or h['host'], 300), 'alias': clean(h['alias'], ALIAS_MAX), 'heat': h['heat'] if h['heat'] in ('fire', 'smoke', 'ice', 'clean', 'unscanned') else 'unscanned',
            'score': int(h['score'] or 0), 'findings': sum(findings_by_host.get(name, 0) for name in names), 'addresses': len(h['ips']),
            'ports': [f'{n}/{proto}' if proto else str(n) for n, proto in ports][:14], 'port_count': len(ports), 'ports_more': max(0, len(ports) - 14),
+           'ports_notes': list(dict.fromkeys(ip['ports_note'] for ip in h['ips'] if ip.get('ports_note'))),  # an address that accepts everything (cveFeed.port_flood)
            'owner': clean(h['profile'].get('owner'), 80), 'criticality': clean(h['profile'].get('criticality'), 12),
            'technologies': [clean(t, 40) for t in h['technologies'][:6]]}
     if everywhere:
@@ -1301,11 +1310,12 @@ SCAN_DONE = 2
 def _method(project, names, addresses):
     """What was scanned and when: scan counts and dates, and the last run of each scanner (the service ledger) on this scope. ``names`` and
     ``addresses`` narrow it to one host's names and IPs; None is the whole project. ``keys`` are the ledger services that ran."""
+    from cveFeed import ledger
     from cveFeed.models import ServiceRun
     from startScan.models import IpAddress, ScanHistory
     scans = ScanHistory.objects.filter(_pq(project, 'domain__project'), scan_status=SCAN_DONE).aggregate(
         n=Count('id'), first=Min('start_scan_date'), last=Max('start_scan_date'))
-    runs = ServiceRun.objects.filter(status='done')
+    runs = ServiceRun.objects.filter(status__in=('done', ledger.DUE))  # due: it ran at that time, and the host changed since
     if names is None:  # the global nmap rows (no project) count when they are about one of this project's addresses
         mine = IpAddress.objects.filter(_pq(project, 'ip_addresses__target_domain__project')).values('address')
         runs = runs.filter(_pq(project, 'project') | Q(project__isnull=True, asset__in=mine))

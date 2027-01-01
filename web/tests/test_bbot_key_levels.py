@@ -81,14 +81,16 @@ class ModuleTests(KeysBase):
     def test_every_keyed_module_has_its_flags_and_every_mode_runs_them(self):
         mapped = {path.split('.')[1] for _label, _fields, mapping in creds.SERVICES.values() for path, _ in mapping}
         self.assertEqual(mapped, set(stream.KEYED_MODULE_FLAGS))
-        for mode in stream.MODES:
-            self.assertEqual(stream.modules_for(stream.bbot_target(self.da, mode, 3600)), mapped, mode)  # bbot 3.1.1: all are subdomain-enum, passive, safe
+        for mode in stream.MODES:  # bbot 3.1.1: all are subdomain-enum, passive, safe. Two name ports bbot would then visit, so only a passive run has them
+            left_out = set() if mode == 'passive' else {'shodan_enterprise', 'censys_ip'}
+            self.assertEqual(stream.modules_for(stream.bbot_target(self.da, mode, 3600)), mapped - left_out, mode)
 
     def test_a_module_the_task_does_not_run_is_sent_no_key(self):
         target = stream.bbot_target(self.da, 'standard', 3600)
         self.assertNotIn('shodan_dns', stream.modules_for({**target, 'exclude_modules': ['shodan_dns']}))
-        # a keyed module no preset runs is turned on by its key in every mode (the Sentinel adds it by name), so it is sent its key
-        self.assertEqual(stream.modules_for({**target, 'presets': ['web', 'web-screenshots']}), set(stream.KEY_ADDS_MODULE))
+        # a keyed module no preset runs is turned on by its key in every mode (the Sentinel adds it by name), so it is sent its key unless it is left out
+        self.assertEqual(stream.modules_for({**target, 'presets': ['web', 'web-screenshots']}), set(stream.KEY_ADDS_MODULE) - set(target['exclude_modules']))
+        self.assertEqual(stream.modules_for({**target, 'presets': ['web', 'web-screenshots'], 'exclude_modules': []}), set(stream.KEY_ADDS_MODULE))
         self.assertEqual(stream.modules_for({**target, 'presets': ['subdomain-enum'], 'require_flags': ['code-enum']}),
                          {'github_codesearch', 'github_org', 'github_usersearch', 'github_workflows', 'postman', 'postman_download'})
         ApiCredential.objects.create(project=self.pa, service='shodan', value={'api_key': PROJECT_KEY})

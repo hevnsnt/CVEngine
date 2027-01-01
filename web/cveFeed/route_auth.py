@@ -109,9 +109,12 @@ def web_bases(sub, limit=MAX_BASES_PER_HOST):
         parsed = urlparse(sub.http_url)
         if parsed.scheme in ('http', 'https') and parsed.hostname:
             found.add((parsed.scheme, parsed.port or (443 if parsed.scheme == 'https' else 80)))
+    from startScan.models import open_services
+
+    from cveFeed import safe_tools
     for ip in sub.ip_addresses.all():
-        for port in ip.ports.all():
-            if (port.state or '') not in ('', 'open') or (getattr(port, 'protocol', '') or '') not in ('', 'tcp'):  # a web service is open TCP
+        for port in open_services(ip):
+            if (getattr(port, 'protocol', '') or '') not in ('', 'tcp'):  # a web service is open TCP
                 continue
             service, product = (port.service_name or '').lower(), (port.product or '').lower()
             if port.number in WEB_PORTS or service in HTTP_SERVICE_NAMES or 'http' in product:
@@ -119,8 +122,21 @@ def web_bases(sub, limit=MAX_BASES_PER_HOST):
                 https = ('https' in service or 'ssl' in service or WEB_PORTS.get(port.number) == 'https'
                          or (getattr(port, 'extra', None) or {}).get('tunnel') == 'ssl')
                 found.add(('https' if https else 'http', port.number))
+    found = {(scheme, number) for scheme, number in found if not safe_tools.syn_only(number)}  # an industrial port gets no request, whatever answered there before
     order = sorted(found, key=lambda sp: (0 if sp[1] == 443 else 1 if sp[1] == 80 else 2, sp[1], sp[0]))
     return [_base(scheme, host, port) for scheme, port in order[:limit]]
+
+
+def set_aside_roots(sub):
+    """The front pages of a host's web ports (``WEB_PORTS``) that were set aside (cveFeed.port_flood): the port scan asked them by address and heard
+    nothing, but a site behind a load balancer may answer only when it is asked by its host name."""
+    from cveFeed.port_flood import sort_ports
+    host = (sub.name or '').strip().lower()
+    if not host:
+        return []
+    numbers = {p.number for ip in sub.ip_addresses.all() for p in sort_ports(ip.ports.all())[1] if p.number in WEB_PORTS}
+    asked = set(web_bases(sub, limit=None))
+    return [base + '/' for n in sorted(numbers) if (base := _base(WEB_PORTS[n], host, n)) not in asked]
 
 
 def _clean_path(url):
@@ -359,7 +375,12 @@ def _retired_endpoints(scan):
 
 
 def _plan(scan, retired=None):
-    """{host: [urls]} for the scan's hosts, in name order, within MAX_URLS_PER_HOST and MAX_URLS_PER_SCAN."""
+    """{host: [urls]} for the scan's hosts, in name order, within MAX_URLS_PER_HOST (and the front pages of ``set_aside_roots``) and MAX_URLS_PER_SCAN."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from cveFeed import ledger
     from startScan.models import EndPoint, Subdomain
     endpoints, priority = {}, {}
     for host, url in EndPoint.objects.filter(scan_history=scan).values_list('subdomain__name', 'http_url')[:5000]:
@@ -376,10 +397,13 @@ def _plan(scan, retired=None):
         host = (sub.name or '').strip().lower()
         if not host or host in plan or host.rstrip('.') in banned or gate.refusal(scan.domain.project_id, host, unattended=False):
             continue
-        bases = web_bases(sub)
-        if not bases:
+        bases, aside = web_bases(sub), set_aside_roots(sub)
+        if aside:  # one request each, once per window whether it answered or not: an answer makes the port a service again (port_trim.settle)
+            last, due_from = ledger.last_run(SERVICE, aside, scan.domain.project_id), timezone.now() - timedelta(seconds=ledger.ttl(SERVICE))
+            aside = [url for url in aside if (at := last.get(ledger._norm(url))) is None or at < due_from]
+        if not bases and not aside:
             continue
-        urls = host_urls(bases, route_paths(endpoints.get(host, []), priority.get(host, ())))[:max(0, MAX_URLS_PER_SCAN - total)]
+        urls = (host_urls(bases, route_paths(endpoints.get(host, []), priority.get(host, ()))) + aside)[:max(0, MAX_URLS_PER_SCAN - total)]
         if not urls:
             break
         plan[host] = urls

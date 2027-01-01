@@ -138,7 +138,8 @@ class ReportBase(TestCase):
         cls.fire_match = CVEMatch.objects.create(cve_entry=fire, subdomain=cls.www, matched_product='nginx', matched_version='1.18.0', version_in_range=True,
                                                  confidence=.9, source='port', template_result='vulnerable', template_id='nginx-smuggle',
                                                  template_tested_at=NOW, remediation_status='in_progress', remediation_note='Waiting for the 1.20 package. Ticket OPS-4821.',
-                                                 remediation_updated_at=NOW, remediation_by=cls.worker, assignee=cls.assignee)
+                                                 remediation_updated_at=NOW, remediation_by=cls.worker, assignee=cls.assignee,
+                                                 evidence={'result': 'what the host answered'})
         cls.verdict = TriageVerdict.objects.create(kind='cve_match', signature='s' * 40, classification='confirmed', reason='reproduced',
                                                    impact='An attacker can smuggle requests past the front proxy.',
                                                    remediation='Upgrade nginx to 1.20.0 or later and reload the service.',

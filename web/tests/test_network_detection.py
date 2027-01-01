@@ -190,9 +190,11 @@ class TargetTests(Base):
             handle.write(f'{HOST}\n{HOST}:22\n')
             handle.flush()
             list(dispatch.wrap_nuclei_stream(self.scan, 'nuclei_light')(handle.name))
-        (task,) = captured
-        self.assertEqual((task['tags'], task['severities'], task['budget']), (['tech'], ['info'], scan_flags.NUCLEI_SERVICE_BUDGET))
-        self.assertNotIn('network_detection', task)
+        web, ssh = captured  # the web target goes alone: the held templates concern it only (cveFeed.held_templates)
+        self.assertEqual((web['targets'], ssh['targets']), ([HOST], [f'{HOST}:22']))
+        for task in captured:
+            self.assertEqual((task['tags'], task['severities'], task['budget']), (['tech'], ['info'], scan_flags.NUCLEI_SERVICE_BUDGET))
+            self.assertNotIn('network_detection', task)
 
     def test_no_sentinel_that_runs_the_pass_means_the_stage_waits_and_nothing_is_queued(self):
         with self.assertRaises(ScannerUnavailable) as raised:
@@ -232,6 +234,16 @@ class BrokerTests(Base):
         task = self.queue()
         self.assertIsNone(self.claim(old))
         self.assertEqual(sentinel_broker.effective(old).refusal(task), ('capability', 'nuclei_light'))
+
+    def test_a_stored_task_that_would_run_a_held_template_is_ended_and_never_handed_out(self):
+        """Made while the owner allowed the held templates, or by an older release (cveFeed.held_templates). The stage hears it and asks again."""
+        policy = {'rev': 'r', 'read_only': True, 'source': 'index'}
+        held = self.queue(targets=[HOST], severities=['critical'], template_policy=policy)
+        fine = self.queue(targets=[HOST], severities=['info'], tags=['tech'], template_policy=policy)
+        new = self.sentinel('new', scan_flags.TEMPLATE_INDEX_SINCE)
+        self.assertEqual(self.claim(new)['id'], fine.pk)
+        held.refresh_from_db()
+        self.assertEqual(held.status, 'expired')
 
     def test_a_sentinel_that_never_said_its_contract_is_older(self):
         self.assertFalse(sentinel_broker.runs_network_detection(self.sentinel('silent', None)))

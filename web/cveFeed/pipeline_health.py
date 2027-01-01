@@ -192,13 +192,16 @@ def _checkable(rows):
     their check, ``templategen.skip_draft_reason``): those end as likely rows by design and are not a stall."""
     if not rows:
         return [], 0
-    from cveFeed import templategen
+    from cveFeed import outside_checks, templategen
     from cveFeed.models import CVEEntry
     by_pk = {e.pk: e for e in CVEEntry.objects.filter(pk__in=[r['pk'] for r in rows]).select_related('detection')}
     keep, outside = [], 0
     for r in rows:
         entry = by_pk.get(r['pk'])
         reason = templategen.skip_draft_reason(entry) if entry is not None else ''
+        known = outside_checks.entry(entry.cve_id) if entry is not None else None
+        if known and not outside_checks.can_prove(known):  # nothing outside can prove it, whatever its record says (the check bank)
+            reason = known['why']
         if reason and reason != templategen.NO_RECORD_REASON:  # a KEV still waiting for its record is a stall, not a version match by design
             outside += 1
         else:

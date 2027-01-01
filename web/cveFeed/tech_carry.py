@@ -20,6 +20,14 @@ def _key(name):
     return _norm(read_technology(name or '')[0]) or (name or '').strip().lower()
 
 
+def carry_waiting(scan, project_id, hosts, service):
+    """``carry`` for the ``hosts`` a source could not read again now although they changed since its last run (``ledger.DUE``: no scanner took it): what that run
+    found stays on this scan's rows until the source has read them."""
+    from cveFeed import ledger
+    due = ledger.still_due(service, hosts, project_id)
+    return carry(scan, project_id, {h: h for h in hosts if ledger._norm(h) in due}, service) if due else {}
+
+
 def carry(scan, project_id, assets, service):
     """For the hosts of ``assets`` (``{ledger asset: host name}``: what ``service`` records a run against, a host or a ``host:port``), copy onto
     this scan's rows the technologies the row of the scan that last ran ``service`` on the host carries and this row lacks, less any product
@@ -35,7 +43,7 @@ def carry(scan, project_id, assets, service):
         return {}
     norm = {ledger._norm(a): h for a, h in assets.items()}
     last = {}  # host -> the newest scan id another run of the source was recorded under
-    for asset, scan_id in ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=list(norm), status='done') \
+    for asset, scan_id in ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=list(norm), status__in=('done', ledger.DUE)) \
             .exclude(scan_id=scan.pk).values_list('asset', 'scan_id'):
         host = norm.get(asset)
         if host in mine and scan_id and scan_id > last.get(host, 0):

@@ -17,6 +17,7 @@ function findingNode(f) {
   if (f.severity) li.append(badge(f.severity, SEV_BADGE[f.severity] || "info"));
   if (f.known_exploited) li.append(badge("known exploited", "high"));
   if (f.proof) li.append(el("span", "note", `reproduced by ${f.proof.check}`));
+  if (f.not_seen) li.append(el("span", "note", `not seen again on ${f.not_seen.day}`, { title: f.not_seen.why }));
   return li;
 }
 

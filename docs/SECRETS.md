@@ -20,6 +20,26 @@ engagement: its targets are a third party's, so found credentials are never used
   asked). An outcome is kept only from a Kingfisher version a person reviewed (`web/cveFeed/data/secrets_validation_allowlist.json`), and a
   custom rule never validates.
 
+So cvENGINE does try a found key, here and only here. Some nuclei templates did the same without the pace, the audit log and the bug bounty exception above. They are
+held for that reason ([CHECK-BANK.md](CHECK-BANK.md)), and the leaked keys are still reported:
+
+| Key | Found by |
+| --- | --- |
+| GitHub, GitLab, Mapbox, npm, RubyGems, Square, Telegram | Kingfisher in the secrets scan |
+| Google (Gemini) | Kingfisher, and the template `google-api-key` |
+| Stripe | Kingfisher, and the template `stripe-access-token` |
+| SonarQube Cloud | Kingfisher and the template `sonarqube-token`, only when the text beside the key names Sonar |
+| StackHawk, Zenscrape, Zenserp | cvENGINE's built-in rules in the secrets scan. They never validate, so these keys are reported and not tried |
+
+Kingfisher finds a key in quotes or alone on a line. For Google, npm, RubyGems, SonarQube, Square, Stripe and Telegram it can miss one that stands directly against a tag or
+inside an address.
+
+**Built-in rules.** Kingfisher has no rule for the last three, so cvENGINE sends two of its own with every secrets scan (`cveFeed/secret_rules.py`, `BUILTIN_RULES`), after
+the custom rules of an App Admin. A Zenscrape or Zenserp key is a plain UUID. It is reported only when a name beside it holds the service's name, or an `apikey` stands
+within 200 characters of `zenscrape.com` or `zenserp.com`. A match that holds a skip word (`EXAMPLE` is one, so `example.com` too) is left out, as for every rule. The
+bundle a Sentinel takes is at most 64 KB and 100 rules: when the custom rules leave no room, they go alone and the built-in ones are left out. `GET secrets/rules` lists
+the built-in rules in use as `builtin_rule_ids`.
+
 The result decides the priority (`cveFeed/secret_triage.py`):
 
 - **Active with broad access is Fire** (critical): admin or privilege escalation permissions, risky permissions (writes or reads of sensitive

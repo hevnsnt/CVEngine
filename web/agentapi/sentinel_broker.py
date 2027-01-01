@@ -525,6 +525,8 @@ def effective_capabilities(agent, withheld=None, policy=None):
         caps = {c for c in caps if c not in SentinelTask.KINDS or sentinel_contract.can_run(reported, c)}  # a kind its contract version predates is never sent
         if not runs_template_index_version(reported):
             caps -= set(TEMPLATE_INDEX_KINDS)  # before contract 11 it would wait for a template bundle this server no longer packs: never offered
+        from cveFeed import safe_tools
+        caps -= safe_tools.withheld(agent.info)  # it would try passwords, start jobs or write on a target, and cannot be told not to: the work waits for its update
         if caps & set(BUILTIN_KINDS) and not is_builtin(agent):
             from agentapi import ai_checks
             # older than the kind's external_since: never offered outside (route_probe_signed has none and is refused by ``builtin_only_kind``)
@@ -974,6 +976,12 @@ class SentinelEff:
         return runs_network_detection(self.agent)
 
     @property
+    def reviewed_sets(self):
+        """Whether this Sentinel knows the judged template set of a template pass (``runs_reviewed_sets``). An older one would ignore the field, so it is never given
+        such a task."""
+        return runs_reviewed_sets(self.agent)
+
+    @property
     def reads_secrets(self):
         """Whether this is the built-in scanner and its image reads a stored sign-in (``info.features`` has ``secret_read``): only then is it offered
         signed-in work. An older built-in image would run such a task signed out and report it as signed in."""
@@ -1034,6 +1042,8 @@ class SentinelEff:
             return 'capability', CREDENTIAL_FILTER  # an older client would run default-login and brute-force templates while credential checks are off
         if network_detection_task(task) and not self.network_detection:
             return 'capability', NETWORK_DETECTION  # an older client would ignore the field and check nothing on the ports (contract 10)
+        if reviewed_task(task) and not self.reviewed_sets:
+            return 'capability', REVIEWED  # an older client would ignore which templates to leave out
         if installed_check_task(task) and not runs_template_index(self.agent):
             return 'capability', TEMPLATE_INDEX  # an older client cannot read an installed template by path (contract 11)
         return None
@@ -1170,6 +1180,36 @@ def network_detection_scanner(project, internal=False, now=None):
                for e in eligible_sentinels(project, 'nuclei_light', now=now, internal=internal, live_only=True))
 
 
+def runs_reviewed_sets(agent):
+    """Whether ``agent`` declared a contract version that knows the judged template set (``cveFeed.held_templates.REVIEWED_SINCE``)."""
+    from cveFeed import held_templates
+    reported = (agent.info or {}).get('contract_version') if isinstance(agent.info, dict) else None
+    return isinstance(reported, int) and not isinstance(reported, bool) and reported >= held_templates.REVIEWED_SINCE
+
+
+def reviewed_task(task):
+    """Whether ``task`` is a template pass that says which templates to leave out (``template_policy.reviewed``): only for a Sentinel that knows the field."""
+    policy = task.target.get('template_policy') if task.kind in TEMPLATE_INDEX_KINDS and isinstance(task.target, dict) else None
+    return isinstance(policy, dict) and 'reviewed' in policy
+
+
+def reviewed_scanner(project, kind, internal=False, signed_in=False, now=None):
+    """Whether a live, eligible Sentinel that covers all of ``project`` and takes ``kind`` knows the judged template set. A pass that says which templates to
+    leave out goes only to such a one; with none, the pass is sent in the form that is safe for every Sentinel. One that serves some hosts only does not count,
+    and signed-in work counts only a scanner that reads a stored sign-in: the task could wait for a Sentinel that may never take it."""
+    return any(e.reviewed_sets and e.live and e.hosts is None and (internal or not e.internal_only) and (not signed_in or e.reads_secrets)
+               for e in eligible_sentinels(project, kind, now=now, internal=internal, live_only=True))
+
+
+def reviewed_missing():
+    """The names of the active Sentinels that are too old for the judged template set, sorted: they get the read-only templates only."""
+    agents = Agent.objects.filter(kind='scanner', status='active', token__revoked=False).only('pk', 'name', 'info', 'capabilities')[:CANDIDATES]
+    return sorted(a.name for a in agents if set(a.capabilities or ()) & set(TEMPLATE_INDEX_KINDS) and not runs_reviewed_sets(a))
+
+
+REVIEWED = 'too old to be told which nuclei templates to leave out (contract 16)'  # the refusal reason of such a task offered to an older Sentinel
+REVIEWED_NOTE = ('This Sentinel is too old for the full template set (contract 16): it runs only the templates that read, not the ones that were judged to change '
+                 'nothing. Update it.')
 CREDENTIAL_FEATURE = 'credential_filter'  # ``info.features`` entry of a client that leaves checks that send credentials out of a nuclei web run (sentinel_settings.FEATURES)
 CREDENTIAL_KINDS = ('nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'nuclei_validate')  # the kinds that run installed templates against a host
 CREDENTIAL_FILTER = 'too old to leave out checks that send credentials'  # the refusal reason of such a task offered to a Sentinel that does not declare the filter
@@ -1438,6 +1478,7 @@ def _explain(kind, agents, live, internal=False, only=None, load=None, builtin_o
     """``(reason, clauses)`` for ``kind`` among ``agents`` (the Sentinels that could matter) given ``live`` (``{pk: SentinelEff}`` of those heard from now).
     ``load`` (``{pk: held}``, see ``_load``) lets a live, enabled Sentinel that has the kind be named as ``busy`` (it has the kind, no slot is free now);
     ``builtin_only`` is work only the built-in scanner may take (it reads a stored key), so another Sentinel with the kind is not the answer for it."""
+    from cveFeed import safe_tools
     clauses, reasons = [], set()
     word = sentinel_policy.label(kind)
     for a in agents:
@@ -1464,6 +1505,9 @@ def _explain(kind, agents, live, internal=False, only=None, load=None, builtin_o
         elif kind not in e.caps and not sentinel_contract.can_run((a.info or {}).get('contract_version'), kind):
             reasons.add('outdated')
             clauses.append(f'{a.name} has it but its client is too old to run {word}')
+        elif kind not in e.caps and kind in safe_tools.withheld(a.info):
+            reasons.add('outdated')
+            clauses.append(f'{a.name} {safe_tools.withheld_reason(kind)}: update it; its {word} work waits until then')
         elif kind in TEMPLATE_INDEX_KINDS and kind not in e.caps and not runs_template_index(a):
             reasons.add('outdated')
             clauses.append(f'{a.name} has it but is too old to build its nuclei template set from the template index (contract 11): update it; its {word} work waits until then')
@@ -1536,6 +1580,18 @@ def explain_none(project, kind, internal=False, now=None, builtin_only=False):
     for e in live.values():
         offered |= set(e.caps)
     return _none_answer(kind, reason, clauses, bool(agents), offered)
+
+
+def too_old_for(project, now=None):
+    """The kinds that wait only because every live Sentinel of ``project`` that has them cannot leave their risky part out (``safe_tools.withheld``): the reason a
+    host page gives for a check that is due and does not run. No Sentinel is named, so anyone who sees the host may read it."""
+    from cveFeed import safe_tools
+    can, waits = set(), set()
+    for e in _live_for(project, now or timezone.now()):
+        held = safe_tools.withheld(e.agent.info) & set(e.agent.capabilities or [])
+        waits |= held
+        can |= set(e.caps)
+    return frozenset(waits - can)
 
 
 def _builtin_last(agents, own=None):
@@ -1824,6 +1880,7 @@ def kind_report(agent, now=None, eff=None):
     declared = set(agent.capabilities or [])
     held = slot_usage([agent.pk]).get(agent.pk, {})
     reported_contract = (agent.info or {}).get('contract_version')
+    from cveFeed import safe_tools
     out = {}
     for kind in SentinelTask.KINDS:
         p = eff.policy.get(kind) or {'mode': 'allow', 'cap': None, 'source': 'default', 'by': None, 'at': None}
@@ -1847,8 +1904,13 @@ def kind_report(agent, now=None, eff=None):
         elif credential_work(kind) and not eff.credential_filter:
             row['source'] = 'contract'
             state, note = 'outdated', CREDENTIAL_NOTE
+        elif kind in safe_tools.withheld(agent.info):
+            row['source'] = 'contract'
+            state, note = 'outdated', f'This Sentinel {safe_tools.withheld_reason(kind)}. Its work of this kind waits until it is updated.'
+        elif kind in safe_tools.FOLLOWS_WITHOUT_BEING_TOLD and not safe_tools.can_be_told(agent.info) and not safe_tools.allowed(safe_tools.NMAP_INDUSTRIAL):
+            state, note = 'on', safe_tools.NMAP_NOTE
         else:
-            state, note = 'on', ''
+            state, note = 'on', REVIEWED_NOTE if kind in TEMPLATE_INDEX_KINDS and not eff.reviewed_sets else ''
         row['state'], row['note'] = state, note
         out[kind] = row
     return out
@@ -1948,7 +2010,8 @@ def expire(task, reason=None, actor=None):
 def _ended(task, agent_id=None):
     """A task ended (reported, failed, expired, cancelled, released): wake the stage waiting for it (a blocking wait through Redis, a StageRun
     through its callback) and the long poll of the Sentinel whose slot it held. Never raises."""
-    from agentapi import sentinel_notify, stage_runs
+    from agentapi import once_a_day, sentinel_notify, stage_runs
+    once_a_day.ended([task.pk])
     sentinel_notify.task_changed(task, agent_id)
     stage_runs.task_ended(task)
 
@@ -2012,7 +2075,8 @@ def _ended_many(tasks):
     """``_ended`` for tasks nobody held: one wake-up push for all of them and one look for the stage runs that wait on any of them."""
     if not tasks:
         return
-    from agentapi import sentinel_notify, stage_runs
+    from agentapi import once_a_day, sentinel_notify, stage_runs
+    once_a_day.ended([t.pk for t in tasks])
     sentinel_notify.wake_tasks([t.pk for t in tasks])
     stage_runs.tasks_ended(tasks)
 
@@ -2188,6 +2252,8 @@ def prune_tasks(now=None, days=None):
     now = now or timezone.now()
     days = days or max(1, int(tunables.value('sentinel_task_retention_days', RETENTION_DAYS)))  # Settings, else CVENGINE_AGENT_TASK_RETENTION_DAYS, else 30
     old = SentinelTask._base_manager.filter(status__in=('done', 'failed', 'expired'), finished_at__lt=now - timedelta(days=days))
+    from agentapi import once_a_day
+    once_a_day.prune(now)
     deleted = 0
     while True:
         ids = list(old.values_list('pk', flat=True)[:5000])
@@ -2215,6 +2281,8 @@ def _claimable(eff, kinds, now):
     if not eff.network_detection:  # the network detection pass goes only to a Sentinel that runs it (contract 10); an older one would check nothing
         # (has_key first: a key lookup on a target without the key is NULL in SQL, and an exclude over it would drop every ordinary light task too)
         queued = queued.filter(~Q(kind='nuclei_light') | ~Q(target__has_key='network_detection') | Q(target__network_detection=False))
+    if not eff.reviewed_sets:  # a pass that says which templates to leave out goes only to a Sentinel that knows the field; an older one would ignore it
+        queued = queued.filter(~Q(kind__in=TEMPLATE_INDEX_KINDS) | ~Q(target__has_key='template_policy') | ~Q(target__template_policy__has_key='reviewed'))
     queued = eff.secret_filter(queued)  # a task that needs a stored credential goes only to a built-in scanner image that reads one; a discovery's keys also to a Sentinel the gate allows
     queued = queued.exclude(avoid_agent=eff.agent.pk)  # a confirming lookup is never offered to the Sentinel whose answer it checks (agentapi.dns_crosscheck)
     if eff.internal_only:  # inside a private network: only a project that declared an internal range can have work for it (``internal_work_refusal`` checks each task)
@@ -2390,6 +2458,7 @@ def _claim(agent, kinds, now):
         held = sum(n for (_, _kind), n in held_by_kind.items())
         if held >= eff.max_concurrent:
             return None, f'at capacity ({held} of {eff.max_concurrent} tasks in progress)'
+        from cveFeed import safe_tools
         held_back = {}  # kind -> why a queued task of it was passed over (a per-kind cap, or a preferring Sentinel)
         memo = {}  # one call's cache for the prefer check: the preferring Sentinels' rights and the answers
         defers = {}  # kind -> how long a task of it is held back (``prefer_defer_for``)
@@ -2410,6 +2479,8 @@ def _claim(agent, kinds, now):
                 continue  # (the query already left it out; this is the same rule where the task is actually taken)
             if network_detection_task(task) and not eff.network_detection:
                 continue  # (the query already left it out) an older client would ignore the field: left for one that runs the pass
+            if reviewed_task(task) and not eff.reviewed_sets:
+                continue  # (the query already left it out)
             if task.kind == AI_CHECK and not eff.builtin:
                 from agentapi import ai_checks
                 why = ai_checks.task_problem(task, builtin=False)
@@ -2418,6 +2489,15 @@ def _claim(agent, kinds, now):
                     audit.record(agent.token.user, 'sentinel.check.refused', _target(task), org=task.project.org_id, task_id=task.pk, agent_id=agent.pk,
                                  agent=agent.name, reason=why[:300])
                     continue
+            if task.kind in TEMPLATE_INDEX_KINDS:
+                from cveFeed import held_templates
+                if held_templates.task_runs(task.target):  # made before the template was held, or while the owner allowed it: the stage hears it and asks again
+                    expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
+                    continue
+            why = safe_tools.no_longer_allowed(task.kind, task.target)
+            if why:  # made before an update or before the owner switched it off: the stage hears it and asks again in the form that is allowed now
+                expire(task, reason=f'cancelled: {why}')
+                continue
             if task.kind == 'nmap_udp':
                 from cveFeed import udp_scan
                 if udp_scan.claim_skips(agent.pk, task):
@@ -2567,6 +2647,17 @@ def accept_task(ctx, task_id):
     _ensure_eligible(agent, task)
     if task.status == 'running':
         return {'task': task_payload(task), 'accepted': True}
+    if task.status == 'claimed' and task.kind in TEMPLATE_INDEX_KINDS:
+        from cveFeed import held_templates
+        if held_templates.task_runs(task.target):  # held since it was handed out, and nothing ran yet: the stage hears it and asks again
+            expire(task, reason=f'cancelled: {held_templates.TASK_HELD}')
+            raise ApiError(409, f'the task was cancelled: {held_templates.TASK_HELD}')
+    if task.status == 'claimed':
+        from cveFeed import safe_tools
+        why = safe_tools.no_longer_allowed(task.kind, task.target)
+        if why:  # switched off since it was handed out, or handed out by the version before this one: nothing ran yet
+            expire(task, reason=f'cancelled: {why}')
+            raise ApiError(409, f'the task was cancelled: {why}')
     won = SentinelTask.objects.filter(pk=task.pk, agent=agent, status='claimed', lease_expires_at__gte=now).update(
         status='running', accepted_at=now, lease_expires_at=now + RUN_LEASE)
     if not won:
@@ -3192,6 +3283,11 @@ def _clean_nuclei_result(body):
     if isinstance(checked, list):  # the ports a Sentinel did not fully check, and why: shown to the owner, never silent
         out['not_checked'] = [{'target': _text(row['target'], 260).strip(), 'reason': _text(row.get('reason') or '', 200).strip()}
                               for row in checked[:MAX_ADDRESSES] if isinstance(row, dict) and isinstance(row.get('target'), str) and row['target'].strip()]
+    answered = body.get('answered')
+    if isinstance(answered, list):  # the targets that answered every request of this run: what it did not find on them is not there (cveFeed.not_seen)
+        out['answered'] = sorted({_text(t, 260).strip().lower() for t in answered[:MAX_ADDRESSES * 4] if isinstance(t, str) and t.strip()})
+    if isinstance(body.get('callbacks'), bool):  # whether a check that waits for the target to call back could see one
+        out['callbacks'] = body['callbacks']
     if isinstance(body.get('templates_release'), str) and body['templates_release'].strip():
         out['templates_release'] = _text(body['templates_release'], 40)  # the nuclei template release the run used: a stale run is visible
     return out
@@ -3315,7 +3411,7 @@ def _clean_openvas_result(body):
     excluded-NVT-family list a Sentinel must scan with is this instance's own (sent in the task's ``target``, never the
     Sentinel's own copy), but nothing here re-checks that a Sentinel actually honoured it: a Sentinel is already a trusted,
     administrator-approved agent, exactly like one reporting nmap or nuclei results."""
-    from cveFeed.openvas_scan import _CPE_RE, CVE_RE
+    from cveFeed.openvas_scan import _CPE_RE, CVE_RE, MAX_KNOWN_TESTS
     from cveFeed.openvas_scan import clean as ov_clean
     raw = body.get('results')
     if not isinstance(raw, list) or len(raw) > MAX_OPENVAS_RESULTS:
@@ -3354,6 +3450,13 @@ def _clean_openvas_result(body):
     stale = _ov_num(body.get('nvt_cache_stale'), 0, MAX_OPENVAS_RESULTS, int, 0)
     cleaned = {'results': results, 'scanned_addresses': scanned_addresses, 'without_cve': without_cve, 'unusable': unusable,
                'partial': body.get('partial') is True or stale > 0, 'nvt_cache_stale': stale}
+    for key in ('tests_ran', 'tests_ran_without_snmp'):  # contract 16: which tests of the stored findings spoke (``openvas_scan.answers_of``)
+        if isinstance(body.get(key), list):
+            cleaned[key] = sorted({o for o in body[key][:MAX_KNOWN_TESTS] if isinstance(o, str) and re.fullmatch(r'[0-9.]{3,64}', o)})
+    if isinstance(body.get('tests_silent'), list):  # contract 16: why the silence of the other tests says nothing
+        cleaned['tests_silent'] = [
+            {'oid': t['oid'], 'why': [w for w in t['why'][:4] if isinstance(w, str) and re.fullmatch(r'[a-z_]{1,20}', w)]} for t in body['tests_silent'][:MAX_KNOWN_TESTS]
+            if isinstance(t, dict) and isinstance(t.get('oid'), str) and re.fullmatch(r'[0-9.]{3,64}', t['oid']) and isinstance(t.get('why'), list)]
     unreached = body.get('unreached_hosts')
     if isinstance(unreached, list):  # hosts gvmd listed but that never answered (offline, firewalled): not scanned, whatever the report says
         cleaned['unreached_hosts'] = [ov_clean(a, 60) for a in unreached[:MAX_ADDRESSES] if isinstance(a, str)]
@@ -3814,6 +3917,8 @@ def report_result(ctx, task_id, body):
             audit.record(ctx.user, 'sentinel.task.complete', _target(task), org=task.project.org_id, task_id=task.pk, trace_id=task.trace_id,
                          agent_id=agent.pk, agent=agent.name, outcome=result['outcome'])
             _note_cuts(task, agent, result)
+            if status == 'done':
+                note_own_port(agent, task.kind, body)
             _file_dns_answers(task, agent, result, status)
             _file_source_scan(task, result, status)
             if status == 'done' and sentinel_adopt.orphaned(task, now):  # nothing waits for it (the update that ran while it was held ended its stage): filed here
@@ -3881,6 +3986,26 @@ def _note_left_out_on_purpose(task, agent, result):
             pass
         activity.log('run_check', f'{sentence[0].upper()}{sentence[1:]} (nuclei, {agent.name}).', project=task.project, status='done', scan_id=task.scan_id,
                      sentinel_task_id=task.pk)
+
+
+OWN_PORT_KINDS = ('http_probe', 'version_read', 'version_digest', 'version_rows')  # the kinds whose result says that no other port answered
+OWN_PORT_NOTE = ('This Sentinel is too old to say which port answered a version read, so on some ports the server stores no version from it. '
+                 'Update it for full version coverage.')
+
+
+def note_own_port(agent, kind, body):
+    """Keep on the Sentinel whether its last result of ``OWN_PORT_KINDS`` said that every answer was the asked port's own (``info.own_port``, written by the
+    server only): without that word the server takes a version only where it can place it itself (``cveFeed.web_answers``)."""
+    said = isinstance(body, dict) and body.get('own_port') is True
+    if kind not in OWN_PORT_KINDS or (agent.info or {}).get('own_port') is said:
+        return
+    agent.info = {**(agent.info or {}), 'own_port': said}
+    Agent.objects.filter(pk=agent.pk).update(info=agent.info)
+
+
+def own_port_note(agent):
+    """The sentence the Sentinels page shows for a Sentinel whose last version read did not say which port answered, or ''."""
+    return OWN_PORT_NOTE if (agent.info or {}).get('own_port') is False else ''
 
 
 def _note_cuts(task, agent, result):
@@ -4340,7 +4465,7 @@ def _live_overview(ctx):
             'withheld_kinds': {k: {'failures': v['failures'], 'retry_at': svc._iso(v['retry_at'])} for k, v in eff.withheld.items()},
             'problem': eff.problem or '', **_coverage(agent, orgs, org_of),
             'contract_version': (agent.info or {}).get('contract_version'), 'contract_state': sentinel_contract.state((agent.info or {}).get('contract_version')),
-            'contract_note': sentinel_contract.note((agent.info or {}).get('contract_version')), 'version_since': (agent.info or {}).get('version_since'),
+            'contract_note': sentinel_contract.note((agent.info or {}).get('contract_version')), 'own_port_note': own_port_note(agent), 'version_since': (agent.info or {}).get('version_since'),
             'version': (agent.info or {}).get('version'), 'version_label': (agent.info or {}).get('version') or 'unknown (built without the updater)',
             'release': (agent.info or {}).get('release'), 'release_label': (agent.info or {}).get('release') or 'not reported',  # the release number beside the commit, display only
             'version_state': sentinel_version.state(agent, sentinel_settings.explicit(agent).get('self_update') or instance_update),

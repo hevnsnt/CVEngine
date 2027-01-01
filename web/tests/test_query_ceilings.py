@@ -95,6 +95,7 @@ REST = {
     'me': (200, 9), 'system/status': (200, 96),
     'projects': (200, 8), 'engines': (200, 8),
     'states': (200, 7), 'cves': (200, 9),
+    'projects/(?P<slug>[-\\w]+)/cves/(?P<cve_id>CVE-[0-9]{4}-[0-9]+|CVE-[A-Za-z0-9-]+)/path': (200, 40),
     'cves/(?P<cve_id>CVE-[0-9]{4}-[0-9]+|CVE-[A-Za-z0-9-]+)/detection': (200, 8), 'cves/(?P<cve_id>CVE-[0-9]{4}-[0-9]+|CVE-[A-Za-z0-9-]+)': (200, 8),
     'generated-templates': (200, 8), 'projects/(?P<slug>[-\\w]+)/targets': (200, 16),
     'projects/(?P<slug>[-\\w]+)/targets/(?P<target_id>\\d+)': (200, 9), 'projects/(?P<slug>[-\\w]+)/scans': (200, 14),
@@ -103,10 +104,11 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/inventory': (200, 11),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/vulnerabilities': (200, 15),
     'projects/(?P<slug>[-\\w]+)/scans/(?P<scan_id>\\d+)/activity': (200, 11), 'projects/(?P<slug>[-\\w]+)/hosts': (200, 70),
+    'projects/(?P<slug>[-\\w]+)/services': (200, 40), 'projects/(?P<slug>[-\\w]+)/ai/effectiveness': (200, 8),
     'projects/(?P<slug>[-\\w]+)/host-assessments': (400, 8), 'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/review': (200, 17),
     'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/notes': (200, 12),
     'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/screenshots': (200, 12),
-    'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/export': (200, 110), 'projects/(?P<slug>[-\\w]+)/exclusions': (200, 10),
+    'projects/(?P<slug>[-\\w]+)/hosts/(?P<host_id>\\d+)/export': (200, 114), 'projects/(?P<slug>[-\\w]+)/exclusions': (200, 10),
     'projects/(?P<slug>[-\\w]+)/excluded-addresses': (200, 10), 'projects/(?P<slug>[-\\w]+)/inventory': (200, 11),
     'projects/(?P<slug>[-\\w]+)/search': (200, 73), 'projects/(?P<slug>[-\\w]+)/hosts/export': (200, 22),
     'orgs/(?P<org>[-\\w]+)/hosts/export': (200, 24), 'projects/(?P<slug>[-\\w]+)/saved-searches': (200, 10),
@@ -142,7 +144,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/agent-tasks': (200, 11), 'projects/(?P<slug>[-\\w]+)/agent-tasks/unassignable': (200, 10),
     'reviewer/config': (200, 12), 'reviewer/findings/next': (200, 9),
     'reviewer/ops/snapshot': (200, 164), 'reviewer/jobs/next': (200, 9),
-    'sentinel': (200, 8), 'sentinel/secret-rules/bundle': (404, 9),
+    'sentinel': (200, 8), 'sentinel/secret-rules/bundle': (200, 9),
     'secrets/rules': (200, 9), 'sentinel/tasks/(?P<task_id>\\d+)': (404, 9),
     'sentinel/tasks/(?P<task_id>\\d+)/check': (404, 11), 'sentinel/tasks/(?P<task_id>\\d+)/upload': (404, 11), 'projects/(?P<slug>[-\\w]+)/sentinels/enroll': (201, 12),
     'orgs/(?P<org>[-\\w]+)/sentinels/enroll': (201, 12), 'sentinels/live': (200, 34),
@@ -151,7 +153,7 @@ REST = {
     'projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50': (200, 73),
     'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50': (200, 74), 'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50': (200, 58),
     'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200': (200, 70), 'projects/(?P<slug>[-\\w]+)/findings ?type=all&page=1&page_size=50': (200, 21),
-    'projects/(?P<slug>[-\\w]+)/findings ?type=all&group=cve&page=1&page_size=50': (200, 18),
+    'projects/(?P<slug>[-\\w]+)/findings ?type=all&group=cve&page=1&page_size=50': (200, 19),  # one more: what the proof rules say is read once for the list
     'projects/(?P<slug>[-\\w]+)/findings ?page_size=0&type=all': (200, 10), 'projects/(?P<slug>[-\\w]+)/matches ?page_size=200': (200, 17),
     'projects/(?P<slug>[-\\w]+)/vulnerabilities ?page_size=200': (200, 14), 'projects/(?P<slug>[-\\w]+)/scans ?page_size=200': (200, 14),
     'projects/(?P<slug>[-\\w]+)/situations ?page_size=200': (200, 10), 'projects/(?P<slug>[-\\w]+)/sentinel-tasks ?page_size=200': (200, 14),
@@ -160,7 +162,7 @@ REST = {
     # it one statement under its ceiling, so the once-a-minute stamp tipped it over in CI
     # 86: the email's crypto readiness line (cveFeed.crypto_readiness.digest_line) reads the TLS and SSH readings and the broken findings, three
     # statements more and a fourth for the declared internal networks when that cache is cold
-    'reporting/digest-preview ?project={slug}': (200, 86), 'reporting/digest-preview ?project={slug}&format=json': (200, 86),
+    'reporting/digest-preview ?project={slug}': (200, 89), 'reporting/digest-preview ?project={slug}&format=json': (200, 89),  # 2: the proof rule for scanner findings, once a ranking
 }
 VARIANTS = ('projects/(?P<slug>[-\\w]+)/search ?q=&sort=score&page=1&page_size=50', 'projects/(?P<slug>[-\\w]+)/search ?q=nginx&page=1&page_size=50',
             'projects/(?P<slug>[-\\w]+)/hosts ?page=2&page_size=50', 'projects/(?P<slug>[-\\w]+)/hosts ?page_size=200',
@@ -191,13 +193,13 @@ MCP = {
     'describe_states': (200, 9), 'list_targets': (200, 18), 'get_host_review': (200, 19), 'get_host_screenshots': (200, 14),
     'list_scans': (200, 16), 'get_scan': (200, 16), 'list_scan_subdomains': (200, 15), 'list_scan_endpoints': (200, 13), 'list_scan_inventory': (200, 13),
     'list_scan_vulnerabilities': (200, 17), 'get_scan_activity': (200, 13), 'search_hosts': (200, 75), 'export_hosts': (200, 24), 'export_secrets': (200, 19),
-    'export_host': (200, 112), 'list_saved_searches': (200, 12), 'list_hosts': (200, 60), 'list_exclusions': (200, 12),
+    'export_host': (200, 116), 'list_saved_searches': (200, 12), 'list_hosts': (200, 60), 'list_services': (200, 42), 'get_ai_effectiveness': (200, 10), 'list_exclusions': (200, 12),
     'list_excluded_addresses': (200, 12), 'list_auth_credentials': (200, 11), 'tailscale_status': (200, 11), 'list_tailscale_devices': (200, 12),
     'list_findings': (200, 23), 'list_situations': (200, 12), 'get_crypto_readiness': (200, 13), 'get_situation': (200, 19), 'export_report': (200, 14),
     'get_threat_digest': (200, 14), 'list_report_scopes': (200, 15), 'list_report_subscriptions': (200, 19), 'list_vulnerabilities': (200, 16),
     'list_routes': (200, 12), 'list_certificates': (200, 12), 'list_hygiene_findings': (200, 12), 'list_secrets': (200, 13),
     'get_secret': (200, 18), 'list_changes': (200, 12), 'list_activity': (200, 12), 'stats_history': (200, 11),
-    'list_cves': (200, 11), 'get_cve': (200, 10), 'get_cve_detection': (200, 10), 'list_generated_templates': (200, 10),
+    'list_cves': (200, 11), 'get_cve': (200, 10), 'get_cve_path': (200, 40), 'get_cve_detection': (200, 10), 'list_generated_templates': (200, 10),
     'list_cve_matches': (200, 19), 'get_finding': (200, 23), 'list_triage': (200, 12), 'get_remediation_work': (200, 16),
     'list_finding_comments': (200, 14), 'get_finding_retest': (200, 13), 'finding_audit': (200, 14), 'get_project_settings': (200, 13),
     'get_runzero_sync': (200, 13), 'list_suppliers': (200, 12), 'search_supplier_technology': (200, 11), 'list_supplier_technologies': (200, 11),

@@ -18,6 +18,7 @@ import tarfile
 import tempfile
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -207,7 +208,7 @@ def prune_sessions(now):
 
 def prune_host_assessments(now):
     """Finished host assessments past the retention, except the ones something still reads: the newest of each host in its project (the top-up
-    orders hosts by their latest assessment, ``coverage_topup.stalest_hosts``, and ``latest_host_assessment`` shows it) and the ones a HostState
+    orders hosts by their latest assessment, ``coverage_topup.rested_hosts``, and ``latest_host_assessment`` shows it) and the ones a HostState
     names as the check behind its archive decision (``archive_assessment``). A queued or running one is never touched."""
     from django.db.models import Max, Q
 
@@ -225,11 +226,33 @@ def prune_host_assessments(now):
     return keyset_delete(old, keep=keep)
 
 
+def prune_left_behind(now=None):
+    """What an older release left behind after a rollback. It deletes projects and Sentinel tasks and does not know the three newer links to them, which the
+    database does not enforce for that reason. Each row gets what this release does on such a delete. Returns how many rows were dealt with; 0 in every week
+    without a rollback."""
+    from django.db.models import Exists, OuterRef
+
+    from agentapi.models import ScannerWork, SentinelTask
+    from cveFeed.models import AIUsage, FindingDecision
+    from dashboard.models import Project
+    project = Exists(Project._base_manager.filter(pk=OuterRef('project_id')))
+    gone = ScannerWork.objects.filter(~Exists(SentinelTask._base_manager.filter(pk=OuterRef('task_id'))), task_id__isnull=False)
+    with transaction.atomic():
+        # A row that is being written is in use again: left alone. The rest is locked first and asked again in statements of their own, which see a task made
+        # since. One with a task under way keeps that and forgets only the old one
+        locked = list(gone.select_for_update(skip_locked=True, of=('self',)).values_list('pk', flat=True))
+        mine = gone.filter(pk__in=locked)
+        work = mine.filter(open_task__isnull=False).update(task=None) + mine.filter(open_task__isnull=True).delete()[0]
+    return (work + FindingDecision.objects.filter(~project).delete()[0]
+            + AIUsage.objects.filter(~project, project_id__isnull=False).update(project_id=None))
+
+
 def prune_operational(now):
     """Prune the operational tables (``OPERATIONAL_RETENTION`` and expired sessions). One table failing is logged and does not stop the others
     or the rest of the maintenance; it is tried again next week. Returns {table: rows deleted} for the tables that ran."""
     out = {}
-    steps = (('StageRun', prune_stage_runs), ('Abuse', prune_abuse), ('Session', prune_sessions), ('HostAssessment', prune_host_assessments))
+    steps = (('StageRun', prune_stage_runs), ('Abuse', prune_abuse), ('Session', prune_sessions), ('HostAssessment', prune_host_assessments),
+             ('LeftBehind', prune_left_behind))
     for name, step in steps:
         try:
             result = step(now)

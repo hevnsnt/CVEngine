@@ -9,7 +9,7 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.6" src="https://img.shields.io/badge/release-1.5.6-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.6.1" src="https://img.shields.io/badge/release-1.5.6.1-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
@@ -68,8 +68,12 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **Set up in the browser** | `install.sh` is a thin bootstrap. A [setup wizard](docs/DEPLOYMENT.md#setup-wizard) takes your organization, project and first domain, and discovery starts at once. |
 | **What needs you, ranked** | [Situations](docs/SITUATIONS.md) lists the hosts that need a person, most urgent first. Findings a check reproduced show their proof first, and a finding marked fixed is checked again. |
 | **Exposed secrets and SSH** | A project secrets inventory fed by Kingfisher and TruffleHog. Every exposed key is checked live with its provider (read-only) and mapped to what it can reach: broad access is Fire, a locked-down or dead key closes as a false positive, and the full key is on the finding with a Copy button. Export the list as SARIF or JSON. SSH inspection with sshamble checks host keys against a known-bad list and tries the pre-login bypasses, never with a credential of yours. |
-| **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
+| **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, out-of-band callbacks) are on by default, each with an off switch. Checks that could change something on a host, try a password or crash a service are off until the owner of the server switches them on. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
+
+### New in 1.5.6.1
+
+- **Scans no longer run checks that change something on a host.** Checks that set a password, upload a file or wipe data wait until the owner of the server allows them ([what it costs](docs/UPGRADE.md#upgrading-from-156-to-1561)).
 
 ### New in 1.5.6
 
@@ -191,18 +195,18 @@ cvENGINE runs the best open-source security tools. The scanner image pins each t
 | **Inventory and fingerprinting** | [naabu](https://github.com/projectdiscovery/naabu) | A sweep of all 65,535 TCP ports of each address |
 | | [Nmap](https://nmap.org) | Service, version and OS fingerprints, reviewed scripts, and a slow UDP exposure scan |
 | | [Nuclei](https://github.com/projectdiscovery/nuclei) | A technology pass that names what each web host runs |
-| | [fingerprintx](https://github.com/praetorian-inc/fingerprintx) | Names the service on ports that are not web ports, run inside bbot |
+| | [fingerprintx](https://github.com/praetorian-inc/fingerprintx) | Names the service on ports that are not web ports, run inside bbot (off by default) |
 | | [wafw00f](https://github.com/EnableSecurity/wafw00f) | Names the web application firewall in front of a site |
 | | [Playwright](https://playwright.dev) with headless Chromium | Screenshots of every web page a host serves |
 | | [gowitness](https://github.com/sensepost/gowitness) | Front-page screenshots during discovery, installed by bbot |
 | | [aardwolf](https://github.com/skelsec/aardwolf) | The login-screen screenshot of an RDP server that allows it without credentials |
-| **Assessment** | [Nuclei](https://github.com/projectdiscovery/nuclei) and [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | The community template library, AI-targeted passes and per-CVE checks, including vendor default logins and the out-of-band templates that prove blind flaws by a callback ([interactsh](https://github.com/projectdiscovery/interactsh), your own server or ProjectDiscovery's public one); denial-of-service templates are left out |
+| **Assessment** | [Nuclei](https://github.com/projectdiscovery/nuclei) and [nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) | The community template library, AI-targeted passes and per-CVE checks, including the out-of-band templates that prove blind flaws by a callback ([interactsh](https://github.com/projectdiscovery/interactsh), your own server or ProjectDiscovery's public one); denial-of-service templates are left out |
 | | [testssl.sh](https://github.com/testssl/testssl.sh) | Protocols, ciphers and the named TLS vulnerabilities on every TLS port |
 | | [WPScan](https://github.com/wpscanteam/wpscan) | WordPress core, plugin and theme vulnerabilities (add a [wpscan.com](https://wpscan.com/) token for its vulnerability data) |
 | | [Kingfisher](https://github.com/mongodb/kingfisher) | API keys, tokens and private keys your pages and scripts serve, each checked live with its provider's read-only validator and kept in a Secrets inventory |
 | | [TruffleHog](https://github.com/trufflesecurity/trufflehog) | Secrets in the code repositories and images discovery downloads, run inside bbot |
 | | [sshamble](https://github.com/runZeroInc/sshamble) | SSH handshake and host keys, checked against the [badkeys](https://badkeys.info) blocklist, and the pre-login authentication bypass checks; it never sends a credential of yours |
-| | [node2shell detector](https://github.com/assetnote/node2shell-scanner) | Assetnote's read-only check for CVE-2026-111497 on fingerprinted runtimes |
+| | [node2shell detector](https://github.com/assetnote/node2shell-scanner) | Assetnote's active test for CVE-2026-111497 on fingerprinted runtimes (off by default: it can crash a host that has the flaw) |
 | | cvENGINE's own checks | Exposed databases, public and dangling cloud storage (S3, Google Cloud Storage, Azure Blob), web routes and their sign-in state, version probes, and DNS and email hygiene based on [MailFail](https://github.com/ACK-J/MailFail) |
 | **Exploitation intelligence** | [cve.now](https://cve.now), [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), [ENISA EUVD](https://euvd.enisa.europa.eu/), [VulnCheck KEV](https://vulncheck.com), [FIRST EPSS](https://www.first.org/epss/), [Exploit-DB](https://gitlab.com/exploit-database/exploitdb), [Metasploit](https://github.com/rapid7/metasploit-framework), [tl;drCVE](https://tldrcve.com) (CC BY 4.0), [CVE List V5](https://github.com/CVEProject/cvelistV5), [OSV](https://osv.dev), [Debian security tracker](https://security-tracker.debian.org), [Red Hat Security Data](https://access.redhat.com/security/data) | Which CVEs are exploited today, and which fixes a distribution backported |
 | **Optional add-ons** | [OpenVAS](https://greenbone.github.io/docs/latest/) (Greenbone Community Edition) | A second network vulnerability scanner on a Sentinel, for your hottest hosts. Off by default ([OpenVAS](docs/OPENVAS.md)) |
@@ -232,7 +236,7 @@ Prefer not to run it yourself? See [Hosted option](#hosted-option).
 
 ## Safe by design
 
-- **Bounded checks.** No password lists. Nuclei's default-login and brute-force templates try a product's vendor default logins (an App Admin can turn them off), a found key is checked only with its provider's read-only validator and never in a bug bounty project, and denial-of-service templates are excluded.
+- **Bounded checks.** No password lists. Templates that try a vendor's default login are held until the owner of the server allows them (`CVENGINE_TEMPLATE_LOGINS`), a found key is checked only with its provider's read-only validator and never in a bug bounty project, and denial-of-service templates are excluded.
 - **You draw the lines.** Loopback, link-local and cloud metadata addresses are never scanned, nor is the cvENGINE server itself, and each organization keeps a list of [addresses we must never scan](docs/1.4-OPERATOR-NOTES.md#addresses-we-must-never-scan) that holds whatever name leads there. Printers are scanned gently.
 - **You hold the switches.** AI validation, the AI reviewer, OpenVAS and anything else that costs money start off.
 - **Locked down.** Organization data is isolated, stored secrets are encrypted, and access is guarded by two-step sign-in or single sign-on through your OpenID Connect provider, an IP allowlist, API keys limited to what an integration needs, and an audit log with a retention you set. Release images are signed.
@@ -244,7 +248,7 @@ Only scan systems you own or are authorized to test.
 | Doc | What it covers |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) and [Hosting online](docs/HOSTING-ONLINE.md) | Install, HTTPS, Cloudflare, backups, small hosts |
-| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1, 1.5.3.2, 1.5.3.3, 1.5.3.4, 1.5.4, 1.5.4.1, 1.5.4.2, 1.5.5 and 1.5.6 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
+| [Updates](docs/UPDATES.md), [Upgrade](docs/UPGRADE.md) and [1.5 operator notes](docs/1.5-OPERATOR-NOTES.md) | Staying current, and what 1.5.0, 1.5.1, 1.5.2, 1.5.3, 1.5.3.1, 1.5.3.2, 1.5.3.3, 1.5.3.4, 1.5.4, 1.5.4.1, 1.5.4.2, 1.5.5, 1.5.6 and 1.5.6.1 change for an operator ([1.4 notes](docs/1.4-OPERATOR-NOTES.md)) |
 | [Sentinels](docs/SENTINELS.md) and [Built-in scanner](docs/BUILTIN-SCANNER.md) | Where every scan runs, scaling out and scanning private networks |
 | [Pipeline](docs/PIPELINE.md) and [Architecture](docs/ARCHITECTURE.md) | How it works, stage by stage |
 | [Search](docs/SEARCH.md), [Situations](docs/SITUATIONS.md) and [Fire, smoke, and ice](docs/FIRE-SMOKE-ICE.md) | Finding what matters, and how CVEs are rated |

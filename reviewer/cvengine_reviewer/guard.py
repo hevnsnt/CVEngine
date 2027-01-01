@@ -94,6 +94,14 @@ def check_value(value, schema, where='value'):
     return _check(value, schema, where)
 
 
+def _once(pairs):
+    """An object that gives one key twice says two things, and Python would keep the last one without a word."""
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ReplyError('the reply gives one key twice')
+    return out
+
+
 def reply_value(text):
     """The JSON value of a model's reply (thinking and a code fence removed), else ReplyError."""
     if not isinstance(text, str) or not text.strip():
@@ -102,7 +110,9 @@ def reply_value(text):
     if text.startswith('```'):
         text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text)
     try:
-        value = json.loads(text)
+        value = json.loads(text, object_pairs_hook=_once)
+    except ReplyError:
+        raise
     except ValueError as exc:
         raise ReplyError('the reply is not JSON') from exc
     return value

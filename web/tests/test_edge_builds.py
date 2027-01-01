@@ -3,8 +3,10 @@ version 8): per product a real-shaped answer, a soft-404 or catch-all page that 
 range; the data file's sources and licences; the vendor version formats; how an exact build and a range are matched; and that a contract 7
 Sentinel is never sent a digest read."""
 import json
+from datetime import timedelta
 from pathlib import Path
 
+from django.db.models import F
 from django.test import SimpleTestCase, TestCase
 
 from agentapi import probe_results, sentinel_contract, sentinel_dispatch
@@ -12,7 +14,7 @@ from agentapi import sentinel_broker as broker
 from agentapi.models import SentinelTask
 from cveFeed import correlation, edge_builds, match_explain, match_policy, threat, triage, version_sources
 from cveFeed import version_catalogue as catalogue
-from cveFeed.models import CVEMatch, ProbeObservation
+from cveFeed.models import CVEMatch, ProbeObservation, ServiceRun
 from tests.fake_scanner import FakeScanner, assert_ran_nowhere_locally, fixture
 from tests.test_version_sources import VersionFixture, by_path, cve, ok, read, responder
 
@@ -214,11 +216,10 @@ class ReadTests(VersionFixture, TestCase):
         with self.scanner({'/vpn/js/rdx/core/lang/rdx_en.json.gz': GZIP_ANSWER}):
             result = version_sources.run_for_scan(scan.id)
         self.assertEqual(result['asked'], 1)
-        kinds = sorted(t.kind for t in SentinelTask.objects.all())
-        self.assertEqual(kinds, ['version_digest', 'version_read'])
+        self.assertEqual({t.kind for t in SentinelTask.objects.all()}, {'version_digest', 'version_read'})
         digest_task = SentinelTask.objects.get(kind='version_digest')
         self.assertEqual([r['read'] for r in digest_task.target['reads'][0]['requests']], ['digest', 'digest'])
-        self.assertFalse(any(r['read'] == 'digest' for e in SentinelTask.objects.get(kind='version_read').target['reads'] for r in e['requests']))
+        self.assertFalse(any(r['read'] == 'digest' for t in SentinelTask.objects.filter(kind='version_read') for e in t.target['reads'] for r in e['requests']))
         names = set(scan.subdomain_set.get().technologies.values_list('name', flat=True))
         self.assertTrue({'NetScaler ADC:13.1-48.47', 'NetScaler Gateway:13.1-48.47'} <= names)
 
@@ -228,7 +229,8 @@ class ReadTests(VersionFixture, TestCase):
             result = version_sources.run_for_scan(scan.id)
         self.assertTrue(result.get('digest_waiting'))
         self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_read'])
-        self.assertEqual([e['id'].split('|')[2] for t in SentinelTask.objects.all() for e in t.target['reads']], ['netscaler-vhash'])
+        self.assertEqual([e['id'].split('|')[2] for t in SentinelTask.objects.all() for e in t.target['reads']
+                          if '|web-identity|' not in e['id'] and '|static-file|' not in e['id']], ['netscaler-vhash'])  # every web port is also asked who it is
 
     def test_a_soft_404_host_reads_nothing(self):
         scan = self.host_scan(techs=('Citrix NetScaler',))
@@ -241,6 +243,10 @@ class ReadTests(VersionFixture, TestCase):
         scan = self.host_scan(techs=('FortiGate',))
         page = {'status': 200, 'content_type': 'text/html', 'headers': {'etag': '"3a8-64ad3e1c"'}, 'text': 'top.location="/remote/login";'}
         with self.scanner({'/': page}):
+            version_sources.run_for_scan(scan.id)
+            self.assertFalse(ProbeObservation.objects.filter(probe='vsrc:fortios-etag').exists())  # the web identity read asked the page today, not for its ETag
+            ServiceRun.objects.update(finished_at=F('finished_at') - timedelta(days=2))
+            ProbeObservation.objects.update(observed_at=F('observed_at') - timedelta(days=2))
             version_sources.run_for_scan(scan.id)
         row = ProbeObservation.objects.get(probe='vsrc:fortios-etag')
         self.assertEqual((row.outcome, row.version, row.product, row.evidence['confidence']), ('range', '', 'FortiOS', 'inferred'))

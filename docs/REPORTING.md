@@ -69,6 +69,8 @@ The Overview and the email use the same rule on the same rows: a Fix first row, 
 
 ### A host that answers on every port
 
+Open port lists and counts in a report hold services. An address that accepts connections on every port gets one line instead of the ports that were asked and said nothing ([what counts as a service](PIPELINE.md#inventory-details)).
+
 Some addresses answer on every port: a CDN edge, a firewall or a tarpit. There a port number says nothing about what runs behind it, so cvENGINE keeps one quiet informational note for the host ("answers on every port, so open ports here are not trusted") and reports a service on it only when the service answered with its own greeting on its own port (FTP's `220`, Telnet's option bytes, the r-services' status byte). The same holds for an address that answers as the same service on five or more ports. A web error page or the scanner's unrecognized-service fingerprint is not a greeting. A finding raised before this rule closes at the next check with that reason in plain words, and every cleartext finding says what verified it ("Verified: the service answered with its own FTP greeting on 21/tcp").
 
 **Prerequisite: outgoing mail.** An App Admin sets up the SMTP server under Settings, Email. Until then email reports can be created and are kept, but nothing is sent: each period is recorded as *Skipped: outgoing mail is not set up*, and sending starts by itself once mail is set up (a skipped period is not made up). Deliverability depends on that server: set SPF and DKIM for its sender address.

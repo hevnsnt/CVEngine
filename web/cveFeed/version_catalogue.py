@@ -110,6 +110,7 @@ class Source:
     note: str = ''
     discovered: bool = False           # asked only at a page a scan already found on the host (``version_sources.discovered_pages``), never at
                                        # its own path: ``requests[0].path`` is a placeholder the found page's path replaces (``at_page``)
+    unversioned: bool = False          # asked only while no version of the product its ``leads`` names is known on the host
     servers: str = ''                  # the web frameworks (a port product: uvicorn, aiohttp, Node.js) the product runs on: on one of the entry's
                                        # own ``ports``, a service named one of these warrants it as a generic one would (``ai_servers.APP_SERVERS``)
 
@@ -133,7 +134,14 @@ class Source:
 # ----------------------------------------------------------------------------- reading helpers
 
 def reading(component, label, version, kind='product', confidence='exact', line_only=False, evidence='', url='', source=''):
-    return {'component': component, 'label': label, 'kind': kind, 'version': clip(version, 60), 'confidence': confidence,
+    from cveFeed import version_spans
+    version = clip(version, 61)  # one longer than the column keeps is not stored cut: no version
+    line = version_spans.line_evidence(label, version) if version else None
+    if line and kind == 'product':  # "Apache/2.4": a release line, kept as the range it is and never as a version (``version_spans``)
+        return {'component': component, 'label': label, 'kind': kind, 'version': '', 'confidence': confidence, 'line_only': False, 'evidence': clip(evidence),
+                'url': clip(url, 300), 'source': source, 'range': line}
+    line_only = line_only or bool(line)
+    return {'component': component, 'label': label, 'kind': kind, 'version': version if len(version) <= 60 else '', 'confidence': confidence,
             'line_only': bool(line_only), 'evidence': clip(evidence), 'url': clip(url, 300), 'source': source}
 
 
@@ -703,6 +711,29 @@ def apache_description(text, url, source, evidence):
     return _unique(out)
 
 
+_APACHE_FOOTER = re.compile(r'<address>Apache/(\d{1,2}\.\d{1,3}\.\d{1,3})(?: [^<>]{1,300}?)? Server at ')
+_APACHE_MANUAL = re.compile(r'<title>Apache HTTP Server Version (\d\.\d{1,2}) Documentation')
+
+
+def read_apache_files(answers):
+    """Two directories Apache's own packages serve: ``/icons/``, whose listing ends in the server's signature where ``ServerSignature`` is on for it and off for
+    the site, and ``/manual/``, the documentation of the installed release line. The listing states a version; the manual only the line, kept as a range."""
+    out = []
+    listing, manual = [a if isinstance(a, dict) and not a.get('error') and a.get('status') == 200 else {} for a in (list(answers) + [None, None])[:2]]
+    found = _APACHE_FOOTER.search(str(listing.get('text') or ''))
+    if found:
+        said = found.group(0).partition('<address>')[2].rpartition(' Server at ')[0]  # with its comment: "Apache/2.4.41 (Ubuntu)" names who built it
+        return [reading('apache-http-server', 'Apache HTTP Server', found.group(1), evidence=f'/icons/ listing: {said}', url='/icons/', source='apache-files')]
+    found = _APACHE_MANUAL.search(str(manual.get('text') or ''))
+    if found:
+        line = f'{found.group(1)}.x'
+        made = reading('apache-http-server', 'Apache HTTP Server', '', confidence='inferred', evidence=f'/manual/: documentation of version {found.group(1)}',
+                       url='/manual/en/index.html', source='apache-files')
+        out.append({**made, 'range': {'product': 'apache-http-server', 'line': line, 'candidates': [line], 'ranges': [],
+                                      'basis': 'the manual installed with the server'}})
+    return out
+
+
 def read_server_status(answers):
     """Apache's ``/server-status?auto`` (mod_status, 2.4.13 and later): the ``ServerVersion`` line is the full server description, modules
     included. Only a plain-text 200 answer with that line in Apache's own shape is read: a catch-all page, a login page or the HTML report
@@ -890,6 +921,12 @@ SOURCES = (
 SOURCES = SOURCES + __import__('cveFeed.edge_builds', fromlist=['sources']).sources()  # the edge appliances' builds (cveFeed.edge_builds)
 # status pages read row by row (contract 9, version_rows): only the version rows ever leave the Sentinel
 SOURCES = SOURCES + (
+    Source('apache-files', 'Apache HTTP Server\'s own directories (/icons/, /manual/)', 'product',
+           (Request('/icons/', read='text', find='<address>'), Request('/manual/en/index.html', read='text', find='<title>')), read_apache_files,
+           leads=r'^(?:apache(?: http server| httpd)?|httpd)$', unversioned=True,
+           verified='https://httpd.apache.org/docs/2.4/mod/core.html#serversignature (set per directory); '
+           'https://github.com/apache/httpd/blob/2.4.x/docs/conf/extra/httpd-autoindex.conf.in (Alias /icons/) and httpd-manual.conf.in (/manual)',
+           note='asked only while no version of Apache HTTP Server is known on the host'),
     Source('apache-server-status', 'Apache server-status', 'platform', (Request('/server-status?auto', read='rows', fields=('ServerVersion',)),),
            read_server_status, leads=r'^(?:apache(?: http server| httpd)?|httpd)$',
            verified='https://github.com/apache/httpd/blob/2.4.x/modules/generators/mod_status.c (the "?auto" report prints "ServerVersion: " '

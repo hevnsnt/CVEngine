@@ -246,7 +246,7 @@ class ValidationCheckTests(SimpleTestCase):
     def test_the_validation_check_reads_the_ai_apache_hit_as_a_re_read_version(self):
         check = {'kind': 'nuclei_template', 'label': 'nuclei template for CVE-2024-38475', 'display': 'nuclei -t x', 'target': HOST,
                  'params': {'template': f'/templates/{TEMPLATE_ID}.yaml'}}
-        for text, response, status in ((AI_APACHE, RHEL_RESPONSE, 'reaffirmed'), (SQLITE_EXPOSED, SQLITE_RESPONSE, 'hit')):
+        for text, response, status in ((AI_APACHE, RHEL_RESPONSE, 'reaffirmed'), (SQLITE_EXPOSED, SQLITE_RESPONSE, 'observed')):  # no version read, and nothing vouches that it shows the flaw
             with mock.patch('cveFeed.validation.approved_template', return_value=(text, '')), \
                     mock.patch.object(templategen, '_test_chunk', return_value=[outcome(response)]):
                 self.assertEqual(validation.run_nuclei_template(check)['status'], status)

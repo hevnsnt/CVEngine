@@ -65,6 +65,21 @@ MODES = ('ok', 'fail', 'timeout', 'idle', 'offline')
 DEFAULT_ERROR = 'the fake scanner was told to fail'
 
 
+def current_contract():
+    """The contract of the scanner library this server pins, which is what the scanner it ships declares. Never more: a test that needs a Sentinel with the
+    switches of the risky checks asks for one by name (``safe_info``, ``FakeScanner(safe_tools=True)``), so the suite does not hide what the pin really does."""
+    from agentapi import sentinel_contract
+    return sentinel_contract.version()
+
+
+def safe_info(*features, **more):
+    """The ``info`` of a Sentinel that leaves the risky checks out by itself (``cveFeed.safe_tools.can_be_told``): it may be newer than the pin."""
+    from agentapi import sentinel_contract
+    from cveFeed import safe_tools
+    return {'features': ['credential_filter', safe_tools.FEATURE, *safe_tools.KIND_FEATURES.values(), *features],
+            'contract_version': max(sentinel_contract.version(), safe_tools.SINCE), **more}
+
+
 # --- fixtures --------------------------------------------------------------------------------------------------------------------------------
 
 def fixture(kind, version=None, **changes):
@@ -124,15 +139,17 @@ class FakeScanner:
     (``with FakeScanner(kinds=['nmap']) as fake:``) or ``FakeScanner(...).start_for(self)`` in ``setUp`` (stopped by the test's cleanup).
 
     ``kinds``: the capabilities it declares and the kinds it asks for (default: every kind that has a result fixture to serve).
-    ``contract_version``: the one it reports (default: the server's current). ``mode`` / ``modes``: how it behaves (see the module docstring).
+    ``contract_version``: the one it reports (default: the pinned library's). ``safe_tools``: a newer one, that has the switches of the risky checks and says so
+    by name. ``mode`` / ``modes``: how it behaves (see the module docstring).
     ``responders``: ``{kind: callable(task) -> dict | dict}``. ``max_concurrent``: its slots. ``error``: the text a ``fail`` task reports."""
 
     def __init__(self, kinds=None, contract_version=None, mode='ok', modes=None, responders=None, max_concurrent=4, error=DEFAULT_ERROR,
-                 async_stages=False, external=False, scope=None, name=None):
+                 async_stages=False, external=False, scope=None, name=None, safe_tools=False):
         from agentapi import sentinel_contract
         self.external, self.scope, self.name = external, scope, name or ('fake-external' if external else 'fake-scanner')
         self.kinds = list(kinds) if kinds is not None else [k for k in sentinel_contract.KINDS if _has_fixture(k)]
-        self.contract_version = sentinel_contract.version() if contract_version is None else contract_version
+        self.safe_tools = safe_tools  # it has the switches of the risky checks: without them it is given no WPScan, SSH, OpenVAS or UDP work
+        self.contract_version = contract_version or (safe_info()['contract_version'] if safe_tools else current_contract())
         self.mode, self.modes = self._checked(mode), {k: self._checked(m) for k, m in (modes or {}).items()}
         self.responders = dict(responders or {})
         self.max_concurrent, self.error = max_concurrent, error
@@ -269,6 +286,8 @@ class FakeScanner:
             info.update(builtin=True, features=['secret_read', 'vantage', 'credential_filter'])
         else:
             info['features'] = ['credential_filter']  # a current client leaves out checks that send credentials
+        if self.safe_tools:
+            info['features'] += ['safe_tools', 'openvas_reads_only']
         out = sentinel_broker.heartbeat(self._ctx(), {'info': info})
         self.agent.refresh_from_db()
         self._forget_scanner_state()

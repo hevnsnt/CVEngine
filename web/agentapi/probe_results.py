@@ -80,7 +80,7 @@ def clean_http_probe(body):
         if item.get('error'):
             row['error'] = _text(item['error'], 200)
         out.append(row)
-    return {'probes': out, 'touched': _hosts(body.get('touched')), 'refused': _hosts(body.get('refused'))}
+    return {'probes': out, 'touched': _hosts(body.get('touched')), 'refused': _hosts(body.get('refused')), **({'own_port': True} if body.get('own_port') is True else {})}
 
 
 def clean_dns_resolve(body):
@@ -604,7 +604,8 @@ def _version_answer(item, digest=False, rows=False):
         # only a row of the contract's shape: a short name, a short version-like value (a status page's version rows, never the page)
         out['rows'] = {k: v.strip() for k, v in list(item['rows'].items())[:MAX_VERSION_FIELDS]
                        if isinstance(k, str) and _ROW_NAME.match(k) and isinstance(v, str) and _ROW_VALUE.match(v.strip())}
-    return out
+    from cveFeed import whole_text
+    return whole_text.answer(out)  # a page, header or value as long as its limit was cut: its last word may be half a version
 
 
 def _version_read(item, digest=False, rows=False):
@@ -620,13 +621,18 @@ def _version_read(item, digest=False, rows=False):
     return row
 
 
+def _own(rows, body):
+    """``rows`` with ``own_port`` on each where the Sentinel says that every answer is the asked port's own (it follows no redirect to another port)."""
+    return [{**row, 'own_port': True} for row in rows] if body.get('own_port') is True else rows
+
+
 def clean_version_read(body):
     """The read rows of a ``version_read`` result, clipped (``cveFeed.version_sources`` parses them). A row that is not well formed is dropped:
     it reads as no answer for that entry, which the caller leaves due."""
     reads = body.get('reads')
     if not isinstance(reads, list) or len(reads) > MAX_VERSION_READS:
         raise ApiError(400, 'a version_read result lists its reads (at most %d)' % MAX_VERSION_READS)
-    return {'reads': [r for r in map(_version_read, reads) if r], 'touched': _hosts(body.get('touched')), 'refused': _hosts(body.get('refused'))}
+    return {'reads': _own([r for r in map(_version_read, reads) if r], body), 'touched': _hosts(body.get('touched')), 'refused': _hosts(body.get('refused'))}
 
 
 def clean_version_digest(body):
@@ -635,7 +641,7 @@ def clean_version_digest(body):
     reads = body.get('reads')
     if not isinstance(reads, list) or len(reads) > MAX_VERSION_READS:
         raise ApiError(400, 'a version_digest result lists its reads (at most %d)' % MAX_VERSION_READS)
-    return {'reads': [r for r in (_version_read(x, digest=True) for x in reads) if r], 'touched': _hosts(body.get('touched')),
+    return {'reads': _own([r for r in (_version_read(x, digest=True) for x in reads) if r], body), 'touched': _hosts(body.get('touched')),
             'refused': _hosts(body.get('refused'))}
 
 
@@ -645,7 +651,7 @@ def clean_version_rows(body):
     reads = body.get('reads')
     if not isinstance(reads, list) or len(reads) > MAX_VERSION_READS:
         raise ApiError(400, 'a version_rows result lists its reads (at most %d)' % MAX_VERSION_READS)
-    return {'reads': [r for r in (_version_read(x, rows=True) for x in reads) if r], 'touched': _hosts(body.get('touched')),
+    return {'reads': _own([r for r in (_version_read(x, rows=True) for x in reads) if r], body), 'touched': _hosts(body.get('touched')),
             'refused': _hosts(body.get('refused'))}
 
 

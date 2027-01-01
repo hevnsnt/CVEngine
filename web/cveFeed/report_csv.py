@@ -15,6 +15,7 @@ from datetime import datetime, timezone as dt_timezone
 from agentapi import services as svc
 from agentapi.host_export import BOM, cell
 from cveFeed import feed_notice, report_data
+from cveFeed import proof as rule
 from cveFeed.report_data import HEAT_NAMES, clean
 
 DEFAULT_MAX_ROWS, CEILING_ROWS = 20000, 100000
@@ -57,7 +58,7 @@ def _entry(source, obj, base):
     elif source == 'scanner':
         sub = obj.subdomain
         project = obj.target_domain.project
-        confirmed = bool(svc._triage_of(obj) and svc._triage_of(obj).validation_status == 'hit')
+        confirmed = bool(svc._triage_of(obj) and svc._triage_of(obj).validation_status == 'hit') and rule.finding_shown(obj)
         port, url = svc.scanner_location(obj)
         values = {'Port': port or '', 'URL': url or '', 'Kind': 'Scanner finding', 'Title': obj.name, 'CVE': ', '.join(c.name for c in obj.cve_ids.all()[:8]), 'CVSS': obj.cvss_score or '',
                   'Known exploited': '', 'Host': sub.name if sub else (obj.target_domain.name if obj.target_domain else ''),

@@ -10,7 +10,7 @@ from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from cveFeed import correlation, host_context, port_inventory, triage
+from cveFeed import correlation, host_context, port_inventory, service_features, triage
 from cveFeed.models import (AgentActivity, CVEEntry, CVEMatch, HostInventory, HostLabel, ProbeObservation, RouteAuth, TlsCertificate, Triage)
 from dashboard.models import Org, Project
 from scanEngine.models import EngineType
@@ -183,9 +183,14 @@ class CorrelationChunkTests(TestCase):
         return len(captured.captured_queries)
 
     def test_the_per_host_readings_are_read_once_per_chunk(self):
-        few = self.correlate(self.hosts(2))
-        CVEMatch.objects.all().delete()
-        many = self.correlate(self.hosts(12))
+        # The service feature index is looked at again once every INDEX_CHECK seconds of the process, six statements. On a slow runner that moment fell
+        # inside the second measurement (28 statements against 23 + 3), whatever the hosts: the window is held open and the index read before both.
+        with mock.patch.object(service_features, 'INDEX_CHECK', 10 ** 9):
+            self.correlate(self.hosts(1))
+            CVEMatch.objects.all().delete()
+            few = self.correlate(self.hosts(2))
+            CVEMatch.objects.all().delete()
+            many = self.correlate(self.hosts(12))
         self.assertLessEqual(many, few + 3)  # was three more statements for every host (runtimes, version ranges, Java runtimes) and its target
         self.assertEqual(CVEMatch.objects.count(), 12)
 

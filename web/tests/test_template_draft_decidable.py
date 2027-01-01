@@ -46,6 +46,7 @@ class RuleTests(TestCase):
 class AutoFireTests(TestCase):
     def run_tests(self, cve):
         with mock.patch('cveFeed.validation.resolve_template', return_value=(None, 'no installed template covers it')), \
+                mock.patch('cveFeed.templatevalidate.enabled', return_value=True), \
                 mock.patch.object(templategen, 'generate_template', return_value=mock.Mock(pk=1)) as draft:
             out = templategen.run_cve_tests(cve, ['www.example.test'], ai=True)
         return out, draft
@@ -126,7 +127,7 @@ class LeaseTests(TestCase):
             templategen.generate_template(cve, project=None)
         context = enqueue.call_args.kwargs['context']
         self.assertEqual(context['input_hash'], templategen.draft_input_hash(cve))
-        job = mock.Mock(context=context, attempt=2, provider='', model='m', packet={})
+        job = mock.Mock(context=context, attempt=templategen.MAX_GATE_REPAIRS + 1, provider='', model='m', packet={})
         templategen.job_answer(job, 'not a template')  # fails the static check: stored invalid at once
         self.assertEqual(GeneratedTemplate.objects.get(cve_entry=cve).input_hash, context['input_hash'])
 

@@ -26,7 +26,7 @@ from cvengine.ai_providers import clean_text
 logger = logging.getLogger(__name__)
 
 PLAN_WAIT = timedelta(minutes=10)    # a request waits this long for its plan, then goes on with the deterministic one
-ANSWER_REUSE = timedelta(hours=24)  # a plan answered for the same evidence this recently is used again, not asked again
+ANSWER_REUSE = timedelta(days=30)  # a plan answered for the same question is used again for as long as its job is kept (ai_jobs.KEEP), not asked again
 NUDGE_EVERY = timedelta(minutes=5)
 
 SYSTEM = ai_prompts.compose('validation_plan', "First read host_metadata: every technology with "
@@ -81,8 +81,26 @@ def daily_limits():
     return (cfg.plan_daily_total, cfg.plan_daily_per_project) if cfg else (200, 20)
 
 
-def _reserve(project_id, signature):
-    """One in-flight plan per signature; billable attempts per day are capped per project and in total (Settings > AI model)."""
+def _has_room(worth, project_id):
+    """Whether today's planning limits leave room for one more plan worth ``worth``, as for triage (``triage._has_room``): lesser plans stop at the share
+    kept for undecided KEV and exploited matches, and one of those takes the place of a lesser plan that is only queued. Call it under the lock."""
+    from cveFeed import ai_jobs, ai_value
+    since = timezone.now().replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def used(scope):
+        today = TriageCall.objects.filter(kind='validation_plan', started_at__gte=since)
+        return (today if scope is None else today.filter(project_id=scope)).count()
+    total, per_project = daily_limits()
+    for scope, limit in ((project_id, per_project), (None, total)):
+        if ai_value.room(worth, used(scope), limit):
+            continue
+        if worth > ai_value.EXPLOIT or not ai_jobs.give_way(('validation_plan',), scope) or not ai_value.room(worth, used(scope), limit):
+            return False
+    return True
+
+
+def _reserve(project_id, signature, worth=5):
+    """One in-flight plan per signature; billable attempts per day are capped per project and in total (Settings > AI model). ``worth``: ``ai_value``."""
     with transaction.atomic():
         if connection.vendor == 'postgresql':
             with connection.cursor() as cursor:
@@ -92,10 +110,7 @@ def _reserve(project_id, signature):
             status='expired', finished_at=now)
         if TriageCall.objects.filter(kind='validation_plan', signature=signature, status='running').exists():
             return None, 'another planning request is running for this evidence'
-        since = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today = TriageCall.objects.filter(kind='validation_plan', started_at__gte=since)
-        total, per_project = daily_limits()
-        if today.count() >= total or today.filter(project_id=project_id).count() >= per_project:
+        if not _has_room(worth, project_id):
             return None, 'AI planning daily budget reached (raise it in Settings > AI model)'
         # held while the question waits for the reviewer container; the job's answer, failure or expiry closes it
         from cveFeed import ai_jobs
@@ -126,9 +141,17 @@ def _with_probes(decision, probe_kinds):
     return decision
 
 
-def _signature(project_id, row, observations):
-    observation_digest = hashlib.sha256(json.dumps(observations or [], sort_keys=True, default=str).encode()).hexdigest()[:12]
-    return hashlib.sha256(f'validation-plan-v2:{project_id}:{row.signature}:{observation_digest}'.encode()).hexdigest()[:40]
+def _signature(project_id, row, observations, checks=(), can_generate=False, host=None, cve=None):
+    """The question of a plan as one key: the finding's evidence (its triage signature), what the CVE says, the checks on offer, whether a draft may
+    be asked for, the host's ports and technologies and what the first checks observed, each without its clocks (a daily re-check that saw the
+    same is the same question). A new check, a new service, a changed CVE or a new observation is a new question."""
+    from cveFeed.host_context import stable_view
+    from cveFeed.triage import stable
+    seen = stable([{k: (o or {}).get(k) for k in ('kind', 'result', 'summary')} for o in observations or []])
+    facts = stable(stable_view({k: host.get(k) for k in ('ports', 'technologies') if host.get(k)})) if isinstance(host, dict) else {}
+    parts = [project_id, row.signature, templategen.cve_info_for(cve) if cve is not None else {}, sorted(c['kind'] for c in checks),
+             bool(can_generate), seen, facts]
+    return hashlib.sha256(('validation-plan-v3:' + json.dumps(parts, sort_keys=True, default=str)).encode()).hexdigest()[:40]
 
 
 def _dedupe(signature):
@@ -155,7 +178,7 @@ def _answered(job, checks, can_generate, probe_kinds):
     return None, ctx.get('failed') or ('the AI plan job ended without an answer' if job.status != 'applied' else 'AI returned an invalid plan')
 
 
-def plan(project_id, row, cve, subject, checks, template, provider=None, observations=None, host=None, waiting=None):
+def plan(project_id, row, cve, subject, checks, template, provider=None, observations=None, host=None, waiting=None, person=False):
     """Return ``(decision, ai)``: ``ai`` is whether AI planning is on (``ai_jobs.ai_on``). Failure cannot authorize generic checks by default.
     ``host`` is the host's metadata (cveFeed.host_context.host_context), given to the model as untrusted data. Version and identity probes need
     no relevance decision: they are the way to learn the missing fact, so they are always part of the plan when the planner offers them.
@@ -164,7 +187,7 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
     names it) and the caller waits for it (``tasks.validate_match_on_demand`` parks the request). ``waiting`` is what the caller parked on
     before (``{'job': id, 'since': iso}``): its answer is read from that job, and a job that has not answered within ``PLAN_WAIT``, or a
     reviewer that is not taking work, ends the wait with the deterministic plan. ``provider`` is not used (the container asks the model); it
-    is accepted so that older callers keep working."""
+    is accepted so that older callers keep working. ``person``: somebody asked for this validation and waits for it (``ai_value.PERSON``)."""
     from cveFeed import ai_jobs
     from cveFeed.models import AIJob
     can_generate = not template[0]
@@ -189,18 +212,25 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
                    else 'the AI plan job is gone')
             return {**fallback, 'reason': f'{why}; generic external checks deferred.'}, True
         return {**fallback, 'source': 'pending', 'job': job.pk, 'reason': 'waiting for the AI reviewer container to choose the checks'}, True
-    signature = _signature(project_id, row, observations)
+    signature = _signature(project_id, row, observations, checks, can_generate, host, cve)
     done = (AIJob.objects.filter(kind='validation_plan', dedupe=_dedupe(signature), status='applied', finished_at__gte=now - ANSWER_REUSE)
             .order_by('-id').first())
-    if done is not None and isinstance((done.context or {}).get('plan'), dict):
-        return _answered(done, checks, can_generate, probe_kinds)[0], True
+    if done is not None:
+        decision, why = _answered(done, checks, can_generate, probe_kinds)
+        # a question answered twice outside the schema has its outcome too (the deterministic plan), until another model or ``ai_jobs.REFUSED_FOR``
+        if decision or ai_jobs.still_refused((done.context or {}).get('asked_with'), done.finished_at, 'validation_plan', now):
+            return decision or {**fallback, 'reason': f'{why}; generic external checks deferred.'}, True
+    from cveFeed import ai_value
+    worth = ai_value.of_match(getattr(row, 'match', None), row)
+    priority = min(worth, ai_value.PERSON) if person else worth
     open_job = AIJob.objects.filter(kind='validation_plan', dedupe=_dedupe(signature), status__in=AIJob.OPEN).order_by('-id').first()
     if open_job is not None:  # another request for the same evidence asked already: wait for the same answer
+        ai_jobs.move_up(open_job.pk, priority)  # sooner, when this one needs it sooner (a person waits for it now)
         return {**fallback, 'source': 'pending', 'job': open_job.pk, 'reason': 'waiting for the AI reviewer container to choose the checks'}, True
     serving, why = ai_jobs.serving()
     if not serving:  # nobody would answer: the request does not wait for a queue nobody serves
         return {**fallback, 'reason': f'AI planning is not available now ({why}); generic external checks deferred.'}, True
-    claim, why = _reserve(project_id, signature)
+    claim, why = _reserve(project_id, signature, priority)
     if claim is None:
         return {**fallback, 'reason': why + '; generic external checks deferred.'}, True
     try:
@@ -217,7 +247,7 @@ def plan(project_id, row, cve, subject, checks, template, provider=None, observa
                               parts=[ai_jobs.text('Choose the checks for this CVE match:'), ai_jobs.fence('VALIDATION_CONTEXT', safe)],
                               schema=PLAN_SCHEMA, options={'temperature': 0, 'schema_name': 'validation_plan'},
                               context={'claim': claim.pk, 'checks': [c['kind'] for c in checks], 'can_generate': can_generate},
-                              project=project_id, dedupe=_dedupe(signature), priority=2)
+                              project=project_id, dedupe=_dedupe(signature), priority=priority)
     except Exception:
         logger.warning('validation plan: the AI planning question could not be queued (claim %s)', claim.pk, exc_info=True)
         TriageCall.objects.filter(pk=claim.pk, status='running').update(status='failed', finished_at=timezone.now())
@@ -351,8 +381,14 @@ def generate_candidate(project_id, cve, provider):
     skip = templategen.skip_draft_reason(cve)
     if skip:  # no check from outside decides it, or a version match is its check: a draft would only be refused at its fixture
         return {'status': 'not_needed', 'reason': skip}
+    from cveFeed import check_outcome
+    outcome = check_outcome.of(cve, ai=True)
+    if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):  # nothing could prove the flaw, or nothing may validate a draft: no model is asked
+        check_outcome.say(cve, outcome, project_id)
+        return {'status': 'not_needed' if outcome['code'] == check_outcome.CANNOT else 'waiting', 'reason': outcome['text']}
     signature = hashlib.sha256(f'validation-template-v1:{project_id}:{cve.cve_id}'.encode()).hexdigest()[:40]
-    claim, why = _reserve(project_id, signature)
+    from cveFeed import ai_value
+    claim, why = _reserve(project_id, signature, ai_value.KEV if ai_value.urgent_cve(cve.pk) else ai_value.GAP)
     if claim is None:
         return {'status': 'deferred', 'reason': why}
     try:

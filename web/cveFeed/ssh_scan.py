@@ -1,7 +1,15 @@
-"""Read-only inspection of the SSH services a scan already found open (task kind ``ssh_probe``, contract version 3).
+"""Inspection of the SSH services a scan already found open (task kind ``ssh_probe``, contract version 3).
 
-A Sentinel runs the inspection (``cvengine_scanner.probes.ssh_probe``: one ``sshamble scan`` with the single ``badkeys-blocklist`` check, no credential
-and no key ever sent). This server installs and runs no SSH tool and opens no connection: it chooses which endpoints to ask, builds the task and its
+A Sentinel runs the inspection (``cvengine_scanner.probes.ssh_probe``: one ``sshamble scan``). As shipped it is eight checks: the server's host key against
+the badkeys blocklist, and seven that ask for a session without a valid sign-in. They present no password. What they send in the name of ``root``: a "none" sign-in, an
+empty or malformed one, and the offer of a throwaway public key, unsigned. A sound server refuses all of it, and may log it. Where one opens a
+session, that is the finding: the check types nothing into it and closes it.
+
+Four more checks are off, because they send random passwords for ``root``, ``core`` and ``operator`` (``vuln-sshhole``, ``vuln-coreos-pam-permit``) or run a command
+where the flaw lets them in (those two, ``vuln-mikrotik-preauth-rekey`` and ``vuln-mikrotik-fd2-inject``). ``CVENGINE_SSH_LOGIN_CHECKS=1`` brings them back
+(``cveFeed.safe_tools``). A finding one of them proved stays open while it is off.
+
+This server installs and runs no SSH tool and opens no connection: it chooses which endpoints to ask, builds the task and its
 scope policy (``cveFeed.probe_scope.for_ssh``), validates what comes back (``agentapi.probe_results.clean_ssh_probe``) and stores it.
 
 Which endpoints. After the port stage: every open TCP port of the scan that is port 22 or whose detected service, product or banner is SSH
@@ -51,6 +59,8 @@ BYPASS_CHECK = 'auth-bypass'  # the check hit of sshamble's pre-authentication b
 BYPASS_CLEAR_ID = 'ssh_auth_bypass_clear'  # the verified observation that every bypass check ran and none opened a session
 BYPASS_TEMPLATE_ID = 'ssh-auth-bypass'
 BYPASS_NAME = 'SSH server opens a session without valid credentials'
+# the checks that send passwords or run a command, off unless CVENGINE_SSH_LOGIN_CHECKS=1 (cvengine_scanner.probes.ssh_probe.LOGIN_CHECKS)
+LOGIN_CHECKS = frozenset({'vuln-mikrotik-preauth-rekey', 'vuln-mikrotik-fd2-inject', 'vuln-sshhole', 'vuln-coreos-pam-permit'})
 BANNER_ID = 'ssh_banner'
 MAX_TARGETS_PER_TASK = 25  # the contract's bound (cvengine_scanner.probes.ssh_probe.MAX_TARGETS)
 MAX_PER_SCAN = 100  # endpoints one scan sends (four tasks); the rest are due on the next scan
@@ -113,6 +123,7 @@ def candidates_for_hosts(project_id, names):
 
 
 def _candidates(project, subdomains):
+    from cveFeed import safe_tools
     from cveFeed.bounty_gate import Gate
     from cveFeed.exclusions import excluded_names, normalize
     from startScan.models import open_ports
@@ -127,7 +138,7 @@ def _candidates(project, subdomains):
             if not is_scannable_ip(ip.address, project=project) or gate.refusal(project, ip.address, unattended=False, derived=True):
                 continue
             for port in open_ports(ip):
-                if not is_ssh_port(port):
+                if not is_ssh_port(port) or safe_tools.syn_only(port.number):
                     continue
                 entry = out.setdefault((ip.address, port.number), {'subs': [], 'fp': ''})
                 if sub.pk not in {s.pk for s in entry['subs']}:
@@ -153,7 +164,7 @@ def stored_fingerprints(project_id, hosts):
 def due(project_id, found, force=False):
     """The endpoints of ``found`` (``candidates``) to ask now, in a stable order, at most ``max_per_scan``: those with no inspection inside the week, no
     incomplete one inside the day, or whose banner changed since the last. ``force`` (a retest) asks every one."""
-    from cveFeed import ledger
+    from cveFeed import ledger, safe_tools
     keys = sorted(found)
     if not keys:
         return []
@@ -161,6 +172,9 @@ def due(project_id, found, force=False):
         return keys[:max_per_scan()]
     assets = [asset(*k) for k in keys]
     done = ledger.fresh(SERVICE, assets, project_id)
+    with_logins = safe_tools.done_with(SERVICE, KIND)
+    if with_logins:  # the owner switched the login checks on: an inspection without them is not a whole one
+        done &= ledger.fresh(with_logins, assets, project_id)
     retry_later = ledger.fresh(FAILED_SERVICE, assets, project_id)
     known = stored_fingerprints(project_id, {s.name.lower() for k in keys for s in found[k]['subs']})
     out = []
@@ -218,7 +232,7 @@ def run_for_scan(scan_id, force=False, dispatch=None):
 def _inspect(project, keys, found, scan_for, send, summary):
     """Claim ``keys`` (the endpoints to ask), send them in tasks of ``MAX_TARGETS_PER_TASK`` through ``send(project, chunk)`` and file every answer under
     ``scan_for(key)`` (the scan a finding and the ledger row belong to). Adds to ``summary``; what no Sentinel answered is counted as waiting."""
-    from cveFeed import ledger
+    from cveFeed import ledger, safe_tools
     with ledger.claim_many(f'{SERVICE}@{project.pk}', [asset(*k) for k in keys]) as won:
         won = set(won)
         keys = [k for k in keys if ledger._norm(asset(*k)) in won]
@@ -240,6 +254,8 @@ def _inspect(project, keys, found, scan_for, send, summary):
                 if complete:
                     summary['inspected'] += 1
                     ledger.record(SERVICE, [asset(*key)], project.pk, scan)
+                    if safe_tools.done_with(SERVICE, KIND):
+                        ledger.record(safe_tools.done_with(SERVICE, KIND), [asset(*key)], project.pk, scan)
                 else:
                     summary['incomplete'] += 1
                     ledger.record(FAILED_SERVICE, [asset(*key)], project.pk, scan)
@@ -299,8 +315,14 @@ def bypass_hits(row):
 
 
 def bypass_clear(row):
-    """Whether the Sentinel ran every bypass check and none opened a session (its verified clear observation, and no hit)."""
+    """Whether every bypass check the Sentinel ran opened no session (its verified clear observation, and no hit). Which ones ran: ``checks_run``."""
     return bool(row['reached'] and _has_verified(row, BYPASS_CLEAR_ID) and not bypass_hits(row))
+
+
+def checks_run(row):
+    """The names of the bypass checks the clear observation says it ran ("checks run: skip-auth, ..."), as a set."""
+    said = next((o['evidence'] for o in row['observations'] if o['id'] == BYPASS_CLEAR_ID and o['verified']), '')
+    return {name.strip() for name in said.partition(':')[2].split(',') if name.strip()}
 
 
 def compromised(row):
@@ -317,6 +339,7 @@ def key_checked(row):
 def store_row(project_id, scan, subs, address, port, row, fp=''):
     """File one cleaned host entry for every name in ``subs``. Returns ``(complete, findings)``: ``complete`` is true when the host was reached and the
     blocklist check ran (so the weekly window applies); anything less is asked again after a day."""
+    from cveFeed import kept_findings
     from cveFeed.models import ProbeObservation
     now = timezone.now()
     verdict = compromised(row) or key_checked(row)
@@ -343,7 +366,9 @@ def store_row(project_id, scan, subs, address, port, row, fp=''):
         if bypass_hits(row):
             filed += _file_bypass(scan, sub, address, port, row)
         elif bypass_clear(row):
-            _close_finding(scan, sub, address, port, BYPASS_TEMPLATE_ID)
+            _close_finding(scan, sub, address, port, BYPASS_TEMPLATE_ID, ran=checks_run(row))
+            # proven by a check that is off: it stays open, and on the host of this scan
+            kept_findings.carry(scan, [sub], (SOURCE,), here=True, wanted=lambda v: v.template_id == BYPASS_TEMPLATE_ID and v.http_url == f'ssh://{address}:{port}')
     _store_features(project_id, subs, address, row)
     return bool(row['reached'] and verdict), filed
 
@@ -398,32 +423,58 @@ def _file_finding(scan, sub, address, port, row):
     return 1 if created else 0
 
 
+def _check_of(line):
+    """The check a stored proof line names (``_file_bypass``: ``vuln-sshhole: <what it printed>``)."""
+    return str(line).partition(':')[0].strip()
+
+
+def _open_rows(scan, sub, address, port, template_id):
+    from startScan.models import Vulnerability
+    return Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source=SOURCE, template_id=template_id,
+                                        http_url=f'ssh://{address}:{port}', open_status=True)
+
+
+def _proved_by_login_checks(scan, sub, address, port, hit):
+    """The stored proof lines of the login checks that are not in ``hit`` while those checks are off: nobody looked again, so the proof stays with the finding."""
+    from cveFeed import safe_tools
+    if safe_tools.allowed(safe_tools.SSH):
+        return []
+    lines = [line for v in _open_rows(scan, sub, address, port, BYPASS_TEMPLATE_ID).only('extracted_results') for line in v.extracted_results or ()]
+    return [line for line in dict.fromkeys(lines) if _check_of(line) in LOGIN_CHECKS - hit][:5]
+
+
 def _file_bypass(scan, sub, address, port, row):
     """The SSH authentication bypass finding: a Sentinel's bypass check opened a session without valid credentials. Critical, decided here; the
     proof is what the check recorded (the session's printed text, or the vuln check's own proof)."""
     from cvengine.tasks import save_vulnerability
     hits = bypass_hits(row)[:5]
     lines = [f"{h['id']}: {h['proof']}" if h['proof'] else h['id'] for h in hits]
+    lines += _proved_by_login_checks(scan, sub, address, port, {h['id'] for h in bypass_hits(row)})
     refs = [h['ref'] for h in hits if h.get('ref', '').startswith('http')]
     _vuln, created = save_vulnerability(
         target_domain=scan.domain, scan_history=scan, subdomain=sub, source=SOURCE, template_id=BYPASS_TEMPLATE_ID, name=BYPASS_NAME,
         severity=SEVERITY_CRITICAL, http_url=f'ssh://{address}:{port}', type='ssh',
         description=f'A Sentinel opened a session on the SSH server at {address}:{port} without valid credentials ({"; ".join(h["id"] for h in hits)}). '
-                    'The check stopped at the session and typed nothing; anyone who repeats it gets the same access.',
+                    + ('The check stopped at the session and typed nothing; anyone who repeats it gets the same access.' if not {h['id'] for h in hits} & LOGIN_CHECKS else
+                       'The check ran one command that only reads, as proof; anyone who repeats it gets the same access.'),
         impact='Anyone on the internet can open a session on this server without a password or key: full access as the account the session runs as.',
         remediation='Take the SSH service off the internet now, then update the SSH server or device firmware to a release that fixes the bypass (RouterOS '
                     '7.24.2, 7.23.4 or 6.49.21 for the RouterOS checks; OpenSSH 10.6p2 or a patched musl build for sshhole), and review the server for '
                     'signs of use.',
         extracted_results=lines, references=refs, tags=['ssh', 'auth-bypass'],
-        request=f'SSH pre-authentication bypass checks against {address}:{port} (session opened, nothing typed)',
+        request=f'SSH pre-authentication bypass checks against {address}:{port}' + ('' if {h['id'] for h in hits} & LOGIN_CHECKS else ' (session opened, nothing typed)'),
         response='\n'.join(lines)[:5000] or None)
     return 1 if created else 0
 
 
-def _close_finding(scan, sub, address, port, template_id=None):
+def _close_finding(scan, sub, address, port, template_id=None, ran=None):
     """A complete inspection that read the key as not on the blocklist: the finding of an earlier inspection is gone, whatever its remediation status
     (one a person is working on is gone too once the key is replaced). Only the liveness field changes, as ``openvas_scan.resolve_missing`` does: the
-    status a person set is theirs and is kept."""
+    status a person set is theirs and is kept. ``ran`` (an authentication bypass): the checks that ran now. A finding of a check that did not run, because it
+    is off by default (``cveFeed.safe_tools``), was not looked at and stays open."""
     from startScan.models import Vulnerability
-    Vulnerability.objects.filter(target_domain__project_id=scan.domain.project_id, subdomain__name=sub.name, source=SOURCE, template_id=template_id or TEMPLATE_ID,
-                                 http_url=f'ssh://{address}:{port}', open_status=True).update(open_status=False)
+    rows = _open_rows(scan, sub, address, port, template_id or TEMPLATE_ID)
+    if ran is not None:  # each proof line starts with the check that opened the session (``_file_bypass``)
+        rows = [v.pk for v in rows.only('pk', 'extracted_results') if not {_check_of(line) for line in v.extracted_results or ()} & (LOGIN_CHECKS - ran)]
+        rows = Vulnerability.objects.filter(pk__in=rows)
+    rows.update(open_status=False)

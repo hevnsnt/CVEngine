@@ -103,7 +103,9 @@ class WaitingIsNotFailureTests(PolicyBase):
         self.assertEqual((rows.count(), rows.get().repeat), (1, 2))
         other = activity.log('run_check', 'z', project=self.project, status='running', scan_id=8)
         activity.settle_waiting(other, 'nmap work for example.test is waiting for a free Sentinel slot', scan_id=8)
-        self.assertEqual(AgentActivity.objects.filter(status='waiting').count(), 2)  # another scan keeps its own line
+        line = rows.get()  # one line per hour and project for the same wait, whichever scan it was: the second scan is counted on it, and the last one is quoted whole
+        self.assertEqual(line.message, '2 steps waited for a scanner in the last hour; last: nmap work for example.test is waiting for a free Sentinel slot')
+        self.assertEqual((line.detail['count'], line.detail['scan_id']), (2, 8))
         self.assertFalse(AgentActivity.objects.filter(status='failed').exists())
 
 

@@ -13,7 +13,8 @@ TARGET: the short ref (``f3``) of a finding in the packet it was shown. This mod
   testing, a target set to manual only).
 
 Every validation this module queues carries ``source='host_review'``. It is not ``manual``, so it never counts as a person's work
-(``reviewer.worked_by_person``), and the workers treat it as unattended. Deliberately NOT here: validating a secret (it contacts a third party
+(``reviewer.worked_by_person``), and the workers treat it as unattended unless the row names the person who pressed Start
+(``validation_authority.by_person``): then it is that person's request, never answered from an earlier run. Deliberately NOT here: validating a secret (it contacts a third party
 with the secret), marking a finding fixed or accepted, changing a heat, retesting a fixed finding, and closing a false positive (a verdict on
 a finding, through ``reviewer.close_gate``, never a step).
 """
@@ -197,6 +198,9 @@ def _draft_targets(ctx):
         sentinel_dispatch.nuclei_validate_ready(ctx.project.pk)  # no scanner could check a draft: the AI is not asked for one
     except ScannerUnavailable:
         return []
+    from cveFeed import templatevalidate
+    if not templatevalidate.enabled():
+        return []  # nothing may validate a draft until a person turns that on: no model is asked for one (cveFeed.check_outcome)
     cve_ids = {row.match.cve_entry_id for _, row in rows}
     days = datetime.timedelta(days=templategen.generation_limit('TEMPLATE_GEN_CVE_DAYS'))
     tried = set(GeneratedTemplate.objects.filter(cve_entry_id__in=cve_ids, created_at__gte=ctx.now - days).values_list('cve_entry_id', flat=True))
@@ -219,8 +223,8 @@ def _draft_targets(ctx):
         if entry.pk in refused and templategen.fixture_hold_reason(entry):  # refused at its fixture and its CVE data has not changed
             continue
         seen.add(entry.pk)
-        if validation.resolve_template(entry.cve_id)[0]:
-            continue  # a template already covers it
+        if validation.resolve_template(entry.cve_id)[0] or templategen.held_draft_reason(entry.cve_id):
+            continue  # a template already covers it, or its check is held and none is written in its place
         out.append(ref)
         if len(out) >= MAX_DRAFTS:
             break
@@ -273,6 +277,11 @@ def offered(project, sub, rows, by=None, unattended=None):
 
 # ------------------------------------------------------------------------------------------------------------------------ running one
 
+def _person(ctx):
+    """The person a validation is for, or None: a step the review started itself, or an API key or an agent started, has nobody behind it and runs unattended."""
+    return None if ctx.agent else ctx.by
+
+
 def _start_validate(ctx, target):
     from cveFeed import hot_validation
     row = ctx.row_for(target)
@@ -280,7 +289,7 @@ def _start_validate(ctx, target):
     lane = hot_validation.tier_for(row)
     if lane is None:
         raise Refused('this finding is no longer current')
-    result = hot_validation.enqueue(row, lane, source=SOURCE)
+    result = hot_validation.enqueue(row, lane, source=SOURCE, requested_by=_person(ctx))
     if result in ('queued', 'promoted'):
         return 'started', f'validation of finding #{row.pk} queued ({lane})'
     raise Refused({'inflight': 'a validation of it is already running', 'fresh': 'it was validated for this very evidence a short while ago',
@@ -306,15 +315,20 @@ def _start_revalidate(ctx, target):
         Project.objects.select_for_update().get(pk=ctx.project.pk)  # the project's cap and the duplicate check are one step
         row = Triage.objects.select_for_update().get(pk=row.pk, project=ctx.project)
         previous = AutomaticValidation.objects.filter(triage=row).order_by('-id').first()
-        if previous is not None and (previous.status in ('queued', 'running') or hot_validation._recently_handled(previous, row.signature, ctx.now)):
+        if previous is not None and previous.status == 'queued' and hot_validation._take_over(previous, 6, SOURCE, _person(ctx)):
+            job = previous  # the sweep had queued it: now this person asks for it
+        elif previous is not None and (previous.status in ('queued', 'running') or hot_validation._recently_handled(previous, row.signature, ctx.now)):
             raise Refused('it is already being validated, or was validated for this very evidence a short while ago')
-        if hot_validation._active_count(ctx.project.pk) >= hot_validation.PROJECT_ACTIVE_CAP:
+        elif hot_validation._active_count(ctx.project.pk) >= hot_validation.PROJECT_ACTIVE_CAP:
             raise Refused('this project already has too many validations in progress')
-        job = AutomaticValidation.objects.create(triage=row, project=ctx.project, signature=row.signature, priority=6, source=SOURCE, attempts=1,
-                                                 requested_by=None)
+        else:
+            job = AutomaticValidation.objects.create(triage=row, project=ctx.project, signature=row.signature, priority=6, source=SOURCE, attempts=1,
+                                                     requested_by=_person(ctx))
     try:
         automatic_validate_finding.apply_async(args=[job.pk], priority=6)
     except Exception as exc:  # noqa: BLE001 - the broker is down: the row must not stay queued for ever
+        if job is previous:  # its first message is still out: it runs from that one
+            raise Refused('the validation queue is unavailable') from exc
         AutomaticValidation.objects.filter(pk=job.pk, status='queued').update(status='failed', error='validation broker rejected the request',
                                                                               finished_at=timezone.now())
         raise Refused('the validation queue is unavailable') from exc

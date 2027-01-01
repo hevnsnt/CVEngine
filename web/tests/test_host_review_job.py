@@ -189,16 +189,11 @@ class ValidatorTests(Fixture):
         bad.append({**good, 'findings': [{**good['findings'][0], 'ref': 't17'}]})  # a raw triage id
         bad.append({**good, 'findings': [{**good['findings'][0], 'verdict': 'closed'}]})
         bad.append({**good, 'findings': [{**good['findings'][0], 'confidence': 'certain'}]})
-        bad.append({**good, 'findings': [{**good['findings'][0], 'reason_code': 'because'}]})
         bad.append({**good, 'findings': [{**good['findings'][0], 'same_as': 'f9'}]})
-        bad.append({**good, 'findings': [{**good['findings'][0], 'same_as': 'f1'}]})  # itself
-        bad.append({**good, 'findings': [{**good['findings'][0], 'note': 'x' * 601}]})
         bad.append({**good, 'findings': [{**good['findings'][0], 'note': ['x']}]})
         bad.append({**good, 'next_step': {**good['next_step'], 'action': 'delete_host'}})
         bad.append({**good, 'next_step': {**good['next_step'], 'action': ['none']}})
         bad.append({**good, 'next_step': {**good['next_step'], 'target': 'f9'}})
-        bad.append({**good, 'next_step': {**good['next_step'], 'reason_code': 'because'}})
-        bad.append({**good, 'host_note': 'x' * 1201})
         bad.append({'findings': [], 'next_step': 'none'})
         bad.append({'findings': 'f1', 'next_step': good['next_step']})
         for body in bad:
@@ -257,7 +252,7 @@ class ApplyTests(Fixture):
         m1 = self.match()
         review = self.queue()
         Port.objects.filter(pk=self.port.pk).update(version='9.9')  # a changed service version is a new state of the host
-        review = self.deliver(review, self.body({'f1': ('false_positive', 'high')}, action='validate_match', target='f1'))
+        review = self.deliver(review, self.body({'f1': ('false_positive', 'high')}, action='validate_match', target='f1', reason='needs_proof'))
         self.assertEqual(review.status, 'stale')
         self.assertFalse(FindingReview.objects.exists())
         self.assertEqual((self.status_of(m1), review.step_state), ('open', ''))

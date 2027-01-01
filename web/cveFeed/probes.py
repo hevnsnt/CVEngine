@@ -27,7 +27,7 @@ from django.utils import timezone
 from cvengine_scanner import cms, fingerprint, versions
 from cvengine_scanner.flags import probe_nmap_flags
 
-from cveFeed import js_libraries, php_tells
+from cveFeed import js_libraries, ledger, php_tells, web_answers
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,8 @@ MAX_PROBES_PER_HOST = 5
 NMAP_TIMEOUT = 150
 PROBE_PATH = '/.cvengine-probe/404'  # a path no site serves: the answer is the server's own error page
 EDGE_STATUSES = (202, 403, 429, 503)
+HIDDEN_RETRY_DAYS = 14  # a full nmap version scan that read a product with no version is not repeated before this: the answer is the same, and it
+# takes one of the host's five places and one of the scan's sixty hosts from a read that was never made
 BODY_SCAN = 64 * 1024  # a response is read for markers in its first 64 KB only: a hostile page cannot make a pattern cost time by being long
 
 # ----------------------------------------------------------------------------- the catalogue (data)
@@ -48,10 +50,10 @@ PROBES = (
      'requests': (('GET', '/'),), 'handler': 'headers', 'safety': 'one GET of the front page'},
     {'id': 'error-page', 'label': 'Server error page signature (nginx, Apache, Tomcat, JBoss Web, Jetty, IIS footers)', 'family': 'http',
      'leads': r'nginx|openresty|apache|httpd|tomcat|jboss|jetty|iis|internetinformation|express|nextjs|springboot|ingress', 'requests': (('GET', PROBE_PATH),),
-     'safety': 'one GET of a path no site serves', 'rules': (
-         {'request': 0, 'where': 'body', 'regex': r'<center>nginx/(\d+\.\d+\.\d+)</center>', 'product': 'nginx', 'version': 1,
+     'safety': 'one GET of a path no site serves', 'errors_only': True, 'rules': (
+         {'request': 0, 'where': 'body', 'regex': r'<hr><center>nginx/(\d+\.\d+\.\d+)(?: \([^<>()]{1,60}\))?</center>', 'product': 'nginx', 'version': 1,
           'kind': 'version', 'confidence': 0.95, 'source': 'body:nginx-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'<center>openresty/(\d+\.\d+\.\d+(?:\.\d+)?)</center>', 'product': 'OpenResty', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'<hr><center>openresty/(\d+\.\d+\.\d+(?:\.\d+)?)</center>', 'product': 'OpenResty', 'version': 1,
           'kind': 'version', 'confidence': 0.95, 'source': 'body:openresty-error-page'},
          {'request': 0, 'where': 'body', 'regex': r'<hr><center>nginx</center>', 'product': 'nginx', 'kind': 'version', 'outcome': 'hidden',
           'confidence': 0.8, 'source': 'body:nginx-error-page'},
@@ -60,31 +62,31 @@ PROBES = (
          # Apache's footer (ServerSignature On) is the whole server banner, modules included when ServerTokens allows them:
          # "<address>Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips PHP/7.4.33 Server at example.com Port 80</address>" (server/core.c
          # ap_psignature): the web server, and the OpenSSL, PHP and Python releases it lists
-         {'request': 0, 'where': 'body', 'regex': r'(?i)Apache/(\d+\.\d+\.\d+) (?:[^<>]{1,300}? )?Server at ', 'product': 'Apache HTTP Server',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/(\d+\.\d+\.\d+) (?:[^<>]{1,300}? )?Server at [^<>]{1,255} Port \d', 'product': 'Apache HTTP Server',
           'version': 1, 'kind': 'version', 'confidence': 0.9, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bOpenSSL/(\d+\.\d+\.\d+[a-z]{0,2})(?:-[A-Za-z0-9]{1,12})? [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bOpenSSL/(\d+\.\d+\.\d+[a-z]{0,2})(?:-[A-Za-z0-9]{1,12})? [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'OpenSSL', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPHP/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPHP/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'PHP', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPython/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at ',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<address>Apache/\d+\.\d+\.\d+ [^<>]{0,300}?\bPython/(\d+\.\d+\.\d+)[^ <>]{0,40} [^<>]{0,300}?Server at [^<>]{1,255} Port \d',
           'product': 'Python', 'version': 1, 'kind': 'version', 'confidence': 0.85, 'source': 'body:apache-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'Apache Tomcat/(\d+\.\d+\.\d+[\w.-]*)', 'product': 'Apache Tomcat', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>Apache Tomcat/(\d+\.\d+\.\d+[\w.-]*)</h3>', 'product': 'Apache Tomcat', 'version': 1,
           'kind': 'version', 'confidence': 0.9, 'source': 'body:tomcat-error-page'},
-         {'request': 0, 'where': 'body', 'regex': r'Powered by Jetty:// (\d+\.\d+\.\d+[\w.-]*)', 'product': 'Jetty', 'version': 1,
+         {'request': 0, 'where': 'body', 'regex': r'<a href="https?://(?:www\.)?(?:eclipse\.(?:org|dev)/jetty|jetty\.(?:org|eclipse\.org|mortbay\.org))/?">Powered by Jetty:// (\d+\.\d+\.\d+[\w.-]*)</a>', 'product': 'Jetty', 'version': 1,
           'kind': 'version', 'confidence': 0.9, 'source': 'body:jetty-error-page'},
          # JBoss AS 4 to 7 and EAP 5 and 6 serve Tomcat's error template with their own servlet container's name: "<h3>JBoss Web/7.0.13.Final</h3>"
          # (AS 7.1), "<h3>JBossWeb/2.0.1.GA</h3>" (AS 4.2); WildFly's Undertow page states no version and is not read
-         {'request': 0, 'where': 'body', 'regex': r'<h3>JBoss ?Web/(\d+\.\d+\.\d+)(?:\.(?:GA|Final|CR\d{1,2}|Beta\d{1,2}|SP\d{1,2}))?</h3>',
+         {'request': 0, 'where': 'body', 'regex': r'(?i)<hr(?: class="line"| size="1" noshade="noshade") ?/?><h3>JBoss ?Web/(\d+\.\d+\.\d+)(?:\.(?:GA|Final|CR\d{1,2}|Beta\d{1,2}|SP\d{1,2}))?</h3>',
           'product': 'JBoss Web', 'version': 1, 'kind': 'version', 'confidence': 0.9, 'source': 'body:jbossweb-error-page'},
-         {'request': 0, 'where': 'title', 'regex': r'IIS (\d+\.\d+) Detailed Error', 'product': 'Microsoft IIS', 'version': 1,
+         {'request': 0, 'where': 'title', 'regex': r'^IIS (\d+\.\d+) Detailed Error - \d{3}', 'product': 'Microsoft IIS', 'version': 1,
           'kind': 'version', 'confidence': 0.85, 'source': 'title:iis-detailed-error'},
          {'request': 0, 'where': 'body', 'regex': r'^[ \t]{0,8}default backend - 404[ \t]{0,8}$', 'product': 'nginx', 'variant': 'kubernetes-ingress',
           'kind': 'identity', 'confidence': 0.8, 'source': 'body:default-backend'},
          {'request': 0, 'where': 'body', 'regex': r'<pre>Cannot GET /', 'product': 'Express', 'variant': 'express', 'kind': 'identity',
           'confidence': 0.8, 'source': 'body:express-404'},
-         {'request': 0, 'where': 'body', 'regex': r'Whitelabel Error Page', 'product': 'Spring Boot', 'variant': 'spring-boot', 'kind': 'identity',
+         {'request': 0, 'where': 'body', 'regex': r'<h1>Whitelabel Error Page</h1>', 'product': 'Spring Boot', 'variant': 'spring-boot', 'kind': 'identity',
           'confidence': 0.85, 'source': 'body:spring-whitelabel'},
-         {'request': 0, 'where': 'body', 'regex': r'__NEXT_DATA__|This page could not be found', 'product': 'Next.js', 'variant': 'next.js',
+         {'request': 0, 'where': 'body', 'regex': r'id="__NEXT_DATA__"|<h[12][^<>]{0,300}>This page could not be found', 'product': 'Next.js', 'variant': 'next.js',
           'kind': 'identity', 'confidence': 0.6, 'source': 'body:next-404'},
      )},
     {'id': 'nginx-variants', 'label': 'Tell nginx apart from nginx-ui, Nginx Proxy Manager and an ingress controller', 'family': 'http',
@@ -103,9 +105,9 @@ PROBES = (
      'handler': 'libraries', 'safety': 'the front page and up to six of the scripts it loads (its own site or a public library CDN, 300 KB each)'},
     {'id': 'drupal-changelog', 'label': 'Drupal version from its change log', 'family': 'http', 'leads': r'drupal',
      'requests': (('GET', '/core/CHANGELOG.txt'), ('GET', '/CHANGELOG.txt')), 'safety': 'two GETs', 'rules': (
-         {'request': 0, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?)', 'product': 'Drupal', 'version': 1, 'kind': 'version',
+         {'request': 0, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?), \d{4}-\d{2}-\d{2}', 'product': 'Drupal', 'version': 1, 'kind': 'version',
           'confidence': 0.9, 'source': 'body:drupal-changelog'},
-         {'request': 1, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?)', 'product': 'Drupal', 'version': 1, 'kind': 'version',
+         {'request': 1, 'where': 'body', 'regex': r'(?m)^Drupal (\d+\.\d+(?:\.\d+)?), \d{4}-\d{2}-\d{2}', 'product': 'Drupal', 'version': 1, 'kind': 'version',
           'confidence': 0.9, 'source': 'body:drupal-changelog'},
      )},
     {'id': 'joomla-manifest', 'label': 'Joomla version from its manifest', 'family': 'http', 'leads': r'joomla',
@@ -121,7 +123,7 @@ PROBES = (
     {'id': 'magento-version', 'label': 'Magento version from its admin login page and release notes', 'family': 'http', 'leads': r'magento',
      'requests': (('GET', '/magento_version'), ('GET', '/admin'), ('GET', '/RELEASE_NOTES.txt')), 'safety': 'three GETs, no login attempt', 'rules': (
          # /magento_version answers "Magento/2.4 (Community)": the branch, never the patch release, so it names the product and no version
-         {'request': 0, 'where': 'body', 'regex': r'^Magento/\d+\.\d+ \((?:Community|Enterprise)\)', 'product': 'Magento', 'kind': 'version',
+         {'request': 0, 'where': 'body', 'regex': r'\AMagento/\d+\.\d+ \((?:Community|Enterprise)\)', 'product': 'Magento', 'kind': 'version',
           'outcome': 'hidden', 'confidence': 0.7, 'source': 'body:magento_version'},
          {'request': 1, 'where': 'body', 'regex': r'Magento ver\. (\d+\.\d+\.\d+(?:-p\d+)?)', 'product': 'Magento', 'version': 1, 'kind': 'version',
           'confidence': 0.85, 'source': 'body:magento-admin'},
@@ -196,10 +198,51 @@ def unidentified_leads(ports):
     return leads
 
 
+def identity_leads(sub):
+    """Leads from what the web identity read (``cveFeed.web_identity``) named with no version: an identity is not a technology, so the products'
+    probes would never follow it (a Next.js front page, a Tomcat behind a bare error page). Each carries the port it answered on."""
+    from cveFeed import web_identity
+    from cveFeed.models import ProbeObservation
+    if getattr(sub, 'target_domain_id', None) is None:
+        return []
+    rows = ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), probe=web_identity.PROBE, kind='version',
+                                           outcome='hidden').order_by('port', 'product')
+    return [{'name': row.product, 'source': 'tech', 'source_id': 0, 'port': row.port, 'cpe': ''} for row in rows]
+
+
+def _base_for(bases, port):
+    """The web base of ``bases`` that answers on ``port``, or ''."""
+    return next((base for base in bases if port and _port_of_base(base) == int(port)), '')
+
+
+def _port_of_base(base):
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(base or '')
+        return parts.port or (443 if parts.scheme == 'https' else 80 if parts.scheme == 'http' else 0)
+    except ValueError:
+        return 0
+
+
 def unidentified_port_leads(sub):
-    """``unidentified_leads`` for one host (a ``Subdomain``)."""
+    """``unidentified_leads`` for one host (a ``Subdomain``), and its web ports that answered the web identity read and named nothing
+    (``unnamed_web_leads``)."""
     from startScan.models import open_ports
-    return unidentified_leads([(ip.address, port) for ip in sub.ip_addresses.all() for port in open_ports(ip)])
+    return unidentified_leads([(ip.address, port) for ip in sub.ip_addresses.all() for port in open_ports(ip)]) + unnamed_web_leads(sub)
+
+
+def unnamed_web_leads(sub):
+    """Leads for the nmap probe from the web ports whose front page and error page named no software (``web-answer`` rows, ``unnamed``): the port scan's own
+    pass left them at "http", and ``--version-all`` sends the probes that pass skipped. It is the check the service record of such a port names as its next
+    one. Asked again after ``HIDDEN_RETRY_DAYS`` only (``_said_nothing``)."""
+    from startScan.models import open_ports
+    if getattr(sub, 'target_domain_id', None) is None:
+        return []
+    unnamed = {number for number, row in web_answers.stored(sub).items() if row.outcome == 'found' and (row.evidence or {}).get('unnamed')}
+    return [{'name': f'unidentified {port.service_name or "web server"} on {port.number}', 'source': 'port', 'source_id': port.id, 'ip': ip.address,
+             'port': port.number, 'protocol': 'tcp', 'cpe': '', 'service': port.service_name or '', 'unidentified': True}
+            for ip in (sub.ip_addresses.all() if unnamed else ()) for port in open_ports(ip)
+            if port.number in unnamed and not (port.product or '').strip() and not (port.cpe or '').strip() and port.source != 'nmap-probe']
 
 
 def _lead_matches(probe, token, lead):
@@ -213,15 +256,17 @@ def _lead_matches(probe, token, lead):
     return bool(re.search(pattern, token))
 
 
-def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PROBES_PER_HOST):
+def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PROBES_PER_HOST, edge_verified=None):
     """``[{'probe', 'label', 'family', 'target', 'for'}]``: the probes that can find the version or identity of ``sub``'s leads, chosen
     by rule, never by a model, at most ``limit`` (MAX_PROBES_PER_HOST; None for no cut, when the caller cuts after the ledger). A web probe
-    targets the host's first web base URL, an nmap probe one address and port (none when an edge answers there: an edge's own software is not
-    the host's). ``wanted`` limits it to probe ids. The leads are the unversioned products and then the unidentified ports; the products'
+    targets the web base of the port its lead was seen on (the host's first web base for a technology, which names no port), an nmap probe one
+    address and port (none when an edge answers there: an edge's own software is not the host's. ``edge_verified`` False says that only a header or
+    a WAF fingerprint names the edge, which speaks for the web ports alone: a mail or SSH port of that host is still probed). ``wanted`` limits it to probe ids. The leads are the unversioned products and then the unidentified ports; the products'
     probes come first (at most MAX_PROBES_PER_HOST of them, as before) and an unidentified port's probe only takes a place they leave."""
-    from cveFeed import route_auth
+    from cveFeed import route_auth, safe_tools
     leads = leads_for(sub) + unidentified_port_leads(sub) if leads is None else leads
-    bases = route_auth.web_bases(sub)
+    bases = route_auth.web_bases(sub, limit=None)
+    edge_everywhere = edge_fronted if edge_verified is None else edge_fronted and edge_verified
     plan, unidentified = {}, {}
     for probe in PROBES:
         if wanted is not None and probe['id'] not in wanted:
@@ -230,9 +275,10 @@ def plan_for_host(sub, leads=None, edge_fronted=False, wanted=None, limit=MAX_PR
             if not _lead_matches(probe, _token(lead.get('name')), lead):
                 continue
             if probe['family'] == 'http':
-                target = {'base': bases[0]} if bases else None
+                target = {'base': _base_for(bases, lead.get('port')) or bases[0]} if bases else None
             else:
-                target = None if edge_fronted else {'ip': lead.get('ip'), 'port': lead.get('port'), 'service': lead.get('service', '')}
+                on_edge = edge_everywhere or (edge_fronted and bool(_base_for(bases, lead.get('port'))))
+                target = None if on_edge or safe_tools.syn_only(lead.get('port')) else {'ip': lead.get('ip'), 'port': lead.get('port'), 'service': lead.get('service', '')}
             if target:
                 key = (probe['id'], tuple(sorted(target.items())))
                 entry = plan.setdefault(key, {'probe': probe['id'], 'label': probe['label'], 'family': probe['family'], 'target': target, 'for': []})
@@ -312,6 +358,14 @@ def _permitted(host, project):
 
 # ----------------------------------------------------------------------------- reading answers (pure)
 
+def as_line(o):
+    """Observation ``o``, or, when the version it states names a release line of the product ("Apache/2.4"), the same as the range it is: no version, outcome
+    ``range`` (``version_spans.line_of``)."""
+    from cveFeed import edge_builds, version_spans
+    line = version_spans.line_evidence(o['product'], o['version']) if o['kind'] == 'version' and o['version'] and o['outcome'] == 'found' else None
+    return {**o, 'version': '', 'outcome': edge_builds.RANGE_OUTCOME, 'evidence': {**(o['evidence'] or {}), 'range': line}} if line else o
+
+
 def _observation(kind, product, version='', variant='', outcome='found', confidence=0.0, source='', port=0, url='', evidence=None):
     return {'kind': kind, 'product': str(product)[:120], 'version': str(version)[:100], 'variant': str(variant)[:60], 'outcome': outcome,
             'confidence': confidence, 'source': str(source)[:48], 'port': port, 'url': str(url)[:500], 'evidence': evidence or {}}
@@ -326,12 +380,15 @@ def _where(response, where):
 
 
 def apply_rules(probe, responses):
-    """Observations from the probe's data rules over ``responses`` (one response dict per request, in order, None for a request that failed)."""
+    """Observations from the probe's data rules over ``responses`` (one response dict per request, in order, None for a request that failed). A probe
+    marked ``errors_only`` reads no page answered 2xx: a site that serves its own page for every path may write about any server."""
     out = []
     for rule in probe.get('rules', ()):
         index = rule['request']
         response = responses[index] if index < len(responses) else None
         if not response or response.get('challenge'):  # an edge's challenge page says nothing about the site behind it
+            continue
+        if probe.get('errors_only') and 200 <= (response.get('status') or 0) < 300:
             continue
         found = rule['_re'].search(_where(response, rule['where']))
         if not found:
@@ -468,13 +525,13 @@ def nmap_scripts(service=''):
     return flags[flags.index('--script') + 1].split(',')
 
 
-def _sentinel_nmap_probe(project_id, target):
+def _sentinel_nmap_probe(project_id, target, scan=None):
     """The version probe of ``target`` on a scanner (an ``nmap_verify`` task: ``--version-all`` with the same safe scripts as ``nmap_argv``): the host
     records cut to the probed address. Raises ``ScannerUnavailable`` when no scanner can take it: the probe never runs here."""
     from agentapi import sentinel_dispatch
     task = sentinel_dispatch.nmap_verify_target(target['ip'], [target['port']], version_all=True, scripts=nmap_scripts(target.get('service', '')),
                                                 host_timeout=90)
-    return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), task)
+    return sentinel_dispatch.try_nmap_verify(sentinel_dispatch._project_of(project_id), task, scan=scan)  # ``scan``: a person's own is always run
 
 
 # ----------------------------------------------------------------------------- recording
@@ -566,15 +623,59 @@ def upsert_many(rows, existing=None):
     return out
 
 
-def record(project_id, domain_id, host, probe_id, observations, now=None, existing=None):
-    """Store ``observations`` for a host (one row per probe, port, kind and product; a repeat updates it, so a version that disappeared is
-    replaced by ``hidden``). Returns the rows. ``existing``: every stored row of this host and probe, when the caller already read them
-    (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved."""
+def best_of(observations):
+    """``observations`` with one per stored row (port, kind, product): the one that states a version, then the more confident. One nmap report names nginx
+    three times (its own match, the Server header, the generator); written in order, the last one won, so a header without a version erased the
+    version nmap had just read."""
+    out = {}
+    for o in observations:
+        key = (int(o['port'] or 0), o['kind'], o['product'])
+        held = out.get(key)
+        if held is None or (bool(o['version']), o.get('outcome') == 'range', o['confidence']) > (bool(held['version']), held.get('outcome') == 'range', held['confidence']):
+            out[key] = o
+    return list(out.values())
+
+
+def _with_earlier(project_id, host, probe_id, observations, now, existing):
+    """``observations`` where one that states no version keeps, in ``evidence.earlier``, the version the same read stated before and when
+    (``cveFeed.service_records`` shows it, dated): the answer changed, and what it said is not forgotten."""
+    if not any(o['kind'] == 'version' and not o['version'] for o in observations):
+        return observations
+    if existing is None:
+        from cveFeed.models import ProbeObservation
+        existing = ProbeObservation.objects.filter(project_id=project_id, host=host, probe=probe_id, kind='version')
+    before = {(row.port, row.product): row for row in existing if row.kind == 'version'}
+    out = []
+    for o in observations:
+        row = before.get((int(o['port'] or 0), o['product'])) if o['kind'] == 'version' and not o['version'] else None
+        held = (row.evidence or {}).get('earlier') if row is not None and isinstance(row.evidence, dict) else None
+        if row is not None and row.version:
+            held = {'version': row.version, 'read_at': row.observed_at.isoformat(), 'omitted_at': now.isoformat()}
+        out.append({**o, 'evidence': {**(o['evidence'] or {}), 'earlier': held}} if held else o)
+    return out
+
+
+def address_now(domain_id, host):
+    """The one address the newest row of ``host`` (lower case) in the target has, or '' when it has none or several: which of them answered is not known then."""
+    from startScan.models import Subdomain
+    newest = Subdomain.objects.filter(target_domain_id=domain_id, name=host).order_by('-id').values('pk')[:1]
+    found = {a for a in Subdomain.objects.filter(pk__in=newest).values_list('ip_addresses__address', flat=True) if a}
+    return found.pop() if len(found) == 1 else ''
+
+
+def record(project_id, domain_id, host, probe_id, observations, now=None, existing=None, address=None):
+    """Store ``observations`` for a host (one row per probe, port, kind and product, ``best_of`` them; a repeat updates it, so a version that
+    disappeared is replaced by ``hidden``, which keeps the earlier one and its date in ``evidence.earlier``). Returns the rows. ``existing``: every stored row of this host and probe, when the caller already read them
+    (``upsert_many``); a row seen again unchanged only has its ``observed_at`` moved. ``address``: where it was read. None: looked up, or not known when ``existing`` is given (such a caller
+    reads in bulk and passes it)."""
     now = now or timezone.now()
     host = host.lower()
+    observations = _with_earlier(project_id, host, probe_id, best_of([as_line(o) for o in observations]), now, existing)
+    if address is None:
+        address = address_now(domain_id, host) if observations and existing is None else ''
     return upsert_many([({'project_id': project_id, 'host': host, 'probe': probe_id, 'port': o['port'], 'kind': o['kind'], 'product': o['product']},
-                         {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'],
-                          'confidence': o['confidence'], 'source': o['source'], 'evidence': o['evidence'], 'observed_at': now})
+                         {'domain_id': domain_id, 'version': o['version'], 'variant': o['variant'], 'url': o['url'], 'outcome': o['outcome'], 'address': address[:64],
+                          'confidence': o['confidence'], 'source': o['source'], 'evidence': o['evidence'], 'observed_at': o.get('observed_at') or now})
                         for o in observations], existing=existing)
 
 
@@ -705,7 +806,7 @@ def run_one(project_id, domain_id, sub, entry, scan=None):
             raise ValueError('probe destination is not allowed')
 
         from cveFeed import port_inventory
-        inventory = _sentinel_nmap_probe(project_id, target)
+        inventory = _sentinel_nmap_probe(project_id, target, scan)
         found = observations_from_nmap(inventory, int(target['port']))
         port_inventory.persist_inventory(inventory, source='nmap-probe', org_id=org_id_of_project(project_id))
         record(project_id, domain_id, sub.name, probe_id, found)
@@ -715,6 +816,10 @@ def run_one(project_id, domain_id, sub, entry, scan=None):
     from agentapi import probe_dispatch
     from dashboard.models import Project
     asset = asset_key(sub.name, entry)
+    if probe_id == 'error-page':
+        held = web_answers.error_answer(project_id, sub.name, target['base'])
+        if held is not None:
+            return read_error_page(sub, target['base'], held, scan)  # the web identity read asked this page today
     answered = probe_dispatch.try_http_probes(Project.objects.get(pk=project_id), scan, [(sub, asset, entry)])
     found = answered.get(asset)
     if found is None or isinstance(found, Exception):
@@ -806,6 +911,7 @@ def feature_asset(host, entry):
     return f"{host.lower()}|features|{entry['target']['base']}"
 
 
+@ledger.reads
 def run_for_scan(scan_id, force=False):
     """The pipeline stage: for each host of the scan with unversioned products or unidentified ports, run the probes ``plan_for_host`` picks
     (at most MAX_PROBES_PER_HOST that are due; the http probes are a Sentinel's: ``http_probe``), inside the ledger TTL and ``max_hosts`` per scan, honouring exclusions, scan stop and pause. Returns ``{'hosts', 'probes', 'versions', 'reused', 'errors'}``."""
@@ -821,13 +927,20 @@ def run_for_scan(scan_id, force=False):
     subs = Subdomain.objects.filter(scan_history=scan, name__in=allowed).prefetch_related('technologies', 'ip_addresses__ports', 'waf')
     due = []
     needed = features_needed(project, set(subs.values_list('name', flat=True)))  # the names only: the loop below reads the rows and their prefetches once
-    for sub in subs.select_related('target_domain').order_by('name'):
-        leads = leads_for(sub) + unidentified_port_leads(sub)
+    identity_runs = _identity_reads_run(domain.project)
+    rows = list(subs.select_related('target_domain').order_by('name'))
+    if identity_runs:
+        web_answers.prefetch(rows)
+    for sub in rows:
+        leads = leads_for(sub) + identity_leads(sub) + unidentified_port_leads(sub)
         todo = {}
-        fronted = host_context.edge_for(sub, project)['fronted']
+        edge = host_context.edge_for(sub, project)
+        fronted = edge['fronted']
         if leads:
-            plan = plan_for_host(sub, leads, edge_fronted=fronted, limit=None)
+            plan = plan_for_host(sub, leads, edge_fronted=fronted, limit=None, edge_verified=edge['verified'])
+            plan = plan if force else [e for e in plan if not _said_nothing(project, sub.name, e)]
             assets = {asset_key(sub.name, e): e for e in plan}
+            assets = without_shared_pages(sub, assets, force=force) if identity_runs else assets
             covered = set() if force else ledger.fresh(SERVICE, assets, project)
             # the cap counts what is due, in plan order: a port no product was named on is probed once the products' probes are fresh in the
             # ledger, never in their place
@@ -887,6 +1000,95 @@ def run_for_scan(scan_id, force=False):
     return stats
 
 
+def _identity_reads_run(project):
+    """Whether the web identity read (``cveFeed.web_identity``) runs for ``project``: switched on, and a Sentinel can take its kind now."""
+    from agentapi import sentinel_dispatch
+    from cveFeed import version_sources
+    if not version_sources.enabled():
+        return False
+    try:
+        return bool(sentinel_dispatch.any_scanner_for(project, version_sources.KIND))
+    except Exception:  # noqa: BLE001 - no answer is no Sentinel for it: the probe asks its own page
+        logger.exception('could not look for a scanner of the web identity read')
+        return False
+
+
+def without_shared_pages(sub, assets, force=False):
+    """``assets`` (``{asset: plan entry}``) without the pages another read answers or answered today, so one host is not asked a page twice in a day:
+
+    * the error page probe: the web identity read asks every web port the same page and hands its answer to this probe's rules (``read_error_page``). A port
+      it has not asked yet is left to it (its stage follows this one); a port it asked in the last day is not asked again. One it asked longer ago is
+      probed: its page was longer than the excerpt that read keeps, and no version was in the excerpt. ``force`` (a re-test) probes such a port at once;
+    * a probe of the front page (``web_answers.front_probes``) on a port whose front page the identity read asked in the last day: it waits for tomorrow;
+    * either, on a port that sends everyone to another port: every page of it is the other port's."""
+    from cveFeed import web_identity
+    front_probes = web_answers.front_probes()
+    if not any(e['probe'] == 'error-page' or e['probe'] in front_probes for e in assets.values()):
+        return assets
+    covered, answers = {_port_of_base(b) for b in web_identity.bases(sub)}, web_answers.stored(sub)
+    since = timezone.now() - web_answers.SHARED_FOR
+
+    def shared(entry):
+        base, probe = entry['target'].get('base'), entry['probe']
+        port = _port_of_base(base)
+        if port not in covered or (probe != 'error-page' and probe not in front_probes):
+            return False
+        if probe not in web_answers.SITE_PROBES and web_answers.leads_away(sub, base):
+            return True
+        row = answers.get(port)
+        held = row.evidence if row is not None and isinstance(row.evidence, dict) and row.observed_at >= since else {}
+        if probe != 'error-page':
+            return bool(held.get('front')) and not force
+        return row is None or (bool(held) and not (force and (held.get('error_page') or {}).get('cut')))
+    return {asset: entry for asset, entry in assets.items() if not shared(entry)}
+
+
+def read_error_page(sub, base, answer, scan=None):
+    """Read the error page the web identity read got from ``base`` (``answer``: ``path``, ``status``, ``headers``, ``text``) with the error page probe's rules, and
+    store it as that probe's result. The probe is recorded as run, except when the excerpt was cut and no version was in it. Returns the observations."""
+    from cvengine_scanner.probes import version_probes
+
+    from cveFeed import ledger, service_signatures, source_versions, whole_text
+    answer = whole_text.answer(answer)
+    text = str(answer.get('text') or '')
+    headers = {str(k).lower(): str(v) for k, v in (answer.get('headers') or {}).items()}
+    response = {'status': answer.get('status') or 0, 'headers': headers, 'body': text, 'title': service_signatures.title_of(text)}
+    entry = {'probe': 'error-page', 'target': {'base': base}}
+    edge = challenge_of(response)
+    if edge:
+        found = [_observation('edge', edge, outcome='challenged', confidence=0.8, source='edge-challenge', url=PROBE_PATH)]
+    else:
+        found = apply_rules(BY_ID['error-page'], [response]) + version_probes.java_observations(response, 'error_page', PROBE_PATH)
+        distribution = source_versions.distribution_of(text)
+        if distribution:  # "Apache/2.4.41 (Ubuntu) Server at": the build's distribution goes with its version
+            found = [{**o, 'evidence': {**o['evidence'], 'distribution': distribution}} if o['source'] == 'body:apache-error-page' else o for o in found]
+    project_id = sub.target_domain.project_id
+    found = apply_remote(project_id, sub.target_domain_id, sub, entry, found)
+    if not answer.get('cut') or any(o['version'] for o in found):
+        ledger.record(SERVICE, [asset_key(sub.name, entry)], project_id, scan)
+    return found
+
+
+def _said_nothing(project_id, host, entry):
+    """Whether ``entry`` is a full nmap version scan whose last run, inside ``HIDDEN_RETRY_DAYS``, read the port's product with no version, or a web port that
+    named nothing (``unnamed_web_leads``) and had this scan inside them."""
+    if BY_ID[entry['probe']]['family'] != 'nmap':
+        return False
+    if re.match(r'^(?:ssl/)?https?$', (entry['target'].get('service') or '').lower()):
+        from cveFeed import ledger
+        asset = asset_key(host, entry)
+        if ledger.still_due(SERVICE, [asset], project_id):
+            return False  # the host changed after that run (``ledger.DUE``): the port is asked again, whatever it said before
+        last = ledger.last_run(SERVICE, [asset], project_id).get(ledger._norm(asset))
+        if last is not None and last >= timezone.now() - timedelta(days=HIDDEN_RETRY_DAYS):
+            return True
+    from cveFeed.models import ProbeObservation
+    rows = ProbeObservation.objects.filter(project_id=project_id, host=host.lower(), probe=entry['probe'], port=entry['target']['port'], kind='version',
+                                           observed_at__gte=timezone.now() - timedelta(days=HIDDEN_RETRY_DAYS))
+    outcomes = set(rows.values_list('outcome', flat=True))
+    return outcomes == {'hidden'}
+
+
 def _add_feature_read(sub, todo, needed, fronted, project, force=False):
     """Add ``sub``'s feature read (``feature_entry``) to its due probes ``todo`` when the ledger says it is due: on the host's own
     ``headers-root`` probe of the same base when one is due (no second front page), else as an entry of its own. Outside the per-host cap."""
@@ -931,12 +1133,69 @@ def _judge_php_link(project_id, host, probe_id, found):
                                         contrary=php_tells.host_contrary(results).get(host.lower(), ''))
 
 
+def _on_port(project_id, host, entry, found):
+    """``found`` with the port of the web base that was asked: a Sentinel's http probe names none, and a version stored for no port never reached the
+    service it was read from. The row an earlier build stored for the same reading with port 0 goes. The WordPress probe is left as it is: its row
+    is the site's state, which the WordPress scan keeps under port 0."""
+    port = _port_of_base((entry.get('target') or {}).get('base'))
+    if not port or entry['probe'] == 'wordpress-detect':
+        return found
+    found = [o if o['port'] else {**o, 'port': port} for o in found]
+    if found:
+        from cveFeed.models import ProbeObservation
+        ProbeObservation.objects.filter(project_id=project_id, host=host.lower(), probe=entry['probe'], port=0,
+                                        product__in=[o['product'] for o in found]).delete()
+    return found
+
+
+# what an error page rule of the Sentinel library read before it was anchored to the product's own page: an article could say the same words
+_LOOSE_RULES = frozenset({'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:jbossweb-error-page', 'title:iis-detailed-error'})
+
+
+def own_observations(sub, entry, found, own_port=False):
+    """``found`` (a Sentinel's observations of one http probe) less what cannot be the asked port's own. ``own_port``: the Sentinel says that it stayed on the
+    port and read error pages only. Without that word a probe that names a port's software is believed where the web route check saw the port answer for
+    itself (``web_answers.placed``). A version the library's error page rules took from words any page can hold is believed, whatever the Sentinel, only where
+    another read of that port names the same product: this server's own rules (``PROBES``) want the product's markup, the library's do not yet. What belongs to the site of the name (WordPress, its script libraries) is kept."""
+    if entry['probe'] in web_answers.SITE_PROBES or not found:
+        return found
+    base = entry['target'].get('base') or ''
+    if not own_port and not web_answers.placed(sub, base):
+        return []
+    if not own_port and any(path != '/' for _method, path in BY_ID[entry['probe']].get('requests', ())) and not web_answers.stays(sub, base):
+        return []  # the route check saw "/" answered here, not the path this probe asked: port 80 may send it to 443
+    if not any(o.get('source') in _LOOSE_RULES and o.get('version') for o in found):
+        return found
+    from cveFeed import service_records
+    from cveFeed.models import ProbeObservation
+    from startScan.models import open_ports
+    port = _port_of_base(base)
+    names = [p.product for ip in sub.ip_addresses.all() for p in open_ports(ip) if p.number == port and (p.product or '').strip()]
+    names += ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), port=port, kind='version').exclude(
+        probe=entry['probe']).values_list('product', flat=True)
+    known = {service_records.identify(name)[0] for name in names}
+    return [o for o in found if not (o.get('source') in _LOOSE_RULES and o.get('version')) or service_records.identify(o.get('product'))[0] in known]
+
+
+def _versions_held(project_id, host, probe_id):
+    """``{(port, product): version}`` the stored rows of one probe state."""
+    from cveFeed.models import ProbeObservation
+    return {(port, product): version for port, product, version in ProbeObservation.objects.filter(
+        project_id=project_id, host=host.lower(), probe=probe_id, kind='version').exclude(version='').values_list('port', 'product', 'version')}
+
+
 def apply_remote(project_id, domain_id, sub, entry, found):
     """Store and apply what a Sentinel's run of one planned probe found (``run_one``'s second half: the observations are the scanner's). A page
     that stated the Java runtime (``Java runtime`` observations of the headers and error-page probes) becomes a Java runtime reading of the host.
     A page's ``.php`` link (``page:.php link``) is stored as a lead, or as PHP when the host's routes confirm it (``cveFeed.php_tells``)."""
-    found = _judge_php_link(project_id, sub.name, entry['probe'], found)
+    found = [as_line(o) for o in _judge_php_link(project_id, sub.name, entry['probe'], found)]
+    found = _on_port(project_id, sub.name, entry, found)
+    before = _versions_held(project_id, sub.name, entry['probe']) if any(o.get('kind') == 'version' for o in found) else {}
     record(project_id, domain_id, sub.name, entry['probe'], found)
+    from cveFeed import tech_links
+    held = {(o['port'], o['product']): o['version'] for o in found if o.get('kind') == 'version'}
+    dropped = tech_links.drop_unstated(sub, [(product, version) for (port, product), version in before.items()
+                                             if held.get((port, product), version) != version])
     added = apply_to_subdomain(sub, found)
     java = any(o.get('product') == JAVA_RUNTIME and o.get('outcome') == 'found' for o in found)
     if java:
@@ -945,6 +1204,6 @@ def apply_remote(project_id, domain_id, sub, entry, found):
             java_runtime.refresh_host(sub)
         except Exception:  # noqa: BLE001 - the probe's own result stands without it
             logger.exception('could not store the Java runtime a probe read on host %s', sub.pk)
-    if added or java:
+    if added or java or dropped:
         recorrelate(sub)
     return found

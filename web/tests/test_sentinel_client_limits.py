@@ -7,6 +7,7 @@ from django.utils import timezone
 from agentapi import sentinel_broker as sentinels
 from agentapi import sentinel_settings as settings
 from agentapi.models import Agent
+from tests.fake_scanner import safe_info
 from tests.test_sentinels import SentinelBase, register_sentinel
 
 
@@ -35,7 +36,7 @@ class MachineLimitTests(SentinelBase):
     def sentinel(self, caps=('nmap', 'nuclei_light', 'network:internal')):
         out = register_sentinel(self.t['dana'], name='limited', capabilities=list(caps))[1]
         agent = Agent.objects.get(pk=out['id'])
-        Agent.objects.filter(pk=agent.pk).update(network='internal', status='active', last_seen=timezone.now(), info={'contract_version': 11})  # nuclei work needs 11
+        Agent.objects.filter(pk=agent.pk).update(network='internal', status='active', last_seen=timezone.now(), info=safe_info())
         agent.refresh_from_db()
         return agent
 

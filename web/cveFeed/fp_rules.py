@@ -1,6 +1,6 @@
 """Known false positives that cvENGINE closes by rule, with no AI: the CVE matches whose own evidence already says they are not real.
 
-Three rules, each a fact the server holds about this host, never a model's opinion:
+Two rules, each a fact the server holds about this host, never a model's opinion:
 
 * ``distro_backport``: the distribution's security tracker lists the host's package build as fixed for its release
   (``distro_status`` patched). The upstream version is inside the affected range, but the fix was backported into the build the host
@@ -9,8 +9,8 @@ Three rules, each a fact the server holds about this host, never a model's opini
   on a host whose DNS puts it behind a CDN, WAF or hosting edge (``host_context.edge_of`` ``verified``: its CNAME, its own name or a CDN
   flag on its address, never a response header). What answers there is the edge, so the banner is the edge's, not the host's software.
   A product the origin itself exposes through the edge (PHP, WordPress, a library) is not closed by this rule.
-* ``not_reproduced``: the match rests on a version string alone and cvENGINE's own check for this CVE did not reproduce it on this host
-  (a CVE template that tested the host and missed, ``template_result`` no_match, or a validation that came back clean).
+A check that ran and missed closes nothing: a firewall, another path or a setting makes a check miss a host that is affected. Until this was so a third
+rule, ``not_reproduced``, closed a match on one miss. It holds for no match any more, so what it closed opens again by itself (``judge``).
 
 A rule closes only a match nobody worked: still open, no person set its status, no assignee, no comment, no validation a person asked for,
 the AI did not call it real, and no hard evidence about the host (a template hit, a tracker listing it vulnerable, the host's own report, runZero, a validation hit).
@@ -43,7 +43,9 @@ from cveFeed import closure, match_policy
 logger = logging.getLogger(__name__)
 
 DISTRO_BACKPORT, CDN_EDGE, NOT_REPRODUCED = 'distro_backport', 'cdn_edge', 'not_reproduced'
-RULES = (DISTRO_BACKPORT, CDN_EDGE, NOT_REPRODUCED)  # the order a match is judged in: the first rule that holds names the closure
+RULES = (DISTRO_BACKPORT, CDN_EDGE, NOT_REPRODUCED)  # the order a match is judged in: the first rule that holds names the closure. The last one
+# closes nothing any more: it is here so that what it closed is known and opens again
+CLOSING = (DISTRO_BACKPORT, CDN_EDGE)  # the rules that still close a match
 LABELS = {DISTRO_BACKPORT: 'fixed by distribution backport', CDN_EDGE: 'banner came from the CDN edge',
           NOT_REPRODUCED: 'not reproduced'}
 
@@ -106,12 +108,7 @@ def rule_for(match, validation_status='', edge=None):
                 return CDN_EDGE, (f'{PREFIX[CDN_EDGE]} The host answers through {providers} (its DNS says so), so the {what} banner was '
                                   "read from the edge's server, not from this host's own software. Reopened by itself if the host "
                                   'leaves the edge or other evidence arrives.')
-    tested = match.template_result == 'no_match'
-    if tested or validation_status == 'clean':
-        check = f'the CVE template {match.template_id}' if tested and match.template_id else 'a CVE template' if tested else 'a validation check'
-        return NOT_REPRODUCED, (f"{PREFIX[NOT_REPRODUCED]} cvENGINE's own check ({check}) tested this host and did not reproduce the "
-                                f'flaw; the match rested on the {what} version string alone. Reopened by itself on new evidence.')
-    return '', ''
+    return '', ''  # a check that missed (``template_result`` no_match, a clean validation) rules nothing out: NOT_REPRODUCED closes no match
 
 
 def _validation_of(ids):

@@ -96,8 +96,8 @@ class EntryTests(SimpleTestCase):
     def test_server_status_is_asked_only_of_an_apache_host(self):
         wanted = version_sources.wanted
         bases = ['https://h.rt.test']
-        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache HTTP Server', '')], [], bases)], ['apache-server-status'])
-        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache', '2.4.57')], [], bases)], ['apache-server-status'])
+        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache HTTP Server', '')], [], bases)], ['apache-files', 'apache-server-status'])
+        self.assertEqual([s.id for s, _b in wanted('h.rt.test', [('Apache', '2.4.57')], [], bases)], ['apache-server-status'])  # its own directories only while no version is known
         for other in ('Apache Tomcat', 'nginx', 'Apache Traffic Server', 'OpenResty', 'Microsoft IIS'):
             with self.subTest(other=other):
                 self.assertNotIn('apache-server-status', [s.id for s, _b in wanted('h.rt.test', [(other, '')], [], bases)])
@@ -161,7 +161,8 @@ class ReadTests(VersionFixture, TestCase):
         with self.scanner({'/server-status?auto': STATUS}):
             result = version_sources.run_for_scan(scan.id)
         self.assertEqual((result['asked'], result['exposed']), (1, 1))
-        self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_rows'])
+        self.assertEqual(sorted({t.kind for t in SentinelTask.objects.all()}), ['version_read', 'version_rows'])  # version_read: who answers there
+        self.assertEqual({e['id'].split('|')[2] for t in self.vtasks for e in t['target']['reads']}, {'web-identity', 'apache-files', 'static-file'})
         entry, = self.rtasks[0]['target']['reads']
         self.assertEqual([(r['path'], r['read'], r['fields']) for r in entry['requests']], [('/server-status?auto', 'rows', ['ServerVersion'])])
         names = set(scan.subdomain_set.get().technologies.values_list('name', flat=True))
@@ -232,11 +233,20 @@ class ErrorPageMirrorTests(SimpleTestCase):
         body = '<hr>\n<address>Apache/2.4.6 (CentOS) OpenSSL/1.0.2k-fips mod_fcgid/2.3.9 PHP/7.4.33 Server at www.example.com Port 443</address>\n'
         got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': body, 'title': '', 'headers': {}}]) if o['kind'] == 'version']
         self.assertEqual(got, [('Apache HTTP Server', '2.4.6'), ('OpenSSL', '1.0.2k'), ('PHP', '7.4.33')])
-        got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': '<h3>JBoss Web/7.0.13.Final</h3>', 'title': '', 'headers': {}}])]
+        got = [(o['product'], o['version']) for o in probes.apply_rules(probe, [{'body': '<HR size="1" noshade="noshade"><h3>JBoss Web/7.0.13.Final</h3>', 'title': '', 'headers': {}}])]
         self.assertEqual(got, [('JBoss Web', '7.0.13')])
+
+    # the rules the server reads more strictly than a Sentinel built before the same anchors: an article with the words gave a version. What such a Sentinel
+    # reports by its old rule is dropped where nothing else names the product (probes.own_observations)
+    ANCHORED = {'body:apache-error-page', 'body:tomcat-error-page', 'body:jetty-error-page', 'body:spring-whitelabel', 'body:next-404', 'body:nginx-error-page',
+                'body:openresty-error-page', 'body:jbossweb-error-page', 'title:iis-detailed-error'}
 
     def test_the_server_and_sentinel_tables_agree(self):
         from cvengine_scanner.probes import version_probes
         strip = lambda rules: [{k: v for k, v in r.items() if k != '_re'} for r in rules]  # noqa: E731
-        self.assertEqual(strip(probes.BY_ID['error-page']['rules']), strip(version_probes.BY_ID['error-page']['rules']))
+        ours, theirs = (strip(table.BY_ID['error-page']['rules']) for table in (probes, version_probes))
+        self.assertEqual(len(ours), len(theirs))
+        for mine, other in zip(ours, theirs):
+            differs = {k for k in {*mine, *other} if mine.get(k) != other.get(k)}
+            self.assertLessEqual(differs, {'regex'} if mine.get('source') in self.ANCHORED else set(), mine)
         self.assertEqual(probes.BY_ID['error-page']['leads'], version_probes.BY_ID['error-page']['leads'])

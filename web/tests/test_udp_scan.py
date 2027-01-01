@@ -9,7 +9,7 @@ from django.utils import timezone
 
 
 from agentapi.auth import create_token
-from cveFeed import hygiene, ledger, port_inventory, udp_scan
+from cveFeed import hygiene, ledger, port_inventory, safe_tools, udp_scan
 from cveFeed.models import AgentActivity, HostExclusion, HygieneFinding, ScanControl, ServiceRun
 from dashboard.models import Org, Project, ProjectMembership
 from cvengine import resources
@@ -151,16 +151,21 @@ class ParsingTests(SimpleTestCase):
 		self.assertEqual(set(states.values()), {'open|filtered'})
 		self.assertFalse(answered)
 
-class FlagTests(SimpleTestCase):
-	def test_the_command_is_slow_and_low_is_the_scanners_business(self):
-		self.assertEqual(udp_scan.ports(), list(udp_scan.DEFAULT_PORTS))  # the sweep's flags (rate, retries, scripts) are the scanner library's
+class AddressKeyTests(SimpleTestCase):
+    def test_the_key_of_an_address_is_stable(self):
+        """It is in the name of every stored IPv6 flag: another digest loses them all (each is held for a day)."""
+        for spelling in ('2001:db8::1', '2001:DB8:0:0::1', '[2001:db8::1]'):
+            self.assertEqual(udp_scan._addr_digest(spelling), '5afd19e856d1c18d17d6')
 
-	def test_the_default_list_is_the_documented_exposure_list(self):
-		self.assertLessEqual(set(udp_scan.DEFAULT_PORTS), set(udp_scan.PORT_NOTES))  # every swept port is named (the notes may run ahead of the pinned library)
-		for port in (111, 3671, 9600, 44818, 47808):  # the ports the scanner library's UDP_PORTS gained with the industrial and open resolver checks
-			self.assertIn(port, udp_scan.PORT_NOTES)
-		for port in (53, 67, 68, 69, 123, 137, 161, 500, 514, 623, 1194, 1812, 1813, 1900, 4500, 5060, 5353, 11211):
-			self.assertIn(port, udp_scan.DEFAULT_PORTS)
+
+class FlagTests(SimpleTestCase):
+	def test_the_swept_ports_are_the_documented_list_and_each_switch_adds_its_own(self):
+		plain = [53, 67, 68, 69, 111, 123, 137, 500, 514, 623, 1194, 1812, 1813, 1900, 4500, 5060, 5353, 11211]
+		industrial = [3671, 9600, 44818, 47808]
+		for on, more in (((), []), ((safe_tools.SNMP,), [161]), ((safe_tools.NMAP_INDUSTRIAL,), industrial), ((safe_tools.SNMP, safe_tools.NMAP_INDUSTRIAL), [161, *industrial])):
+			with mock.patch.dict(os.environ, {switch: '1' if switch in on else '' for switch in (safe_tools.SNMP, safe_tools.NMAP_INDUSTRIAL)}):
+				self.assertEqual(udp_scan.ports(), sorted(plain + more), on)
+		self.assertLessEqual({*udp_scan.DEFAULT_PORTS, 161, *industrial}, set(udp_scan.PORT_NOTES))  # every port a sweep can ask is named
 
 	def test_the_off_switch(self):
 		for value, expected in (('0', False), ('off', False), ('1', True), ('', True)):
@@ -700,7 +705,7 @@ class StatusTests(UdpBase):
 		ledger.record(udp_scan.SERVICE, [udp_scan.asset_of(ip)])
 		out = udp_scan.status()
 		self.assertEqual((out['open_udp_ports'], out['unanswered_udp_ports'], out['ips_covered']), (3, 2, 1))
-		self.assertEqual(out['ports'], list(udp_scan.DEFAULT_PORTS))
+		self.assertEqual(out['ports'], udp_scan.ports())
 		self.assertTrue(out['enabled'])
 
 

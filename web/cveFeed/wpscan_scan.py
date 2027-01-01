@@ -29,6 +29,8 @@ from urllib.parse import urlsplit
 
 from django.utils import timezone
 
+from cveFeed import ledger, safe_tools
+
 logger = logging.getLogger(__name__)
 
 SERVICE = 'wpscan'
@@ -80,6 +82,9 @@ OK_EXIT_CODES = (0, 5)  # 5 means "vulnerabilities found"; 1 bad option, 2 inter
 # severity of the scan's "interesting findings" by their type; unlisted types are informational
 INTERESTING_SEVERITY = {'config_backup': 3, 'db_export': 3, 'debug_log': 2, 'upload_directory_listing': 1, 'multisite': 0, 'xmlrpc': 1,
                         'registration': 1, 'search_replace_db2': 3, 'full_path_disclosure': 1}
+# what WPScan finds only with a direct request of its own, which is off until CVENGINE_WPSCAN_ACTIVE=1 (cveFeed.safe_tools): a scan without it says nothing
+# about an earlier finding of these kinds
+ACTIVE_ONLY = frozenset({'debug_log', 'upload_directory_listing', 'multisite', 'xmlrpc', 'registration', 'search_replace_db2', 'full_path_disclosure', 'users'})
 CVE_PART = re.compile(r'^(?:CVE-)?(\d{4}-\d{4,})$', re.I)
 NOT_WORDPRESS = re.compile(r'not seem to be running wordpress', re.I)
 BLOCKED = re.compile(r'\b(?:403|429|503|forbidden|blocked|waf|firewall|captcha|challenge|access denied|too many requests)\b', re.I)
@@ -108,20 +113,29 @@ QUICK_ATTEMPTS = 6   # a deferred site is asked again this many times, a little 
 QUICK_DELAY = 120    # seconds; the n-th retry waits n times this
 
 
-class NotWordPress(ValueError):
+class Ending(Exception):
+    """A way a scan ends that this module (or the dispatcher) names itself. ``reason`` is what a person reads: our own words, which may quote WPScan's own
+    line with the token taken out (``_aborted``). Any other exception is unexpected, and its text never goes on a page (``_failed_reason``)."""
+
+    def __init__(self, reason=''):
+        self.reason = str(reason)
+        super().__init__(reason)
+
+
+class NotWordPress(Ending, ValueError):
     """The scan could reach the site and it is not WordPress."""
 
 
-class Blocked(RuntimeError):
+class Blocked(Ending, RuntimeError):
     """The scan was refused or challenged by an edge (a 403, 429 or 503, a captcha or a challenge page)."""
 
 
-class SiteUnreachable(Exception):
+class SiteUnreachable(Ending):
     """The site did not answer the scan (down, no such name, refused the connection, timed out). Not a failed scan and not "not WordPress": nothing was
     read, and the site is asked again at the next scan."""
 
 
-class RedirectsElsewhere(RuntimeError):
+class RedirectsElsewhere(Ending, RuntimeError):
     """The site redirects to another site the scan will not be carried to (``Sentinel`` follows redirects within one site only). A RuntimeError so that
     ``_scan_site`` still follows a redirect to a name of the host's own group. Not a failed scan: the other site is scanned under its own name."""
 
@@ -130,11 +144,15 @@ class RedirectsElsewhere(RuntimeError):
         super().__init__(f'The URL supplied redirects to {target}')
 
 
-class NotScannable(Exception):
+class NotScannable(Ending):
     """A site WPScan will not scan (hosted on wordpress.com). It is WordPress, so it is not "not WordPress", and nothing can be read: not a failure."""
 
 
-class ToolFailure(RuntimeError):
+class Unfinished(Ending, RuntimeError):
+    """The scan ended without a result and nothing more exact is known: the tool's own last words, or that no Sentinel finished it."""
+
+
+class ToolFailure(Ending, RuntimeError):
     """WPScan itself failed (it crashed, ran out of time, was killed, or could not update its own database). ``what`` is a fixed sentence that says
     what failed, safe for the activity feed; the text of the exception is the tool's own last line, redacted, for the host page and the worker log."""
 
@@ -239,7 +257,7 @@ def siblings_of(subs, hosts):
 
 def _base_of(sub):
     base = (sub.http_url or f'https://{sub.name}').split('?')[0]
-    return base if base.startswith(('http://', 'https://')) else f'https://{sub.name}'
+    return base if base.startswith(('http://', 'https://')) and not safe_tools.left_alone(base) else f'https://{sub.name}'
 
 
 def last_line(text):
@@ -255,6 +273,7 @@ _WPSCAN_REDIRECT = re.compile(r'The URL supplied redirects to (https?://\S+?)\.?
 _HOSTED = re.compile(r'hosted on WordPress\.com', re.I)
 _DURATION = re.compile(r'Max Scan Duration Reached', re.I)
 _UPDATE = re.compile(r'Update required|checksums do not match|Unable to get https?://data\.wpscan\.org|database file is missing', re.I)
+NOT_WORDPRESS_REASON = 'the scan says the site is up and is not running WordPress'
 DB_FAILURE = "this Sentinel's WPScan vulnerability database is missing or could not be updated"
 TIME_FAILURE = 'the scan ran out of its time limit before it read anything'
 
@@ -263,7 +282,7 @@ def _aborted(reason, token, otherwise=None):
     """The ending ``reason`` (WPScan's ``scan_aborted`` text, or the last line it printed) is, raised as what it is. Order matters: a site that is down
     is told apart before an edge's refusal, and the tool's own failures before the unknown."""
     if NOT_WORDPRESS.search(reason):
-        raise NotWordPress('the scan says the site is up and is not running WordPress')
+        raise NotWordPress(NOT_WORDPRESS_REASON)
     if _HOSTED.search(reason):
         raise NotScannable('the site is hosted on WordPress.com, which WPScan does not scan')
     found = _DOWN.search(reason)
@@ -281,7 +300,7 @@ def _aborted(reason, token, otherwise=None):
         raise Blocked(_redact(reason, token))
     if otherwise is not None:
         raise otherwise(_redact(reason, token))
-    raise RuntimeError(_redact(reason or 'the scan did not finish', token))
+    raise Unfinished(_redact(reason or 'the scan did not finish', token))
 
 
 _URL_SHAPE = re.compile(r'^https?://[A-Za-z0-9][A-Za-z0-9.:_/%?&=~+-]{0,300}$')
@@ -296,7 +315,7 @@ def _classify(report, returncode, stderr='', token=''):
     Exit code 4 means the scan did not finish; the report's ``scan_aborted`` text says why (``_aborted``): ``NotWordPress`` (the site is up and
     is not WordPress), ``NotScannable`` (hosted on wordpress.com), ``SiteUnreachable`` (down), ``RedirectsElsewhere`` (it redirects to another
     site), ``Blocked`` (an edge refused or challenged the scan), ``ToolFailure`` (out of time, or its own database could not be updated) or a
-    ``RuntimeError`` (anything else, with the tool's own words). A report that has results despite the abort is returned, marked
+    ``Unfinished`` (anything else, with the tool's own words). A report that has results despite the abort is returned, marked
     ``cvengine_partial``. Any other exit code but 0 and 5 is the tool failing: ``ToolFailure`` says which."""
     if returncode == 4:
         if report is None:
@@ -317,6 +336,15 @@ def _classify(report, returncode, stderr='', token=''):
     if report is None:
         raise ToolFailure('the scan wrote no usable report', 'the scan wrote no usable report')
     return report
+
+
+def _failed_reason(what, exc, token):
+    """``(reason, line)`` of a scan that ended in ``exc``: the reason the host page shows and the line of the activity feed. The text of the exception goes to
+    the worker log under the line's diagnostic id; the reason holds it only when it is one of our own (``Ending``)."""
+    from cveFeed import activity
+    own = isinstance(exc, Ending)
+    line = activity.diagnostic(what, _redact(str(exc), token), '' if own else type(exc).__name__)
+    return (_redact(exc.reason, token) if own else '') or line, line
 
 
 def _redact(text, token):
@@ -452,6 +480,11 @@ def vulnerability_data(report, token):
     return 'checked'
 
 
+def kind_of(vuln):
+    """What a stored WordPress finding is about (``persist_report``): a component, or the kind of an interesting finding (``debug_log``)."""
+    return (vuln.template_id or '').removeprefix('wpscan:')
+
+
 def persist_report(scan, sub, url, report):
     """Save one site's report; returns ``(new findings, technologies added)``. The open rows of this host that the versions it read are past
     the fix of are closed as fixed (cveFeed.finding_lifecycle.close_fixed_wpscan_rows)."""
@@ -471,6 +504,10 @@ def persist_report(scan, sub, url, report):
         finding_lifecycle.close_fixed_wpscan_rows(scan, sub, report, seen)
     except Exception:  # noqa: BLE001 - closing what a newer version fixed never fails the stage; the next scan tries again
         logger.exception('could not close the fixed WordPress scan findings of %s', getattr(sub, 'name', ''))
+    from cveFeed import kept_findings, safe_tools
+    if not safe_tools.allowed(safe_tools.WPSCAN):  # what this scan did not ask for stays on the host, with the day it was found
+        filed = set(seen.values())
+        kept_findings.carry(scan, [sub], ('wpscan',), here=True, wanted=lambda v: v.pk not in filed and kind_of(v) in ACTIVE_ONLY)
     from cveFeed import tech_links
     # one row per spelling (cveFeed.tech_rows); a technology the host already has is confirmed (its link's time)
     added = tech_links.link_host(sub, [tech_rows.technology(name) for name in _technologies(report)], tech_links.WPSCAN)
@@ -760,6 +797,14 @@ def detect(scan, subs, candidates, force=False, only=None, leads=()):
     return results
 
 
+def _carry_waiting(scan, project, hosts):
+    """The versions the last scan of ``hosts`` read stay on this scan's rows while the scan of a changed site waits for a scanner (``tech_carry``)."""
+    from cveFeed import tech_carry
+    for service in (SERVICE, PARTIAL_SERVICE):
+        tech_carry.carry_waiting(scan, project, hosts, service)
+
+
+@ledger.reads
 def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, attempt=0):
     """The pipeline stage: probe for WordPress, then scan every host that shows any sign of it (and every grouped name that probes
     positive), positive probes first. Never silent: every candidate gets a recorded state. Returns a summary dict; ``error`` is set only when
@@ -827,6 +872,11 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
                                 | ledger.fresh(REDIRECT_SERVICE, wanted, project) | ledger.fresh(NOT_SCANNABLE_SERVICE, wanted, project))
     if token and fresh:  # a site last scanned without a token is due again once there is one: its plugins and themes were never checked
         fresh -= _scanned_without_token(project, fresh)
+    from cveFeed import safe_tools
+    with_active = safe_tools.done_with(SERVICE, 'wpscan')
+    if with_active and fresh:  # the owner switched the active checks on: a site last scanned without them is due again
+        scanned_before = ledger.fresh(SERVICE, fresh, project) | ledger.fresh(PARTIAL_SERVICE, fresh, project)
+        fresh -= scanned_before - ledger.fresh(with_active, scanned_before, project)
     summary['reused'] = len([h for h in wanted if h in fresh])
     if fresh:  # not scanned again inside the window: the core, plugin and theme versions its last run read stay on this scan's rows
         from cveFeed import tech_carry
@@ -848,6 +898,7 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
         logger.warning('WordPress scan of scan %s is waiting for a scanner: %s', scan_id, unavailable)
         for host in todo:
             record_state(project, domain.id, host, 'waiting', f'no scanner could take this work ({unavailable.kind}); it goes first next time')
+        _carry_waiting(scan, project, todo)
         activity.log('run_check', f'WordPress scan for {domain.name} is waiting: {message}', project=project, scan_id=scan.id)
         return {**summary, 'skipped': message}
     running = activity.log('run_check', f'The WordPress scan is checking {len(todo)} WordPress site(s) of {domain.name}'
@@ -883,17 +934,19 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
                 errors.append(f'{host}: the scan could not see WordPress')
                 continue
             ledger.record(SERVICE, [host], project, scan)
-            record_state(project, domain.id, host, 'not_wordpress', str(exc))
+            if with_active:
+                ledger.record(with_active, [host], project, scan)
+            record_state(project, domain.id, host, 'not_wordpress', exc.reason if isinstance(exc, NotWordPress) else NOT_WORDPRESS_REASON)
             notes.append(f'{host}: not running WordPress')
             continue
         except Blocked as exc:
             ledger.record(SERVICE, [host], project, scan, 'failed')
-            record_state(project, domain.id, host, 'blocked', _hint(str(exc), token))
+            record_state(project, domain.id, host, 'blocked', _hint(exc.reason, token))
             errors.append(f'{host}: blocked by the edge')
             continue
         except SiteUnreachable as exc:  # nothing was read: asked again at the next scan
             ledger.record(SERVICE, [host], project, scan, 'failed')
-            reason = _redact(str(exc), token)
+            reason = _redact(exc.reason, token)
             if _probe_recent(project, host):  # WordPress was read on this site within a day and it does not answer now: a failure to retry, not a quiet skip
                 record_state(project, domain.id, host, 'failed', f'{reason}; the WordPress probe read this site within the last day, so the Sentinel or its network may be at fault')
                 errors.append(f'{host}: the site answered the WordPress probe within a day and does not answer the scan')
@@ -916,7 +969,7 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
             continue
         except NotScannable as exc:  # WordPress, but not one WPScan can scan
             ledger.record(NOT_SCANNABLE_SERVICE, [host], project, scan)
-            record_state(project, domain.id, host, 'not_scannable', str(exc))
+            record_state(project, domain.id, host, 'not_scannable', exc.reason)
             notes.append(f'{host}: not scannable by WPScan')
             continue
         except (resources.ScanAborted, resources.MemoryBusy) as exc:  # stopped, or no memory for it: not the site's fault, and nothing after it can run
@@ -926,12 +979,12 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
                                                                        else 'the scan was stopped or memory was short; it goes first next time'))
                 if not isinstance(exc, resources.ScanAborted):  # a person stopped the scan: nothing is queued behind them
                     deferred.append(waiting)
+            _carry_waiting(scan, project, todo[index:])
             break
         except Exception as exc:  # noqa: BLE001 - one site failing must not stop the rest
             logger.warning('WordPress scan failed for %s: %s', host, _redact(str(exc), token))
             ledger.record(SERVICE, [host], project, scan, 'failed')
-            record_state(project, domain.id, host, 'failed', _redact(str(exc), token))
-            activity.diagnostic(f'WordPress scan on {host}', _redact(str(exc), token))  # the raw text goes to the worker log, not the feed
+            record_state(project, domain.id, host, 'failed', _failed_reason(f'WordPress scan on {host}', exc, token)[0])
             what = getattr(exc, 'what', '')  # a ToolFailure's own fixed sentence says what failed and holds nothing of the site or the token
             errors.append(f'{host}: {what} (see the host page)' if what else f'{host}: the scan failed (see the host page)')
             continue
@@ -945,11 +998,13 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
         # a token that could not be used, an API error or a scan cut short: asked again soon. Without any token a run cannot be more complete
         partial = data in ('exhausted', 'error') or bool(report.get('cvengine_partial'))
         service = PARTIAL_SERVICE if partial else SERVICE
-        ledger.record(service, [host], project, scan)
+        not_read = ledger.record(service, [host], project, scan)  # answered from a read before the host changed: it is read again tomorrow, not in a week
+        if with_active:
+            ledger.record(with_active, [host], project, scan)
         record_state(project, domain.id, host, 'scanned', '', version=(report.get('version') or {}).get('number') or '',
                      findings=len(_vuln_rows(report, url)), new_findings=new, plugins=versioned, vulnerability_data=VULN_DATA[data],
                      **({'cut_short': report['cvengine_partial']} if report.get('cvengine_partial') else {}),
-                     next_scan=(timezone.now() + timedelta(seconds=ledger.ttl(service))).date().isoformat())
+                     next_scan=(timezone.now() + (timedelta(days=1) if not_read else timedelta(seconds=ledger.ttl(service)))).date().isoformat())
         wp_correlation.run_for_host(sub)
         summary['findings'] += new
         summary['technologies'] += techs
@@ -1057,8 +1112,9 @@ def _quick(scan, only, attempt, runner=None):
 def queue_thorough(project_id, hosts, domain_id, dispatch=True):
     """Mark the hosts the quick pass scanned as waiting for the thorough pass (unless one finished inside its window) and start the
     background task. Returns how many were queued."""
-    from cveFeed import ledger
-    due = [h for h in hosts if h not in ledger.fresh(THOROUGH_SERVICE, [h], project_id)]
+    from cveFeed import ledger, safe_tools
+    wanted = [safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough') or THOROUGH_SERVICE, THOROUGH_SERVICE]  # a pass without the active checks does not answer for them
+    due = [h for h in hosts if not all(ledger.fresh(service, [h], project_id) for service in wanted)]
     for host in due:
         record_thorough(project_id, domain_id, host, 'pending', 'queued after the quick pass; it takes hours and runs in the background')
     if due and dispatch:
@@ -1098,7 +1154,7 @@ def run_thorough(project_id, runner=None):
     one that did not finish it in time, the host stays ``pending`` and nothing is recorded as done, so a later pass asks again. The report is
     classified by ``_classify`` and stored exactly like the quick pass's, nothing in it is trusted or executed. ``runner`` is the seam the tests use
     (``runner(url, token, timeout) -> report``)."""
-    from cveFeed import activity, exclusions, ledger, license_safe, wp_correlation
+    from cveFeed import activity, exclusions, ledger, license_safe, safe_tools, wp_correlation
     from cvengine import resources
     summary = {'done': 0, 'partial': 0, 'blocked': 0, 'failed': 0}
     if runner is None and license_safe.enabled():  # a hosted install sends a WPScan task only under the project's own token
@@ -1144,7 +1200,7 @@ def run_thorough(project_id, runner=None):
                 else:
                     report = _scan_site(runner, url, token, sub, project_id)
             except Blocked as exc:
-                record_thorough(project_id, domain_id, host, 'blocked', _hint(str(exc), token))
+                record_thorough(project_id, domain_id, host, 'blocked', _hint(exc.reason, token))
                 ledger.record(THOROUGH_SERVICE, [host], project_id, scan, 'failed')
                 summary['blocked'] += 1
                 activity.settle(running, 'done', message=f'Thorough WordPress scan pass: {host} is protected by an edge that challenged the scanner')
@@ -1158,18 +1214,18 @@ def run_thorough(project_id, runner=None):
                 activity.settle(running, 'done', message=f'Thorough WordPress scan pass on {host}: stopped before it finished ({type(exc).__name__}); the host stays waiting')
                 return {**summary, 'skipped': 'scanning was stopped or memory was short: the hosts stay waiting'}
             except (SiteUnreachable, RedirectsElsewhere, NotScannable, NotWordPress) as exc:  # the site cannot be scanned: said as that, not as a failure
-                reason = _redact(str(exc), token)
+                reason = _redact(exc.reason, token)
                 record_thorough(project_id, domain_id, host, 'failed', reason)
                 ledger.record(THOROUGH_SERVICE, [host], project_id, scan, 'failed')
                 summary['failed'] += 1
                 activity.settle(running, 'done', message=f'Thorough WordPress scan pass on {host}: not scanned: {reason}')
                 continue
             except Exception as exc:  # noqa: BLE001 - a timeout, a crash: recorded, and the next host goes on
-                reason = _redact(str(exc), token) or 'the thorough scan failed'
+                reason, line = _failed_reason(f'Thorough WordPress scan pass on {host}', exc, token)
                 record_thorough(project_id, domain_id, host, 'failed', reason)
                 ledger.record(THOROUGH_SERVICE, [host], project_id, scan, 'failed')
                 summary['failed'] += 1
-                activity.settle(running, 'failed', message=activity.diagnostic(f'Thorough WordPress scan pass on {host}', reason))
+                activity.settle(running, 'failed', message=line)
                 continue
             titles = plugin_titles(scan, sub, url, report)  # before the report is saved: a wait for a scanner repeats this pass
             new, _techs = persist_report(scan, sub, url, report)
@@ -1179,6 +1235,8 @@ def run_thorough(project_id, runner=None):
             state = 'partial' if cut else 'done'
             service = THOROUGH_SERVICE + ('-partial' if cut else '')
             ledger.record(service, [host], project_id, scan)
+            if not cut and safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough'):
+                ledger.record(safe_tools.done_with(THOROUGH_SERVICE, 'wpscan_thorough'), [host], project_id, scan)
             record_thorough(project_id, domain_id, host, state, cut and 'the scan stopped before it finished; what it read is kept and it runs again tomorrow',
                             plugins=versioned, new_findings=new, **({'cut_short': cut} if cut else {}))
             summary[state] += 1
@@ -1200,7 +1258,7 @@ def _scan_site(runner, url, token, sub, project):
     except (ValueError, Blocked):
         raise
     except RuntimeError as exc:
-        found = REDIRECT.search(str(exc))
+        found = REDIRECT.search(exc.reason) if isinstance(exc, Ending) else None
         host = (urlsplit(found.group(1)).hostname or '').lower() if found else ''
         if not host or host not in probes.allowed_names(sub) or host == (urlsplit(url).hostname or '').lower() or not probes._permitted(host, project):
             raise

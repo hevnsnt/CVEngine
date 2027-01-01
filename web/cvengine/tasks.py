@@ -338,6 +338,9 @@ def _persist_bbot_http(result, ctx, subdomains):
 			if root or not port.http:
 				if port.pk and port.http != summary:
 					port_dirty.setdefault(port.pk, (port, set()))[1].add('http')
+					if port.state == UNPROVEN:  # it answered: a proven service (cveFeed.port_flood)
+						port.state = 'open'
+						port_dirty[port.pk][1].add('state')
 				port.http = summary
 	create_ports(new_ports, on_conflict=('http',))  # a port another writer stored meanwhile is used instead, and gets the response summary
 	_write_changed(Port, port_dirty)
@@ -693,6 +696,9 @@ def save_vulnerability(**vuln_data):
 		if changed:
 			vuln.save(update_fields=changed)
 	was_created = created
+	if not created:
+		from cveFeed import not_seen
+		not_seen.clear(vuln)  # a check had looked for it and not seen it; this one did
 
 	# Save vuln tags
 	for tag_name in tags or []:

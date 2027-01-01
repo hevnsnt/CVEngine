@@ -3,11 +3,15 @@ ONE read-only connection attempt with NO credentials and see whether the server 
 never tries a second username/password combination (credential guessing is out of scope here) and
 never reads, lists or modifies real data once connected - the single fact recorded is "no credential
 was required to reach this service", which is itself the vulnerability for a network-exposed datastore.
+MySQL can only be asked with an account, root with an empty password, so it is off until the owner of
+the server allows it (``safe_tools.MYSQL``).
 
 A Sentinel makes the attempt (the ``db_probe`` kind, ``client/dbprobe.py`` there): this server carries no database client and opens no
 connection. It decides which services to ask (the table below), keeps the scope, and files the finding from what the Sentinel reports.
 """
 import logging
+
+from cveFeed import not_seen, safe_tools
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +36,36 @@ def checker_for(port, table=None):
     return None
 
 
+def asked(label):
+    """Whether a database of ``label`` may be asked now. MySQL has no question without an account, so its attempt is a sign-in as root (``safe_tools.MYSQL``)."""
+    return label != 'MySQL' or safe_tools.allowed(safe_tools.MYSQL)
+
+
 def _excluded_names(project):
     """Authorization checks fail closed, unlike best-effort discovery filtering."""
     from cveFeed.exclusions import excluded_names
     return excluded_names(project, strict=True)
+
+
+def _answer_key(project, service):
+    return 'cve:db-exposure:' + ':'.join(str(part) for part in (project, *service)).replace(' ', '_')
+
+
+def _answered_lately(project, service):
+    """Whether ``service`` (address, port, label) answered this check in the last 24 hours. Without the cache: no, so it is asked."""
+    from django.core.cache import cache
+    try:
+        return bool(cache.get(_answer_key(project, service)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _note_answer(project, service):
+    from django.core.cache import cache
+    try:
+        cache.set(_answer_key(project, service), 1, 24 * 3600)
+    except Exception:  # noqa: BLE001
+        logger.warning('could not note the answer of a database service', exc_info=True)
 
 
 def run_db_exposure_checks(scan_id, checks=None):
@@ -43,7 +73,7 @@ def run_db_exposure_checks(scan_id, checks=None):
     a critical Vulnerability for every one that let the attempt through. Checker errors are non-fatal;
     authorization lookup failures stop this stage before another connection or finding write. Every attempt is a Sentinel's ``db_probe``.
     ``checks`` replaces the {name-fragment: label} table (``{}`` checks nothing: the pipeline tests that do not exercise this stage)."""
-    from cveFeed import activity
+    from cveFeed import activity, ledger
     from cveFeed.exclusions import normalize
     from cvengine import resources
     from startScan.models import open_ports
@@ -65,14 +95,18 @@ def run_db_exposure_checks(scan_id, checks=None):
             if not is_scannable_ip(ip.address, project=project) or gate.refusal(project, ip.address, unattended=False, derived=True):
                 continue
             for port in open_ports(ip):
-                label = checker_for(port, checks)
-                if label:
+                label = '' if safe_tools.syn_only(port.number) else checker_for(port, checks)
+                if label and asked(label):
                     targets.append((sub, ip.address, port, label))
     if not targets:
         return {'checked': 0, 'exposed': 0}
     groups = {}
     for sub, host, port, label in targets:
         groups.setdefault((host, port.number, label), (None, []))[1].append(sub)
+    if ledger.only_due_now():  # a run that only finishes what waited for a scanner: a service that answered in the last 24 hours is not asked again
+        groups = {key: value for key, value in groups.items() if not _answered_lately(project, key)}
+        if not groups:
+            return {'checked': 0, 'exposed': 0}
     from agentapi import sentinel_dispatch
     try:
         # the probes go to a scanner; the findings are made here
@@ -135,6 +169,9 @@ def run_db_exposure_checks(scan_id, checks=None):
                 checked += 1
                 if result.get('open') is True:
                     found_open(host, number, label, subs, result.get('evidence') or '')
+                else:  # an answer: an earlier finding about this service stops following its hosts (cveFeed.kept_findings)
+                    not_seen.after_database(project, subs, f'db-exposure-{label.lower()}', f'{label.lower()}://{host}:{number}')
+                _note_answer(project, due[index][0])  # once its finding is stored
     except (resources.ScanAborted, resources.MemoryBusy) as exc:  # the rest is checked on the next scan
         if isinstance(exc, resources.ScannerUnavailable):  # a scanner that is offline is not memory pressure
             activity.settle(running, 'done', message=f'Database exposure check for {domain.name} is waiting: no scanner could take this work ({exc.kind}): '

@@ -39,7 +39,7 @@ def try_http_probes(project, scan, planned, unattended=True):
     ``plan_for_host`` entry of the http family). A probe the Sentinel reports with an error is in the answer as that error (an ``Exception``), so the
     caller treats it as a failed probe: retried later, never recorded as clean. The kind has no local path (``sentinel_dispatch.NEVER_LOCAL``):
     ``ScannerUnavailable`` when no Sentinel can take the work or a task ended without a result."""
-    from cveFeed import probe_scope
+    from cveFeed import probe_scope, probes
     if not planned or not _offered(project, 'http_probe'):
         return {}
     answered = {}
@@ -61,7 +61,7 @@ def try_http_probes(project, scan, planned, unattended=True):
             elif row.get('error'):
                 answered[asset] = RuntimeError(row['error'])
             else:
-                answered[asset] = row['observations']
+                answered[asset] = probes.own_observations(sub, entry, row['observations'], own_port=bool(result.get('own_port')))
         if result.get('refused'):
             logger.info('http_probe task for %s: the scanner refused hops to %s host(s) outside the scope policy', project.pk, len(result['refused']))
         _http_features(project, chunk, result)
@@ -486,6 +486,35 @@ def try_version_read(project, reads, scan=None, priority=1, unattended=True):
     if result.get('refused'):
         logger.info('version_read task for %s: the scanner refused %s host(s) outside the scope policy', project.pk, len(result['refused']))
     return {row['id']: row for row in result.get('reads') or []}
+
+
+def version_read_many(project, chunks, scan=None, priority=1, unattended=True):
+    """``try_version_read`` for many tasks at once (``sentinel_dispatch.dispatch_many``: side by side, as many as the free slots allow): yields
+    ``(index, {read id: row} or None)`` as each chunk of ``chunks`` (lists of ``try_version_read``'s ``reads``) ends, ``None`` for one no Sentinel
+    did. The identity read of every web port goes this way (``version_sources._ask_identity``)."""
+    import contextlib
+
+    from cveFeed import probe_scope
+    chunks = [list(c)[:MAX_VERSION_READS_PER_TASK] for c in chunks if c]
+    if not chunks or not _offered(project, 'version_read'):
+        return
+    by_id = {entry['id']: (sub, entry) for chunk in chunks for sub, entry in chunk}
+
+    def prepare(ids):
+        reads = [by_id[i] for i in ids]
+        subs = list({id(sub): sub for sub, _e in reads}.values())
+        return {'reads': [entry for _sub, entry in reads], 'scope': probe_scope.for_versions(project.pk, subs, unattended=unattended)}, []
+
+    def label(ids):
+        return _hosts_label([by_id[i][1]['host'] for i in ids])
+    # a chunk is its read ids, the same on every pass of a stage: an entry's requests may differ once another check read a page
+    ids = [[entry['id'] for _sub, entry in chunk] for chunk in chunks]
+    with contextlib.closing(sentinel_dispatch.dispatch_many(project, 'version_read', ids, prepare=prepare, scan=scan, priority=priority,
+                                                            labeler=label)) as results:
+        for index, result in results:
+            if result is not None and result.get('refused'):
+                logger.info('version_read task for %s: the scanner refused %s host(s) outside the scope policy', project.pk, len(result['refused']))
+            yield index, None if result is None else {row['id']: row for row in result.get('reads') or []}
 
 
 def try_version_digest(project, reads, scan=None, priority=1, unattended=True):

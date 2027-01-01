@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from cvengine_scanner.flags import NUCLEI_DEFAULT_PORTS, host_of
 
-from cveFeed import tech_links
+from cveFeed import ledger, safe_tools, tech_links
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,22 @@ def approved_revision():
     index = template_index.load()
     if not index['templates']:
         raise RuntimeError('the installed Sentinel library has no nuclei template index')
-    return hashlib.sha256(f'{policy_rev()}:{index["sha256"]}'.encode()).hexdigest()[:12]
+    from cveFeed import held_templates, outside_checks
+    # what was judged and what the owner allows are part of the set (cveFeed.held_templates)
+    allowed = (f':{held_templates.revision()}' + (':owner' if outside_checks.owner_allows() else '') + (':unjudged' if outside_checks.unjudged_allowed() else '')
+               + (':logins' if held_templates.logins_allowed() else ''))
+    return hashlib.sha256(f'{policy_rev()}:{index["sha256"]}{allowed}'.encode()).hexdigest()[:12]
+
+
+SMALL_SET = 'small'  # the end of a coverage key: the pass ran the read-only set an older Sentinel can follow, not the full judged one
+
+
+def full_set(project):
+    """Whether the weekly pass of ``project`` is sent with the full judged set now: a Sentinel that would take it can be told which templates to leave out
+    (``sentinel_broker.reviewed_scanner``), or the owner allowed every template."""
+    from agentapi import sentinel_dispatch
+    from cveFeed import outside_checks
+    return outside_checks.unjudged_allowed() or sentinel_dispatch._knows_reviewed(project, 'nuclei_deep')
 
 
 def cve_service(cve_id):
@@ -109,7 +124,8 @@ def scan_targets(scan):
                 continue
             ips.add(ip.address)
             for port in open_ports(ip):
-                ports.add((sub.name, port.number))
+                if not safe_tools.syn_only(port.number):  # an industrial controller gets no request of any template either
+                    ports.add((sub.name, port.number))
     return hostnames, ips, ports
 
 
@@ -120,6 +136,7 @@ def reuse_findings(scan, project, targets):
     closed finding stays closed. A reuse is not a new sighting, so ``seen_again`` is not called. Older copies of the same finding are left for
     ``manage.py dedupe_findings``. Returns (findings moved, hosts they were on)."""
     from django.db import IntegrityError, transaction
+    from cveFeed import not_seen
     from cveFeed.finding_lifecycle import IDENTITY
     from startScan.models import Subdomain, Vulnerability
     hosts = {host_of({'host': t}) for t in targets}
@@ -133,8 +150,8 @@ def reuse_findings(scan, project, targets):
 
     rows = Vulnerability.objects
     have = {key(r) for r in rows.filter(scan_history=scan).values('subdomain__name', *IDENTITY)}
-    # every scan used to store its own copy of a finding, so the newest row comes first and older ones are skipped
-    source = rows.filter(target_domain__project_id=project, subdomain__name__in=hosts).exclude(scan_history=scan) \
+    # every scan used to store its own copy of a finding, so the newest row comes first and older ones are skipped. One a newer scan holds stays there
+    source = rows.filter(target_domain__project_id=project, subdomain__name__in=hosts).exclude(scan_history=scan).exclude(scan_history_id__gt=scan.pk).exclude(not_seen.q()) \
         .order_by('-id').values('id', 'subdomain__name', *IDENTITY)
     moved, moved_hosts = 0, set()
     for row in source.iterator(chunk_size=500):
@@ -152,9 +169,45 @@ def reuse_findings(scan, project, targets):
     return moved, len(moved_hosts)
 
 
+def _shown_here(scan, project, targets):
+    """``reuse_findings`` for a scan that has finished (the weekly pass files on one). The pages read finished scans only, so a running one moves nothing: its
+    findings follow in the transaction that ends it (``cveFeed.kept_findings``), and a scan that is stopped takes none off the host. Returns what it says either
+    way: (findings, hosts they are on)."""
+    from cvengine.state_machines import SUCCESS
+    from startScan.models import ScanHistory, Vulnerability
+    if ScanHistory._base_manager.filter(pk=scan.pk, scan_status=SUCCESS).exists():
+        return reuse_findings(scan, project, targets)
+    from cveFeed import not_seen
+    hosts = {host_of({'host': t}) for t in targets} - {''}
+    names = list(Vulnerability.objects.filter(target_domain__project_id=project, subdomain__name__in=hosts, source='nuclei', open_status=True,
+                                              scan_history_id__lt=scan.pk).exclude(not_seen.q()).values_list('subdomain__name', flat=True))
+    return len(names), len(set(names))
+
+
+def _looked_at(chunk, stream):
+    """The targets of ``chunk`` this very run looked at, as ``record_reached`` counts them (asked before it: that empties ``stream.not_checked``). One answered by
+    an earlier run is not among them: what that run did not see was noted then."""
+    partly = {str(row.get('target') or '').strip().lower() for row in getattr(stream, 'not_checked', ()) if isinstance(row, dict)}
+    other = set().union(*(getattr(stream, name, None) or () for name in ('unreached', 'waiting', 'known', 'refused')))
+    return [t for t in chunk if t not in other and t.strip().lower() not in partly]
+
+
+def _not_seen_again(scan, project, looked_at, stream, reported, tags, severities):
+    """Note the findings a pass over ``looked_at`` asked for and did not report (``cveFeed.not_seen``)."""
+    from cveFeed import not_seen, nuclei_services
+    if looked_at:
+        not_seen.after_pass(project, looked_at, reported, tags, severities, getattr(stream, 'reviewed', False) is True, nuclei_services.labels_for(scan, looked_at),
+                            answered=getattr(stream, 'answered', None) or (), callbacks=getattr(stream, 'callbacks', None) or ())
+
+
 def _waiting_message(exc, left):
-    """What a template stage says when no scanner could take its work: it names the scanner kind, never memory, and that the targets stay due."""
-    return f'no scanner could take this work ({exc.kind}); the {left} target{"s" if left != 1 else ""} stay{"" if left != 1 else "s"} due until one can'
+    """What a template stage says when no scanner could take its work: it names the scanner kind, never memory, and that the targets stay due. A task this
+    server ended itself says why instead."""
+    from agentapi.sentinel_dispatch import CANCELED
+    left_due = f'the {left} target{"s" if left != 1 else ""} stay{"" if left != 1 else "s"} due until one can'
+    if str(getattr(exc, 'why', '') or '').startswith(CANCELED):
+        return f'{exc.why}; {left_due[:-len(" until one can")]}'
+    return f'no scanner could take this work ({exc.kind}); {left_due}'
 
 
 def _echo_ports(subs):
@@ -189,9 +242,14 @@ def _is_no_check(row):
 
 
 def record_reached(service, chunk, project, scan, stream):
-    """Write the ledger for one chunk the stream returned from: the targets it reached as done, the ones it could not (a name that did not resolve, a host
+    """Write the ledger for one chunk the stream returned from, once everything it yielded is stored: the targets it reached as done, the ones it could not (a name that did not resolve, a host
     the Sentinel could not connect to: ``stream.unreached``, and a port it only partly checked: ``stream.not_checked``) as failed. A pass that finds nothing on a host it never reached is not a clean host."""
     from cveFeed import ledger
+    if getattr(stream, 'stored', None):
+        stream.stored()  # the caller has stored what the stream yielded (that is when it calls this): the once-a-day guard may count the work as done
+    waiting = getattr(stream, 'waiting', None)  # the same work is under way elsewhere: neither done nor failed, it stays due
+    if isinstance(waiting, set) and waiting:
+        chunk = [t for t in chunk if t not in waiting]
     # a port the Sentinel only partly checked (``stream.not_checked``: out of time part way, some template runs failed) was not scanned either: it stays due
     rows = [row for row in getattr(stream, 'not_checked', ()) if isinstance(row, dict)]
     # a port of a service no allowlisted template speaks to (postgres, ldap...) was not checked because nothing can check it, not because a check failed: it is
@@ -255,6 +313,7 @@ def _chunk_size(stream, total):
     return NUCLEI_CHUNK
 
 
+@ledger.reads
 def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, service_override=None, force=False):
     """Run the template pass over the scan's discovered assets (through ``stream``, a Sentinel) and persist every result. Returns a summary dict.
     ``tags`` narrows the template set to a focused pass (see cveFeed.nuclei_templates); omitted, this
@@ -287,7 +346,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
     new = 0
     reused = hosts_reused = 0
     if covered:
-        reused, hosts_reused = reuse_findings(scan, project, [t for t in targets if t in covered])
+        reused, hosts_reused = _shown_here(scan, project, [t for t in targets if t in covered])
         if reused:
             activity.log('run_check', f'Nuclei on {domain.name}: reused {reused} finding(s) on {hosts_reused} host(s) scanned in '
                          f'the last {ledger.ttl_label(service)}', project=project, scan_id=scan.id)
@@ -306,6 +365,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
     screen = nuclei_fp.RunScreen(echo_ports=_echo_ports(subs), project=project, scan=scan)
     from cveFeed.panel_versions import Collector
     panels = Collector()  # an info-level panel hit's extracted version is a version reading of the host too (cveFeed.panel_versions)
+    reported = set()  # the findings this pass reported: any other one it asked for was not seen again (``_not_seen_again``)
 
     def save(line):
         nonlocal new
@@ -322,6 +382,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
         vuln, created = save_vulnerability(
             target_domain=domain, scan_history=scan, subdomain=sub,
             http_url=line.get('matched-at') or line.get('host') or host, **data)
+        reported.add(vuln.pk)
         if not created and not screen.is_unscreened(line):
             nuclei_fp.screened(vuln)  # a hit an earlier run could not screen passed the screen now: it leaves the review queue
         panels.offer(line, sub)
@@ -368,9 +429,15 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
                     for line in screen.release():  # protocol matches, judged with the chunk's other matches on their port
                         save(line)
                     panels.flush()  # the chunk's panel versions, stored and their hosts correlated again
+                    known = getattr(stream, 'known', None)
+                    if known:  # answered by a run of the last day that stored its findings: they are shown on this scan too, as for the ledger's own
+                        again = _shown_here(scan, project, known)
+                        reused, hosts_reused = reused + again[0], hosts_reused + again[1]
                 finally:
                     os.unlink(path)
+                looked_at = _looked_at(chunk, stream)
                 record_reached(service, chunk, project, scan, stream)
+                _not_seen_again(scan, project, looked_at, stream, reported, tags, severities)
                 scanned += chunk
         except ScannerUnavailable as exc:  # no scanner could take it and this kind may not run here: not the targets' failure, they stay due
             logger.warning('nuclei for scan %s is waiting for a scanner: %s', scan_id, exc)
@@ -425,11 +492,11 @@ def run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servic
         return {'targets': 0, 'findings': 0}
     scope = auth_nuclei.scope_for_scan(scan_id)
     if scope is None:
-        return _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force)
+        return _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force=force)
     from startScan.models import ScanHistory
     scan = ScanHistory.objects.select_related('domain').get(pk=scan_id)
     targets = list(targets) if targets is not None else build_targets(*scan_targets(scan))
-    out = _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force)
+    out = _run_nuclei(scan_id, stream, tags, targets, severities, service_override, force=force)
     out['authenticated'] = auth_nuclei.run_authenticated(scan, scope, targets, stream, tags=tags, severities=severities,
                                                          service=service_override or (ledger.nuclei_tag_service(tags) if tags else 'nuclei'), force=force)
     return out
@@ -516,6 +583,17 @@ def link_technologies(links, source=TECH_SOURCE, now=None):
     return tech_links.link(links, source, now=now)
 
 
+def favicon_port(line):
+    """The web port whose favicon a ``favicon-detect`` result line is about (its ``matched-at`` URL), or 0 for any other line."""
+    if not str(line.get('template-id') or '').startswith('favicon-detect'):
+        return 0
+    try:
+        url = urlparse(str(line.get('matched-at') or ''))
+        return (url.port or {'http': 80, 'https': 443}.get(url.scheme, 0)) if url.hostname else 0
+    except ValueError:  # a port that is no number
+        return 0
+
+
 class TechLinks:
     """The technology links of the light pass's result lines, written when a chunk is in (``flush``); the stage and an adopted Sentinel result
     (``agentapi.sentinel_adopt``) both read their lines through it. Each line names a technology (``tech_name_from``) with the CPE its template
@@ -527,6 +605,7 @@ class TechLinks:
         self.products = nuclei_templates.technology_products() if products is None else products
         self.rows, self.derived_of = {}, {}  # one Technology lookup and one derivation per name per pass
         self.stated, self.derived = {}, {}  # {(host id, technology id): cpe}, by source
+        self.icons = {}  # {(host id, web port): (host row, {product names its favicon matched})}
         self.found = {}
 
     def offer(self, line, sub):
@@ -539,6 +618,9 @@ class TechLinks:
             self.rows[name] = tech_rows.technology(name)  # one row per spelling (cveFeed.tech_rows)
         key = (sub.pk, self.rows[name].pk)
         self.found.setdefault(sub.name, set()).add(name)
+        port = favicon_port(line)
+        if port:
+            self.icons.setdefault((sub.pk, port), (sub, set()))[1].add(name)
         cpe = tech_cpe_from(line, self.products)
         if not cpe and matcher_named(str(line.get('template-id') or '')) and not self.stated.get(key):
             if name not in self.derived_of:
@@ -560,6 +642,20 @@ class TechLinks:
             tech_links.link(self.derived, tech_links.NUCLEI_DERIVED)
         self.stated.clear()
         self.derived.clear()
+        self.store_icons()
+
+    def store_icons(self):
+        """Keep each favicon match on the port that served the icon (``vsrc:favicon``), for its service record: the technology link names the host only. An
+        icon that two products share names neither, and a name with no CPE (a vendor, a framework, "possibly-dvr") is no product. Never a version."""
+        from cveFeed import source_versions
+        for (_pk, port), (sub, names) in self.icons.items():
+            products = {tech_links.derived_cpe(n) for n in names}
+            if len(products) != 1 or not any(products):
+                continue
+            name = sorted(names)[0]
+            reading = source_versions.identity_reading(name, 'favicon-detect', evidence=f'favicon hash of {name}', url='/favicon.ico')
+            source_versions.store_port(sub, source_versions.FAVICON_PROBE, port, [reading])
+        self.icons.clear()
 
     def techs(self):
         return {h: sorted(v) for h, v in self.found.items()}
@@ -597,6 +693,7 @@ def printer_targets(targets, ports):
     return list(dict.fromkeys(out))
 
 
+@ledger.reads
 def run_light_nuclei(scan_id, stream, force=False, printer_ports=None):
     """The light pass: the HTTP and technology templates over every discovered host, quick and low on memory. Each
     technology it detects is stored on the host, with the same Technology rows discovery fills, so search, the CVE correlation
@@ -684,10 +781,11 @@ def _target_strings(sub):
     from startScan.models import open_ports
     out = [sub.name]
     for ip in sub.ip_addresses.all():
-        out += [f'{sub.name}:{p.number}' for p in open_ports(ip) if p.number not in NUCLEI_DEFAULT_PORTS]
+        out += [f'{sub.name}:{p.number}' for p in open_ports(ip) if p.number not in NUCLEI_DEFAULT_PORTS and not safe_tools.syn_only(p.number)]
     return list(dict.fromkeys(out))
 
 
+@ledger.reads
 def run_cve_checks(scan, subs, ai=False, cve_runner=None, force=False):
     """For each host of the scan with CVE matches, run the CVE's template (installed, or AI-written and validated) against it.
     Only fire and smoke CVEs, at most MAX_CVES_PER_HOST per host, and a host this project already checked for that CVE inside

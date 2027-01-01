@@ -21,18 +21,19 @@ NOTE_LIMIT = 1200
 NOTES_LIMIT = 10  # operator notes one review reads (the server sends at most this many, newest first)
 
 
-def measured_call(server, stage, provider, system, user, schema, max_tokens, effort='medium'):
+def measured_call(server, stage, provider, system, user, schema, max_tokens, effort='medium', ref=None):
     """``llm.call`` for one of the container's own two jobs, and a report of each request to the server (stage, outcome, stop reason, counts,
     never text) so the usage page names the job and counts its refusals. ``max_tokens`` is the ANSWER room: the limit sent is that plus the
     model's thinking reserve for ``effort`` (``profiles.thinking_reserve``), so thinking cannot take the answer's room. A reply cut off at
     the limit is asked ONCE more with a larger one (``profiles.retry_total``); the first request is then reported as ``truncated_retried``
     (recovered, not a failure) and a second cut-off is the failure. The report is best effort: a server that does not take it never changes
-    the answer."""
+    the answer. ``ref`` is the packet's own ref when the call is about one finding, so the server can count it for that finding's project."""
     reserve = profiles.thinking_reserve(provider.get('provider'), provider.get('model') or '', effort)
     limit = profiles.reply_total(max_tokens, reserve)
     attempt = 0
     while True:
-        started, report = time.monotonic(), {'stage': stage, 'provider': provider.get('provider'), 'model': provider.get('model')}
+        started, report = time.monotonic(), {'stage': stage, 'provider': provider.get('provider'), 'model': provider.get('model'),
+                                             **({'ref': ref} if ref else {})}
         retry = 0
         try:
             text, usage, model = llm.call(provider, system, user, schema, limit, effort)
@@ -95,7 +96,7 @@ def review_one(server, provider, packet):
         # the operator's review policies the server sent with the packet (issue 1159), appended in their own sections; none = the prompt unchanged
         system = prompts.with_policies(prompts.REVIEW_SYSTEM, packet.get('review_policy') or {})
         text, usage, model = measured_call(server, 'finding_review', provider, system, review_message(packet), prompts.REVIEW_SCHEMA,
-                                           REVIEW_MAX_TOKENS, effort='medium')
+                                           REVIEW_MAX_TOKENS, effort='medium', ref=packet.get('ref'))
         answer = guard.parse_reply(text, prompts.REVIEW_REPLY_SCHEMA)
     except llm.ModelError as exc:
         logger.warning('review of %s: model call failed (%s)', packet.get('ref'), exc.category)
@@ -105,7 +106,7 @@ def review_one(server, provider, packet):
         report_unanswered(server, provider, packet, 'unusable_answer')
         return None
     body = {'review_key': packet.get('review_key'), 'verdict': answer['verdict'], 'confidence': answer['confidence'],
-            'reason_code': answer['reason_code'], 'note': guard.scrub(answer['note'], NOTE_LIMIT), 'model': str(model)[:100],
+            'reason_code': answer['reason_code'], 'note': guard.scrub(answer['note'], NOTE_LIMIT), 'whole_note': answer['note'], 'model': str(model)[:100],
             **({'notes_effect': answer['notes_effect']} if answer.get('notes_effect') else {}), 'usage': usage}
     return server.verdict(packet.get('ref'), body)
 
