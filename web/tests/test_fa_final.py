@@ -3,6 +3,7 @@
 One of the reviewer's tests is not here, and E/report-final-round.md says why: SecretsTests.test_d1 (it asks for one hash for two different rules files)."""
 import os
 import re
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -38,6 +39,7 @@ class TemplateTests(Shipped, TestCase):
         print('FA a2', runs)
         self.assertEqual(runs, [])
 
+    @unittest.skipUnless(TEXTS.exists(), 'needs the template texts in fa_nt/, which are not in the repository: without them it would read nothing and pass')
     def test_a3_the_same_request_has_the_same_verdict(self):
         """Every running installed template whose address holds a request the gate for written checks refuses."""
         out = []
