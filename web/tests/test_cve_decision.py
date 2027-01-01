@@ -326,6 +326,11 @@ class CheckTests(DecisionBase):
 
 
 class MeasureTests(DecisionBase):
+    def test_the_statement_in_the_docs_is_the_one_that_is_tested(self):
+        from pathlib import Path
+        docs = Path(__file__).resolve().parents[2] / 'docs' / 'CVE-INTAKE.md'
+        self.assertIn(cd.MEASURE_SQL, docs.read_text(encoding='utf-8'))
+
     def test_one_statement_gives_the_time_and_the_share_of_every_outcome(self):
         self.host('fixed.example.com', '1.24.0', '192.0.2.11')
         now = timezone.now()
