@@ -370,7 +370,7 @@ class KevFreshnessTests(RouteFixture, TestCase):
         sub = self.host(26)  # read 2026-11-02 23:02, correlated 2026-11-04 00:51 in the audit
         found, ask = self.correlate(sub)
         self.assertEqual(found, {'CVE-2099-4004'})  # a CVE that is not on the KEV is matched as before
-        ask.assert_called_once_with({sub.pk})
+        ask.assert_called_once_with({sub.pk}, {self.kev.pk})
 
     def test_a_fresh_fingerprint_raises_it(self):
         found, ask = self.correlate(self.host(2))

@@ -63,9 +63,11 @@ def system_prompts():
 # finding_triage grew by about 160 characters for the port rule (issue 915: a probe counts only for the service on its own port).
 # cve_detection lists the scanner library's NSE allow list (detection._nse_allowlist): the Sentinel pin at contract 13 added scripts, 7774 characters.
 # autotune_advisor grew by about 330 characters for the AI pipeline levers (ai:bulk_share and ai:cap:<limit>, cveFeed/ai_levers.py).
+# cve_detection, template_generation and template_validation grew for the published texts of a CVE (cveFeed.check_evidence): where to look for an answer that
+# tells an affected release from a fixed one, and how to say that there is none. Without them every check was refused for want of that answer.
 SYSTEM_BUDGET = {
-    'finding_triage': 4900, 'local_check_suggestion': 2190, 'validation_plan': 2950, 'cve_detection': 7900,
-    'template_generation': 3400, 'template_validation': 1550, 'autotune_advisor': 1900, 'rdp_screenshot': 680, 'finding_review': 4450, 'operations_check': 2850,
+    'finding_triage': 4900, 'local_check_suggestion': 2190, 'validation_plan': 2950, 'cve_detection': 8150,
+    'template_generation': 4050, 'template_validation': 2000, 'autotune_advisor': 1900, 'rdp_screenshot': 680, 'finding_review': 4450, 'operations_check': 2850,
 }
 
 

@@ -15,6 +15,7 @@ from django_celery_beat.schedulers import DatabaseScheduler
 # other bookkeeping. Everything else (discovery, scanners, validation, AI triage and reviews, certificate watching) waits.
 PAUSE_EXEMPT_TASKS = frozenset({
     'sync_cve_now_feed', 'backfill_cve_now_feed', 'sync_distro_fixes', 'sync_bounty_catalogue', 'sync_threat_intel',
+    'decide_new_cves', 'sync_upstream_templates',  # both read and write the database and public lists only; the reads a decision asks for are not exempt
     'check_for_updates', 'refresh_sentinel_version', 'feed_sentinels', 'work_planner_tick', 'work_planner_census', 'ensure_builtin_scanner', 'ensure_reviewer_token', 'reviewer_ops_checks', 'status_warm_rows', 'prune_asset_changes', 'prune_scan_history', 'report_resources', 'apply_scan_concurrency', 'autotune', 'rescore_all_hosts',
     'reconcile_invalid_correlations', 'weekly_maintenance', 'reap_stuck_jobs', 'send_notif',
     'send_task_notif', 'snapshot_daily_stats', 'bootstrap_first_run', 'evaluate_saved_searches',

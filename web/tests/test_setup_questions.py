@@ -330,8 +330,8 @@ class AnswerTests(Base):
         self.assertIn('the host helper is not reachable', out.json()['error'])
         self.assertFalse(SetupAnswer.objects.exists())
         row = ReviewerSettings.current()
-        # nothing the refused answer asked for was kept: the row holds its shipped defaults (closing on since cveFeed 0200, everything billed off)
-        self.assertEqual((row.enabled, row.auto_close, row.host_review_enabled, row.template_validation_enabled), (False, True, False, False))
+        # nothing the refused answer asked for was kept: the row holds its shipped defaults (closing on since cveFeed 0200, check validation on since 0224, the other billed lines off)
+        self.assertEqual((row.enabled, row.auto_close, row.host_review_enabled, row.template_validation_enabled), (False, True, False, True))
         self.assertFalse(AuditLog.objects.filter(action__in=('setup.question', 'settings.reviewer')).exists())
         self.assertFalse(os.path.exists(os.path.join(self.dir, '.scanner-plan-wanted')))
 

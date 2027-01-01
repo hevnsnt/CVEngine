@@ -80,16 +80,14 @@ def _template_facts():
     from cveFeed import templategen
     cap = templategen.generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
     return [f'AI-written checks: the AI writes a check for a CVE that no installed template covers (at most {cap} a day), and then validates it on its own: two AI calls per draft, '
-            f'more when a try has to be repeated, so up to {cap * 2} calls a day and about {cap * 6} at the most. Only "Act on safe steps" switches this on, and then a check that '
-            'passes every gate runs on your hosts with no person approving it. With this off the drafts wait unused, and checks that already passed keep working.']
+            f'more when a try has to be repeated, so up to {cap * 2} calls a day and about {cap * 6} at the most. This is on unless you answer "Off" or switch it off in Settings, and a check that '
+            'passes every gate runs on your hosts with no person approving it. With it off the drafts wait unused, and checks that already passed keep working.']
 
 
 def _apply_templates(user, mode):
-    """Only Act on safe steps switches the automatic validation on, because a check that passes it runs on hosts with no person deciding (FB-11): "Recommend only" promises
-    that a person decides, so it leaves this switch as it is (off unless a person turned it on in Settings > AI model), and so does Off."""
+    """The automatic validation is on as shipped. Recommend only and Act on safe steps switch it on, and Off switches it off."""
     from cveFeed import settings_api
-    if mode == 'act':
-        _call(settings_api.reviewer_put, user, {'template_validation_enabled': True})
+    _call(settings_api.reviewer_put, user, {'template_validation_enabled': mode != 'off'})
 
 
 # (title, the cost facts of the line as a list of sentences, apply(user, mode)): a later release adds its AI feature here, and the three choices cover it.
@@ -140,7 +138,7 @@ def _ai_choices():
         {'value': 'off', 'label': 'Off', 'tag': 'Nothing is billed', 'effect': 'No AI review. You can turn it on later.'},
         {'value': 'recommend', 'label': 'Recommend only',
          'effect': 'The AI gives a verdict on each finding and each host and a person decides. It never closes or changes a finding, and every host review waits for you to press Start. '
-                   'AI-written checks stay off: a check that passes its own validation would run on your hosts with no person deciding, so switch them on in Settings > AI model if you want them.'},
+                   'AI-written checks are on: one that passes its own validation runs on your hosts with no person approving it. Settings > AI model switches them off.'},
         {'value': 'act', 'label': 'Act on safe steps',
          'effect': 'As Recommend, and the AI may also close a finding as a false positive when it is sure and the evidence is not hard proof. It also switches on the AI-written checks: one that '
                    'passes every automatic gate runs on your hosts with no person approving it. Host reviews stay on recommend in every project: '

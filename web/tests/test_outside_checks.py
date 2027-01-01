@@ -133,6 +133,10 @@ class BankTemplateTests(SimpleTestCase):
 class DecideTests(Base):
     """What a finding says for a CVE of the bank."""
 
+    def setUp(self):
+        super().setUp()
+        ReviewerSettings.objects.update_or_create(pk=1, defaults={'template_validation_enabled': False})  # these are about the switch turned off
+
     def entry(self, cve_id, product, version, in_range, name='www', **kw):
         cve = CVEEntry.objects.filter(cve_id=cve_id).first() or CVEEntry.objects.create(
             cve_id=cve_id, cvss=9.8, kev=True, affected=[{'vendor': 'v', 'product': product, 'ranges': []}], published_at=timezone.now())
@@ -186,7 +190,7 @@ class DecideTests(Base):
         self.entry('CVE-2021-41773', 'Apache httpd', '2.4.49', True)
         proof.store_bank_drafts()
         with mock.patch('agentapi.sentinel_dispatch.try_nuclei_validate') as sent:
-            templatevalidate.run_pending()  # the setting is off, as it ships
+            templatevalidate.run_pending()  # the setting is switched off
         sent.assert_not_called()
         self.assertEqual(GeneratedTemplate.objects.get().status, 'draft')
         self.assertEqual(validation.resolve_template('CVE-2021-41773')[0], '')
@@ -237,6 +241,7 @@ class OutcomeTests(Base):
 
     def setUp(self):
         super().setUp()
+        ReviewerSettings.objects.update_or_create(pk=1, defaults={'template_validation_enabled': False})  # these are about the switch turned off
         cache.clear()
         ReviewerSettings.current()
         CVEEntry.objects.filter(pk=self.cve.pk).update(kev=True)
@@ -319,8 +324,9 @@ class OutcomeTests(Base):
         self.assertEqual(out['status'], 'waiting')
         self.assertIn('Only a person can turn it on', out['reason'])
 
-    def test_the_setting_ships_off_and_nothing_here_turns_it_on(self):
-        self.assertFalse(ReviewerSettings._meta.get_field('template_validation_enabled').default)
+    def test_the_setting_ships_on_and_a_switched_off_one_stays_off(self):
+        self.assertTrue(ReviewerSettings._meta.get_field('template_validation_enabled').default)
+        ReviewerSettings.objects.update_or_create(pk=1, defaults={'template_validation_enabled': False})
         self.record()
         self.run_tests()
         proof.check_work()

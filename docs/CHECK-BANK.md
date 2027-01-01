@@ -143,8 +143,8 @@ Server, Confluence, .NET Framework, HTTP.sys, IIS, OpenSSH, nginx, Exchange, Net
   on the host runs, which only reads.
 
 A check written for this bank is an AI-written check like any other. It is stored as a draft when a host matches its CVE, it uses no AI call to write,
-and it runs on no host until it has passed every gate. No gate runs until a person turns on **Validate AI-written checks automatically** in Settings,
-AI model. A draft that was refused, expired or retired is not stored again.
+and it runs on no host until it has passed every gate. The gates run while **Validate AI-written checks automatically** is on in Settings,
+AI model, which it is as shipped. A draft that was refused, expired or retired is not stored again.
 
 **Checks only the owner can allow.** This rule covers the installed nuclei templates and the checks that are written, by the AI model or by a person. An installed
 template that changes something on a host, may change something, or was not judged yet does not run by itself. A request that can crash or stop a service counts as a change. These checks are off as shipped, whatever the Settings page allows:

@@ -2073,8 +2073,7 @@ def nuclei_validate_ready(project=None, cve=None):
         from dashboard.models import Project
         candidates = Project.objects.select_related('org').order_by('id')
         if cve is not None:
-            from cveFeed.models import CVEMatch
-            candidates = candidates.filter(pk__in=CVEMatch.objects.filter(cve_entry=cve).values('subdomain__target_domain__project_id'))
+            candidates = candidates.filter(pk__in=ai_checks.cve_projects([cve.pk]))
         ok = any(any_scanner_for(p, 'nuclei_validate') for p in candidates[:200])
     if not ok:
         raise ScannerUnavailable('nuclei_validate', 'no live scanner can check a new template (the built-in scanner, or a Sentinel of contract 4 '

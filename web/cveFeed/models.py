@@ -560,6 +560,109 @@ class GeneratedTemplateReview(models.Model):
         return f"{self.template_id} {self.verdict}"
 
 
+class CVEDecision(models.Model):
+    """What it takes to know whether the hosts of one project are affected by one CVE, decided when the CVE arrives (``cveFeed.cve_decision``).
+
+    One row per CVE and project, written when the CVE is stored or joins a known exploited list, and never left without an outcome. The steps keep
+    their evidence. A later fact (a version read, a template published, a KEV listing) makes the row due again, and a changed outcome is kept in
+    ``history``. The time from arrival to decision is ``decided_at - arrived_at``."""
+
+    # db_constraint=False: after a rollback the older release deletes CVEs and projects and does not know this table (``maintenance.prune_left_behind``)
+    cve_entry = models.ForeignKey(CVEEntry, on_delete=models.CASCADE, related_name="decisions", db_constraint=False)
+    project = models.ForeignKey("dashboard.Project", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False)
+    trigger = models.CharField(max_length=12, default="published")  # published | kev | exploit
+    kev = models.BooleanField(default=False)  # whether the CVE was on a known exploited list when this was last looked at
+    arrived_at = models.DateTimeField()  # when the CVE, or its KEV listing, reached this server
+    decided_at = models.DateTimeField(null=True, blank=True)  # the first decision after that arrival
+    changed_at = models.DateTimeField(null=True, blank=True)  # when the outcome last changed
+    checked_at = models.DateTimeField(null=True, blank=True)  # when it was last worked out
+    recheck_at = models.DateTimeField(null=True, blank=True)  # due from here on; empty: only a later fact makes it due
+    outcome = models.CharField(max_length=20, blank=True, default="")  # cve_decision.OUTCOMES; empty: not decided yet
+    step = models.CharField(max_length=1, blank=True, default="")  # the step that gave it, a to f
+    summary = models.TextField(blank=True, default="")
+    steps = models.JSONField(default=list, blank=True)  # [{step, question, answer, text, evidence}]
+    fact = models.JSONField(null=True, blank=True)  # {key, text, from_outside}: the one fact that is missing
+    hosts = models.PositiveIntegerField(default=0)  # current hosts that run a product the CVE names
+    affected = models.PositiveIntegerField(default=0)
+    not_affected = models.PositiveIntegerField(default=0)
+    unknown = models.PositiveIntegerField(default=0)
+    reopened = models.PositiveIntegerField(default=0)  # how often a later fact changed the outcome
+    history = models.JSONField(default=list, blank=True)  # the outcomes before this one, newest last
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["cve_entry", "project"], name="uniq_cvedecision")]
+        indexes = [models.Index(fields=["recheck_at"], name="cvedecision_due_idx"),
+                   models.Index(fields=["project", "outcome"], name="cvedecision_outcome_idx"),
+                   models.Index(fields=["arrived_at"], name="cvedecision_arrived_idx")]
+
+    def __str__(self):
+        return f"{self.cve_entry_id} {self.project_id} {self.outcome or 'open'}"
+
+
+class CVEDecisionRead(models.Model):
+    """One read of one host that a decision asked for: once per CVE and host, whatever was scanned that day (``cveFeed.cve_decision``)."""
+
+    decision = models.ForeignKey(CVEDecision, on_delete=models.CASCADE, related_name="reads")
+    host = models.CharField(max_length=1000)
+    subdomain_id = models.PositiveBigIntegerField()  # the host's row when it was asked; a later scan replaces the row, so no foreign key
+    fact = models.CharField(max_length=32, default="version")
+    asked_at = models.DateTimeField(default=timezone.now)
+    sent_at = models.DateTimeField(null=True, blank=True)  # handed to a worker; empty: still to be sent
+    done_at = models.DateTimeField(null=True, blank=True)
+    result = models.CharField(max_length=16, blank=True, default="")  # read | not_allowed | gone
+    note = models.CharField(max_length=300, blank=True, default="")
+    # what a check of the CVE answered on a host without a match, which has no other place for it: sent | vulnerable | version_only | presence | no_match | error
+    check_result = models.CharField(max_length=16, blank=True, default="")
+    check_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["decision", "host"], name="uniq_cvedecisionread")]
+        indexes = [models.Index(fields=["subdomain_id"], name="cvedecisionread_sub_idx"),
+                   models.Index(fields=["asked_at"], name="cvedecisionread_open_idx", condition=models.Q(done_at__isnull=True))]
+
+    def __str__(self):
+        return f"{self.host} {self.result or 'waits'}"
+
+
+class CVEEvidence(models.Model):
+    """What the vendor and the finders published about one CVE, as text, for the checks that are written for it (``cveFeed.check_evidence``). Public
+    third-party text, the same for every project: it is fenced as data in every prompt."""
+
+    cve_entry = models.OneToOneField(CVEEntry, on_delete=models.CASCADE, related_name="evidence", db_constraint=False)
+    sources = models.JSONField(default=list, blank=True)  # [{source, url, text}]
+    digest = models.CharField(max_length=16, blank=True, default="")
+    asked = models.CharField(max_length=16, blank=True, default="")  # the digest the last question about the detection record carried
+    read_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return f"{self.cve_entry_id} {len(self.sources or [])} sources"
+
+
+class UpstreamTemplate(models.Model):
+    """A nuclei template that upstream published for a CVE and the installed release does not have (``cveFeed.upstream_templates``). The text is kept
+    only for a CVE that matters here (known exploited, or matched), taken at a full commit. A row never lets anything run: ``draft`` is the
+    ``GeneratedTemplate`` that goes through the gates of every written check."""
+
+    LISTED, PASSES, REFUSED = "listed", "passes", "refused"
+
+    cve_id = models.CharField(max_length=32, db_index=True)
+    path = models.CharField(max_length=300, unique=True)
+    name = models.CharField(max_length=300, blank=True, default="")
+    severity = models.CharField(max_length=16, blank=True, default="")
+    commit = models.CharField(max_length=40, blank=True, default="")
+    sha256 = models.CharField(max_length=64, blank=True, default="")
+    text = models.TextField(blank=True, default="")
+    verdict = models.CharField(max_length=10, default=LISTED)
+    reason = models.CharField(max_length=400, blank=True, default="")  # what the gate refused, or what the template reads
+    evidence = models.CharField(max_length=16, blank=True, default="")  # behavior | version | presence: what a hit would show
+    first_seen_at = models.DateTimeField(default=timezone.now)
+    judged_at = models.DateTimeField(null=True, blank=True)
+    draft = models.ForeignKey(GeneratedTemplate, null=True, blank=True, on_delete=models.SET_NULL, related_name="+", db_constraint=False)
+
+    def __str__(self):
+        return f"{self.path} {self.verdict}"
+
+
 class DistroFix(models.Model):
     """What a distribution says fixes a CVE in one of its packages: the fixed package version per release.
 
@@ -2993,9 +3096,9 @@ class ReviewerSettings(models.Model):
     host_review_auto_close = models.BooleanField(default=True, db_default=True)  # a host review's high-confidence false positive closes the finding through close_gate (0200)
     host_review_daily_max = models.PositiveIntegerField(default=100, db_default=100)  # hosts reviewed a day, for the whole install
     host_review_auto_per_project_day = models.PositiveIntegerField(default=50, db_default=50)  # next steps a project's reviews start by themselves a day
-    # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. In 1.3.6 a draft
-    # waited for a maintainer and nothing ran it, so this is OFF until a person switches it on in Settings or answers the AI question (FA-5)
-    template_validation_enabled = models.BooleanField(default=False, db_default=False)
+    # the automatic validation of AI-written checks (cveFeed.templatevalidate): two AI calls a draft, and a draft that passes becomes a check that runs on hosts. ON since
+    # migration 0224: without it a new CVE waits unanswered. A person can switch it off in Settings; an agent may switch it off but not back on
+    template_validation_enabled = models.BooleanField(default=True, db_default=True)
     # the server's optional review policy (issue 1159, cvengine.ai_prompts.with_policies): plain text appended to the finding-judging prompts; empty = none
     review_policy = models.TextField(blank=True, default="", db_default="")
     updated_at = models.DateTimeField(auto_now=True)

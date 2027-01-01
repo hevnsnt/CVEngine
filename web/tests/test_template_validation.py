@@ -42,7 +42,7 @@ class Base(TestCase):
         self.dir = tempfile.mkdtemp()
         for patcher in (mock.patch.object(templategen, 'GENERATED_DIR', str(Path(self.dir) / 'generated')),
                         mock.patch('cvengine_scanner.template_index.load', return_value={'nuclei_templates': '', 'rules': 0, 'reasons': [], 'templates': {}, 'sha256': ''}),
-                        mock.patch('cveFeed.ai_jobs.ai_on', return_value=True)):
+                        mock.patch('cveFeed.ai_jobs.ai_on', return_value=True), mock.patch('cveFeed.check_evidence.read', return_value=[])):
             patcher.start()
             self.addCleanup(patcher.stop)
         ReviewerSettings.current()
@@ -209,7 +209,7 @@ class FixtureAndCritiqueGateTests(Base):
         self.assertIn('does not say what an affected host shows', row.validation_reason)
 
     def test_an_unsupported_matcher_is_rejected_with_that_reason(self):
-        text = GOOD.replace('type: word\n        words: ["ExampleApp 1.2.3"]', 'type: dsl\n        dsl: ["contains(body, \'ExampleApp 1.2.3\')"]')
+        text = GOOD.replace('type: word\n        words: ["ExampleApp 1.2.3"]', 'type: dsl\n        dsl: ["contains(body, \'ExampleApp 1.2.3\') && mmh3(body) != \'1\'"]')
         row = self.draft(text)
         self.run_validator()
         self.answer('fixture', FIXTURE_REPLY)

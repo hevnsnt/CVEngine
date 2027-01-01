@@ -1,0 +1,667 @@
+"""One recorded decision per new CVE and project: what it takes to know whether the hosts are affected, and getting it.
+
+A CVE is decided when it is stored, and again when it joins a known exploited list. The order never changes, and each step keeps its evidence:
+
+* a. Which current hosts run a product the CVE names, and does what is stored already say affected or not affected (``proof.cve_path``)?
+* b. If not: which fact is missing, and can it be read from outside? Then the read is queued at once, once per CVE and host (``CVEDecisionRead``),
+  whatever was scanned that day. CVEs that arrive together share one read of a host.
+* c. Does an installed check show the flaw (``check_outcome``, ``validation.resolve_template``)?
+* d. Did upstream publish a template since the installed release (``cveFeed.upstream_templates``)?
+* e. Can a read-only check be written? The AI reads the advisory first, then writes it, inside the daily limits that exist.
+* f. Otherwise nothing from outside settles it, and the decision says what to run on the host (``outside_checks``, the detection record).
+
+``evaluate`` is rules only and asks no model. ``work`` starts what the outcome needs. ``run`` is the five-minute task: it also finds the CVEs the feed
+tasks did not hand over, so no CVE is left without a row. None of it asks whether auto-fire is on. A version in the affected range makes a host
+``affected`` here in the sense of the advisory; it is never proof (``cveFeed.proof``).
+
+A later fact reopens a decision: a finished read, a changed CVE record, a KEV listing, a check that became valid, an upstream template. Nothing here
+sends anything to a host: the reads go through ``cveFeed.kev_freshness``, on a Sentinel, under every rule that holds a read back.
+"""
+import logging
+import re
+import time
+from datetime import timedelta
+
+from django.db.models import F, Q
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+NOT_PRESENT, NOT_AFFECTED, AFFECTED, READ_QUEUED = 'not_present', 'not_affected', 'affected', 'read_queued'
+INSTALLED_CHECK, UPSTREAM_CHECK, CHECK_WRITING, WAITS, HOST_ONLY = 'installed_check', 'upstream_check', 'check_writing', 'waits_for_setting', 'host_only'
+OUTCOMES = {NOT_PRESENT: 'Not in the inventory', NOT_AFFECTED: 'Not affected', AFFECTED: 'Affected by version', READ_QUEUED: 'Version read queued',
+            INSTALLED_CHECK: 'An installed check can decide it', UPSTREAM_CHECK: 'A newer upstream template exists', CHECK_WRITING: 'A check is being written',
+            WAITS: 'A check waits for a setting', HOST_ONLY: 'Only the host can tell'}
+STEP_OF = {NOT_PRESENT: 'a', NOT_AFFECTED: 'a', AFFECTED: 'a', READ_QUEUED: 'b', INSTALLED_CHECK: 'c', UPSTREAM_CHECK: 'd', CHECK_WRITING: 'e', WAITS: 'e', HOST_ONLY: 'f'}
+QUESTIONS = {'a': 'Which hosts run it, and is enough known?', 'b': 'Which fact is missing, and can it be read from outside?', 'c': 'Does an installed check show the flaw?',
+             'd': 'Did upstream publish a newer template?', 'e': 'Can a read-only check be written?', 'f': 'What settles it on the host?'}
+PUBLISHED, KEV, EXPLOIT = 'published', 'kev', 'exploit'
+
+WITHIN = timedelta(hours=1)           # a decision is made within this of the arrival; ``status`` counts the ones that were not
+NEW_FOR = timedelta(days=30)          # a CVE published longer ago than this is catalog history when it is stored, unless it is known exploited
+MISSED_FOR = timedelta(days=3)        # how far back the sweep looks for CVEs without a decision
+LISTED_FOR = timedelta(days=7)        # a KEV listing this recent is a new one
+RESEND = timedelta(hours=2)           # a read handed to a worker that never answered is handed over again
+READ_TRIES_FOR = timedelta(days=2)    # a read nothing could make for this long is closed, and the decision goes on without it
+BATCH, SECONDS = 400, 240             # decisions one run works out, and how long it may take
+READS_PER_RUN, READS_PER_TASK = 200, 50  # hosts one run hands over for a read, and hosts of one task (``kev_freshness.MAX_REREAD_HOSTS``)
+KEEP_ABSENT = timedelta(days=90)      # a decision that no host runs the product is kept this long
+KEEP_HISTORY = 20
+NAMED_HOSTS = 10                      # hosts a step names as its evidence; the counts are whole
+# when a decision is looked at again without a new fact. A finished read, a changed record and a KEV listing make it due at once
+RECHECK = {READ_QUEUED: timedelta(hours=1), CHECK_WRITING: timedelta(hours=1), INSTALLED_CHECK: timedelta(hours=6), UPSTREAM_CHECK: timedelta(hours=6),
+           WAITS: timedelta(days=1), HOST_ONLY: timedelta(days=1), AFFECTED: timedelta(days=1), NOT_AFFECTED: timedelta(days=1), NOT_PRESENT: timedelta(days=1)}
+RECHECK_FOR = timedelta(days=30)      # ... and for this long after its arrival (a known exploited CVE: always)
+VERSION_FACTS = ('version', 'java_version', 'runtime_version', 'exact_build', 'bundled_version')
+
+
+# ----------------------------------------------------------------------------- arrival
+
+def _dead(cve):
+    from cveFeed.correlation import DEAD_STATUS_RE
+    return bool(re.search(DEAD_STATUS_RE, cve.status or '', re.I))
+
+
+def _is_new(cve, now):
+    """Whether a CVE that was just stored is new, not a part of the history the catalog walk brings in."""
+    return bool(cve.kev) or cve.published_at is None or cve.published_at >= now - NEW_FOR
+
+
+def arrived(cve_pks, trigger=PUBLISHED, now=None, at=None):
+    """Write the open decision of each CVE for every project, or reopen the one it has when the CVE has just joined a known exploited list. Cheap: the
+    feed task that calls it waits for nothing. ``at``: when it arrived, when that is not now. Returns how many rows are open because of it."""
+    from cveFeed.models import CVEDecision, CVEEntry
+    from dashboard.models import Project
+    now = now or timezone.now()
+    cves = [c for c in CVEEntry.objects.filter(pk__in=list(cve_pks or [])).only('id', 'kev', 'exploit_db', 'status', 'published_at') if not _dead(c) and (trigger != PUBLISHED or _is_new(c, now))]
+    if not cves:
+        return 0
+    projects = list(Project.objects.values_list('id', flat=True))
+    rows = [CVEDecision(cve_entry_id=c.pk, project_id=p, trigger=KEV if c.kev else trigger, kev=bool(c.kev), arrived_at=at or now, recheck_at=now) for c in cves for p in projects]
+    opened = 0
+    for start in range(0, len(rows), 1000):
+        before = CVEDecision.objects.filter(cve_entry_id__in={r.cve_entry_id for r in rows[start:start + 1000]}).count()
+        CVEDecision.objects.bulk_create(rows[start:start + 1000], ignore_conflicts=True)
+        opened += CVEDecision.objects.filter(cve_entry_id__in={r.cve_entry_id for r in rows[start:start + 1000]}).count() - before
+    opened += listed([c.pk for c in cves if c.kev], now)
+    return opened + (0 if trigger == PUBLISHED else touch([c.pk for c in cves], now))  # an exploit for a CVE that is decided: looked at again now
+
+
+def open_for(cve, project_id, now=None):
+    """The decision row of ``cve`` in one project, made when it has none."""
+    from cveFeed.models import CVEDecision
+    now = now or timezone.now()
+    return CVEDecision.objects.get_or_create(cve_entry=cve, project_id=project_id, defaults={
+        'trigger': KEV if cve.kev else PUBLISHED, 'kev': bool(cve.kev), 'arrived_at': now, 'recheck_at': now})[0]
+
+
+def listed(cve_pks, now=None):
+    """The CVEs that are on a known exploited list now and were not when they were last decided: a new arrival of the same row, so the time to its decision
+    is measured from the listing. Its reads are asked again, because what was read before the listing was not read for it."""
+    from cveFeed.models import CVEDecision, CVEDecisionRead
+    now = now or timezone.now()
+    rows = list(CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks), kev=False))
+    for row in rows:
+        row.history = [*(row.history or []), _past(row, 'the CVE joined a known exploited list')][-KEEP_HISTORY:] if row.outcome else row.history
+        row.trigger, row.kev, row.arrived_at, row.decided_at, row.recheck_at = KEV, True, now, None, now
+    CVEDecision.objects.bulk_update(rows, ['history', 'trigger', 'kev', 'arrived_at', 'decided_at', 'recheck_at'], batch_size=500)
+    CVEDecisionRead.objects.filter(decision__in=[r.pk for r in rows], done_at__isnull=False).delete()
+    return len(rows)
+
+
+def find_missed(now=None):
+    """The CVEs the feed tasks did not hand over (a worker that stopped, a project made since, an import of another kind): stored in the last days or listed as
+    known exploited in the last week, with a project that has no decision. Returns how many rows were opened."""
+    from cveFeed.models import CVEDecision, CVEEntry
+    from cveFeed.proof import listed_at
+    from dashboard.models import Project
+    now = now or timezone.now()
+    first = not CVEDecision.objects.exists()  # the first run after the update: what arrived before it is timed from now, not from before the feature
+    projects = list(Project.objects.order_by('id').values_list('id', flat=True))
+    fields = ('id', 'kev', 'status', 'created_at', 'intel')
+    recent = CVEEntry.objects.filter(created_at__gte=now - MISSED_FOR).filter(Q(kev=True) | Q(published_at__isnull=True) | Q(published_at__gte=now - NEW_FOR))
+    found = {c.pk: c for c in recent.only(*fields).order_by('-created_at')[:10000]}
+    for cve in CVEEntry.objects.filter(kev=True, synced_at__gte=now - LISTED_FOR).only(*fields).order_by('-synced_at')[:10000]:
+        if cve.pk not in found and (listed_at(cve) or cve.created_at) >= now - LISTED_FOR:
+            found[cve.pk] = cve
+    have = set(CVEDecision.objects.filter(cve_entry_id__in=list(found)).values_list('cve_entry_id', 'project_id'))
+    rows = [CVEDecision(cve_entry_id=c.pk, project_id=p, trigger=KEV if c.kev else PUBLISHED, kev=bool(c.kev), recheck_at=now,
+                        arrived_at=now if first or c.created_at < now - MISSED_FOR else c.created_at) for c in found.values() if not _dead(c) for p in projects if (c.pk, p) not in have]
+    opened = len(CVEDecision.objects.bulk_create(rows, ignore_conflicts=True, batch_size=1000))
+    return opened + listed(CVEDecision.objects.filter(kev=False, cve_entry__kev=True).values_list('cve_entry_id', flat=True)[:5000], now)
+
+
+def touch(cve_pks, now=None):
+    """A later fact about these CVEs: their decisions are due now."""
+    from cveFeed.models import CVEDecision
+    return CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks)).update(recheck_at=now or timezone.now())
+
+
+# ----------------------------------------------------------------------------- the decision
+
+def _said(step, answer, text, evidence=()):
+    return {'step': step, 'question': QUESTIONS[step], 'answer': answer, 'text': ' '.join(str(text).split())[:600], 'evidence': [e for e in evidence if e][:NAMED_HOSTS + 5]}
+
+
+def _class_of(row, reads):
+    """``affected``, ``not_affected``, ``read`` (the missing fact can be read and was not read for this CVE) or ``open`` (it cannot, or the read gave none)
+    of one host of ``proof.cve_path``, with its missing fact."""
+    from cveFeed import proof
+    state, fact = row['state'], row.get('fact') or {}
+    if state == proof.PROVEN:
+        return 'affected', None
+    if state == proof.RULED_OUT:
+        return 'not_affected', None
+    if row.get('in_range') is True:
+        if row.get('distro'):  # a build of a distribution that ports fixes back: the upstream version says nothing about its patches
+            return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: the version is in the range, and the distribution may have ported the fix back", 'from_outside': False}
+        return 'affected', None
+    asked = reads.get(row['host'])
+    if row.get('match_id') is None and asked is not None and asked.check_result in ('vulnerable', 'version_only'):
+        return 'affected', None  # a check of the CVE answered on a host that has no match: the flaw, or a version in the affected range
+    key, text = fact.get('key') or 'version', fact.get('text') or f"the {row['product']} version"
+    outside = key in VERSION_FACTS and (row.get('check') or {}).get('by') == 'cvengine'
+    if outside and (asked is None or asked.done_at is None):
+        return 'read', {'key': key, 'text': text, 'from_outside': True}
+    return 'open', {'key': key, 'text': text, 'from_outside': False}
+
+
+def _names(rows):
+    return [f"{r['host']}: {r['product']} {r['version']}".strip() for r in rows[:NAMED_HOSTS]] + ([f'and {len(rows) - NAMED_HOSTS} more'] if len(rows) > NAMED_HOSTS else [])
+
+
+def _last_read(project_id, hosts):
+    """When the newest finished scan or probe read one of these hosts, or None."""
+    from django.db.models import Max
+
+    from cveFeed.models import ProbeObservation
+    from startScan.models import Subdomain
+    hosts = hosts[:200]
+    scan = Subdomain.objects.filter(target_domain__project_id=project_id, name__in=hosts).aggregate(at=Max('scan_history__stop_scan_date'))['at']
+    probe = ProbeObservation.objects.filter(project_id=project_id, host__in=[h.lower() for h in hosts]).aggregate(at=Max('observed_at'))['at']
+    return max(filter(None, (scan, probe)), default=None)
+
+
+def _record_waits(cve):
+    """Whether the AI has still to read the advisory of a CVE only the rules have read: they know versions, and no answer that shows a flaw."""
+    from cveFeed import ai_jobs, detection_author
+    from cveFeed.models import AIJob
+    row = getattr(cve, 'detection', None)
+    if row is None or row.source != 'rules' or row.ai_model or cve.local_only or not ai_jobs.ai_on() or not detection_author.daily_limit():
+        return False
+    asked = AIJob.objects.filter(kind='cve_detection', dedupe=f'cve_detection:{row.pk}:author', status__in=AIJob.OPEN).exists()
+    return asked or type(row).objects.filter(detection_author.due_q(timezone.now()), pk=row.pk).exists()
+
+
+def _may_ask_again(cve, row):
+    """Whether the AI may look once more at a known exploited CVE whose record it wrote before anything published of the CVE was collected, and named nothing
+    a check could be tested on. Once per pack of texts (``detection_author.ask_with_evidence``)."""
+    from cveFeed import check_evidence, outside_checks
+    from cveFeed.models import AIJob
+    record, pack, known = getattr(cve, 'detection', None), check_evidence.stored(cve), outside_checks.entry(cve.cve_id)
+    if not row.kev or record is None or record.source == 'manual' or not record.ai_model or (known and not outside_checks.can_prove(known)):
+        return False
+    if pack is not None and (pack.asked == pack.digest and (pack.digest or pack.read_at > timezone.now() - check_evidence.FRESH)):
+        return False
+    return not AIJob.objects.filter(kind='cve_detection', dedupe=f'cve_detection:{record.pk}:author', status__in=AIJob.OPEN).exists()
+
+
+def host_steps(cve, product=''):
+    """``(text, command)``: what a person on the host runs, from the check bank, then the CVE's detection record, then the advisory itself."""
+    from cveFeed import outside_checks
+    known = outside_checks.entry(cve.cve_id, product)
+    if known and (known['on_host']['command'] or known['on_host']['text']):
+        return known['on_host']['text'], known['on_host']['command']
+    row = getattr(cve, 'detection', None)
+    strategy = (row.strategy if row is not None else None) or {}
+    for check in strategy.get('local_checks') or []:
+        commands = check.get('commands') or []
+        if commands:
+            first = commands[0]
+            return check.get('description') or 'Read the installed version on the host and compare it with the fixed release.', first.get('command', '') if isinstance(first, dict) else str(first)
+    steps = [s for s in strategy.get('confirm_steps') or [] if isinstance(s, str)]
+    refs = [r.get('url') if isinstance(r, dict) else r for r in cve.references or []]
+    where = f' ({refs[0]})' if refs and isinstance(refs[0], str) else ''
+    return steps[0] if steps else f"Read the installed version on the host and compare it with the vendor's advisory{where}.", ''
+
+
+def evaluate(cve, project_id, now=None, named=None, reads=None):
+    """The decision on ``cve`` in one project from what is stored now: ``{outcome, step, summary, steps, fact, hosts, affected, not_affected, unknown,
+    to_read}``. Rules only. ``to_read``: the hosts whose missing fact can be read and was not read for this CVE. ``reads``: ``{host: CVEDecisionRead}``."""
+    from cveFeed import check_outcome, proof, templategen, upstream_templates, validation
+    now, reads = now or timezone.now(), reads or {}
+    path = proof.cve_path(cve, project_id, now, named=named, limit=None)
+    sorted_ = {'affected': [], 'not_affected': [], 'read': [], 'open': []}
+    for row in path['hosts']:
+        kind, fact = _class_of(row, reads)
+        seen = reads.get(row['host']) if row.get('match_id') is None else None
+        sorted_[kind].append({**row, 'missing': fact, 'tested': seen.check_result if seen is not None else row.get('tested')})
+    unknown = sorted_['read'] + sorted_['open']
+    counts = {'hosts': len(path['hosts']), 'affected': len(sorted_['affected']), 'not_affected': len(sorted_['not_affected']), 'unknown': len(unknown)}
+    out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': []}
+    more = ' There are more readings of the product than one look counts, so the numbers are a floor.' if path['partial'] else ''
+
+    def end(outcome, summary):
+        return {**out, 'outcome': outcome, 'step': STEP_OF[outcome], 'summary': f'{summary}{more}'.strip()[:1000]}
+    if not path['hosts']:
+        out['steps'].append(_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)]))
+        return end(NOT_PRESENT, 'No current host runs a product this CVE names. A host that shows one later reopens it.')
+    last = _last_read(project_id, [r['host'] for r in path['hosts']])
+    proven = sum(r['state'] == proof.PROVEN for r in path['hosts']) + sum(r.get('match_id') is None and r['tested'] == 'vulnerable' for r in sorted_['affected'])
+    said = (f"{_n(counts['hosts'], 'host')} run{'s' if counts['hosts'] == 1 else ''} it: {counts['affected']} affected"
+            f"{f' ({proven} proven by a check)' if proven else ' by version' if counts['affected'] else ''}, {counts['not_affected']} not affected, {counts['unknown']} not known.")
+    out['steps'].append(_said('a', 'yes' if not unknown else 'partly' if len(unknown) < counts['hosts'] else 'no', said,
+                              [*_names(sorted_['affected']), f'last read {last.isoformat()}' if last else 'no read is dated']))
+    if unknown:
+        lead = (sorted_['read'] or unknown)[0]
+        out['fact'] = lead['missing']
+        out['steps'].append(_missing(sorted_, lead, reads))
+    template = validation.resolve_template(cve.cve_id)
+    check = check_outcome.of(cve, template)
+    shows = check['code'] == check_outcome.EXISTS
+    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if shows or check['code'] == check_outcome.HELD or template[0] else 'No installed template covers this CVE.',
+                              [check['template'] if shows else '', template[1] if not template[0] else '']))
+    upstream = None if shows else upstream_templates.for_cve(cve.cve_id)
+    if not shows:
+        out['steps'].append(_said('d', 'yes' if upstream else 'no', upstream_templates.words(upstream), upstream_templates.evidence(upstream)))
+        waits = not upstream_templates.usable(upstream) and check['code'] == check_outcome.CANNOT and bool(templategen.skip_draft_reason(cve)) and _record_waits(cve)
+        text = ('The rules know only the version range. The AI reads the advisory first, and a check is written when it names an answer that shows the flaw.' if waits else check['text'])
+        can = waits or check['code'] in (check_outcome.WRITING, check_outcome.WAITS)
+        out['steps'].append(_said('e', 'yes' if can else 'no', text, [check['reason'] if not can else '', check['template'] if not upstream else '']))
+    else:
+        waits = can = False
+    text, command = host_steps(cve, (unknown or path['hosts'])[0]['product'])
+    out['steps'].append(_said('f', 'yes', text, [command]))
+    if not unknown:
+        return end(*((AFFECTED, f"{said} The version is in the affected range, which is no proof of the flaw itself." if not proven else said) if counts['affected'] else (NOT_AFFECTED, f'{said} A stored reading rules each one out.')))
+    if sorted_['read']:
+        n = len(sorted_['read'])
+        return end(READ_QUEUED, f"{said} Missing: {out['fact']['text']}. It can be read from outside, and the read of {_n(n, 'host')} is queued.")
+    untested = [r for r in unknown if r.get('tested') not in ('no_match', 'presence')]
+    answered = sum(r.get('tested') == 'presence' for r in unknown)
+    lead = f"{said} Missing: {out['fact']['text']}."
+    if shows and untested:
+        return end(INSTALLED_CHECK, f"{lead} The installed check {check['template']} needs no version and shows the flaw itself. {_when_it_runs(cve, untested)}")
+    if upstream_templates.usable(upstream):
+        return end(UPSTREAM_CHECK, f'{lead} {upstream_templates.words(upstream)}')
+    if can:
+        return end(WAITS if check['code'] == check_outcome.WAITS and not waits else CHECK_WRITING, f'{lead} {text_of(out, "e")}')
+    ran = f" {text_of(out, 'e')}" if not shows else (
+        f" The installed check {check['template']} answered on {_n(answered, 'host')} as an affected host would, and its answer alone is not known to prove the flaw." if answered else
+        f" The installed check {check['template']} ran on every one of them and the flaw did not answer, which rules nothing out.")
+    return end(HOST_ONLY, f'{lead}{ran} Nothing from outside settles it. On the host: {text}')
+
+
+def text_of(out, step):
+    return next((s['text'] for s in out['steps'] if s['step'] == step), '')
+
+
+def _n(count, noun):
+    return f"{count:,} {noun}{'' if count == 1 else 's'}"
+
+
+def _products(cve):
+    from cveFeed.correlation import clean_affected
+    names = [str(i.get('product') or i.get('package') or '') for i in clean_affected(cve.affected)[:5]]
+    return 'products: ' + ', '.join(n for n in names if n) if any(names) else 'the CVE names no product yet'
+
+
+def _missing(sorted_, lead, reads):
+    fact = lead['missing']
+    if sorted_['read']:
+        waiting = sum(1 for r in sorted_['read'] if r['host'] in reads)
+        return _said('b', 'yes', f"Missing: {fact['text']}. A read from outside can get it, and one is queued for {_n(len(sorted_['read']), 'host')}.",
+                     [*_names(sorted_['read']), f'{waiting} already asked' if waiting else ''])
+    done = [reads[r['host']] for r in sorted_['open'] if r['host'] in reads and reads[r['host']].done_at]
+    notes = sorted({r.note for r in done if r.note})[:3]
+    why = f'{_n(len(done), "host")} {"was" if len(done) == 1 else "were"} read for this CVE and none states it.' if done else 'No read from outside gives it.'
+    return _said('b', 'no', f"Missing: {fact['text']}. {why}", [*_names(sorted_['open']), *notes])
+
+
+def _when_it_runs(cve, rows):
+    from cveFeed import proof
+    bare = sum(not r['match_id'] for r in rows)
+    first = 'It is first in the validation queue.' if proof.urgency(cve) != 'other' else 'The validation queue runs it.'
+    if not bare:
+        return first
+    alone = 'it is run on them now.' if _may_test() else 'auto-fire is off, so a person starts it there.'
+    return f"{first if bare < len(rows) else ''} {_n(bare, 'host')} {'has' if bare == 1 else 'have'} no match to validate: {alone}".strip()
+
+
+def _may_test():
+    """Whether cvENGINE may start a check of a new CVE on hosts by itself: the setting "auto-fire". A read of the version asks nothing of it."""
+    from dashboard.models import AIProviderSettings
+    return AIProviderSettings.objects.filter(auto_fire=True).exists()
+
+
+def test_hosts(cve, row, now=None):
+    """Run the installed or validated check of the CVE on the hosts of this decision that hide the fact and have no match, whose validation would run it. Only
+    with auto-fire on, within its number of hosts, once a host (again a day later when it was not answered). Returns the number of hosts."""
+    from cveFeed.models import CVEDecisionRead
+    from cveFeed.tasks import template_test_for_cve
+    from dashboard.models import AIProviderSettings
+    now = now or timezone.now()
+    cfg = AIProviderSettings.objects.filter(auto_fire=True).first()
+    if cfg is None:
+        return 0
+    matched = set(_matched_hosts(cve, row.project_id))
+    again = Q(check_result='') | Q(check_result__in=('sent', 'error'), check_at__lt=now - timedelta(days=1))
+    rows = [r for r in row.reads.filter(again, done_at__isnull=False).exclude(result__in=('gone', 'not_allowed')).order_by('id')[:5000] if r.host not in matched][:max(1, cfg.auto_fire_max_scans)]
+    if not rows:
+        return 0
+    CVEDecisionRead.objects.filter(pk__in=[r.pk for r in rows]).update(check_result='sent', check_at=now)
+    template_test_for_cve.delay(cve.pk, [r.host for r in rows], row.project_id)
+    return len(rows)
+
+
+def _matched_hosts(cve, project_id):
+    from cveFeed.models import CVEMatch
+    return CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).values_list('subdomain__name', flat=True)
+
+
+def checked(cve, project_id, results, now=None):
+    """What a check of the CVE answered (``templategen.run_cve_tests``), kept for the hosts a decision waits for, and the decision is due."""
+    from cveFeed import templategen
+    from cveFeed.models import CVEDecisionRead
+    now = now or timezone.now()
+    for outcome in results:
+        said = ('error' if outcome.get('error') else templategen.VERSION_ONLY_RESULT if templategen.is_version_hit(outcome) else templategen.PRESENCE_RESULT if templategen.is_presence_hit(outcome)
+                else 'vulnerable' if outcome.get('vulnerable') else 'no_match')
+        CVEDecisionRead.objects.filter(decision__cve_entry=cve, decision__project_id=project_id, host=outcome['host']).update(check_result=said, check_at=now)
+    touch([cve.pk], now)
+
+
+# ----------------------------------------------------------------------------- keeping it
+
+def _past(row, reason):
+    return {'outcome': row.outcome, 'summary': (row.summary or '')[:300], 'from': row.changed_at.isoformat() if row.changed_at else None, 'reason': reason}
+
+
+def _why_changed(row, found):
+    if row.outcome == READ_QUEUED:
+        return 'the version reads finished'
+    if row.outcome == NOT_PRESENT:
+        return 'a host now runs the product'
+    return {INSTALLED_CHECK: 'a check is installed now', UPSTREAM_CHECK: 'upstream published a template', WAITS: 'a check can be written now', CHECK_WRITING: 'a check is being written now',
+            HOST_ONLY: 'no check from outside is left'}.get(found['outcome'], 'what is known of the hosts changed')
+
+
+def keep(row, found, now=None):
+    """Write what ``evaluate`` found on the decision ``row``. A changed outcome is a reopening: the one before it goes to ``history`` with the reason."""
+    now = now or timezone.now()
+    if row.outcome and row.outcome != found['outcome']:
+        row.history = [*(row.history or []), _past(row, _why_changed(row, found))][-KEEP_HISTORY:]
+        row.reopened += 1
+    if row.outcome != found['outcome']:
+        row.changed_at = now
+    for name in ('outcome', 'step', 'summary', 'steps', 'fact', 'hosts', 'affected', 'not_affected', 'unknown'):
+        setattr(row, name, found[name])
+    row.decided_at = row.decided_at or now
+    row.checked_at = now
+    row.recheck_at = now + RECHECK[row.outcome] if row.kev or now - row.arrived_at < RECHECK_FOR else None
+    return row
+
+
+_KEPT = ['outcome', 'step', 'summary', 'steps', 'fact', 'hosts', 'affected', 'not_affected', 'unknown', 'history', 'reopened', 'changed_at', 'decided_at', 'checked_at', 'recheck_at']
+
+
+def ask_reads(row, hosts, now=None):
+    """Record the reads the decision asks for, one per host and CVE, ever for one arrival. Returns how many are new. ``send_reads`` hands them over."""
+    from cveFeed import host_resolver
+    from cveFeed.models import CVEDecisionRead
+    now = now or timezone.now()
+    have = set(row.reads.values_list('host', flat=True))
+    wanted = sorted(set(hosts) - have)
+    if not wanted:
+        return 0
+    ids = {}
+    for pk, name in host_resolver.current_rows([row.project_id]).filter(name__in=wanted).order_by('id').values_list('id', 'name'):
+        ids[name] = pk  # the newest row of a name
+    made = [CVEDecisionRead(decision=row, host=h[:1000], subdomain_id=ids[h], fact=(row.fact or {}).get('key') or 'version', asked_at=now) for h in wanted if h in ids]
+    CVEDecisionRead.objects.bulk_create(made, ignore_conflicts=True, batch_size=1000)
+    return len(made)
+
+
+def send_reads(now=None, limit=READS_PER_RUN):
+    """Hand the waiting reads to the workers, known exploited CVEs first, one read per host for all the CVEs that wait for it. Returns the number of hosts."""
+    from cveFeed import tasks
+    from cveFeed.models import CVEDecisionRead
+    now = now or timezone.now()
+    for read in CVEDecisionRead.objects.filter(done_at__isnull=True, asked_at__lt=now - READ_TRIES_FOR).select_related('decision')[:1000]:
+        _done([read], 'gone', f'nothing could read the host for {READ_TRIES_FOR.days} days', now)
+    waiting = (CVEDecisionRead.objects.filter(done_at__isnull=True).filter(Q(sent_at__isnull=True) | Q(sent_at__lt=now - RESEND))
+               .order_by('-decision__kev', F('decision__cve_entry__cvss').desc(nulls_last=True), 'asked_at', 'id').values_list('subdomain_id', flat=True))
+    subs = list(dict.fromkeys(waiting[:limit * 20]))[:limit]
+    for start in range(0, len(subs), READS_PER_TASK):
+        chunk = subs[start:start + READS_PER_TASK]
+        CVEDecisionRead.objects.filter(subdomain_id__in=chunk, done_at__isnull=True).update(sent_at=now)
+        try:
+            tasks.read_for_decisions.delay(chunk)
+        except Exception:  # noqa: BLE001 - the broker is away: the next run hands them over
+            CVEDecisionRead.objects.filter(subdomain_id__in=chunk, done_at__isnull=True).update(sent_at=None)
+            logger.warning('could not queue the reads of %d host(s)', len(chunk), exc_info=True)
+            return start
+    return len(subs)
+
+
+NOTES = {'read': '', 'not_allowed': 'cvENGINE may not read this host: it is passive, excluded, archived or outside the scope', 'gone': 'the host is not in the inventory any more'}
+
+
+def _done(reads, result, note, now):
+    from cveFeed.models import CVEDecision, CVEDecisionRead
+    CVEDecisionRead.objects.filter(pk__in=[r.pk for r in reads]).update(done_at=now, result=result, note=note[:300])
+    CVEDecision.objects.filter(pk__in={r.decision_id for r in reads}).update(recheck_at=now)
+
+
+def read_hosts(subdomain_ids, now=None):
+    """The worker's side of ``send_reads``: read each host once and answer every decision that waited for it. A host no Sentinel could take, or one of a
+    paused server, waits for the next run."""
+    from cveFeed import kev_freshness
+    from cveFeed.models import CVEDecisionRead
+    started, report = now or timezone.now(), {}
+    waiting = list(CVEDecisionRead.objects.filter(subdomain_id__in=list(subdomain_ids), done_at__isnull=True, asked_at__lte=started))
+    if not waiting:
+        return {'read': 0}
+    count = kev_freshness.reread(sorted({r.subdomain_id for r in waiting}), report=report)
+    by = {}
+    for read in waiting:
+        by.setdefault(report.get(read.subdomain_id, 'gone'), []).append(read)
+    for result, reads in by.items():
+        if result in NOTES:
+            _done(reads, result, NOTES[result], timezone.now())
+        else:
+            CVEDecisionRead.objects.filter(pk__in=[r.pk for r in reads]).update(sent_at=None, note='waits for a Sentinel' if result == 'no_scanner' else 'waits: scanning is paused')
+    return {'read': count, **{result: len(reads) for result, reads in by.items()}}
+
+
+def work(cve, row, ai):
+    """Start what the outcome needs and no other sweep starts: the AI's reading of the advisory, and the check itself. Both inside the day's limits
+    (``detection_author``, ``templategen._generation_lease``), and neither while a version read is still on its way. Returns what was asked."""
+    from cveFeed import check_evidence, check_outcome, detection_author, templategen, templatevalidate, validation
+    from cvengine.resources import ScannerUnavailable
+    if row.outcome == INSTALLED_CHECK:
+        return 'test' if test_hosts(cve, row) else ''
+    if not ai or not row.unknown or row.outcome not in (CHECK_WRITING, HOST_ONLY):
+        return ''
+    if templategen.skip_draft_reason(cve):
+        first = _record_waits(cve)
+        if cve.local_only or not (first or _may_ask_again(cve, row)) or detection_author.ai_budget_left() <= 0:
+            return ''
+        check_evidence.gather(cve)
+        return 'record' if (detection_author.enrich_with_ai if first else detection_author.ask_with_evidence)(cve.detection) else ''
+    if row.outcome == HOST_ONLY and row.kev and templategen.fixture_hold_reason(cve):  # a check failed for want of facts: look whether more is published by now
+        check_evidence.gather(cve)
+        if not templategen.fixture_hold_reason(cve):
+            touch([cve.pk])
+        return ''
+    if row.outcome != CHECK_WRITING or not templatevalidate.enabled() or validation.resolve_template(cve.cve_id)[0] or check_outcome.of(cve)['code'] != check_outcome.WRITING:
+        return ''
+    try:
+        check_evidence.gather(cve)
+        templategen.generate_template(cve, project=row.project_id)
+    except (templategen.TemplateBudgetExceeded, ScannerUnavailable, ValueError) as exc:
+        logger.debug('no check is asked for %s now: %s', cve.cve_id, exc)
+        return ''
+    return 'check'
+
+
+def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
+    """Work out these decisions, grouped by CVE, in the order given, until the time is up. Returns the counts."""
+    from cveFeed import ai_jobs, detection_author, outside_checks, proof
+    from cveFeed.models import CVEDecision, CVEMatch
+    now, deadline = now or timezone.now(), clock() + seconds
+    by_cve = {}
+    for row in rows:
+        by_cve.setdefault(row.cve_entry_id, []).append(row)
+    out = {'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    if not by_cve:
+        return out
+    cves = {c.pk: c for c in _cves(by_cve)}
+    named = proof.named_by(cves.values())
+    matched = {}
+    for cve_id, project_id in CVEMatch.objects.filter(cve_entry_id__in=list(by_cve)).order_by().values_list('cve_entry_id', 'subdomain__target_domain__project_id').distinct():
+        matched.setdefault(cve_id, set()).add(project_id)
+    ai = ai_jobs.ai_on()
+    for cve_id, group in by_cve.items():
+        if clock() >= deadline:
+            break
+        cve = cves.get(cve_id)
+        if cve is None:
+            continue
+        if _dead(cve):
+            CVEDecision.objects.filter(pk__in=[r.pk for r in group]).delete()  # withdrawn or rejected: there is nothing to decide
+            continue
+        here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set())
+        if here:
+            detection_author.ensure_record(cve)
+            outside_checks.ensure_drafts([cve])
+        kept = []
+        for row in group:
+            try:
+                if row.project_id in here:
+                    reads = {r.host: r for r in row.reads.all()}
+                    found = evaluate(cve, row.project_id, now, named=named[cve_id], reads=reads)
+                else:
+                    found = _absent(cve)
+                kept.append(keep(row, found, now))
+                if found['to_read']:
+                    out['reads'] += ask_reads(row, found['to_read'], now)
+            except Exception:  # noqa: BLE001 - one CVE in one project must not stop the rest; the row stays due and ``status`` counts it
+                logger.exception('could not decide CVE %s in project %s', cve.cve_id, row.project_id)
+                out['failed'] += 1
+        CVEDecision.objects.bulk_update(kept, _KEPT, batch_size=500)
+        out['decided'] += len(kept)
+        for row in kept:
+            did = work(cve, row, ai)
+            out['asked'] += bool(did)
+            if did in ('record', 'check'):
+                break  # the record and the check of a CVE are shared by every project
+    return out
+
+
+def _cves(pks):
+    from cveFeed.models import CVEEntry
+    return CVEEntry.objects.filter(pk__in=list(pks)).select_related('detection', 'evidence')
+
+
+def _absent(cve):
+    return {'outcome': NOT_PRESENT, 'step': 'a', 'summary': 'No current host runs a product this CVE names. A host that shows one later reopens it.', 'fact': None, 'hosts': 0,
+            'affected': 0, 'not_affected': 0, 'unknown': 0, 'to_read': [], 'steps': [_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)])]}
+
+
+def due(now, limit=BATCH):
+    """The decisions to work out now: the open ones first, then the ones a later fact or the clock made due. Known exploited CVEs lead both."""
+    from cveFeed.models import CVEDecision
+    changed = Q(cve_entry__synced_at__gt=F('checked_at'), recheck_at__isnull=False)
+    return list(CVEDecision.objects.filter(Q(decided_at__isnull=True) | Q(recheck_at__lte=now) | changed)
+                .order_by(F('decided_at').asc(nulls_first=True), '-kev', 'arrived_at', 'cve_entry_id', 'id')[:limit]) if limit else []
+
+
+def run(now=None, seconds=SECONDS, limit=BATCH):
+    """The five-minute task. Runs during a pause too: deciding reads the database, and the reads it asks for wait for the pause to end."""
+    from cveFeed.models import CVEDecision
+    now = now or timezone.now()
+    out = {'opened': find_missed(now), 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    clock = time.monotonic
+    started, seen = clock(), set()
+    while clock() - started < seconds:
+        rows = [r for r in due(now, limit) if r.pk not in seen]
+        if not rows:
+            break
+        seen |= {r.pk for r in rows}
+        for key, value in decide(rows, now, seconds - (clock() - started)).items():
+            out[key] += value
+    out['sent'] = send_reads(now)
+    CVEDecision.objects.filter(outcome=NOT_PRESENT, kev=False, arrived_at__lt=now - KEEP_ABSENT).delete()
+    return out
+
+
+# ----------------------------------------------------------------------------- what people and agents read
+
+def as_dict(row, reads=True):
+    """A decision for the API, the CVE page and MCP."""
+    out = {'outcome': row.outcome or 'open', 'label': OUTCOMES.get(row.outcome, 'Being decided'), 'step': row.step, 'summary': row.summary or 'The CVE arrived and is being decided.',
+           'steps': row.steps or [], 'missing_fact': row.fact, 'trigger': row.trigger, 'known_exploited': row.kev,
+           'hosts': {'run_it': row.hosts, 'affected': row.affected, 'not_affected': row.not_affected, 'unknown': row.unknown},
+           'arrived_at': _iso(row.arrived_at), 'decided_at': _iso(row.decided_at), 'changed_at': _iso(row.changed_at), 'checked_at': _iso(row.checked_at),
+           'minutes_to_decision': round((row.decided_at - row.arrived_at).total_seconds() / 60, 1) if row.decided_at else None,
+           'reopened': row.reopened, 'history': row.history or []}
+    if reads and row.pk:
+        asked = list(row.reads.order_by('id').values('host', 'fact', 'asked_at', 'done_at', 'result', 'note')[:200])
+        out['reads'] = {'asked': row.reads.count(), 'done': row.reads.filter(done_at__isnull=False).count(),
+                        'hosts': [{**r, 'asked_at': _iso(r['asked_at']), 'done_at': _iso(r['done_at'])} for r in asked]}
+    return out
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+def of(cve, project_id):
+    """The stored decision of ``cve`` in one project, or None for a CVE that arrived before decisions were recorded."""
+    from cveFeed.models import CVEDecision
+    return CVEDecision.objects.filter(cve_entry=cve, project_id=project_id).first()
+
+
+def summary(project_id, days=30):
+    """Every decision of one project that arrived in the last ``days``: how many ended in each outcome, and the median minutes it took."""
+    from statistics import median
+
+    from cveFeed.models import CVEDecision
+    found = {}
+    for outcome, arrived_at, decided_at in CVEDecision.objects.filter(project_id=project_id, arrived_at__gte=timezone.now() - timedelta(days=days)).values_list(
+            'outcome', 'arrived_at', 'decided_at'):
+        found.setdefault(outcome if decided_at else 'open', []).append((decided_at - arrived_at).total_seconds() / 60 if decided_at else None)
+    total = sum(len(v) for v in found.values())
+    return {'days': days, 'decisions': total, 'outcomes': {
+        k: {'count': len(v), 'share_percent': round(100 * len(v) / total, 1), 'median_minutes': round(median(v), 1) if v[0] is not None else None}
+        for k, v in sorted(found.items(), key=lambda kv: -len(kv[1]))}}
+
+
+# One read-only statement: run it in psql on a server, or read it through ``status``. Times are in minutes from arrival to the first decision.
+MEASURE_SQL = '''SELECT CASE WHEN kev THEN 'known exploited' ELSE 'other' END AS cves,
+       CASE WHEN decided_at IS NULL THEN 'open' ELSE outcome END AS outcome,
+       count(*) AS decisions,
+       round(100.0 * count(*) / sum(count(*)) OVER (PARTITION BY kev), 1) AS share_percent,
+       round((extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY decided_at - arrived_at)) / 60)::numeric, 1) AS median_minutes,
+       round((extract(epoch FROM percentile_cont(0.95) WITHIN GROUP (ORDER BY decided_at - arrived_at)) / 60)::numeric, 1) AS p95_minutes,
+       count(*) FILTER (WHERE coalesce(decided_at, now()) - arrived_at > interval '1 hour') AS later_than_an_hour,
+       sum(reopened) AS reopened
+  FROM "cveFeed_cvedecision"
+ WHERE arrived_at > now() - interval '30 days'
+ GROUP BY kev, 2
+ ORDER BY kev DESC, decisions DESC'''
+
+
+def status():
+    """``MEASURE_SQL`` as rows, for an administrator: how long new CVEs waited for a decision and how they ended, over every project, the last 30 days."""
+    from django.db import connection
+    with connection.cursor() as cursor:
+        cursor.execute(MEASURE_SQL)
+        names = [c[0] for c in cursor.description]
+        rows = [dict(zip(names, values)) for values in cursor.fetchall()]
+    for row in rows:
+        for name in ('share_percent', 'median_minutes', 'p95_minutes'):
+            row[name] = float(row[name]) if row[name] is not None else None
+        row['reopened'] = int(row['reopened'] or 0)
+    return rows

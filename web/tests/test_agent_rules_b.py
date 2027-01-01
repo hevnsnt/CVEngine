@@ -402,26 +402,20 @@ class AnswerWordsTests(TestCase):
         from cveFeed.models import ReviewerSettings
         return ReviewerSettings.current()
 
-    def test_recommend_only_does_not_switch_the_ai_written_checks_on_and_act_does(self):
+    def test_the_ai_written_checks_are_on_unless_the_answer_is_off(self):
         from tests.test_setup_questions import post
         q = self.q
-        for answer, templates in (('recommend', False), ('act', True), ('off', True)):  # off after act leaves what a person had on
+        for answer, templates in (('recommend', True), ('off', False), ('act', True)):
             self.assertEqual(post(q.c, {'key': 'ai_validation', 'answer': answer}).status_code, 200)
-            row = self.row()
-            self.assertEqual(row.template_validation_enabled, templates, answer)
-        from cveFeed.models import ReviewerSettings
-        ReviewerSettings.objects.update(template_validation_enabled=False)
-        post(q.c, {'key': 'ai_validation', 'answer': 'recommend'})
-        self.assertFalse(self.row().template_validation_enabled)
-        self.assertTrue(self.row().host_review_enabled)  # the host review is a line a person decides each step of: still switched on
+            self.assertEqual(self.row().template_validation_enabled, templates, answer)
+        self.assertTrue(self.row().host_review_enabled)
 
     def test_the_words_of_the_two_choices_say_what_happens_to_the_checks(self):
         question = self.q.question('ai_validation')
         effects = {c['value']: c['effect'] for c in question['choices']}
-        self.assertIn('AI-written checks stay off', effects['recommend'])
-        self.assertIn('Settings > AI model', effects['recommend'])
+        self.assertIn('AI-written checks', effects['recommend'])
         self.assertIn('with no person approving it', effects['act'])
-        self.assertIn('Only "Act on safe steps" switches this on', ' '.join(question['facts']))
+        self.assertIn('This is on unless you answer "Off"', ' '.join(question['facts']))
 
     def test_asked_again_for_the_new_lines_switch_it_on_still_switches_the_checks_on(self):
         from cveFeed.models import ReviewerSettings, SetupAnswer

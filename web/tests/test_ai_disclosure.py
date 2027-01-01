@@ -68,8 +68,9 @@ class PageTests(TestCase):
 		live = ai_disclosure.state()
 		self.assertEqual((live['kind'], live['provider'], live['host']), ('hosted', 'Anthropic', 'api.anthropic.com'))
 		self.assertTrue(live['jobs']['finding_triage'][0])
-		for off in ('host_review', 'finding_review', 'operations_check', 'template_validation'):  # they ship off: an administrator turns them on
+		for off in ('host_review', 'finding_review', 'operations_check'):  # they ship off: an administrator turns them on
 			self.assertEqual(live['jobs'][off], (False, 'off in Settings'), off)
+		self.assertTrue(live['jobs']['template_validation'][0])  # on as shipped
 		html = self.get(self.reader).content.decode()
 		self.assertIn('<b>Anthropic</b>, a hosted service', html)
 

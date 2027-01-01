@@ -28,6 +28,8 @@ SCOPES = {
     'startScan.SubScan': 'scan_history__domain__project_id',
     'startScan.ScanActivity': 'scan_of__domain__project_id',
     'cveFeed.CVEMatch': 'subdomain__target_domain__project_id',
+    'cveFeed.CVEDecision': 'project_id',  # what it takes to know whether the project's hosts are affected by a CVE (cveFeed.cve_decision)
+    'cveFeed.CVEDecisionRead': 'decision__project_id',
     'cveFeed.DiscoveryEvent': 'domain__project_id',
     'cveFeed.DiscoveredAsset': 'project_id',  # the organization's inventory items from discovery (tenant, affiliate domains, buckets, repositories, emails, ASNs)
     'cveFeed.AgentActivity': 'project_id',

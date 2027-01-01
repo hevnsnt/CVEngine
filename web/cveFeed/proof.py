@@ -995,8 +995,13 @@ def listed_at(cve):
 
 
 class Survey(dict):
-    """``survey``'s answer. ``cut``: the project holds more readings of the product than one survey looks at, so hosts may be missing from it."""
+    """``survey``'s answer. ``cut``: the project holds more readings of the product than one survey looks at, so hosts may be missing from it. ``inside``:
+    the ``unplaced`` hosts whose version is in the range and whose match waits for a fresh reading (``cveFeed.kev_freshness``)."""
     cut = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.inside = set()
 
 
 # every product name a port reading holds, one index entry read per name (a loose scan of ``port_product_idx``): the cost follows the number of names
@@ -1030,21 +1035,68 @@ def _named(index):
     return techs, [product for product in products if hit(correlation.split_port_product(product)[0])]
 
 
-def survey(cve, project_id):
+def named_by(cves):
+    """``{cve pk: (technology ids, port products)}`` of the names this server holds that can be a product of each CVE. One walk of the two lists of names
+    for all of them, so a batch of new CVEs costs what one does."""
+    from django.db import connection
+
+    from cveFeed import correlation
+    from startScan.models import Technology
+    correlation.load_ai_aliases()
+    cves = list(cves)
+    index, by_id, hits = correlation.build_product_index(cves), {c.id: c for c in cves}, {}
+    out = {c.id: (set(), set()) for c in cves}
+    if not index:
+        return out
+
+    def hit(name):
+        token = correlation._norm(name)
+        if token not in hits:
+            # with no version every CVE that names the product is a candidate, whatever its ranges
+            hits[token] = {cve.id for cve, _product, _in in correlation._match_candidates(name, None, token, index, by_id)} \
+                if len(token) >= correlation._MIN_TOKEN and correlation._index_hit(token, index) else ()
+        return hits[token]
+    for pk, stored in Technology.objects.values_list('id', 'name'):
+        for cve_id in hit(correlation.read_technology(stored)[0]) if stored else ():
+            out[cve_id][0].add(pk)
+    with connection.cursor() as cursor:
+        cursor.execute(_PORT_PRODUCTS)
+        products = [row[0] for row in cursor.fetchall()]
+    for product in products:
+        for cve_id in hit(correlation.split_port_product(product)[0]):
+            out[cve_id][1].add(product)
+    return out
+
+
+def projects_running(techs, products):
+    """The ids of the projects with a host, in any scan, that carries one of these names: the ones ``survey`` is worth asking about."""
+    from startScan.models import IpAddress, Port, Subdomain
+    found = set()
+    if techs:
+        found |= set(Subdomain.technologies.through.objects.filter(technology_id__in=techs).order_by().values_list('subdomain__target_domain__project_id', flat=True).distinct())
+    if products:
+        links = IpAddress.ports.through.objects.filter(port__in=Port.objects.filter(product__in=products, state='open'))
+        found |= set(Subdomain.ip_addresses.through.objects.filter(ipaddress_id__in=links.values('ipaddress_id')).order_by()
+                     .values_list('subdomain__target_domain__project_id', flat=True).distinct())
+    return found - {None}
+
+
+def survey(cve, project_id, named=None):
     """``{host: (kind, product, version)}`` for the current hosts of a project that run a product ``cve`` names, read from the stored inventory:
     ``outside`` (a version outside the range), ``hidden`` (no version shown), ``unplaced`` (a version the advisory's ranges cannot place, or one in
     range whose match is not made yet), ``elsewhere`` (its own banner names a distribution the flaw does not reach). A copy of the product with
     no version comes before one that was read as fixed; most of these hosts have no match.
 
     The names are matched first (``_named``), and only the hosts that carry one of them are read, through the technology and product indexes: the cost is
-    that of the hosts that run the product, not of the inventory. A fixed number of statements, at most ``MAX_SURVEY_ROWS`` readings of each kind."""
+    that of the hosts that run the product, not of the inventory. A fixed number of statements, at most ``MAX_SURVEY_ROWS`` readings of each kind.
+    ``named``: the CVE's entry of ``named_by``, when the caller has it."""
     from cveFeed import correlation, host_resolver
     from startScan.models import IpAddress, Port, Subdomain
     index, by_id = correlation.build_product_index([cve]), {cve.id: cve}
     out = Survey()
     if not index:
         return out
-    techs, products = _named(index)
+    techs, products = _named(index) if named is None else named
     rows, seen = host_resolver.current_rows([project_id]), {}
     if techs:
         carry = Subdomain.technologies.through.objects.filter(technology_id__in=techs, subdomain__target_domain__project_id=project_id)
@@ -1072,6 +1124,8 @@ def survey(cve, project_id):
             for host in hosts:
                 if host not in out or rank[kind] > rank[out[host][0]]:
                     out[host] = (kind, product, distro or (version if ver is not None else ''))
+                if kind == 'unplaced' and in_range:
+                    out.inside.add(host)
     return out
 
 
@@ -1119,8 +1173,8 @@ def _seen_on(match):
     return '' if evidence.get('name_mapping') == 'ai' else str(evidence.get('seen_source') or '')
 
 
-def _surveyed(cve, kind, product, version):
-    """The decision on a host ``survey`` found that has no match."""
+def _surveyed(cve, kind, product, version, inside=False):
+    """The decision on a host ``survey`` found that has no match. ``inside``: its version is in the range, and was read too long ago to raise a match on."""
     known = outside_checks.entry(cve.cve_id, product)
     if kind == 'elsewhere':
         return _state(RULED_OUT, outside_checks.elsewhere_text(cve.cve_id, version), [])
@@ -1132,13 +1186,17 @@ def _surveyed(cve, kind, product, version):
     if kind == 'hidden':
         return _state(NEEDS_FACT, f'It is not known yet: the {product} version.', [], {'key': 'version', 'text': f'the {product} version'},
                       {'by': 'cvengine', 'text': VERSION_READ})
+    if inside:
+        return _state(NEEDS_FACT, f'{product} {version} was read on an earlier day and is inside the affected range. It is read again before the host is reported.', [],
+                      {'key': 'version', 'text': f'whether the host still runs {product} {version}'}, {'by': 'cvengine', 'text': VERSION_READ})
     return _state(NEEDS_FACT, f'{product} {version} was read, and the advisory names no range that places it.', [],
                   {'key': 'affected_versions', 'text': f'which {product} versions are affected'},
                   {'by': 'cvengine', 'text': 'The feed is read again for a range.'})
 
 
-def cve_path(cve, project_id, now=None):
-    """The whole path of ``cve`` in one project: when it was published, listed and matched, how long its hosts may wait, and one decision per host."""
+def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
+    """The whole path of ``cve`` in one project: when it was published, listed and matched, how long its hosts may wait, and one decision per host.
+    ``named``: the CVE's entry of ``named_by``. ``limit``: how many hosts the answer lists, None for all of them."""
     from cveFeed import validation
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import CVEMatch
@@ -1155,20 +1213,26 @@ def cve_path(cve, project_id, now=None):
         match.cve_entry = cve  # one object for every match: what is read of the CVE (its detection record) is read once
         row = getattr(match, 'triage', None)
         first = min(filter(None, (first, match.created_at)))
-        decision = {**decide(match, row, template), 'match_id': match.pk, 'product': match.matched_product,
-                    'version': match.matched_version or (version_read(match, row) or {}).get('version') or ''}
+        read = version_read(match, row) or {}
+        evidence = match.evidence if isinstance(match.evidence, dict) else {}
+        decision = {**decide(match, row, template), 'match_id': match.pk, 'product': match.matched_product, 'version': match.matched_version or read.get('version') or '',
+                    'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
+                    'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or ''),
+                    'tested': match.template_result or ''}
         name = match.subdomain.name
         if name not in hosts or rank[decision['state']] > rank[hosts[name]['state']]:
             hosts[name] = decision
             by_reading.add(name) if decision['state'] == RULED_OUT and match.remediation_status != 'false_positive' else by_reading.discard(name)
         if row is not None and row.validated_at:
             stamps.append(row.validated_at)
-    surveyed = survey(cve, project_id)
+    surveyed = survey(cve, project_id, named)
     partial = surveyed.cut or len(loaded) > MAX_PATH_MATCHES  # more than one answer reads: the counts are a floor then, and the answer says so
     for name, (found, product, version) in surveyed.items():
         # a copy of the product with no version, beside the one a reading ruled out, leaves the host undecided
         if name not in hosts or (found == 'hidden' and name in by_reading):
-            hosts[name] = {**_surveyed(cve, found, product, version), 'match_id': None, 'product': product, 'version': version}
+            inside = name in surveyed.inside
+            hosts[name] = {**_surveyed(cve, found, product, version, inside), 'match_id': None, 'product': product, 'version': version,
+                           'in_range': None, 'distro': '', 'tested': ''}
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))
@@ -1181,16 +1245,16 @@ def cve_path(cve, project_id, now=None):
             'considered': len(rows), 'proven': counts[PROVEN], 'might_be_affected': counts[NEEDS_FACT] + counts[NOT_FROM_OUTSIDE],
             'ruled_out': counts[RULED_OUT], 'undecided': len(waiting), 'overdue': len(waiting) if now > due else 0,
             'check': check_outcome.of(cve, template), 'waiting_for_setting': check_outcome.waiting([project_id]),
-            'hosts': rows[:MAX_PATH_HOSTS], 'hosts_cut': max(0, len(rows) - MAX_PATH_HOSTS), 'partial': partial}
+            'hosts': rows[:limit], 'hosts_cut': max(0, len(rows) - limit) if limit is not None else 0, 'partial': partial}
 
 
 # ----------------------------------------------------------------------------- what starts by itself
 
 def ask_versions(cve):
-    """Ask every host that runs a product ``cve`` names and hides its version: one version read per host and day (``kev_freshness``), after which the
-    host is matched again; and, with auto-fire on, the CVE's own check when one may run, which needs no version. Returns the number of hosts asked
+    """Ask every host that runs a product ``cve`` names and hides its version: one version read per host for this CVE, kept on its decision (``cve_decision.ask_reads``, shared with
+    every other CVE that waits for the host), after which the host is matched again; and, with auto-fire on, the CVE's own check when one may run, which needs no version. Returns the number of hosts asked
     for their version. Only for a CVE that is urgent (``urgency``)."""
-    from cveFeed import autofire, host_resolver, kev_freshness, validation
+    from cveFeed import autofire, cve_decision, host_resolver, validation
     from cveFeed.models import CVEMatch
     from dashboard.models import AIProviderSettings, Project
     if urgency(cve) == 'other':
@@ -1202,7 +1266,7 @@ def ask_versions(cve):
         if not hidden:
             continue
         rows = host_resolver.current_rows([project_id]).filter(name__in=hidden)
-        asked_now += kev_freshness.request_reread(list(rows.values_list('id', flat=True)))
+        asked_now += cve_decision.ask_reads(cve_decision.open_for(cve, project_id), hidden)
         if testable:  # a host with a match is tested by its validation; one with none has only this
             matched = set(CVEMatch.objects.filter(cve_entry=cve, subdomain__in=rows).values_list('subdomain__name', flat=True))
             left = sorted(set(hidden) - matched)[:autofire.DEFAULT_MAX_HOSTS]
@@ -1244,6 +1308,9 @@ def chase(cve_ids):
         out['cves'] += 1
         out['queued'] += queue_matches(cve)
         out['versions_asked'] += ask_versions(cve)
+    if out['versions_asked']:
+        from cveFeed import cve_decision
+        cve_decision.send_reads()
     return out
 
 

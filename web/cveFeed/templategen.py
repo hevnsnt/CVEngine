@@ -74,7 +74,11 @@ SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "delete data, no code/javascript/headless/file protocols, no interactsh). Requests may "
     "target only the scanned host: http paths must be {{BaseURL}} or {{BaseURL}}/path; network checks may only read banners without sending inputs. Network hosts "
     "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects key; host-redirects needs max-redirects 1-3; "
-    "no port or read key in network blocks. " + sentinel_rules() + UNTRUSTED_NOTICE)
+    "no port or read key in network blocks. "
+    "More facts may follow the CVE: DETECTION_RECORD, ADVISORY_TEXTS (vendor, finders, the fixing change, an upstream check that may not run here as it is) and "
+    "PRODUCT_ANSWERS. Choose a request whose answer an affected release gives and a fixed one does not, and match the part that differs: what the fix "
+    "removed or added, or a version the product states, compared with the fixed release. From an upstream check keep only what these rules allow. If no "
+    "allowed request tells the two apart, invent no marker: reply with one line instead of YAML, NO CHECK: and the reason in one sentence. " + sentinel_rules() + UNTRUSTED_NOTICE)
 
 
 def _clean_value(value, limit, depth=0):
@@ -92,6 +96,15 @@ def prompt_parts(cve_info):
     """The user message of a template draft (cveFeed.ai_jobs): the request, and the CVE feed's data fenced by the AI reviewer container."""
     safe = {k: _clean_value(v, 4000 if isinstance(v, str) else 500) for k, v in cve_info.items()}
     return [{'text': 'Write a nuclei detection template for this CVE:'}, {'fence': 'CVE', 'data': safe}]
+
+
+def question_parts(cve):
+    """Everything the writer of a check is told about ``cve``: the feed's data and what ``cveFeed.check_evidence`` keeps of it."""
+    from cveFeed import check_evidence
+    return prompt_parts(cve_info_for(cve)) + check_evidence.parts(cve)
+
+
+_NO_CHECK = re.compile(r"\s*NO CHECK:\s*(\S.*)", re.S)
 
 
 def extract_yaml(text):
@@ -1183,6 +1196,14 @@ def generation_limit(name):
         return GENERATION_DEFAULTS[name]
 
 
+def _written_since(day):
+    """The drafts the AI wrote since ``day``. A check the release shipped (``outside_checks.ensure_drafts``) and one upstream published
+    (``cveFeed.upstream_templates``) cost no request."""
+    from cveFeed.models import GeneratedTemplate
+    from cveFeed.upstream_templates import WRITER
+    return GeneratedTemplate.objects.filter(created_at__gte=day, supersedes__isnull=True).exclude(ai_model=BANK_WRITER).exclude(ai_model__startswith=WRITER).count()
+
+
 def _generation_lease(cve):
     """Claim this CVE for one generation attempt, or raise TemplateBudgetExceeded. Every attempt, whatever its outcome, is a
     GeneratedTemplate row, so the rows are the ledger: one attempt per CVE per TEMPLATE_GEN_CVE_DAYS, and at most
@@ -1192,8 +1213,9 @@ def _generation_lease(cve):
 
     from cveFeed.models import GeneratedTemplate
     now = timezone.now()
-    recent = GeneratedTemplate.objects.filter(cve_entry=cve,
-                                              created_at__gte=now - datetime.timedelta(days=generation_limit('TEMPLATE_GEN_CVE_DAYS')))
+    from cveFeed.upstream_templates import WRITER
+    recent = GeneratedTemplate.objects.filter(cve_entry=cve, created_at__gte=now - datetime.timedelta(days=generation_limit('TEMPLATE_GEN_CVE_DAYS'))) \
+        .exclude(ai_model__startswith=WRITER, status=GeneratedTemplate.STATUS_INVALID)  # an upstream file the gates refused is no attempt of the AI
     last = recent.order_by('-created_at').first()
     if last is not None:
         raise TemplateBudgetExceeded(f'an AI check for {cve.cve_id} was already attempted on {last.created_at:%Y-%m-%d} ({last.status})')
@@ -1203,8 +1225,7 @@ def _generation_lease(cve):
     from cveFeed.models import AIJob
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), status__in=AIJob.OPEN).count()
     # a person's or agent's revision (``supersedes`` set) asked the AI to write nothing: it is not part of the generation budget
-    # and a check the release shipped (``outside_checks.ensure_drafts``) cost no request either
-    written = GeneratedTemplate.objects.filter(created_at__gte=now - datetime.timedelta(days=1), supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
+    written = _written_since(now - datetime.timedelta(days=1))
     # a draft sent back once to fix what the safety gate refused (``job_answer``) was a second paid request
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=now - datetime.timedelta(days=1), attempt__gt=1).count()
     from cveFeed import ai_value
@@ -1239,7 +1260,7 @@ def generate_template(cve, project=None, candidate_only=True):
         sentinel_dispatch.nuclei_validate_ready(project, cve=cve)  # raises ScannerUnavailable before the AI is asked for a template nothing could check
         # the reply is a template, whose literal values (a JWT in a header, a Basic credential, a PEM header matcher) must survive: only the
         # prompt is masked
-        job = ai_jobs.enqueue('template_generation', 'template_generation', system=SYSTEM_PROMPT, parts=prompt_parts(cve_info_for(cve)),
+        job = ai_jobs.enqueue('template_generation', 'template_generation', system=SYSTEM_PROMPT, parts=question_parts(cve),
                               options={'redact_reply': False}, context={'cve': cve.pk, 'project': project, 'input_hash': draft_input_hash(cve)},
                               project=project,
                               dedupe=f'template:{cve.pk}', priority=ai_value.of_cve(cve.pk, other=7))
@@ -1278,13 +1299,12 @@ def _repair_room():
     """Whether today's template budget has room for one more request: a draft rejected by the deterministic gate is sent back to the AI once
     (``job_answer``), and that second request counts against ``TEMPLATE_GEN_MAX_PER_DAY`` (``_generation_lease`` counts it). The job being
     answered is still open, so it is counted among the asked ones."""
-    from cveFeed.models import AIJob, GeneratedTemplate
+    from cveFeed.models import AIJob
     now = timezone.now()
     day = now - datetime.timedelta(days=1)
     asked = AIJob.objects.filter(kind='template_generation', created_at__gte=day, status__in=AIJob.OPEN).count()
     repairs = AIJob.objects.filter(kind='template_generation', created_at__gte=day, attempt__gt=1).count()
-    written = GeneratedTemplate.objects.filter(created_at__gte=day, supersedes__isnull=True).exclude(ai_model=BANK_WRITER).count()
-    return written + asked + repairs < generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
+    return _written_since(day) + asked + repairs < generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
 
 
 def gate_problem(text, cve_id):
@@ -1420,6 +1440,14 @@ def job_answer(job, text):
     if cve is None:
         return None
     project = job.context.get('project')
+    declined = _NO_CHECK.match(extract_yaml(text))
+    if declined:  # an honest no costs one request; an invented marker cost three more and ended the same way
+        why = ' '.join(clean_text(declined.group(1), 300).split())
+        GeneratedTemplate.objects.create(cve_entry=cve, yaml='', ai_model=_job_model(job)[:128], input_hash=str(job.context.get('input_hash') or '')[:16],
+                                         status=GeneratedTemplate.STATUS_INVALID, validation_reason=FIXTURE_UNKNOWN_REASON, validated_at=timezone.now(),
+                                         validation_output=f'The AI wrote no check: {why}')
+        activity.log('write_check', f'The AI wrote no check for {cve.cve_id}: {why}', project=project, cve_id=cve.cve_id)
+        return None
     text, cleaned = normalize_draft(extract_yaml(text))
     if cleaned:
         activity.log('write_check', f'The AI-written check for {cve.cve_id} was cleaned before the safety gate: {"; ".join(cleaned)[:200]}',
@@ -1857,7 +1885,12 @@ def draft_input_hash(cve):
     row = getattr(cve, 'detection', None)
     strategy = row.strategy if row is not None and isinstance(row.strategy, dict) else {}
     record = {k: v for k, v in strategy.items() if k not in _HASH_SKIP}
-    blob = json.dumps({'cve': cve_info_for(cve), 'record': record}, sort_keys=True, default=str)
+    data = {'cve': cve_info_for(cve), 'record': record}
+    from cveFeed import check_evidence
+    pack = check_evidence.stored(cve)
+    if pack is not None and pack.digest:  # only then, so the hash of a CVE nothing was collected for stays what it was
+        data['evidence'] = pack.digest
+    blob = json.dumps(data, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 

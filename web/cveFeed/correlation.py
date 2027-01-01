@@ -2550,7 +2550,7 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
     if held:
         held_ids = {id(r) for r in held}
         unique = {k: r for k, r in unique.items() if id(r) not in held_ids}
-        kev_freshness.request_reread({r["subdomain_id"] for r in held})
+        kev_freshness.request_reread({r["subdomain_id"] for r in held}, {r["cve_entry_id"] for r in held})
         logger.info('held %d new KEV match(es) on %d host(s) until their version is read again', len(held),
                     len({r["subdomain_id"] for r in held}))
     from cveFeed import threat
