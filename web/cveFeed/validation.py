@@ -447,7 +447,7 @@ def approved_template(path, cve_id=None):
     (``templategen.INSTALLED_PREFIX``) is judged from the template index (``installed_approval``); its text is not on this server (a Sentinel reads it
     from its own image), so an approved one returns '' with no problem.
     """
-    from cveFeed import templategen
+    from cveFeed import templategen, upstream_templates
     from cveFeed.models import GeneratedTemplate
     relative = templategen.installed_relative(path)
     if relative is not None:
@@ -471,9 +471,9 @@ def approved_template(path, cve_id=None):
     row = rows.select_related('cve_entry').first()
     if row is None or row.yaml != text:
         return '', 'template not validated: not an unchanged valid generated template with a reviewed positive fixture'
-    held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id)
+    held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row)
     if held:
-        return '', f'template not validated: {held}'
+        return '', held if held.startswith('template not validated: ') else f'template not validated: {held}'
     ok, why = templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)
     problem = '' if ok else f'template not validated: {why}'
     return ('', problem) if problem else (text, '')

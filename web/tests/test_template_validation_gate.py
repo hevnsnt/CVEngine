@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from cveFeed import setup_questions, templatevalidate
-from cveFeed.models import AIJob, CVEEntry, GeneratedTemplate, ReviewerSettings, SetupAnswer
+from cveFeed.models import AIJob, CVEEntry, CVEEvidence, GeneratedTemplate, ReviewerSettings, SetupAnswer
 from tests.test_setup_questions import API, Base, post
 
 YAML = 'id: x\ninfo: {name: x, severity: low}\n'
@@ -18,6 +18,7 @@ class Gate(Base):
         cache.clear()
         self.connect_ai()
         self.cve = CVEEntry.objects.create(cve_id='CVE-2099-5101', cvss=7.0, published_at=timezone.now(), affected=[])
+        CVEEvidence.objects.create(cve_entry=self.cve)  # what is published of it was looked for, and there is nothing
         self.draft = GeneratedTemplate.objects.create(cve_entry=self.cve, template_id='x', yaml=YAML, status='draft', validation_stage='fixture',
                                                       validation_started_at=timezone.now())
 
@@ -138,3 +139,19 @@ class ReaskLine(Gate):
         facts = ' '.join(self.question('ai_validation')['facts'])
         self.assertIn('AI-written checks', facts)
         self.assertIn('two AI calls', facts)
+        self.assertIn('never more than 30 calls a day', facts)
+        GeneratedTemplate.objects.all().delete()
+        self.assertNotIn('Drafts that already wait', ' '.join(self.question('ai_validation')['facts']))
+        cve = CVEEntry.objects.create(cve_id='CVE-2099-5102', cvss=7.0, published_at=timezone.now(), affected=[])
+        for n in range(3):
+            GeneratedTemplate.objects.create(cve_entry=cve, template_id=f'w{n}', yaml=YAML, status='draft')
+        self.assertIn('Drafts that already wait: 3', ' '.join(self.question('ai_validation')['facts']))
+
+    def test_every_text_about_the_switch_says_it_is_on(self):
+        from pathlib import Path
+
+        from cveFeed import ai_disclosure
+        entry = next(e for e in ai_disclosure.JOBS if e['id'] == 'template_validation')
+        self.assertTrue(entry['switch'].startswith('On by default'))
+        row = next(line for line in (Path(__file__).resolve().parents[2] / 'docs/AI-DATA.md').read_text().splitlines() if '(`template_validation`)' in line)
+        self.assertNotIn('off', row.split('|')[2])

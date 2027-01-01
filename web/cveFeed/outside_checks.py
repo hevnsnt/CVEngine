@@ -80,15 +80,16 @@ def owner_hold(text='', relative='', cve_id=''):
     header = '' if owner_allows() else f'it sends the PAN-OS header that switches the sign-in check off, and {OWNER_TEXT}'
     if relative:
         return (relative in OWNER_HELD and header) or held_templates.held(relative)
-    if owner_allows():
-        return ''
-    if OWNER_HEADER in (text or '').lower():
+    if OWNER_HEADER in (text or '').lower() and header:
         return header
     row = templates().get(str(cve_id or '').upper())
-    if row and row.get('owner_decision') and (text or '') == row['yaml']:
+    if row and row.get('owner_decision') and (text or '') == row['yaml'] and not owner_allows():
         return f'it reads a file of the device through the flaw itself, and {OWNER_TEXT}'
-    change = held_templates.change_of(text)
-    return f'{change}, and {OWNER_TEXT}' if change else ''
+    known = held_templates.known_change(text)
+    if known:
+        return '' if owner_allows() else f'{known}, and {OWNER_TEXT}'
+    change = '' if unjudged_allowed() else held_templates.change_of(text)  # nobody judged what it does: one flag is not enough, as for an installed template
+    return f'{change}, and {UNJUDGED_TEXT}' if change else ''
 
 
 @lru_cache(maxsize=1)

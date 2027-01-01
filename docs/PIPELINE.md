@@ -878,12 +878,16 @@ CVE matches appear under **CVE matches** and in **Findings** with a remediation 
 
 The Sentinels run the templates of one pinned nuclei release, and a template for a newly exploited CVE is often published days before the next one. Every three hours `sync_upstream_templates` (`cveFeed/upstream_templates.py`) reads upstream's list of CVE templates (one conditional request) and keeps what the installed index lacks (`UpstreamTemplate`). The file itself is downloaded only for a CVE that is known exploited or matched on a host here, at a full commit, with its sha256.
 
+- **Signed by upstream.** A file counts only with a valid `digest-v2` signature of upstream's current key, the one nuclei v3.12.0 carries. Upstream retired its older key on January 1, 2027, so a file with only the old line is refused until upstream signs it again. The text of an unsigned file is not kept and not shown to an AI. When upstream changes its key, no file passes until cvENGINE ships the new one.
 - **Judged by rules.** Each file goes through the gate of an AI-written check (`templategen.gate_problem`). A `flow`, a POST, a payload, a script or a step to another host is refused, and the reason is kept. So is every file that sends more than a plain page, until a person or a fixed reading has judged its exact text ([the rule](AI-REVIEWER.md#what-a-check-nobody-judged-may-send)).
 - **A file that passes** becomes a draft: upstream's check without the signature line and with the id in lower case, nothing else changed. It takes [the whole road of a written check](AI-REVIEWER.md#ai-written-templates-validated-by-the-system-never-by-a-person), so it runs on a host only when **Validate AI-written checks automatically** is on and every gate passed. Its exact text then goes to the Sentinel bound by sha256 (contract 4 and later), which applies the same rules again. No scanner release is needed.
-- **A file the gate refuses never runs.** Its text is one of the facts the AI writes a read-only check from.
-- When the pinned release catches up, the row goes and the installed template takes over.
+- **A file the gate refuses never runs.** Its text, when it is signed, is one of the facts the AI writes a read-only check from.
+- **One draft a CVE.** At most three files of one CVE are judged, and one of them at a time is a draft.
+- **Read again once a day.** When upstream changes or withdraws a file, the draft or the check made from it is retired, and a changed file starts at the first gate.
+- **A hold on the file holds the copy.** The draft keeps the path and the sha256 of the original file. What was judged of that file, or of the template a later release installs, is asked at every run.
+- When the pinned release catches up, the copy is retired and the installed template takes over.
 
-Measured on January 1, 2027, against release v10.5.4: upstream had 141 CVE templates more, 21 of them for known exploited CVEs; the gate passes 8, 1 of them for a known exploited CVE (CVE-2026-136858). Most refusals (88) are for `flow`. Nine more files wait for a judgment of their text: four carry a query or an encoded path, three follow a redirect, and two ask for a page whose name is an action. `manage.py cve_decisions` prints the counts of a server.
+Measured on January 1, 2027, against release v10.5.4: upstream had 141 CVE templates more, 21 of them for known exploited CVEs; 134 carry a valid signature, and the gate passes 8, 1 of them for a known exploited CVE (CVE-2026-136858). Most refusals (88) are for `flow`. Nine more files wait for a judgment of their text: four carry a query or an encoded path, three follow a redirect, and two ask for a page whose name is an action. `manage.py cve_decisions` prints the counts of a server.
 
 ## Detection strategies
 

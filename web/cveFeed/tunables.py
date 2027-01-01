@@ -115,6 +115,10 @@ TUNABLES = [
             'Most Nuclei templates the AI may draft in the last 24 hours (a rolling window, not a calendar day) across all projects. Every attempt counts, '
             'whatever its outcome.',
             'ai_spend', 'CVENGINE_TEMPLATE_GEN_MAX_PER_DAY', 10, 1, 200, 'drafts', caution='cap', window='rolling_day', auto_tunable=False),
+    Tunable('template_validation_max_per_day', 'AI questions per day for checking drafts',
+            'Most questions the AI is asked in the last 24 hours (a rolling window, not a calendar day) to validate drafts of checks, across all projects. A draft takes '
+            'two, and up to four when one is repeated. Drafts over the limit wait for the next day, known exploited CVEs first, and do not expire meanwhile.',
+            'ai_spend', 'CVENGINE_TEMPLATE_VALIDATION_MAX_PER_DAY', 30, 1, 1000, 'questions', caution='cap', window='rolling_day', auto_tunable=False),
     Tunable('autotune_ai_max_per_day', 'Auto-tuning AI advice per day',
             'Most questions the auto-tuner asks the AI advisor in a day (counted from UTC midnight). Each question is one small call with numbers only. '
             'Over the cap the deterministic controller keeps tuning on its own; with no AI provider it always does.',
@@ -522,10 +526,11 @@ def reset_group(user, group_id):
 def usage_today():
     """{key: number used so far} for the caps that have a counter already: triage questions asked since UTC midnight, validation checks reserved
     today, template drafts in the last 24 hours. A counter that cannot be read is left out, never guessed."""
-    from cveFeed import nuclei_templates, triage, validation
+    from cveFeed import nuclei_templates, templatevalidate, triage, validation
     out = {}
     from cveFeed import autotune
     for key, read in (('triage_max_per_day', triage.asked_today), ('validate_max_per_day', validation.ran_today), ('template_gen_max_per_day', _drafts_last_day),
+                      ('template_validation_max_per_day', templatevalidate.asked_today),
                       ('autotune_ai_max_per_day', autotune.advisor_calls_today), ('nuclei_ai_max_per_day', nuclei_templates.ai_calls_today)):
         try:
             out[key] = int(read())

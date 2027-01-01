@@ -694,6 +694,8 @@ handed out. In a pass by tag or severity (light, targeted, weekly, signed in) th
   names each path to leave out by its SHA-256, so a newer release on the Sentinel that moves a template to another path does not run it.
 * An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
   full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
+* A shared scanner that says `read_only_templates` runs the read-only set whatever it is told. The server treats it like an older one, so nothing is read from its
+  silence about the other templates.
 
 Web templates each pass selects in nuclei-templates v10.5.4 with the settings as shipped, and the known exploited CVEs (CISA's list of 2026-12-30) they are for:
 

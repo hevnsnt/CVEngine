@@ -523,6 +523,10 @@ class GeneratedTemplate(models.Model):
     # whether a hit of this text is known to show the flaw (cveFeed.templategen.written_evidence): worked out whenever the row is saved. NULL: not worked
     # out yet (a row from before the column), which reads as not known
     shows_flaw = models.BooleanField(null=True, blank=True)
+    # a draft made from a file upstream published (cveFeed.upstream_templates): its path and the sha256 of the original file, so what is judged of that file, or
+    # of the template a later release installs, holds for this copy at every run
+    upstream_path = models.CharField(max_length=300, blank=True, db_default='', default='')
+    upstream_sha256 = models.CharField(max_length=64, blank=True, db_default='', default='')
 
     class Meta:
         ordering = ["-created_at"]

@@ -273,6 +273,22 @@ def for_cve(cve_id):
     return next((why for why in (outside_checks.owner_hold(relative=path) for path in paths) if why), '')
 
 
+def held_file(path, sha256):
+    """Why a file of upstream's that the installed release does not have may not run, by what was judged of it: its path, or the sha256 of the file, is on a
+    list of templates that change something or sign in. ``''`` when nothing was judged."""
+    for listed, login in ((judgments(), False), (logins(), True)):
+        row = listed.get(path) or next((r for r in listed.values() if r['sha256'] == sha256), None)
+        if row is None or (not login and row['verdict'] == SAFE):
+            continue
+        if row['sha256'] != sha256:  # another text than the one that was judged
+            return '' if outside_checks.unjudged_allowed() else f'{UNJUDGED_WHY}, and {outside_checks.UNJUDGED_TEXT}'
+        if login and not logins_allowed():
+            return f"{row['why']}, and {LOGIN_TEXT}"
+        if not login and not outside_checks.owner_allows():
+            return f"{row['why']}, and {outside_checks.OWNER_TEXT}"
+    return ''
+
+
 def installed_as(text):
     """The path of the installed template whose text is exactly ``text``, or ''."""
     from cvengine_scanner import template_index
@@ -348,17 +364,30 @@ def _action(address):
     return next((w for w in _words(query) if _acts(w) or w in _IN_QUERY), '') or next((w for w in last if _acts(w)), '')
 
 
-def change_of(text):
-    """What a check somebody wrote (never an installed one: ``installed_as``) may change on a host, or ''."""
+def _forms(text):
+    """``(addresses, the whole text in its plain form, the addresses in theirs)``: as they are sent, with YAML escapes read, variables and values put in and
+    ``/x/../`` resolved, and the whole text for what a header or a body holds."""
+    addresses, whole = _addresses(text)
+    return addresses, _plain(whole), _plain('\n'.join(addresses))
+
+
+def known_change(text):
+    """What a check somebody wrote changes on a host because it sends the request of a template that was judged to, or ''."""
     if not text:
         return ''
-    addresses, whole = _addresses(text)
-    plain, sent = _plain(whole), _plain('\n'.join(addresses))
-    # the addresses as they are sent (YAML escapes read, variables and values put in, ``/x/../`` resolved), and the whole text for what a header or a body holds
+    _addresses_sent, plain, sent = _forms(text)
     rows = ((part if isinstance(part, tuple) else (part,), path) for part, path in _REQUESTS)
-    found = next((judgments()[path]['why'] for parts, path in rows if any(all(part in form for part in parts) for form in (sent, plain))), '')
+    return next((judgments()[path]['why'] for parts, path in rows if any(all(part in form for part in parts) for form in (sent, plain))), '')
+
+
+def change_of(text):
+    """What a check somebody wrote (never an installed one: ``installed_as``) may change on a host, or ''. All but ``known_change`` was judged by nobody."""
+    if not text:
+        return ''
+    found = known_change(text)
     if found:
         return found
+    addresses, plain, sent = _forms(text)
     if _WRITES_FILE.search(sent):
         return 'its address holds a command that can write a file on the host'
     if _OVERRIDE.search(plain):

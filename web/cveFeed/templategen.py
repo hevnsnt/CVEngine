@@ -65,9 +65,9 @@ def sentinel_rules():
 
 
 # ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
-ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: a path of at most {request_rule.MAX_PATH} characters out of letters, digits, dot, underscore, tilde, dash and slash. "
-            "No query, no encoded character, no placeholder but {{BaseURL}}, no .. and no hidden file; no header of its own but Accept with media types; no redirect is followed, so "
-            "name the final page. No word of the path may name an action, a secret or a copy of data (delete, reset, setup, install, export, backup and the like). ")
+ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: at most {request_rule.MAX_PATH} characters of letters, digits and . _ ~ - /, with no query, encoding, .. or placeholder "
+            "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path may name an action, a secret or a copy of data "
+            "(delete, reset, setup, install, export, backup and the like). ")
 
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "
@@ -1186,7 +1186,7 @@ class TemplateBudgetExceeded(Exception):
     """No AI template is written now: the CVE had an attempt recently, or the daily budget is spent."""
 
 
-GENERATION_DEFAULTS = {'TEMPLATE_GEN_MAX_PER_DAY': 10, 'TEMPLATE_GEN_CVE_DAYS': 7}
+GENERATION_DEFAULTS = {'TEMPLATE_GEN_MAX_PER_DAY': 10, 'TEMPLATE_GEN_CVE_DAYS': 7, 'TEMPLATE_VALIDATION_MAX_PER_DAY': 30}
 
 
 def generation_limit(name):

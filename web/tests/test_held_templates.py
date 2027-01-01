@@ -13,7 +13,7 @@ from django.contrib.auth.models import User
 from django.test import SimpleTestCase
 from django.utils import timezone
 
-from agentapi import ai_checks, sentinel_broker
+from agentapi import ai_checks, sentinel_broker, sentinel_settings
 from agentapi import sentinel_dispatch as dispatch
 from agentapi.auth import create_token
 from agentapi.models import Agent, SentinelTask
@@ -535,3 +535,12 @@ class SentinelAgeTests(Base):
         self.sentinel('old', 15)
         self.sentinel('new', 16)
         self.assertEqual(sentinel_broker.reviewed_missing(), ['old'])
+
+    def test_a_scanner_that_runs_read_only_templates_only_is_never_sent_the_judged_set(self):
+        shared = self.sentinel('shared', 16)
+        Agent.objects.filter(pk=shared.pk).update(info={**shared.info, 'features': ['credential_filter', sentinel_broker.READS_ONLY_FEATURE]})
+        self.assertIn(sentinel_broker.READS_ONLY_FEATURE, sentinel_settings.FEATURES)
+        self.assertFalse(sentinel_broker.runs_reviewed_sets(Agent.objects.get(pk=shared.pk)))
+        self.assertFalse(dispatch._knows_reviewed(self.project, 'nuclei_deep'))
+        self.assertEqual(sentinel_broker.reviewed_missing(), [])  # it is not too old: an update changes nothing
+        self.assertEqual(sentinel_broker.reviewed_note(Agent.objects.get(pk=shared.pk)), sentinel_broker.READS_ONLY_NOTE)

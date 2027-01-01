@@ -124,7 +124,10 @@ class RoadTests(Base):
                 row, draft = self.upstream(case, self.entry(case))
                 self.assertEqual((row.verdict, draft), (UpstreamTemplate.REFUSED, None))
                 self.assertTrue(row.reason)
-                self.assertEqual(CVEEvidence.objects.get(cve_entry__cve_id=case['cve']).sources[0]['source'], 'upstream check')
+                unsigned = b'# digest-v2: ' not in upstream_text(case)  # only the key upstream retired signed it: nobody vouches for the text
+                self.assertEqual(unsigned, case['cve'] == 'CVE-2026-125615')
+                sources = [s['source'] for s in CVEEvidence.objects.get(cve_entry__cve_id=case['cve']).sources]
+                self.assertEqual('upstream check' in sources, not unsigned)
 
 
 class NewFactTests(Base):
@@ -148,12 +151,12 @@ class NewFactTests(Base):
         self.assertEqual(self.repair(ScannerUnavailable('nuclei_validate', 'none')), {'returned': 0, 'asked': 0})
         self.assertEqual(self.repair(), {'returned': 1, 'asked': 0})
         row.refresh_from_db()
-        self.assertEqual((row.status, row.validation_reason), ('draft', 'back in validation: a Sentinel can test it now'))
+        self.assertEqual((row.status, row.validation_reason), ('draft', 'back in validation: a Sentinel and the AI can test it now'))
         self.assertFalse(AIJob.objects.exists())
 
     def test_a_draft_that_expired_for_another_reason_stays_closed(self):
         self.draft()
-        GeneratedTemplate.objects.update(status='expired', validation_reason='expired, not validated: still pending after 7 days (the AI provider is not turned on)')
+        GeneratedTemplate.objects.update(status='expired', validation_reason='expired, not validated: still pending after 7 days (trying again later: the AI answer could not be read)')
         self.assertEqual(self.repair(), {'returned': 0, 'asked': 0})
 
     def test_a_check_without_facts_is_written_again_only_when_something_new_is_published(self):
