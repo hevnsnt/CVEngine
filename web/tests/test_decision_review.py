@@ -228,3 +228,20 @@ class AFindingOpensAndClosesTests(ReviewBase):
         with CaptureQueriesContext(connection) as seen:
             self.assertEqual(decision_marks.moved(timezone.now()), 10000)
         self.assertLessEqual(len(seen), costs[0] + 4)
+
+
+class APatchedBuildOnOnePortTests(ReviewBase):
+    """M3: a build the distribution lists as fixed speaks for its own port."""
+
+    def test_a_hit_on_another_port(self):
+        cve = self.new(9840)
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.1')
+        self.match(sub, cve=cve, ip='192.0.2.1', evidence={'ip': '192.0.2.1', 'port': 443, 'distro': {'distro': 'ubuntu', 'release': '22.04'}}, distro_status='patched',
+                   distro_fixed_version='1.18.0-6ubuntu14.4')
+        sub.ip_addresses.first().ports.add(Port.objects.create(number=8443, service_name='https', state='open', protocol='tcp'))
+        found = self.report(sub, cve)
+        self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.NOT_AFFECTED)  # on the port of that build
+        Vulnerability.objects.filter(pk=found.pk).update(http_url='https://www.example.com:8443/', port=8443)
+        out = cd.evaluate(cve, self.project.pk)
+        self.assertEqual((out['outcome'], out['affected'], out['not_affected']), (cd.AFFECTED, 1, 0))
+        self.assertIn('on port 8443', out['summary'])

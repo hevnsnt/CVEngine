@@ -1365,6 +1365,11 @@ def _with_findings(cve, host, have, findings):
     from cveFeed import named_findings
     from cveFeed.correlation import clean_affected, product_name
     shown = [f for f in findings if f['shown']]
+    if have is not None and have['state'] == RULED_OUT and have.get('ported') and not shown:
+        # the distribution lists its build of one service as fixed: that says nothing about the service on another port
+        elsewhere = [f for f in findings if not f['port'] or str(f['port']) != str(have.get('on_port') or '')]
+        have = {**have, 'ported': not elsewhere}
+        findings = elsewhere or findings
     by, said = named_findings.words(shown or findings)
     if have is not None and have['state'] == PROVEN:
         return have
@@ -1425,7 +1430,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
                     'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
                     'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or '',
-                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched',
+                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched', 'on_port': matched_port(match),
                     'replaced': bool(fixed_since(match))}
         if decision['replaced'] and decision['state'] != PROVEN:
             decision['in_range'] = None
@@ -1475,7 +1480,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))
     due = since + DECIDE_WITHIN[kind]
-    rows = [{'host': name, **{k: v for k, v in decision.items() if k not in ('ported', 'replaced')}} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
+    rows = [{'host': name, **{k: v for k, v in decision.items() if k not in ('ported', 'replaced', 'on_port')}} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
     counts = {state: sum(r['state'] == state for r in rows) for state in LABELS}
     waiting = [r for r in rows if r['state'] == NEEDS_FACT and (r['check'] or {}).get('by') == 'cvengine']
     return {'cve_id': cve.cve_id, 'urgency': kind, 'published': _iso(cve.published_at), 'arrived': _iso(cve.created_at), 'kev_listed': _iso(listed),
