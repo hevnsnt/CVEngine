@@ -454,7 +454,7 @@ def prefer_defer_seconds():
 def _stage_window(defer, kind, setting):
     """``defer`` seconds, held to what a stage can afford for ``kind``: all of it for ``openvas`` (no stage waits on it: it sits in the queue until a
     Sentinel takes it), and for every other kind at most the claim window a dispatching stage waits for a Sentinel to take its task
-    (``sentinel_dispatch._claim_timeout()``) less two seconds. Holding a task back can only reorder who takes it, never cost the stage its Sentinel: were
+    (``sentinel_dispatch._claim_reserve()``) less two seconds. Holding a task back can only reorder who takes it, never cost the stage its Sentinel: were
     the hold longer than the stage waits, the stage would give up (and run the work here, or leave the targets due) before the other Sentinels were
     allowed to take it. Unless ``setting`` (the variable ``defer`` comes from) was saved it is ``STAGE_HOLD`` at most, however long the stage waits: the
     Sentinel a task is held for may have a free slot on paper and not ask for it (its node is full, or it waits for an address or for memory). With a
@@ -463,7 +463,7 @@ def _stage_window(defer, kind, setting):
         return defer
     import os
     from agentapi import sentinel_dispatch
-    window = max(0, sentinel_dispatch._claim_timeout() - 2)
+    window = max(0, sentinel_dispatch._claim_reserve() - 2)
     return min(defer, window if os.environ.get(setting, '').strip() else min(window, STAGE_HOLD))
 
 
@@ -502,7 +502,7 @@ def builtin_fallback_seconds():
 def builtin_fallback_for(kind):
     """The seconds a queued task of ``kind`` is held back from the built-in scanner for the external Sentinels: ``builtin_fallback_seconds()``, held to what the stage can
     afford. A dispatching stage waits for its task up to its queue budget (``sentinel_dispatch._queue_timeout``) and the built-in scanner must still have one claim
-    window (``_claim_timeout``) after the hold to take it, so the hold is at most the budget less that window: the last resort never loses the task to the stage giving up
+    window (``_claim_reserve``) after the hold to take it, so the hold is at most the budget less that window: the last resort never loses the task to the stage giving up
     first, and the hold never delays a task past its stage budget. ``openvas`` has no stage waiting (a later sweep tick polls it): it keeps the whole grace, held below
     the queue's own expiry."""
     grace = builtin_fallback_seconds()
@@ -511,7 +511,7 @@ def builtin_fallback_for(kind):
     from agentapi import sentinel_dispatch
     if kind == 'openvas':
         return min(grace, max(0, int(OPENVAS_QUEUE_TTL.total_seconds()) - 60))
-    return min(grace, max(0, sentinel_dispatch._queue_timeout(kind) - sentinel_dispatch._claim_timeout() - 2))
+    return min(grace, max(0, sentinel_dispatch._queue_timeout(kind) - sentinel_dispatch._claim_reserve() - 2))
 
 
 def effective_capabilities(agent, withheld=None, policy=None):

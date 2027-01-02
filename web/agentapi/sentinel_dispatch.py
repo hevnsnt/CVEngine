@@ -3,7 +3,7 @@ never runs on this server, ``NEVER_LOCAL``; ``CVENGINE_LOCAL_FALLBACK`` is ignor
 it, the stage waits (``resources.ScannerUnavailable``) and its targets stay due.
 
 For each stage the pipeline asks here: is there a live, eligible Sentinel for this project with free capacity and the right capability? If so a
-``SentinelTask`` is created and this module waits for it to finish, under three budgets: a short claim timeout (``_claim_timeout``) for any Sentinel to
+``SentinelTask`` is created and this module waits for it to finish, under three budgets: a claim timeout (``_claim_timeout``) for any Sentinel to
 pick the task up, a queue budget (``_queue_timeout``) while every live, eligible Sentinel is at its concurrency limit (a busy Sentinel is not a missing
 one), and, once one has claimed it, the much longer completion timeout (``_dispatch_timeout``) counted from the claim. On success its typed, clipped
 result is parsed into the shape the persistence functions read (``cveFeed.port_inventory.persist_inventory``, ``cveFeed.port_stage.persist_open_ports``,
@@ -53,6 +53,9 @@ PER_TARGET_SECONDS = {'nmap': 90, 'naabu': 150, 'nuclei_light': 20, 'nuclei_targ
 CEILING_CAP = {'nmap': 3600 + 300, 'naabu': 3600 + 120}
 NAABU_CHUNK = 8  # a full-port scan of one address takes about 70 s at the default rate: 8 addresses fit well inside the Sentinel's limit (at most flags.hosts_per_task), 64 never could
 DEFAULT_QUEUE_SECONDS = 300  # how long a stage waits for a free Sentinel slot when every live, eligible Sentinel is at its limit
+DEFAULT_CLAIM_SECONDS = 120  # how long a stage waits for a Sentinel with a free slot to claim its task (CVENGINE_SENTINEL_CLAIM_TIMEOUT)
+HOSTED_CLAIM_SECONDS = 30  # what the hosted setup wrote into that setting (``_saved_claim_timeout``)
+CLAIM_RESERVE = 8  # seconds of a stage's wait kept for the Sentinels a task was held back from (``_claim_reserve``)
 REAP_EVERY = 10  # seconds between checks for a Sentinel whose lease ran out while a stage waits
 
 
@@ -199,19 +202,30 @@ def _run_lease_seconds():
     return sentinel_broker.RUN_LEASE.total_seconds()
 
 
-def _claim_timeout():
-    """CVENGINE_SENTINEL_CLAIM_TIMEOUT: seconds a stage waits for *any* Sentinel to even claim a dispatched task before
-    giving up on it (the targets stay due), separate from (and much shorter than) the full completion
-    timeout above. A Sentinel that polls ``next_task`` at all almost always claims new work within its own poll
-    interval, so a task that is still ``queued`` after this short window is one no eligible Sentinel is going to pick
-    up right now (it went offline, hit its concurrency cap, or was never really eligible) - there is no reason to make
-    every scan stage eat the full completion timeout just to find that out. Once a Sentinel has claimed the task, this
-    no longer applies: the work has already left this process, so the stage keeps waiting up to the completion timeout
-    regardless of how long the Sentinel takes to run it. Default 8s."""
+def _saved_claim_timeout():
+    """The seconds an owner saved as CVENGINE_SENTINEL_CLAIM_TIMEOUT, or None. ``HOSTED_CLAIM_SECONDS`` on a hosted server (``CVENGINE_HOSTED``) is nobody's
+    choice: the Compose file of the hosted setup writes that number over whatever ``.env`` says. Any other number counts there too."""
     try:
-        return max(1, int(os.environ.get('CVENGINE_SENTINEL_CLAIM_TIMEOUT', '8')))
+        seconds = max(1, int(os.environ.get('CVENGINE_SENTINEL_CLAIM_TIMEOUT', '')))
     except ValueError:
-        return 8
+        return None
+    hosted = os.environ.get('CVENGINE_HOSTED', '').strip().lower() not in ('', '0', 'false', 'no', 'off')
+    return None if hosted and seconds == HOSTED_CLAIM_SECONDS else seconds
+
+
+def _claim_timeout():
+    """Seconds a stage waits for *any* Sentinel to claim a dispatched task before giving up on it (the targets stay due), separate from the completion
+    timeout above, which counts from the claim: CVENGINE_SENTINEL_CLAIM_TIMEOUT, default 120. Most tasks are claimed within seconds. The rest wait for a
+    Sentinel that has a free slot on paper and does not ask for the kind for a while: its node is full, it holds tasks back until their address is free
+    (up to 90 seconds), or the kind does not fit in its memory now. At 8 and at 30 seconds such tasks were given up by the thousand. With no live Sentinel
+    nothing waits at all, and when the last one goes away the wait ends at the next look (``REAP_EVERY``)."""
+    return _saved_claim_timeout() or DEFAULT_CLAIM_SECONDS
+
+
+def _claim_reserve():
+    """The seconds the two rules on who may take a task first leave for the others (``sentinel_broker._stage_window`` and ``builtin_fallback_for``): the
+    window an owner saved, else ``CLAIM_RESERVE``, so that the longer default window neither stretches a hold nor shortens the built-in scanner's."""
+    return _saved_claim_timeout() or CLAIM_RESERVE
 
 
 def any_scanner_for(project, kind, internal=False):

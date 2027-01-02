@@ -154,7 +154,7 @@ When you add an external Sentinel, the built-in scanner steps back for the work 
 
 ## When no Sentinel is live
 
-Before a stage hands work over, it asks for a live, eligible Sentinel with the right capability. With none, the stage waits: it records nothing, is not marked failed, and its targets stay due until a scanner is back (a strip on every page says so). With one, the work is queued and the stage waits: 8 seconds for a Sentinel with a free slot to claim it, 5 minutes for a slot when every Sentinel is at its limit, then a per-kind ceiling for the run itself (counted from the claim). On a timeout or failure the targets stay due and are tried again; nothing runs on the server.
+Before a stage hands work over, it asks for a live, eligible Sentinel with the right capability. With none, the stage waits: it records nothing, is not marked failed, and its targets stay due until a scanner is back (a strip on every page says so). With one, the work is queued and the stage waits: 2 minutes for a Sentinel with a free slot to claim it, 5 minutes for a slot when every Sentinel is at its limit, then a per-kind ceiling for the run itself (counted from the claim). On a timeout or failure the targets stay due and are tried again; nothing runs on the server.
 
 Targets inside an internal network need a Sentinel that holds `network:internal`; OpenVAS needs one that declares `openvas`. Each dispatch shows as a line in the AI activity feed. Timings are in [CONFIGURATION.md](CONFIGURATION.md).
 
