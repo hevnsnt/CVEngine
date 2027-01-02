@@ -667,35 +667,45 @@ def against(version, fixed):
 
 
 def fixed_since(match):
-    """The version of the same product that was read on the port of an OpenVAS result after that result, when it is not below the release the result names as
-    fixed: ``{product, version, port, at, fixed}``, or None. The result says nothing about the host as it is now then. A later reading without a version, one of
-    another port or product, one whose date is not known, and a build of a distribution (its version says nothing of its patches) leave the result as it is, and
-    so does one address of several where the port was not read."""
+    """The later reading that replaces an OpenVAS result (``_read_fixed``), or None."""
+    ev = match.evidence if isinstance(match.evidence, dict) else {}
+    if match.source != 'openvas' or not match.subdomain_id:
+        return None
+    return _read_fixed(match.subdomain, match.template_address or str(ev.get('ip') or ''), str(ev.get('port') or ''), product_of(match), str(ev.get('fixed_version') or '')[:100],
+                       ev.get('tested_at') or match.template_tested_at or match.updated_at)
+
+
+def _read_fixed(sub, address, where, own, fixed, then):
+    """The version of the product ``own`` that was read on the port ``where`` ("443/tcp") of ``sub`` after ``then``, when it is not below the release a result names as
+    ``fixed``: ``{product, version, port, at, fixed}``, or None. The result says nothing about the host as it is now then. It counts for the address that was tested
+    (``address``) only, and when nobody wrote that down, every address of the host needs such a reading. A later reading without a version, one of another port or
+    product, one whose date is not known, and a build of a distribution (its version says nothing of its patches) leave the result as it is."""
     from django.utils.dateparse import parse_datetime
 
-    from cveFeed import port_inventory, service_records, version_spans
-    from cveFeed.correlation import _norm, parse_version, port_distro, split_port_product
+    from cveFeed import port_inventory, version_spans
+    from cveFeed.correlation import parse_version, port_distro, same_product, split_port_product
     from cveFeed.match_explain import family_of
-    from cveFeed.source_versions import _names_port
-    ev = match.evidence if isinstance(match.evidence, dict) else {}
-    fixed, number = str(ev.get('fixed_version') or '')[:100], matched_port(match)
-    if match.source != 'openvas' or not fixed or not number or not match.subdomain_id:
+    number, _slash, protocol = where.partition('/')
+    then = parse_datetime(then) if isinstance(then, str) else then
+    if not fixed or not number.isdigit() or not then or sub is None:
         return None
-    then, own, newest = parse_datetime(str(ev.get('tested_at') or '')) or match.template_tested_at or match.updated_at, product_of(match), None
-    protocols = ('udp',) if str(ev.get('port') or '').endswith('/udp') else ('', 'tcp')
-    for port in (p for ip in match.subdomain.ip_addresses.all() for p in ip.ports.all() if p.number == number and p.state == 'open' and p.protocol in protocols):
-        extra = port.extra if isinstance(port.extra, dict) else {}
-        omitted = extra.get(port_inventory.OMITTED_KEY)  # the newest answer stated no version: the one kept was read before it
-        stamp = omitted.get('read_at') if isinstance(omitted, dict) else (extra.get('text_at') or {}).get('product')
-        at = parse_datetime(str(stamp or ''))  # when the product line was read, not when the port was last seen open
-        name, version, _rest = split_port_product(port.product or '', port.version or '')
-        same = service_records.identify(name)[0] == service_records.identify(own)[0] or _names_port(own, _norm(name))
-        if not at or not then or at <= then or not name or not same or parse_version(version, strict=True) is None or version_spans.parse(version):
-            return None
-        order = against(version, fixed)
-        if order is None or order < 0 or port_distro(port).get('distro') or family_of(version):
-            return None
-        newest = {'product': name, 'version': version, 'port': str(ev.get('port')), 'at': at, 'fixed': fixed}
+    protocols, newest = ('udp',) if protocol == 'udp' else ('', 'tcp'), None
+    for ip in (ip for ip in sub.ip_addresses.all() if not address or ip.address == address):
+        rows = [p for p in ip.ports.all() if p.number == int(number) and p.state == 'open' and p.protocol in protocols]
+        if not rows:
+            return None  # nobody read the port there again
+        for port in rows:
+            extra = port.extra if isinstance(port.extra, dict) else {}
+            omitted = extra.get(port_inventory.OMITTED_KEY)  # the newest answer stated no version: the one kept was read before it
+            stamp = omitted.get('read_at') if isinstance(omitted, dict) else (extra.get('text_at') or {}).get('product')
+            at = parse_datetime(str(stamp or ''))  # when the product line was read, not when the port was last seen open
+            name, version, _rest = split_port_product(port.product or '', port.version or '')
+            if not at or at <= then or not same_product(name, own) or parse_version(version, strict=True) is None or version_spans.parse(version):
+                return None
+            order = against(version, fixed)
+            if order is None or order < 0 or port_distro(port).get('distro') or family_of(version):
+                return None
+            newest = {'product': name, 'version': version, 'port': where, 'at': at, 'fixed': fixed}
     return newest
 
 
