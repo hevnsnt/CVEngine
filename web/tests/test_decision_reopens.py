@@ -1,11 +1,13 @@
 """A match that is stored or changes makes the decision of its CVE due, whatever the decision says and however old it is (``cve_decision.matches_changed``)."""
 from datetime import timedelta
+from unittest import mock
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from cveFeed import correlation
 from cveFeed import cve_decision as cd
-from cveFeed.models import CVEDecision, CVEEntry, CVEMatch
+from cveFeed.models import CVEDecision, CVEDecisionRead, CVEEntry, CVEMatch
 from dashboard.models import Org, Project
 from startScan.models import ScanHistory, Subdomain
 from targetApp.models import Domain
@@ -159,6 +161,51 @@ class AScanEndsTests(ReopenBase):
         self.assertEqual(cd.matches_changed(), 1)
         self.run_once()
         self.assertEqual(self.counts(self.cve), (cd.NOT_AFFECTED, 0, 1, 0))
+
+
+class AScanThatIsNotCompleteTests(ReopenBase):
+    """A scan that failed or was stopped, and an error in the look at one."""
+
+    def setUp(self):
+        super().setUp()
+        ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=1, stop_scan_date=None)  # the first scan of the target still runs
+        self.cve = self.standing(9680)
+        self.assertEqual(self.row(self.cve).outcome, cd.NOT_PRESENT)
+        self.host('hidden.example.com', '', '192.0.2.31')  # no version, so no match: only the names say that the host runs it
+
+    def test_the_hosts_of_a_first_scan_that_failed_or_was_stopped_are_looked_at(self):
+        for status in (0, 3):
+            CVEDecision.objects.update(outcome=cd.NOT_PRESENT, recheck_at=None, checked_at=self.old)
+            CVEDecisionRead.objects.all().delete()
+            cache.clear()
+            ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=status, stop_scan_date=timezone.now())
+            self.assertEqual(self.run_once(now=self.later)['shown'], 1, status)
+            self.assertEqual(self.counts(self.cve), (cd.READ_QUEUED, 0, 0, 1))
+
+    def test_an_error_does_not_lose_the_scan_and_does_not_stop_the_run(self):
+        ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2, stop_scan_date=timezone.now())
+        other = self.new(9681)
+        cd.arrived([other.pk])
+        with mock.patch.object(cd, 'shown', side_effect=RuntimeError('database away')), self.assertLogs('cveFeed.cve_decision', 'ERROR'):
+            out = self.run_once(now=self.later)
+        self.assertEqual((out['failed'], out['shown']), (1, 0))
+        self.assertEqual((self.row(self.cve).outcome, self.row(other).outcome), (cd.NOT_PRESENT, cd.READ_QUEUED))  # what was due is decided all the same
+        self.assertEqual(self.run_once(now=self.later + timedelta(minutes=5))['shown'], 1)
+        self.assertEqual(self.row(self.cve).outcome, cd.READ_QUEUED)
+
+
+class TwoRowsOfOneHostTests(ReopenBase):
+    def test_an_affected_copy_comes_before_one_that_hides_its_version(self):
+        """The name runs an affected version on one address. The row of its other address shows no version."""
+        bare = self.host('192.0.2.50', '', '192.0.2.50')
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.51')
+        sub.ip_addresses.add(bare.ip_addresses.first())
+        cve = self.new(9690)
+        self.correlate([sub, bare])
+        cd.arrived([cve.pk])
+        self.run_once()
+        self.assertEqual(self.counts(cve), (cd.AFFECTED, 1, 0, 0))
+        self.assertEqual(self.sent, [])
 
 
 class CostTests(ReopenBase):

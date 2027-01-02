@@ -188,13 +188,27 @@ def scans_done(now=None):
     (``shown``): two statements for its names and three for the decisions. Returns how many decisions are due because of them."""
     from django.core.cache import cache
 
+    from startScan.models import ScanHistory
+    now = now or timezone.now()
+    # one that failed or was stopped too: when it is the first scan of a target, its hosts are the inventory
+    ended = dict(ScanHistory.objects.exclude(scan_status__in=RUNNING).filter(stop_scan_date__gt=now - SCANS_BACK).values_list('id', 'domain_id'))
+    looked = cache.get_many([_looked(pk) for pk in ended])
+    ended = {pk: domain for pk, domain in ended.items() if _looked(pk) not in looked}
+    due_now = _shown_by(ended, now) if ended else 0
+    cache.set_many({_looked(pk): 1 for pk in ended}, timeout=int(2 * SCANS_BACK.total_seconds()))  # after the work: an error leaves the scan for the next run
+    return due_now
+
+
+def _looked(scan_id):
+    return f'cvengine:decision-scan:{scan_id}'
+
+
+def _shown_by(ended, now):
+    """``shown`` for the hosts of these scans, ``{scan id: target domain id}``."""
     from cveFeed.correlation import cve_pool, read_technology, split_port_product
     from cveFeed.models import CVEDecision
-    from startScan.models import ScanHistory, Subdomain
-    now = now or timezone.now()
-    ended = {pk: domain for pk, domain in ScanHistory.objects.filter(scan_status=2, stop_scan_date__gt=now - SCANS_BACK).values_list('id', 'domain_id')
-             if cache.add(f'cvengine:decision-scan:{pk}', 1, timeout=int(2 * SCANS_BACK.total_seconds()))}
-    if not ended or not CVEDecision.objects.filter(outcome__in=(NOT_PRESENT, NO_PRODUCT, NOT_AFFECTED)).exists():
+    from startScan.models import Subdomain
+    if not CVEDecision.objects.filter(outcome__in=(NOT_PRESENT, NO_PRODUCT, NOT_AFFECTED)).exists():
         return 0
     hosts, names, hidden = Subdomain.objects.filter(scan_history_id__in=list(ended)).order_by(), {}, {}
 
@@ -879,7 +893,13 @@ def run(now=None, seconds=SECONDS, limit=BATCH):
     """The five-minute task. Runs during a pause too: deciding reads the database, and the reads it asks for wait for the pause to end."""
     from cveFeed.models import CVEDecision
     now = now or timezone.now()
-    out = {'opened': find_missed(now), 'shown': scans_done(now), 'matched': matches_changed(now), 'reported': reported(now), 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    out = {'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    for key, look in (('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported)):
+        try:
+            out[key] = look(now)
+        except Exception:  # noqa: BLE001 - what is due already is worked out all the same, and the next run looks again
+            logger.exception('the decisions that are due could not be looked for (%s)', key)
+            out['failed'] += 1
     clock = time.monotonic
     started, seen = clock(), set()
     while clock() - started < seconds:

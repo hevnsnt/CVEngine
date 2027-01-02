@@ -89,6 +89,25 @@ class WhatOpenVASStoredTests(DecisionBase):
         self.assertIn('ubuntu package build of nginx', row.summary)
         self.assertEqual((self.sent, CVEDecisionRead.objects.count()), ([], 0))
 
+    def test_a_distribution_build_stays_open_without_a_version_too(self):
+        said = {k: v for k, v in NGINX.items() if k not in ('installed_version', 'fixed_version')}
+        self.openvas(self.bare('www.example.com', '192.0.2.40', product='nginx', version='1.18.0', service_extra='Ubuntu'), self.nginx, said)
+        row = self.decided(self.nginx)
+        self.assertEqual((row.affected, row.unknown, row.fact['key']), (0, 1, 'distro_build'))
+        self.assertIn('OpenVAS reported the host, and the distribution may have ported the fix back', row.summary)
+        self.openvas(self.bare('tls.example.com', '192.0.2.41', product='nginx', version='1.18.0', service_extra='Ubuntu'), self.beast, {**TLS, 'port': '8443/tcp'})
+        self.assertEqual(self.decided(self.beast).affected, 1)  # a protocol a server still speaks is no matter of a package build
+
+    def test_a_text_that_names_a_fixed_release_per_line_is_read_by_the_line(self):
+        for n, (installed, affected) in enumerate((('8.0.3', 1), ('7.4.3', 1), ('8.0.9', 0))):
+            CVEMatch.objects.all().delete()
+            self.openvas(self.bare(f'v{n}.example.com', f'192.0.2.{50 + n}'), self.nginx, {**NGINX, 'installed_version': installed, 'fixed_version': '7.4.21/8.0.8'})
+            found = cd.evaluate(self.nginx, self.project.pk)
+            self.assertEqual(found['affected'], affected, installed)
+            if affected:
+                self.assertIn('1 affected by version', found['summary'])
+                self.assertEqual(found['to_read'], [])
+
     def test_what_says_nothing_now_is_no_answer(self):
         from cveFeed import proof
         sub = self.bare('www.example.com', '192.0.2.40')

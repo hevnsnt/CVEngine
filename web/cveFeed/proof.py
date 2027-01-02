@@ -622,7 +622,6 @@ def reported(match, read=None):
     read is below the release it names as fixed. ``seen``: it reported the condition its test is about. Neither is proof of the flaw: that is ``facet_of``.
     ``distro``: the distribution the service was built by, which may have ported the fix back, so the version alone decides nothing."""
     from cveFeed import openvas_scan
-    from cveFeed.intel import _cmp
     from cveFeed.match_explain import _plain
     ev = match.evidence if isinstance(match.evidence, dict) else {}
     if match.source != 'openvas' or not ev.get('nvt') or match.template_result == 'no_match' or match.remediation_status == 'fixed':
@@ -635,10 +634,7 @@ def reported(match, read=None):
     if fixed_since(match):
         return None
     installed, fixed = ('' if reference else str(ev.get('installed_version') or '')[:100]), str(ev.get('fixed_version') or '')[:100]
-    try:
-        order = _cmp(installed, fixed) if installed and fixed else None
-    except Exception:  # noqa: BLE001 - a version text nothing can compare: the report itself stands
-        order = None
+    order = against(installed, fixed) if installed and fixed else None  # None: nothing can compare them, and the report itself stands
     if order is not None and order >= 0:
         return None  # its own two versions contradict it
     where, qod = _plain(ev.get('port'), 20), ev.get('qod')
@@ -648,7 +644,7 @@ def reported(match, read=None):
         return {'kind': 'version', 'by': 'OpenVAS', 'version': installed, 'distro': _built_by(match, ev, installed),
                 'words': f'OpenVAS read {product_of(match)} {_plain(installed, 60)}{where}, which is below {_plain(fixed, 60)}, the release it names as fixed{quality}.'}
     what = 'It saw that condition, and its test lists this CVE as a reference.' if reference else 'It did not see the flaw itself.'
-    return {'kind': 'seen', 'by': 'OpenVAS', 'version': installed, 'distro': _built_by(match, ev, installed) if installed else '',
+    return {'kind': 'seen', 'by': 'OpenVAS', 'version': installed, 'distro': '' if reference else _built_by(match, ev, installed),
             'words': f'OpenVAS reported "{_plain(ev["nvt"], 160)}"{where}{quality}. {what}'}
 
 
@@ -1391,8 +1387,10 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
     rank = {PROVEN: 3, NEEDS_FACT: 2, NOT_FROM_OUTSIDE: 1, RULED_OUT: 0}
     hosts, first, stamps, by_reading, spelled, by_openvas = {}, None, [], set(), {}, set()  # spelled: one host, however its rows write its name
 
-    def weight(row):  # an answer OpenVAS stored comes before a fact another match of the host still misses, and one that a later read replaced after everything
-        return -1 if row.get('replaced') else 2.5 if row.get('reported') and not row['distro'] and rank[row['state']] in (1, 2) else rank[row['state']]
+    def weight(row):  # an answer OpenVAS stored, then a version in the range, come before a fact another copy of the host still misses; one a later read replaced comes last
+        if row.get('replaced') or row['distro'] or rank[row['state']] not in (1, 2):
+            return -1 if row.get('replaced') else rank[row['state']]
+        return 2.5 if row.get('reported') else 2.4 if row['in_range'] is True else rank[row['state']]
     loaded = list(matches[:MAX_PATH_MATCHES + 1])
     for match in loaded[:MAX_PATH_MATCHES]:
         match.cve_entry = cve  # one object for every match: what is read of the CVE (its detection record) is read once
