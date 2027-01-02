@@ -150,7 +150,7 @@ class FaviconTests(Base):
 
 class AdoptionTests(Base):
     def adopt(self, kind, findings):
-        task = SimpleNamespace(kind=kind, target={'targets': [HOST]}, scan=self.scan)
+        task = SimpleNamespace(kind=kind, target={'targets': [HOST]}, scan=self.scan, project_id=self.scan.domain.project_id, claimed_at=timezone.now())
         return sentinel_adopt._nuclei(task, {'outcome': 'done', 'findings': findings}, None)
 
     def test_an_adopted_light_result_writes_the_links_the_light_pass_writes(self):
