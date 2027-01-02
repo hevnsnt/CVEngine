@@ -2,6 +2,16 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.6.3 (2027-01-02)
+
+### Highlights
+
+- **A check can no longer name its own host or port.** Every step of a check goes to the host being checked, also for checks approved before this update.
+
+### Security
+
+- **A check may not name its own host or port.** A check the AI wrote, a person revised or the check bank supplied could take the name that stands for the target and give it another value. A later step of the same check could then open a connection to another host or port, or ask the DNS for another name. Such a check is now refused: when it is written, when it is chosen and each time it is handed to a scanner. This covers every name the scanner fills in from the target, in any letter case, and checks approved earlier. It took a hostile or misled text that also passed the review by the AI. Templates that ship with Nuclei are not affected.
+
 ## v1.5.6.2 (2027-01-02)
 
 ### Highlights
