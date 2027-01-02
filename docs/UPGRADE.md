@@ -27,6 +27,8 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 
 ### Updating from 1.5.6.1
 
+What is written here about 1.5.6.1 holds for 1.5.6.2 as well, which added no migration and the rule for checks nobody judged.
+
 The update runs the same migrations as from 1.5.6, since 1.5.6.1 added none. What is written below about this version holds for you too, with these differences:
 
 - **The rule for templates is a finer one.** 1.5.6.1 ran only read-only templates. This version decides for each template: one that sends more than a plain read runs again when it was judged, from its text, to change nothing. As shipped, with nuclei-templates v10.5.4, 2,459 templates that 1.5.6.1 held run again: 972 that were judged to change nothing, and 1,487 that were not read one by one and name only reads. The 32 read requests that 1.5.6.1 named are all still held.
@@ -122,6 +124,12 @@ Findings these checks proved stay open and stay on the host page, with the day t
 **Findings can move to needs validation.** A finding on a version that a service no longer states, or on a release line such as `Apache/2.4`, is now open as needs validation. Before, the first was closed and the second was rated as if the version were exact. No migration, no new variable.
 
 **In the first day after the update every web port is asked who it is**: two GETs each, or one where the web route check read the front page that day. After that, weekly.
+
+## Upgrading from 1.5.6.1 to 1.5.6.2
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it. It runs no migration, and external Sentinels need no update.
+
+**What changes for you after the update.** A check the AI wrote, a person revised or the check bank supplied now runs only if it sends GET or HEAD for one fixed plain page ([details](AI-REVIEWER.md)). Any other one waits, including one that was approved before, so some CVEs lose the check they had until its exact text has been judged. Checks that ship with cvENGINE and with Nuclei are not affected by this rule.
 
 ## Upgrading from 1.5.6 to 1.5.6.1
 
