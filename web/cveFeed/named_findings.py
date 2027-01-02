@@ -10,7 +10,7 @@ A scanner finding stays on the host row of the scan that first reported it, so i
 import re
 from types import SimpleNamespace
 
-from django.db.models import BooleanField, Case, F, Func, TextField, Value, When
+from django.db.models import BooleanField, Case, Exists, F, Func, OuterRef, TextField, Value, When
 from django.db.models.functions import Upper
 
 LABELS = {'nuclei': 'nuclei', 'nuclei-cve': 'nuclei', 'wpscan': 'WPScan', 'nmap': 'Nmap', 'openvas': 'OpenVAS', 'node2shell': 'the node2shell check',
@@ -50,6 +50,13 @@ def _current(hosts):
     return {(project, name) for project, name in found if name not in banned[project] and not gate.refusal(project, name, unattended=False, derived=_is_address(name))}
 
 
+def _held():
+    """The tag of the review queue on a finding, for ``Exists``: a join would give a finding once per tag."""
+    from cveFeed.counts import UNSCREENED_TAG
+    from startScan.models import VulnerabilityTags
+    return VulnerabilityTags.objects.filter(vuln_tags=OuterRef('pk'), name=UNSCREENED_TAG)
+
+
 def _is_address(name):
     from cveFeed import proof
     return proof._is_address(name)
@@ -78,8 +85,8 @@ def of(names, project_ids, proofs=True):
     from cveFeed import counts, not_seen, proof
     names = sorted({str(n).strip().upper() for n in names if n})
     rows = _naming(names).filter(target_domain__project_id__in=list(project_ids)).order_by('-severity', '-pk').annotate(
-        is_open=Case(When(counts.open_finding_q() & ~not_seen.q(), then=Value(True)), default=Value(False), output_field=BooleanField()))
-    rows = list(rows.values('pk', 'cve', 'is_open', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', 'template_id', 'ip_address', 'subdomain_id', project=F('target_domain__project_id'),
+        is_open=Case(When(counts.open_finding_q() & ~not_seen.q(), then=Value(True)), default=Value(False), output_field=BooleanField()), held=Exists(_held()))
+    rows = list(rows.values('pk', 'cve', 'is_open', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', 'template_id', 'ip_address', 'subdomain_id', 'held', project=F('target_domain__project_id'),
                             host=F('subdomain__name'))) if names else []
     if not rows:
         return {}
@@ -95,7 +102,7 @@ def of(names, project_ids, proofs=True):
         found.left_out -= 1
         found.setdefault(r['host'].lower(), []).append(
             {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown,
-             'template': r['template_id'] or '', 'address': r['ip_address'] or ''})
+             'template': r['template_id'] or '', 'address': r['ip_address'] or '', 'weak': weak(r['source'], r['name'], r['held'])})
     return out
 
 
@@ -103,8 +110,8 @@ def stored(names=None):
     """``{(project id, CVE id): {text, ...}}``: what a decision makes of the open findings that name a CVE on a host that counts, one text per finding, for the mark
     of a decision (``decision_marks``). Of ``names`` only, when given. A fixed number of statements, and a few small ones per project."""
     from cveFeed import counts, decision_marks, host_resolver, not_seen
-    rows = list(_naming(names).filter(counts.open_finding_q()).exclude(not_seen.q()).values_list(
-        'target_domain__project_id', 'cve', 'subdomain__name', 'source', 'template_id', 'http_url', 'port', 'ip_address', 'severity', 'not_seen_at', 'triage__validated_at').distinct())
+    rows = list(_naming(names).filter(counts.open_finding_q()).exclude(not_seen.q()).annotate(held=Exists(_held())).values_list(
+        'target_domain__project_id', 'cve', 'subdomain__name', 'source', 'template_id', 'http_url', 'port', 'ip_address', 'severity', 'not_seen_at', 'held', 'triage__validated_at').distinct())
     current = _current({(row[0], row[2]) for row in rows}) if rows else set()
     if not current:
         return {}
@@ -140,10 +147,19 @@ def _left(rows):
     return {r['pk'] for r in rows if now.get((r['project'], r['host'].lower())) and then.get(r['subdomain_id'], set()) - now[(r['project'], r['host'].lower())]}
 
 
+def weak(source, name, unscreened):
+    """Why an open finding says nothing of the host and the CVE yet, or '': ``unscreened``, a hit in the review queue (``counts.held_q``: whether the page answers every
+    request alike could not be asked), or ``listed``, a test of OpenVAS that only lists the CVE as a reference."""
+    from cveFeed import openvas_scan
+    if unscreened:
+        return 'unscreened'
+    return 'listed' if source == openvas_scan.SOURCE and openvas_scan.reference_check(re.sub(r'^OpenVAS: ', '', name or ''), {}) else ''
+
+
 def speaking(findings, has_match):
     """The findings of a host that answer for it. ``has_match``: OpenVAS has a match for the CVE there, which knows its quality, its versions and whether the test
-    only lists the CVE: what the match says stands for its finding, unless the finding is proven."""
-    return [f for f in findings if f['shown'] or f['source'] != 'openvas' or not has_match]
+    only lists the CVE: what the match says stands for its finding, unless the finding is proven. A weak one (``weak``) answers for none."""
+    return [f for f in findings if f['shown'] or not f['weak'] and (f['source'] != 'openvas' or not has_match)]
 
 
 def replaced(cve, project_id, told):

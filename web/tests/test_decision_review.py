@@ -5,11 +5,12 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from cveFeed import correlation, decision_marks, kept_findings, not_seen, proof
+from cveFeed import correlation, decision_marks, kept_findings, named_findings, not_seen, proof
 from cveFeed import cve_decision as cd
-from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ProbeObservation
+from cveFeed.models import CVEDecision, CVEDecisionRead, CVEEntry, CVEMatch, ProbeObservation
+from cveFeed.counts import UNSCREENED_TAG
 from cvengine.tasks import save_vulnerability
-from startScan.models import CveId, IpAddress, Port, ScanHistory, Vulnerability
+from startScan.models import CveId, IpAddress, Port, ScanHistory, Vulnerability, VulnerabilityTags
 from tests.test_named_findings import PASSWD, WIDGET, NamedBase
 
 HTTPD = [{'vendor': 'Apache Software Foundation', 'product': 'Apache HTTP Server', 'ranges': [{'introduced': '2.4.0', 'fixed': '2.4.51'}]}]
@@ -289,3 +290,55 @@ class AnUpdatedHostTests(ReviewBase):
         self.assertEqual(self.next_run(cve).outcome, cd.NOT_AFFECTED)  # nobody asked for it
         ProbeObservation.objects.filter(pk=seen.pk).update(observed_at=timezone.now() + timedelta(seconds=1))  # OpenVAS saw it again after that
         self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.AFFECTED)
+
+
+class AWeakFindingTests(ReviewBase):
+    """M6: a hit nobody screened, and a test that only lists the CVE, make no host affected and stop neither the version read nor the check."""
+
+    def unscreened(self, sub, cve):
+        found = self.finding(sub, cve, name='nginx flaw')
+        found.tags.add(VulnerabilityTags.objects.get_or_create(name=UNSCREENED_TAG)[0])
+        return found
+
+    def test_a_host_that_hides_its_version_is_still_read(self):
+        cve = self.new(9900, kev=True)
+        found = self.unscreened(self.host('www.example.com', '', '192.0.2.90'), cve)
+        self.standing(cve, cd.READ_QUEUED)
+        row = self.row(cve)
+        self.assertEqual((row.hosts, row.affected, row.unknown, CVEDecisionRead.objects.count()), (1, 0, 1, 1))
+        self.assertIn('nobody has screened that', str(row.steps))
+        self.assertEqual(named_findings.hosts_reported(cve, self.project.pk), set())
+        found.tags.clear()  # a later pass could ask, and the page does not answer everything alike
+        self.assertEqual(self.next_run(cve).outcome, cd.AFFECTED)
+
+    def test_a_fixed_version_and_a_hit_nobody_screened(self):
+        cve = self.new(9901)
+        self.unscreened(self.host('www.example.com', '1.24.0', '192.0.2.91'), cve)
+        out = cd.evaluate(cve, self.project.pk)
+        self.assertEqual((out['affected'], out['not_affected'], out['unknown'], out['fact']['key']), (0, 0, 1, 'flaw'))
+        self.assertNotIn(out['outcome'], (cd.AFFECTED, cd.NOT_AFFECTED))
+
+    def test_a_test_that_only_lists_the_cve(self):
+        """With its match, and with the finding alone."""
+        name = 'SSL/TLS: Deprecated TLSv1.0 and TLSv1.1 Protocol Detection'
+        sub = self.bare('tls.example.com', '192.0.2.40')
+        one, two = self.new(9902, affected=WIDGET), self.new(9903, affected=WIDGET)
+        self.openvas(sub, one, nvt=name, installed_version='', fixed_version='', qod=98, generic_check=True)
+        self.finding(sub, two, 'openvas', severity=0, name=f'OpenVAS: {name}', template_id='openvas:1.2.9', http_url='tls.example.com:443/tcp')
+        for cve in (one, two):
+            out = cd.evaluate(cve, self.project.pk)
+            self.assertEqual((out['hosts'], out['affected'], out['unknown'], out['fact']['key']), (1, 0, 1, 'flaw'))
+            self.assertIn('OpenVAS reported', str(out['steps']))
+        fixed = self.new(9904)
+        self.finding(self.host('www.example.com', '1.24.0', '192.0.2.41'), fixed, 'openvas', name=f'OpenVAS: {name}', template_id='openvas:1.2.9', http_url='www.example.com:443/tcp')
+        self.assertEqual(cd.evaluate(fixed, self.project.pk)['outcome'], cd.NOT_AFFECTED)  # it says nothing against the version
+
+    def test_an_informational_one_still_counts_and_the_label_says_what_it_is(self):
+        cve = self.new(9905, affected=WIDGET)
+        found = self.finding(self.bare('www.example.com', '192.0.2.92'), cve, severity=0)
+        self.standing(cve, cd.AFFECTED)
+        self.assertEqual(cd.as_dict(self.row(cve))['label'], 'Reported as affected')
+        self.assertNotIn('affected_by', str(cd.as_dict(self.row(cve))))
+        Vulnerability.objects.filter(pk=found.pk).update(**PASSWD)
+        cd.touch([cve.pk])
+        self.assertEqual(cd.as_dict(self.next_run(cve))['label'], 'Affected, shown by a check')

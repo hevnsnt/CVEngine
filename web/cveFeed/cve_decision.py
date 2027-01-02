@@ -34,6 +34,9 @@ NO_PRODUCT, PARTLY_READ = 'no_product', 'partly_read'  # neither says anything a
 OUTCOMES = {NOT_PRESENT: 'Not in the inventory', NOT_AFFECTED: 'Not affected', AFFECTED: 'Affected by version', READ_QUEUED: 'Version read queued',
             INSTALLED_CHECK: 'An installed check can decide it', UPSTREAM_CHECK: 'A newer upstream template exists', CHECK_WRITING: 'A check is being written',
             WAITS: 'A check waits for a setting', HOST_ONLY: 'Only the host can tell', NO_PRODUCT: 'The CVE names no product yet', PARTLY_READ: 'Not every host was looked at'}
+# what an ``affected`` stands on, in words: not always a version
+AFFECTED_BY = {'version': OUTCOMES[AFFECTED], 'check': 'Affected, shown by a check', 'scanner': 'Reported as affected'}
+BY = 'affected_by'  # in the first step of a decision
 STEP_OF = {NOT_PRESENT: 'a', NOT_AFFECTED: 'a', AFFECTED: 'a', READ_QUEUED: 'b', INSTALLED_CHECK: 'c', UPSTREAM_CHECK: 'd', CHECK_WRITING: 'e', WAITS: 'e', HOST_ONLY: 'f',
            NO_PRODUCT: 'a', PARTLY_READ: 'a'}
 QUESTIONS = {'a': 'Which hosts run it, and is enough known?', 'b': 'Which fact is missing, and can it be read from outside?', 'c': 'Does an installed check show the flaw?',
@@ -424,6 +427,8 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     out['steps'].append(_said('a', 'yes' if not unknown else 'partly' if len(unknown) < counts['hosts'] else 'no', said,
                               [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), *apart[:3], *also[:3],
                                f'last read {last.isoformat()}' if last else 'no read is dated']))
+    if counts['affected']:
+        out['steps'][0][BY] = 'version' if by_version > proven else 'check' if proven else 'scanner'
     said = ' '.join([said, *apart[:1], *([f"The same holds for {_n(len(apart) - 1, 'more host')}."] if len(apart) > 1 else [])])
     if unknown:
         lead = (sorted_['read'] or unknown)[0]
@@ -940,8 +945,9 @@ def run(now=None, seconds=SECONDS, limit=BATCH):
 def as_dict(row, reads=True):
     """A decision for the API, the CVE page and MCP."""
     from cveFeed import decision_marks
-    out = {'outcome': row.outcome or 'open', 'label': OUTCOMES.get(row.outcome, 'Being decided'), 'step': row.step, 'summary': row.summary or 'The CVE arrived and is being decided.',
-           'steps': [{k: v for k, v in step.items() if k != decision_marks.KEY} for step in row.steps or []], 'missing_fact': row.fact, 'trigger': row.trigger, 'known_exploited': row.kev,
+    by = (row.steps or [{}])[0].get(BY)
+    out = {'outcome': row.outcome or 'open', 'label': AFFECTED_BY.get(by) if row.outcome == AFFECTED and by else OUTCOMES.get(row.outcome, 'Being decided'), 'step': row.step, 'summary': row.summary or 'The CVE arrived and is being decided.',
+           'steps': [{k: v for k, v in step.items() if k not in (decision_marks.KEY, BY)} for step in row.steps or []], 'missing_fact': row.fact, 'trigger': row.trigger, 'known_exploited': row.kev,
            'hosts': {'run_it': row.hosts, 'affected': row.affected, 'not_affected': row.not_affected, 'unknown': row.unknown},
            'arrived_at': _iso(row.arrived_at), 'decided_at': _iso(row.decided_at), 'changed_at': _iso(row.changed_at), 'checked_at': _iso(row.checked_at),
            'minutes_to_decision': round((row.decided_at - row.arrived_at).total_seconds() / 60, 1) if row.decided_at else None,
