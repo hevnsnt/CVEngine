@@ -313,7 +313,8 @@ def _run(scan_id, dispatch=None, nuclei_stream=None, provider=False, wp_runner=N
         'scan_history_id': scan.id, 'domain_id': domain.id, 'subdomain_id': None, 'subscan_id': None}), None)[1])
     from cveFeed import nuclei_scan, wpscan_scan
     from targetApp.target_types import internal_scope
-    with internal_scope():
+    from cveFeed import scanner_wait
+    with internal_scope(), scanner_wait.run_watch() as missed:
         nmap = _stage(scan, 'nmap scan (internal Sentinel)', 'nmap_scan', lambda: _nmap(scan, project, ip, org_id, dispatch), fallback={'hosts': 0})
         from cveFeed import host_names
         if not nmap.get('error') and host_names.is_printer(project.id, ip):
@@ -335,6 +336,9 @@ def _run(scan_id, dispatch=None, nuclei_stream=None, provider=False, wp_runner=N
     failed_names = list(ScanActivity.objects.filter(scan_of=scan, status=FAILED).order_by('id').values_list('name', flat=True))
     status = FAILED if nmap.get('error') else SUCCESS
     error = nmap.get('error') or (('Failed stages: ' + ', '.join(failed_names)) if failed_names else '')
+    # never queued again through the host pipeline, which is for hosts outside: an internal target has its own cadence
+    unfinished = scanner_wait.settle_run(missed, {}).replace(f' {scanner_wait.QUEUED_AGAIN}', '') if status == SUCCESS else ''
+    error = '. '.join(filter(None, [error, unfinished]))
     from cveFeed import kept_findings
     with transaction.atomic():  # what no check looked for again moves as the scan ends (``kept_findings``)
         ended = SCAN.move(ScanHistory.objects.filter(pk=scan_id), status, stop_scan_date=timezone.now(), error_message=(error or '')[:290] or None)

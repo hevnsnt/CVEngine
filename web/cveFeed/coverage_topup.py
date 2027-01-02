@@ -110,6 +110,7 @@ def host_coverage_due(project, at, limit=1, need_count=True):
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import HostAssessment, HostExclusion, HostState
     from cveFeed.internal_scan import TASK_TAG as INTERNAL_PIPELINE_TASK
+    from cveFeed.scanner_wait import unfinished_q
     from cveFeed.unresolved_archive import COUNTS_FOR
     from startScan.models import ScanActivity, Subdomain
     from targetApp.models import Domain
@@ -117,7 +118,7 @@ def host_coverage_due(project, at, limit=1, need_count=True):
     completed = Subdomain.objects.filter(target_domain__project=project, name=OuterRef('name'),
                                          scan_history__scan_status=2)
     for index, stage in enumerate(HOST_STAGES):
-        check = ScanActivity.objects.filter(scan_of_id=OuterRef('scan_history_id'), name=stage, status=2)
+        check = ScanActivity.objects.filter(scan_of_id=OuterRef('scan_history_id'), name=stage, status=2).exclude(unfinished_q())  # one no scanner did covers nothing
         key = f'stage_{index}'
         completed = completed.annotate(**{key: Exists(check)}).filter(**{key: True})
     from cveFeed.host_assessment import BATCH_STOPPED

@@ -143,7 +143,16 @@ def _no_local(kind, why, waiting=False, note=True, no_scanner=False):
     # a kind the install turns off comes back only with a token: nothing waits for it (the token is read only for those kinds)
     if note and not (kind in license_safe.licensed_kinds() and kind in license_safe.denied_kinds()):
         scanner_wait.noted(kind)
+    scanner_wait.missed(kind, _plain_reason(why), retry=note)  # the stage in this context did not do this work: its row and its run say so
     raise ScannerUnavailable(kind, why, waiting=waiting, no_scanner=no_scanner)
+
+
+def _plain_reason(why):
+    """Why nobody did the work, for a person: what a Sentinel's own code means instead of the code (``sentinel_broker.REFUSAL_WORDS``)."""
+    import re
+    from agentapi.sentinel_broker import REFUSAL_WORDS
+    code = re.search(r'refused \(([a-z_]+)\)', str(why or ''))
+    return REFUSAL_WORDS.get(code.group(1), 'the scanner handed it back') if code else str(why or '')
 
 
 def _no_scanner(kind, project, capacity=None):
