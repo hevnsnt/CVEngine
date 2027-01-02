@@ -454,3 +454,30 @@ class NewestPageTests(Live):
         self.was('2026.1.5')
         self.scan_host(login('2026.2.3'), 10, address='192.0.2.99')
         self.assertEqual(self.panel().version, '2026.1.5')
+
+    def test_a_page_a_sentinel_cut_takes_no_version_back(self):
+        """A Sentinel's result keeps 4,096 characters of an answer, the finding 8,192: such a page went on."""
+        from agentapi import sentinel_broker
+        self.was('2026.1.5')
+        raw = 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n' + PLAIN + 'x' * 9000 + login('2026.1.5')
+        kept = sentinel_broker._evidence({'type': 'http', 'response': raw})['response']
+        self.assertEqual(len(kept), sentinel_broker.MAX_EVIDENCE)
+        self.scan_host(kept.partition('\r\n\r\n')[2], 10)
+        self.assertEqual(self.panel().version, '2026.1.5')
+
+    def test_a_match_that_a_page_closes_names_the_page(self):
+        self.was('2026.1.5')
+        self.assertEqual(CVEMatch.objects.filter(cve_entry=self.good).latest('pk').matched_version, '2026.1.5')
+        self.scan_host(login('2026.2.3'), 10)
+        row = self.decision()
+        self.assertEqual((row.affected, row.not_affected), (0, 1), row.summary)
+        self.assertRegex(row.summary, r'/login\.html states .*2026\.2\.3, read on ')
+
+    def test_a_hostile_page_costs_little(self):
+        text = self.usable().yaml
+        for filler in ('11111111.', '1.', '1', '1.1-', '1.1.1.1.1.1 ', '<', '<a ', '1.1<'):
+            body = (login('2026.1.5') + ' ' + filler * 8000)[:8100]
+            began = time.process_time()
+            stored_pages.read_page(text, stored_pages.Page(HOST, 443, '/login.html', self.now, ADDRESS, 200, {}, body, True))
+            stored_pages._says('HTTP/1.1 200 OK\r\n\r\n' + body)
+            self.assertLess(time.process_time() - began, 0.7, filler)

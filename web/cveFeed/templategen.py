@@ -835,7 +835,7 @@ def hit_compared(text, outcome):
     return True
 
 
-_PACKAGE_BUILD = re.compile(r"\d+(?:\.\d+)+[A-Za-z0-9.]{0,20}[-~+][A-Za-z0-9.~+-]{1,60}")  # a version with what a package adds to it: 3.0.3-1ubuntu1.2
+_PACKAGE_BUILD = re.compile(r"(?<!\d)\d{1,20}(?:\.\d{1,20}){1,6}[A-Za-z0-9.]{0,20}[-~+][A-Za-z0-9.~+-]{1,60}")  # a version with what a package adds to it: 3.0.3-1ubuntu1.2. Every repeat has a limit: the page is hostile input
 _BACKPORTS = re.compile(r"~bpo\d+")
 
 

@@ -148,6 +148,7 @@ def _note(sub, pages):
 def _pages(project_id, hosts, paths):
     """``{host: [Page]}``, newest first: the stored pages of these hosts at one of ``paths``, each from the row it is stored in and only while that is the text the note
     was written for."""
+    from agentapi import sentinel_broker
     from cveFeed import web_identity
     from cveFeed.models import ProbeObservation
     from cveFeed.nuclei_fp import MAX_EVIDENCE
@@ -162,7 +163,8 @@ def _pages(project_id, hosts, paths):
             continue
         answer = _answer(found.response)
         if answer is not None:
-            out.setdefault(note.host, []).append(Page(note.host, note.port, note.product, note.observed_at, note.address, *answer, len(found.response) < MAX_EVIDENCE))
+            out.setdefault(note.host, []).append(Page(note.host, note.port, note.product, note.observed_at, note.address, *answer,
+                                                          len(found.response) < min(MAX_EVIDENCE, sentinel_broker.MAX_EVIDENCE)))  # a Sentinel's result is cut earlier
     kept = {'/': 'front', web_identity.ERROR_PATH: 'error_page'}
     for row in rows.filter(probe=web_identity.ANSWER_PROBE) if set(paths) & set(kept) else ():
         evidence = row.evidence if isinstance(row.evidence, dict) else {}
@@ -427,13 +429,16 @@ def _still_there(version, page):
 
 
 def readings(project_id, rows):
-    """``{host: reading}`` of the hosts of ``rows`` (``proof.cve_path``) whose version was read from a stored page."""
-    from cveFeed import source_versions
+    """``{host: reading}`` of the hosts of ``rows`` (``proof.cve_path``) whose version was read from a stored page. A host a stored reading ruled out is one of them
+    when the page names the product of its closed match: that match keeps the version it was made with, or none."""
+    from cveFeed import panel_versions, proof, source_versions
+    from cveFeed.correlation import _norm
     from cveFeed.models import ProbeObservation
-    version = {r['host'].lower().rstrip('.'): r.get('version') for r in rows if r.get('version')}
+    version = {r['host'].lower().rstrip('.'): r.get('version') for r in rows if r.get('version') or r.get('state') == proof.RULED_OUT}
+    closed = {r['host'].lower().rstrip('.'): _norm(r.get('product') or '') for r in rows if r.get('state') == proof.RULED_OUT}
     found = ProbeObservation.objects.filter(project_id=project_id, host__in=list(version), probe=source_versions.PANEL_PROBE, kind='version', outcome='found',
                                             evidence__has_key='page').order_by('host', '-port') if version else ()
-    return {row.host: row for row in found if row.version == version.get(row.host)}
+    return {row.host: row for row in found if row.version == version.get(row.host) or (closed.get(row.host) and panel_versions._same(_norm(row.product), {closed[row.host]}))}
 
 
 def words(row):
