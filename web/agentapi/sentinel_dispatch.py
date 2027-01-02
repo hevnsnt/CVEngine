@@ -2124,8 +2124,8 @@ SILENT = 'a Sentinel took the check and gave no answer'
 
 
 def draft_verdict(valid, output, fixture_ok, note):
-    """What an answer on a draft says: ``'yes'``, ``'no'``, or ``''`` for an answer that judges nothing. A no is a template nuclei does not accept, with
-    nuclei's words for it, or one that matched the benign page. A control that timed out or could not start is reported as ``fixture_ok`` False too, and it
+    """What an answer on a draft says: ``'yes'``, ``'no'``, or ``''`` for an answer that judges nothing. A no is a template the scanner does not accept, with
+    the scanner's words for it, or one that matched the benign page. A control that timed out or could not start is reported as ``fixture_ok`` False too, and it
     says nothing about the template."""
     if not valid:
         return 'no' if str(output or '').strip() else ''
