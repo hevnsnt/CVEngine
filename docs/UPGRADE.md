@@ -8,6 +8,12 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.6.1 to 1.5.6.2
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it. It runs no migration, and external Sentinels need no update.
+
+**What changes for you after the update.** A check the AI wrote, a person revised or the check bank supplied now runs only if it sends GET or HEAD for one fixed plain page ([details](AI-REVIEWER.md)). Any other one waits, including one that was approved before, so some CVEs lose the check they had until its exact text has been judged. Checks that ship with cvENGINE and with Nuclei are not affected by this rule.
+
 ## Upgrading from 1.5.6 to 1.5.6.1
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. In that run the update, by itself:

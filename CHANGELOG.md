@@ -2,13 +2,17 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
-## Unreleased
+## v1.5.6.2 (2027-01-02)
+
+### Highlights
+
+- **A check the AI wrote now runs only if it reads one plain page.** Anything more waits until its exact text has been judged, including checks approved before this update.
 
 ### Security
 
 - **A check that nobody judged sends one plain page and nothing else.** The rule covers the checks the AI writes and the ones a person revises. They may ask for a fixed page with GET or HEAD, with no query, no encoded character, no header but `Accept` and no redirect, and no word of the path may name an action or stored data. Everything else waits until a person, or a fixed reading by code, has judged its exact text by sha256. An AI's yes never counts, and a check approved earlier is stopped too. Fewer checks run as a result.
 
-## v1.5.6.1 (unreleased)
+## v1.5.6.1 (2026-12-31)
 
 ### Highlights
 
