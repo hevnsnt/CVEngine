@@ -834,7 +834,9 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
         by_cve.setdefault(row.cve_entry_id, []).append(row)
     out = {'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
     if by_cve:
-        _decide(by_cve, now, deadline, clock, out)
+        from cveFeed import late_facts
+        with late_facts.remembered():
+            _decide(by_cve, now, deadline, clock, out)
     return out
 
 
@@ -887,7 +889,7 @@ def _read_for(by_cve):
 
 def _decide_one(cve_id, group, by_cve, known_, ai, now, out):
     """The decisions of one CVE, one for each project."""
-    from cveFeed import autofire, decision_marks, detection_author, named_findings, outside_checks, proof, templatevalidate
+    from cveFeed import autofire, decision_marks, detection_author, late_facts, named_findings, outside_checks, proof, templatevalidate
     from cveFeed.models import CVEDecision
     cves, named, nothing = known_.cves, known_.named, named_findings.Reported()
     cve = cves.get(cve_id)
@@ -898,6 +900,7 @@ def _decide_one(cve_id, group, by_cve, known_, ai, now, out):
         return
     told = known_.reported.get(cve.cve_id.upper(), {})
     here = known_.matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set()) | {project for project, hosts in told.items() if hosts}
+    here |= late_facts.lost(named[cve_id][0]).keys()  # a host that showed a product and was not looked at since
     if here:
         detection_author.ensure_record(cve)
     kept, drafted, had_none = [], False, any(not row.hosts for row in group)

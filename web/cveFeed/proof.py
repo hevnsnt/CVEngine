@@ -1487,6 +1487,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
             by_reading.add(name) if decision['state'] == RULED_OUT and match.remediation_status != 'false_positive' else by_reading.discard(name)
         if row is not None and row.validated_at:
             stamps.append(row.validated_at)
+    named = named or named_by([cve])[cve.pk]
     surveyed = survey(cve, project_id, named)
     partial = surveyed.cut or len(loaded) > MAX_PATH_MATCHES  # more than one answer reads: the counts are a floor then, and the answer says so
     for host, (found, product, version) in surveyed.items():
@@ -1516,10 +1517,10 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         rows = named_findings.speaking(rows, name in by_openvas)
         if rows:
             hosts[name] = _with_findings(cve, name, hosts.get(name), rows)
-        elif weak:
+        if weak and (not rows or hosts[name]['state'] == RULED_OUT):  # a report on the port of a patched build does not hide a hit on another one
             hosts[name] = _with_weak(cve, name, hosts.get(name), weak)
     from cveFeed import late_facts
-    for host, old in late_facts.left_behind(cve, project_id, {name.lower() for name in hosts}).items():
+    for host, old in late_facts.left_behind(cve, project_id, {name.lower() for name in hosts}, named).items():
         hosts[host] = {**_left_behind(old), 'match_id': None, 'product': old['product'], 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None

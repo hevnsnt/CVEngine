@@ -21,6 +21,8 @@ already, in whatever version, because what this scan read is newer.
 not known, and never "no host runs it". That holds for a host that changed an address too: nothing is brought to the new one, and nobody knows what runs there until
 a port or a check of it has answered.
 """
+import contextlib
+import contextvars
 import logging
 import time
 from datetime import timedelta
@@ -488,10 +490,70 @@ def _matched_late(subs, scans):
 
 # ----------------------------------------------------------------------------- for the decisions
 
-def left_behind(cve, project_id, known=()):
+_MEMO = contextvars.ContextVar('late_facts_lost', default=None)
+
+
+@contextlib.contextmanager
+def remembered():
+    """Within it ``lost`` is worked out once for each product: many CVEs of one batch name the same one."""
+    token = _MEMO.set({})
+    try:
+        yield
+    finally:
+        _MEMO.reset(token)
+
+
+def lost(technology_ids):
+    """``{project id: {host: {'product', 'version', 'seen_at', 'moved'}}}``: the current hosts whose newest reading of one of these technologies (all names of one product)
+    is on an older row, states no version, and was not answered since: the host has another address, or no check looked for too long. A product without a version has
+    no CVE match unless its vendor is known, so no match says that it was there. About ten statements, and two when no older row holds one that the current rows do not."""
+    from cveFeed import host_resolver, tech_links
+    from cveFeed.correlation import latest_scan_q
+    from dashboard.models import Project
+    from startScan.models import SubdomainTechnology
+    from targetApp.models import in_target_scope_q
+    memo, key = _MEMO.get(), frozenset(technology_ids)
+    if not key:
+        return {}
+    if memo is not None and key in memo:
+        return memo[key]
+    sources = [*_services(), tech_links.BBOT, tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE]
+    links = SubdomainTechnology.objects.filter(technology_id__in=key, source__in=sources, observed_at__isnull=False)
+    fields = ('subdomain__target_domain_id', 'subdomain__name')
+    old = links.filter(~latest_scan_q('subdomain__')).order_by(*fields, '-observed_at', '-subdomain_id').distinct(*fields)
+    out = {}
+    old = {(target, name): SimpleNamespace(subdomain_id=sub, technology_id=tech, source=source, observed_at=at, tech=label, name=name, target=target) for target, name, sub, tech, source, at, label, version
+           in old.values_list(*fields, 'subdomain_id', 'technology_id', 'source', 'observed_at', 'technology__name', 'technology__version') if not version and ':' not in (label or '')}
+    if old:
+        for target, name in links.filter(latest_scan_q('subdomain__')).values_list(*fields).distinct():
+            old.pop((target, name), None)
+    if old:
+        rows = host_resolver.current_rows(Project.objects.values_list('id', flat=True)).filter(in_target_scope_q(), target_domain_id__in={t for t, _n in old}, name__in={n for _t, n in old})
+        subs = {(s.target_domain_id, s.name): s for s in _read(rows) if (s.target_domain_id, s.name) in old}
+        projects = {key_: sub.target_domain.project_id for key_, sub in subs.items()}
+        facts = _Facts(projects, [old[key_] for key_ in subs], subs) if subs else None
+        for key_, sub in subs.items():
+            link, project, here = old[key_], projects[key_], _addresses(sub)
+            if facts.looked_again(link, project, link.target) or facts.port_closed(link, project, sub):
+                continue
+            then = facts.addresses(link, project)
+            out.setdefault(project, {})[sub.name] = {'product': link.tech, 'version': '', 'seen_at': link.observed_at, 'moved': not then <= here if then else False}
+    if memo is not None:
+        memo[key] = out
+    return out
+
+
+def left_behind(cve, project_id, known=(), named=None):
     """``{host: {'product', 'version', 'seen_at', 'moved'}}``: the current hosts of a project whose newest row with a match of ``cve`` is an older one, and one of that
-    row's matches is open and was not answered since. ``moved``: the host has not every address it had then, so nobody knows whether the product runs where it
-    points to now. ``known``: the lower case names of the hosts that have an answer already. A fixed number of statements, and one when there is none."""
+    row's matches is open and was not answered since, and those that showed a product of it without a version (``lost``, ``named``: the CVE's entry of
+    ``proof.named_by``). ``moved``: the host has not every address it had then, so nobody knows whether the product runs where it
+    points to now. ``known``: the lower case names of the hosts that have an answer already. A fixed number of statements."""
+    found = {host: old for host, old in lost(named[0]).get(project_id, {}).items() if _host(host) not in known} if named else {}
+    return {**found, **_matches_left(cve, project_id, known)}
+
+
+def _matches_left(cve, project_id, known):
+    """The part of ``left_behind`` that the matches tell."""
     from cveFeed import counts, host_resolver
     from cveFeed.closure import CLOSED
     from cveFeed.correlation import latest_scan_q
