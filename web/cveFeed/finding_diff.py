@@ -10,7 +10,8 @@ A finding is compared with the copy of the same key (cveFeed.finding_key) on the
 ``resolved`` is the other way round: a copy the previous scan held and the current scan of the same host does not (for a CVE the scan
 checked: the ``covered`` pool of correlation). The previous copy is marked with ``resolved_in_host``, the host row of the scan that
 found it gone, so the findings list reads the resolved findings of the current inventory from those rows. A later scan that holds the
-key again clears the mark. Copies written before this release have ``diff_state`` '' and no mark until their host is scanned again.
+key again clears the mark. A host that moved while a stage of its scan did not run gets no mark: whether the product still runs is not
+known then (``_not_known``). Copies written before this release have ``diff_state`` '' and no mark until their host is scanned again.
 """
 from django.db.models import Q
 
@@ -20,6 +21,26 @@ STATES = ('new', 'changed', 'unchanged', 'resolved')
 
 def _readings(row):
     return tuple(getattr(row, field) for field in CHANGED_FIELDS)
+
+
+def _not_known(moves):
+    """Those of ``moves`` (``{current host row: the row of the scan before}``) whose host has other addresses than before and whose scan has a stage that failed or
+    that no scanner did. What the old address ran is not read there any more and was not fully looked for at the new one: it is not known, so nothing says that
+    it is resolved. Two reads, and none when nothing is gone."""
+    if not moves:
+        return set()
+    from cveFeed.discovery import FAILED
+    from cveFeed.scanner_wait import unfinished_q
+    from startScan.models import ScanActivity, Subdomain
+    scans = dict(Subdomain.objects.filter(pk__in=moves).values_list('pk', 'scan_history_id'))
+    part = set(ScanActivity.objects.filter(unfinished_q() | Q(status=FAILED), scan_of_id__in=set(scans.values())).values_list('scan_of_id', flat=True))
+    moves = {now: before for now, before in moves.items() if scans.get(now) in part}
+    if not moves:
+        return set()
+    at = {}
+    for pk, address in Subdomain.ip_addresses.through.objects.filter(subdomain_id__in={*moves, *moves.values()}).values_list('subdomain_id', 'ipaddress__address'):
+        at.setdefault(pk, set()).add(address)
+    return {now for now, before in moves.items() if at.get(now) and at.get(before) and not at[now] & at[before]}
 
 
 def apply(fresh, covered=None):
@@ -74,6 +95,8 @@ def apply(fresh, covered=None):
         now = current.get(prev_host.get(prev_sub))
         if now is not None and (now, key) not in held:
             gone[row.pk] = now
+    unknown = _not_known({gone[row.pk]: row.subdomain_id for row in copies.values() if row.pk in gone})
+    gone = {pk: now for pk, now in gone.items() if now not in unknown}
     if gone:
         CVEMatch.objects.bulk_update([CVEMatch(pk=pk, resolved_in_host=sub) for pk, sub in gone.items()], ['resolved_in_host'], batch_size=1000)
     CVEMatch.objects.filter(resolved_in_host__in=covered_hosts).exclude(pk__in=list(gone)).update(resolved_in_host=None)

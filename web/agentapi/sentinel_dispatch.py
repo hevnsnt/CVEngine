@@ -116,6 +116,7 @@ def builtin_scanner_enrolled():
         return False
 
 
+ADDRESS_BUSY = 'the address was busy the whole time'  # not with whose scan: a scanner is shared, and the holder may be another organization
 STAY_DUE = 'the targets stay due until a scanner can take the work'
 
 
@@ -133,17 +134,31 @@ def scope_refused(reason):
     return bool(re.search(SCOPE_REFUSAL, str(reason), re.I))
 
 
-def _no_local(kind, why, waiting=False, note=True, no_scanner=False):
+def _no_local(kind, why, waiting=False, note=True, no_scanner=False, public=''):
     """Where a stage found no Sentinel that took (or finished) ``kind``: ``ScannerUnavailable``, always. The kind never runs on this server, so the targets
     stay due and nothing is recorded as done. The scan running in this context is told it waited for ``kind`` (``scanner_wait.noted``): its hosts are
     queued again for when a scanner is back. A kind the hosted license-safe switch turns off (``cveFeed.license_safe``) is not noted: no scanner will
-    ever take it, so queueing the hosts again would only repeat the wait; nor is a target a Sentinel refused as out of its scope (``note`` False)."""
+    ever take it, so queueing the hosts again would only repeat the wait; nor is a target a Sentinel refused as out of its scope (``note`` False).
+
+    ``why`` is for the server log and an administrator: it may name Sentinels and hold their own words. ``public`` is the reason every member of the project
+    may read: one of this server's own sentences, and what the stage, the scan, the host check and the API say."""
     from cveFeed import license_safe, scanner_wait
     from cvengine.resources import ScannerUnavailable
     # a kind the install turns off comes back only with a token: nothing waits for it (the token is read only for those kinds)
     if note and not (kind in license_safe.licensed_kinds() and kind in license_safe.denied_kinds()):
         scanner_wait.noted(kind)
-    raise ScannerUnavailable(kind, why, waiting=waiting, no_scanner=no_scanner)
+    exc = ScannerUnavailable(kind, why, waiting=waiting, no_scanner=no_scanner)
+    exc.public = public or exc.public
+    scanner_wait.missed(kind, exc.public, retry=note)  # the stage in this context did not do this work: its row and its run say so
+    raise exc
+
+
+def _handed_back(reason):
+    """Why a Sentinel handed a task back, for anybody: what its refusal code means (``sentinel_broker.REFUSAL_WORDS``), never its own words."""
+    import re
+    from agentapi.sentinel_broker import REFUSAL_WORDS
+    code = re.search(r'refused \(([a-z_]+)\)', str(reason or ''))
+    return REFUSAL_WORDS.get(code.group(1) if code else '', 'the scanner handed it back')
 
 
 def _no_scanner(kind, project, capacity=None):
@@ -155,7 +170,7 @@ def _no_scanner(kind, project, capacity=None):
         capacity = sentinel_broker.capacity_state(project, kind, why=True)
     waiting = bool(capacity.get('waiting'))  # every Sentinel that can run it is busy: back-pressure, said without Sentinel names (the line is read by project members)
     _no_local(kind, (capacity.get('public') if waiting else capacity.get('message')) or 'no Sentinel is live for this project', waiting=waiting,
-              no_scanner=True)
+              no_scanner=True, public='every scanner that can do it was busy' if waiting else 'no scanner was available for it')
 
 
 def _dispatch_timeout(kind=None, targets=0):
@@ -353,6 +368,8 @@ class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
 
+    target_busy = False  # its target stayed busy with another scan until the wait was over
+    attempt = None  # the claim (``SentinelTask.attempts``) the completion clock belongs to: a task handed back and claimed again between two looks gets a new one
     plan, answered, reused, again, waiting = None, False, {}, (), ()  # what the once-a-day guard said (``agentapi.once_a_day``); a task that is waited for: nothing
 
     def __init__(self, project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, label=None, siblings=None,
@@ -426,7 +443,7 @@ class _Dispatch:
                 'scan_id': getattr(self.scan, 'pk', None), 'internal': bool(self.internal), 'busy': self.busy, 'timeout': self.timeout,
                 'label': self.label, 'entry': getattr(self.entry, 'pk', None), 'started': at(self.started), 'queue_budget': self.queue_budget,
                 'claim_deadline': at(self.claim_deadline), 'run_deadline': at(self.run_deadline), 'never_claimed': self.never_claimed,
-                'vanished': self.vanished, 'stop_check': bool(getattr(self, 'stop_check', False)),
+                'vanished': self.vanished, **({'target_busy': True} if self.target_busy else {}), 'attempt': self.attempt, 'stop_check': bool(getattr(self, 'stop_check', False)),
                 'outage_credit': round(getattr(self, 'outage_credit', 0.0), 3),
                 **({'reused': [[pk, items] for pk, items in self.reused.items()], 'again': list(self.again)} if self.reused else {}),
                 **({'waiting': list(self.waiting)} if self.waiting else {})}
@@ -454,8 +471,10 @@ class _Dispatch:
         self.queue_budget = state.get('queue_budget') or _queue_timeout(task.kind)
         self.claim_deadline = back(state.get('claim_deadline')) or mono
         self.run_deadline = back(state.get('run_deadline'))
-        if self.run_deadline is None and task.status in ('claimed', 'running') and task.claimed_at is not None:
+        self.attempt = state.get('attempt')
+        if task.status in ('claimed', 'running') and task.claimed_at is not None and (self.run_deadline is None or self.attempt not in (None, task.attempts)):
             self.run_deadline = back(task.claimed_at.timestamp()) + self.timeout
+            self.attempt = task.attempts
         # The budgets are wall-clock time minus an update's outage: while the server was down no Sentinel could report, so that time is not the Sentinel's.
         # What was credited already is written into the state, so a wait restored again is never credited twice.
         from cveFeed import scan_control
@@ -469,6 +488,7 @@ class _Dispatch:
                 self.run_deadline += extra
             self.outage_credit += extra
         self.never_claimed, self.vanished = bool(state.get('never_claimed')), bool(state.get('vanished'))
+        self.target_busy = bool(state.get('target_busy'))
         self.siblings, self.stop_check = siblings, bool(state.get('stop_check'))
         self.plan, self.answered, self.reused = None, False, {pk: items for pk, items in state.get('reused') or ()}
         self.again, self.waiting = state.get('again') or (), state.get('waiting') or ()
@@ -478,17 +498,33 @@ class _Dispatch:
         """Act on the task as it was just read: start the completion clock once it is claimed, and give it up (expire it, so the stage waits and the targets stay due)
         when the wait for a Sentinel or for its report ran out. Returns True once the task is over. ``no_sentinel_left`` is set by the loop
         after a reap that found no live, eligible Sentinel any more."""
-        from agentapi import sentinel_broker
+        from agentapi import once_a_day, sentinel_broker
         task = self.task
         if task.status in TERMINAL:
             return True
-        if no_sentinel_left and task.status == 'queued':
+        from agentapi import target_hold
+        if task.status == 'queued' and self.run_deadline is not None and target_hold.mark_of(task):
+            self.run_deadline = None  # it was handed back and is queued again: the completion clock starts with the next claim
+        if no_sentinel_left and task.status == 'queued' and not target_hold.restarting(task, time.time()):
             self.never_claimed = self.vanished = True  # the last live Sentinel went away while the task waited: nothing will take it
             sentinel_broker.expire(task, f'no live Sentinel is left to take the task; {outcome_text(self.kind)}')
             return True
-        if task.status in ('claimed', 'running') and self.run_deadline is None:
+        if task.status in ('claimed', 'running') and (self.run_deadline is None or self.attempt not in (None, task.attempts)):
             self.run_deadline = now + self.timeout
+        if task.status in ('claimed', 'running'):
+            self.attempt = task.attempts
         if task.status == 'queued' and now >= self.claim_deadline:
+            left = target_hold.seconds_left(task, time.time())
+            if left is None and target_hold.busy_now(task):
+                left = target_hold.seconds_left(task, time.time())
+            if left:  # its target is busy, or its Sentinel stopped: it is not lost, it runs when the target is free (``target_hold``)
+                self.claim_deadline = now + left
+                return False
+            if left is not None:
+                self.never_claimed = self.target_busy = True
+                once_a_day.dropped(task.pk)  # nobody tried it: the work is not at fault and does not rest
+                sentinel_broker.expire(task, f'{target_hold.GAVE_UP}; {outcome_text(self.kind)}')
+                return True
             others = [t.pk for t in self.siblings()] if self.siblings else []
             if (not self.busy and now < self.started + self.queue_budget
                     and sentinel_broker.capacity_state(self.project, self.kind, self.internal, exclude=[task.pk, *others],
@@ -543,6 +579,9 @@ class _Dispatch:
             stopped = canceled_reason(task)
             if stopped:  # this server ended it: that is the reason, not a missing Sentinel
                 activity.settle(self.entry, 'expired', message=f'{_cap(kind)} for {label} was canceled: {stopped}; {ending}', trace_id=task.trace_id)
+            elif self.target_busy:
+                activity.settle(self.entry, 'waiting', message=f'{_cap(kind)} for {label} is waiting: {ADDRESS_BUSY}; {ending}',
+                                trace_id=task.trace_id)
             elif self.never_claimed and not self.vanished:  # back-pressure: one calm line per scan (the same line again counts up), amber, never red
                 scan_name = (self.scan.domain.name if getattr(self.scan, 'domain', None) else '') or label
                 activity.settle_waiting(self.entry, f'{_cap(kind)} for {scan_name} is waiting for a free Sentinel slot; {ending}' if busy
@@ -561,23 +600,28 @@ class _Dispatch:
         if task.status == 'done' and self.waiting and not self.internal:  # part of it is under way elsewhere or rests: the reader leaves those due
             from cveFeed import scanner_wait
             scanner_wait.noted(self.kind)
+            scanner_wait.missed(self.kind, 'a part of it is under way in another run, or rests after it was not finished')
         if task.status == 'done' or self.internal:
             return
         if self.answered:  # the same work is under way, or rests after nobody finished it: back-pressure, asked again later
-            _no_local(self.kind, self.plan.held, waiting=True)
+            _no_local(self.kind, self.plan.held, waiting=True, public=self.plan.held)
         released = released_reason(task)
         if task.status == 'failed':
-            why = f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}'
+            why, public = f'the Sentinel reported it failed: {(task.error or "no reason given")[:120]}', 'the scanner reported that it failed'
         elif released is not None:  # the Sentinel handed it back and said why: that is what the scan says, not a timeout
             why = f'the Sentinel handed it back: {released}' if released else 'the Sentinel handed it back without a reason'
+            public = _handed_back(released)
         elif canceled_reason(task):
-            why = f'{CANCELED}{canceled_reason(task)}'
+            why = public = f'{CANCELED}{canceled_reason(task)}'  # this server's own words
+        elif self.target_busy:
+            why = public = ADDRESS_BUSY
         else:
             why = f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time'
+            public = 'no scanner took it in time' if self.never_claimed else 'the scanner did not finish it in time'
         # a Sentinel that refused the target as outside the scope it may scan will refuse it again: the hosts are not queued again as waiting for a
         # scanner (that re-test would only be refused again, and again), they stay due for their own schedule
         _no_local(self.kind, why, waiting=self.never_claimed and not self.vanished and task.status != 'failed',  # it never got a slot: back-pressure
-                  note=not scope_refused(released), no_scanner=self.vanished)
+                  note=not scope_refused(released), no_scanner=self.vanished, public=public)
 
     def cancel(self, reason):
         """Hand the task back unfinished (the stage was stopped, or its consumer went away): expired, so it is neither claimed nor left queued."""
@@ -1092,7 +1136,7 @@ def _unsent(project, kind, none_left):
     if none_left:
         _no_scanner(kind, project)
     else:
-        _no_local(kind, 'an earlier part of the stage found no Sentinel to take it, so this part was not sent')
+        _no_local(kind, 'an earlier part of the stage found no Sentinel to take it, so this part was not sent', public='no scanner took an earlier part of it')
 
 
 def _dispatch_serially(project, kind, chunks, prepare, scan, timeout, created_by, priority, internal, stop_on_none):
@@ -1236,7 +1280,7 @@ def try_nmap(project, scan, targets, org_id=None, timeout=None):
     if missing:  # a Sentinel finished the chunk but did not report the host: it stays due
         try:
             # an address today's runs already gave up on is not queued again as waiting for a scanner: it rests and is due again after that
-            _no_local('nmap', f'a Sentinel finished {len(missing)} address(es) without reporting the host', note=not set(missing) <= answered)
+            _no_local('nmap', f'a Sentinel finished {len(missing)} address(es) without reporting the host', note=not set(missing) <= answered, public='the scanner did not report every address')
         except ScannerUnavailable as exc:
             exc.done = [ip for ip in targets if ip in reported]
             raise
