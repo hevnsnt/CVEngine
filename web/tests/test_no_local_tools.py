@@ -81,6 +81,7 @@ ALLOWED = {
         'cveFeed/match_policy.py',
         'cveFeed/migrations/0124_os_path_schedule.py',
         'cveFeed/models.py',
+        'cveFeed/named_findings.py',  # the stored source names of scanner findings and how a person reads them (LABELS), runs nothing
         'cveFeed/network_detection.py',  # the network detection pass (contract 10): reads the result lines a Sentinel returned and fills what the port scan left out of a port row, runs nothing
         'cveFeed/nuclei_fp.py',  # 1.3.5 scanner false positives (develop): reads the stored nmap service name of a port (echo), runs nothing
         'cveFeed/nuclei_templates.py',
@@ -173,6 +174,7 @@ ALLOWED = {
         'cveFeed/migrations/0175_drop_nuclei_template_refresh.py',  # removes the old template refresh schedule; runs nothing
         'cveFeed/migrations/0222_findings_already_off_the_page.py',  # finding sources stored in the database, runs nothing
         'cveFeed/models.py',
+        'cveFeed/named_findings.py',  # the stored source names of scanner findings and how a person reads them (LABELS), runs nothing
         'cveFeed/network_detection.py',  # the network detection pass (contract 10): reads the result lines a Sentinel returned and fills what the port scan left out of a port row, runs nothing
         'cveFeed/not_seen.py',  # finding sources stored in the database, runs nothing
         'cveFeed/notify.py',
@@ -266,6 +268,7 @@ ALLOWED = {
         'cveFeed/ledger.py',  # ledger kind names (freshness windows) are data values, runs nothing
         'cveFeed/management/commands/close_fixed_findings.py',  # reads stored probe rows by source, runs nothing
         'cveFeed/migrations/0222_findings_already_off_the_page.py',  # a finding source and a ledger service stored in the database, runs nothing
+        'cveFeed/named_findings.py',  # the stored source names of scanner findings and how a person reads them (LABELS), runs nothing
         'cveFeed/nuclei_templates.py',  # a template tag of the public nuclei template feed, not this tool
         'cveFeed/report_data.py',  # the stage key of the report labels is a data value, runs nothing
         'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
