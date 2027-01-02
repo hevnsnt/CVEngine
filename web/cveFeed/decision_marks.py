@@ -9,13 +9,27 @@ The mark is made of what the answer depends on, never of a row's number: the cop
 ``proof.cve_path`` reads. A fixed number of statements for any number of decisions, matches and hosts.
 """
 import hashlib
+from datetime import timedelta
 
-from django.db.models import Aggregate, Case, CharField, Exists, F, Func, OuterRef, Subquery, TextField, Value, When
+from django.db.models import Aggregate, Case, CharField, Exists, F, Func, OuterRef, Q, Subquery, TextField, Value, When
 from django.db.models.functions import Cast, Coalesce, Lower
 
 KEY = 'stands_on'  # in the first step of a decision (``CVEDecision.steps``); ``cve_decision.as_dict`` leaves it out
 SHOWN_KEY = 'cvengine:decision-marks:shown'
 NONE = ''          # the mark of a CVE nothing names on a current host
+AHEAD = timedelta(days=36500)  # how far before its time a decision is put whose facts changed (``at_once``)
+
+
+def at_once(now):
+    """The ``recheck_at`` of a decision whose facts changed: before every time the clock sets, so ``cve_decision.due`` takes it before the daily looks, and in the order
+    the changes were seen."""
+    return now - AHEAD
+
+
+def waiting(now):
+    """The decisions that are not marked as changed yet: also the ones the clock made due, because they would wait behind every other daily look."""
+    from cveFeed.models import CVEDecision
+    return CVEDecision.objects.filter(Q(recheck_at__isnull=True) | Q(recheck_at__gt=now - AHEAD / 2))
 
 
 class _Sum(Aggregate):
@@ -113,8 +127,8 @@ def inventory(now):
     if names:
         by_id, index = cve_pool()
         may = {name: named_ids(_norm(name), index) for name in names if len(_norm(name)) >= _MIN_TOKEN}
-        waiting = CVEDecision.objects.exclude(outcome='').exclude(recheck_at__lte=now).filter(project_id__in=set().union(*names.values()), cve_entry_id__in=list(set().union(*may.values())))
-        rows = list(waiting.values_list('id', 'project_id', 'cve_entry_id'))
+        rows = waiting(now).exclude(outcome='').filter(project_id__in=set().union(*names.values()), cve_entry_id__in=list(set().union(*may.values())))
+        rows = list(rows.values_list('id', 'project_id', 'cve_entry_id'))
         cves, runs = {cve: by_id[cve] for _id, _project, cve in rows if cve in by_id}, {}
         small = build_product_index(cves.values())
         for name, ids in may.items():
@@ -122,7 +136,7 @@ def inventory(now):
                 for cve, _product, _in_range in _match_candidates(name, None, _norm(name), small, cves):
                     runs.setdefault(cve.pk, set()).update(names[name])
         pks = [pk for pk, project, cve in rows if project in runs.get(cve, ())]
-        due = sum(CVEDecision.objects.filter(pk__in=pks[n:n + 5000]).update(recheck_at=now) for n in range(0, len(pks), 5000))
+        due = sum(CVEDecision.objects.filter(pk__in=pks[n:n + 5000]).update(recheck_at=at_once(now)) for n in range(0, len(pks), 5000))
     cache.set(SHOWN_KEY, is_now, None)  # after the work: an error leaves the change for the next run
     return due
 
@@ -131,10 +145,9 @@ def moved(now):
     """The decisions that were worked out from other evidence than what is stored now are due. A fixed number of statements (the scope of a host is read per project).
     Returns how many."""
     from cveFeed.models import CVEDecision
-    waiting = CVEDecision.objects.exclude(outcome='').exclude(recheck_at__lte=now).filter(**{f'steps__0__{KEY}__isnull': False})
-    rows = list(waiting.values_list('id', 'project_id', 'cve_entry_id', F(f'steps__0__{KEY}')))
+    rows = list(waiting(now).exclude(outcome='').filter(**{f'steps__0__{KEY}__isnull': False}).values_list('id', 'project_id', 'cve_entry_id', F(f'steps__0__{KEY}')))
     if not rows:
         return 0
     is_now = marks()
     due = [pk for pk, project, cve, mark in rows if is_now.get((project, cve), NONE) != mark]
-    return sum(CVEDecision.objects.filter(pk__in=due[n:n + 5000]).update(recheck_at=now) for n in range(0, len(due), 5000))
+    return sum(CVEDecision.objects.filter(pk__in=due[n:n + 5000]).update(recheck_at=at_once(now)) for n in range(0, len(due), 5000))

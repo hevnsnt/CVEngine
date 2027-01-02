@@ -116,7 +116,7 @@ def stored(names=None):
     current = _current({(row[0], row[2]) for row in rows}) if rows else set()
     if not current:
         return {}
-    here, out = {}, {}
+    here, read_on, out = {}, {}, {}
     places = host_resolver.current_rows({project for project, _name in current}).filter(name__in={row[2] for row in rows} | {name for _project, name in current}, ip_addresses__address__isnull=False)
     for project, name, address in places.values_list('target_domain__project_id', 'name', 'ip_addresses__address').distinct():
         here.setdefault((project, name.lower()), set()).add(address)  # a proof is about the server that answered
@@ -125,10 +125,13 @@ def stored(names=None):
         mine = host_resolver.current_rows({project for project, _name in told}).filter(name__in={row[2] for row in rows if row[3] == 'openvas'})
         names = {pk: (project, name.lower()) for pk, project, name in mine.values_list('pk', 'target_domain__project_id', 'name')}
         for pk, read in decision_marks.ports_read(mine).values_list('pk', 'read'):
-            here.setdefault(names.get(pk), set()).add(f'ports {read}')
+            read_on.setdefault(names.get(pk), set()).add(read)
     for project, cve, host, *said in rows:
         if (project, host.lower()) in current:
-            out.setdefault((project, cve), set()).add(f'{host.lower()}|{said}|{sorted(here.get((project, host.lower()), ()))}')
+            # the ports only for OpenVAS, whose result a later reading replaces. The text of a finding must not depend on which other findings are asked for with it:
+            # a decision is worked out in a batch and compared with the mark of all, and a mark that differs between the two is due in every run
+            ports = sorted(read_on.get((project, host.lower()), ())) if said[0] == 'openvas' else ''
+            out.setdefault((project, cve), set()).add(f'{host.lower()}|{said}|{sorted(here.get((project, host.lower()), ()))}|{ports}')
     return out
 
 

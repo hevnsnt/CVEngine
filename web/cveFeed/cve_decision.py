@@ -23,7 +23,7 @@ import time
 from collections import Counter
 from datetime import timedelta
 
-from django.db.models import F, Q
+from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -147,9 +147,10 @@ def find_missed(now=None):
 
 
 def touch(cve_pks, now=None):
-    """A later fact about these CVEs: their decisions are due now."""
+    """A later fact about these CVEs: their decisions are due now, before the ones the clock made due."""
+    from cveFeed.decision_marks import at_once
     from cveFeed.models import CVEDecision
-    return CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks)).update(recheck_at=now or timezone.now())
+    return CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks)).update(recheck_at=at_once(now or timezone.now()))
 
 
 def shown(names_by_domain, index, by_id, now=None, hidden=None, left=None):
@@ -162,6 +163,7 @@ def shown(names_by_domain, index, by_id, now=None, hidden=None, left=None):
     A CVE of a product nobody runs gets none. Three statements and one insert, whatever the number of hosts, CVEs and decisions: the names pick the CVEs out of
     the matching's own index. Returns how many are due."""
     from cveFeed.correlation import _MIN_TOKEN, _match_candidates, _norm, build_product_index, named_ids
+    from cveFeed.decision_marks import at_once
     from cveFeed.models import CVEDecision
     from targetApp.models import Domain
     may = {}  # {product name: the CVEs it may be the product of}
@@ -200,7 +202,7 @@ def shown(names_by_domain, index, by_id, now=None, hidden=None, left=None):
         left.append(max(0, len(missing) - OPEN_LISTED))
     made = CVEDecision.objects.bulk_create([CVEDecision(cve_entry_id=cve, project_id=project, trigger=KEV, kev=True, arrived_at=now, recheck_at=now) for project, cve in missing[:OPEN_LISTED]],
                                            ignore_conflicts=True) if missing else ()
-    return len(made) + (CVEDecision.objects.filter(pk__in=found).update(recheck_at=now) if found else 0)
+    return len(made) + (CVEDecision.objects.filter(pk__in=found).update(recheck_at=at_once(now)) if found else 0)
 
 
 def scans_done(now=None):
@@ -255,7 +257,8 @@ def matches_changed(now=None):
     whatever the number of matches and decisions. Returns how many are due."""
     from django.db.models import Exists, OuterRef
 
-    from cveFeed.models import CVEDecision, CVEMatch
+    from cveFeed.decision_marks import at_once, waiting
+    from cveFeed.models import CVEMatch
     from startScan.models import Subdomain
     now, at = now or timezone.now(), OuterRef('checked_at')
     mine = CVEMatch.objects.filter(cve_entry=OuterRef('cve_entry'), subdomain__target_domain__project=OuterRef('project')).order_by()
@@ -267,34 +270,36 @@ def matches_changed(now=None):
         scan_history__scan_status__in=RUNNING)
     gone = mine.filter(Exists(ended), resolved_in_host__isnull=False)
     read = mine.exclude(running).filter(source='openvas').filter(Q(subdomain__scan_history__stop_scan_date__gt=at) | Q(subdomain__ip_addresses__ports__last_seen__gt=at))
-    waiting = CVEDecision.objects.filter(Q(recheck_at__isnull=True) | Q(recheck_at__gt=now))
-    return sum(rows.update(recheck_at=now) for rows in (waiting.filter(Exists(moved)), waiting.filter(Exists(gone)), waiting.filter(Exists(read), outcome=AFFECTED)))
+    rest = waiting(now)
+    return sum(rows.update(recheck_at=at_once(now)) for rows in (rest.filter(Exists(moved)), rest.filter(Exists(gone)), rest.filter(Exists(read), outcome=AFFECTED)))
 
 
 def reported(now=None):
     """Scanner findings name these CVEs now: the decisions that found no host for one of them, or no product, are due at once (``shown`` for findings), and so is
     any other undecided one a finding has reached since it was worked out. Asked of what is stored and not of the scanners, so it holds for every source and
-    every change: a new finding, one that is open again, a host that is current again. A known exploited CVE that has no decision gets one, as in ``shown``, at most
+    every change: a new finding, one that is open again, a host that is current again. A decision that keeps a mark (``decision_marks``) was worked out with the
+    findings that are older than it, and the mark says when one of them counts again: only a newer one makes it due here. Else one that the decision leaves out,
+    such as a result of OpenVAS that a later reading replaced, would make it due in every run. A known exploited CVE that has no decision gets one, as in ``shown``, at most
     ``OPEN_LISTED`` a run. A fixed number of statements, whatever the number of findings and decisions (the scope of a host is read per project). Returns how
     many are due."""
-    from cveFeed import named_findings
+    from cveFeed import decision_marks, named_findings
     from cveFeed.models import CVEDecision
     from cveFeed.proof import _any_text
     now = now or timezone.now()
-    waiting = CVEDecision.objects.exclude(outcome__in=('', AFFECTED)).exclude(recheck_at__lte=now)
+    rest = decision_marks.waiting(now).exclude(outcome__in=('', AFFECTED))
     newest = named_findings.newest()
     if not newest:
         return 0
     opened = _open_reported(newest, now)
     may = {}  # {decision: (project, CVE)}
-    for pk, project, cve, outcome, at in waiting.filter(cve_entry__cve_id__in_array=_any_text({cve for _project, cve in newest})).values_list(
-            'id', 'project_id', 'cve_entry__cve_id', 'outcome', 'checked_at'):
+    for pk, project, cve, outcome, at, mark in rest.filter(cve_entry__cve_id__in_array=_any_text({cve for _project, cve in newest})).values_list(
+            'id', 'project_id', 'cve_entry__cve_id', 'outcome', 'checked_at', f'steps__0__{decision_marks.KEY}'):
         made = newest.get((project, cve), False)
-        if made is not False and (outcome in (NOT_PRESENT, NO_PRODUCT) or (made and at and made > at)):
+        if made is not False and ((outcome in (NOT_PRESENT, NO_PRODUCT) and mark is None) or (made and at and at < made <= now)):
             may[pk] = (project, cve)
     counted = named_findings.of({cve for _project, cve in may.values()}, {project for project, _cve in may.values()}, proofs=False) if may else {}
     found = [pk for pk, key in may.items() if counted.get(key)]  # the question the decision itself will ask
-    return opened + (CVEDecision.objects.filter(pk__in=found).update(recheck_at=now) if found else 0)
+    return opened + (CVEDecision.objects.filter(pk__in=found).update(recheck_at=decision_marks.at_once(now)) if found else 0)
 
 
 def _open_reported(newest, now):
@@ -922,11 +927,14 @@ def _nobody(cve, left_out):
 
 
 def due(now, limit=BATCH):
-    """The decisions to work out now: the open ones first, then the ones a later fact or the clock made due. Known exploited CVEs lead both."""
+    """The decisions to work out now: the open ones first, then the ones whose facts changed, then the ones the clock made due. Known exploited CVEs lead each part, and
+    the one that waits longest comes first."""
+    from cveFeed.decision_marks import AHEAD
     from cveFeed.models import CVEDecision
     changed = Q(cve_entry__synced_at__gt=F('checked_at'), recheck_at__isnull=False)
     return list(CVEDecision.objects.filter(Q(decided_at__isnull=True) | Q(recheck_at__lte=now) | changed)
-                .order_by(F('decided_at').asc(nulls_first=True), '-kev', 'arrived_at', 'cve_entry_id', 'id')[:limit]) if limit else []
+                .order_by(Case(When(decided_at__isnull=True, then=Value(0)), When(recheck_at__lt=now - AHEAD / 2, then=Value(1)), default=Value(2)), '-kev', 'recheck_at', 'arrived_at',
+                          'cve_entry_id', 'id')[:limit]) if limit else []
 
 
 def run(now=None, seconds=SECONDS, limit=BATCH):

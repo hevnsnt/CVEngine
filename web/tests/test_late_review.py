@@ -5,13 +5,15 @@ from unittest import mock
 from django.utils import timezone
 
 from agentapi.models import ScannerWork
-from cveFeed import correlation, kept_findings, late_facts, ledger, nuclei_scan, tech_links
+from cveFeed import correlation, decision_marks, kept_findings, late_facts, ledger, nuclei_scan, tech_links
 from cveFeed import cve_decision as cd
 from cveFeed.discovery import run_host_pipeline
-from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ServiceRun
+from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ProbeObservation, ServiceRun
 from cveFeed.tasks import correlate_cves
 from startScan.models import Port, ScanHistory, Subdomain, SubdomainTechnology, Technology
+from tests.test_decision_review import ReviewBase
 from tests.test_late_facts import NAME, LateBase
+from tests.test_named_findings import WIDGET
 from tests.test_once_a_day import RESPONDERS, Base, open_port
 
 JENKINS = [{'vendor': 'Jenkins', 'product': 'Jenkins', 'ranges': [{'introduced': '0', 'fixed': '2.500'}]}]
@@ -177,3 +179,67 @@ class ThroughThePipelineTests(Base):
         self.go(['nginx'], ports=(443, 8080))
         self.assertEqual(self.go(['nginx', 'jenkins']), (True, 1, False))
         self.assertEqual(self.go(['nginx']), (False, 0, True))
+
+
+class DecisionsSettleTests(ReviewBase):
+    """H2: what did not change is not worked out again, and what did change goes before the daily looks."""
+
+    def decided(self, *cves):
+        cd.arrived([c.pk for c in cves])
+        CVEDecision.objects.filter(cve_entry__in=cves).update(arrived_at=self.old)
+        self.run_once()
+
+    def again(self, runs=6):
+        """How many decisions each of the next runs works out."""
+        return [self.run_once(now=timezone.now() + timedelta(minutes=5 * n))['decided'] for n in range(1, runs + 1)]
+
+    def test_openvas_names_one_cve_and_nuclei_another_on_one_host(self):
+        sub = self.bare('www.example.com', '192.0.2.2', product='nginx', version='1.24.0')
+        one, two = self.new(9301, affected=WIDGET), self.new(9302, affected=WIDGET)
+        self.finding(sub, one, 'openvas', name='OpenVAS: Widget flaw', template_id='openvas:1.2.3', http_url='www.example.com:443/tcp')
+        self.finding(sub, two)
+        self.decided(one, two)
+        for cve in (one, two):  # each of them worked out alone, then compared with the marks of all
+            cd.touch([cve.pk])
+            self.assertEqual(self.again()[1:], [0] * 5)
+        whole = decision_marks.marks()
+        self.assertEqual({key: mark for cve in (one, two) for key, mark in decision_marks.marks([cve.pk]).items()}, whole)
+
+    def test_an_openvas_finding_a_later_reading_replaced(self):
+        """The decision leaves it out. The CVE names no product, or one that no host shows."""
+        for n, affected in enumerate(([], WIDGET)):
+            cve = self.new(9310 + n, affected=affected)
+            sub = self.host(f'e{n}.example.com', '1.24.0', f'192.0.2.{20 + n}')
+            self.read_now(sub.ip_addresses.first().ports.get(number=443))
+            ProbeObservation.objects.create(project=self.project, domain=self.domain, host=sub.name, probe='openvas', kind='openvas', outcome='found', port=443, address=f'192.0.2.{20 + n}',
+                                            observed_at=self.now - timedelta(days=30), evidence={'oid': '1.2.3', 'name': 'nginx < 1.20.1 flaw', 'port': '443/tcp', 'cves': [cve.cve_id], 'qod': 80,
+                                                                                                 'result': 'Installed version: 1.18.0\nFixed version:     1.20.1'})
+            self.finding(sub, cve, 'openvas', name='OpenVAS: nginx < 1.20.1 flaw', template_id='openvas:1.2.3', http_url=f'{sub.name}:443/tcp', discovered_date=self.old)
+            self.decided(cve)
+            self.assertEqual((self.row(cve).hosts, self.again()), (0, [0] * 6), affected)
+
+    def test_a_finding_dated_in_the_future(self):
+        cve = self.new(9330)
+        self.host('fixed.example.com', '1.24.0', '192.0.2.5')
+        self.finding(self.bare('www.example.com', '192.0.2.6'), cve, discovered_date=self.now + timedelta(days=2))
+        self.decided(cve)
+        self.assertEqual((self.row(cve).outcome, self.again()), (cd.AFFECTED, [0] * 6))
+
+    def test_a_real_change_goes_before_the_daily_looks(self):
+        """120 known exploited CVEs are due by the clock, for longer than the one that changed. A run has time for 20 decisions. It was due by the clock itself."""
+        sub, daily = self.bare('www.example.com', '192.0.2.2', product='nginx', version='1.24.0'), [self.new(20000 + n, affected=WIDGET, kev=True) for n in range(120)]
+        for cve in daily:
+            self.finding(sub, cve)
+        late = self.new(9351)
+        self.host('fixed.example.com', '1.24.0', '192.0.2.7')
+        self.decided(*daily, late)
+        self.assertEqual(self.row(late).outcome, cd.NOT_AFFECTED)
+        CVEDecision.objects.update(recheck_at=self.now - timedelta(hours=1), decided_at=self.old)
+        self.finding(self.bare('new.example.com', '192.0.2.8'), late)
+        now = timezone.now() + timedelta(minutes=5)
+        decision_marks.moved(now)
+        first = [r.cve_entry_id for r in cd.due(now, 20)]
+        self.assertEqual((first[0], len(first)), (late.pk, 20))
+        cd.decide(cd.due(now, 20), now)
+        self.assertEqual(self.row(late).outcome, cd.AFFECTED)
+        self.assertGreater(self.row(late).recheck_at or now, self.now)  # the clock has it again
