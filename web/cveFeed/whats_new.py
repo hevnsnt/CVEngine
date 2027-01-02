@@ -15,6 +15,10 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.6.3': [
+        # CHANGELOG v1.5.6.3, Security: "**A check may not name its own host or port.**"
+        {'text': 'Every step of a check now goes to the host being checked. A check that names another host or port is refused.', 'link': 'findings'},
+    ],
     '1.5.6.2': [
         # CHANGELOG v1.5.6.2, Security: "**A check that nobody judged sends one plain page and nothing else.**"
         {'text': 'A check written by the AI now runs only if it reads one plain page. Anything more waits until it has been judged.', 'link': 'findings'},
