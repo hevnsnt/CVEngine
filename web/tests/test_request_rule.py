@@ -119,7 +119,7 @@ class RuleTests(SimpleTestCase):
     def test_a_target_with_a_path_of_its_own_gets_no_check_nobody_judged(self):
         text = next(c['template'] for c in PLAIN if c['name'] == 'unjudged_plain_front_page')
         with mock.patch.object(ai_checks, '_approved_generated', return_value=True), mock.patch.object(ai_checks, 'binding_problem', return_value=''), \
-                mock.patch('cveFeed.upstream_templates.text_hold', return_value=''):
+                mock.patch('cveFeed.upstream_templates.text_hold', return_value=''), mock.patch('cveFeed.upstream_templates.text_withdrawn', return_value=''):
             for builtin in (True, False):
                 with self.subTest(builtin=builtin):
                     self.assertEqual(ai_checks.approval_problem('test', text, builtin=builtin, targets=['www.example.com', 'https://www.example.com:8443/']), '')
