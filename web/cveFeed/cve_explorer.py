@@ -246,7 +246,7 @@ def name_mapping(entry):
 def coverage(entry, host_count, unknown=0):
     """What the CVE page says about how this CVE is checked (see above). ``host_count`` is the caller's own matched hosts, ``unknown`` how many
     of them stand on a release or line whose patch level cannot be read from outside."""
-    from cveFeed import templategen, validation
+    from cveFeed import templategen, upstream_templates, validation
     from cveFeed.detection import banner_only, draft_decidable
     from cveFeed.models import CVEDetection, GeneratedTemplate
     record = CVEDetection.objects.filter(cve_entry=entry).only('strategy', 'source', 'ai_model').first()
@@ -264,6 +264,9 @@ def coverage(entry, host_count, unknown=0):
         out['why'] = ('No safe check from outside can decide this CVE. What can be read from outside (the product, its version line, a banner) '
                       'never shows the installed patch level or the setting the flaw needs, so a match is at most likely, and the host\'s own '
                       'update history decides it.')
+    elif state == 'check' and any(row.status == row.STATUS_VALID and row.upstream_path and not upstream_templates.tested(row) for row in written):
+        out['why'] = ('The check upstream published covers this CVE. It was not tested on the answer of an affected host, so a hit says that the host may be affected and '
+                      'is no proof, and a miss rules nothing out.')
     elif state == 'check':
         out['why'] = 'An approved check covers this CVE: a match it reproduces is confirmed on the host.'
     elif state == 'waiting':

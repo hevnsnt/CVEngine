@@ -388,7 +388,7 @@ def _use_official(tmpl, why, now):
     try:
         wrong = [name for name, page in (('a benign page', templatefixture.BENIGN), ('a 404 page', templatefixture.NOT_FOUND)) if templatefixture.matches_whole(tmpl.yaml, page)]
     except templatefixture.Unsupported:
-        wrong = []  # the Sentinel's own harmless page, which nuclei itself read, is the control then
+        wrong = []  # the Sentinel's own harmless page, which its scanner read, is the control then
     if wrong:
         return reject(tmpl, f'it also matches {" and ".join(wrong)}, so it would flag hosts that are not affected')
     return promote(tmpl, None, now, untested=why)
@@ -560,7 +560,7 @@ def repair_drafts(now=None, limit=2):
             _save(row, yaml=text, template_id=str((templategen.load_template(text) or {}).get('id', '')), status=row.STATUS_DRAFT, validation_stage='',
                   validation_attempts=0, validation_started_at=now, validation_next_at=None, validated_at=None,
                   validation_reason=f'back in validation: {why}')
-            _say(row, f'The AI-written check for {cve.cve_id} is back in validation: {why}')
+            _say(row, f'{_named(row)} is back in validation: {why}')
             out['returned'] += 1
             continue
         if unjudged:

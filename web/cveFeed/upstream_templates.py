@@ -340,7 +340,7 @@ def copy_at(path):
     """The ``valid`` check at ``path`` when it is the copy of an upstream file, or None. Its hit is read as the hit of an installed template is."""
     from cveFeed import templategen
     from cveFeed.models import GeneratedTemplate
-    if not path or templategen.installed_relative(path) is not None:
+    if not path or os.path.dirname(os.path.realpath(str(path))) != os.path.realpath(templategen.GENERATED_DIR):
         return None
     return GeneratedTemplate.objects.filter(path=str(path), status=GeneratedTemplate.STATUS_VALID, supersedes__isnull=True).exclude(upstream_path='').select_related('cve_entry').first()
 
@@ -433,6 +433,7 @@ def evidence(row):
     if row is None:
         return []
     return [row.path, f'commit {row.commit}' if row.commit else '', f'sha256 {row.sha256}' if row.sha256 else '', row.verdict,
+            'it asks for the flaw itself, and was not tested on an affected host' if row.evidence == 'behavior' and row.draft is not None and not tested(row.draft) else
             {'version': 'a hit shows the version only', 'presence': 'a hit shows the product, not the flaw', 'behavior': 'a hit shows the flaw'}.get(row.evidence, '')]
 
 

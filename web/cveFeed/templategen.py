@@ -1093,25 +1093,31 @@ def _not_tested(hosts, why):
 
 
 def _as_it_ran(path, text):
-    """``(what a hit shows before it is looked at, whether the template is one of upstream's)`` for the ``text`` that ran: an installed one, or the copy of a file
-    upstream published since (``upstream_templates.copy_at``), which is read in the same way. Any other was written here."""
+    """``(what a hit shows before it is looked at, who wrote the template)`` for the ``text`` that ran: ``installed``, the ``copy`` of a file upstream published
+    since (``upstream_templates.copy_at``), which is read in the same way, ``untested`` for one of these without a fixture, or ``written`` here."""
     from cveFeed import upstream_templates
-    upstreams = installed_relative(path) is not None or upstream_templates.copy_at(path) is not None
+    copy = upstream_templates.copy_at(path)
+    by = "installed" if installed_relative(path) is not None else "written" if copy is None else "copy" if upstream_templates.tested(copy) else "untested"
     try:
-        return ((installed_evidence(text) if upstreams else written_evidence(text)) if text else PRESENCE_EVIDENCE), upstreams
+        return ((written_evidence(text) if by == "written" else installed_evidence(text)) if text else PRESENCE_EVIDENCE), by
     except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
-        return PRESENCE_EVIDENCE, upstreams
+        return PRESENCE_EVIDENCE, by
 
 
-def _read_outcome(path, text, outcome, static, upstreams):
+def _read_outcome(text, outcome, static, by):
     """Put what one outcome shows on it. A copy that upstream only tags as a version check is read as one when its matchers compare a version or its hit holds
-    the version: a page of a host that hides its version does not say "affected by version"."""
-    if static == VERSION_EVIDENCE and installed_relative(path) is None and upstreams and outcome.get("vulnerable"):
+    the version: a page of a host that hides its version does not say "affected by version". No hit of an ``untested`` copy is proof, whatever its text asks."""
+    if static == VERSION_EVIDENCE and by in ("copy", "untested") and outcome.get("vulnerable"):
         hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
         if not (template_evidence(text) == VERSION_EVIDENCE or _compares_version(load_template(text)) or any(map(_HIT_VERSION.search, map(str, hit.get("extracted-results") or [])))):
             static = PRESENCE_EVIDENCE
     outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
-    _mark_unjudged(text, outcome, upstreams)
+    if by == "untested" and outcome["template_evidence"] == BEHAVIOR_EVIDENCE:
+        outcome["template_evidence"] = PRESENCE_EVIDENCE
+        if is_presence_hit(outcome):
+            outcome["unjudged"] = "installed"
+        return
+    _mark_unjudged(text, outcome, by != "written")
 
 
 def _run_on_scanner(path, hosts, project):
@@ -1140,10 +1146,10 @@ def _run_on_scanner(path, hosts, project):
         if problem:
             return _not_tested(hosts, problem)
         outcomes = sentinel_dispatch.try_template_test(text, hosts, project)
-    static, upstreams = _as_it_ran(path, text)
+    static, by = _as_it_ran(path, text)
     for outcome in outcomes:
         outcome["template_static"] = static
-        _read_outcome(path, text, outcome, static, upstreams)
+        _read_outcome(text, outcome, static, by)
     return outcomes
 
 
@@ -1153,11 +1159,11 @@ def with_evidence(path, outcomes):
     if all('template_evidence' in o for o in outcomes):
         return outcomes
     text = approved_text(path)
-    static, upstreams = _as_it_ran(path, text)
+    static, by = _as_it_ran(path, text)
     for outcome in outcomes:
         if 'template_evidence' not in outcome:
             outcome.setdefault('template_static', static)
-            _read_outcome(path, text, outcome, static, upstreams)
+            _read_outcome(text, outcome, static, by)
     return outcomes
 
 

@@ -11,7 +11,9 @@ from django.utils import timezone
 from agentapi import ai_checks
 from cveFeed import (
     check_evidence,
+    check_outcome,
     cve_decision,
+    cve_explorer,
     hot_validation,
     proof,
     tasks,
@@ -568,6 +570,20 @@ class LabelTests(Hosts):
             self.assertEqual(getattr(finding, name), getattr(twin, name), name)
         self.assertEqual((proof.finding_shown(twin), threat.finding_heat(finding)), (False, threat.finding_heat(twin)))
 
+    def test_a_hit_is_no_proof_even_when_the_text_asks_for_the_flaw_itself(self):
+        self.file = self.text(NO_COMPARISON, ('auth-bypass,passive,kev', 'auth-bypass,kev'))
+        match = self.match(self.host('build.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+        self.pages['build.example.com'] = page('2026.1.2')
+        with self.ours(), mock.patch('cveFeed.template_proof.judge', return_value={'proof': True, 'why': ''}), mock.patch('cveFeed.template_proof.unjudged', return_value=False):
+            row = self.usable()
+            self.assertEqual(self.check('build.example.com')['vulnerable'], [])
+            match.refresh_from_db()
+            self.assertEqual(match.template_result, 'presence')
+            self.assertFalse(proof.finding_shown(Vulnerability.objects.get()))
+            self.assertIn('it asks for the flaw itself, and was not tested on an affected host', ut.evidence(UpstreamTemplate.objects.get()))
+            GeneratedTemplate.objects.filter(pk=row.pk).update(positive_fixture_verified_at=timezone.now(), positive_fixture_source='x')
+            self.assertEqual(self.check('build.example.com')['vulnerable'], ['build.example.com'])  # a fixture still raises the trust
+
     def test_a_tag_alone_does_not_say_affected_by_version_on_a_page_without_one(self):
         self.file = self.text(NO_COMPARISON, ("          - 'contains(body, \"Version</span>\")'\n", ''))  # "passive", and it matches every sign-in page
         with self.ours():
@@ -636,6 +652,43 @@ class SecondLookTests(OneFile):
         with mock.patch.object(templatevalidate, 'enabled', return_value=False):
             self.run_validator()
         self.assertEqual(self.row().status, 'invalid')
+
+
+class WordsTests(Hosts):
+    """The reason a person reads at each stage."""
+
+    def words(self):
+        return ut.words(ut.for_cve(GOOD))
+
+    def page_says(self):
+        return cve_explorer.coverage(CVEEntry.objects.get(pk=self.good.pk), 1)['why']
+
+    def outcome(self):
+        return check_outcome.of(CVEEntry.objects.select_related('detection', 'evidence').get(pk=self.good.pk))
+
+    def test_each_stage(self):
+        self.sync()
+        self.assertIn('It is being validated.', self.words())
+        self.assertEqual((self.outcome()['code'], self.outcome()['text']), ('writing', 'The check upstream published is being validated.'))
+        with mock.patch.object(templatevalidate, 'enabled', return_value=False):
+            self.assertIn('It waits for a person', self.words())
+            self.assertEqual(self.outcome()['code'], 'waits_for_setting')
+        self.run_validator()
+        self.assertIn('It runs like a template of the installed release. It was not tested on the answer of an affected host', self.words())
+        self.assertEqual(self.outcome()['text'].split(' cannot')[0], f'The upstream check {GOOD.lower()}.yaml')
+        self.assertIn('is no proof, and a miss rules nothing out', self.page_says())
+        with mock.patch.object(ut, 'hold', return_value='it deletes a user'):
+            self.assertIn('It is waiting: it deletes a user.', self.words())
+            self.assertIn('is waiting: it deletes a user', self.page_says())
+        for shown in (self.words(), self.outcome()['text'], self.page_says(), self.row().validation_reason):
+            self.assertNotRegex(shown, '[\u2013\u2014]|--|cannot be tested')
+
+    def test_a_refused_one_says_upstream_and_why(self):
+        self.sync()
+        self.run_validator(sentinel=(False, 'unknown field', None, ''))
+        said = AgentActivity.objects.filter(cve_id=GOOD, message__contains='was rejected').get().message
+        self.assertTrue(said.startswith(f'The upstream check for {GOOD} was rejected by automatic validation: the scanner did not accept'), said)
+        self.assertIn('It did not pass validation: the scanner did not accept', self.words())
 
 
 class DecisionTests(Hosts):
