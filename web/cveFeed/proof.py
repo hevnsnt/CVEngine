@@ -1433,7 +1433,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
                     'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE or version_hit(match, read, told) else None,
                     'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or (hit_distro(match) if version_hit(match, read, told) else ''),
-                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched',
+                    'tested': match.template_result or '', 'tested_at': _iso(match.template_tested_at), 'reported': told, 'ported': match.distro_status == 'patched',
                     'replaced': bool(fixed_since(match))}
         if decision['replaced'] and decision['state'] != PROVEN:
             decision['in_range'] = None

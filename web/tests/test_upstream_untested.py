@@ -770,12 +770,47 @@ class DecisionTests(Hosts):
         self.assertEqual(self.run_sent(), [['build.example.com', 'hides.example.com']])
         row = self.row_of()
         self.assertEqual((row.outcome, row.affected, row.not_affected, row.unknown), (cve_decision.HOST_ONLY, 1, 0, 1))
-        self.assertIn('ran on every one of them. 1 host did not match, which rules nothing out', row.summary)
+        self.assertRegex(row.summary, r'ran on every one of them, last on \w+ \d+, \d{4} at \d\d:\d\d UTC\. 1 host did not match\. That could not settle the question and '
+                                      r'rules nothing out: the host states no version\.')
         for hours in (1, 30, 60):  # the same file is not sent to the same host again
             cve_decision.touch([self.good.pk])
             self.row_of(timezone.now() + datetime.timedelta(hours=hours))
         self.assertEqual(self.sent, [])
         self.assertFalse(AIJob.objects.filter(kind__in=('template_generation', 'template_validation')).exists())
+
+    def test_it_says_where_the_check_ran_while_it_waits_for_the_other_hosts(self):
+        """Seen on a server: the check had run on the only host without a match, and the text said only that it is first in the validation queue."""
+        self.usable()
+        self.match(self.host('matched.example.com', '', '192.0.2.30'), version='', in_range=None, cve=self.good)
+        self.pages['build.example.com'] = self.pages['hides.example.com']
+        self.read()
+        self.row_of()
+        self.assertEqual(self.run_sent(), [['build.example.com', 'hides.example.com']])
+        at = datetime.datetime(2027, 1, 2, 12, 20, tzinfo=datetime.timezone.utc)
+        GeneratedTemplate.objects.update(validated_at=at - datetime.timedelta(hours=1))
+        CVEDecisionRead.objects.exclude(check_result='').update(check_at=at)
+        row = self.row_of()
+        self.assertEqual((row.outcome, row.affected, row.not_affected, row.unknown), (cve_decision.UPSTREAM_CHECK, 0, 0, 3))
+        self.assertIn('It ran on 2 hosts, last on January 2, 2027 at 12:20 UTC. 2 hosts did not match. That could not settle the question and rules nothing out: '
+                      'these hosts state no version. It has still to run on 1 more host. It is first in the validation queue.', row.summary)
+
+    def test_an_installed_check_says_the_same(self):
+        self.file = None  # upstream has no newer file: the release has a check that shows the flaw
+        found = {'code': check_outcome.EXISTS, 'text': 'x', 'reason': '', 'template': f'{GOOD}.yaml'}
+        self.match(self.host('matched.example.com', '', '192.0.2.30'), version='', in_range=None, cve=self.good)
+        self.read()
+        at = datetime.datetime(2027, 1, 2, 12, 20, tzinfo=datetime.timezone.utc)
+        CVEDecisionRead.objects.update(check_result='no_match', check_at=at)
+        with mock.patch('cveFeed.check_outcome.of', return_value=found), mock.patch('cveFeed.validation.resolve_template', return_value=(templategen.INSTALLED_PREFIX + PATH, '')):
+            row = self.row_of()
+            self.assertEqual((row.outcome, row.unknown), (cve_decision.INSTALLED_CHECK, 3))
+            self.assertIn('last on January 2, 2027 at 12:20 UTC. 2 hosts did not match. That could not settle the question', row.summary)
+            self.assertIn('It has still to run on 1 more host. It is first in the validation queue.', row.summary)
+            CVEMatch.objects.update(template_result='no_match', template_tested_at=at)
+            cve_decision.touch([self.good.pk])
+            row = self.row_of()
+        self.assertEqual((row.outcome, row.unknown), (cve_decision.HOST_ONLY, 3))
+        self.assertIn('ran on every one of them, last on January 2, 2027 at 12:20 UTC. 3 hosts did not match.', row.summary)
 
     def test_every_host_with_an_affected_version_ends_as_affected_by_version(self):
         self.pages['hides.example.com'] = page('2026.1.3')

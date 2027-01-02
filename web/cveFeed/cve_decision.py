@@ -25,6 +25,7 @@ from datetime import timedelta
 
 from django.db.models import F, Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -398,7 +399,8 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     for row in path['hosts']:
         kind, fact = _class_of(row, reads)
         seen = reads.get(row['host']) if row.get('match_id') is None else None
-        sorted_[kind].append({**row, 'missing': fact, 'tested': seen.check_result if seen is not None else row.get('tested')})
+        sorted_[kind].append({**row, 'missing': fact, 'tested': seen.check_result if seen is not None else row.get('tested'),
+                              'tested_at': seen.check_at if seen is not None else parse_datetime(row.get('tested_at') or '')})
     unknown = sorted_['read'] + sorted_['open']
     counts = {'hosts': len(path['hosts']), 'affected': len(sorted_['affected']), 'not_affected': len(sorted_['not_affected']), 'unknown': len(unknown)}
     out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': [],
@@ -470,45 +472,58 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
         n = len(sorted_['read'])
         return end(READ_QUEUED, f"{said} Missing: {out['fact']['text']}. It can be read from outside, and the read of {_n(n, 'host')} is queued.")
     untested = [r for r in unknown if r.get('tested') not in ('no_match', 'presence', DISTRO_BUILD)]
-    answered = sum(r.get('tested') == 'presence' for r in unknown)
+    asked = [(r['tested'], r.get('tested_at')) for r in unknown if r not in untested]
     lead = f"{said} Missing: {out['fact']['text']}."
     if shows and untested:
-        return end(INSTALLED_CHECK, f"{lead} The installed check {check['template']} needs no version and shows the flaw itself. {_when_it_runs(cve, untested)}")
+        return end(INSTALLED_CHECK, f"{lead} The installed check {check['template']} needs no version and shows the flaw itself. {_ran_before(asked, untested, out['fact'])}{_when_it_runs(cve, untested)}")
     if copy is not None:
         answers = _answers_of(copy, project_id, reads)
         left = [r for r in unknown if r['host'].lower() not in answers]
+        asked = [answers[r['host'].lower()] for r in unknown if r not in left]
         if left:
-            return end(UPSTREAM_CHECK, f'{lead} {upstream_templates.words(upstream)} {_when_it_runs(cve, left)}')
-        return end(HOST_ONLY, f"{lead} {_ran(copy, [answers[r['host'].lower()] for r in unknown])} Nothing else from outside settles it. On the host: {text_of(out, 'f')}")
+            return end(UPSTREAM_CHECK, f"{lead} {upstream_templates.words(upstream)} {_ran_before(asked, left, out['fact'])}{_when_it_runs(cve, left)}")
+        return end(HOST_ONLY, f"{lead} The upstream check {copy.template_id} ran on every one of them{_last(asked)}. {_answered(asked, out['fact'])} Nothing else from outside settles it. On the host: {text_of(out, 'f')}")
     if upstream_templates.usable(upstream):
         return end(UPSTREAM_CHECK, f'{lead} {upstream_templates.words(upstream)}')
     if can:
         return end(WAITS if check['code'] == check_outcome.WAITS and not waits else CHECK_WRITING, f'{lead} {text_of(out, "e")}')
-    ran = f" {text_of(out, 'e')}" if not shows else (
-        f" The installed check {check['template']} answered on {_n(answered, 'host')} as an affected host would, and its answer alone is not known to prove the flaw." if answered else
-        f" The installed check {check['template']} ran on every one of them and the flaw did not answer, which rules nothing out.")
+    ran = f" {text_of(out, 'e')}" if not shows else f" The installed check {check['template']} ran on every one of them{_last(asked)}. {_answered(asked, out['fact'])}"
     return end(HOST_ONLY, f'{lead}{ran} Nothing from outside settles it. On the host: {text}')
 
 
 def _answers_of(copy, project_id, reads):
-    """``{host: what it answered}`` of the check made from an upstream file, since it may run. What another check said before is no answer of this one."""
+    """``{host: (what it answered, when)}`` of the check made from an upstream file, since it may run. What another check said before is no answer of this one."""
     from cveFeed.models import CVEMatch
     from cveFeed.templategen import PRESENCE_RESULT, VERSION_ONLY_RESULT
     said, since = ('no_match', 'vulnerable', PRESENCE_RESULT, VERSION_ONLY_RESULT, IN_RANGE, DISTRO_BUILD), copy.validated_at
-    out = {host.lower(): r.check_result for host, r in reads.items() if r.check_result in said and r.check_at and r.check_at >= since}
-    out.update((name.lower(), result) for name, result in CVEMatch.objects.filter(
+    out = {host.lower(): (r.check_result, r.check_at) for host, r in reads.items() if r.check_result in said and r.check_at and r.check_at >= since}
+    out.update((name.lower(), (result, at)) for name, result, at in CVEMatch.objects.filter(
         cve_entry=copy.cve_entry_id, subdomain__target_domain__project_id=project_id, template_id=copy.template_id, template_tested_at__gte=since, template_result__in=said)
-        .values_list('subdomain__name', 'template_result'))
+        .values_list('subdomain__name', 'template_result', 'template_tested_at'))
     return out
 
 
-def _ran(copy, answers):
-    """What the check upstream published brought on the hosts that are still not known."""
-    missed = answers.count('no_match')
+def _last(answers):
+    """When the newest of these ``(answer, time)`` of a check was given, as words to put behind "ran"."""
+    at = max((at for _answer, at in answers if at), default=None)
+    return f', last on {at:%B} {at.day}, {at.year} at {at:%H:%M} UTC' if at else ''
+
+
+def _answered(answers, fact):
+    """What a check brought on hosts that are still not known, and why it settled nothing there."""
+    missed = sum(answer == 'no_match' for answer, _at in answers)
     hit = len(answers) - missed
-    parts = [f"{_n(hit, 'host')} answered as an affected host would, and that answer alone is not known to prove the flaw." if hit else '',
-             f"{_n(missed, 'host')} did not match, which rules nothing out: a host that hides its version does not match either." if missed else '']
-    return ' '.join([f'The upstream check {copy.template_id} ran on every one of them.', *filter(None, parts)])
+    hides = f": {'the host states' if missed == 1 else 'these hosts state'} no version" if (fact or {}).get('key') in VERSION_FACTS else ''
+    return ' '.join(filter(None, [
+        f"{_n(hit, 'host')} answered as an affected host would, and that answer alone is not known to prove the flaw." if hit else '',
+        f"{_n(missed, 'host')} did not match. That could not settle the question and rules nothing out{hides}." if missed else '']))
+
+
+def _ran_before(answers, left, fact):
+    """What the check brought where it ran already, while it has still to run on the hosts ``left``."""
+    if not answers:
+        return ''
+    return f"It ran on {_n(len(answers), 'host')}{_last(answers)}. {_answered(answers, fact)} It has still to run on {_n(len(left), 'more host')}. "
 
 
 def _no_check(reason):
