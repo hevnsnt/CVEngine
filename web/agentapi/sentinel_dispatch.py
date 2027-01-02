@@ -2121,6 +2121,7 @@ SILENT_SECONDS = 3600  # an organization whose Sentinels took a draft and did no
 MATCHED = 'matched'  # how the control of a Sentinel names a real false match; every other note says that it could not run
 NO_CONTROL = 'the Sentinel did not run the benign control'
 SILENT = 'a Sentinel took the check and gave no answer'
+CONTROL_TRIES = 3  # as often in a day one organization's Sentinels are asked about a draft whose control does not run there
 
 
 def draft_verdict(valid, output, fixture_ok, note):
@@ -2176,6 +2177,7 @@ def _ask_organizations(carrier, text):
     if len(groups) == 1 or Org.objects.count() < 2:
         return _ask_draft(carrier, text)
     key, said, away, began = f'cvengine:draft-no:{ai_checks.digest(text)}:', {}, None, draft_clock()
+    rests = f'cvengine:draft-control:{ai_checks.digest(text)}:'
     for org in groups:
         kept = cache.get(f'{key}{org}')
         if kept:
@@ -2186,6 +2188,9 @@ def _ask_organizations(carrier, text):
         if cache.get(f'cvengine:draft-silent:{org}'):
             away = away or ScannerUnavailable('nuclei_validate', SILENT)
             continue
+        if (cache.get(f'{rests}{org}') or 0) >= CONTROL_TRIES:
+            away = away or ScannerUnavailable('nuclei_validate', NO_CONTROL)
+            continue
         project = None if org in said else next((p for p in projects if any_scanner_for(p, 'nuclei_validate')), None)
         if project is None:
             continue
@@ -2194,6 +2199,8 @@ def _ask_organizations(carrier, text):
             answer = _ask_draft(project, text)
         except ScannerUnavailable as exc:
             away = exc
+            if exc.why == NO_CONTROL:
+                cache.set(f'{rests}{org}', (cache.get(f'{rests}{org}') or 0) + 1, DRAFT_NO_SECONDS)
             if draft_clock() - asked > SLOW_SECONDS:
                 cache.set(f'cvengine:draft-silent:{org}', 1, SILENT_SECONDS)
             continue

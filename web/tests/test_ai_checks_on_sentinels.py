@@ -682,6 +682,72 @@ class SharedDraftTests(Base):
             row.refresh_from_db()
         return rows, asked
 
+    def control_never_runs(self, mine, theirs, days=15):
+        """``days`` of five-minute passes, stepped from one due time to the next, with Sentinels that answer as given (None: that project has no match). Returns how
+        often each was asked and the state at each pass."""
+        from django.core.cache import cache
+
+        from cveFeed import templatevalidate
+        from cveFeed.models import CVEMatch, GeneratedTemplate, ReviewerSettings
+        ReviewerSettings.current()
+        ReviewerSettings.objects.update(template_validation_enabled=True)
+        GeneratedTemplate.objects.exclude(pk=self.draft.pk).delete()
+        if theirs is None:
+            CVEMatch.objects.filter(subdomain__target_domain__project=self.other).delete()
+        else:
+            self.sentinel(self.other, 'theirs')
+        self.sentinel(self.project, 'mine')
+        asked, seen, at, kept = {self.project.slug: 0, self.other.slug: 0}, [], timezone.now(), {}
+        end = at + timezone.timedelta(days=days)
+
+        def ask(project, kind, target, **kw):
+            asked[project.slug] += 1
+            return {**echo()({'target': target}), **(mine if project == self.project else theirs)}
+
+        def put(key, value, timeout=None, **kw):
+            kept[key] = (value, clock[0] + timezone.timedelta(seconds=timeout or 10 ** 9))
+
+        def take(key, default=None, **kw):
+            value, until = kept.get(key, (default, clock[0]))
+            return value if until > clock[0] else default
+        clock = [at]
+        with mock.patch.object(dispatch, 'dispatch_or_none', side_effect=ask), mock.patch.object(cache, 'set', side_effect=put), mock.patch.object(cache, 'get', side_effect=take):
+            while clock[0] < end:
+                templatevalidate.run_pending(clock[0])
+                self.draft.refresh_from_db()
+                seen.append((self.draft.status, self.draft.validation_attempts, self.draft.validation_reason))
+                if self.draft.status == 'expired':
+                    self.assertNotIn(self.draft.pk, [row.pk for row in templatevalidate._repairable(clock[0])])  # it had its tries: it does not go round again
+                    break
+                clock[0] = max(self.draft.validation_next_at or clock[0], clock[0] + timezone.timedelta(minutes=5))
+        return asked, seen
+
+    def test_a_check_whose_control_never_runs_has_three_tries_and_then_one_a_day(self):
+        asked, seen = self.control_never_runs({'fixture_ok': False, 'fixture_note': 'local fixture test unavailable or timed out'}, None)
+        self.assertLessEqual(asked[self.project.slug], 10)  # it was 672 in 15 days
+        self.assertEqual([attempts for _s, attempts, _r in seen[:5]], [1, 2, 3, 3, 3])
+        self.assertIn('(try 1 of 3)', seen[0][2])
+        self.assertEqual(seen[2][2], 'waiting: no Sentinel could run the harmless page test with this check (3 tries, then one a day)')
+        self.assertEqual(seen[-1][0], 'expired')
+        self.assertIn('still pending after 7 days (no Sentinel could run the harmless page test', seen[-1][2])
+
+    def test_nor_is_a_second_organization_asked_without_end_beside_a_no(self):
+        asked, seen = self.control_never_runs(self.NO, {'fixture_ok': None, 'fixture_note': ''})
+        self.assertLessEqual(asked[self.other.slug], 3 * 8)
+        self.assertLessEqual(asked[self.project.slug], 8)
+        self.assertEqual(seen[-1][0], 'expired')
+
+    def test_the_tries_of_the_control_are_not_taken_from_the_questions(self):
+        from cveFeed import templatevalidate
+        from cveFeed.models import CVEMatch, GeneratedTemplate
+        CVEMatch.objects.filter(subdomain__target_domain__project=self.other).delete()
+        GeneratedTemplate.objects.filter(pk=self.draft.pk).update(validation_attempts=3)
+        self.draft.refresh_from_db()
+        self.sentinel(self.project, 'mine')
+        with mock.patch.object(templatevalidate, '_has_facts', return_value=True), mock.patch.object(templatevalidate, '_ask', return_value='asked'):
+            self.assertEqual(templatevalidate.step(self.draft, timezone.now()), 'asked')
+        self.assertEqual((self.draft.validation_attempts, self.draft.validation_stage), (0, 'fixture'))
+
     def test_sentinels_that_never_report_use_up_no_try(self):
         rows, asked = self.passes([self.project, self.other], 4)
         self.assertEqual((rows[0].status, rows[0].validation_attempts), ('draft', 0))

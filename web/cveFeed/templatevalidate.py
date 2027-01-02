@@ -14,7 +14,9 @@ gate passes:
 
 A failed gate marks the row ``invalid`` with a plain reason, and ``repair_drafts`` has the check written again from that reason, up to
 ``MAX_DRAFTS`` drafts of one CVE. A gate that could not run because of the system (no Sentinel can take
-``nuclei_validate``, one took it and did not report, its control could not run, the pass ran out of time) makes the draft wait without using a try; a gate
+``nuclei_validate``, one took it and did not report, the pass ran out of time) makes the draft wait without using a try. An answer whose control did not run
+uses one: the cause may be the check itself, so after ``MAX_ATTEMPTS`` of them it is tried once a day until its window ends, and then it is closed for good
+(``_control_did_not_run``). A gate
 that failed in a way that may pass next time (the AI's answer was unreadable, its fixture did not match) is retried up to ``MAX_ATTEMPTS`` times with back-off. A draft still pending
 ``expiry_days()`` days after its turn came is closed as ``expired``. While no AI is connected, its budget is spent or the day's questions
 (``TEMPLATE_VALIDATION_MAX_PER_DAY``) are used, drafts wait and do not expire. Nothing here runs a template on a host and nothing here asks a person to do anything.
@@ -36,6 +38,7 @@ KIND = STAGE = 'template_validation'
 MAX_ATTEMPTS = 3
 BACKOFF = (datetime.timedelta(minutes=15), datetime.timedelta(hours=1), datetime.timedelta(hours=4))
 WAIT_SYSTEM = datetime.timedelta(minutes=30)  # a Sentinel or the AI is missing: look again in half an hour, no try used
+CONTROL_REST = datetime.timedelta(days=1)  # after MAX_ATTEMPTS answers whose control did not run
 BATCH = 10
 DEFAULT_EXPIRY_DAYS = 7
 STUCK_AFTER = datetime.timedelta(hours=6)  # a draft pending longer than this with the same blocker is a real problem the system cannot fix itself
@@ -142,6 +145,19 @@ def _wait(tmpl, reason, now=None):
     """The system cannot run a gate right now: the draft waits, no try is used (the expiry window still runs)."""
     now = now or timezone.now()
     _save(tmpl, validation_next_at=now + WAIT_SYSTEM, validation_reason=f'waiting: {reason}')
+    return 'waiting'
+
+
+def _control_did_not_run(tmpl, now=None):
+    """A Sentinel answered, and its harmless page test did not run. That judges nothing, and it may never run with this check: a few tries, then one a day."""
+    now = now or timezone.now()
+    attempts = min(tmpl.validation_attempts + 1, MAX_ATTEMPTS)
+    if attempts < MAX_ATTEMPTS:
+        from agentapi import sentinel_dispatch
+        _save(tmpl, validation_attempts=attempts, validation_next_at=now + BACKOFF[attempts - 1],
+              validation_reason=f'waiting: {NOT_JUDGED}: {sentinel_dispatch.NO_CONTROL} (try {attempts} of {MAX_ATTEMPTS})')
+    else:
+        _save(tmpl, validation_attempts=attempts, validation_next_at=now + CONTROL_REST, validation_reason=f'waiting: {CONTROL_ENDED}')
     return 'waiting'
 
 
@@ -252,6 +268,8 @@ def _sentinel_gate(tmpl, now):
     try:
         valid, output, fixture_ok, note = sentinel_dispatch.try_nuclei_validate(tmpl.yaml, None)
     except ScannerUnavailable as exc:
+        if exc.why == sentinel_dispatch.NO_CONTROL:
+            return _control_did_not_run(tmpl, now)
         return _wait(tmpl, no_answer_reason(exc), now)
     if not valid:
         return reject(tmpl, f'the scanner did not accept the template: {templategen.plain_reason(output, "no output", 200)}')
@@ -259,7 +277,7 @@ def _sentinel_gate(tmpl, now):
     if verdict == 'no':
         return reject(tmpl, 'it matched a benign page on the Sentinel, so it would flag hosts that are not affected')
     if not verdict:
-        return _wait(tmpl, f'{NOT_JUDGED}: {sentinel_dispatch.NO_CONTROL}', now)
+        return _control_did_not_run(tmpl, now)
     return None
 
 
@@ -320,7 +338,7 @@ def step(tmpl, now=None):
         outcome = _sentinel_gate(tmpl, now)
         if outcome:
             return outcome
-        _save(tmpl, validation_stage='fixture')
+        _save(tmpl, validation_stage='fixture', validation_attempts=0)  # the tries of the control are not those of the AI's questions
         stage = 'fixture'
     if stage in ('fixture', 'critique'):
         if stage == 'critique' and not (tmpl.fixture and tmpl.fixture.get('vulnerable') and tmpl.fixture.get('not_affected')):
@@ -337,6 +355,8 @@ REPAIR_DAYS = 30
 NOT_REPAIRABLE = ('a different check with the same id', 'the AI provider call failed', 'the AI declined', 'upstream withdrew this template')
 NO_SENTINEL = 'no Sentinel can run template checks'  # a draft that expired for this alone was never judged
 NOT_JUDGED = 'the check was not tested'  # nor was one whose Sentinel gave no yes and no no
+# Not a draft nobody judged: it had its tries, so it does not come back after its window ended
+CONTROL_ENDED = f'no Sentinel could run the harmless page test with this check ({MAX_ATTEMPTS} tries, then one a day)'
 NO_AI = 'the AI provider is not turned on'  # so was one an earlier version let expire for this
 SWITCHED_OFF = 'waiting: automatic validation of AI-written checks is off; an administrator turns it on in Settings, AI model'
 
