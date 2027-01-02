@@ -438,3 +438,106 @@ class OneProjectOnlyTests(NamedBase):
             said = {slug: services.get_cve_decision(SimpleNamespace(), slug, self.widget.cve_id) for slug in ('proof', 'foreign')}
         self.assertEqual((said['proof']['outcome'], said['foreign']['outcome']), (cd.NOT_PRESENT, cd.AFFECTED))
         self.assertNotIn('Secret', str(said['proof']))
+
+
+class NothingIsStartedTests(NamedBase):
+    """Item 6: a CVE a scanner finding answers for starts no read, no AI job and no check. Each test shows first that the same CVE does without the finding."""
+
+    def setUp(self):
+        from cveFeed.models import CVEDetection, ReviewerSettings
+        super().setUp()
+        self.kev = self.new(9506, kev=True, cvss=9.8, exploit_db=True)
+        CVEDetection.objects.create(cve_entry=self.kev, strategy={'validation': {'remote_determinable': 'yes', 'attack_vector': 'network'}, 'remote_checks': []})
+        ReviewerSettings.objects.update_or_create(pk=1, defaults={'template_validation_enabled': True})
+        for patched in (mock.patch('cveFeed.validation.resolve_template', return_value=('', 'no template covers this CVE')), mock.patch('cveFeed.ai_jobs.ai_on', return_value=True),
+                        mock.patch('cveFeed.check_evidence.gather')):
+            patched.start()
+            self.addCleanup(patched.stop)
+        self.sub = self.host('www.example.com', '', '192.0.2.40')
+        asked = mock.patch('cveFeed.templategen.generate_template', return_value=mock.Mock(pk=1))
+        self.asked = asked.start()
+        self.addCleanup(asked.stop)
+
+    def unproven(self, cve=None):
+        """An undecided match whose version no read can give: the decision has a check written for it."""
+        match = self.match(self.sub, version='1.18.0', cve=cve or self.kev, in_range=None, evidence={'windows_patch_unknown': True})
+        self.track(match)
+        return match
+
+    def test_the_decision_reads_nothing(self):
+        row = self.decided(self.kev)
+        self.assertEqual((row.outcome, len(self.sent)), (cd.READ_QUEUED, 1))
+        CVEDecision.objects.all().delete()
+        self.sent.clear()
+        self.finding(self.sub, self.kev)
+        self.assertEqual(self.decided(self.kev).outcome, cd.AFFECTED)
+        self.nothing_started()
+        self.asked.assert_not_called()
+
+    def test_a_kev_listing_asks_no_version(self):
+        self.assertEqual(proof.ask_versions(self.kev), 1)
+        CVEDecision.objects.all().delete()
+        self.finding(self.sub, self.kev)
+        self.assertEqual((proof.ask_versions(self.kev), CVEDecisionRead.objects.count()), (0, 0))
+
+    def test_the_decision_has_no_check_written(self):
+        self.unproven()
+        self.assertEqual(self.decided(self.kev).outcome, cd.CHECK_WRITING)
+        self.asked.assert_called_once()
+        self.asked.reset_mock()
+        self.finding(self.sub, self.kev)
+        cd.touch([self.kev.pk])
+        self.assertEqual(self.decided(self.kev).outcome, cd.AFFECTED)
+        self.asked.assert_not_called()
+        self.nothing_started()
+
+    def test_the_sweeps_have_no_check_written(self):
+        """The proof queue, the auto-fire test and an automatic validation. A person who asks for a validation still gets the check."""
+        from types import SimpleNamespace
+
+        from cveFeed import tasks, templategen, validation_plan
+        match = self.unproven()
+
+        def started():
+            self.asked.reset_mock()
+            proof.fill_check_gaps()
+            templategen.run_cve_tests(self.kev, ['www.example.com'], ai=True, project=self.project.pk)
+            with mock.patch.object(validation_plan, 'generate_candidate', return_value={'status': 'not_needed'}) as candidate:
+                for source in ('automatic', 'manual'):
+                    tasks._draft_check(SimpleNamespace(pk=1, source=source, match_id=match.pk, project_id=self.project.pk), self.kev, True, {})
+            return self.asked.call_count, candidate.call_count
+        self.assertEqual(started(), (2, 2))
+        found = self.finding(self.sub, self.kev)
+        self.assertEqual(started(), (0, 1))
+        Vulnerability.objects.filter(pk=found.pk).update(remediation_status='false_positive')
+        self.assertEqual(started(), (2, 2))  # it is no answer any more
+
+    def test_another_host_that_nothing_answers_for_still_gets_its_check(self):
+        other = self.host('shop.example.com', '', '192.0.2.41')
+        self.unproven()
+        self.track(self.match(other, version='1.18.0', cve=self.kev, in_range=None, evidence={'windows_patch_unknown': True}))
+        self.finding(self.sub, self.kev)
+        proof.fill_check_gaps()
+        self.asked.assert_called_once()
+
+    @mock.patch('cveFeed.request_rule.judged')
+    def test_a_check_the_release_ships_is_not_stored_as_a_draft(self, _judged):
+        bank = self.new(1, cve_id='CVE-2021-41773', kev=True, cvss=9.8)
+        self.unproven(bank)
+        found = self.finding(self.sub, bank)
+        self.assertEqual(self.decided(bank).outcome, cd.AFFECTED)
+        proof.store_bank_drafts()
+        self.assertEqual(GeneratedTemplate.objects.count(), 0)
+        Vulnerability.objects.filter(pk=found.pk).update(open_status=False)
+        cd.touch([bank.pk])
+        self.assertNotEqual(self.decided(bank).outcome, cd.AFFECTED)
+        self.assertEqual(GeneratedTemplate.objects.filter(cve_entry=bank).count(), 1)
+
+    def test_a_vendor_neutral_openvas_result_stops_nothing(self):
+        from cveFeed.models import CVEMatch
+        match = CVEMatch.objects.create(cve_entry=self.kev, subdomain=self.sub, scan_history=self.scan, source='openvas', matched_product='OpenVAS NVT 1.2.3 on 443/tcp', confidence=0.3,
+                                        evidence={'source': 'openvas', 'oid': '1.2.3', 'nvt': 'flaw', 'port': '443/tcp', 'qod': 70, 'generic_check': True})
+        self.finding(self.sub, self.kev, 'openvas')
+        from cveFeed import named_findings
+        self.assertEqual(named_findings.unreported(CVEMatch.objects.filter(pk=match.pk)), {self.kev.pk})
+        self.assertEqual(named_findings.hosts_reported(self.kev, self.project.pk), set())

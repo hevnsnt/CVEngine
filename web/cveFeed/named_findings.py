@@ -97,6 +97,36 @@ def of(names, project_ids, proofs=True):
     return out
 
 
+def speaking(findings, has_match):
+    """The findings of a host that answer for it. ``has_match``: OpenVAS has a match for the CVE there, which knows its quality, its versions and whether the test
+    only lists the CVE: what the match says stands for its finding, unless the finding is proven."""
+    return [f for f in findings if f['shown'] or f['source'] != 'openvas' or not has_match]
+
+
+def _openvas_matches(cve_pks):
+    """``{(CVE pk, project id, lower case host)}`` of the current matches OpenVAS made for these CVEs."""
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.models import CVEMatch
+    rows = CVEMatch.objects.filter(latest_scan_q('subdomain__'), source='openvas', cve_entry_id__in=list(cve_pks)).order_by()
+    return {(pk, project, host.lower()) for pk, project, host in rows.values_list('cve_entry_id', 'subdomain__target_domain__project_id', 'subdomain__name')}
+
+
+def unreported(matches):
+    """The pks of the CVEs of ``matches`` (a CVEMatch queryset) with a host there that no scanner finding answers for: the ones a check may still be written for."""
+    rows = set(matches.filter(subdomain__target_domain__project__isnull=False).order_by().values_list(
+        'cve_entry_id', 'cve_entry__cve_id', 'subdomain__target_domain__project_id', 'subdomain__name'))
+    told = of({cve for _pk, cve, _project, _host in rows}, {project for _pk, _cve, project, _host in rows}, proofs=False)
+    held = _openvas_matches({pk for pk, _cve, _project, _host in rows}) if told else ()
+    return {pk for pk, cve, project, host in rows if not speaking(told.get((project, cve.upper()), {}).get(host.lower(), ()), (pk, project, host.lower()) in held)}
+
+
+def hosts_reported(cve, project_id):
+    """The lower case names of the hosts of one project a scanner finding answers for ``cve`` on."""
+    told = of([cve.cve_id], [project_id], proofs=False).get((project_id, cve.cve_id.upper()), {})
+    held = _openvas_matches([cve.pk]) if told else ()
+    return {host for host, rows in told.items() if speaking(rows, (cve.pk, project_id, host) in held)}
+
+
 def not_counted(number):
     """Why ``number`` findings that name the CVE count for no host, in words, or '' for none."""
     if not number:

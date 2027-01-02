@@ -1375,8 +1375,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         if address in by_openvas:
             by_openvas.add(name)
     for name, rows in named_.items():
-        # the match of an OpenVAS result knows its quality, its versions and whether the test only lists the CVE: what it says stands for its finding
-        rows = [f for f in rows if f['shown'] or f['source'] != 'openvas' or name not in by_openvas]
+        rows = named_findings.speaking(rows, name in by_openvas)
         if rows:
             hosts[name] = _with_findings(cve, name, hosts.get(name), rows)
     kind = urgency(cve)
@@ -1401,7 +1400,7 @@ def ask_versions(cve):
     """Ask every host that runs a product ``cve`` names and hides its version: one version read per host for this CVE, kept on its decision (``cve_decision.ask_reads``, shared with
     every other CVE that waits for the host), after which the host is matched again; and, with auto-fire on, the CVE's own check when one may run, which needs no version. Returns the number of hosts asked
     for their version. Only for a CVE that is urgent (``urgency``)."""
-    from cveFeed import autofire, cve_decision, host_resolver, validation
+    from cveFeed import autofire, cve_decision, host_resolver, named_findings, validation
     from cveFeed.models import CVEMatch
     from dashboard.models import AIProviderSettings, Project
     if urgency(cve) == 'other':
@@ -1410,10 +1409,11 @@ def ask_versions(cve):
     asked_now = 0
     for project_id in Project.objects.order_by('id').values_list('id', flat=True):
         hidden = [host for host, (kind, _p, _v) in survey(cve, project_id).items() if kind == 'hidden']
-        if hidden:  # what OpenVAS reported of the host is stored: nothing is read for it
+        if hidden:  # what OpenVAS reported of the host is stored, and so is what another scanner did: nothing is read for it
             known_ = CVEMatch.objects.filter(cve_entry=cve, source='openvas', subdomain__in=host_resolver.current_rows([project_id]).filter(name__in=hidden))
             known_ = {m.subdomain.name for m in known_.select_related('subdomain').prefetch_related('subdomain__ip_addresses__ports') if reported(m)}
-            hidden = [host for host in hidden if host not in known_]
+            named_ = named_findings.hosts_reported(cve, project_id)
+            hidden = [host for host in hidden if host not in known_ and host.lower() not in named_]
         if not hidden:
             continue
         rows = host_resolver.current_rows([project_id]).filter(name__in=hidden)
@@ -1481,18 +1481,20 @@ def check_work():
 
 
 def store_bank_drafts():
-    """The read-only checks the release ships (``outside_checks``) become drafts for the CVEs that have a match here. Costs no model call, so it does not
-    wait for the setting that lets a draft be validated: the drafts do."""
+    """The read-only checks the release ships (``outside_checks``) become drafts for the CVEs that have a match here no scanner finding answers for. Costs no model
+    call, so it does not wait for the setting that lets a draft be validated: the drafts do."""
+    from cveFeed import named_findings
     from cveFeed.models import CVEEntry, CVEMatch
     cves = CVEEntry.objects.filter(cve_id__in=list(outside_checks.templates()))
-    return outside_checks.ensure_drafts(cves.filter(pk__in=CVEMatch.objects.filter(cve_entry__in=cves).values('cve_entry_id')))
+    return outside_checks.ensure_drafts(cves.filter(pk__in=named_findings.unreported(CVEMatch.objects.filter(cve_entry__in=cves))))
 
 
 def fill_check_gaps(limit=1):
     """An AI draft for the most urgent CVEs that have an undecided host and no check that could decide it. At most
-    ``limit`` a call, within the template budget, and only for a CVE a check from outside can decide (``templategen.skip_draft_reason``)."""
-    from cveFeed import ai_jobs, hot_validation, templatevalidate, templategen, validation
-    from cveFeed.models import CVEEntry
+    ``limit`` a call, within the template budget, and only for a CVE a check from outside can decide (``templategen.skip_draft_reason``) and that no scanner finding
+    names on each of these hosts already."""
+    from cveFeed import ai_jobs, hot_validation, named_findings, templatevalidate, templategen, validation
+    from cveFeed.models import CVEEntry, CVEMatch
     from cvengine.resources import ScannerUnavailable
     if not ai_jobs.ai_on() or not templatevalidate.enabled():
         return 0  # a draft nothing would judge is not asked for
@@ -1503,6 +1505,8 @@ def fill_check_gaps(limit=1):
             if asked_now >= limit:
                 return asked_now
             if templategen.skip_draft_reason(cve) or validation.resolve_template(cve.cve_id)[0]:
+                continue
+            if not named_findings.unreported(CVEMatch.objects.filter(pk__in=hot_validation._proof_rows(step).filter(match__cve_entry=cve).order_by().values('match_id'))):
                 continue
             try:
                 templategen.generate_template(cve)

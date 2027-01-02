@@ -334,6 +334,8 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     counts = {'hosts': len(path['hosts']), 'affected': len(sorted_['affected']), 'not_affected': len(sorted_['not_affected']), 'unknown': len(unknown)}
     out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': [],
            'unmatched': any(r['match_id'] is None and r['version'] for r in sorted_['read']),  # its version is known and in range: matching it needs no read
+           # no host waits for a fact, and each affected one was proven or reported by a scanner: nothing is read and no check is written for the CVE
+           'answered': bool(sorted_['affected']) and not unknown and all(r['state'] == proof.PROVEN or (r.get('reported') or {}).get('kind') == 'seen' or r.get('also') for r in sorted_['affected']),
            'by_scanners': bool(path['hosts']) and all(r['match_id'] is None and (r.get('reported') or r.get('also')) for r in path['hosts'])}
     more = ' There are more readings of the product than one look counts, so the numbers are a floor.' if path['partial'] else ''
 
@@ -762,13 +764,16 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
         here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set()) | {project for project, hosts in told.items() if hosts}
         if here:
             detection_author.ensure_record(cve)
-            outside_checks.ensure_drafts([cve])
-        kept = []
+        kept, drafted = [], False
         for row in group:
             try:
                 if row.project_id in here:
                     reads, known = {r.host: r for r in row.reads.all()}, {'named': named[cve_id], 'findings': told.get(row.project_id, nothing)}
                     found = evaluate(cve, row.project_id, now, reads=reads, **known)
+                    if not drafted and not found['answered']:  # a check the release ships is stored for a CVE that waits for one, and its decision names it
+                        drafted = True
+                        if outside_checks.ensure_drafts([cve]):
+                            found = evaluate(cve, row.project_id, now, reads=reads, **known)
                     if found['unmatched'] and _first_look(row) and not walked:
                         # matched first: a host whose version is known and in range needs its match, not a read. One walk for all the CVEs that arrived together
                         walked = True

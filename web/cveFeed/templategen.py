@@ -1968,6 +1968,10 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
                 return none(why, **{key: True})
         if outcome['code'] in check_outcome.NONE_COMES:
             return none(outcome['reason'] or outcome['text'])  # no model is asked for a check that nothing may validate, or that cannot exist
+        from cveFeed import named_findings
+        project_id = getattr(project, 'pk', project)
+        if hosts and project_id and {str(h).lower() for h in hosts} <= named_findings.hosts_reported(cve, project_id):
+            return {"source": "none", "template": "", "results": [], "outcome": outcome, "reason": "a scanner finding already names this CVE on each of these hosts"}
         try:
             job = generate_template(cve, project=project, candidate_only=True)
         except (TemplateBudgetExceeded, ScannerUnavailable) as exc:

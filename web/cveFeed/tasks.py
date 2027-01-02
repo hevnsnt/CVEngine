@@ -1370,7 +1370,10 @@ def _skip_on_demand_validation(job, progress, cve_id, reason):
 def _draft_check(job, cve, provider, detail):
     """Ask for a draft check of a validation request (``validation_plan.generate_candidate``) and log it. A check that cannot exist, or that waits for the
     person-only setting, was said once already (``check_outcome.say``): the request's result carries it, and no line is written for each request."""
-    from cveFeed import activity, validation_plan
+    from cveFeed import activity, named_findings, validation_plan
+    from cveFeed.models import CVEMatch
+    if job.source == 'automatic' and not named_findings.unreported(CVEMatch.objects.filter(pk=job.match_id)):  # a person who asks gets the check all the same
+        return {'status': 'not_needed', 'reason': 'a scanner finding already names this CVE on the host'}
     candidate = validation_plan.generate_candidate(job.project_id, cve, provider)
     if candidate['status'] not in ('not_needed', 'waiting'):
         activity.log('write_check', f'Validation request #{job.pk}: template candidate {candidate["status"]}; not run on the host', project=job.project_id,
