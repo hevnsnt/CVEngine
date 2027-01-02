@@ -1369,13 +1369,13 @@ def _flaw(cve_id):
 
 def _with_weak(cve, host, have, findings):
     """The decision on ``host`` when the only scanner findings on it are weak ones (``named_findings.weak``): a hit nobody could screen, on a page that may answer
-    everything alike, or a test that only lists the CVE. Neither makes a host affected, and neither stops a version read or a check. A hit that nobody screened still
+    everything alike, one of a server the name does not point to any more, or a test that only lists the CVE. None of them makes a host affected, and none stops a version read or a check. A hit that nobody screened still
     leaves a host open that a reading rules out, until someone looks at it. ``have``: as in ``_with_findings``."""
     from cveFeed import named_findings
     from cveFeed.correlation import clean_affected, product_name
     by, said = named_findings.words(findings)
     why = ('The page may answer every request alike, and nobody has screened that.' if any(f['weak'] == 'unscreened' for f in findings) else
-           f'The test of {by} only lists the CVE.')
+           'The host has another address now.' if any(f['weak'] == 'moved' for f in findings) else f'The test of {by} only lists the CVE.')
     said = f'{said} {why}'
     ruled = have is not None and have['state'] == RULED_OUT
     if ruled and have.get('ported'):
@@ -1395,11 +1395,11 @@ def _with_findings(cve, host, have, findings):
     from cveFeed import named_findings
     from cveFeed.correlation import clean_affected, product_name
     shown = [f for f in findings if f['shown']]
-    if have is not None and have['state'] == RULED_OUT and have.get('ported') and not shown:
-        # the distribution lists its build of one service as fixed: that says nothing about the service on another port
+    if have is not None and (have['distro'] or have.get('ported')) and have['state'] != PROVEN and not shown:
+        # what a distribution did to its build of one service says nothing about the service on another port
         elsewhere = [f for f in findings if not f['port'] or str(f['port']) != str(have.get('on_port') or '')]
-        have = {**have, 'ported': not elsewhere}
-        findings = elsewhere or findings
+        if elsewhere:
+            have, findings = {**have, 'ported': False, 'distro': '', 'in_range': None, 'reported': None}, elsewhere
     by, said = named_findings.words(shown or findings)
     if have is not None and have['state'] == PROVEN:
         return have
@@ -1455,7 +1455,10 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         first = min(filter(None, (first, match.created_at)))
         read = version_read(match, row) or {}
         told = reported(match, read)
-        listed, told = (told, None) if told and told['kind'] == 'listed' else (None, told)
+        was = match.template_address or named_ip(match) if match.source == 'openvas' and told else ''
+        if was and _addresses(match) and was not in _addresses(match):  # OpenVAS tested the server the name pointed to then
+            told = {**told, 'kind': 'moved', 'words': f"{told['words']} The host has another address now."}
+        listed, told = (told, None) if told and told['kind'] in ('listed', 'moved') else (None, told)
         evidence = match.evidence if isinstance(match.evidence, dict) else {}
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
                     'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
@@ -1463,6 +1466,8 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
                     'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched', 'on_port': matched_port(match),
                     'listed': bool(listed), 'also': (listed or {}).get('words', ''),
                     'replaced': bool(fixed_since(match))}
+        if listed and listed['kind'] == 'moved' and decision['state'] != PROVEN:
+            decision.update(_state(NEEDS_FACT, listed['words'], [], _flaw(cve.cve_id), {'by': 'owner', 'text': 'The next OpenVAS scan of the host answers it.'}), in_range=None, distro='')
         if decision['replaced'] and decision['state'] != PROVEN:
             decision['in_range'] = None
         else:

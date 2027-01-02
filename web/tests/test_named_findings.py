@@ -122,7 +122,7 @@ class AFindingIsAnAnswerTests(NamedBase):
 
 
 class AMovedHostTests(NamedBase):
-    """A proof is about the server that answered (the rule of ``kept_findings``): on another address now, the finding is a report and no proof."""
+    """A proof is about the server that answered (the rule of ``kept_findings``): on another address now, the finding says nothing of the server that answers there."""
 
     def test_a_finding_of_an_earlier_scan_whose_address_the_host_left(self):
         old = self.bare('www.example.com', '192.0.2.40')
@@ -135,9 +135,13 @@ class AMovedHostTests(NamedBase):
         new.ip_addresses.set([IpAddress.objects.create(address='192.0.2.99')])
         cd.touch([self.widget.pk])
         row = self.decided()
-        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
-        self.assertIn('1 reported by nuclei', row.summary)
+        self.assertEqual((row.hosts, row.affected, row.unknown, row.fact['key']), (1, 0, 1, 'flaw'))
+        self.assertIn('The host has another address now.', str(row.steps))
         self.assertNotIn('proven', row.summary)
+        new.ip_addresses.add(IpAddress.objects.get(address='192.0.2.40'))  # it has both: the server may still be there
+        cd.touch([self.widget.pk])
+        row = self.decided()
+        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
 
     def test_a_check_that_proves_its_match_no_more_proves_it_through_its_finding_neither(self):
         nginx = self.new(9507)
@@ -405,7 +409,7 @@ class AFindingComesLaterTests(NamedBase):
         many, same = cost()
         self.assertEqual((few, many), (5, 4995))
         self.assertEqual(same, statements)
-        self.assertLessEqual(statements, 12)
+        self.assertLessEqual(statements, 13)
         self.assertEqual(CVEDecision.objects.filter(recheck_at__isnull=False).count(), 5000)
 
 

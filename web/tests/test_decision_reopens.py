@@ -186,7 +186,8 @@ class AScanThatIsNotCompleteTests(ReopenBase):
         ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2, stop_scan_date=timezone.now())
         other = self.new(9681)
         cd.arrived([other.pk])
-        with mock.patch.object(cd, 'shown', side_effect=RuntimeError('database away')), self.assertLogs('cveFeed.cve_decision', 'ERROR'):
+        # the look at the inventory would find the host too: this is about the one that failed
+        with mock.patch.object(cd, 'shown', side_effect=RuntimeError('database away')), mock.patch('cveFeed.decision_marks.inventory', return_value=0), self.assertLogs('cveFeed.cve_decision', 'ERROR'):
             out = self.run_once(now=self.later)
         self.assertEqual((out['failed'], out['shown']), (1, 0))
         self.assertEqual((self.row(self.cve).outcome, self.row(other).outcome), (cd.NOT_PRESENT, cd.READ_QUEUED))  # what was due is decided all the same

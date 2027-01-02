@@ -934,8 +934,8 @@ def run(now=None, seconds=SECONDS, limit=BATCH):
     from cveFeed import decision_marks, late_facts
     from cveFeed.models import CVEDecision
     now = now or timezone.now()
-    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'moved': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
-    for key, look in (('late', late_facts.sweep), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported), ('moved', decision_marks.moved)):
+    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'moved': 0, 'inventory': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    for key, look in (('late', late_facts.sweep), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported), ('moved', decision_marks.moved), ('inventory', decision_marks.inventory)):
         try:
             out[key] = look(now)
         except Exception:  # noqa: BLE001 - what is due already is worked out all the same, and the next run looks again

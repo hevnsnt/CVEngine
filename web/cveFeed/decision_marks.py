@@ -14,6 +14,7 @@ from django.db.models import Aggregate, Case, CharField, Exists, F, Func, OuterR
 from django.db.models.functions import Cast, Coalesce, Lower
 
 KEY = 'stands_on'  # in the first step of a decision (``CVEDecision.steps``); ``cve_decision.as_dict`` leaves it out
+SHOWN_KEY = 'cvengine:decision-marks:shown'
 NONE = ''          # the mark of a CVE nothing names on a current host
 
 
@@ -72,6 +73,58 @@ def keep(row, mark):
     """Write the mark on a decision that was worked out."""
     if row.steps:
         row.steps[0] = {**row.steps[0], KEY: mark}
+
+
+def _shown():
+    """``{project id: {"t" or "p" and the name: mark}}``: what the current hosts show, one mark per technology and port product, made of the hosts that show it and how."""
+    from cveFeed import host_resolver
+    from dashboard.models import Project
+    rows = host_resolver.current_rows(Project.objects.values_list('id', flat=True)).order_by()
+    out = {}
+    techs = rows.filter(technologies__isnull=False).values_list('target_domain__project_id', 'technologies__name')
+    for project, name, mark in techs.annotate(mark=_Sum(_text(Lower('name')))):
+        out.setdefault(project, {})[f't{name}'] = mark
+    at = 'ip_addresses__ports__'
+    ports = rows.filter(**{at + 'state': 'open', at + 'product__gt': ''}).values_list(  # in one filter: an exclude would leave out a host for its other ports
+        'target_domain__project_id', at + 'product')
+    for project, name, mark in ports.annotate(mark=_Sum(_text(Lower('name'), *(at + field for field in ('number', 'version', 'cpe', 'distro', 'service_extra'))))):
+        out.setdefault(project, {})[f'p{name}'] = mark
+    return out
+
+
+def inventory(now):
+    """A host shows a product now, in another version, or not any more, and no match says so: one that is fixed, one that hides its version, one that was archived.
+    The decisions of the CVEs that name the product are due. What the hosts showed is kept from run to run in the cache (without it this run only keeps it), and the
+    list of CVEs is read only when something changed. Three statements, and three more then. Returns how many are due."""
+    from django.core.cache import cache
+
+    from cveFeed.correlation import _MIN_TOKEN, _match_candidates, _norm, build_product_index, cve_pool, named_ids, read_technology, split_port_product
+    from cveFeed.models import CVEDecision
+    is_now, was = _shown(), cache.get(SHOWN_KEY)
+    if was == is_now:
+        return 0
+    names = {}  # {product name: the projects where it changed}
+    for project in (is_now.keys() | was.keys() if was is not None else ()):
+        new, old = is_now.get(project, {}), was.get(project, {})
+        for key in new.keys() | old.keys():
+            if new.get(key) != old.get(key):
+                names.setdefault(read_technology(key[1:])[0] if key[0] == 't' else split_port_product(key[1:], '')[0], set()).add(project)
+    due = 0
+    if names:
+        by_id, index = cve_pool()
+        may = {name: named_ids(_norm(name), index) for name in names if len(_norm(name)) >= _MIN_TOKEN}
+        waiting = CVEDecision.objects.exclude(outcome='').exclude(recheck_at__lte=now).filter(project_id__in=set().union(*names.values()), cve_entry_id__in=list(set().union(*may.values())))
+        rows = list(waiting.values_list('id', 'project_id', 'cve_entry_id'))
+        cves, runs = {cve: by_id[cve] for _id, _project, cve in rows if cve in by_id}, {}
+        small = build_product_index(cves.values())
+        for name, ids in may.items():
+            if not ids.isdisjoint(cves):
+                for cve, _product, _in_range in _match_candidates(name, None, _norm(name), small, cves):
+                    runs.setdefault(cve.pk, set()).update(names[name])
+        pks = [pk for pk, project, cve in rows if project in runs.get(cve, ())]
+        due = sum(CVEDecision.objects.filter(pk__in=pks[n:n + 5000]).update(recheck_at=now) for n in range(0, len(pks), 5000))
+    cache.set(SHOWN_KEY, is_now, None)  # after the work: an error leaves the change for the next run
+    return due
 
 
 def moved(now):

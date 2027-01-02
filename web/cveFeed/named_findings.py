@@ -93,7 +93,8 @@ def of(names, project_ids, proofs=True):
     current = _current({(r['project'], r['host']) for r in rows if r['is_open']})
     counted = [r for r in rows if r['is_open'] and (r['project'], r['host'].lower()) in current]
     shown, out = proof.findings_shown_among({r['pk'] for r in counted}) if proofs else set(), {}
-    shown -= _left([r for r in counted if r['pk'] in shown and not r['ip_address']])
+    left, moved = _left(counted)
+    shown -= left
     for r in rows:
         out.setdefault((r['project'], r['cve']), Reported()).left_out += 1
     for r in counted:
@@ -102,7 +103,7 @@ def of(names, project_ids, proofs=True):
         found.left_out -= 1
         found.setdefault(r['host'].lower(), []).append(
             {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown,
-             'template': r['template_id'] or '', 'address': r['ip_address'] or '', 'weak': weak(r['source'], r['name'], r['held'])})
+             'template': r['template_id'] or '', 'address': r['ip_address'] or '', 'weak': 'moved' if r['pk'] in moved else weak(r['source'], r['name'], r['held'])})
     return out
 
 
@@ -132,24 +133,32 @@ def stored(names=None):
 
 
 def _left(rows):
-    """The pks of the findings of ``rows`` (none names an address) that were made on a host row with an address the host does not have now: a proof is about the server
-    that answered, and it may have been that one (the rule of ``kept_findings``). Two statements, and none for no row."""
+    """``(left, moved)``, the pks of the findings of ``rows`` that are about an address the host does not have now: a proof is about the server that answered (the rule of
+    ``kept_findings``). ``left``: it may have been that one, so the finding is no proof. ``moved``: it was, because the host kept none of its addresses, so the finding
+    says nothing of the server the name points to now. Two statements, and none for no row."""
     from cveFeed import host_resolver
     from startScan.models import Subdomain
     if not rows:
-        return set()
+        return set(), set()
     then, now = {}, {}
     for sub, address in Subdomain.objects.filter(pk__in={r['subdomain_id'] for r in rows}, ip_addresses__address__isnull=False).values_list('pk', 'ip_addresses__address'):
         then.setdefault(sub, set()).add(address)
     here = host_resolver.current_rows({r['project'] for r in rows}).filter(name__in={name for r in rows for name in (r['host'], r['host'].lower())}, ip_addresses__address__isnull=False)
     for project, name, address in here.values_list('target_domain__project_id', 'name', 'ip_addresses__address'):
         now.setdefault((project, name.lower()), set()).add(address)
-    return {r['pk'] for r in rows if now.get((r['project'], r['host'].lower())) and then.get(r['subdomain_id'], set()) - now[(r['project'], r['host'].lower())]}
+    left, moved = set(), set()
+    for r in rows:
+        has, was = now.get((r['project'], r['host'].lower()), set()), {r['ip_address']} if r['ip_address'] else then.get(r['subdomain_id'], set())
+        if has and was - has:
+            left.add(r['pk'])
+            if not was & has:
+                moved.add(r['pk'])
+    return left, moved
 
 
 def weak(source, name, unscreened):
     """Why an open finding says nothing of the host and the CVE yet, or '': ``unscreened``, a hit in the review queue (``counts.held_q``: whether the page answers every
-    request alike could not be asked), or ``listed``, a test of OpenVAS that only lists the CVE as a reference."""
+    request alike could not be asked), or ``listed``, a test of OpenVAS that only lists the CVE as a reference. ``of`` adds ``moved``: the host has other addresses now."""
     from cveFeed import openvas_scan
     if unscreened:
         return 'unscreened'
