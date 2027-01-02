@@ -353,6 +353,7 @@ class _Dispatch:
     """One dispatched SentinelTask and its wait: the state ``dispatch_or_none`` keeps for a single task, as an object, so a stage that sends
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
 
+    target_busy = False  # its target stayed busy with another scan until the wait was over
     plan, answered, reused, again, waiting = None, False, {}, (), ()  # what the once-a-day guard said (``agentapi.once_a_day``); a task that is waited for: nothing
 
     def __init__(self, project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, label=None, siblings=None,
@@ -426,7 +427,7 @@ class _Dispatch:
                 'scan_id': getattr(self.scan, 'pk', None), 'internal': bool(self.internal), 'busy': self.busy, 'timeout': self.timeout,
                 'label': self.label, 'entry': getattr(self.entry, 'pk', None), 'started': at(self.started), 'queue_budget': self.queue_budget,
                 'claim_deadline': at(self.claim_deadline), 'run_deadline': at(self.run_deadline), 'never_claimed': self.never_claimed,
-                'vanished': self.vanished, 'stop_check': bool(getattr(self, 'stop_check', False)),
+                'vanished': self.vanished, **({'target_busy': True} if self.target_busy else {}), 'stop_check': bool(getattr(self, 'stop_check', False)),
                 'outage_credit': round(getattr(self, 'outage_credit', 0.0), 3),
                 **({'reused': [[pk, items] for pk, items in self.reused.items()], 'again': list(self.again)} if self.reused else {}),
                 **({'waiting': list(self.waiting)} if self.waiting else {})}
@@ -469,6 +470,7 @@ class _Dispatch:
                 self.run_deadline += extra
             self.outage_credit += extra
         self.never_claimed, self.vanished = bool(state.get('never_claimed')), bool(state.get('vanished'))
+        self.target_busy = bool(state.get('target_busy'))
         self.siblings, self.stop_check = siblings, bool(state.get('stop_check'))
         self.plan, self.answered, self.reused = None, False, {pk: items for pk, items in state.get('reused') or ()}
         self.again, self.waiting = state.get('again') or (), state.get('waiting') or ()
@@ -478,10 +480,13 @@ class _Dispatch:
         """Act on the task as it was just read: start the completion clock once it is claimed, and give it up (expire it, so the stage waits and the targets stay due)
         when the wait for a Sentinel or for its report ran out. Returns True once the task is over. ``no_sentinel_left`` is set by the loop
         after a reap that found no live, eligible Sentinel any more."""
-        from agentapi import sentinel_broker
+        from agentapi import once_a_day, sentinel_broker
         task = self.task
         if task.status in TERMINAL:
             return True
+        from agentapi import target_hold
+        if task.status == 'queued' and self.run_deadline is not None and target_hold.mark_of(task):
+            self.run_deadline = None  # it was handed back and is queued again: the completion clock starts with the next claim
         if no_sentinel_left and task.status == 'queued':
             self.never_claimed = self.vanished = True  # the last live Sentinel went away while the task waited: nothing will take it
             sentinel_broker.expire(task, f'no live Sentinel is left to take the task; {outcome_text(self.kind)}')
@@ -489,6 +494,17 @@ class _Dispatch:
         if task.status in ('claimed', 'running') and self.run_deadline is None:
             self.run_deadline = now + self.timeout
         if task.status == 'queued' and now >= self.claim_deadline:
+            left = target_hold.seconds_left(task, time.time())
+            if left is None and target_hold.busy_now(task):
+                left = target_hold.seconds_left(task, time.time())
+            if left:  # its target is busy, or its Sentinel stopped: it is not lost, it runs when the target is free (``target_hold``)
+                self.claim_deadline = now + left
+                return False
+            if left is not None:
+                self.never_claimed = self.target_busy = True
+                once_a_day.dropped(task.pk)  # nobody tried it: the work is not at fault and does not rest
+                sentinel_broker.expire(task, f'{target_hold.GAVE_UP}; {outcome_text(self.kind)}')
+                return True
             others = [t.pk for t in self.siblings()] if self.siblings else []
             if (not self.busy and now < self.started + self.queue_budget
                     and sentinel_broker.capacity_state(self.project, self.kind, self.internal, exclude=[task.pk, *others],
@@ -543,6 +559,9 @@ class _Dispatch:
             stopped = canceled_reason(task)
             if stopped:  # this server ended it: that is the reason, not a missing Sentinel
                 activity.settle(self.entry, 'expired', message=f'{_cap(kind)} for {label} was canceled: {stopped}; {ending}', trace_id=task.trace_id)
+            elif self.target_busy:
+                activity.settle(self.entry, 'waiting', message=f'{_cap(kind)} for {label} is waiting: another scan used the same address the whole time; {ending}',
+                                trace_id=task.trace_id)
             elif self.never_claimed and not self.vanished:  # back-pressure: one calm line per scan (the same line again counts up), amber, never red
                 scan_name = (self.scan.domain.name if getattr(self.scan, 'domain', None) else '') or label
                 activity.settle_waiting(self.entry, f'{_cap(kind)} for {scan_name} is waiting for a free Sentinel slot; {ending}' if busy
@@ -572,6 +591,8 @@ class _Dispatch:
             why = f'the Sentinel handed it back: {released}' if released else 'the Sentinel handed it back without a reason'
         elif canceled_reason(task):
             why = f'{CANCELED}{canceled_reason(task)}'
+        elif self.target_busy:
+            why = 'another scan used the same address the whole time'
         else:
             why = f'the {"queue" if self.never_claimed else "Sentinel"} did not return a result in time'
         # a Sentinel that refused the target as outside the scope it may scan will refuse it again: the hosts are not queued again as waiting for a

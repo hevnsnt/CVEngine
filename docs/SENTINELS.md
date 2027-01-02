@@ -162,6 +162,17 @@ The message says why a kind has nowhere to go: **disabled** (a live Sentinel has
 
 No scan kind runs on the server (see [SCANNER-ARCHITECTURE.md](SCANNER-ARCHITECTURE.md): a stage with no Sentinel able to take its work waits and its targets stay due). What the server's own code still connects to is governed: on a cloud server, connections to port 25 are counted and paced (`CVENGINE_LOCAL_PORT_BUDGETS`, never more than 400 charged in any 60 minutes by default, never skipped; [Cloud hosts and port 25](CONFIGURATION.md#cloud-hosts-and-port-25)). Sentinels themselves are never paced: they run on other networks. For SMTP checks on a provider that blocks or throttles port 25, put a Sentinel on a network that allows it.
 
+## One heavy scan per target
+
+The hosted scanners run one heavy scan per address at a time: a port scan, a UDP scan, a full port scan, a nuclei pass, a TLS, OpenVAS, screenshot or secrets scan. A task whose address is taken waits in the scanner for 90 seconds and is then handed back with `refused (per_target)`. Such a task is not lost:
+
+- **It is queued again.** A task may be handed back 10 times and wait 45 minutes in all for its target (`CVENGINE_TARGET_BUSY_SECONDS`, default 2700, counted from the first wait). The sweeps of full port scans and UDP scans that belong to no scan wait 5 minutes, because their next address waits for them; they come back by themselves.
+- **The server waits for its own tasks.** Once a Sentinel refused a task with `per_target`, the server keeps every heavy task in the queue while one of its own tasks holds the same address. The task then takes no slot of the scanner, and the order of the queue decides what runs next. Names are compared by the addresses on record.
+- **A target that somebody else holds is asked again after 30 seconds.** A hosted scanner is shared, and the server cannot see the tasks of others.
+- **No host is scanned harder.** There is still one heavy scan per address. A Sentinel that runs several scans of a host side by side is handed work as before.
+
+A wait that ends without a turn leaves the targets due and says `the target stayed busy with another scan`. The audit log has a `sentinel.task.requeue` line for each return. None of this needs a newer scanner.
+
 ## Once a day
 
 An automatic scanner run never repeats work a scanner finished in the last 24 hours. The guard (`agentapi/once_a_day.py`) sits at the one place a task is made for a Sentinel, so it holds for every scan stage, sweep, probe and validation, whatever asked for the run. It covers `nmap`, `naabu`, `nmap_full`, `nmap_udp`, `nmap_verify`, `nuclei_light`, `nuclei_targeted`, `nuclei_deep`, `nuclei_validate` (a template tested on a host), `openvas`, `wpscan`, `wpscan_thorough`, `testssl`, `waf` and `node2shell`. The other kinds are held by their ledger windows alone.

@@ -46,6 +46,7 @@ from agentapi import signin_delivery, source_delivery
 from agentapi import sentinel_autoupdate
 from agentapi import sentinel_tools
 from agentapi import sentinel_version
+from agentapi import target_hold
 from agentapi import web_screenshot_results
 from cveFeed import result_cuts
 from agentapi import services as svc
@@ -1464,6 +1465,7 @@ def capacity_state(project, kind, internal=False, now=None, exclude=None, builti
         waiting = SentinelTask.objects.filter(project=project, kind=kind, status='queued', created_at__gte=now - queued_ttl(kind))
         if not builtin_only and not bbot_keys and not signin:
             waiting = waiting.filter(secret_ref__isnull=True)
+        waiting = waiting.exclude(result__has_key=target_hold.KEY)  # it waits for its target, and takes no slot until then
         if exclude is not None:
             waiting = waiting.exclude(pk__in=[exclude] if isinstance(exclude, int) else list(exclude))
         free = max(0, free - waiting.count())
@@ -1983,7 +1985,7 @@ def scrub_values(task_id):
 # A task that expired because no Sentinel slot was free (or no Sentinel took it) is back-pressure, not a failure: its targets stay due and the next sweep asks again.
 # These are the first words of the ``error`` that ``sentinel_dispatch`` and ``reap_expired`` write for it. A task a Sentinel claimed and then never reported
 # ("the dispatch wait timed out", "the lease expired without a report") and a task that lost its last live Sentinel are NOT in this list: those are failures.
-WAITING_ERRORS = ('no Sentinel slot freed up in time', 'no Sentinel claimed the task in time', 'no Sentinel took the task while it waited in the queue')
+WAITING_ERRORS = ('no Sentinel slot freed up in time', 'no Sentinel claimed the task in time', 'no Sentinel took the task while it waited in the queue', target_hold.GAVE_UP)
 
 
 def waiting_q():
@@ -2052,6 +2054,8 @@ def reap_expired(now=None):
     expired = list(SentinelTask._base_manager.filter(status__in=SENTINEL_ACTIVE_STATUSES, lease_expires_at__lt=now).select_related('project').order_by()[:CANDIDATES])
     if len(expired) < CANDIDATES:
         stale = Q(kind='openvas', created_at__lt=now - queued_ttl('openvas')) | (Q(created_at__lt=now - queued_ttl('nmap')) & ~Q(kind='openvas'))
+        # a task that waits for its target has its own time (``target_hold``): its stage ends it then, and this does a minute later when no stage waits any more
+        stale &= ~Q(result__has_key=target_hold.KEY) | Q(**{f'result__{target_hold.KEY}__until__lt': (now - timedelta(seconds=60)).timestamp()})
         newest = now - min(queued_ttl('openvas'), queued_ttl('nmap'))
         seen = {t.pk for t in expired}
         expired += [t for t in SentinelTask._base_manager.filter(stale, status='queued', created_at__lt=newest).select_related('project').order_by()[:CANDIDATES - len(expired)]
@@ -2302,6 +2306,7 @@ def _claimable(eff, kinds, now):
         queued = queued.filter(~Q(kind__in=TEMPLATE_INDEX_KINDS) | ~Q(target__has_key='template_policy') | ~Q(target__template_policy__has_key='reviewed'))
     queued = eff.secret_filter(queued)  # a task that needs a stored credential goes only to a built-in scanner image that reads one; a discovery's keys also to a Sentinel the gate allows
     queued = queued.exclude(avoid_agent=eff.agent.pk)  # a confirming lookup is never offered to the Sentinel whose answer it checks (agentapi.dns_crosscheck)
+    queued = queued.filter(Q(not_before__isnull=True) | Q(not_before__lte=now))  # handed back a moment ago (``target_hold.send_back``)
     if eff.internal_only:  # inside a private network: only a project that declared an internal range can have work for it (``internal_work_refusal`` checks each task)
         from cveFeed.models import InternalRange
         queued = queued.filter(Exists(InternalRange.objects.filter(project_id=OuterRef('project_id'))))
@@ -2481,7 +2486,9 @@ def _claim(agent, kinds, now):
         defers = {}  # kind -> how long a task of it is held back (``prefer_defer_for``)
         balances = {}  # kind -> how long a task of it is held back for a less loaded Sentinel (``balance_defer_for``)
         # the order of the policy: deny (``eff.caps`` already leaves a denied kind out of ``_claimable``), then the per-kind cap, then prefer, then the least loaded
-        for task in list(_claimable(eff, kinds, now)[:CANDIDATES]):
+        candidates = list(_claimable(eff, kinds, now)[:CANDIDATES])
+        holds = target_hold.Holds(agent.pk, now, candidates)
+        for task in candidates:
             if not eff._in_hosts(task):
                 continue
             if eff.external_refusal(task):
@@ -2545,6 +2552,12 @@ def _claim(agent, kinds, now):
                         _hint.other = True
                         held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} is held for a less loaded Sentinel for up to {balance_for} seconds')
                         continue
+            busy = holds.why(task)
+            if busy:  # another heavy scan of this server holds its address: it waits here, where the order of the queue decides who is next
+                target_hold.note_waiting(task, busy, now)
+                _hint.wake = min(getattr(_hint, 'wake', None) or 1e9, target_hold.LOOK_EVERY)
+                held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} waits until the scan that holds its target is over')
+                continue
             from agentapi import address_guard
             refusal = address_guard.task_refusal(task)  # an address excluded after this task was queued: it is never leased
             if refusal:
@@ -2556,7 +2569,7 @@ def _claim(agent, kinds, now):
                     expire(task, reason=f'cancelled: {refusal}')
                 continue
             won = SentinelTask.objects.filter(pk=task.pk, status='queued').update(
-                status='claimed', agent=agent, last_holder=agent.pk, attempts=task.attempts + 1, claimed_at=now, lease_expires_at=now + OFFER_LEASE, error='')
+                status='claimed', agent=agent, last_holder=agent.pk, attempts=task.attempts + 1, claimed_at=now, lease_expires_at=now + OFFER_LEASE, error='', not_before=None)
             if won:
                 task.refresh_from_db()
                 from agentapi import sentinel_notify
@@ -4207,6 +4220,8 @@ def release_task(ctx, task_id, reason=''):
     task = SentinelTask.objects.select_related('project').filter(pk=_int(task_id), agent=agent).first()
     if task is None:
         raise ApiError(404, 'task not found')
+    if target_hold.send_back(task, reason, actor=ctx.user):  # its target was busy, or the Sentinel stopped: it is queued again and not lost
+        return {'task': task_brief(task)}
     if task.status not in ('claimed', 'running') or not expire(task, release_reason(reason), actor=ctx.user):
         raise ApiError(409, 'the task is not held by this Sentinel')
     task.refresh_from_db()
