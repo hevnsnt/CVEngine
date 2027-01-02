@@ -651,7 +651,7 @@ class SharedDraftTests(Base):
                 raise SoftTimeLimitExceeded()
             return None
         with mock.patch.object(dispatch, 'dispatch_or_none', side_effect=ask), mock.patch.object(dispatch, 'draft_clock', side_effect=lambda: clock[0], create=True), \
-                mock.patch.object(templatevalidate, '_ask', side_effect=lambda tmpl, phase, now: 'asked'):
+                mock.patch.object(templatevalidate, '_has_facts', return_value=True), mock.patch.object(templatevalidate, '_ask', side_effect=lambda tmpl, phase, now: 'asked'):
             for n in range(count):
                 if n % 2 == 0:
                     cache.clear()  # an hour went by since the last one: what was kept of a silent organization has ended

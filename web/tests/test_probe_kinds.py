@@ -664,6 +664,8 @@ class RouteProbeStageTests(RouteFixture, TestCase):
         super().setUp()
         LocalFallback('none').apply(self)
         mock.patch('time.sleep', side_effect=lambda seconds: self.assertLessEqual(seconds, 0.2, 'a test slept for real')).start()
+        from cvengine import resources
+        resources.get_store()  # made before names stop resolving: one first made below has no Redis, and every later test of this process would keep it
         self.addCleanup(mock.patch.stopall)
         self.guard = assert_ran_nowhere_locally(self, 'route_probe')
         # a host name looked up here would be a request the server makes about a target: the server makes none (the tests block the network anyway)
