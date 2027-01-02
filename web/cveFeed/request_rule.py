@@ -13,6 +13,9 @@ list of bad requests is ever complete. So the rule names what MAY be sent. A che
 * without following a redirect, because the host would then choose the next path;
 * to a path in which no word holds the name of an action (``formReboot``, ``userDelete.do``), or of stored secrets and copies of data.
 
+And it may not give a value to a name that the scanner fills from the target (``{{Host}}``, ``{{Port}}``...), by an extractor or any other way: a later
+step would go to another host or port. This one holds for a judged text as well.
+
 A network check reads a banner, a DNS check asks for the name of the host and a TLS check makes a handshake. None of them sends a text of its own
 (``check_allowlist``), so they pass.
 
@@ -163,14 +166,17 @@ def _block_problem(block):
 def problem(text):
     """Why a check may not be sent to any host, or '': it is not a plain read and its exact text was not judged. ``text`` is a check that was written or taken
     from outside the release; an installed template of the release has judgments of its own. It refuses, it never raises."""
-    if judged(text):
-        return ''
     try:
-        found = check_allowlist.allowlist_problem(text)
+        import yaml
+        found = '' if judged(text) else check_allowlist.allowlist_problem(text)
         if found:
             return found
-        import yaml
-        doc = yaml.safe_load(text)  # the allowlist has read it: one document, no alias, known keys only
+        doc = yaml.safe_load(text)  # unless it was judged, the allowlist has read it: one document, no alias, known keys only
+        own = check_allowlist.own_name_problem(doc)
+        if own:
+            return f'template not validated: {own}'
+        if judged(text):
+            return ''
         why = next((w for key in ('http', 'requests') for w in map(_block_problem, doc.get(key) or []) if w), '')
     except Exception as exc:  # noqa: BLE001 - a rule that cannot read a check refuses it
         return f'template not validated: it could not be checked ({type(exc).__name__}), so it is refused'

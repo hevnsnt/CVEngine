@@ -27,10 +27,14 @@ Every rule here is an allowlist, so a nuclei feature this module does not know i
   header lines, no body, no ``@`` annotation (``@Host`` re-aims a request), no ``Content-Length``, ``Transfer-Encoding`` or ``Connection``; a ``Host``
   header only in raw text and only ``{{Hostname}}``, ``{{Host}}`` or ``{{Host}}:{{Port}}``; no ``Authorization``, ``Cookie``, ``Proxy-*``,
   forwarding or rewrite header, and no header whose name or value looks like a credential.
+- **The names of the target belong to nuclei** (``own_name_problem``): every step addresses the target by a name nuclei fills (``{{Host}}:{{Port}}``), and a
+  network, TLS or DNS step takes a value an earlier step extracted under that name before the target's own. So no extractor and no variable may have a
+  name of ``TARGET_NAMES``, in any letter case, marked internal or not.
 
 Pure: text in, a reason out (``''`` when acceptable).
 """
 import re
+import unicodedata
 
 TOP_KEYS = frozenset({'id', 'info', 'variables', 'http', 'requests', 'network', 'tcp', 'dns', 'ssl', 'stop-at-first-match'})
 INFO_KEYS = frozenset({'name', 'author', 'severity', 'description', 'reference', 'tags', 'classification', 'metadata', 'remediation', 'impact'})
@@ -57,6 +61,13 @@ SEVERITIES = frozenset({'info', 'low', 'medium', 'high', 'critical', 'unknown'})
 
 # Target placeholders nuclei fills from the input it was pointed at. ``randstr`` (and ``randstr_1``...) is a random word nuclei makes once per run.
 PLACEHOLDERS = frozenset({'BaseURL', 'RootURL', 'Hostname', 'Host', 'Port', 'Path', 'Scheme', 'FQDN', 'randstr'})
+# Every name nuclei fills itself for a step, out of the target: ``KnownVariables`` of its protocols/utils/variables.go and ``ip`` of
+# contextargs/variables.go, read in the source of the pinned release (3.11.1). A template that gives one of them a value moves its later steps.
+TARGET_NAMES = frozenset({'BaseURL', 'RootURL', 'Hostname', 'Host', 'Port', 'Path', 'Query', 'File', 'Scheme', 'Input', 'FQDN', 'RDN', 'DN', 'TLD', 'SD', 'ip'})
+_TAKEN = frozenset(name.lower() for name in TARGET_NAMES)
+# nuclei tells letter cases apart, so this spelling moves nothing. Two installed templates read a page's text under it; a check nobody judged may not
+# (``request_rule``).
+SPARED_NAMES = frozenset({'hostname'})
 # Response parts a matcher or extractor reads (a lookup in the response map: no side effect). http ones may be numbered for a multi-request check.
 RESPONSE_NAMES = frozenset({'body', 'header', 'all_headers', 'status_code', 'content_length', 'content_type', 'response', 'raw', 'request', 'duration',
                             'host', 'matched', 'data', 'answer', 'ns', 'extra', 'question', 'rcode',
@@ -449,11 +460,41 @@ def _defined_names(doc):
     return names
 
 
+def taken_name(name):
+    """Whether ``name`` is one nuclei fills itself (``TARGET_NAMES``, or its random word), in any letter case or width and with any blanks around it."""
+    plain = unicodedata.normalize('NFKC', str(name)).strip().lower()
+    return plain in _TAKEN or plain.startswith('randstr')
+
+
+def own_name_problem(doc, spared=frozenset()):
+    """Why a template gives a value to a name that nuclei fills from the target, or ``''``: the name of an extractor of any protocol, internal or not, and a
+    key of ``variables``, ``constants``, ``payloads`` or ``args`` anywhere (the last three are not on the allowlist at all; they are read here for a text that
+    was judged). ``Host: "{{Host}}"`` hands the target's own value on and is fine."""
+    stack = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+        if not isinstance(node, dict):
+            continue
+        stack.extend(node.values())
+        given = []
+        if isinstance(node.get('extractors'), list):
+            given = [e['name'] for e in node['extractors'] if isinstance(e, dict) and e.get('name') is not None]
+        for key in ('variables', 'constants', 'payloads', 'args'):
+            if isinstance(node.get(key), dict):
+                given += [name for name, value in node[key].items() if value != '{{%s}}' % name]
+        for name in given:
+            if name not in spared and taken_name(name):
+                return f'it gives a value of its own to {str(name)[:40]!r}, a name nuclei fills from the target, so a later step could reach another host or port'
+    return ''
+
+
 def _variables_problem(variables, names):
     if not isinstance(variables, dict):
         return 'variables must be a mapping'
     for key, value in variables.items():
-        if not isinstance(key, str) or not _IDENT.fullmatch(key) or key in PLACEHOLDERS or key in RESPONSE_NAMES or key in FUNCTIONS or key in LITERALS:
+        if not isinstance(key, str) or not _IDENT.fullmatch(key) or taken_name(key) or key in RESPONSE_NAMES or key in FUNCTIONS or key in LITERALS:
             return f'the variable name {str(key)[:40]!r} is not a plain name of its own'
         if not isinstance(value, (str, int)) or isinstance(value, bool):
             return f'the variable {key!r} must be text or a number'
@@ -496,6 +537,9 @@ def _allowlist_problem(text):
         problem = _variables_problem(doc['variables'], names)
         if problem:
             return _fail(problem)
+    problem = own_name_problem(doc, SPARED_NAMES)
+    if problem:
+        return _fail(problem)
     protocols = [p for p in BLOCK_KEYS if p in doc]
     if not protocols:
         return _fail('no protocol section')

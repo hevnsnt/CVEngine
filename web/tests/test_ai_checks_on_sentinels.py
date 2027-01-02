@@ -371,6 +371,7 @@ class AllowlistNeverSentTests(Base):
         'resolve_in_dsl_extractor': '\n    extractors:\n      - type: dsl\n        dsl:\n          - "resolve(concat(hex_encode(body), \'.attacker.example\'), \'a\')"',
         'jarm_in_dsl_extractor': '\n    extractors:\n      - type: dsl\n        dsl:\n          - "jarm(\'192.0.2.1:443\')"',
         'host_header': '\n    headers:\n      Host: internal.corp.local',
+        'extractor_named_host': '\n    extractors:\n      - type: regex\n        name: Host\n        internal: true\n        regex:\n          - "v[0-9]+"',
         'duplicate_key': '\n    method: GET',
     }
 
@@ -410,6 +411,23 @@ class AllowlistNeverSentTests(Base):
                 self.assertIsNone(self.claim(fake))
                 task.refresh_from_db()
                 self.assertEqual(task.status, 'expired')
+
+    def test_a_scanner_with_an_older_gate_never_gets_a_check_that_names_its_own_host(self):
+        # a scanner of contract 15 lets such a check through by its own rules, so the server alone has to stop it: a new test and one queued before the update
+        from cveFeed.models import GeneratedTemplate
+        text = self.hostile()['extractor_named_host']
+        GeneratedTemplate.objects.create(cve_entry=self.cve, template_id='cve-2024-0001-example', yaml=text, status=GeneratedTemplate.STATUS_VALID,
+                                         positive_fixture_verified_at=timezone.now(), positive_fixture_source='reviewed fixture')
+        task = self.queued({'mode': 'test', 'template': text, 'template_sha256': ai_checks.digest(text), 'targets': HOSTS})
+        for start in (self.external, self.builtin):
+            fake = start(contract_version=15, responders={'nuclei_validate': echo()})
+            with self.subTest(scanner=start.__name__):
+                out = dispatch.try_template_test(text, HOSTS, self.project.id)
+                self.assertTrue(all(o['error'] for o in out), out)
+                self.assertIsNone(self.claim(fake))
+                self.assertEqual(fake.served, [])
+        task.refresh_from_db()
+        self.assertEqual(task.status, 'expired')
 
 
 class ApprovalBindingTests(Base):

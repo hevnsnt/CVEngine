@@ -2,6 +2,28 @@
 
 cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The history of reNgine up to the fork is in [its changelog](https://github.com/yogeshojha/rengine/blob/master/CHANGELOG.md).
 
+## v1.5.6.4 (2027-01-02)
+
+### Highlights
+
+- **A scan stage waits two minutes for a scanner.** It gave its work up after 8 seconds, or 30 on a hosted server, also when a scanner had room.
+
+### Fixed
+
+- **A scan stage waits two minutes for a scanner.** A scanner can have a free slot and still not ask for work for a while, because its machine is full or an address is in use. The work was then given up after 8 seconds (30 on a hosted server). This helps while your scanners can keep up with the work. When they have more work than they can do, part of it is still given up and stays due. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays. With no live scanner nothing waits.
+- **Work is held back for another scanner for 6 seconds at most.** With a longer wait the server kept work for a less busy scanner almost until the wait was over, also when that one never asked. A value you saved for either hold stays.
+- **Stop ends the name lookup at the start of a scan.** A scan that was stopped while it waited for its lookup kept a worker until the wait was over. Lookups and single checks outside a scan stage keep the short wait, so they do not hold up other scans.
+
+## v1.5.6.3 (2027-01-02)
+
+### Highlights
+
+- **A check can no longer name its own host or port.** Every step of a check goes to the host being checked, also for checks approved before this update.
+
+### Security
+
+- **A check may not name its own host or port.** A check the AI wrote, a person revised or the check bank supplied could take the name that stands for the target and give it another value. A later step of the same check could then open a connection to another host or port, or ask the DNS for another name. Such a check is now refused: when it is written, when it is chosen and each time it is handed to a scanner. This covers every name the scanner fills in from the target, in any letter case, and checks approved earlier. It took a hostile or misled text that also passed the review by the AI. Templates that ship with Nuclei are not affected.
+
 ## v1.5.6.2 (2027-01-02)
 
 ### Highlights

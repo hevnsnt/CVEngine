@@ -8,6 +8,25 @@ Older installs (reNgine and pre-release cvENGINE builds) ran PostgreSQL 12. The 
 
 To roll back, check out the previous commit and start it. It still uses the untouched old volume, without anything written since the upgrade.
 
+## Upgrading from 1.5.6.3 to 1.5.6.4
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it. It runs no migration, and external Sentinels need no update.
+
+**What changes for you after the update.**
+
+- **A scan stage waits up to two minutes for a scanner** that has a free slot, instead of 8 seconds. A stage is no longer lost because a scanner with room did not ask for a minute. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays in force ([settings](CONFIGURATION.md)). On a hosted server the 30 seconds of the hosted setup count as the default, so its stages wait two minutes too.
+- **It helps while your scanners can keep up.** With light and normal work, fewer stages are given up. When there is half as much work again as your scanners can do, about a third of it cannot be done in that time, however long a stage waits. That work is given up and stays due. Only more scanner capacity or fewer scans at once change that.
+- **Scans can take longer when your scanners are busy**, because a stage waits longer before it gives its work up.
+- **Stop works during the name lookup** at the start of a scan. Lookups and single checks outside a scan stage wait as long as before: 8 seconds, or 30 on a hosted server.
+
+**What it does not change.** When no scanner did the technology pass of a scan, an open CVE match of that host can still be listed as resolved until a later scan reads the host again.
+
+## Upgrading from 1.5.6.2 to 1.5.6.3
+
+Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it. It runs no migration, and external Sentinels need no update: the server refuses such a check before it is sent.
+
+**What changes for you after the update.** A check the AI wrote, a person revised or the check bank supplied is refused when it gives a value of its own to a name that stands for the target, such as its host or port ([details](AI-REVIEWER.md)). That includes one that was approved before. Checks that ship with cvENGINE and with Nuclei are not affected.
+
 ## Upgrading from 1.5.6.1 to 1.5.6.2
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it. It runs no migration, and external Sentinels need no update.

@@ -9,7 +9,7 @@
 <p align="center">Assess each host with industry-standard scanners and fix what matters first.</p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img alt="Release 1.5.6.2" src="https://img.shields.io/badge/release-1.5.6.2-2ea44f"></a>
+  <a href="CHANGELOG.md"><img alt="Release 1.5.6.4" src="https://img.shields.io/badge/release-1.5.6.4-2ea44f"></a>
   <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Self-hosted with Docker Compose" src="https://img.shields.io/badge/self--hosted-Docker%20Compose-blue">
 </p>
@@ -70,6 +70,14 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 | **Exposed secrets and SSH** | A project secrets inventory fed by Kingfisher and TruffleHog. Every exposed key is checked live with its provider (read-only) and mapped to what it can reach: broad access is Fire, a locked-down or dead key closes as a false positive, and the full key is on the finding with a Copy button. Export the list as SARIF or JSON. SSH inspection with sshamble checks host keys against a known-bad list and tries the pre-login bypasses, never with a credential of yours. |
 | **You hold the switches** | The AI reviewer, AI-written checks and anything else that costs money stay off until an administrator says yes. Checks that find real exposure (exposed keys checked live, vendor default logins, out-of-band callbacks) are on by default, each with an off switch. API tokens and AI agents may turn a switch off, never on. |
 | **Runs itself** | A [watchdog](docs/WATCHDOG.md) repairs stuck workers, auto-tuning checks every change it makes and undoes what hurt, and you can publish through a [Cloudflare Tunnel](docs/HOSTING-ONLINE.md) with no inbound port. |
+
+### New in 1.5.6.4
+
+- **A scan stage waits two minutes for a scanner.** A scanner with room that does not ask for work for a minute no longer costs a scan that stage ([upgrade notes](docs/UPGRADE.md#upgrading-from-1563-to-1564)).
+
+### New in 1.5.6.3
+
+- **A check can no longer name its own host or port.** Every step of a check goes to the host being checked ([upgrade notes](docs/UPGRADE.md#upgrading-from-1562-to-1563)).
 
 ### New in 1.5.6.2
 
