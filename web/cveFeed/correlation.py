@@ -2649,6 +2649,7 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
         del unique[key]
     fresh, changed = [], []
     verdicts = {}
+    from cveFeed.templategen import VERSION_READING
     for key, row in unique.items():  # a library match the host's page closed matches again (on a fresh reading): remembered, so a flapping
         match = existing.get(key)      # page does not close it daily, and its evidence differs from the closed row's, so it reopens
         if match is not None:
@@ -2657,6 +2658,9 @@ def save_matches(rows, covered=None, retriage=True, undecided=()):
                 row["evidence"] = {**row["evidence"], "library_reopened_at": now.isoformat()}
             elif reopened and _recently_reopened(match, now):
                 row["evidence"] = {**row["evidence"], "library_reopened_at": reopened}
+            reading = (match.evidence or {}).get(VERSION_READING) if isinstance(match.evidence, dict) else None
+            if reading:  # what a check of the CVE read is kept as long as its result on the match is
+                row["evidence"] = {**(row["evidence"] or {}), VERSION_READING: reading}
     moved = {k for k, r in unique.items() if k in existing and (
         existing[k].matched_version != r["matched_version"] or existing[k].version_in_range != r["version_in_range"]
         or existing[k].distro_status != r["distro_status"]

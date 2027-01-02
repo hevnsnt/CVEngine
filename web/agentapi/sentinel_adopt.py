@@ -179,6 +179,8 @@ def _nuclei(task, result, agent):
     from cveFeed.panel_versions import Collector
     at = measured(task)
     panels = Collector(now=at)  # a panel hit names its product, and its version when it extracted one, as the template pass reads it (cveFeed.panel_versions)
+    from cveFeed import stored_pages
+    seen_pages = stored_pages.Collector(at=at)  # when the page of each finding was read
     from cveFeed.nuclei_scan import TechLinks
     techs = TechLinks(now=at) if task.kind == 'nuclei_light' else None  # the light pass is the technology fingerprint: its lines are linked as the stage links them
     named, missed = set(), _missed_since(task, at, by_name)
@@ -196,12 +198,14 @@ def _nuclei(task, result, agent):
             continue  # as the stage does: a template that matches patched releases too, on a host whose release is patched
         if sub is not None and (sub.name, line.get('template-id') or '', line.get('matched-at') or line.get('host') or host) in missed:
             continue  # a pass that ran after this one looked for it and did not see it
-        save_vulnerability(target_domain=domain, scan_history=scan, subdomain=sub, http_url=line.get('matched-at') or line.get('host') or host, **data)
+        vuln, _created = save_vulnerability(target_domain=domain, scan_history=scan, subdomain=sub, http_url=line.get('matched-at') or line.get('host') or host, **data)
         panels.offer(line, sub)
+        seen_pages.offer(line, sub, vuln)
         if techs is not None and techs.offer(line, sub):
             named.add(sub)
         filed += 1
     panels.flush()  # stored per host, and a host whose readings changed correlated again
+    seen_pages.flush()
     out = {'findings': filed}
     if panels.stored:
         out['panel_readings'] = panels.stored

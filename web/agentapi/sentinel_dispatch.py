@@ -1713,6 +1713,13 @@ def _said_of(stream, data, items):
         stream.callbacks.update(items)
 
 
+def _claimed_at(data):
+    """The earliest the findings of a result can have been read: when a Sentinel took its task. A run of earlier today may answer this one."""
+    from agentapi.models import SentinelTask
+    task = getattr(data, 'task_id', None)
+    return SentinelTask._base_manager.filter(pk=task).values_list('claimed_at', flat=True).first() if task else None
+
+
 def _read_pass(stream, result, chunk, labels, kind, kwargs):
     """The findings of one chunk's result as result lines, with what was not reached or not fully checked noted on ``stream``. A target the once-a-day guard
     answered from an earlier run keeps that run's coverage (reached or not, checked or not). Findings that run already put in the store are not reported a
@@ -1729,8 +1736,10 @@ def _read_pass(stream, result, chunk, labels, kind, kwargs):
         stream.not_checked += named + _no_check_of(data, items, labels, kind, kwargs, named) + _cut_check_of(data, items, named)
         if not fresh:
             stream.known.update(items)
-        for finding in data.get('findings', []) if fresh or kind == 'nuclei_light' else ():
-            yield _finding_to_nuclei_line(finding)
+        found = data.get('findings', []) if fresh or kind == 'nuclei_light' else ()
+        read_at = _claimed_at(data) if found else None
+        for finding in found:
+            yield {**_finding_to_nuclei_line(finding), 'read-at': read_at}
 
 
 def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):
@@ -2264,9 +2273,17 @@ ONE_NO = 'a Sentinel of one organization did not accept this check, and one of a
 DRAFT_NO_SECONDS = 24 * 3600  # one organization's "no" on a draft is kept this long, so its Sentinel is not asked again while another's is waited for
 
 
+def _signed_by_upstream(text):
+    """Whether a draft is, to the letter, a file upstream signed. It is the check of every organization, so the "no" of the only one that has the product today
+    does not end it: a second organization's, or none for a while, says more."""
+    from agentapi import ai_checks
+    from cveFeed import upstream_templates
+    return any(row.upstream_path and not upstream_templates.official_problem(row) for row in ai_checks.draft_rows(text))
+
+
 def _ask_organizations(carrier, text):
     """The answer on a draft from the Sentinels of the organizations whose projects own a target of its CVE, ``carrier``'s first: the first "yes", or the "no"
-    of two organizations, or of every one there is. One "no" while another organization could not be asked settles nothing: ``ScannerUnavailable``, the draft
+    of two organizations, or of every one there is (``_signed_by_upstream``: of two). One "no" while another organization could not be asked settles nothing: ``ScannerUnavailable``, the draft
     waits. Projects without an organization are the server owner's and count as one. A Sentinel that takes the check and does not report costs minutes, so a
     pass asks one of them at most, and its organization is left alone for an hour."""
     from django.core.cache import cache
@@ -2277,7 +2294,7 @@ def _ask_organizations(carrier, text):
     groups = {carrier.org_id: [carrier]}
     for project in Project.objects.filter(pk__in=ai_checks.draft_projects(text)[:200]).select_related('org').order_by('id'):
         groups.setdefault(project.org_id, []).append(project)
-    if len(groups) == 1 or Org.objects.count() < 2:
+    if Org.objects.count() < 2 or (len(groups) == 1 and not _signed_by_upstream(text)):
         return _ask_draft(carrier, text)
     key, said, away, began = f'cvengine:draft-no:{ai_checks.digest(text)}:', {}, None, draft_clock()
     rests = f'cvengine:draft-control:{ai_checks.digest(text)}:'

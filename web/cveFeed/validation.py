@@ -464,11 +464,10 @@ def approved_template(path, cve_id=None):
         text = data.decode('utf-8')
     except (OSError, UnicodeError):
         return '', 'template not validated: cannot read UTF-8 template'
-    rows = GeneratedTemplate.objects.filter(path=path, status=GeneratedTemplate.STATUS_VALID,
-                positive_fixture_verified_at__isnull=False).exclude(positive_fixture_source='')
+    rows = GeneratedTemplate.objects.filter(path=path, status=GeneratedTemplate.STATUS_VALID)
     if cve_id:
         rows = rows.filter(cve_entry__cve_id__iexact=cve_id)
-    row = rows.select_related('cve_entry').first()
+    row = upstream_templates.tested_or_official(rows.select_related('cve_entry'))
     if row is None or row.yaml != text:
         return '', 'template not validated: not an unchanged valid generated template with a reviewed positive fixture'
     held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row)
@@ -487,6 +486,8 @@ def waits_for(row):
     if row.status != row.STATUS_VALID:
         return ''
     why = outside_checks.owner_hold(text=row.yaml, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row) or request_rule.problem(row.yaml)
+    if not why and row.upstream_path and not upstream_templates.tested(row):
+        why = upstream_templates.official_problem(row)
     return why.removeprefix('template not validated: ')
 
 
@@ -813,6 +814,12 @@ def library_of(match):
 
 def _trim(value, limit=EVIDENCE_CAP):
     return str(value if value is not None else '')[:limit]
+
+
+def _person_rescan(check, project_id):
+    """Whether a person scanned the host again since this template ran there, and a decision still waits for its CVE: it runs once more."""
+    from cveFeed import stored_pages
+    return check['kind'] == 'nuclei_template' and bool(stored_pages.person_wants(check['params']['template'], [check['target']], project_id))
 
 
 def run_nuclei_template(check):
@@ -1868,7 +1875,8 @@ def _result_from_outcome(outcome):
                     'request': _trim(hit.get('request')), 'response': _trim(hit.get('response'))}
         if templategen.is_version_hit(outcome):
             return {'status': 'reaffirmed', 'summary': 'the template matched a version string only; that version is inside the affected '
-                                                       'range, and the flaw itself was not shown',
+                                                       'range, and the flaw itself was not shown' if outcome.get('version_compared', True) else
+                                                       'the template matched what names the product or its version, and compared no version: whether the host is affected is not known',
                     'output_excerpt': _trim(f'matched at {evidence["matched_at"]}', OUTPUT_CAP), 'outcome': outcome}
         if templategen.is_presence_hit(outcome):
             return {'status': 'observed', 'summary': 'the template matched, and a patched host can give the same answer: the flaw itself was not shown',
@@ -2225,7 +2233,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                     row.save(update_fields=['validation_steps', 'validation_status', 'validated_at', 'updated_at'])
                     stats['blocked'] += 1
                     continue
-                if ledger.fresh(check['service'], [check['asset']], project_id):
+                if ledger.fresh(check['service'], [check['asset']], project_id) and not _person_rescan(check, project_id):
                     was_hit = row.validation_status == 'hit'
                     if _adopt(row, check) or any((s.get('kind'), s.get('target')) == (check['kind'], check['target'])
                                                  for s in row.validation_steps or []):
@@ -2239,7 +2247,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                         stats['reused'] += 1
                         continue
                 shared = _shared_read(project_id, check) if unattended else None  # a person's own request always reads again
-                if shared is not None:
+                if shared is not None and not _person_rescan(check, project_id):  # asked only when there is an answer of before
                     # dated at the read, not now: what changed on the host after that read is read again 24 hours after it
                     read_at = parse_datetime(str(shared.get('read_at') or '')) or now
                     apply_validation(row, check, interpret(subject, check, shared), now=read_at)

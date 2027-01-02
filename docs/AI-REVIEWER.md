@@ -582,6 +582,17 @@ This is on as shipped (see the setting above) and needs a connected AI provider.
 4. **A second pass.** A second job under the same stage reads the template, the CVE data, both responses and the offline result and must answer `agree`; a `disagree` rejects the draft with the model's reason.
 5. **Promotion.** Only now is the file written, `path` and `positive_fixture_verified_at` / `positive_fixture_source` recorded and the row marked `valid`. `validation.approved_template` hands a host only such a row, with an unchanged file; a draft, rejected or expired row is never sent to a Sentinel.
 
+**A file upstream published and signed needs no fixture.** The templates of the installed release carry the same signature of the same publisher and run without one. So [a file upstream published since](PIPELINE.md#templates-upstream-published-since-the-release) is used after gates 1 and 2 and the offline test on a benign page and a 404, while it is to the letter the file upstream signed (`upstream_templates.official_problem`). That is asked at every run, of the stored bytes: the sha256, the signature, the text made from them, the id, and the policy for installed templates. Such a row is `valid` with an empty `positive_fixture_verified_at`, and its reason says that it was not tested on the answer of an affected host.
+
+- **A fixture is still made when it can bring something.** The AI is asked when something besides upstream's file is published of the CVE, its detection record says that a check from outside can decide it, and the AI can be asked now. When nothing is published, the AI is not asked. Its answer that the data does not say, or no usable answer, ends the question: one request, where a check the AI wrote has up to three tries.
+- **A fixture that contradicts the file stops it**, as it stops any check: one the fixed release matches too, a second pass that disagrees, or an affected answer the file does not match after three tries.
+- **A hit of an untested one is never proof.** One that compared a version says affected by version, one that only reads a page or a version says nothing of the host, and any other is a hit nobody judged ([the decision](CVE-INTAKE.md#4-the-decision-per-project)). A miss rules nothing out.
+- **The ones an earlier version closed** because the data does not say what an affected host shows get one new look each, at most ten in a pass, without an AI request. One that had used a try or had expired stays closed.
+- **One organization does not end it for the others.** On a server without the built-in scanner, the "no" of the only organization that has the product makes the file wait for a second one, within the usual window. After that it comes back once, when another organization has the product. Two organizations that say no close it, and so does the built-in scanner.
+- **It waits when upstream cannot be asked** for 14 days whether it still publishes the file.
+
+A check the AI wrote, a person revised or the check bank supplied needs the fixture as before.
+
 ### What a check nobody judged may send
 
 A method says little about what a request does: a GET can restart a device, delete a user, sign in or run a command. So a check that the AI wrote, that a person revised or that upstream published may send only this (`cveFeed/request_rule.py`, and the same file in the Sentinel):

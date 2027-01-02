@@ -3,7 +3,8 @@
 A CVE is decided when it is stored, and again when it joins a known exploited list. The order never changes, and each step keeps its evidence:
 
 * a. Which current hosts run a product the CVE names, and does what is stored already say affected or not affected (``proof.cve_path``)?
-* b. If not: which fact is missing, and can it be read from outside? Then the read is queued at once (``CVEDecisionRead``). One read of a host in 24 hours
+* b. If not: which fact is missing? A version is looked for first in the pages of the host that are stored already (``cveFeed.stored_pages``). Can it be read from
+  outside? Then the read is queued at once (``CVEDecisionRead``). One read of a host in 24 hours
   answers every CVE that asks for it (``READ_ONCE``), known exploited or not, and a host whose version is known is matched, not read.
 * c. Does an installed check show the flaw (``check_outcome``, ``validation.resolve_template``)?
 * d. Did upstream publish a template since the installed release (``cveFeed.upstream_templates``)?
@@ -26,11 +27,14 @@ from types import SimpleNamespace
 
 from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 logger = logging.getLogger(__name__)
 
 NOT_PRESENT, NOT_AFFECTED, AFFECTED, READ_QUEUED = 'not_present', 'not_affected', 'affected', 'read_queued'
 INSTALLED_CHECK, UPSTREAM_CHECK, CHECK_WRITING, WAITS, HOST_ONLY = 'installed_check', 'upstream_check', 'check_writing', 'waits_for_setting', 'host_only'
+IN_RANGE = 'version_in_range'  # CVEDecisionRead.check_result: a check compared the version it read, and it is inside the affected range
+DISTRO_BUILD = 'distro_build'  # ... and a distribution built the service, which may have ported the fix back
 NO_PRODUCT, PARTLY_READ = 'no_product', 'partly_read'  # neither says anything about the hosts: the CVE names nothing to look for, or not every reading was looked at
 OUTCOMES = {NOT_PRESENT: 'Not in the inventory', NOT_AFFECTED: 'Not affected', AFFECTED: 'Affected by version', READ_QUEUED: 'Version read queued',
             INSTALLED_CHECK: 'An installed check can decide it', UPSTREAM_CHECK: 'A newer upstream template exists', CHECK_WRITING: 'A check is being written',
@@ -153,6 +157,36 @@ def touch(cve_pks, now=None):
     from cveFeed.decision_marks import at_once
     from cveFeed.models import CVEDecision
     return CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks)).update(recheck_at=at_once(now or timezone.now()))
+
+
+def page_changed(project_id, host, now=None):
+    """What a page of this host says changed: the decisions that still wait for something and look at the host are due now."""
+    from cveFeed.decision_marks import at_once
+    from cveFeed.models import CVEDecision, CVEMatch
+    matched = CVEMatch.objects.filter(subdomain__target_domain__project_id=project_id, subdomain__name=host).order_by().values('cve_entry_id')
+    rows = CVEDecision.objects.filter(Q(cve_entry_id__in=matched) | Q(reads__host=host), project_id=project_id, unknown__gt=0)
+    return CVEDecision.objects.filter(pk__in=set(rows.values_list('pk', flat=True))).update(recheck_at=at_once(now or timezone.now()))
+
+
+def rescanned(now=None):
+    """A person scanned hosts again since a decision looked at them: the decisions that wait for something and asked these hosts are due, so a check without a match
+    runs there again (``stored_pages.answers_outdated``). One with a match is due already (``matches_changed``). Returns how many are due."""
+    from django.db.models import Exists, OuterRef
+
+    from agentapi.once_a_day import PERSON_TASK
+    from cveFeed.decision_marks import at_once
+    from cveFeed.models import CVEDecision, CVEDecisionRead
+    from cveFeed.stored_pages import RECENT
+    from startScan.models import Subdomain
+    now = now or timezone.now()
+    mine = Q(scan_history__initiated_by__isnull=False) | Q(scan_history__tasks__contains=[PERSON_TASK])
+    names = list(Subdomain.objects.filter(mine, scan_history__stop_scan_date__gt=now - RECENT).exclude(scan_history__scan_status__in=RUNNING).order_by('-id').values_list('name', flat=True)[:5000])
+    if not names:
+        return 0
+    ended = Subdomain.objects.filter(mine, name=OuterRef('host'), target_domain__project_id=OuterRef('decision__project_id'), scan_history__stop_scan_date__gt=OuterRef('decision__checked_at')).exclude(
+        scan_history__scan_status__in=RUNNING)
+    due_now = set(CVEDecisionRead.objects.filter(Exists(ended), host__in=names, decision__unknown__gt=0).values_list('decision_id', flat=True))
+    return CVEDecision.objects.filter(pk__in=due_now).exclude(recheck_at__lte=now).update(recheck_at=at_once(now)) if due_now else 0
 
 
 def shown(names_by_domain, index, by_id, now=None, hidden=None, left=None):
@@ -340,8 +374,10 @@ def _class_of(row, reads):
             return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: the version is in the range, and the distribution may have ported the fix back", 'from_outside': False}
         return 'affected', None
     asked = reads.get(row['host'])
-    if row.get('match_id') is None and asked is not None and asked.check_result in ('vulnerable', 'version_only'):
+    if row.get('match_id') is None and asked is not None and asked.check_result in ('vulnerable', IN_RANGE):
         return 'affected', None  # a check of the CVE answered on a host that has no match: the flaw, or a version in the affected range
+    if row.get('match_id') is None and asked is not None and asked.check_result == DISTRO_BUILD:
+        return 'open', {'key': 'distro_build', 'text': f"the package build of {row['product']}: a check read a version in the range, and the distribution may have ported the fix back", 'from_outside': False}
     key, text = fact.get('key') or 'version', fact.get('text') or f"the {row['product']} version"
     outside = key in VERSION_FACTS and (row.get('check') or {}).get('by') == 'cvengine'
     if outside and (asked is None or asked.done_at is None):
@@ -412,17 +448,24 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     """The decision on ``cve`` in one project from what is stored now: ``{outcome, step, summary, steps, fact, hosts, affected, not_affected, unknown,
     to_read}``. Rules only. ``to_read``: the hosts whose missing fact can be read and was not read for this CVE. ``reads``: ``{host: CVEDecisionRead}``.
     ``findings``: what scanners reported of the CVE in the project (the entry of ``named_findings.of``), when the caller has it."""
-    from cveFeed import check_outcome, proof, refused_templates, templategen, upstream_templates, validation
+    from cveFeed import check_outcome, proof, refused_templates, stored_pages, templategen, upstream_templates, validation
     now, reads = now or timezone.now(), reads or {}
     path = proof.cve_path(cve, project_id, now, named=named, limit=None, findings=findings)
     sorted_ = {'affected': [], 'not_affected': [], 'read': [], 'open': []}
+    pages = stored_pages.readings(project_id, path['hosts'])  # a version that was read from a page that was stored
     for row in path['hosts']:
+        page = pages.get(row['host'].lower().rstrip('.'))
+        if page is not None and not row.get('distro') and not row.get('build_judged') and page.evidence.get('distribution'):
+            row = {**row, 'distro': str(page.evidence['distribution'])}  # a build of a product whose packages cvENGINE does not know: the page says who made it
         kind, fact = _class_of(row, reads)
         seen = reads.get(row['host']) if row.get('match_id') is None else None
-        sorted_[kind].append({**row, 'missing': fact, 'tested': seen.check_result if seen is not None else row.get('tested')})
+        sorted_[kind].append({**row, 'missing': fact, 'tested': seen.check_result if seen is not None else row.get('tested'),
+                              'tested_at': seen.check_at if seen is not None else parse_datetime(row.get('tested_at') or '')})
     unknown = sorted_['read'] + sorted_['open']
+    pages = [stored_pages.words(page) for _host, page in sorted(pages.items())]
     counts = {'hosts': len(path['hosts']), 'affected': len(sorted_['affected']), 'not_affected': len(sorted_['not_affected']), 'unknown': len(unknown)}
     out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': [],
+           'hide': [r['host'] for r in unknown if (r['missing'] or {}).get('key') in VERSION_FACTS],
            'unmatched': any(r['match_id'] is None and r['version'] for r in sorted_['read']),  # its version is known and in range: matching it needs no read
            # no host waits for a fact, and each affected one was proven or reported by a scanner: nothing is read and no check is written for the CVE
            'answered': bool(sorted_['affected']) and not unknown and all(r['state'] == proof.PROVEN or (r.get('reported') or {}).get('kind') == 'seen' or r.get('also') for r in sorted_['affected']),
@@ -447,7 +490,7 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
             f"{f' ({proven} proven by a check)' if proven else ' by version' if by_version else ''}{''.join(f', {n} reported by {by}' for by, n in seen.items())}, "
             f"{counts['not_affected']} not affected, {counts['unknown']} not known.")
     out['steps'].append(_said('a', 'yes' if not unknown else 'partly' if len(unknown) < counts['hosts'] else 'no', said,
-                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), *apart[:3], *also[:3],
+                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), *apart[:3], *also[:3], *pages[:3],
                                f'last read {last.isoformat()}' if last else 'no read is dated']))
     if counts['affected']:
         out['steps'][0][BY] = 'version' if by_version > proven else 'check' if proven else 'scanner'
@@ -458,10 +501,13 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
         out['steps'].append(_missing(sorted_, lead, reads))
     template = validation.resolve_template(cve.cve_id, project_id)
     check = check_outcome.of(cve, template)
-    shows = check['code'] == check_outcome.EXISTS
+    copy = upstream_templates.copy_at(template[0])  # the check that runs is a file upstream published since: step d, and no proof while it was not tested
+    if copy is not None and check['code'] == check_outcome.EXISTS and upstream_templates.tested(copy):
+        copy = None
+    shows = check['code'] == check_outcome.EXISTS and copy is None
     refused_here = template[1] == refused_templates.ORG_REASON  # a check that runs for the other organizations: none is written for this one
     says_why = shows or refused_here or check['code'] in (check_outcome.HELD, check_outcome.STOPPED) or template[0]
-    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why else _no_check(template[1]),
+    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why and copy is None else _no_check(template[1]),
                               [check['template'] if shows else '', template[1] if not template[0] else '']))
     upstream = None if shows else upstream_templates.for_cve(cve.cve_id)
     if not shows:
@@ -469,6 +515,8 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
         waits = not refused_here and not upstream_templates.usable(upstream) and check['code'] == check_outcome.CANNOT and bool(templategen.skip_draft_reason(cve)) and _record_waits(cve)
         text = ('The rules know only the version range. The AI reads the advisory first, and a check is written when it names an answer that shows the flaw.' if waits else check['text'])
         can = waits or check['code'] in (check_outcome.WRITING, check_outcome.WAITS)
+        if copy is not None:
+            text = 'No other check is written while the one upstream published may run.'
         out['steps'].append(_said('e', 'yes' if can else 'no', text, [check['reason'] if not can else '', check['template'] if not upstream else '']))
     else:
         waits = can = False
@@ -480,26 +528,75 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
             words = '' if told[0].get('disagrees') else f" {told[0]['reported']['words']}"  # else the sentence on the two that disagree holds them
             return end(AFFECTED, f"{said}{words}{rest} That is no proof of the flaw itself.")
         if counts['affected']:
-            return end(AFFECTED, ' '.join([said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.', *also[:1]]))
+            return end(AFFECTED, ' '.join([said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.', *also[:1], *pages[:1]]))
         if path['partial']:  # a host that was not looked at may hide its version, or run an affected one
             return end(PARTLY_READ, _partly(out, said))
-        return end(NOT_AFFECTED, ' '.join([f'{said} A stored reading rules each one out.', *also[:1]]))
+        return end(NOT_AFFECTED, ' '.join([f'{said} A stored reading rules each one out.', *also[:1], *pages[:1]]))
     if sorted_['read']:
         n = len(sorted_['read'])
         return end(READ_QUEUED, f"{said} Missing: {out['fact']['text']}. It can be read from outside, and the read of {_n(n, 'host')} is queued.")
-    untested = [r for r in unknown if r.get('tested') not in ('no_match', 'presence')]
-    answered = sum(r.get('tested') == 'presence' for r in unknown)
+    untested = [r for r in unknown if r.get('tested') not in ('no_match', 'presence', DISTRO_BUILD)]
+    old = stored_pages.answers_outdated(cve, project_id, {r['host']: r.get('tested_at') for r in unknown if r not in untested}, now) if shows or copy is not None else {}
+    untested = [r for r in unknown if r in untested or r['host'] in old]
+    asked = [(r['tested'], r.get('tested_at')) for r in unknown if r not in untested]
     lead = f"{said} Missing: {out['fact']['text']}."
     if shows and untested:
-        return end(INSTALLED_CHECK, f"{lead} The installed check {check['template']} needs no version and shows the flaw itself. {_when_it_runs(cve, untested)}")
+        return end(INSTALLED_CHECK, f"{lead} The installed check {check['template']} needs no version and shows the flaw itself. {_ran_before(asked, untested, out['fact'])}{_runs_again(old)}{_when_it_runs(cve, untested)}")
+    if copy is not None:
+        answers = _answers_of(copy, project_id, reads)
+        left = [r for r in unknown if r['host'].lower() not in answers or r['host'] in old]
+        asked = [answers[r['host'].lower()] for r in unknown if r not in left]
+        if left:
+            return end(UPSTREAM_CHECK, f"{lead} {upstream_templates.words(upstream)} {_ran_before(asked, left, out['fact'])}{_runs_again(old)}{_when_it_runs(cve, left)}")
+        return end(HOST_ONLY, f"{lead} The upstream check {copy.template_id} ran on every one of them{_last(asked)}. {_answered(asked, out['fact'])} Nothing else from outside settles it. On the host: {text_of(out, 'f')}")
     if upstream_templates.usable(upstream):
         return end(UPSTREAM_CHECK, f'{lead} {upstream_templates.words(upstream)}')
     if can:
         return end(WAITS if check['code'] == check_outcome.WAITS and not waits else CHECK_WRITING, f'{lead} {text_of(out, "e")}')
-    ran = f" {text_of(out, 'e')}" if not shows else (
-        f" The installed check {check['template']} answered on {_n(answered, 'host')} as an affected host would, and its answer alone is not known to prove the flaw." if answered else
-        f" The installed check {check['template']} ran on every one of them and the flaw did not answer, which rules nothing out.")
+    ran = f" {text_of(out, 'e')}" if not shows else f" The installed check {check['template']} ran on every one of them{_last(asked)}. {_answered(asked, out['fact'])}"
     return end(HOST_ONLY, f'{lead}{ran} Nothing from outside settles it. On the host: {text}')
+
+
+def _answers_of(copy, project_id, reads):
+    """``{host: (what it answered, when)}`` of the check made from an upstream file, since it may run. What another check said before is no answer of this one."""
+    from cveFeed.models import CVEMatch
+    from cveFeed.templategen import PRESENCE_RESULT, VERSION_ONLY_RESULT
+    said, since = ('no_match', 'vulnerable', PRESENCE_RESULT, VERSION_ONLY_RESULT, IN_RANGE, DISTRO_BUILD), copy.validated_at
+    out = {host.lower(): (r.check_result, r.check_at) for host, r in reads.items() if r.check_result in said and r.check_at and r.check_at >= since}
+    out.update((name.lower(), (result, at)) for name, result, at in CVEMatch.objects.filter(
+        cve_entry=copy.cve_entry_id, subdomain__target_domain__project_id=project_id, template_id=copy.template_id, template_tested_at__gte=since, template_result__in=said)
+        .values_list('subdomain__name', 'template_result', 'template_tested_at'))
+    return out
+
+
+def _last(answers):
+    """When the newest of these ``(answer, time)`` of a check was given, as words to put behind "ran"."""
+    at = max((at for _answer, at in answers if at), default=None)
+    return f', last on {at:%B} {at.day}, {at.year} at {at:%H:%M} UTC' if at else ''
+
+
+def _answered(answers, fact):
+    """What a check brought on hosts that are still not known, and why it settled nothing there."""
+    missed = sum(answer == 'no_match' for answer, _at in answers)
+    hit = len(answers) - missed
+    hides = f": {'the host states' if missed == 1 else 'these hosts state'} no version" if (fact or {}).get('key') in VERSION_FACTS else ''
+    return ' '.join(filter(None, [
+        f"{_n(hit, 'host')} answered as an affected host would, and that answer alone is not known to prove the flaw." if hit else '',
+        f"{_n(missed, 'host')} did not match. That could not settle the question and rules nothing out{hides}." if missed else '']))
+
+
+def _ran_before(answers, left, fact):
+    """What the check brought where it ran already, while it has still to run on the hosts ``left``."""
+    if not answers:
+        return ''
+    return f"It ran on {_n(len(answers), 'host')}{_last(answers)}. {_answered(answers, fact)} It has still to run on {_n(len(left), 'more host')}. "
+
+
+def _runs_again(old):
+    """Why the check runs once more on hosts that answered it (``stored_pages.answers_outdated``)."""
+    person, page = sum(why == 'person' for why in old.values()), sum(why == 'page' for why in old.values())
+    return ''.join([f"{_n(person, 'host')} {'was' if person == 1 else 'were'} scanned again by a person since it ran, so it runs there once more. " if person else '',
+                    f"On {_n(page, 'host')} the page it reads changed since it ran, so it runs there again once a day has passed. " if page else ''])
 
 
 def _no_check(reason):
@@ -573,7 +670,9 @@ def _may_test():
 
 def test_hosts(cve, row, now=None):
     """Run the installed or validated check of the CVE on the hosts of this decision that hide the fact and have no match, whose validation would run it. Only
-    with auto-fire on, within its number of hosts, once a host (again a day later when it was not answered). Returns the number of hosts."""
+    with auto-fire on, within its number of hosts, once a host (again a day later when it was not answered, and once more after a
+    person scanned the host again, or a day later when the page it reads changed). Returns the number of hosts."""
+    from cveFeed import stored_pages, upstream_templates, validation
     from cveFeed.models import CVEDecisionRead
     from cveFeed.tasks import template_test_for_cve
     from dashboard.models import AIProviderSettings
@@ -582,7 +681,15 @@ def test_hosts(cve, row, now=None):
     if cfg is None:
         return 0
     matched = set(_matched_hosts(cve, row.project_id))
-    again = Q(check_result='') | Q(check_result__in=('sent', 'error'), check_at__lt=now - timedelta(days=1))
+    # ``version_only``: an earlier version kept every version check's hit as one, also of a check that compares no version
+    again = Q(check_result='') | Q(check_result__in=('sent', 'error', 'version_only'), check_at__lt=now - timedelta(days=1))
+    copy = upstream_templates.copy_at(validation.resolve_template(cve.cve_id, row.project_id)[0])
+    if copy is not None:  # what another check answered before upstream published this one
+        again |= Q(check_at__lt=min(copy.validated_at, now - timedelta(days=1)))
+    elif row.outcome == UPSTREAM_CHECK:
+        return 0  # it is still on its way
+    old = stored_pages.answers_outdated(cve, row.project_id, dict(row.reads.filter(check_at__isnull=False).exclude(check_result__in=('', 'sent')).values_list('host', 'check_at')[:5000]), now)
+    again |= Q(host__in=[host for host, why in old.items() if why == 'person']) | Q(host__in=list(old), check_at__lt=now - timedelta(days=1))
     rows = [r for r in row.reads.filter(again, done_at__isnull=False).exclude(result__in=('gone', 'not_allowed')).order_by('id')[:5000] if r.host not in matched][:max(1, cfg.auto_fire_max_scans)]
     if not rows:
         return 0
@@ -602,7 +709,8 @@ def checked(cve, project_id, results, now=None):
     from cveFeed.models import CVEDecisionRead
     now = now or timezone.now()
     for outcome in results:
-        said = ('error' if outcome.get('error') else templategen.VERSION_ONLY_RESULT if templategen.is_version_hit(outcome) else templategen.PRESENCE_RESULT if templategen.is_presence_hit(outcome)
+        said = ('error' if outcome.get('error') else DISTRO_BUILD if templategen.is_version_hit(outcome) and outcome.get('version_compared') and outcome.get('version_distro') else IN_RANGE if templategen.is_version_hit(outcome) and outcome.get('version_compared')
+                else templategen.PRESENCE_RESULT if templategen.is_version_hit(outcome) or templategen.is_presence_hit(outcome)
                 else 'vulnerable' if outcome.get('vulnerable') else 'no_match')
         CVEDecisionRead.objects.filter(decision__cve_entry=cve, decision__project_id=project_id, host=outcome['host']).update(check_result=said, check_at=now)
     touch([cve.pk], now)
@@ -794,7 +902,7 @@ def work(cve, row, ai):
     (``detection_author``, ``templategen._generation_lease``), and neither while a version read is still on its way. Returns what was asked."""
     from cveFeed import check_evidence, check_outcome, detection_author, templategen, templatevalidate, validation
     from cvengine.resources import ScannerUnavailable
-    if row.outcome == INSTALLED_CHECK:
+    if row.outcome in (INSTALLED_CHECK, UPSTREAM_CHECK):
         return 'test' if test_hosts(cve, row) else ''
     if not ai or not row.unknown or row.outcome not in (CHECK_WRITING, HOST_ONLY):
         return ''
@@ -889,7 +997,7 @@ def _read_for(by_cve):
 
 def _decide_one(cve_id, group, by_cve, known_, ai, now, out):
     """The decisions of one CVE, one for each project."""
-    from cveFeed import autofire, decision_marks, detection_author, late_facts, named_findings, outside_checks, proof, templatevalidate
+    from cveFeed import autofire, decision_marks, detection_author, late_facts, named_findings, outside_checks, proof, stored_pages, templatevalidate
     from cveFeed.models import CVEDecision
     cves, named, nothing = known_.cves, known_.named, named_findings.Reported()
     cve = cves.get(cve_id)
@@ -909,6 +1017,9 @@ def _decide_one(cve_id, group, by_cve, known_, ai, now, out):
             if row.project_id in here:
                 reads, known = {r.host: r for r in row.reads.all()}, {'named': named[cve_id], 'findings': told.get(row.project_id, nothing)}
                 found = evaluate(cve, row.project_id, now, reads=reads, **known)
+                if found.get('hide') and stored_pages.read(cve, row.project_id, found['hide'], now):  # the answer was there: nobody is asked for it
+                    known['named'] = named[cve_id] = proof.named_by([cve])[cve_id]
+                    found = evaluate(cve, row.project_id, now, reads=reads, **known)
                 if not drafted and not found['answered']:  # a check the release ships is stored for a CVE that waits for one, and its decision names it
                     drafted = True
                     if outside_checks.ensure_drafts([cve]):
@@ -996,9 +1107,9 @@ def run(now=None, seconds=SECONDS, limit=BATCH):
     from cveFeed import decision_marks, late_facts
     from cveFeed.models import CVEDecision
     now = now or timezone.now()
-    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'moved': 0, 'inventory': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'rescanned': 0, 'reported': 0, 'moved': 0, 'inventory': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
     bad = []  # hosts whose stored products could not be brought along or matched: named in the log
-    for key, look in (('late', lambda at: late_facts.sweep(at, bad)), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported), ('moved', decision_marks.moved), ('inventory', decision_marks.inventory)):
+    for key, look in (('late', lambda at: late_facts.sweep(at, bad)), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('rescanned', rescanned), ('reported', reported), ('moved', decision_marks.moved), ('inventory', decision_marks.inventory)):
         try:
             out[key] = look(now)
         except Exception:  # noqa: BLE001 - what is due already is worked out all the same, and the next run looks again

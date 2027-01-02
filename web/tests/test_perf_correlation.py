@@ -1,13 +1,15 @@
 import re
+import time
 from collections import Counter
 from unittest import mock
 
+from django.core.cache import cache
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from cveFeed import correlation
+from cveFeed import correlation, service_features
 from cveFeed.models import CVEEntry, CVEMatch
 from cveFeed.tasks import correlate_cves
 from dashboard.models import Org, Project
@@ -34,6 +36,14 @@ class CorrelationPerfTests(TestCase):
 		self.engine = EngineType.objects.create(engine_name='e', yaml_configuration='x', default_engine=True)
 		self.cve = CVEEntry.objects.create(cve_id='CVE-2099-1', kev=True, cvss=9.8, published_at=timezone.now(),
 			affected=NGINX)
+		self._feature_index()
+
+	def _feature_index(self):
+		"""The index of the CVEs that need a feature, built from this test's CVEs. A process keeps it for a minute, so a test began with what an earlier one left
+		and read the table again when that minute ended in its middle."""
+		service_features.reset_index()
+		self.addCleanup(service_features.reset_index)
+		service_features.index()
 
 	def _scan(self, status=2):
 		return ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, scan_status=status,
@@ -83,6 +93,18 @@ class CorrelationPerfTests(TestCase):
 		self.assertEqual(set(CVEMatch.objects.values_list('subdomain_id', flat=True)), {latest.id, ct.id})
 
 	def test_query_count_does_not_grow_with_the_number_of_hosts(self):
+		self._one_host_and_many(lambda: None)
+
+	def test_the_count_holds_after_any_test_and_when_the_minute_of_the_feature_index_ends_in_between(self):
+		service_features._INDEX.update(checked=time.monotonic(), stamp=(7, None, 7, None), value={}, seen={}, stated={}, precond={})  # an earlier test's
+		self._feature_index()
+
+		def a_minute_later():
+			cache.delete(service_features.STAMP_KEY)
+			service_features._INDEX['checked'] -= service_features.INDEX_CHECK + 1
+		self._one_host_and_many(a_minute_later)
+
+	def _one_host_and_many(self, between):
 		# Like is compared with like: a call that writes the match of one new host against a call that writes the matches of 29 new hosts.
 		# It used to compare a call that wrote nothing with one that wrote 29 rows, which already cost the 5 statements of the write path,
 		# so the 5 statement allowance had no room left and any read a process memo or cache added to the second call failed CI (33 > 28).
@@ -94,6 +116,7 @@ class CorrelationPerfTests(TestCase):
 			correlate_cves()
 		for i in range(2, 31):
 			self._host(f'h{i}.perf.test', scan, tech='nginx')
+		between()
 		with CaptureQueriesContext(connection) as many:
 			out = correlate_cves()
 		self.assertEqual(out['matches'], 31)

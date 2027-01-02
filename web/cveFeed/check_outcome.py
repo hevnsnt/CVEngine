@@ -66,17 +66,18 @@ def _written(cve, template, ai):
         weak = templategen.installed_shows_no_flaw(path)
         if weak:
             why = found['why'] if found and not outside_checks.can_prove(found) else 'A version in range is not proof.'
-            return _out(CANNOT, f'The installed check {name} cannot prove the flaw. {weak} {why}', why, name)
+            return _out(CANNOT, f'The {templategen.publisher(path)} check {name} cannot prove the flaw. {weak} {why}', why, name)
         return _out(EXISTS, f'The check {name} runs on a Sentinel.', template=name)
     on = templatevalidate.enabled()
     written = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id')[:10])
     for row in written:
         row.cve_entry = cve  # the row in hand: nothing is read again for it
     stopped = next((why for why in map(validation.waits_for, written) if why), '')
-    rows = [{key: getattr(row, key) for key in ('status', 'template_id', 'validation_reason', 'input_hash', 'created_at')} for row in written]
+    rows = [{key: getattr(row, key) for key in ('status', 'template_id', 'validation_reason', 'input_hash', 'created_at', 'upstream_path')} for row in written]
     draft = next((r for r in rows if r['status'] == GeneratedTemplate.STATUS_DRAFT), None)
     if draft:
-        return (_out(WRITING, 'A check is written and is being validated.', template=draft['template_id']) if on
+        said = 'The check upstream published is being validated.' if draft['upstream_path'] else 'A check is written and is being validated.'
+        return (_out(WRITING, said, template=draft['template_id']) if on
                 else _out(WAITS, WAITS_TEXT, templatevalidate.SWITCHED_OFF, draft['template_id']))
     if stopped:  # no other one is asked for: a check with the id of the CVE is installed, and one id always means one text
         return _out(STOPPED, f'The check written for this CVE is waiting: {stopped}.', stopped)

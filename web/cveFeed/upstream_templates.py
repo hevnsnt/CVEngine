@@ -12,8 +12,10 @@ judged file is read again about once a day: when it changed or is gone, the draf
 Nothing runs because upstream published it. Each text is judged by the same deterministic gate as an AI-written check (``templategen.gate_problem``:
 GET, HEAD or OPTIONS, no body, no credentials, no step outside the scanned host, a real matcher, the allowlist each Sentinel applies again). A text that
 fails is kept as evidence for the AI-written check (``cveFeed.check_evidence``) and never runs. A text that passes becomes a draft ``GeneratedTemplate``
-and takes the whole road of a written check (``cveFeed.templatevalidate``): a Sentinel's syntax check with the benign page, the offline fixture, the
-second reading. What was judged of the file, or of the template a later release installs, holds for the copy at every run (``hold``). Only then is its exact
+and goes through ``cveFeed.templatevalidate``: a Sentinel's syntax check with the benign page, and the offline fixture with the second reading when what is
+published allows one. Without one it is used all the same while it is, to the letter, the file upstream signed (``official_problem``): a template of the
+installed release, from the same publisher with the same signature, needs no more. What was judged of the file, or of the template a later release installs,
+holds for the copy at every run (``hold``). Only then is its exact
 text sent to a Sentinel, bound by sha256 (``agentapi.ai_checks``, contract 4 and later), so no new scanner release is needed. That road is closed while a
 person has not turned on the validation of written checks.
 """
@@ -40,6 +42,8 @@ WRITER = 'upstream:nuclei-templates'  # GeneratedTemplate.ai_model of a draft ma
 PER_RUN = 40                     # files one run downloads
 PER_CVE = 3                      # files of one CVE that are judged; one of them at a time is a draft
 READ_AGAIN = timedelta(hours=24)  # a judged file is read again after this
+ASKED_WITHIN = timedelta(days=14)  # a file that was not read again for this long may be withdrawn: an untested copy of it waits
+FRESH_FOR = timedelta(days=7)     # how long a check that became usable makes the hosts due that were validated before it: after that the usual round has come by
 MAX_LIST, MAX_FILE = 30_000_000, 200_000  # bytes: the list, and one file
 MAX_DRAFT = 20000                # templategen.MAX_TEMPLATE_BYTES: what a written check may hold
 _PATH = re.compile(r'(?:http|network|tcp|ssl|dns|javascript|code|headless|file|workflows)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.yaml')
@@ -54,6 +58,7 @@ SIGNER_KEY = (b'-----BEGIN PUBLIC KEY-----\n'
               b'-----END PUBLIC KEY-----\n')
 # all that may follow the signed text: the line of today's key and, for older nuclei releases, one line of the retired key
 _SIGNED = re.compile(rb'\n# digest-v2: ([0-9a-f]{16,400}):[0-9a-f]{32}(?:\r?\n# digest: [0-9a-f]+:[0-9a-f]{32})?\s*\Z')
+WITHDREW = 'upstream withdrew this template'
 INSTALLED_NOW = 'template not validated: the installed release has this template now, and that one is used'
 
 
@@ -224,7 +229,7 @@ def judge_wanted(get=None, now=None, limit=PER_RUN):
         except intel.SourceError:
             status, raw = 200, b''  # larger than any template may be: judged as a file without a signature
         if again and status == 404:
-            _retire(row, 'upstream withdrew this template')
+            _retire(row, WITHDREW)
             row.delete()
             out['changed'] += 1
             touched |= {cve.pk} if cve is not None else set()
@@ -266,7 +271,7 @@ def judge(row, raw, commit, now=None):
         problem = held_templates.held_file(row.path, row.sha256) or templategen.gate_problem(draft_text(text), row.cve_id)
     row.verdict = UpstreamTemplate.REFUSED if problem else UpstreamTemplate.PASSES
     row.reason = templategen.plain_reason(problem, limit=400)
-    row.evidence = '' if problem else templategen.written_evidence(draft_text(text))
+    row.evidence = '' if problem else templategen.installed_evidence(draft_text(text))
     row.save()
     return row
 
@@ -287,7 +292,8 @@ def make_draft(row, cve):
     text = draft_text(row.text)
     template_id = str((templategen.load_template(text) or {}).get('id') or '')[:128]
     mine, open_ = GeneratedTemplate.objects.filter(cve_entry=cve), (GeneratedTemplate.STATUS_DRAFT, GeneratedTemplate.STATUS_VALID)
-    if mine.filter(yaml=text).exists() or mine.filter(status__in=open_).exclude(upstream_path='').exists():
+    # the same text that upstream withdrew before is no reason against it: upstream publishes it again, or under another path
+    if mine.filter(yaml=text).exclude(status=GeneratedTemplate.STATUS_INVALID, validation_reason__endswith=WITHDREW).exists() or mine.filter(status__in=open_).exclude(upstream_path='').exists():
         return None
     row.draft = GeneratedTemplate.objects.create(
         cve_entry=cve, template_id=template_id, yaml=text, status=GeneratedTemplate.STATUS_DRAFT, ai_model=f'{WRITER}@{row.commit[:12]}', upstream_path=row.path, upstream_sha256=row.sha256,
@@ -295,6 +301,63 @@ def make_draft(row, cve):
                           'Its signature was verified, and the read-only gate passes it.')
     row.save(update_fields=['draft'])
     return row.draft
+
+
+def official_problem(check):
+    """Why ``check`` is not, to the letter, a file upstream signed and the gate passed for this CVE, or ''. Only such a check may run without a test on the answer
+    of an affected host (``tested_or_official``). Asked at every run of one, of the stored bytes: their sha256, the signature once more, and the text that runs
+    made from them again. A file upstream changed or withdrew, a revision and a text anybody touched are none. So is one the policy for installed templates
+    refuses (a tag or a field that sends credentials)."""
+    from cveFeed import templategen, validation
+    row = None
+    if check.upstream_path and not check.supersedes_id:
+        row = UpstreamTemplate.objects.filter(path=check.upstream_path, sha256=check.upstream_sha256, verdict=UpstreamTemplate.PASSES).first()
+    if row is None:
+        return 'it is not a file upstream publishes now'
+    if row.judged_at is None or row.judged_at < timezone.now() - ASKED_WITHIN:
+        return f'upstream could not be asked for {ASKED_WITHIN.days} days whether it still publishes this file'
+    raw = row.text.encode('utf-8')
+    if hashlib.sha256(raw).hexdigest() != row.sha256:
+        return 'the stored file is not the one that was judged'
+    unsigned = signature_problem(raw)
+    if unsigned:
+        return unsigned
+    if draft_text(row.text) != check.yaml:
+        return 'its text is not the one upstream signed'
+    named = str((templategen.load_template(check.yaml) or {}).get('id') or '')
+    if not row.cve_id.lower() == check.cve_entry.cve_id.lower() == named.lower() == check.template_id.lower():
+        return 'its id is not the CVE it is used for'
+    return validation.installed_template_problem(check.yaml).removeprefix('template not validated: ')
+
+
+def tested(check):
+    """Whether the check was tested on the answers of an affected and a fixed host."""
+    return bool(check.positive_fixture_verified_at and check.positive_fixture_source)
+
+
+def tested_or_official(rows):
+    """The first of these ``valid`` checks that may run: a ``tested`` one, as every check the AI wrote or a person brought must be, or a file upstream signed
+    (``official_problem``). None when there is none."""
+    return next((row for row in rows if tested(row) or not official_problem(row)), None)
+
+
+def copy_at(path):
+    """The ``valid`` check at ``path`` when it is the copy of an upstream file, or None. Its hit is read as the hit of an installed template is."""
+    from cveFeed import templategen
+    from cveFeed.models import GeneratedTemplate
+    if not path or os.path.dirname(os.path.realpath(str(path))) != os.path.realpath(templategen.GENERATED_DIR):
+        return None
+    return GeneratedTemplate.objects.filter(path=str(path), status=GeneratedTemplate.STATUS_VALID, supersedes__isnull=True).exclude(upstream_path='').select_related('cve_entry').first()
+
+
+def fresh_for(cve_pks, now=None):
+    """``{CVE: since when}`` of these CVEs whose upstream file may run since a week at most: a host that was checked before that was not asked by it."""
+    from cveFeed import validation
+    from cveFeed.models import GeneratedTemplate
+    now = now or timezone.now()
+    rows = (GeneratedTemplate.objects.filter(cve_entry_id__in=set(cve_pks), status=GeneratedTemplate.STATUS_VALID, supersedes__isnull=True, validated_at__gte=now - FRESH_FOR)
+            .exclude(upstream_path='').select_related('cve_entry'))
+    return {row.cve_entry_id: row.validated_at for row in rows if not validation.waits_for(row)}
 
 
 def hold(check):
@@ -318,6 +381,15 @@ def text_hold(text):
     return next((why for why in map(hold, rows) if why), '')
 
 
+def text_withdrawn(text):
+    """Why the exact text of an upstream file may not run on a host now, or '': none of the checks that hold it may (``tested_or_official``). '' for any other text."""
+    from cveFeed.models import GeneratedTemplate
+    rows = list(GeneratedTemplate.objects.filter(yaml=text).exclude(upstream_path='').select_related('cve_entry')) if text else []
+    if not rows or tested_or_official([row for row in rows if row.status == row.STATUS_VALID]) is not None:
+        return ''
+    return 'template not validated: the upstream check it was made from was withdrawn, or is not approved now'
+
+
 def from_upstream(template):
     """Whether a ``GeneratedTemplate`` is an upstream file: it cost no request, and a day's budget does not count it."""
     return (template.ai_model or '').startswith(WRITER)
@@ -335,7 +407,9 @@ def usable(row):
     """Whether the template is still on its way to the hosts: listed and not judged yet, or passed by the gate with a draft nobody refused."""
     if row is None or row.verdict == UpstreamTemplate.REFUSED:
         return False
-    return row.draft is None or row.draft.status == 'draft' or (row.draft.status == 'valid' and not _stopped(row.draft))
+    if row.draft is None:
+        return row.verdict == UpstreamTemplate.LISTED  # the gate passed it and no check was made of it: nothing is on its way
+    return row.draft.status == 'draft' or (row.draft.status == 'valid' and not _stopped(row.draft))
 
 
 def _stopped(draft):
@@ -355,10 +429,16 @@ def words(row):
         return f'Upstream published {name}, and the read-only gate refuses it: {row.reason}. It never runs. Its text helps the AI to write a read-only check.'
     draft = row.draft
     if draft is None:
-        return f'Upstream published {name}, and the read-only gate passes it. Another check of this CVE is installed or held.'
+        return f'Upstream published {name}, and the read-only gate passes it. Another check of this CVE is installed or held, or this text was refused before.'
     if draft.status == 'valid':
         stopped = _stopped(draft)
-        return f'Upstream published {name}. It is waiting: {stopped}.' if stopped else f'Upstream published {name}. It passed every gate and may run on hosts.'
+        if stopped:
+            return f'Upstream published {name}. It is waiting: {stopped}.'
+        if tested(draft):
+            return f'Upstream published {name}. It passed every gate and may run on hosts.'
+        shows = 'the version is in the affected range' if templategen.version_compared(draft.yaml) else 'the host may be affected'
+        return (f'Upstream published {name}. It runs like a template of the installed release. It was not tested on the answer of an affected host, so a hit says that {shows}, '
+                'and is no proof of the flaw.')
     if draft.status != 'draft':
         return f"Upstream published {name}. It did not pass validation: {(templategen.in_todays_words(draft.validation_reason) or 'no reason recorded').rstrip('.')}."
     return (f'Upstream published {name}, and the read-only gate passes it. It is being validated.' if templatevalidate.enabled()
@@ -369,6 +449,7 @@ def evidence(row):
     if row is None:
         return []
     return [row.path, f'commit {row.commit}' if row.commit else '', f'sha256 {row.sha256}' if row.sha256 else '', row.verdict,
+            'it asks for the flaw itself, and was not tested on an affected host' if row.evidence == 'behavior' and row.draft is not None and not tested(row.draft) else
             {'version': 'a hit shows the version only', 'presence': 'a hit shows the product, not the flaw', 'behavior': 'a hit shows the flaw'}.get(row.evidence, '')]
 
 

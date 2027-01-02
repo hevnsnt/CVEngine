@@ -12,6 +12,10 @@ gate passes:
 4. the AI's second-pass critique of the template, the fixture and the offline results (same stage): it must agree;
 5. promotion: the file is written under GENERATED_DIR, ``path`` and ``positive_fixture_*`` are recorded, status becomes ``valid``.
 
+A file upstream published and signed (``upstream_templates.official_problem``) needs steps 1 and 2 only, as a template of the installed release does. Steps 3
+and 4 are asked when they can bring something (``_no_fixture``): an answer that contradicts the file stops it, one that says nothing does not. Without them it
+is ``valid`` with empty ``positive_fixture_*``, so every reader sees that it was not tested on the answer of an affected host.
+
 A failed gate marks the row ``invalid`` with a plain reason, and ``repair_drafts`` has the check written again from that reason, up to
 ``MAX_DRAFTS`` drafts of one CVE. A gate that could not run because of the system (no Sentinel can take
 ``nuclei_validate``, one took it and did not report, the pass ran out of time) makes the draft wait without using a try. An answer whose control did not run
@@ -118,6 +122,11 @@ def _say(tmpl, message):
     activity.log('validate', message, cve_id=tmpl.cve_entry.cve_id)
 
 
+def _named(tmpl):
+    """What a person reads as the name of the check: who wrote it, and its CVE."""
+    return f"The {'upstream' if tmpl.upstream_path else 'AI-written'} check for {tmpl.cve_entry.cve_id}"
+
+
 # ----------------------------------------------------------------------------- the three ways a row leaves 'draft'
 
 def reject(tmpl, reason):
@@ -125,7 +134,7 @@ def reject(tmpl, reason):
     reason = ' '.join(str(reason).split())[:400]
     _save(tmpl, status=tmpl.STATUS_INVALID, validation_reason=reason, validated_at=timezone.now(), validation_stage='', validation_next_at=None,
           validation_output=(tmpl.validation_output + '\nautomatic validation: ' + reason).strip()[:6000])
-    _say(tmpl, f'The AI-written check for {tmpl.cve_entry.cve_id} was rejected by automatic validation: {reason}')
+    _say(tmpl, f'{_named(tmpl)} was rejected by automatic validation: {reason}')
     _decide_again(tmpl)
     return 'invalid'
 
@@ -210,18 +219,22 @@ def expire_stale(now=None):
         if tmpl.pk in asked:
             continue
         last = (tmpl.validation_reason or 'no gate could run').replace('waiting: ', '').replace('trying again later: ', '')
-        reason = f'expired, not validated: still pending after {expiry_days()} days ({last})'[:400]
+        reason = f'{EXPIRED}: still pending after {expiry_days()} days ({last})'[:400]
         _save(tmpl, status=GeneratedTemplate.STATUS_EXPIRED, validation_reason=reason, validated_at=now, validation_stage='', validation_next_at=None,
               validation_output=(tmpl.validation_output + '\nautomatic validation: ' + reason).strip()[:6000])
-        _say(tmpl, f'The AI-written check for {tmpl.cve_entry.cve_id} expired and was closed without being validated: {reason}')
+        _say(tmpl, f'{_named(tmpl)} expired and was closed without being validated: {reason}')
         expired += 1
     return expired
 
 
-def promote(tmpl, job, now=None):
-    """Every gate passed: write the file, record the fixture evidence, mark the row valid."""
+def promote(tmpl, job, now=None, untested=''):
+    """Every gate passed: write the file, record the fixture evidence, mark the row valid. ``untested``: why no fixture was made for a file upstream signed. No
+    fixture is recorded then, and any other check is refused."""
     from cveFeed import request_rule, upstream_templates
     now = now or timezone.now()
+    unsigned = untested and upstream_templates.official_problem(tmpl)
+    if unsigned:
+        return reject(tmpl, f'it was not tested on the answer of an affected host, and {unsigned}')
     waits = request_rule.problem(tmpl.yaml) or upstream_templates.hold(tmpl)  # no answer of an AI replaces the judgment of a text that sends more than a plain page
     if waits:
         return reject(tmpl, waits)
@@ -246,14 +259,16 @@ def promote(tmpl, job, now=None):
             return reject(tmpl, 'a different check with the same id is already installed for this CVE')
     except (OSError, RuntimeError, ValueError) as exc:
         # the error of a full or read-only disk names a path of this server: it goes to the worker log, and the reason a person reads names the entry
-        return _retry(tmpl, activity.diagnostic(f'Saving the validated check for {tmpl.cve_entry.cve_id}', exc, type(exc).__name__), now)
-    source = (f'AI fixture and offline matcher test, benign controls, the syntax check on a Sentinel, second-pass critique by {_model(job)}'
+        why = activity.diagnostic(f'Saving the validated check for {tmpl.cve_entry.cve_id}', exc, type(exc).__name__)
+        return _wait(tmpl, why, now) if untested else _retry(tmpl, why, now)
+    source = '' if untested else (f'AI fixture and offline matcher test, benign controls, the syntax check on a Sentinel, second-pass critique by {_model(job)}'
               + (f'; revision #{tmpl.pk} of #{tmpl.supersedes_id}' + (', with the reviser\'s own fixture' if tmpl.submitted_fixture else '')
                  if tmpl.supersedes_id else ''))[:300]
-    _save(tmpl, template_id=template_id, path=path, status=tmpl.STATUS_VALID, positive_fixture_verified_at=now, positive_fixture_source=source,
-          validation_reason='passed every automatic gate', validated_at=now, validation_stage='', validation_next_at=None,
-          validation_output=(tmpl.validation_output + '\nautomatic validation: passed every gate').strip()[:6000])
-    _say(tmpl, f'The AI-written check for {tmpl.cve_entry.cve_id} passed every automatic gate and may now be run on hosts')
+    passed = f'{UNTESTED}, because {untested}' if untested else 'passed every automatic gate'
+    _save(tmpl, template_id=template_id, path=path, status=tmpl.STATUS_VALID, positive_fixture_verified_at=None if untested else now, positive_fixture_source=source,
+          validation_reason=passed, validated_at=now, validation_stage='', validation_next_at=None,
+          validation_output=(tmpl.validation_output + '\nautomatic validation: ' + (passed if untested else 'passed every gate')).strip()[:6000])
+    _say(tmpl, f'{_named(tmpl)} may now be run on hosts. It is {passed}' if untested else f'{_named(tmpl)} passed every automatic gate and may now be run on hosts')
     _decide_again(tmpl)
     if tmpl.supersedes_id:  # a revision is valid: the row it supersedes is retired and its confirmations read again (cveFeed.template_review)
         try:
@@ -324,9 +339,136 @@ def _ask(tmpl, phase, now):
         ai_jobs.enqueue('template_validation', 'template_validation', system=system, parts=parts, options={'redact_reply': False},
                         context={'template': tmpl.pk, 'phase': phase}, dedupe=f'tmplval:{tmpl.pk}:{phase}', priority=ai_value.REPAIR)
     except ValueError as exc:
-        return _retry(tmpl, activity.diagnostic(f'Queueing the AI question for {tmpl.cve_entry.cve_id}', exc, type(exc).__name__), now)
+        return _no_answer(tmpl, activity.diagnostic(f'Queueing the AI question for {tmpl.cve_entry.cve_id}', exc, type(exc).__name__), now)
     _save(tmpl, validation_stage=f'waiting:{phase}', validation_next_at=None, validation_reason=f'waiting for the AI ({phase})')
     return 'asked'
+
+
+# --- a file upstream signed: used as a template of the installed release is, whether or not a fixture can be made
+
+UNTESTED = 'signed by upstream and used like a template of the installed release, without a test on the answer of an affected host'
+ASKED_BEFORE = 'the AI read what is published, and nothing in it says what an affected host shows'
+NOTHING_PUBLISHED = 'nothing published of this CVE says what an affected host shows'
+NOTHING_READ = 'what is published of this CVE could not be read'
+NO_ANSWER_KNOWN = 'the detection record of this CVE names no answer that an affected host changes'
+NOT_READABLE = 'the offline test cannot read one of its matchers'
+NO_ANSWER_GIVEN = 'the AI gave no usable answer on what an affected host shows'
+CONTRADICTED = 'the template did not match the response an affected host gives'
+
+
+def _official(tmpl):
+    """Whether the draft needs no fixture. Not once the answer of an affected host contradicted it (``CONTRADICTED``): that is settled as for any check."""
+    from cveFeed import upstream_templates
+    return bool(tmpl.upstream_path) and CONTRADICTED not in tmpl.validation_output and not upstream_templates.official_problem(tmpl)
+
+
+def _no_fixture(tmpl, now):
+    """Why the AI is not asked for the answers of an affected and a fixed host for a file upstream signed, or '' when it may bring them. Worked out by rule, with
+    no AI request: the file is used either way, so a question that can only end in "the data does not say" is not paid for. None: what is published of the CVE
+    is read first, and this pass has read enough."""
+    from cveFeed import check_evidence
+    cve = tmpl.cve_entry
+    if templategen.FIXTURE_UNKNOWN_REASON in tmpl.validation_output or templategen.fixture_hold_reason(cve):
+        return ASKED_BEFORE
+    if templategen.not_remote_reason(cve) or templategen.banner_only_reason(cve) or templategen.undecided_reason(cve):
+        return NO_ANSWER_KNOWN
+    try:
+        templatefixture.matches_whole(tmpl.yaml, templatefixture.BENIGN)
+    except templatefixture.Unsupported:
+        return NOT_READABLE
+    stop = _ai_stop(tmpl, now)
+    if stop:
+        return f'the AI cannot be asked what an affected host shows: {stop}'
+    pack = check_evidence.stored(cve)
+    if pack is None or pack.read_at <= now - check_evidence.FRESH:
+        if _room_to_read():
+            pack = check_evidence.gather(cve)
+            if pack is not None:
+                pack.refresh_from_db(fields=['read_at'])  # read and nothing found, or not read at all: the two are told apart
+        elif not tmpl.validation_started_at or tmpl.validation_started_at > now - datetime.timedelta(days=1):
+            return None
+    if any(s.get('source') != 'upstream check' for s in (pack.sources if pack is not None else None) or []):
+        return ''
+    return NOTHING_PUBLISHED if pack is not None and pack.read_at > now - check_evidence.FRESH else NOTHING_READ
+
+
+def _use_official(tmpl, why, now):
+    """Promote a file upstream signed, found valid by a Sentinel, without a fixture (``why``). The harmless pages are asked offline too, as for every check."""
+    try:
+        wrong = [name for name, page in (('a benign page', templatefixture.BENIGN), ('a 404 page', templatefixture.NOT_FOUND)) if templatefixture.matches_whole(tmpl.yaml, page)]
+    except templatefixture.Unsupported:
+        wrong = []  # the Sentinel's own harmless page, which its scanner read, is the control then
+    if wrong:
+        return reject(tmpl, f'it also matches {" and ".join(wrong)}, so it would flag hosts that are not affected')
+    return promote(tmpl, None, now, untested=why)
+
+
+EXPIRED = 'expired, not validated'
+REOPENED = 'looked at again, because a file upstream signed needs no answer of an affected host any more'
+
+
+def reopen_upstream(now=None, limit=10):
+    """The upstream drafts an earlier version closed because nothing says what an affected host shows get one new look, at most ``limit`` a call and each one
+    once (``REOPENED`` in its record): the Sentinel's check again, and no AI request. Only a file that is still, to the letter, the one upstream signed, for a
+    CVE without another check. One that had used a try stays closed, and so does one that expired before (its tries were counted from zero again): the record
+    does not say whether an affected answer contradicted it. Returns how many."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed.models import UpstreamTemplate
+    from cveFeed.models import GeneratedTemplate as G
+    now, done = now or timezone.now(), 0
+    rows = (G.objects.filter(status=G.STATUS_INVALID, validation_reason=templategen.FIXTURE_UNKNOWN_REASON, validation_attempts=0, supersedes__isnull=True)
+            .exclude(upstream_path='').exclude(validation_output__contains=REOPENED).exclude(validation_output__contains=CONTRADICTED).exclude(validation_output__contains=EXPIRED)
+            # what can never come back is left out here, so that it does not take the place of what can
+            .filter(Exists(UpstreamTemplate.objects.filter(path=OuterRef('upstream_path'), sha256=OuterRef('upstream_sha256'), verdict=UpstreamTemplate.PASSES)))
+            .exclude(Exists(G.objects.filter(cve_entry=OuterRef('cve_entry'), status__in=(G.STATUS_DRAFT, G.STATUS_VALID))))
+            .select_related('cve_entry').order_by('-cve_entry__kev', '-id'))
+    for row in rows[:5 * limit]:
+        if done >= limit:
+            break
+        done += _reopen(row, REOPENED)
+    return done
+
+
+ASKED_SECOND = 'looked at again, because another organization has the product now'
+
+
+def reopen_for_second(now=None, limit=10):
+    """The files upstream signed that expired on the "no" of one organization's Sentinel (``sentinel_dispatch.ONE_NO``) go back to validation once another organization
+    has the product, at most ``limit`` a call and each one once. Returns how many."""
+    from agentapi import ai_checks, sentinel_dispatch
+    from cveFeed.models import GeneratedTemplate as G
+    from dashboard.models import Project
+    now, done = now or timezone.now(), 0
+    rows = (G.objects.filter(status=G.STATUS_EXPIRED, validation_reason__contains=sentinel_dispatch.ONE_NO, supersedes__isnull=True)
+            .exclude(upstream_path='').exclude(validation_output__contains=ASKED_SECOND).select_related('cve_entry').order_by('-cve_entry__kev', '-id'))
+    for row in rows[:200]:
+        if done >= limit:
+            break
+        if Project.objects.filter(pk__in=ai_checks.cve_projects([row.cve_entry_id])).values('org_id').distinct().count() < 2:
+            continue
+        done += _reopen(row, ASKED_SECOND)
+    return done
+
+
+def _reopen(row, why):
+    """Put a closed file of upstream back at the start of validation, with ``why`` in its record. Not one that is no longer the file upstream signed, that is held,
+    or whose CVE has another check."""
+    from cveFeed import upstream_templates
+    from cveFeed.models import GeneratedTemplate as G
+    if (upstream_templates.official_problem(row) or upstream_templates.hold(row)
+            or G.objects.filter(cve_entry=row.cve_entry_id, status__in=(G.STATUS_DRAFT, G.STATUS_VALID)).exists()):
+        return False
+    _save(row, status=row.STATUS_DRAFT, validation_stage='', validation_started_at=None, validation_next_at=None, validated_at=None,
+          validation_reason=f'back in validation: {why}', validation_output=f'{why}\n{row.validation_output}'[:6000])
+    _say(row, f'{_named(row)} is {why}')
+    _decide_again(row)
+    return True
+
+
+def _no_answer(tmpl, reason, now=None):
+    """The AI gave nothing that can be used, which says nothing about the check: one try, or the end of the question for a file upstream signed."""
+    return _use_official(tmpl, NO_ANSWER_GIVEN, now or timezone.now()) if _official(tmpl) else _retry(tmpl, reason, now)
 
 
 def step(tmpl, now=None):
@@ -342,7 +484,7 @@ def step(tmpl, now=None):
         if AIJob.objects.filter(kind=KIND, dedupe__startswith=f'tmplval:{tmpl.pk}:', status__in=AIJob.OPEN).exists():
             return 'busy'
         _save(tmpl, validation_stage=stage.split(':', 1)[1])  # the job ended without an applied answer (expired, lost): that was a try
-        return _retry(tmpl, 'the AI job ended without an answer', now)
+        return _no_answer(tmpl, 'the AI job ended without an answer', now)
     if stage in ('', 'syntax'):  # 'syntax': a draft whose first check (templategen.job_answer) never finished; the same check again
         outcome = _sentinel_gate(tmpl, now)
         if outcome:
@@ -353,6 +495,11 @@ def step(tmpl, now=None):
         if stage == 'critique' and not (tmpl.fixture and tmpl.fixture.get('vulnerable') and tmpl.fixture.get('not_affected')):
             _save(tmpl, validation_stage='fixture')
             stage = 'fixture'
+        if _official(tmpl):
+            why = _no_fixture(tmpl, now)
+            if why is None:
+                return _wait(tmpl, 'what is published of the CVE is read first', now)
+            return _use_official(tmpl, why, now) if why else _ask(tmpl, stage, now)
         if stage == 'fixture' and not _has_facts(tmpl, now):
             return _wait(tmpl, 'what is published of the CVE is read first', now)
         return _ask(tmpl, stage, now)
@@ -426,7 +573,13 @@ def repair_drafts(now=None, limit=2):
     since) goes back to the start of validation as it is, which costs nothing. Any other is written again by the AI from the exact reason it
     failed, within the day's template budget. Returns ``{'returned', 'asked'}``."""
     from agentapi import sentinel_dispatch
-    from cveFeed import ai_jobs, ai_value, check_evidence, upstream_templates, validation
+    from cveFeed import (
+        ai_jobs,
+        ai_value,
+        check_evidence,
+        upstream_templates,
+        validation,
+    )
     from cveFeed.models import AIJob
     from cvengine.resources import ScannerUnavailable
     now = now or timezone.now()
@@ -453,7 +606,7 @@ def repair_drafts(now=None, limit=2):
             _save(row, yaml=text, template_id=str((templategen.load_template(text) or {}).get('id', '')), status=row.STATUS_DRAFT, validation_stage='',
                   validation_attempts=0, validation_started_at=now, validation_next_at=None, validated_at=None,
                   validation_reason=f'back in validation: {why}')
-            _say(row, f'The AI-written check for {cve.cve_id} is back in validation: {why}')
+            _say(row, f'{_named(row)} is back in validation: {why}')
             out['returned'] += 1
             continue
         if unjudged:
@@ -496,6 +649,8 @@ def run_pending(now=None, limit=BATCH):
     try:
         drafts.filter(validation_reason=SWITCHED_OFF).update(validation_started_at=None, validation_reason='')  # the time it was off does not count
         out['expired'] = expire_stale(now)
+        reopen_upstream(now)
+        reopen_for_second(now)
         due = drafts.exclude(validation_next_at__gt=now).select_related('cve_entry__detection', 'cve_entry__evidence') \
             .order_by('-cve_entry__kev', F('validation_started_at').asc(nulls_last=True), F('cve_entry__cvss').desc(nulls_last=True), 'id')[:limit * 10]
         for tmpl in due:
@@ -538,7 +693,7 @@ def job_answer(job, text):
     _save(tmpl, validation_stage=phase if phase in ('fixture', 'critique') else '')
     data = _json(text)
     if data is None:
-        _retry(tmpl, 'the AI answer could not be read', now)
+        _no_answer(tmpl, 'the AI answer could not be read', now)
     elif phase == 'fixture':
         _fixture_answer(tmpl, data, now)
     else:
@@ -548,20 +703,28 @@ def job_answer(job, text):
 
 def _fixture_answer(tmpl, data, now):
     if data.get('vulnerable') is None and data.get('not_affected') is None:
+        if _official(tmpl):
+            return _use_official(tmpl, ASKED_BEFORE, now)
+        if CONTRADICTED in tmpl.validation_output:  # an earlier answer said what an affected host gives, and the check did not match it
+            return reject(tmpl, CONTRADICTED)
         return reject(tmpl, templategen.FIXTURE_UNKNOWN_REASON)  # the CVE is not asked again until its data or record changes
     affected, fixed = templatefixture.clean_fixture(data.get('vulnerable')), templatefixture.clean_fixture(data.get('not_affected'))
     if affected is None or fixed is None:
-        return _retry(tmpl, 'the AI did not give both a usable affected and a fixed response', now)
+        return _no_answer(tmpl, 'the AI did not give both a usable affected and a fixed response', now)
     try:
         hit = templatefixture.matches_whole(tmpl.yaml, affected)
         wrong = [name for name, response in (('the fixed release', fixed), ('a benign page', templatefixture.BENIGN), ('a 404 page', templatefixture.NOT_FOUND))
                  if templatefixture.matches_whole(tmpl.yaml, response)]
     except templatefixture.Unsupported as exc:
+        if _official(tmpl):
+            return _use_official(tmpl, NOT_READABLE, now)
         return reject(tmpl, f'it uses a matcher that cannot be tested offline ({exc})')
     if wrong:
         return reject(tmpl, f'it also matches {" and ".join(wrong)}, so it would flag hosts that are not affected')
     if not hit:
-        return _retry(tmpl, 'the template did not match the response an affected host gives', now)
+        if tmpl.upstream_path and CONTRADICTED not in tmpl.validation_output:
+            _save(tmpl, validation_output=f'{tmpl.validation_output}\nautomatic validation: {CONTRADICTED}'.strip()[-6000:])
+        return _retry(tmpl, CONTRADICTED, now)
     own = _submitted_fixture_problem(tmpl)  # a revision's own fixture is a gate on top of the AI's, never instead of it
     if own:
         return reject(tmpl, own)
@@ -597,7 +760,7 @@ def _critique_answer(tmpl, job, data, now):
     if verdict == 'disagree':
         reasons = [str(r) for r in (data.get('reasons') or []) if isinstance(r, str)] if isinstance(data.get('reasons'), list) else []
         return reject(tmpl, 'the AI second pass disagreed: ' + (' '.join(reasons)[:300] or 'no reason given'))
-    return _retry(tmpl, 'the AI second pass gave no clear verdict', now)
+    return _no_answer(tmpl, 'the AI second pass gave no clear verdict', now)
 
 
 def job_failure(job, category, detail):
@@ -607,7 +770,7 @@ def job_failure(job, category, detail):
     phase = (job.context or {}).get('phase')
     _save(tmpl, validation_stage=phase if phase in ('fixture', 'critique') else '')
     why = 'the AI declined to answer' if category == 'refused' else f'the AI call failed ({category})'
-    _retry(tmpl, why)
+    _no_answer(tmpl, why)
 
 
 def job_expired(job):
@@ -617,7 +780,10 @@ def job_expired(job):
         return
     phase = (job.context or {}).get('phase')
     _save(tmpl, validation_stage=phase if phase in ('fixture', 'critique') else '')
-    _wait_for_ai(tmpl, 'the AI did not get to the question in time')
+    if _official(tmpl):
+        _use_official(tmpl, NO_ANSWER_GIVEN, timezone.now())
+    else:
+        _wait_for_ai(tmpl, 'the AI did not get to the question in time')
 
 
 # ----------------------------------------------------------------------------- what the owner sees and what the reviewer reports

@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+from functools import lru_cache
 
 import yaml
 from django.utils import timezone
@@ -679,12 +680,30 @@ def installed_shows_no_flaw(path):
     from cveFeed import template_proof
     relative = installed_relative(path)
     if relative is None:
-        return ""
+        return template_proof.READS_VERSION if path and _copy_reads_version(path) else ""
     known = template_proof.installed(relative)
     if known is not None:
         return "" if known["proof"] else known["why"]
     entry = template_index.entry_for(relative)
     return template_proof.READS_VERSION if entry and VERSION_TAGS & set(entry.get("tags") or []) else ""
+
+
+def _copy_reads_version(path):
+    """Whether the check at ``path`` is the copy of an upstream file that decides by a version."""
+    from cveFeed import upstream_templates
+    copy = upstream_templates.copy_at(path)
+    return copy is not None and _text_reads_version(copy.yaml)
+
+
+@lru_cache(maxsize=256)
+def _text_reads_version(text):
+    return installed_evidence(text) == VERSION_EVIDENCE
+
+
+def publisher(path):
+    """How a person reads which check that is, for one that ``installed_shows_no_flaw`` names: ``installed`` for a template of the release, ``upstream`` for the
+    copy of a file upstream published since."""
+    return "installed" if installed_relative(path) is not None else "upstream"
 
 
 def installed_version_only(path):
@@ -706,8 +725,7 @@ def installed_evidence(text):
         tags = (doc.get("info") or {}).get("tags") or ""
         if VERSION_TAGS & {t.strip().lower() for t in (tags if isinstance(tags, list) else str(tags).split(","))}:
             return VERSION_EVIDENCE  # upstream itself calls it a version check
-        blocks = doc.get("http") or doc.get("requests") or []
-        if blocks and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks)):
+        if _compares_version(doc):
             return VERSION_EVIDENCE
     except Exception:  # noqa: BLE001 - a field of an unexpected shape: what it reads is not known
         logger.debug("could not read an installed template", exc_info=True)
@@ -725,8 +743,130 @@ def written_evidence(text, template_id=""):
     return BEHAVIOR_EVIDENCE if template_proof.rule_reason(text) or template_proof.is_bank_text(text) else PRESENCE_EVIDENCE
 
 
-def _needs_version(block):
-    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version."""
+def _split(expr, operator):
+    """The sides of ``operator`` (``||`` or ``&&``) in a DSL expression, outside quotes and parentheses."""
+    sides, depth, quote, start, at = [], 0, "", 0, 0
+    while at < len(expr):
+        char = expr[at]
+        if quote:
+            at += char == "\\"
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+        elif not depth and expr.startswith(operator, at):
+            sides.append(expr[start:at])
+            at = start = at + len(operator)
+            continue
+        at += 1
+    return [*sides, expr[start:]]
+
+
+def _compared(expr, names):
+    """Whether a DSL expression cannot be true without a comparison of a version the template extracted (``names``): every side of ``||`` holds one, and so does one
+    side of ``&&``. A negated comparison, or one of anything that was not read from the answer, is none."""
+    expr = str(expr).strip()
+    for operator, needs in (("||", all), ("&&", any)):
+        sides = _split(expr, operator)
+        if len(sides) > 1:
+            return needs(_compared(side, names) for side in sides)
+    if expr.startswith("(") and expr.endswith(")"):
+        return _compared(expr[1:-1], names)
+    call = _COMPARE_CALL.match(expr)
+    return bool(call) and bool(names & set(re.findall(r"[A-Za-z_]\w*", call.group(1))))
+
+
+_COMPARE_CALL = re.compile(r"compare_versions\(([^,'\"]{1,120}),[^()]*\)$")
+
+
+def _matcher_compares(matcher, names):
+    exprs = matcher.get("dsl") or []
+    held = [_compared(e, names) for e in exprs] if str(matcher.get("type", "")).lower() == "dsl" and not matcher.get("negative") else []
+    return bool(held) and (any(held) if str(matcher.get("condition", "or")).lower() == "and" else all(held))
+
+
+def version_compared(text):
+    """Whether no hit of the template ``text`` is possible unless its matchers compared a version that was extracted from the answer of the host. Only such a hit says
+    that the host runs an affected version. Upstream's tag ``passive`` says nothing of it, nor does a version the template prints, or a word that holds one."""
+    try:
+        doc = load_template(text) if text else None
+        blocks = _request_blocks({k: v for k, v in doc.items() if k != "flow"}) if isinstance(doc, dict) else None
+        names = _extracted_names([block for _proto, block in blocks or []])
+        live = 0
+        for _proto, block in blocks or []:
+            matchers = _live_matchers(block)
+            if not matchers:
+                if not block.get("matchers") and any(not e.get("internal") for e in block.get("extractors") or []):
+                    return False  # what an extractor alone finds is reported as a match too
+                continue
+            needed = [_matcher_compares(m, names) for m in matchers]
+            every = str(block.get("matchers-condition", "or")).lower() == "and"
+            if not (any(needed) if every else all(needed)):
+                return False
+            live += 1
+        return bool(live)
+    except Exception:  # noqa: BLE001 - a shape this cannot read: not known to compare anything
+        return False
+
+
+def hit_compared(text, outcome):
+    """Whether this hit says that the host runs an affected version: the template compared one (``version_compared``), and the stored answer does not show that it
+    compared a part of it. A pattern that lists the affected releases reads 22.7R2 out of 22.7R2.5, which is the fixed one."""
+    if not version_compared(text):
+        return False
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    response = hit.get("response") if isinstance(hit.get("response"), str) else ""
+    try:
+        blocks = [block for _proto, block in _request_blocks({k: v for k, v in load_template(text).items() if k != "flow"})]
+        for block in blocks:
+            for extractor in block.get("extractors") or []:
+                name, patterns = str(extractor.get("name") or ""), extractor.get("regex") or []
+                bounds = [b for m in block.get("matchers") or [] for e in m.get("dsl") or [] for call in re.findall(r"compare_versions\(([^()]*)\)", str(e))
+                          if name and name in re.findall(r"[A-Za-z_]\w*", call.split(",")[0]) for b in re.findall(r"['\"]([^'\"]*)['\"]", call)]
+                longest = max((len(re.findall(r"\d+", b)) for b in bounds), default=0)
+                for pattern in patterns if longest else ():
+                    for found in re.finditer(str(pattern), response):
+                        group = int(extractor.get("group") or 0)
+                        if re.match(r"[.]?\d", response[found.end(group):]) and len(re.findall(r"\d+", found.group(group))) < longest:
+                            return False
+    except Exception:  # noqa: BLE001 - a pattern Python does not read as the scanner does: the template's own comparison stands
+        logger.debug("could not read a version hit again", exc_info=True)
+    return True
+
+
+_PACKAGE_BUILD = re.compile(r"\d+(?:\.\d+)+[A-Za-z0-9.]{0,20}[-~+][A-Za-z0-9.~+-]{1,60}")  # a version with what a package adds to it: 3.0.3-1ubuntu1.2
+_BACKPORTS = re.compile(r"~bpo\d+")
+
+
+def answer_distro(outcome):
+    """The distribution whose build gave the answer of a version hit, or '': named in what the template extracted, in the packaged version the page shows, or in the
+    headers. It may have ported the fix back without a new version, as for a version the inventory read (``match_explain.family_of``)."""
+    from cveFeed.match_explain import family_of
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    headers, _, body = str(hit.get("response") or "").replace("\r\n", "\n").partition("\n\n")
+    builds = " ".join(_PACKAGE_BUILD.findall(body[:200_000])[:200])
+    for text in (" ".join(str(found)[:200] for found in (hit.get("extracted-results") or [])[:20]), builds, headers[:20_000]):
+        family = family_of(text) or ("debian" if _BACKPORTS.search(text) else "")
+        if family:
+            return family
+    return ""
+
+
+def _compares_version(doc):
+    """Whether no HTTP block of the template can match without a version it compared (``_needs_version``)."""
+    blocks = doc.get("http") or doc.get("requests") or []
+    return bool(blocks) and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) \
+        and all(_needs_version(block, _extracted_names(blocks)) for block in blocks)
+
+
+def _extracted_names(blocks):
+    return {str(e["name"]) for block in blocks for e in block.get("extractors") or [] if e.get("name")}
+
+
+def _needs_version(block, names=frozenset()):
+    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version: also one that joins several ranges with ``||``,
+    when every side compares a version the template extracted (``names``)."""
     if str(block.get("method", "GET")).upper() not in ("GET", "HEAD") or block.get("headers") or block.get("body"):
         return False
     sent = [str(p) for p in block.get("path") or []]
@@ -743,7 +883,7 @@ def _needs_version(block):
         exprs = [str(e) for e in matcher.get("dsl") or []]
         held = ["compare_versions(" in e and "||" not in _COMPARE.sub("", e) for e in exprs]
         every = str(matcher.get("condition", "or")).lower() == "and"
-        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held))
+        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held)) or _matcher_compares(matcher, names)
     needed = [compares(m) for m in block.get("matchers") or []]
     return bool(needed) and (any(needed) if str(block.get("matchers-condition", "or")).lower() == "and" else all(needed))
 
@@ -933,7 +1073,8 @@ def is_unjudged(outcome):
 
 
 def _mark_unjudged(text, outcome, installed):
-    """Put ``unjudged`` on a presence hit that is not known to be no proof: ``installed`` for a template of the release, ``written`` for an AI-written one."""
+    """Put ``unjudged`` on a presence hit that is not known to be no proof: ``installed`` for a template of the release or the copy of an upstream file, ``written``
+    for an AI-written one."""
     from cveFeed import template_proof
     hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
     if is_presence_hit(outcome) and template_proof.unjudged(text, hit.get("response")):
@@ -1060,11 +1201,49 @@ def run_template(path, hosts, project=None):
     address a name resolves to and reports a host it refuses as not tested. A host no scanner took, or a call with no project, is reported as not
     tested (an error outcome) and stays due."""
     hosts = [hosts] if isinstance(hosts, str) else list(hosts)
-    return _run_on_scanner(path, hosts, project) if hosts else []
+    if not hosts:
+        return []
+    from agentapi import once_a_day
+    from cveFeed import stored_pages
+    asked = stored_pages.person_wants(path, hosts, getattr(project, 'pk', project), take=True)  # a person scanned them again: never answered from the run before that
+    out = []
+    for person, mine in ((True, [h for h in hosts if h in asked]), (False, [h for h in hosts if h not in asked])):
+        if mine:
+            with once_a_day.person(person):
+                out += _run_on_scanner(path, mine, project)
+    order = {_host_key(host): n for n, host in enumerate(hosts)}
+    return sorted(out, key=lambda o: order.get(_host_key(o.get('host')), len(order)))
 
 
 def _not_tested(hosts, why):
     return [{"host": host, "vulnerable": False, "output": "", "error": why} for host in hosts]
+
+
+def _as_it_ran(path, text):
+    """``(what a hit shows before it is looked at, who wrote the template)`` for the ``text`` that ran: ``installed``, the ``copy`` of a file upstream published
+    since (``upstream_templates.copy_at``), which is read in the same way, ``untested`` for one of these without a fixture, or ``written`` here."""
+    from cveFeed import upstream_templates
+    copy = upstream_templates.copy_at(path)
+    by = "installed" if installed_relative(path) is not None else "written" if copy is None else "copy" if upstream_templates.tested(copy) else "untested"
+    try:
+        return ((written_evidence(text) if by == "written" else installed_evidence(text)) if text else PRESENCE_EVIDENCE), by
+    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
+        return PRESENCE_EVIDENCE, by
+
+
+def _read_outcome(text, outcome, static, by):
+    """Put what one outcome shows on it, and for a version hit whether a version was compared (``hit_compared``). No hit of an ``untested`` copy is proof, whatever
+    its text asks."""
+    outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
+    if is_version_hit(outcome):
+        outcome["version_compared"] = hit_compared(text, outcome)
+        outcome["version_distro"] = answer_distro(outcome)
+    if by == "untested" and outcome["template_evidence"] == BEHAVIOR_EVIDENCE:
+        outcome["template_evidence"] = PRESENCE_EVIDENCE
+        if is_presence_hit(outcome):
+            outcome["unjudged"] = "installed"
+        return
+    _mark_unjudged(text, outcome, by != "written")
 
 
 def _run_on_scanner(path, hosts, project):
@@ -1080,10 +1259,11 @@ def _run_on_scanner(path, hosts, project):
         entry, problem = installed_approval(relative)
         if problem:
             return _not_tested(hosts, problem)
-        from cveFeed import refused_templates
+        from cveFeed import refused_templates, stored_pages
         if refused_templates.refused(entry.get("sha256"), project):  # its Sentinels refuse this file for its content: another host is refused the same way
             return _not_tested(hosts, "not tested: " + refused_templates.SKIP_REASON)
         outcomes, text = sentinel_dispatch.try_installed_template_test(relative, entry["sha256"], hosts, project)
+        stored_pages.keep_text(entry["sha256"], text)
         if not text:  # a hit cannot be read without the text that ran (a version check is not a confirmation): not tested, it stays due
             outcomes = [{"host": o.get("host"), "vulnerable": False, "output": "",
                          "error": "not tested: the scanner did not send back the template it ran, so its hit cannot be read"}
@@ -1093,14 +1273,10 @@ def _run_on_scanner(path, hosts, project):
         if problem:
             return _not_tested(hosts, problem)
         outcomes = sentinel_dispatch.try_template_test(text, hosts, project)
-    try:
-        static = (installed_evidence(text) if relative is not None else written_evidence(text)) if text else PRESENCE_EVIDENCE
-    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
-        static = PRESENCE_EVIDENCE
+    static, by = _as_it_ran(path, text)
     for outcome in outcomes:
-        outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
         outcome["template_static"] = static
-        _mark_unjudged(text, outcome, relative is not None)
+        _read_outcome(text, outcome, static, by)
     return outcomes
 
 
@@ -1110,15 +1286,11 @@ def with_evidence(path, outcomes):
     if all('template_evidence' in o for o in outcomes):
         return outcomes
     text = approved_text(path)
-    try:
-        static = written_evidence(text) if text else PRESENCE_EVIDENCE
-    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
-        static = PRESENCE_EVIDENCE
+    static, by = _as_it_ran(path, text)
     for outcome in outcomes:
         if 'template_evidence' not in outcome:
-            outcome['template_evidence'] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
             outcome.setdefault('template_static', static)
-            _mark_unjudged(text, outcome, False)
+            _read_outcome(text, outcome, static, by)
     return outcomes
 
 
@@ -1260,6 +1432,7 @@ def generate_template(cve, project=None, candidate_only=True):
     if not candidate_only:
         raise ValueError('an AI template requires independently reviewed positive fixture evidence before installation')
     from django.core.cache import cache
+
     from agentapi import sentinel_dispatch
     from cveFeed import activity, ai_jobs, ai_value
     skip = skip_draft_reason(cve)  # every caller (auto fire, a validation request, a host action) is held to the same rule
@@ -1607,8 +1780,10 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
                     if result == VERSION_ONLY_RESULT and threat.heat_policy() != threat.LEGACY_POLICY else set())
         if result in ("no_match", "vulnerable"):
             tested.extend(rows.values_list("pk", flat=True))  # what the result may close as not reproduced, or reopen (cveFeed.fp_rules)
-        address = hit_address(outcome, latest_of(latest, name)) if result == "vulnerable" else ""
+        address = hit_address(outcome, latest_of(latest, name)) if result in ("vulnerable", VERSION_ONLY_RESULT) else ""
         rows.update(template_result=result, template_id=template_id, template_tested_at=now, template_address=address)
+        if result == VERSION_ONLY_RESULT:
+            keep_version_reading(rows, template_id, outcome)
         if result == "no_match" and template_id:
             # the check ran to the end on this host and did not match. Only a confirmation on the host's current scan stands against that: the match of an older
             # scan is the very hit this run answers
@@ -1650,6 +1825,19 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
         from cveFeed import fp_rules
         fp_rules.apply_after_commit(tested)
     return saved
+
+
+VERSION_READING = "version_check"  # the key on a match's ``evidence``: what the version check named in ``template_id`` read (``proof.version_hit``)
+
+
+def keep_version_reading(rows, template_id, outcome):
+    """Note on the matches what a version hit says (``hit_compared``), for the page and the decision. The template's text is not here when they ask."""
+    from cveFeed.models import CVEMatch
+    reading = {"check": template_id, "compared": bool(outcome.get("version_compared")), "distro": str(outcome.get("version_distro") or "")}
+    for pk, evidence in rows.filter(template_result=VERSION_ONLY_RESULT, template_id=template_id).values_list("pk", "evidence"):
+        evidence = evidence if isinstance(evidence, dict) else {}
+        if evidence.get(VERSION_READING) != reading:
+            CVEMatch.objects.filter(pk=pk).update(evidence={**evidence, VERSION_READING: reading})
 
 
 def latest_of(latest, name):

@@ -617,7 +617,7 @@ class CVEDecisionRead(models.Model):
     note = models.CharField(max_length=300, blank=True, default="")
     tries = models.PositiveSmallIntegerField(default=0, db_default=0)  # how often a worker asked the host; ``cve_decision.MAX_TRIES`` closes it
     not_before = models.DateTimeField(null=True, blank=True)  # a try that brought no answer is made again after this
-    # what a check of the CVE answered on a host without a match, which has no other place for it: sent | vulnerable | version_only | presence | no_match | error
+    # what a check of the CVE answered on a host without a match, which has no other place for it: sent | vulnerable | version_in_range | distro_build | presence | no_match | error
     check_result = models.CharField(max_length=16, blank=True, default="")
     check_at = models.DateTimeField(null=True, blank=True)
 

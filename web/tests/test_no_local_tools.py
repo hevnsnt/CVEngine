@@ -205,6 +205,7 @@ ALLOWED = {
         'cveFeed/situations.py',  # SCANNERS: the stored source names of the findings whose answer the ranking asks for, runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/source_versions.py',  # reads the versions stored results already state, among them a network detection template's (vsrc:nuclei), and names them as reading sources, runs nothing
+        'cveFeed/stored_pages.py',  # reads the page a stored finding of this scanner kept, and the source name of its rows, runs nothing
         'cveFeed/supplier_scan.py',
         'cveFeed/tailscale_sync.py',
         'cveFeed/tasks.py',

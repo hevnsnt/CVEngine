@@ -781,7 +781,7 @@ def decide(match, row=None, template=None):
     if flagged(match, row):
         return _not_shown(match, row, template, light, product, cve_id, match_explain)
     found = _undecided(match, row, template, light, product, cve_id, match_explain)
-    return _not_judged(found, match.template_id) if match.template_result == 'presence' and match.template_id in _unread() else found
+    return _not_judged(found, match.template_id) if match.template_result == 'presence' and (match.template_id in _unread() or (not light and _upstream_copy(match.template_id))) else found
 
 
 def _ruled(match, row, product):
@@ -832,6 +832,31 @@ def _written_check(template_id):
     from cveFeed.models import GeneratedTemplate
     found = list(GeneratedTemplate.objects.filter(template_id=template_id).values_list('shows_flaw', flat=True)) if template_id else []
     return all(found) if found else None
+
+
+def _upstream_copy(template_id):
+    """Whether the check of that id is the copy of a file upstream published after the installed release: nobody judged what a hit of it shows."""
+    from cveFeed.models import GeneratedTemplate
+    return bool(template_id) and GeneratedTemplate.objects.filter(template_id=template_id, status=GeneratedTemplate.STATUS_VALID).exclude(upstream_path='').exists()
+
+
+def version_hit(match, read, told=None):
+    """Whether a check compared the version of a host whose version nothing else states (``read``: ``version_read``, ``told``: ``reported``), and it is inside the
+    affected range (``templategen.hit_compared``, kept on the match). A check that compared none leaves the version not known. A version another reading states is
+    the one that counts, and a hit on an address the host left says nothing about it."""
+    from cveFeed.templategen import VERSION_READING
+    reading = (match.evidence.get(VERSION_READING) if isinstance(match.evidence, dict) else None) or {}
+    return (match.template_result == 'version_only' and bool(reading.get('compared')) and reading.get('check') == match.template_id
+            and match.version_in_range is None and not read and not told
+            and (not match.template_address or match.template_address in _addresses(match)))
+
+
+def hit_distro(match):
+    """The distribution that built the service a check read the version of (``version_hit``): what the inventory stored, what the answer of the check names
+    (``templategen.answer_distro``), or what the matched port shows."""
+    from cveFeed.templategen import VERSION_READING
+    evidence = match.evidence if isinstance(match.evidence, dict) else {}
+    return str((evidence.get('distro') or {}).get('distro') or (evidence.get(VERSION_READING) or {}).get('distro') or '') or _built_by(match, evidence, '')
 
 
 def _unfit():
@@ -897,6 +922,13 @@ def _missing_fact(match, row, template, light, product, cve_id, match_explain):
             return _affected(match, row, f'{_read_words(read)}{_range_words(read)}. That is not proof.', never, light, template, match_explain)
         if read and read['here'] and read['verdict'] in (OUTSIDE, UNPLACED, NO_RANGE):
             return _unplaced(match, row, read, never, light, template)
+        if version_hit(match, read):
+            distro = hit_distro(match)
+            if distro:
+                return _state(NOT_FROM_OUTSIDE, f'The check {match.template_id} read a version inside the affected range. The service is a {distro} build, and the distribution may have ported the fix back.', [],
+                              {'key': 'distro_build', 'text': f'the {distro} package build of {product}'},
+                              {'by': 'host', 'text': 'Someone on the host compares the installed package with the advisory of the distribution.', 'command': _on_host(match, light)})
+            return _affected(match, row, f'The check {match.template_id} read a {product} version inside the affected range. That is not proof.', never, light, template, match_explain)
         if known and not never and key in ('version', 'windows_build'):
             return _known_fact(match, row, known, fact, tried, template)
         if outside and not never and not (tried and key != 'affected_versions'):
@@ -1011,7 +1043,7 @@ def _flaw_fact(match, row, in_range, template):
         return _unprovable(match, known, in_range)
     weak = templategen.installed_shows_no_flaw(path) if path else ''
     if weak:  # its hit would say no more than the version does
-        return _state(NOT_FROM_OUTSIDE, f"{in_range} The installed check {path.rsplit('/', 1)[-1]} cannot prove the flaw. {weak}", [],
+        return _state(NOT_FROM_OUTSIDE, f"{in_range} The {templategen.publisher(path)} check {path.rsplit('/', 1)[-1]} cannot prove the flaw. {weak}", [],
                       {'key': 'installed_package', 'text': f'the installed {product_of(match)} build on the host'},
                       {'by': 'host', 'text': 'Someone on the host checks the installed build against the advisory.', 'command': _on_host(match, light)})
     if path:
@@ -1464,10 +1496,11 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         listed, told = (told, None) if told and told['kind'] in ('listed', 'moved') else (None, told)
         evidence = match.evidence if isinstance(match.evidence, dict) else {}
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
-                    'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
-                    'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or '',
-                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched', 'on_port': matched_port(match),
-                    'listed': bool(listed), 'also': (listed or {}).get('words', ''),
+                    'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE or version_hit(match, read, told) else None,
+                    'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or (hit_distro(match) if version_hit(match, read, told) else ''),
+                    'tested': match.template_result or '', 'tested_at': _iso(match.template_tested_at), 'reported': told, 'ported': match.distro_status == 'patched',
+                    'on_port': matched_port(match), 'listed': bool(listed), 'also': (listed or {}).get('words', ''),
+                    'build_judged': match.distro_status in ('patched', 'vulnerable'),
                     'replaced': bool(fixed_since(match))}
         if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(NO_MATCH) and match.source != 'openvas' and decision['state'] != PROVEN:
             continue

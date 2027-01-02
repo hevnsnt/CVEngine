@@ -365,6 +365,8 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
     screen = nuclei_fp.RunScreen(echo_ports=_echo_ports(subs), project=project, scan=scan)
     from cveFeed.panel_versions import Collector
     panels = Collector()  # an info-level panel hit's extracted version is a version reading of the host too (cveFeed.panel_versions)
+    from cveFeed import stored_pages
+    seen_pages = stored_pages.Collector()  # when the page of each finding was read, so a decision can read a version from it
     reported = set()  # the findings this pass reported: any other one it asked for was not seen again (``_not_seen_again``)
 
     def save(line):
@@ -386,6 +388,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
         if not created and not screen.is_unscreened(line):
             nuclei_fp.screened(vuln)  # a hit an earlier run could not screen passed the screen now: it leaves the review queue
         panels.offer(line, sub)
+        seen_pages.offer(line, sub, vuln)
         sev = line.get('info', {}).get('severity', 'unknown')
         counts[sev if sev in counts else 'unknown'] += 1
         if created:
@@ -429,6 +432,7 @@ def _run_nuclei(scan_id, stream, tags=None, targets=None, severities=None, servi
                     for line in screen.release():  # protocol matches, judged with the chunk's other matches on their port
                         save(line)
                     panels.flush()  # the chunk's panel versions, stored and their hosts correlated again
+                    seen_pages.flush()
                     known = getattr(stream, 'known', None)
                     if known:  # answered by a run of the last day that stored its findings: they are shown on this scan too, as for the ledger's own
                         again = _shown_here(scan, project, known)

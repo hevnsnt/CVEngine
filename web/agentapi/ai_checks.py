@@ -12,7 +12,7 @@ own Sentinels whose contract version is at least ``external_since`` (``sentinel_
   benign loopback page, no host); ``test`` runs an approved check against hosts. For a Sentinel that is not the built-in scanner (review D3) each
   is bound to an approval record of its exact text (so its exact sha256), looked up again every time, so a revoked one is never sent: ``validate``
   needs a ``GeneratedTemplate`` draft row holding exactly that text, a task filed under a project that owns a target of the draft's CVE (the
-  tenant, ``cve_projects``) and no targets; ``test`` needs a valid generated row with a reviewed positive fixture holding exactly that text, and every target a host
+  tenant, ``cve_projects``) and no targets; ``test`` needs a valid generated row (tested on a fixture, or signed by upstream) holding exactly that text, and every target a host
   of the task's own project. Arbitrary read-only text is never approved. An installed template of the pinned release is not sent as text (contract
   11, ``installed_target``): the task names its path and the sha256 the scanner library's template index records, the server approves it from the
   index's verdicts (``installed_problem``), and the Sentinel reads exactly that file from its own image and sends its text back with the result.
@@ -114,11 +114,11 @@ def installed_problem(relative, sha256, builtin=True, project=None, targets=None
 
 
 def _approved_generated(text):
-    """Whether ``text`` is exactly an unchanged valid generated template with a reviewed positive fixture that passes the static gate again."""
-    from cveFeed import templategen
+    """Whether ``text`` is exactly an unchanged valid generated template that passes the static gate again, and was tested on a fixture or is a file upstream
+    signed (``upstream_templates.tested_or_official``)."""
+    from cveFeed import templategen, upstream_templates
     from cveFeed.models import GeneratedTemplate
-    row = (GeneratedTemplate.objects.filter(yaml=text, status=GeneratedTemplate.STATUS_VALID, positive_fixture_verified_at__isnull=False)
-           .exclude(positive_fixture_source='').select_related('cve_entry').first())
+    row = upstream_templates.tested_or_official(GeneratedTemplate.objects.filter(yaml=text, status=GeneratedTemplate.STATUS_VALID).select_related('cve_entry'))
     return row is not None and templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)[0]
 
 
@@ -129,7 +129,8 @@ def _plain_read_only(approval):
     @functools.wraps(approval)
     def approved(mode, text, *args, **kwargs):
         from cveFeed import request_rule, upstream_templates
-        return approval(mode, text, *args, **kwargs) or request_rule.problem(text, kwargs.get('targets')) or upstream_templates.text_hold(text)
+        return approval(mode, text, *args, **kwargs) or request_rule.problem(text, kwargs.get('targets')) or upstream_templates.text_hold(text) \
+            or (upstream_templates.text_withdrawn(text) if mode == 'test' else '')
     return approved
 
 
@@ -222,7 +223,7 @@ def hosts_problem(project, targets):
 
 def binding_problem(mode, text, project, targets):
     """Why no approval record binds exactly ``text`` to this task (review D3), or "". ``validate``: a draft row holding exactly the text, filed under a
-    project that owns a target matched to the draft's CVE, no targets. ``test``: a valid generated row with a reviewed positive fixture or an
+    project that owns a target matched to the draft's CVE, no targets. ``test``: a valid generated row (tested on a fixture, or signed by upstream) or an
     installed template file holding exactly the text, and every target a host of the task's project."""
     project_id = getattr(project, 'pk', project)
     if mode == 'validate':
