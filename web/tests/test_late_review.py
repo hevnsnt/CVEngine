@@ -402,3 +402,24 @@ class APassThatAnswersLateTests(CarryBase):
             self.light(second, 3)
             late_facts.sweep()
             self.assertEqual((self.techs(row), self.says()[1:]), ([name], said))
+
+
+class NotKnownEndsTests(CarryBase):
+    """M3: a host that is not known because of an old match is looked at again, also for a CVE that arrived long ago."""
+
+    def test_the_check_looks_later_and_does_not_see_it(self):
+        CVEEntry.objects.filter(pk=self.cve.pk).update(kev=False)
+        first, a = self.day(40)
+        self.tech(a, 'Jenkins:2.400', 40)
+        self.light(first, 40)
+        ScanHistory.objects.filter(pk=first.pk).update(stop_scan_date=self.now)  # matched while it was fresh
+        late_facts._match([a])
+        scan, _row = self.day(1)
+        self.end(scan)
+        CVEDecision.objects.create(cve_entry=self.cve, project=self.project, arrived_at=self.ago(90), recheck_at=self.now)
+        cd.run()
+        row = CVEDecision.objects.get(cve_entry=self.cve, project=self.project)
+        self.assertEqual((row.hosts, row.unknown, row.fact['key'], row.recheck_at is not None), (1, 1, 'still_runs', True))
+        self.light(scan, 1)
+        cd.run(now=timezone.now() + timedelta(days=1, minutes=1))
+        self.assertFalse(CVEDecision.objects.filter(pk=row.pk).exists())  # no host runs it, and the row of such an old CVE is not kept

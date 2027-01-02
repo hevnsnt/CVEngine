@@ -638,7 +638,9 @@ def keep(row, found, now=None):
     row.decided_at = row.decided_at or now
     row.checked_at = now
     on_its_way = row.outcome in (READ_QUEUED, UPSTREAM_CHECK, CHECK_WRITING, WAITS)
-    row.recheck_at = now + RECHECK[row.outcome] if row.kev or on_its_way or now - row.arrived_at < RECHECK_FOR else None
+    # whether an older reading still holds: only time, or a check that looks and sees nothing, answers that, and neither leaves a mark (``decision_marks``)
+    old = (row.fact or {}).get('key') == 'still_runs'
+    row.recheck_at = now + RECHECK[row.outcome] if row.kev or on_its_way or old or now - row.arrived_at < RECHECK_FOR else None
     return row
 
 
