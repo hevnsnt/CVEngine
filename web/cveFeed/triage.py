@@ -631,9 +631,9 @@ def describe_cve_match(m):
         payload['library'] = library
     scanner = openvas_brief(m, evidence, names)
     if scanner:
+        from cveFeed import openvas_scan
         payload['openvas'] = scanner
-        if scanner.get('detected_product'):
-            payload['product'] = scanner['detected_product']  # what the NVT identified, not its opaque "OpenVAS NVT <oid> on <port>" key
+        payload['product'] = scanner.get('detected_product') or _s(openvas_scan.product_named(evidence, cve), 120, names)  # what the NVT identified, not its opaque "OpenVAS NVT <oid> on <port>" key
         if facts['template_result'] == 'vulnerable':
             facts['checked_by'] = 'openvas'
             facts['check_qod'], facts['check_qod_type'] = scanner.get('qod'), scanner.get('qod_type') or ''
@@ -1962,11 +1962,12 @@ def suggest_local_checks(row, provider=False):
         return False
     from cveFeed import ai_jobs
     from cvengine.ai_providers import LOCAL_CHECK_SYSTEM_PROMPT, local_check_parts
+    from cveFeed import proof
     context = {
         'cve_id': cve.cve_id, 'title': cve.title,
         'affected': [{k: item.get(k) for k in ('vendor', 'product') if isinstance(item.get(k), str) and item.get(k)}
                      for item in (cve.affected if isinstance(cve.affected, list) else [])[:10] if isinstance(item, dict)],
-        'matched_product': row.match.matched_product,
+        'matched_product': proof.product_of(row.match),
     }
     signature = hashlib.sha256(f'local-checks:{cve.cve_id}:{row.match.matched_product}:{row.pk}'.encode()).hexdigest()[:40]
     try:

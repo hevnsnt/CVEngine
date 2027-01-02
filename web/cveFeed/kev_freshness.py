@@ -142,14 +142,13 @@ def reread(subdomain_ids, report=None):
     from cveFeed.match_policy import unversioned_products
     from cvengine import resources
     from startScan.models import Subdomain
-    from targetApp.models import Domain
     read, banned, held = 0, {}, {}
     report = {} if report is None else report
     subs = Subdomain.objects.filter(pk__in=list(subdomain_ids)[:MAX_REREAD_HOSTS]).select_related('target_domain').prefetch_related(
         'technologies', 'ip_addresses__ports')
     for sub in subs:
         target = sub.target_domain
-        if target is None or getattr(target, 'discovery_mode', '') in (Domain.DISCOVERY_PASSIVE, Domain.DISCOVERY_MANUAL):
+        if _target_refuses(target):
             report[sub.pk] = 'not_allowed'
             continue
         project = target.project_id
@@ -193,6 +192,35 @@ def reread(subdomain_ids, report=None):
         elif result in ('partly', 'no_answer', 'challenged'):
             _remember(_tried_key(project, sub.name))
     return read
+
+
+def _target_refuses(target):
+    """Why the target of a host lets nothing be read from it, or ''."""
+    from targetApp.models import Domain
+    if target is None:
+        return 'it belongs to no target'
+    return {Domain.DISCOVERY_PASSIVE: 'its target is passive, so only public sources are read',
+            Domain.DISCOVERY_MANUAL: 'its target is set to manual only'}.get(getattr(target, 'discovery_mode', ''), '')
+
+
+def why_refused(subdomain_id):
+    """The one reason ``reread`` answered ``not_allowed`` for a host, asked in the same order, or '' when nothing holds it any more."""
+    from cveFeed import validation_gate
+    from cveFeed.archive_rediscovery import archived_names
+    from cveFeed.exclusions import excluded_names, normalize
+    from startScan.models import Subdomain
+    sub = Subdomain.objects.filter(pk=subdomain_id).select_related('target_domain').first()
+    if sub is None:
+        return ''
+    why = _target_refuses(sub.target_domain)
+    if why:
+        return why
+    project, name = sub.target_domain.project_id, normalize(sub.name)
+    if name and name in excluded_names(project):
+        return 'it is excluded from scanning'
+    if sub.name.lower() in archived_names(project):
+        return 'it is archived'
+    return validation_gate.HELD_TEXT.get(validation_gate.refusals(project, [sub.name]).get(sub.name), '')
 
 
 def _edge_refused(found):

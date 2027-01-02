@@ -217,7 +217,10 @@ def _class_of(row, reads):
         return 'affected', None
     if state == proof.RULED_OUT:
         return 'not_affected', None
-    if row.get('in_range') is True:
+    told = row.get('reported')
+    if row.get('in_range') is True or told:
+        if row.get('distro') and told and told['kind'] != 'version' and row.get('in_range') is not True:
+            return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: OpenVAS reported the host, and the distribution may have ported the fix back", 'from_outside': False}
         if row.get('distro'):  # a build of a distribution that ports fixes back: the upstream version says nothing about its patches
             return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: the version is in the range, and the distribution may have ported the fix back", 'from_outside': False}
         return 'affected', None
@@ -313,10 +316,14 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
         return end(PARTLY_READ, _partly(out, 'None of the readings that were looked at names a current host.')) if path['partial'] else _absent(cve)
     last = _last_read(project_id, [r['host'] for r in path['hosts']])
     proven = sum(r['state'] == proof.PROVEN for r in path['hosts']) + sum(r.get('match_id') is None and r['tested'] == 'vulnerable' for r in sorted_['affected'])
-    said = (f"{_n(counts['hosts'], 'host')} run{'s' if counts['hosts'] == 1 else ''} it: {counts['affected']} affected"
-            f"{f' ({proven} proven by a check)' if proven else ' by version' if counts['affected'] else ''}, {counts['not_affected']} not affected, {counts['unknown']} not known.")
+    told = [r for r in sorted_['affected'] if r.get('reported') and r['state'] != proof.PROVEN]  # by OpenVAS, each in the words of what it did
+    seen_only = sum(r['reported']['kind'] == 'seen' for r in told)
+    by_version = counts['affected'] - seen_only
+    said = (f"{_n(counts['hosts'], 'host')} run{'s' if counts['hosts'] == 1 else ''} it: {by_version} affected"
+            f"{f' ({proven} proven by a check)' if proven else ' by version' if by_version else ''}{f', {seen_only} reported by OpenVAS' if seen_only else ''}, "
+            f"{counts['not_affected']} not affected, {counts['unknown']} not known.")
     out['steps'].append(_said('a', 'yes' if not unknown else 'partly' if len(unknown) < counts['hosts'] else 'no', said,
-                              [*_names(sorted_['affected']), f'last read {last.isoformat()}' if last else 'no read is dated']))
+                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), f'last read {last.isoformat()}' if last else 'no read is dated']))
     if unknown:
         lead = (sorted_['read'] or unknown)[0]
         out['fact'] = lead['missing']
@@ -340,6 +347,9 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
     text, command = host_steps(cve, (unknown or path['hosts'])[0]['product'])
     out['steps'].append(_said('f', 'yes', text, [command]))
     if not unknown:
+        if told and not proven:
+            rest = ' The others have a version in the affected range.' if len(told) < counts['affected'] else ''
+            return end(AFFECTED, f"{said} {told[0]['reported']['words']}{rest} That is no proof of the flaw itself.")
         if counts['affected']:
             return end(AFFECTED, said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.')
         if path['partial']:  # a host that was not looked at may hide its version, or run an affected one
@@ -523,9 +533,11 @@ def _share(row, hosts, now):
 
 
 def _current_ids(project_id, names):
-    """``{host: the id of its newest row}`` in the inventory of today."""
+    """``{host: the id of its newest row}`` in the inventory of today, a row of a target that is not manual only before one of a target that is."""
     from cveFeed import host_resolver
-    return dict(host_resolver.current_rows([project_id]).filter(name__in=list(names)).order_by('id').values_list('name', 'id')) if names else {}
+    from cveFeed.manual_only import held_expr
+    rows = host_resolver.current_rows([project_id]).filter(name__in=list(names)).annotate(held=held_expr()) if names else None
+    return dict(rows.order_by('-held', 'id').values_list('name', 'id')) if names else {}
 
 
 def ask_reads(row, hosts, now=None):
@@ -572,7 +584,7 @@ def send_reads(now=None):
 ANSWERED = ('read', 'no_answer', 'partly', 'challenged', 'no_probe')  # what a read of the host itself ended in: it holds for every CVE that asks the same day
 NO_ANSWER = f'the host gave no answer in {MAX_TRIES} tries'
 PARTLY = f'the read that could state the version got no answer in {MAX_TRIES} tries, though another one was answered'
-NOTES = {'read': '', 'challenged': 'a CDN or firewall in front of the host refused the read', 'not_allowed': 'cvENGINE may not read this host: it is passive, excluded, archived or outside the scope', 'gone': 'the host is not in the inventory any more',
+NOTES = {'read': '', 'challenged': 'a CDN or firewall in front of the host refused the read', 'not_allowed': 'cvENGINE may not read this host', 'gone': 'the host is not in the inventory any more',
          'no_probe': 'cvENGINE has no read that states the version of what this host runs'}
 
 
@@ -632,7 +644,8 @@ def read_hosts(subdomain_ids, now=None, clock=time.monotonic):
             if result in ('no_answer', 'partly'):
                 _tried(reads, started, partly=result == 'partly')
             else:
-                _done(reads, result, NOTES[result], started)
+                why = kev_freshness.why_refused(sub) if result == 'not_allowed' else ''
+                _done(reads, result, f'{NOTES[result]}: {why}' if why else NOTES[result], started)
             going = None
             if result != 'read':
                 out[result] = out.get(result, 0) + len(reads)
