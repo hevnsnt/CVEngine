@@ -136,10 +136,11 @@ betterleaks.discord-client-id
 betterleaks.discord-client-secret
 betterleaks.discord-webhook-url
 betterleaks.disqus-api-key
-betterleaks.docker-swarm-join-token
-betterleaks.docker-swarm-unlock-key
 betterleaks.dockerhub-organization-access-token
 betterleaks.dockerhub-personal-access-token
+betterleaks.dockerhub-personal-access-token-identifier
+betterleaks.docker-swarm-join-token
+betterleaks.docker-swarm-unlock-key
 betterleaks.doppler-api-token
 betterleaks.droneci-access-token
 betterleaks.dropbox-api-token
@@ -162,6 +163,7 @@ betterleaks.etsy-open-api-key
 betterleaks.exoscale-api-key
 betterleaks.exoscale-api-secret
 betterleaks.facebook-access-token
+betterleaks.facebook-client-id
 betterleaks.facebook-page-access-token
 betterleaks.facebook-secret
 betterleaks.fal-api-key.1
@@ -169,6 +171,9 @@ betterleaks.fastly-api-token
 betterleaks.figma-personal-access-header-token
 betterleaks.figma-personal-access-token
 betterleaks.finicity-api-token
+betterleaks.finicity-app-key
+betterleaks.finicity-app-token
+betterleaks.finicity-client-id
 betterleaks.finicity-client-secret
 betterleaks.finnhub-access-token
 betterleaks.firecrawl-api-key
@@ -198,6 +203,7 @@ betterleaks.github-oauth
 betterleaks.github-pat
 betterleaks.github-refresh-token
 betterleaks.gitlab-cicd-job-token
+betterleaks.gitlab-client-id
 betterleaks.gitlab-deploy-token
 betterleaks.gitlab-feature-flag-client-token
 betterleaks.gitlab-feed-token
@@ -240,6 +246,7 @@ betterleaks.infracost-api-token
 betterleaks.infura-api-key
 betterleaks.instantly-api-key.1
 betterleaks.intercom-api-key
+betterleaks.intra42-client-id
 betterleaks.intra42-client-secret
 betterleaks.ionic-personal-access-token
 betterleaks.jina-ai-api-key
@@ -265,9 +272,12 @@ betterleaks.launchdarkly-access-token
 betterleaks.lichess-personal-access-token
 betterleaks.lighton-paradigm-api-key
 betterleaks.linear-api-key
+betterleaks.linear-client-id
 betterleaks.linear-client-secret
 betterleaks.linkedin-client-id
+betterleaks.linkedin-client-id.2
 betterleaks.linkedin-client-secret
+betterleaks.linkedin-client-secret.2
 betterleaks.llama-cloud-api-key.1
 betterleaks.lob-api-key
 betterleaks.lob-pub-api-key
@@ -319,6 +329,7 @@ betterleaks.nx-cloud-access-token-nx-json
 betterleaks.nylas-api-key.1
 betterleaks.nytimes-access-token
 betterleaks.octopus-deploy-api-key
+betterleaks.octopus-deploy-api-key-identifier
 betterleaks.okta-access-token
 betterleaks.ollama-api-key
 betterleaks.onesignal-rich-authentication-token
@@ -364,8 +375,8 @@ betterleaks.posthog-project-api-key
 betterleaks.postman-api-token
 betterleaks.postmark-api-token.1
 betterleaks.prefect-api-token
-betterleaks.private-key
 betterleaks.privateai-api-token
+betterleaks.private-key
 betterleaks.proof-full-access-api-key
 betterleaks.pulumi-api-token
 betterleaks.pypi-upload-token
@@ -390,6 +401,7 @@ betterleaks.samsara-api-token.1
 betterleaks.scaleway-secret-key
 betterleaks.scalingo-api-token
 betterleaks.scalr-api-access-token.1
+betterleaks.searchapi-api-key
 betterleaks.segment-public-api-token.1
 betterleaks.sendbird-access-id
 betterleaks.sendbird-access-token
@@ -428,14 +440,15 @@ betterleaks.square-access-token
 betterleaks.squarespace-access-token
 betterleaks.sslmate-api-key.1
 betterleaks.stability-ai-api-key
+betterleaks.stackradar-api-token
 betterleaks.stripe-access-token
 betterleaks.sumologic-access-id
 betterleaks.sumologic-access-token
 betterleaks.supabase-management-token
 betterleaks.supabase-project-api-key
 betterleaks.supabase-project-url
-betterleaks.tableau-personal-access-token-name.1
 betterleaks.tableau-personal-access-token.1
+betterleaks.tableau-personal-access-token-name.1
 betterleaks.tableau-server-host.1
 betterleaks.tailscale-api-key.1
 betterleaks.tailscale-auth-key
@@ -459,6 +472,8 @@ betterleaks.twitter-access-token
 betterleaks.twitter-api-key
 betterleaks.twitter-api-secret
 betterleaks.twitter-bearer-token
+betterleaks.twitter-oauth2-client-id
+betterleaks.twitter-oauth2-client-secret
 betterleaks.typeform-api-token
 betterleaks.unkey-root-key.1
 betterleaks.upcloud-api-token
@@ -518,9 +533,9 @@ kingfisher.baseten-api-key
 kingfisher.baseten-legacy-api-key
 kingfisher.blacksmith-api-key
 kingfisher.blacksmith-api-key.sdk
+kingfisher.browserbase-api-key
 kingfisher.browser-use.api-host
 kingfisher.browser-use.api-key
-kingfisher.browserbase-api-key
 kingfisher.connection-string.password.double-quoted
 kingfisher.connection-string.password.jdbc-query
 kingfisher.connection-string.password.odbc-braced
