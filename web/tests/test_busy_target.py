@@ -223,6 +223,7 @@ class StoppedTests(BusyBase):
 
     def test_every_way_a_sentinel_says_it_stopped_queues_the_task_again(self):
         for reason in ('Sentinel shutting down', 'Sentinel is draining', 'cvENGINE fleet: worker stopped', 'cvENGINE fleet: refused (node_draining)',
+                       'cvENGINE fleet: global_pause', 'cvENGINE fleet: server_paused',
                        'this Sentinel is not running the task (a lease left by a restart)'):
             with self.subTest(reason=reason):
                 task = self.claimed('nmap_udp', running=True)

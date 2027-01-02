@@ -39,7 +39,9 @@ LOOK_EVERY = 5  # seconds between two looks of a Sentinel's long poll while a ta
 KNOWN_FOR = 30 * 24 * 3600
 TARGET, NET, DISCOVERY, STOPPED, AFTER_RUN = 'per_target', 'per_net', 'discovery_busy', 'stopped', 'after_run'
 _REFUSED = re.compile(r'refused \((per_target|per_net|discovery_busy)\)')
-_STOPPED = re.compile(r'worker[ _]stopped|shutting down|is draining|node_draining|worker_not_ready|lease left by a restart|not running the task', re.I)
+# the words of a Sentinel, and the codes the hosted gateway gives for the state of its node (``Enforcer.claim_refusal``): neither is about the task
+_STOPPED = re.compile(r'worker[ _]stopped|shutting down|is draining|lease left by a restart|not running the task|'
+                      r'\b(?:node_draining|node_standby|worker_not_ready|global_pause|server_paused|heartbeat_stale|scope_unknown)\b', re.I)
 GAVE_UP = 'the target stayed busy with another scan'  # how the error of a task starts whose wait ended without a turn (``sentinel_broker.WAITING_ERRORS``)
 
 
