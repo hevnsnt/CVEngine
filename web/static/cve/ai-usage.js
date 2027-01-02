@@ -192,7 +192,7 @@ if (mount) {
       if (data.templates) {
         const t = data.templates;
         const rows = el("div", "ai-usage-templates");
-        rows.append(el("p", "note", `${count(t.valid)} passed and may run on hosts · ${count(t.pending)} being checked by the system · ${count(t.rejected + t.expired)} rejected (${count(t.expired)} of them expired without being validated). The system tests and reviews every AI-written check itself; nothing here needs your review.`));
+        rows.append(el("p", "note", `${count(t.valid - (t.waiting || 0))} passed and may run on hosts · ${t.waiting ? `${count(t.waiting)} passed earlier and waiting, because only the cvENGINE maintainers or the owner of the server can allow what they send · ` : ""}${count(t.pending)} being checked by the system · ${count(t.rejected + t.expired)} rejected (${count(t.expired)} of them expired without being validated). The system tests and reviews every AI-written check itself; nothing here needs your review.`));
         if ((t.reasons || []).length) {
           const list = el("ul", "ai-usage-reasons");
           t.reasons.forEach((r) => list.append(el("li", "", `${r.reason} (${count(r.count)})`)));

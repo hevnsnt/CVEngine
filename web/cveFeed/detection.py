@@ -926,11 +926,13 @@ def library_guidance(remote, local, has_template, components=None):
 
 
 def installed_template_ids(cve):
-    """Ids of nuclei templates installed for this CVE (the file stems); empty when none or the directory is unavailable."""
+    """Ids of the checks for this CVE (the file stems) that are installed, or were written here and may run now; empty when none or the directory is unavailable."""
     try:
-        from cveFeed.templategen import find_existing_template
+        from cveFeed.templategen import find_existing_template, installed_relative
+        from cveFeed.validation import approved_template
         import os
-        return [os.path.splitext(os.path.basename(p))[0] for p in find_existing_template(cve.cve_id)]
+        return [os.path.splitext(os.path.basename(p))[0] for p in find_existing_template(cve.cve_id)
+                if installed_relative(p) is not None or not approved_template(p, cve.cve_id)[1]]
     except Exception:  # noqa: BLE001 - coverage is a hint; a missing templates directory must not stop authoring
         return []
 

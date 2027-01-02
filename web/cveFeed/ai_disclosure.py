@@ -162,12 +162,13 @@ JOBS = [
         'id': 'template_validation', 'stages': ('template_validation',), 'group': 'improve',
         'title': 'Testing AI-written templates',
         'purpose': 'Writes a harmless test response for a draft template and reviews the draft a second time.',
-        'when': 'Every 5 minutes for waiting drafts, two calls a draft, up to 3 tries. Drafts expire after 7 days.',
+        'when': 'Every 5 minutes for waiting drafts, known exploited CVEs first: two calls a draft, up to 3 tries, at most 30 calls a day. '
+                'Drafts over the limit wait for the next day.',
         'sends': ['The CVE data, the draft template and the AI-written test responses'],
         'never': ['Hosts, findings or projects'],
-        'changes': 'A draft that passes every check becomes a template that runs automatically on matching hosts of the project that needed it, '
+        'changes': 'A draft that passes every check becomes a template that runs automatically on the matching hosts of every project, '
                    'with no person approving it.',
-        'switch': 'Off by default. Settings, AI reviewer, "Validate AI-written checks automatically".',
+        'switch': 'On by default. Switch it off in Settings, AI reviewer, "Validate AI-written checks automatically".',
     },
     {
         'id': 'autotune_advisor', 'stages': ('autotune_advisor',), 'group': 'improve',

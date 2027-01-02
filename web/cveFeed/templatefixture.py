@@ -160,6 +160,8 @@ def _dsl(matcher, names):
             found.append(templatedsl.true(str(expr), names, _regex_found))
         except templatedsl.Unsupported as exc:
             raise Unsupported(f'a dsl matcher with {exc}') from None
+        except RecursionError:
+            raise Unsupported('a dsl matcher that is nested too deep') from None
     if not found:
         raise Unsupported('a dsl matcher without expressions')
     hit = all(found) if str(matcher.get('condition', 'or')).lower() == 'and' else any(found)

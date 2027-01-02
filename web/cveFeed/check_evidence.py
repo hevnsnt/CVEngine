@@ -43,12 +43,14 @@ HOSTS = frozenset((
 ))
 PAGE, TOTAL, SOURCES = 6000, 18000, 6  # characters of one source and of the whole pack, and how many sources it holds
 FRESH = timedelta(days=7)              # a pack is read again after this, when the CVE is still undecided
+TRY_AGAIN = timedelta(hours=2)         # after a try in which nothing could be read
 MAX_PAGE_BYTES = 3_000_000
 SECONDS = 60                           # one CVE's reading stops asking for more after this
 RECORD_KEYS = ('solutions', 'workarounds', 'configurations', 'exploits', 'impacts')
 _REPO_ADVISORY = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/security/advisories/(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})')
 _COMMIT = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/commit/([0-9a-f]{40})')
-_TAGS = re.compile(r'(?is)<(script|style|svg|noscript|nav|header|footer|form)\b.*?</\1\s*>|<!--.*?-->')
+_TAGS = re.compile(r'(?i)<(script|style|svg|noscript|nav|header|footer|form)\b|<!--')
+_TAG_ENDS = {name: re.compile(rf'(?i)</{name}\s{{0,20}}>') for name in ('script', 'style', 'svg', 'noscript', 'nav', 'header', 'footer', 'form')} | {None: re.compile('--!?>')}
 _BREAK = re.compile(r'(?i)<(?:br|/p|/li|/h[1-6]|/tr|/div|/pre)[^>]*>')
 _TAG = re.compile(r'<[^>]{1,2000}>')
 # a passage worth keeping when a page is longer than it may be: what one asks, and what comes back
@@ -56,9 +58,25 @@ _TELLING = re.compile(r'(?i)\b(?:GET|HEAD|POST) /|/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)
                       r'respon[sd]|endpoint|header|unauthenticated|version|detect|indicator|patched|vulnerable|fixed|\.(?:php|jsp|aspx|cgi|html?|json|xml)\b')
 
 
+def _without_blocks(raw):
+    """``raw`` without its scripts, menus, forms and comments. A block nobody closes is looked for once, so a page cannot make this slow."""
+    out, at, open_for_good = [], 0, set()
+    for found in _TAGS.finditer(raw):
+        name = (found.group(1) or '').lower() or None
+        if found.start() < at or name in open_for_good:
+            continue
+        end = _TAG_ENDS[name].search(raw, found.end())
+        if end is None:
+            open_for_good.add(name)
+            continue
+        out.append(raw[at:found.start()])
+        at = end.end()
+    return ' '.join([*out, raw[at:]])
+
+
 def plain(raw):
     """The text of an HTML page, one paragraph a line, without its scripts, menus and forms."""
-    text = _TAG.sub(' ', _BREAK.sub('\n', _TAGS.sub(' ', raw)))
+    text = _TAG.sub(' ', _BREAK.sub('\n', _without_blocks(raw)))
     lines = (' '.join(html.unescape(line).split()) for line in text.splitlines())
     return '\n'.join(line for line in lines if len(line) > 2)
 
@@ -78,34 +96,45 @@ def telling(text, limit=PAGE):
 
 
 def _fetch(url, get, accept='text/html'):
-    """The text of a fixed or checked address, or ''. Never a redirect, never more than ``MAX_PAGE_BYTES``, never an error to the caller."""
+    """The text of a fixed or checked address, or ''. Never a redirect, never more than ``MAX_PAGE_BYTES``, never an error to the caller. ``get`` is ``_until``'s:
+    a request that got no answer, or was refused for now, is counted there (``get.failed``), and its deadline holds while a slow page arrives too."""
     from cveFeed.intel import USER_AGENT
     try:
         resp = get(url, headers={'User-Agent': USER_AGENT, 'Accept': accept}, timeout=(5, 20), stream=True, allow_redirects=False)
         try:
+            if resp.status_code in (403, 408, 425, 429) or resp.status_code >= 500:
+                get.failed.append(url)
+                return ''
             if resp.status_code != 200 or not re.match(r'(?i)(?:text/|application/(?:json|xhtml|xml|vnd\.github))', resp.headers.get('Content-Type') or 'text/plain'):
                 return ''
             raw = b''
-            for chunk in resp.iter_content(65536):
+            for chunk in resp.iter_content(8192):
                 raw += chunk
                 if len(raw) > MAX_PAGE_BYTES:
                     return ''
+                get.in_time()
             return raw.decode('utf-8', 'replace').replace('\x00', '')
         finally:
             resp.close()
     except Exception as exc:  # noqa: BLE001 - a page that is away is one source less
+        get.failed.append(url)
         logger.info('evidence page not read (%s)', type(exc).__name__)
         return ''
 
 
 def _until(get, deadline):
-    """``get`` that asks for nothing more once the time is up: what was read until then is the pack."""
+    """``get`` that asks for nothing more once the time is up: what was read until then is the pack. ``in_time`` raises when it is, ``failed`` holds what could
+    not be read."""
     import requests
 
-    def call(*args, **kwargs):
+    def in_time():
         if time.monotonic() > deadline:
             raise TimeoutError('the time for this CVE is up')
+
+    def call(*args, **kwargs):
+        in_time()
         return (get or requests.get)(*args, **kwargs)
+    call.in_time, call.failed = in_time, []
     return call
 
 
@@ -165,11 +194,13 @@ def _allowed(url):
         return False
 
 
-def read(cve, get=None):
-    """Read the sources of one CVE now: ``[{source, url, text}]``, the whole within ``TOTAL`` characters."""
+def read(cve, get=None, failed=None):
+    """Read the sources of one CVE now: ``[{source, url, text}]``, the whole within ``TOTAL`` characters. ``failed``, a list, receives the addresses that gave
+    no answer: what is missing then was not looked at, which is not the same as not published."""
     from cvengine.ai_providers import clean_text
     from cveFeed import upstream_templates
     get = _until(get, time.monotonic() + SECONDS)
+    get.failed = failed if failed is not None else get.failed
     record, more = _from_record(cve, get)
     urls = [r.get('url') if isinstance(r, dict) else r for r in cve.references or []] + more
     urls = list(dict.fromkeys(u for u in urls if isinstance(u, str) and len(u) < 500))[:20]
@@ -195,20 +226,29 @@ def digest(sources):
 
 
 def gather(cve, get=None, now=None):
-    """The pack of a CVE, read now when it has none or an old one. Called by the worker that decides the CVE, never by a page. Returns the row."""
+    """The pack of a CVE, read now when it has none or an old one. Called by the worker that decides the CVE, never by a page. Returns the row, or None when
+    nothing could be read: an outage is not kept as "nothing published", and the next try comes ``TRY_AGAIN`` later. A pack that misses a source that did not
+    answer is read again a day later."""
+    from django.core.cache import cache
+
     from cveFeed.models import CVEEvidence
     now = now or timezone.now()
     row = stored(cve)
     if row is not None and row.read_at > now - FRESH:
         return row
     from cveFeed import upstream_templates
-    if not upstream_templates.enabled():
+    if not upstream_templates.enabled() or cache.get(f'cvengine:evidence-away:{cve.pk}'):
         return row
-    sources = read(cve, get)
-    if not sources and row is not None:  # everything is away today: what was read before stands
+    failed = []
+    sources = read(cve, get, failed)
+    if failed and not sources:  # everything is away today: what was read before stands
+        cache.set(f'cvengine:evidence-away:{cve.pk}', 1, int(TRY_AGAIN.total_seconds()))
+        return row
+    if not sources and row is not None:
         CVEEvidence.objects.filter(pk=row.pk).update(read_at=now)
         return row
-    row, _made = CVEEvidence.objects.update_or_create(cve_entry=cve, defaults={'sources': sources, 'digest': digest(sources), 'read_at': now})
+    read_at = now - FRESH + timedelta(days=1) if failed else now
+    row, _made = CVEEvidence.objects.update_or_create(cve_entry=cve, defaults={'sources': sources, 'digest': digest(sources), 'read_at': read_at})
     cve.evidence = row
     return row
 
@@ -244,17 +284,19 @@ def product_answers(cve):
     return out[:8]
 
 
-def parts(cve):
+def parts(cve, upstream=True):
     """The fenced parts every question about a check of this CVE carries after the CVE itself: the detection record's own words, the advisory texts and what is
-    known of the product's answers. Empty for a CVE nothing was collected for."""
+    known of the product's answers. Empty for a CVE nothing was collected for. ``upstream`` False leaves the upstream template out: the question what the hosts
+    answer must not hold the matchers of the very check that is tested on it."""
     from cveFeed import ai_jobs, templategen
     out, row, pack = [], getattr(cve, 'detection', None), stored(cve)
     strategy = (row.strategy if row is not None else None) or {}
     words = {k: strategy.get(k) for k in ('summary', 'identify', 'exploit_precondition', 'true_positive_signs', 'false_positive_signs') if strategy.get(k)}
     if words:
         out.append(ai_jobs.fence('DETECTION_RECORD', templategen._clean_value(words, 600)))
-    if pack is not None and pack.sources:
-        out.append(ai_jobs.fence('ADVISORY_TEXTS', templategen._clean_value(pack.sources, PAGE)))
+    sources = [s for s in (pack.sources if pack is not None else None) or [] if upstream or s.get('source') != 'upstream check']
+    if sources:
+        out.append(ai_jobs.fence('ADVISORY_TEXTS', templategen._clean_value(sources, PAGE)))
     answers = product_answers(cve)
     if answers:
         out.append(ai_jobs.fence('PRODUCT_ANSWERS', templategen._clean_value(answers, 400)))

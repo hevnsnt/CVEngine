@@ -523,6 +523,10 @@ class GeneratedTemplate(models.Model):
     # whether a hit of this text is known to show the flaw (cveFeed.templategen.written_evidence): worked out whenever the row is saved. NULL: not worked
     # out yet (a row from before the column), which reads as not known
     shows_flaw = models.BooleanField(null=True, blank=True)
+    # a draft made from a file upstream published (cveFeed.upstream_templates): its path and the sha256 of the original file, so what is judged of that file, or
+    # of the template a later release installs, holds for this copy at every run
+    upstream_path = models.CharField(max_length=300, blank=True, db_default='', default='')
+    upstream_sha256 = models.CharField(max_length=64, blank=True, db_default='', default='')
 
     class Meta:
         ordering = ["-created_at"]
@@ -609,8 +613,10 @@ class CVEDecisionRead(models.Model):
     asked_at = models.DateTimeField(default=timezone.now)
     sent_at = models.DateTimeField(null=True, blank=True)  # handed to a worker; empty: still to be sent
     done_at = models.DateTimeField(null=True, blank=True)
-    result = models.CharField(max_length=16, blank=True, default="")  # read | not_allowed | gone
+    result = models.CharField(max_length=16, blank=True, default="")  # read | partly | no_answer | challenged | no_probe | not_read | not_allowed | gone
     note = models.CharField(max_length=300, blank=True, default="")
+    tries = models.PositiveSmallIntegerField(default=0, db_default=0)  # how often a worker asked the host; ``cve_decision.MAX_TRIES`` closes it
+    not_before = models.DateTimeField(null=True, blank=True)  # a try that brought no answer is made again after this
     # what a check of the CVE answered on a host without a match, which has no other place for it: sent | vulnerable | version_only | presence | no_match | error
     check_result = models.CharField(max_length=16, blank=True, default="")
     check_at = models.DateTimeField(null=True, blank=True)
@@ -618,6 +624,7 @@ class CVEDecisionRead(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=["decision", "host"], name="uniq_cvedecisionread")]
         indexes = [models.Index(fields=["subdomain_id"], name="cvedecisionread_sub_idx"),
+                   models.Index(fields=["host", "done_at"], name="cvedecisionread_host_idx"),
                    models.Index(fields=["asked_at"], name="cvedecisionread_open_idx", condition=models.Q(done_at__isnull=True))]
 
     def __str__(self):

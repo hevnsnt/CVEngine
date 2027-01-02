@@ -162,6 +162,7 @@ const section = (title, ...kids) => {
 // How cvENGINE checks this CVE (cve_explorer.coverage): a visible state, so a CVE no check from outside can decide never reads as a silent zero.
 const COVERAGE_TITLE = {
   check: "Checked by an approved check",
+  waiting: "A check is waiting",
   decidable: "Decidable from outside",
   outside_limit: "Cannot be decided from outside",
   unknown: "Not assessed yet",

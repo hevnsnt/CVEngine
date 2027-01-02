@@ -474,6 +474,7 @@ class ValidateBeforeSaveTests(TestCase):
 		self.assertIn('not validated yet', tmpl.validation_output)
 		self.assertIsNone(tmpl.validated_at)
 		with mock.patch('agentapi.sentinel_dispatch.try_nuclei_validate', return_value=(True, 'ok', True, 'no benign match')), \
+				mock.patch('cveFeed.check_evidence.read', return_value=[]), \
 				mock.patch.object(templatevalidate, '_ask', return_value='asked') as ask:
 			self.assertEqual(templatevalidate.step(tmpl), 'asked')  # the same check again, then on to the fixture
 		ask.assert_called_once()

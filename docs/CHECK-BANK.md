@@ -146,10 +146,14 @@ A check written for this bank is an AI-written check like any other. It is store
 and it runs on no host until it has passed every gate. The gates run while **Validate AI-written checks automatically** is on in Settings,
 AI model, which it is as shipped. A draft that was refused, expired or retired is not stored again.
 
+**All five checks written for this bank do not run today** (CVE-2020-5902, CVE-2021-41773, CVE-2021-42013, CVE-2024-55591 and CVE-2025-64446). Each climbs a path, encodes
+one or sends a parameter, and only the cvENGINE maintainers can allow an exact text like that, in a release ([the rule](AI-REVIEWER.md#what-a-check-nobody-judged-may-send)). No draft is stored for them,
+and a finding names what to run on the host instead.
+
 **Checks only the owner can allow.** This rule covers the installed nuclei templates and the checks that are written, by the AI model or by a person. An installed
 template that changes something on a host, may change something, or was not judged yet does not run by itself. A request that can crash or stop a service counts as a change. These checks are off as shipped, whatever the Settings page allows:
 
-* the draft for CVE-2020-5902, which reads a file of the device through the flaw itself;
+* the draft for CVE-2020-5902, which reads a file of the device through the flaw itself (the maintainers must also allow its text in a release, which this switch does not replace);
 * every check that sends the PAN-OS header `X-PAN-AUTHCHECK`: the installed ones for CVE-2024-0012, CVE-2024-9474 and CVE-2025-0108;
 * the installed templates in the table below, and any written check that sends the same request;
 * every installed template that can do more than read and was not judged yet;
@@ -690,6 +694,8 @@ handed out. In a pass by tag or severity (light, targeted, weekly, signed in) th
   names each path to leave out by its SHA-256, so a newer release on the Sentinel that moves a template to another path does not run it.
 * An older Sentinel cannot be told that. It gets the read-only set only, with tags that no held template has. The Sentinels page says that it is too old for the
   full set. As long as one live Sentinel that can take a pass knows contract 16, the pass is made for that one and waits for it.
+* A shared scanner that says `read_only_templates` runs the read-only set whatever it is told. The server treats it like an older one, so nothing is read from its
+  silence about the other templates.
 
 Web templates each pass selects in nuclei-templates v10.5.4 with the settings as shipped, and the known exploited CVEs (CISA's list of 2026-12-30) they are for:
 

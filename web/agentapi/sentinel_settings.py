@@ -424,7 +424,9 @@ UPDATE_STATUSES = ('idle', 'waiting', 'draining', 'updating', 'done', 'failed')
 # ``safe_tools`` (any Sentinel): it leaves out what logs in, writes, starts something or can crash a service unless the task carries the owner's switch
 # (``cveFeed.safe_tools``). One that does not say so is given no WPScan, SSH, OpenVAS or UDP work while that is off. ``openvas_reads_only`` is the further name it
 # needs for OpenVAS work: no test that attacks runs, and the result says which tests spoke.
-FEATURES = ('secret_read', 'vantage', 'bbot_keys', 'credential_filter', 'secret_read_external', 'safe_tools', 'openvas_reads_only')
+# ``read_only_templates`` (a shared scanner's gateway says it): only read-only nuclei templates run there, whatever a task names. It is sent the read-only set, as an
+# older Sentinel is, and is not taken for one that knows the judged set (``sentinel_broker.runs_reviewed_sets``).
+FEATURES = ('secret_read', 'vantage', 'bbot_keys', 'credential_filter', 'secret_read_external', 'safe_tools', 'openvas_reads_only', 'read_only_templates')
 
 
 RELEASE_RE = re.compile(r'[0-9]+(\.[0-9]+){1,3}((a|b|rc)[0-9]+)?')  # 1.5.0, 1.5, 1.5.0rc1 (the tag without its v); a dev build or a commit is not a release number

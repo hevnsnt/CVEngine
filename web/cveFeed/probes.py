@@ -808,6 +808,8 @@ def run_one(project_id, domain_id, sub, entry, scan=None):
         from cveFeed import port_inventory
         inventory = _sentinel_nmap_probe(project_id, target, scan)
         found = observations_from_nmap(inventory, int(target['port']))
+        # a port that did not answer comes back with no error and nothing found, as one that answers and hides its version may: the caller is told which it was
+        entry['silent'] = not any(p['number'] == int(target['port']) and p.get('state') == 'open' for host in inventory for p in host['ports'])
         port_inventory.persist_inventory(inventory, source='nmap-probe', org_id=org_id_of_project(project_id))
         record(project_id, domain_id, sub.name, probe_id, found)
         if apply_to_subdomain(sub, found):

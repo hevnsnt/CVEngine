@@ -122,6 +122,18 @@ def _approved_generated(text):
     return row is not None and templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)[0]
 
 
+def _plain_read_only(approval):
+    """What the approval of a check's text never lifts: a text that was not judged sends one plain page and nothing else (``cveFeed.request_rule``). Asked at
+    every dispatch, every hand-out and every answer to a Sentinel, so a check that was approved before this rule existed is stopped as well. So is the copy of an
+    upstream file that is held, or that the installed release has by now (``upstream_templates.hold``)."""
+    @functools.wraps(approval)
+    def approved(mode, text, *args, **kwargs):
+        from cveFeed import request_rule, upstream_templates
+        return approval(mode, text, *args, **kwargs) or request_rule.problem(text) or upstream_templates.text_hold(text)
+    return approved
+
+
+@_plain_read_only
 def approval_problem(mode, text, builtin=True, project=None, targets=None):
     """Why the server does not approve ``text`` for a check in ``mode``, or "".
 
@@ -178,13 +190,18 @@ def draft_projects(text):
 def cve_projects(cve_ids):
     """The ids of the projects that own a target of one of these CVEs, oldest first: a target matched to it, or a host its recorded decision found to run a
     product the CVE names and to hide the fact that would match it (``cveFeed.cve_decision``). Without the second, a check written for exactly the hosts
-    that need one was owned by nobody, no Sentinel could take it, and it expired unjudged."""
+    that need one was owned by nobody, no Sentinel could take it, and it expired unjudged. A decision counts while it is worked out again (``STANDS_FOR``):
+    an old one may name hosts that are gone."""
+    from django.utils import timezone
+
+    from cveFeed.cve_decision import STANDS_FOR
     from cveFeed.models import CVEDecision, CVEMatch
     if not cve_ids:
         return []
     matched = (CVEMatch.objects.filter(cve_entry_id__in=cve_ids, subdomain__target_domain__project__isnull=False)
                .values_list('subdomain__target_domain__project_id', flat=True).order_by().distinct())  # one row per project, not per match
-    return sorted({*matched, *CVEDecision.objects.filter(cve_entry_id__in=cve_ids, hosts__gt=0).values_list('project_id', flat=True)})
+    decided = CVEDecision.objects.filter(cve_entry_id__in=cve_ids, hosts__gt=0, checked_at__gte=timezone.now() - STANDS_FOR)
+    return sorted({*matched, *decided.values_list('project_id', flat=True)})
 
 
 def hosts_problem(project, targets):

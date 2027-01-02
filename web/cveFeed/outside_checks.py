@@ -80,15 +80,16 @@ def owner_hold(text='', relative='', cve_id=''):
     header = '' if owner_allows() else f'it sends the PAN-OS header that switches the sign-in check off, and {OWNER_TEXT}'
     if relative:
         return (relative in OWNER_HELD and header) or held_templates.held(relative)
-    if owner_allows():
-        return ''
-    if OWNER_HEADER in (text or '').lower():
+    if OWNER_HEADER in (text or '').lower() and header:
         return header
     row = templates().get(str(cve_id or '').upper())
-    if row and row.get('owner_decision') and (text or '') == row['yaml']:
+    if row and row.get('owner_decision') and (text or '') == row['yaml'] and not owner_allows():
         return f'it reads a file of the device through the flaw itself, and {OWNER_TEXT}'
-    change = held_templates.change_of(text)
-    return f'{change}, and {OWNER_TEXT}' if change else ''
+    known = held_templates.known_change(text)
+    if known:
+        return '' if owner_allows() else f'{known}, and {OWNER_TEXT}'
+    change = '' if unjudged_allowed() else held_templates.change_of(text)  # nobody judged what it does: one flag is not enough, as for an installed template
+    return f'{change}, and {UNJUDGED_TEXT}' if change else ''
 
 
 @lru_cache(maxsize=1)
@@ -102,6 +103,8 @@ def bank():
         out[check['cve']] = {'no_build': '', 'on_host': {'command': '', 'text': ''}, 'template': '', 'installed': False, 'fixed': {}, 'only': [], 'not_on': [],
                              **product, **check, 'read': read, 'read_label': data['reads'][read]['label'] if read else '',
                              'sources': data['reads'][read]['sources'] if read else []}
+        if out[check['cve']]['template'] and waits(check['cve']):
+            out[check['cve']]['why'] += ' The read-only check written here sends more than a plain page, so it does not run: only the cvENGINE maintainers can allow its exact text, in a release.'
     return out
 
 
@@ -169,8 +172,18 @@ def elsewhere_text(cve_id, distro):
 
 
 def can_prove(found):
-    """Whether a read-only check of the flaw itself exists for the entry, installed or as a draft."""
-    return bool(found and (found['installed'] or (found['template'] and not (templates()[found['cve']].get('owner_decision') and not owner_allows()))))
+    """Whether a read-only check of the flaw itself exists for the entry, installed or as a draft. One that sends more than a plain page counts once its exact
+    text was judged (``cveFeed.request_rule``)."""
+    if not found or found['installed']:
+        return bool(found)
+    return bool(found['template']) and not waits(found['cve']) and (owner_allows() or not templates()[found['cve']].get('owner_decision'))
+
+
+def waits(cve_id):
+    """Why the check written here for a CVE does not run until the maintainers allow its text in a release, or ''."""
+    from cveFeed import request_rule
+    row = templates().get(cve_id)
+    return request_rule.problem(row['yaml']) if row else ''
 
 
 def ensure_drafts(cves):

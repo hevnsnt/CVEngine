@@ -190,6 +190,7 @@ def decisions(entry):
 # --- how cvENGINE checks this CVE: a visible state, never a silent zero ------------------------------------------------------------------
 # ``state``:
 #   check        an approved check covers the CVE (an installed template, or an AI-written one that passed every gate)
+#   waiting      a check was written and approved for the CVE and is stopped now (``validation.waits_for``): no check covers the CVE, and ``why`` says what it waits for
 #   decidable    the detection record names a check from outside that can decide a match (a template, a request, a script)
 #   outside_limit no safe check from outside can decide it: only a product, a version line or a banner can be read, never the installed
 #                patch level or the setting the flaw needs (the record's ``remote_determinable`` partial or no). A match is at most likely.
@@ -198,7 +199,7 @@ def decisions(entry):
 # could be tested on (``detection.draft_decidable`` false): no AI scan template is drafted, because a version match is the check.
 # ``drafted``: the newest AI-written check of the CVE (the catalog is shared, so is the check) with its status and reason; when there is none,
 # ``draft_note`` says why. Nothing here names another organization's hosts or counts: host numbers are the caller's own (``detail``).
-COVERAGE_STATES = ('check', 'decidable', 'outside_limit', 'unknown')
+COVERAGE_STATES = ('check', 'waiting', 'decidable', 'outside_limit', 'unknown')
 
 
 def _patch_unknown(match):
@@ -215,12 +216,19 @@ def _approved_check(cve_id):
     return path
 
 
+def _waiting_check(written):
+    """Why the newest of the CVE's ``written`` checks that passed every gate runs on no host now (``validation.waits_for``), or ''."""
+    from cveFeed import validation
+    row = next((r for r in written if r.status == r.STATUS_VALID), None)
+    return validation.waits_for(row) if row is not None else ''
+
+
 def name_mapping(entry):
     """The sentence the CVE page says when an accepted AI name mapping (``cveFeed.alias_author``) reads a scanned name as one of the CVE's products,
     '' when none does (one query)."""
     from cveFeed.alias_author import product_hash
     from cveFeed.models import ProductAlias
-    hashes = {product_hash(item.get('vendor'), item.get('product')) for item in (entry.affected or []) if isinstance(item, dict) and item.get('product')}
+    hashes = {product_hash(item.get('vendor'), item.get('product')) for item in (entry.affected if isinstance(entry.affected, list) else []) if isinstance(item, dict) and item.get('product')}
     if not hashes:
         return ''
     rows = list(ProductAlias.objects.filter(product_hash__in=sorted(hashes)[:500], status='accepted', enabled=True).values_list('product', 'aliases')[:5])
@@ -237,16 +245,18 @@ def name_mapping(entry):
 def coverage(entry, host_count, unknown=0):
     """What the CVE page says about how this CVE is checked (see above). ``host_count`` is the caller's own matched hosts, ``unknown`` how many
     of them stand on a release or line whose patch level cannot be read from outside."""
-    from cveFeed import templategen
+    from cveFeed import templategen, validation
     from cveFeed.detection import banner_only, draft_decidable
     from cveFeed.models import CVEDetection, GeneratedTemplate
     record = CVEDetection.objects.filter(cve_entry=entry).only('strategy', 'source', 'ai_model').first()
     strategy = (record.strategy if record is not None else None) or {}
     profile = strategy.get('validation') if isinstance(strategy, dict) and isinstance(strategy.get('validation'), dict) else {}
     decidable = str(profile.get('remote_determinable') or '')
-    draft = GeneratedTemplate.objects.filter(cve_entry=entry).order_by('-created_at').only('status', 'validation_reason', 'created_at').first()
-    approved = bool(_approved_check(entry.cve_id)) or (draft is not None and draft.status == GeneratedTemplate.STATUS_VALID)
-    state = ('check' if approved else 'unknown' if record is None or not decidable else 'decidable' if decidable == 'yes' else 'outside_limit')
+    written = list(GeneratedTemplate.objects.filter(cve_entry=entry).order_by('-created_at', '-id').select_related('cve_entry')[:20])  # one query for both answers
+    draft = written[0] if written else None
+    approved = bool(_approved_check(entry.cve_id))  # only what ``resolve_template`` hands out covers the CVE: a check approved earlier can be stopped since
+    waiting = '' if approved else _waiting_check(written)
+    state = ('check' if approved else 'waiting' if waiting else 'unknown' if record is None or not decidable else 'decidable' if decidable == 'yes' else 'outside_limit')
     out = {'state': state, 'decidable': decidable, 'max_state': str(profile.get('max_remote_state') or ''),
            'needs': [str(n)[:240] for n in (profile.get('needs_validation_when') or [])[:4]], 'host_count': host_count, 'patch_unknown': unknown}
     if state == 'outside_limit':
@@ -255,6 +265,8 @@ def coverage(entry, host_count, unknown=0):
                       'update history decides it.')
     elif state == 'check':
         out['why'] = 'An approved check covers this CVE: a match it reproduces is confirmed on the host.'
+    elif state == 'waiting':
+        out['why'] = f'The check written for this CVE is waiting: {waiting}. Until then no check covers this CVE, and a match stays undecided.'
     elif state == 'decidable':
         out['why'] = 'A check from outside can decide a match of this CVE; it runs on the hosts that match.'
     else:
@@ -283,7 +295,8 @@ def coverage(entry, host_count, unknown=0):
     from cveFeed import held_templates
     held = '' if approved else held_templates.for_cve(entry.cve_id)
     if draft is not None:
-        out['drafted'] = {'status': draft.status, 'reason': (draft.validation_reason or '')[:300],
+        stopped = validation.waits_for(draft)
+        out['drafted'] = {'status': 'waiting' if stopped else draft.status, 'reason': (stopped or draft.validation_reason or '')[:300],
                           'at': draft.created_at.isoformat() if draft.created_at else None}
         if not approved and draft.status == GeneratedTemplate.STATUS_INVALID and draft.validation_reason == templategen.FIXTURE_UNKNOWN_REASON:
             out['drafted']['reason'] += '; it is asked again only when the CVE data, its references or its detection record change'

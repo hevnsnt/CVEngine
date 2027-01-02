@@ -987,9 +987,12 @@ def decide_new_cves():
 
 @app.task(name='read_for_decisions', bind=False, queue='cve_feed_queue', time_limit=900, soft_time_limit=840)
 def read_for_decisions(subdomain_ids):
-    """Read the version of these hosts for the decisions that wait for it, on a Sentinel (``cveFeed.cve_decision.read_hosts``)."""
+    """Read the version of these hosts for the decisions that wait for it, on a Sentinel (``cveFeed.cve_decision.read_hosts``), then ask for the next ones."""
     from cveFeed import cve_decision
-    return cve_decision.read_hosts(subdomain_ids or [])
+    out = cve_decision.read_hosts(subdomain_ids or [])
+    if 'no_scanner' not in out and 'paused' not in out:  # else the five-minute run tries again
+        out['sent'] = cve_decision.send_reads()
+    return out
 
 
 @app.task(name='sync_upstream_templates', bind=False, queue='cve_feed_queue')
@@ -1140,9 +1143,9 @@ def recover_cve_feed_window(max_runs=FEED_RECOVERY_RUNS, sleep=None):
 @app.task(name='reread_stale_fingerprints', bind=False, queue='cve_feed_queue', time_limit=900, soft_time_limit=840)
 def reread_stale_fingerprints(subdomain_ids):
     """Read again the version of hosts whose new KEV match was held on a fingerprint older than a day, and correlate them again
-    (cveFeed.kev_freshness)."""
+    (cveFeed.kev_freshness). A host that was read in the last day, for a decision or for another CVE, is not asked again."""
     from cveFeed import kev_freshness
-    return {'read': kev_freshness.reread(subdomain_ids or [])}
+    return {'read': kev_freshness.reread(kev_freshness.not_read_today(subdomain_ids or []))}
 
 
 @app.task(name="correlate_host_inventory", bind=False, queue="cve_feed_queue")

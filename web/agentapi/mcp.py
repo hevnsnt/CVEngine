@@ -514,7 +514,7 @@ TOOLS = [
      _schema({'project': SLUG, 'cve_id': {'type': 'string'}}, ['project', 'cve_id']), lambda c, a: svc.get_cve_path(c, a.get('project'), a.get('cve_id', '')), False),
     ('get_cve_decision', 'What cvENGINE decided about one CVE in a project when it arrived or joined a known exploited list: outcome, summary, missing_fact, hosts, reads, '
      'history and steps a to f with their evidence (known already, missing fact and its read, installed check, newer upstream template, check the AI can write, what to '
-     'run on the host). outcome: not_present, not_affected, affected (by version, which is no proof), read_queued, installed_check, upstream_check, check_writing, '
+     'run on the host). outcome: not_present, no_product (the CVE names none yet), partly_read (not every host was looked at), not_affected, affected (by version, which is no proof), read_queued, installed_check, upstream_check, check_writing, '
      'waits_for_setting, host_only, or open. recorded false: worked out now for a CVE that arrived before decisions were kept.',
      _schema({'project': SLUG, 'cve_id': {'type': 'string'}}, ['project', 'cve_id']), lambda c, a: svc.get_cve_decision(c, a.get('project'), a.get('cve_id', '')), False),
     ('list_cve_decisions', 'The decisions on new and newly exploited CVEs of a project, known exploited first. outcome: one outcome or open; kev and present: 1 for known exploited '
@@ -530,7 +530,8 @@ TOOLS = [
      _schema({'cve_id': {'type': 'string'}, 'guidance': {'type': 'string'}, 'strategy': {'type': 'object'}}, ['cve_id']),
      lambda c, a: svc.update_cve_detection(c, a.get('cve_id', ''), guidance=a.get('guidance'), strategy=a.get('strategy')), True),
     ('list_generated_templates', 'The scan templates the AI wrote for CVEs no installed template covers, newest first, with their AI and person revisions. '
-     'Each row: id, cve_id, template_id, status (draft: being validated, valid: may run on hosts, invalid: rejected or retired, expired), '
+     'Each row: id, cve_id, template_id, status (draft: being validated, valid: passed every gate, invalid: rejected or retired, expired), may_run (true only for a '
+     'valid one that nothing stops now; false means it covers no CVE, and waits_for says why and who can allow it), '
      'validation_stage and validation_reason, created_at, validated_at, ai_model, author (ai or revision), evidence (version: a hit only reads the '
      'version string again; behavior: it may show the flaw), matches (counts of the CVE matches it recorded on hosts of YOUR projects by '
      'template_result: vulnerable, version_only, no_match, error), supersedes and superseded_by. Filters: cve_id, status, evidence (version or behaviour).',

@@ -23,7 +23,7 @@ import re
 import yaml
 from django.utils import timezone
 
-from cveFeed import check_allowlist
+from cveFeed import check_allowlist, request_rule
 from cveFeed.safeyaml import load_template
 from cvengine import ai_prompts
 from cvengine.ai_providers import UNTRUSTED_NOTICE, clean_text
@@ -64,6 +64,11 @@ def sentinel_rules():
             rules.MAX_HEADERS, ", ".join(sorted(rules.MATCHER_TYPES)), ", ".join(sorted(rules.EXTRACTOR_TYPES))))
 
 
+# ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
+ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: at most {request_rule.MAX_PATH} characters of letters, digits and . _ ~ - /, with no query, encoding, .. or placeholder "
+            "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path names an action, secret or stored data "
+            "(reset, setup, cron, export, env); no settings, log or key file (.yml, .log). ")
+
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "
     "no prose. Rules: id must be the lowercase CVE id (e.g. cve-2024-1234); include "
@@ -73,8 +78,8 @@ SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "version or a safe response marker with matchers (never exploit, never write or "
     "delete data, no code/javascript/headless/file protocols, no interactsh). Requests may "
     "target only the scanned host: http paths must be {{BaseURL}} or {{BaseURL}}/path; network checks may only read banners without sending inputs. Network hosts "
-    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects key; host-redirects needs max-redirects 1-3; "
-    "no port or read key in network blocks. "
+    "must be {{Hostname}} or {{Host}}; no other URL or host. No redirects, host-redirects or max-redirects key; "
+    "no port or read key in network blocks. " + ONE_PAGE +
     "More facts may follow the CVE: DETECTION_RECORD, ADVISORY_TEXTS (vendor, finders, the fixing change, an upstream check that may not run here as it is) and "
     "PRODUCT_ANSWERS. Choose a request whose answer an affected release gives and a fixed one does not, and match the part that differs: what the fix "
     "removed or added, or a version the product states, compared with the fixed release. From an upstream check keep only what these rules allow. If no "
@@ -250,7 +255,7 @@ def destination_check(doc, allow_root_url=False, allow_host_redirects=False):
             for key in ("host", "address"):
                 values = block.get(key) or []
                 for h in values if isinstance(values, list) else [values]:
-                    requests_seen += 1
+                    requests_seen += max(1, len(inputs))  # each read of a connection keeps it open, so it counts as a request
                     if not _HOST_OK.match(str(h)):
                         return f"network {key} must be {{{{Hostname}}}} or {{{{Host}}}} (optionally with a port): {str(h)[:60]!r}"
     for block in doc.get("ssl") or []:
@@ -1071,7 +1076,7 @@ def _run_on_scanner(path, hosts, project):
         if problem:
             return _not_tested(hosts, problem)
         from cveFeed import refused_templates
-        if refused_templates.refused(entry.get("sha256")):  # the Sentinels refuse this file for its content: another host is refused the same way
+        if refused_templates.refused(entry.get("sha256"), project):  # its Sentinels refuse this file for its content: another host is refused the same way
             return _not_tested(hosts, "not tested: " + refused_templates.SKIP_REASON)
         outcomes, text = sentinel_dispatch.try_installed_template_test(relative, entry["sha256"], hosts, project)
         if not text:  # a hit cannot be read without the text that ran (a version check is not a confirmation): not tested, it stays due
@@ -1181,7 +1186,7 @@ class TemplateBudgetExceeded(Exception):
     """No AI template is written now: the CVE had an attempt recently, or the daily budget is spent."""
 
 
-GENERATION_DEFAULTS = {'TEMPLATE_GEN_MAX_PER_DAY': 10, 'TEMPLATE_GEN_CVE_DAYS': 7}
+GENERATION_DEFAULTS = {'TEMPLATE_GEN_MAX_PER_DAY': 10, 'TEMPLATE_GEN_CVE_DAYS': 7, 'TEMPLATE_VALIDATION_MAX_PER_DAY': 30}
 
 
 def generation_limit(name):
@@ -1307,6 +1312,16 @@ def _repair_room():
     return _written_since(day) + asked + repairs < generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
 
 
+def _then_plain_read(gate):
+    """The last step of the gate: a text nobody judged sends one plain page and nothing else (``cveFeed.request_rule``)."""
+    def judged(text, cve_id):
+        from cveFeed import request_rule
+        return gate(text, cve_id) or request_rule.problem(text)
+    judged.__doc__ = gate.__doc__
+    return judged
+
+
+@_then_plain_read
 def gate_problem(text, cve_id):
     """Why a draft fails the deterministic gate, or '': the static check, then the allowlist a Sentinel applies to every check it runs
     (``cveFeed.check_allowlist``, the same rules), then the own-target rule the validator applies later (``validation.own_target_problem``: a
@@ -1402,9 +1417,10 @@ def repair_hint(reason):
     """A plain instruction for the one repair request, from the gate's reason: a writer told only \"forbidden key 'redirects'\" tends to answer
     with ``redirects: false``, which the gate refuses the same way."""
     reason = str(reason or "")
+    if request_rule.WAITS in reason:
+        return (ONE_PAGE + "If no such page tells an affected release from a fixed one, reply with one line instead of YAML, NO CHECK: and the reason in one sentence.")
     if "redirects" in reason:
-        return (f"Delete every redirects key. If the page redirects on the same host, a GET or HEAD with path may set host-redirects: true and "
-                f"max-redirects: 1 to {MAX_HOST_REDIRECTS}; another host is never followed.")
+        return "Delete every redirects, host-redirects and max-redirects key, and name the final page: a check follows no redirect."
     found = re.search(r"forbidden key '([^']{1,40})'|not on the allowlist: '([^']{1,40})'", reason)
     if found:
         key = found.group(1) or found.group(2)
@@ -1937,7 +1953,7 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
         for key, why in (('not_remote', not_remote_reason(cve)), ('banner_only', banner_only_reason(cve)), ('undecided', undecided_reason(cve))):
             if why:  # a draft could only be refused at its fixture: the CVE data does not say what an affected host shows from outside
                 return none(why, **{key: True})
-        if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):
+        if outcome['code'] in check_outcome.NONE_COMES:
             return none(outcome['reason'] or outcome['text'])  # no model is asked for a check that nothing may validate, or that cannot exist
         try:
             job = generate_template(cve, project=project, candidate_only=True)

@@ -427,6 +427,19 @@ def template_fingerprint(path):
         return ''
 
 
+def _then_plain_read(approve):
+    """Whatever approved a generated check, and whenever: a text nobody judged sends one plain page and nothing else, or it is not used
+    (``cveFeed.request_rule``). Asked each time the check is chosen or run."""
+    def approved(path, cve_id=None):
+        from cveFeed import request_rule
+        text, why = approve(path, cve_id)
+        why = why or (request_rule.problem(text) if text else '')
+        return ('', why) if why else (text, '')
+    approved.__doc__ = approve.__doc__
+    return approved
+
+
+@_then_plain_read
 def approved_template(path, cve_id=None):
     """Return approved immutable text and an error, applying policy at every execution.
 
@@ -434,7 +447,7 @@ def approved_template(path, cve_id=None):
     (``templategen.INSTALLED_PREFIX``) is judged from the template index (``installed_approval``); its text is not on this server (a Sentinel reads it
     from its own image), so an approved one returns '' with no problem.
     """
-    from cveFeed import templategen
+    from cveFeed import templategen, upstream_templates
     from cveFeed.models import GeneratedTemplate
     relative = templategen.installed_relative(path)
     if relative is not None:
@@ -458,12 +471,23 @@ def approved_template(path, cve_id=None):
     row = rows.select_related('cve_entry').first()
     if row is None or row.yaml != text:
         return '', 'template not validated: not an unchanged valid generated template with a reviewed positive fixture'
-    held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id)
+    held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row)
     if held:
-        return '', f'template not validated: {held}'
+        return '', held if held.startswith('template not validated: ') else f'template not validated: {held}'
     ok, why = templategen.static_check(text, expected_cve_id=row.cve_entry.cve_id)
     problem = '' if ok else f'template not validated: {why}'
     return ('', problem) if problem else (text, '')
+
+
+def waits_for(row):
+    """Why a generated check that passed every gate earlier runs on no host now, or '': the owner's hold, a hold on the upstream file it was made from, or the rule
+    for a text nobody judged, as ``approved_template`` asks them. A row that is not ``valid`` says so itself. Every page, the API and MCP show this
+    beside the word "valid", because a check that waits covers no CVE."""
+    from cveFeed import request_rule, upstream_templates
+    if row.status != row.STATUS_VALID:
+        return ''
+    why = outside_checks.owner_hold(text=row.yaml, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row) or request_rule.problem(row.yaml)
+    return why.removeprefix('template not validated: ')
 
 
 def resolve_template(cve_id):

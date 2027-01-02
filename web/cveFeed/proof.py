@@ -901,6 +901,10 @@ def _flaw_fact(match, row, in_range, template):
         return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
                       {'by': 'owner', 'text': "The owner's decision to run the installed check. Until then, someone on the host checks the installed build against the advisory.",
                        'command': known['on_host']['command'] if known else _on_host(match, light)})
+    if outcome['code'] == check_outcome.STOPPED and not held:
+        return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
+                      {'by': 'host', 'text': 'Until then, someone on the host checks the installed build against the advisory.',
+                       'command': known['on_host']['command'] if known else _on_host(match, light)})
     if held:
         return _state(NEEDS_FACT, f'{in_range} {why[0].upper() + why[1:]}.', [], fact,
                       {'by': 'owner', 'text': 'A read-only check for this CVE, or the owner\'s decision to run the installed one on the built-in scanner.'})
@@ -1043,7 +1047,7 @@ def named_by(cves):
     from cveFeed import correlation
     from startScan.models import Technology
     correlation.load_ai_aliases()
-    cves = list(cves)
+    cves = [correlation.mend_affected(c) for c in cves]
     index, by_id, hits = correlation.build_product_index(cves), {c.id: c for c in cves}, {}
     out = {c.id: (set(), set()) for c in cves}
     if not index:
@@ -1092,7 +1096,7 @@ def survey(cve, project_id, named=None):
     ``named``: the CVE's entry of ``named_by``, when the caller has it."""
     from cveFeed import correlation, host_resolver
     from startScan.models import IpAddress, Port, Subdomain
-    index, by_id = correlation.build_product_index([cve]), {cve.id: cve}
+    index, by_id = correlation.build_product_index([correlation.mend_affected(cve)]), {cve.id: cve}
     out = Survey()
     if not index:
         return out
@@ -1202,7 +1206,9 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
     from cveFeed.models import CVEMatch
     now = now or timezone.now()
     template = validation.resolve_template(cve.cve_id)
-    matches = (CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__')).annotate(proof_facet=facet_expr())
+    matches = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__'))
+    # the two costly rules are asked for the rows a check or a reading wrote on, not inside the statement: there they were worked out for every match of the install
+    matches = (matches.annotate(proof_facet=facet_expr(known=known(matches)))
                .select_related('subdomain__target_domain', 'triage')
                .prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')  # what the host command reads, not once per match
                .order_by('subdomain__name', '-confidence', '-id'))

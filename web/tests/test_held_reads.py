@@ -103,13 +103,20 @@ class ByPathTests(Base):
 
 class WrittenCheckTests(SimpleTestCase):
     """The gate for a check somebody wrote refuses the requests of these templates, however the address is spelled."""
+
+    def setUp(self):
+        patch = mock.patch('cveFeed.request_rule.judged', return_value=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     requests = ('/sys/ui/sys_ui_component/sysUiComponent.do?method=delPreviewFile&directoryPath=../a/', '/wp-json/bookit/v1/commerce/stripe/return?stripe=e30=',
                 '/api/manager/submit?group=1&username=abcdef&password=abcdefghijkl', '/manager/db_mode?value=local', '/plus/flink.php?dopost=save&c=id',
                 '/wp-content/plugins/wp-mobile-detector/resize.php?src=http://192.0.2.1/a.php', '/actuator/heapdump', '/heapdump',
                 '/api/modular-connector/login/abc?origin=mo&type=x', '/OS/startup/restore/restoreAdmin.php', '/create_user/?username=a')
 
     def refused(self, request):
-        """What the gate says to the shipped FortiOS check with ``request`` (YAML inside double quotes) as its address."""
+        """What the gate says to the shipped FortiOS check with ``request`` (YAML inside double quotes) as its address, when its text was judged: a judged text
+        still sends no request of a held template."""
         good, address = outside_checks.templates()['CVE-2024-55591']['yaml'], '/service-worker.js?local_access_token=cvengine'
         self.assertEqual(templategen.gate_problem(good, 'CVE-2024-55591'), '')
         self.assertIn('"{{BaseURL}}' + address + '"', good)

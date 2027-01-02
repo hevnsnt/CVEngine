@@ -452,6 +452,14 @@ class UnidentifiedPortStageTests(RouteFixture, TestCase):
                 mock.patch('cveFeed.probes._sentinel_nmap_probe', self.nmap):
             return probes.run_for_scan(self.scan_obj.id)
 
+    def test_a_port_that_does_not_answer_is_told_from_one_that_hides_its_version(self):
+        for port, silent in ((5353, False), (5354, True)):  # the scanner's report holds 5353, open
+            entry = {'probe': 'nmap-version-all', 'family': 'nmap', 'target': {'ip': '192.0.2.53', 'port': port, 'service': 'domain'}}
+            with mock.patch('cveFeed.probes.recorrelate'), mock.patch('targetApp.target_types.is_scannable_ip', return_value=True), \
+                    mock.patch('cveFeed.probes._sentinel_nmap_probe', self.nmap):
+                probes.run_one(self.project.pk, self.domain.pk, self.sub, entry)
+            self.assertEqual(entry['silent'], silent)
+
     def test_the_port_is_probed_once_the_products_probes_are_fresh_and_bind_is_stored(self):
         first = self.stage()
         self.assertEqual(first['probes'], probes.MAX_PROBES_PER_HOST)  # the per-host cap holds

@@ -1181,10 +1181,18 @@ def network_detection_scanner(project, internal=False, now=None):
 
 
 def runs_reviewed_sets(agent):
-    """Whether ``agent`` declared a contract version that knows the judged template set (``cveFeed.held_templates.REVIEWED_SINCE``)."""
+    """Whether ``agent`` declared a contract version that knows the judged template set (``cveFeed.held_templates.REVIEWED_SINCE``). One that says it runs read-only
+    templates whatever a task names (``READS_ONLY_FEATURE``, a shared scanner) does not count: it would leave most of the set out, and its silence would be read."""
     from cveFeed import held_templates
-    reported = (agent.info or {}).get('contract_version') if isinstance(agent.info, dict) else None
-    return isinstance(reported, int) and not isinstance(reported, bool) and reported >= held_templates.REVIEWED_SINCE
+    info = agent.info if isinstance(agent.info, dict) else {}
+    reported = info.get('contract_version')
+    return isinstance(reported, int) and not isinstance(reported, bool) and reported >= held_templates.REVIEWED_SINCE and not reads_only(agent)
+
+
+def reads_only(agent):
+    """Whether ``agent`` says that it runs only read-only templates, whatever a task names."""
+    info = agent.info if isinstance(agent.info, dict) else {}
+    return READS_ONLY_FEATURE in (info.get('features') or [])
 
 
 def reviewed_task(task):
@@ -1204,12 +1212,21 @@ def reviewed_scanner(project, kind, internal=False, signed_in=False, now=None):
 def reviewed_missing():
     """The names of the active Sentinels that are too old for the judged template set, sorted: they get the read-only templates only."""
     agents = Agent.objects.filter(kind='scanner', status='active', token__revoked=False).only('pk', 'name', 'info', 'capabilities')[:CANDIDATES]
-    return sorted(a.name for a in agents if set(a.capabilities or ()) & set(TEMPLATE_INDEX_KINDS) and not runs_reviewed_sets(a))
+    return sorted(a.name for a in agents if set(a.capabilities or ()) & set(TEMPLATE_INDEX_KINDS) and not runs_reviewed_sets(a) and not reads_only(a))
 
 
+READS_ONLY_FEATURE = 'read_only_templates'  # ``info.features`` entry of a scanner that runs read-only templates only (sentinel_settings.FEATURES)
 REVIEWED = 'too old to be told which nuclei templates to leave out (contract 16)'  # the refusal reason of such a task offered to an older Sentinel
 REVIEWED_NOTE = ('This Sentinel is too old for the full template set (contract 16): it runs only the templates that read, not the ones that were judged to change '
                  'nothing. Update it.')
+READS_ONLY_NOTE = 'This scanner runs read-only templates only, whatever is asked. An update does not change that.'
+
+
+def reviewed_note(agent):
+    """What the pages say of a scanner that is not sent the judged template set, or ''."""
+    return '' if runs_reviewed_sets(agent) else READS_ONLY_NOTE if reads_only(agent) else REVIEWED_NOTE
+
+
 CREDENTIAL_FEATURE = 'credential_filter'  # ``info.features`` entry of a client that leaves checks that send credentials out of a nuclei web run (sentinel_settings.FEATURES)
 CREDENTIAL_KINDS = ('nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'nuclei_validate')  # the kinds that run installed templates against a host
 CREDENTIAL_FILTER = 'too old to leave out checks that send credentials'  # the refusal reason of such a task offered to a Sentinel that does not declare the filter
@@ -1910,7 +1927,7 @@ def kind_report(agent, now=None, eff=None):
         elif kind in safe_tools.FOLLOWS_WITHOUT_BEING_TOLD and not safe_tools.can_be_told(agent.info) and not safe_tools.allowed(safe_tools.NMAP_INDUSTRIAL):
             state, note = 'on', safe_tools.NMAP_NOTE
         else:
-            state, note = 'on', REVIEWED_NOTE if kind in TEMPLATE_INDEX_KINDS and not eff.reviewed_sets else ''
+            state, note = 'on', reviewed_note(eff.agent) if kind in TEMPLATE_INDEX_KINDS else ''
         row['state'], row['note'] = state, note
         out[kind] = row
     return out
@@ -2481,9 +2498,9 @@ def _claim(agent, kinds, now):
                 continue  # (the query already left it out) an older client would ignore the field: left for one that runs the pass
             if reviewed_task(task) and not eff.reviewed_sets:
                 continue  # (the query already left it out)
-            if task.kind == AI_CHECK and not eff.builtin:
+            if task.kind == AI_CHECK:  # the built-in scanner too: the task may be from before an update, by a server that did not know the rule yet
                 from agentapi import ai_checks
-                why = ai_checks.task_problem(task, builtin=False)
+                why = ai_checks.task_problem(task, builtin=eff.builtin)
                 if why:  # changed after it was made, or no longer approved: never run anywhere, and the stage hears it now (agentapi.ai_checks)
                     expire(task, reason=f'cancelled: {why}'[:300])
                     audit.record(agent.token.user, 'sentinel.check.refused', _target(task), org=task.project.org_id, task_id=task.pk, agent_id=agent.pk,

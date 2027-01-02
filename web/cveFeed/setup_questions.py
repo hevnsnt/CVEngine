@@ -78,10 +78,14 @@ def _apply_host_review(user, mode):
 
 def _template_facts():
     from cveFeed import templategen
-    cap = templategen.generation_limit('TEMPLATE_GEN_MAX_PER_DAY')
+    from cveFeed.models import GeneratedTemplate
+    cap, asked = templategen.generation_limit('TEMPLATE_GEN_MAX_PER_DAY'), templategen.generation_limit('TEMPLATE_VALIDATION_MAX_PER_DAY')
+    waiting = GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT).count()
     return [f'AI-written checks: the AI writes a check for a CVE that no installed template covers (at most {cap} a day), and then validates it on its own: two AI calls per draft, '
-            f'more when a try has to be repeated, so up to {cap * 2} calls a day and about {cap * 6} at the most. This is on unless you answer "Off" or switch it off in Settings, and a check that '
-            'passes every gate runs on your hosts with no person approving it. With it off the drafts wait unused, and checks that already passed keep working.']
+            f'more when a try has to be repeated, and never more than {asked} calls a day for it. '
+            + (f'Drafts that already wait: {waiting}. They are tested within the same daily limit. ' if waiting else '') +
+            'This is on unless you answer "Off" or switch it off in Settings, and a check that passes every gate runs on your hosts with no person approving it. '
+            'With it off the drafts wait unused, and checks that already passed keep working.']
 
 
 def _apply_templates(user, mode):

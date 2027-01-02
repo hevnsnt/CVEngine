@@ -46,14 +46,38 @@ class MemoryTests(TestCase):
         self.assertTrue(refused_templates.refused(SHA.upper()))
         self.assertFalse(refused_templates.refused(''))
 
-    def test_one_query_then_the_cache(self):
+    def test_the_refusal_of_one_organizations_sentinel_is_its_own(self):
+        other = Org.objects.create(name='Other', slug='other-org')
+        theirs = Project.objects.create(name='o', slug='o-refused', org=other, insert_date=timezone.now())
+        self.task()
+        self.assertEqual(refused_templates.hashes(), frozenset())  # a server with two organizations: the others still try it
+        self.assertTrue(refused_templates.refused(SHA, self.proj))
+        self.assertTrue(refused_templates.refused(SHA, self.proj.pk))
+        self.assertFalse(refused_templates.refused(SHA, theirs))
+        SentinelTask.objects.create(project=theirs, kind='nuclei_validate', target=target(), status='failed', error=REFUSAL, finished_at=timezone.now())
+        refused_templates.forget()
+        self.assertTrue(refused_templates.refused(SHA))  # two organizations say so
+
+    def test_the_refusal_of_the_builtin_scanner_counts_for_all(self):
+        from django.contrib.auth import get_user_model
+        from agentapi.auth import create_token
+        Org.objects.create(name='Other', slug='other-org')
+        token = create_token(get_user_model().objects.create_user('scanner', password='x'), 'n')[0]
+        agent = Agent.objects.create(name='built-in', kind='scanner', token=token)
+        row = self.task()
+        SentinelTask.objects.filter(pk=row.pk).update(agent=agent)
+        with mock.patch('agentapi.sentinel_broker.builtin_pk', return_value=agent.pk):
+            self.assertTrue(refused_templates.refused(SHA))
+
+    def test_few_queries_then_the_cache(self):
         self.task()
         with CaptureQueriesContext(connection) as first:
             refused_templates.hashes()
         with CaptureQueriesContext(connection) as second:
             for _ in range(20):
                 refused_templates.refused(SHA)
-        self.assertEqual((len(first), len(second)), (1, 0))
+        self.assertLessEqual(len(first), 3)  # the refusals, the built-in scanner, the number of organizations
+        self.assertEqual(len(second), 0)
 
     def test_an_unreadable_table_remembers_nothing(self):
         with mock.patch.object(refused_templates, '_read', side_effect=RuntimeError('down')):

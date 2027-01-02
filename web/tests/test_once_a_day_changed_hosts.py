@@ -126,6 +126,7 @@ class ChangedHostTests(Aged):
                     mock.patch('cveFeed.autofire.HOT_TIERS', ('fire',)):
                 found.filter.return_value.exclude.return_value.exclude.return_value.select_related.return_value = [match]
                 nuclei_scan.run_cve_checks(scan, [sub], cve_runner=runner, **kw)
+        self.start(mock.patch('agentapi.ai_checks.task_problem', return_value=''))  # an approved check: the gate of the hand-out is proved in test_ai_checks_on_sentinels
         self.check('nuclei_validate', run, nuclei_scan.cve_service('CVE-2026-9999'), HOST, weekly=False,
                    responders={'nuclei_validate': lambda task: {'outcome': 'done', 'mode': 'test', 'outcomes': [
                        {'host': h, 'vulnerable': False, 'output': '', 'error': ''} for h in task['target']['targets']]}})

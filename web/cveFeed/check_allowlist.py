@@ -130,6 +130,8 @@ def yaml_problem(text):
     problem = _chars_problem(text)
     if problem:
         return problem
+    if '!include' in text.lower():  # nuclei puts a file of its machine in the place of the comment ``# !include:<path>.yaml`` before any YAML reader sees the text
+        return _fail('it holds an include directive of nuclei (!include), which puts another file in its place')
     events, depth = [], 0
     try:
         for event in yaml.parse(text, Loader=yaml.SafeLoader):

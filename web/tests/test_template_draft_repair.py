@@ -140,11 +140,12 @@ class NormalizeTests(SimpleTestCase):
         on_host = OWN_PORT.replace('    port: 25\n', '').replace('"{{Hostname}}"', '"{{Hostname}}:25"')
         self.assertTrue(templategen.gate_problem(on_host, 'CVE-2026-141382'))
         self.assertIn('Name no port', templategen.repair_hint(own_target_problem(on_host)))
-        self.assertIn('max-redirects: 1 to 3', templategen.repair_hint('static check: host-redirects needs max-redirects, 1 to 3'))
+        self.assertIn('a check follows no redirect', templategen.repair_hint('static check: host-redirects needs max-redirects, 1 to 3'))
 
     def test_the_writer_is_told_each_rule(self):
         prompt = templategen.SYSTEM_PROMPT
-        self.assertIn('No redirects key; host-redirects needs max-redirects 1-3', prompt)
+        self.assertIn('No redirects, host-redirects or max-redirects key', prompt)
+        self.assertIn(templategen.ONE_PAGE, prompt)  # cveFeed.request_rule: a request it refuses is paid for and runs nowhere
         self.assertIn('no port or read key in network blocks', prompt)
 
 

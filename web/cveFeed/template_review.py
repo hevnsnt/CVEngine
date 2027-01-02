@@ -26,7 +26,7 @@ import re
 from django.db import transaction
 from django.utils import timezone
 
-from cveFeed import activity, templatefixture, templategen
+from cveFeed import activity, request_rule, templatefixture, templategen
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +157,10 @@ def report(tmpl, matches):
                   "would_be": (templategen.VERSION_ONLY_RESULT if reading == templategen.VERSION_EVIDENCE else "vulnerable" if stored
                                else None)} for pk in ids]
     findings = []
+    from cveFeed import validation
+    waits_for = validation.waits_for(tmpl)
+    if waits_for:
+        findings.append(f"is waiting and covers no CVE now: {waits_for}")
     if not gate["ok"]:
         findings.append(f"fails the static safety gate: {gate['reason']}")
     if evidence == templategen.VERSION_EVIDENCE:
@@ -383,6 +387,9 @@ def revise(tmpl, text, reason, actor, fixture=None):
         ok, why = templategen.static_check(revised, expected_cve_id=cve.cve_id)
         if not ok:
             raise ReviewRefused(400, f"static gate: {why}")
+        waits = request_rule.problem(revised)
+        if waits:
+            raise ReviewRefused(400, waits)
         if old.yaml and _same_document(old.yaml, revised):
             raise ReviewRefused(400, "the revision is the same template as the one it would supersede")
         given = check_fixture(revised, fixture) if fixture is not None else None

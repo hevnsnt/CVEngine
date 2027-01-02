@@ -238,9 +238,10 @@ class FindingVocabularyTests(Base):
 			vuln, created = save_vulnerability(scan_history=self.scan, target_domain=self.domain, subdomain=sub, name='XSS', severity=2,
 											   tags=['xss'], cve_ids=['CVE-2024-0001'], cwe_ids=['CWE-79'])
 		self.assertEqual(missed, set(winners))
-		for model_name, _c, _m, field, _name in self.CASES:
+		for model_name, _c, _m, field, name in self.CASES:
 			self.assertEqual(list(getattr(vuln, field).values_list('pk', flat=True)), [winners[model_name].pk])
-			self.assertEqual(apps.get_model('startScan', model_name).objects.count(), 1)
+			# by name: a migration stores a tag of its own, which is there unless another test of this process emptied the tables before
+			self.assertEqual(apps.get_model('startScan', model_name).objects.filter(name=name).count(), 1)
 
 	def test_the_merge_keeps_the_oldest_row_and_relinks_the_findings(self):
 		for model_name, constraint, migration, field, name in self.CASES:

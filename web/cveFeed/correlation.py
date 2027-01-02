@@ -882,6 +882,36 @@ def _fuzzy_ids(token, product_index):
 _NO_VENDOR = frozenset({"na", "unknown", "none", "unspecified"})
 
 
+# What a CVE record writes for a product it does not name, without punctuation or case: every spelling found in the 457,158 records of the public CVE List
+# ("n/a" in 144,547 entries, then "multiple", "unspecified", "various", "not a product", "see references") and the same words as other feeds write them.
+_NO_PRODUCT = _NO_VENDOR | frozenset({
+    "null", "nil", "undefined", "tbd", "tba", "todo", "placeholder", "blank", "product", "products", "productname", "other", "others", "misc", "noneavailable", "noneprovided",
+    "notapplicable", "notavailable", "notspecified", "notprovided", "notknown", "notdefined", "notdisclosed", "undisclosed", "notpublic", "notaproduct", "noproduct", "notyetassigned",
+    "unknownproduct", "unspecifiedproduct", "unidentified", "unnamed", "any", "all", "anyproduct", "allproducts", "allversions", "multiple", "various", "several", "multipleproducts",
+    "variousproducts", "severalproducts", "multiplevendors", "variousvendors", "seereferences", "seereferencessection", "seeadvisory", "seedescription"})
+
+
+def product_name(item):
+    """The product an affected entry names, or its package when the product is a placeholder ("n/a", "Unknown", "-"), or '' when it names neither."""
+    for key in ("product", "package"):
+        name = str(item.get(key) or "").strip()
+        bare = re.sub(r"[\W_]+", "", name.lower())  # letters of any script: a name written in Chinese is a name
+        if bare and bare not in _NO_PRODUCT:
+            return name
+    return ""
+
+
+def mend_affected(cve):
+    """Give ``cve`` a list of entries to read when its ``affected`` is anything else (a text, a mapping, a list with a text in it). A sound one is left as it
+    is, because its text is part of what the AI was asked with."""
+    value = cve.affected
+    sound = isinstance(value, list) and all(isinstance(i, dict) and (i.get("ranges") is None or (isinstance(i["ranges"], list) and all(isinstance(r, dict) for r in i["ranges"])))
+                                            for i in value)
+    if not sound:
+        cve.affected = clean_affected(value)
+    return cve
+
+
 def _real_vendor(item):
     """The item's normalized vendor, or '' when it names none (or writes a placeholder such as "n/a" or "[UNKNOWN]")."""
     vendor = _norm(item.get("vendor"), True)
@@ -3125,8 +3155,9 @@ def _load_rows(qs, sleep):
 
 def _cve_tokens(cve):
     tokens = set()
-    for item in (cve.affected or []):
-        tokens |= affected_product_tokens(item)
+    for item in cve.affected if isinstance(cve.affected, list) else ():
+        if isinstance(item, dict):
+            tokens |= affected_product_tokens(item)
     return tokens
 
 

@@ -14,9 +14,10 @@ gate passes:
 
 A failed gate marks the row ``invalid`` with a plain reason, and ``repair_drafts`` has the check written again from that reason, up to
 ``MAX_DRAFTS`` drafts of one CVE. A gate that could not run because of the system (no Sentinel can take
-``nuclei_validate``, AI off) makes the draft wait without using a try; a gate that failed in a way that may pass next time (the AI's answer
-was unreadable, its fixture did not match) is retried up to ``MAX_ATTEMPTS`` times with back-off. A draft still pending after
-``expiry_days()`` days is closed as ``expired``. Nothing here runs a template on a host and nothing here asks a person to do anything.
+``nuclei_validate``) makes the draft wait without using a try; a gate that failed in a way that may pass next time (the AI's answer
+was unreadable, its fixture did not match) is retried up to ``MAX_ATTEMPTS`` times with back-off. A draft still pending
+``expiry_days()`` days after its turn came is closed as ``expired``. While no AI is connected, its budget is spent or the day's questions
+(``TEMPLATE_VALIDATION_MAX_PER_DAY``) are used, drafts wait and do not expire. Nothing here runs a template on a host and nothing here asks a person to do anything.
 """
 import datetime
 import json
@@ -142,13 +143,45 @@ def _wait(tmpl, reason, now=None):
     return 'waiting'
 
 
+def _wait_for_ai(tmpl, reason, now=None):
+    """The AI cannot be asked now: none is connected, its budget is spent, or the day's questions are used. That is no fault of the draft, so no try is used
+    and the expiry window starts again when the AI can be asked."""
+    outcome = _wait(tmpl, reason, now)
+    _save(tmpl, validation_started_at=None)
+    return outcome
+
+
+def asked_today(now=None):
+    """The AI questions asked for the validation of checks in the last 24 hours, whatever became of them."""
+    from cveFeed.models import AIJob
+    return AIJob.objects.filter(kind=KIND, created_at__gte=(now or timezone.now()) - datetime.timedelta(days=1)).count()
+
+
+def _ai_stop(tmpl, now):
+    """Why the AI may not be asked about ``tmpl`` now, or ''. The last questions of a day are kept for known exploited CVEs (``ai_value.room``)."""
+    from cveFeed import ai_budget, ai_jobs, ai_value
+    if not ai_jobs.ai_on():
+        return NO_AI
+    spent, why = ai_budget.blocked()
+    if spent:
+        return f'the AI budget is spent ({why})'
+    limit = templategen.generation_limit('TEMPLATE_VALIDATION_MAX_PER_DAY')
+    if not ai_value.room(ai_value.KEV if tmpl.cve_entry.kev else ai_value.GAP, asked_today(now), limit):
+        return f'the {limit} AI questions a day for checking drafts are used, and known exploited CVEs come first'
+    return ''
+
+
 def expire_stale(now=None):
-    """Drafts still pending after ``expiry_days()`` days are closed as expired, not validated: the queue cannot grow without bound."""
-    from cveFeed.models import GeneratedTemplate
+    """Drafts still pending after ``expiry_days()`` days are closed as expired, not validated: the queue cannot grow without bound. One whose question waits for
+    the AI is not: when nobody takes the question, ``job_expired`` starts the window again."""
+    from cveFeed.models import AIJob, GeneratedTemplate
     now = now or timezone.now()
     cutoff = now - datetime.timedelta(days=expiry_days())
+    asked = set(AIJob.objects.filter(kind=KIND, status__in=AIJob.OPEN).values_list('context__template', flat=True))
     expired = 0
     for tmpl in GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT, validation_started_at__lt=cutoff).select_related('cve_entry'):
+        if tmpl.pk in asked:
+            continue
         last = (tmpl.validation_reason or 'no gate could run').replace('waiting: ', '').replace('trying again later: ', '')
         reason = f'expired, not validated: still pending after {expiry_days()} days ({last})'[:400]
         _save(tmpl, status=GeneratedTemplate.STATUS_EXPIRED, validation_reason=reason, validated_at=now, validation_stage='', validation_next_at=None,
@@ -160,7 +193,11 @@ def expire_stale(now=None):
 
 def promote(tmpl, job, now=None):
     """Every gate passed: write the file, record the fixture evidence, mark the row valid."""
+    from cveFeed import request_rule, upstream_templates
     now = now or timezone.now()
+    waits = request_rule.problem(tmpl.yaml) or upstream_templates.hold(tmpl)  # no answer of an AI replaces the judgment of a text that sends more than a plain page
+    if waits:
+        return reject(tmpl, waits)
     ok, why = templategen.static_check(tmpl.yaml, expected_cve_id=tmpl.cve_entry.cve_id)
     if not ok:
         return reject(tmpl, f'static check: {why}')
@@ -226,10 +263,12 @@ def _sentinel_gate(tmpl, now):
 def _ask(tmpl, phase, now):
     """Queue the AI job of ``phase`` (fixture or critique) for the reviewer container."""
     from cveFeed import ai_jobs, ai_value, check_evidence
-    if not ai_jobs.ai_on():
-        return _wait(tmpl, 'the AI provider is not turned on', now)
+    stop = _ai_stop(tmpl, now)
+    if stop:
+        return _wait_for_ai(tmpl, stop, now)
     cve = templategen.cve_info_for(tmpl.cve_entry)
-    known = check_evidence.parts(tmpl.cve_entry)  # the same facts the check was written from
+    # the same facts the check was written from. An upstream file is no witness for itself: its own text stays out of the question what the hosts answer
+    known = check_evidence.parts(tmpl.cve_entry, upstream=phase != 'fixture' or not tmpl.upstream_path)
     safe = {k: templategen._clean_value(v, 4000 if isinstance(v, str) else 500) for k, v in cve.items()}
     if phase == 'fixture':
         system = _system(FIXTURE_SYSTEM_BODY)
@@ -251,8 +290,12 @@ def _ask(tmpl, phase, now):
 
 def step(tmpl, now=None):
     """Advance one draft by one gate. Returns 'valid', 'invalid', 'asked', 'waiting', 'retry' or 'busy'."""
+    from cveFeed import request_rule, upstream_templates
     from cveFeed.models import AIJob
     now = now or timezone.now()
+    waits = templategen.static_check(tmpl.yaml, expected_cve_id=tmpl.cve_entry.cve_id)[0] and (request_rule.problem(tmpl.yaml) or upstream_templates.hold(tmpl))
+    if waits:  # before a Sentinel or the AI is asked anything about it, at whatever gate the draft stands
+        return reject(tmpl, waits)
     stage = tmpl.validation_stage
     if stage.startswith('waiting:'):
         if AIJob.objects.filter(kind=KIND, dedupe__startswith=f'tmplval:{tmpl.pk}:', status__in=AIJob.OPEN).exists():
@@ -269,7 +312,7 @@ def step(tmpl, now=None):
         if stage == 'critique' and not (tmpl.fixture and tmpl.fixture.get('vulnerable') and tmpl.fixture.get('not_affected')):
             _save(tmpl, validation_stage='fixture')
             stage = 'fixture'
-        if stage == 'fixture' and not _has_facts(tmpl.cve_entry):
+        if stage == 'fixture' and not _has_facts(tmpl, now):
             return _wait(tmpl, 'what is published of the CVE is read first', now)
         return _ask(tmpl, stage, now)
     return _retry(tmpl, f'unknown stage {stage!r}', now)
@@ -277,8 +320,9 @@ def step(tmpl, now=None):
 
 MAX_DRAFTS = 3  # the first draft of a CVE and two more written from the exact reason the one before failed
 REPAIR_DAYS = 30
-NOT_REPAIRABLE = ('a different check with the same id', 'the AI provider call failed', 'the AI declined')
+NOT_REPAIRABLE = ('a different check with the same id', 'the AI provider call failed', 'the AI declined', 'upstream withdrew this template')
 NO_SENTINEL = 'no Sentinel can run template checks'  # a draft that expired for this alone was never judged
+NO_AI = 'the AI provider is not turned on'  # so was one an earlier version let expire for this
 SWITCHED_OFF = 'waiting: automatic validation of AI-written checks is off; an administrator turns it on in Settings, AI model'
 
 
@@ -293,7 +337,8 @@ def _repairable(now):
     from cveFeed.models import CVEEntry
     newest = CVEEntry.objects.filter(mine).annotate(newest=Max('generated_templates__id'), drafts=Count('generated_templates')) \
         .filter(drafts__lt=MAX_DRAFTS).values('newest')
-    rows = G.objects.filter(pk__in=newest).filter(Q(status=G.STATUS_INVALID) | Q(status=G.STATUS_EXPIRED, validation_reason__contains=NO_SENTINEL)) \
+    never = Q(status=G.STATUS_EXPIRED) & (Q(validation_reason__contains=NO_SENTINEL) | Q(validation_reason__contains=NO_AI))
+    rows = G.objects.filter(pk__in=newest).filter(Q(status=G.STATUS_INVALID) | never) \
         .exclude(yaml='').select_related('cve_entry__detection', 'cve_entry__evidence') \
         .order_by('-cve_entry__kev', '-cve_entry__exploit_db', '-cve_entry__cvss', '-id')
     for row in rows[:200]:
@@ -313,12 +358,16 @@ def _wants_facts(row):
     return pack is None or not pack.digest or bool(templategen.fixture_hold_reason(row.cve_entry))
 
 
-def _has_facts(cve):
-    """Whether what is published of the CVE was looked for, now when there is room: a draft from before it was collected would only fail for want of it."""
+def _has_facts(tmpl, now):
+    """Whether what is published of the CVE was looked for, now when there is room: a draft from before it was collected would only fail for want of it. Pages
+    that cannot be read for a day (a server without internet access) stop holding the draft back."""
     from cveFeed import check_evidence, upstream_templates
+    cve = tmpl.cve_entry
     if check_evidence.stored(cve) is not None or not upstream_templates.enabled():
         return True
-    return _room_to_read() and check_evidence.gather(cve) is not None
+    if _room_to_read() and check_evidence.gather(cve) is not None:
+        return True
+    return bool(tmpl.validation_started_at and tmpl.validation_started_at < now - datetime.timedelta(days=1))
 
 
 def _room_to_read():
@@ -332,7 +381,7 @@ def repair_drafts(now=None, limit=2):
     since) goes back to the start of validation as it is, which costs nothing. Any other is written again by the AI from the exact reason it
     failed, within the day's template budget. Returns ``{'returned', 'asked'}``."""
     from agentapi import sentinel_dispatch
-    from cveFeed import ai_jobs, ai_value, check_evidence, validation
+    from cveFeed import ai_jobs, ai_value, check_evidence, upstream_templates, validation
     from cveFeed.models import AIJob
     from cvengine.resources import ScannerUnavailable
     now = now or timezone.now()
@@ -342,10 +391,12 @@ def repair_drafts(now=None, limit=2):
             break
         cve = row.cve_entry
         reason = row.validation_reason or row.validation_output or 'the check was refused'
-        if templategen.skip_draft_reason(cve) or validation.resolve_template(cve.cve_id)[0]:
+        if templategen.skip_draft_reason(cve) or validation.resolve_template(cve.cve_id)[0] or upstream_templates.hold(row):
             continue
         text, _notes = templategen.normalize_draft(row.yaml)
         unjudged = row.status == row.STATUS_EXPIRED
+        if unjudged and not ai_jobs.ai_on():
+            continue  # still nothing that could judge it
         if (unjudged or reason.startswith(('static check', 'template not validated'))) and not templategen.gate_problem(text, cve.cve_id):
             why = 'the safety gate accepts it now'
             if unjudged:
@@ -353,7 +404,7 @@ def repair_drafts(now=None, limit=2):
                     sentinel_dispatch.nuclei_validate_ready(None, cve=cve)
                 except ScannerUnavailable:
                     continue  # still nothing that could judge it
-                why = 'a Sentinel can test it now'
+                why = 'a Sentinel and the AI can test it now'
             _save(row, yaml=text, template_id=str((templategen.load_template(text) or {}).get('id', '')), status=row.STATUS_DRAFT, validation_stage='',
                   validation_attempts=0, validation_started_at=now, validation_next_at=None, validated_at=None,
                   validation_reason=f'back in validation: {why}')
@@ -380,24 +431,31 @@ def repair_drafts(now=None, limit=2):
 
 
 def run_pending(now=None, limit=BATCH):
-    """The five-minute task: stamp new drafts, expire stale ones, advance the due ones. Calls no AI itself (it queues jobs for the reviewer
-    container) and runs no template."""
+    """The five-minute task: expire stale drafts and advance the due ones, known exploited CVEs first. Calls no AI itself (it queues jobs for the reviewer
+    container) and runs no template. The expiry window of a draft starts when its turn comes, so one that waits in line, or for the AI, does not expire."""
     from django.core.cache import cache
+    from django.db.models import F
 
     from cveFeed.models import GeneratedTemplate
     now = now or timezone.now()
     out = {'stamped': 0, 'expired': 0, 'valid': 0, 'invalid': 0, 'asked': 0, 'waiting': 0, 'retry': 0, 'busy': 0}
+    drafts = GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT)
     if not enabled():  # nothing is validated, asked or expired; each waiting draft says why, so none sits there without a reason
-        GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT).exclude(validation_reason=SWITCHED_OFF).update(validation_reason=SWITCHED_OFF)
+        drafts.exclude(validation_reason=SWITCHED_OFF).update(validation_reason=SWITCHED_OFF)
         return {**out, 'skipped': 'automatic validation of AI-written checks is off until an administrator turns it on'}
     if not cache.add(LOCK, 1, timeout=600):
         return {**out, 'skipped': 'another run is in progress'}
     try:
-        out['stamped'] = GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT, validation_started_at__isnull=True).update(validation_started_at=now)
+        drafts.filter(validation_reason=SWITCHED_OFF).update(validation_started_at=None, validation_reason='')  # the time it was off does not count
         out['expired'] = expire_stale(now)
-        due = GeneratedTemplate.objects.filter(status=GeneratedTemplate.STATUS_DRAFT).exclude(validation_next_at__gt=now) \
-            .select_related('cve_entry__detection', 'cve_entry__evidence').order_by('validation_started_at', 'id')[:limit]
+        due = drafts.exclude(validation_next_at__gt=now).select_related('cve_entry__detection', 'cve_entry__evidence') \
+            .order_by('-cve_entry__kev', F('validation_started_at').asc(nulls_last=True), F('cve_entry__cvss').desc(nulls_last=True), 'id')[:limit * 10]
         for tmpl in due:
+            if sum(out[k] for k in ('valid', 'invalid', 'asked', 'waiting', 'retry')) >= limit:
+                break  # one whose question is out ('busy') takes no place, so the known exploited ones never block the rest
+            if tmpl.validation_started_at is None:
+                _save(tmpl, validation_started_at=now)
+                out['stamped'] += 1
             try:
                 outcome = step(tmpl, now)
             except Exception:  # noqa: BLE001 - one broken draft never stops the others
@@ -499,13 +557,38 @@ def job_failure(job, category, detail):
 
 
 def job_expired(job):
-    job_failure(job, 'expired', {})
+    """The question was never handed out (the AI was away, or its budget was spent): no try of the draft."""
+    tmpl = _template(job)
+    if tmpl is None:
+        return
+    phase = (job.context or {}).get('phase')
+    _save(tmpl, validation_stage=phase if phase in ('fixture', 'critique') else '')
+    _wait_for_ai(tmpl, 'the AI did not get to the question in time')
 
 
 # ----------------------------------------------------------------------------- what the owner sees and what the reviewer reports
 
+def waiting_count(limit=1000):
+    """How many of the checks that passed every gate run on no host now (``validation.waits_for``). Each text is read for it, so the count is kept for ten minutes."""
+    from django.core.cache import cache
+    from django.db.models import Count, Max
+
+    from cveFeed import validation
+    from cveFeed.models import GeneratedTemplate as G
+    valid = G.objects.filter(status=G.STATUS_VALID)
+    have = valid.aggregate(n=Count('id'), newest=Max('id'))
+    if not have['n']:
+        return 0
+    key = f"cvengine:checks-waiting:{have['n']}:{have['newest']}"
+    found = cache.get(key)
+    if found is None:
+        found = sum(bool(validation.waits_for(row)) for row in valid.select_related('cve_entry').order_by('-id')[:limit])
+        cache.set(key, found, 600)
+    return found
+
+
 def summary(now=None):
-    """Counts and the plain reasons of rejections, for the AI usage page and the headline: {valid, pending, rejected, expired, reasons}."""
+    """Counts and the plain reasons of rejections, for the AI usage page and the headline: {valid, waiting (of the valid), pending, rejected, expired, reasons}."""
     from django.db.models import Count
 
     from cveFeed.models import GeneratedTemplate as G
@@ -519,7 +602,7 @@ def summary(now=None):
         reason = re.sub(r'\s*\(tried \d+ times\)$', '', reason)[:160]
         reasons[reason] = reasons.get(reason, 0) + 1
     top = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
-    return {'valid': counts.get(G.STATUS_VALID, 0), 'pending': counts.get(G.STATUS_DRAFT, 0), 'rejected': counts.get(G.STATUS_INVALID, 0),
+    return {'valid': counts.get(G.STATUS_VALID, 0), 'waiting': waiting_count(), 'pending': counts.get(G.STATUS_DRAFT, 0), 'rejected': counts.get(G.STATUS_INVALID, 0),
             'expired': counts.get(G.STATUS_EXPIRED, 0), 'reasons': [{'reason': r, 'count': n} for r, n in top]}
 
 
@@ -532,7 +615,8 @@ def problem(now=None):
     now = now or timezone.now()
     if not enabled():  # off: the drafts wait for a person to switch it on, which is not a fault
         return None
-    old = G.objects.filter(status=G.STATUS_DRAFT).filter(validation_started_at__lte=now - STUCK_AFTER).count()
+    long_ago = Q(validation_started_at__lte=now - STUCK_AFTER)
+    old = G.objects.filter(status=G.STATUS_DRAFT).filter(long_ago).count()
     if old:
         from agentapi import sentinel_dispatch
         from cvengine.resources import ScannerUnavailable
@@ -554,11 +638,13 @@ def problem(now=None):
             else:
                 fix = ' Fix: bring a Sentinel online (see the Sentinels page).'
             return {'code': 'no_sentinel', 'title': 'AI-written checks cannot be tested yet', 'detail': lead + tail + fix, 'facts': facts}
-        if not ai_jobs.ai_on():
+    if not ai_jobs.ai_on():
+        idle = G.objects.filter(status=G.STATUS_DRAFT).filter(long_ago | Q(created_at__lte=now - STUCK_AFTER)).count()  # their window does not run while there is no AI to ask
+        if idle:
             return {'code': 'ai_off', 'title': 'AI-written checks cannot be tested yet',
-                    'detail': f'{old} AI-written check(s) are waiting because the AI provider is not turned on, and the second-pass review needs it. '
+                    'detail': f'{idle} AI-written check(s) are waiting because {NO_AI}, and the second-pass review needs it. '
                               'Fix: turn the AI provider on in Settings, AI.',
-                    'facts': {'pending': old}}
+                    'facts': {'pending': idle}}
     week = now - datetime.timedelta(days=7)
     bad = G.objects.filter(status__in=(G.STATUS_INVALID, G.STATUS_EXPIRED)).filter(
         Q(validated_at__gte=week) | Q(validated_at__isnull=True, created_at__gte=week)).count()

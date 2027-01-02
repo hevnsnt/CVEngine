@@ -63,7 +63,34 @@ class RoadTests(Base):
             draft.refresh_from_db()
         return draft
 
-    def test_every_case_ends_as_recorded_and_eight_of_twenty_get_a_check(self):
+    def test_two_of_twenty_get_a_check_as_shipped_and_six_do_not_run(self):
+        """What the rule for a text nobody judged leaves of the eight. It is not loosened to raise this number (``cveFeed.request_rule``)."""
+        passed, waits = [], {}
+        for case in (c for c in CASES if c['expect'] == 'valid'):
+            text = case['answers'].get('template') or upstream_templates.draft_text(upstream_text(case).decode())
+            problem = templategen.gate_problem(text, case['cve'])
+            if not problem:
+                passed.append(case['cve'])
+                continue
+            self.assertIn('cvENGINE maintainers', problem)
+            waits[case['cve']] = problem.removeprefix('template not validated: ').split(', so ')[0]
+        self.assertEqual(passed, ['CVE-2026-136858', 'CVE-2024-37152'])
+        self.assertEqual(waits, {'CVE-2026-136716': 'it follows a redirect', 'CVE-2026-72529': 'it follows a redirect', 'CVE-2026-72530': 'it follows a redirect',
+                                 'CVE-2026-154269': 'a word of its path names an action or stored data (install)',
+                                 'CVE-2026-86934': 'it sends a header of its own (X-FMI-PE-ExtendedPrivilege)',  # the header is the bypass itself
+                                 'CVE-2026-140097': 'its path is not a fixed one of plain letters, digits, dots and dashes'})
+
+    def test_the_road_ends_where_the_rule_stops_it(self):
+        case = next(c for c in CASES if c['cve'] == 'CVE-2026-154269')
+        draft = self.write(case, self.entry(case))
+        self.run_validator()
+        draft.refresh_from_db()
+        self.assertEqual(draft.status, 'invalid')
+        self.assertIn('cvENGINE maintainers', draft.validation_reason)
+        self.assertFalse(AIJob.objects.filter(kind='template_validation').exists())  # no question is paid for
+
+    @mock.patch('cveFeed.request_rule.judged')
+    def test_every_case_ends_as_recorded_and_eight_of_twenty_get_a_check_once_their_texts_are_judged(self, _judged):
         ends = Counter()
         for case in CASES:
             with self.subTest(cve=case['cve']):
@@ -97,7 +124,10 @@ class RoadTests(Base):
                 row, draft = self.upstream(case, self.entry(case))
                 self.assertEqual((row.verdict, draft), (UpstreamTemplate.REFUSED, None))
                 self.assertTrue(row.reason)
-                self.assertEqual(CVEEvidence.objects.get(cve_entry__cve_id=case['cve']).sources[0]['source'], 'upstream check')
+                unsigned = b'# digest-v2: ' not in upstream_text(case)  # only the key upstream retired signed it: nobody vouches for the text
+                self.assertEqual(unsigned, case['cve'] == 'CVE-2026-125615')
+                sources = [s['source'] for s in CVEEvidence.objects.get(cve_entry__cve_id=case['cve']).sources]
+                self.assertEqual('upstream check' in sources, not unsigned)
 
 
 class NewFactTests(Base):
@@ -121,12 +151,12 @@ class NewFactTests(Base):
         self.assertEqual(self.repair(ScannerUnavailable('nuclei_validate', 'none')), {'returned': 0, 'asked': 0})
         self.assertEqual(self.repair(), {'returned': 1, 'asked': 0})
         row.refresh_from_db()
-        self.assertEqual((row.status, row.validation_reason), ('draft', 'back in validation: a Sentinel can test it now'))
+        self.assertEqual((row.status, row.validation_reason), ('draft', 'back in validation: a Sentinel and the AI can test it now'))
         self.assertFalse(AIJob.objects.exists())
 
     def test_a_draft_that_expired_for_another_reason_stays_closed(self):
         self.draft()
-        GeneratedTemplate.objects.update(status='expired', validation_reason='expired, not validated: still pending after 7 days (the AI provider is not turned on)')
+        GeneratedTemplate.objects.update(status='expired', validation_reason='expired, not validated: still pending after 7 days (trying again later: the AI answer could not be read)')
         self.assertEqual(self.repair(), {'returned': 0, 'asked': 0})
 
     def test_a_check_without_facts_is_written_again_only_when_something_new_is_published(self):

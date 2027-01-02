@@ -334,8 +334,10 @@ class RedirectRuleTests(SimpleTestCase):
         text = DRAFT.replace('method: GET', f'method: {method}').replace('    matchers-condition', ''.join(f'    {line}\n' for line in lines) + '    matchers-condition')
         return templategen.gate_problem(text, 'CVE-2099-1234')
 
-    def test_a_bounded_redirect_on_the_same_host_is_a_read(self):
-        self.assertEqual(self.check('host-redirects: true', 'max-redirects: 2'), '')
+    def test_a_bounded_redirect_on_the_same_host_runs_only_once_its_text_was_judged(self):
+        self.assertIn('follows a redirect', self.check('host-redirects: true', 'max-redirects: 2'))
+        with mock.patch('cveFeed.request_rule.judged', return_value=True):
+            self.assertEqual(self.check('host-redirects: true', 'max-redirects: 2'), '')
         self.assertEqual(self.check('redirects: false'), '')
 
     def test_another_host_no_bound_a_long_chain_and_a_write_stay_refused(self):
