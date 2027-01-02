@@ -33,10 +33,13 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import cmp_to_key
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 
 from django.conf import settings
 from django.utils import timezone
+
+from cveFeed import fix_lists
 
 logger = logging.getLogger(__name__)
 
@@ -707,6 +710,12 @@ def _wildcard_base(value):
     return (found.group(1) or found.group(2)) if found else None
 
 
+def _upper(value):
+    """``_bound`` of an upper bound. A list of several releases ("9.1.0.9 and 9.0.2.16") is not one bound: read as its first it would clear every release
+    after that one (``_upper_split`` reads the lists that name fixes)."""
+    return (None, False) if fix_lists.is_list(value) else _bound(value)
+
+
 def _next_branch(base):
     """"2.3" -> "2.4": the first version after every release of branch ``base``."""
     parts = base.split(".")
@@ -811,6 +820,7 @@ def _default_affected_ranges(entry, kind):
 # what a feed writes for a bound it does not state
 _PLACEHOLDERS = frozenset({"unspecified", "unknown", "n/a", "none"})
 _ZERO = ("", "*", "0", "0.0", "0.0.0")
+_JUNOS_FIX = re.compile(r"^(\d+\.\d+)R\d")  # the release line of a Junos fix: 22.3R3-S1 is of 22.3
 _SERVICE_BASE = re.compile(r"^(\d+\.\d+R\d+)-S\d+")  # Junos: 22.3R3-S1 is a service release of the release 22.3R3
 _COMMA_VERSION = re.compile(r"^(\d+),(\d+)$")  # a typo the record of CVE-2023-36845 has: the branch "23,2"
 _RANGE_BOUNDS = ("introduced", "fixed", "lastAffected")
@@ -843,27 +853,38 @@ def _upper_split(start, value, start_readable=True):
 
     * A wildcard that names the branch ``start`` is in ("21.1" below "21.1*", Juniper's way of saying every 21.1 release) is that whole
       branch: from ``start`` to where the next branch begins. Before this it read as "fixed 21.1", an empty range.
-    * A comma list of fixes ("22.3R2-S2, 22.3R3-S1") is read as Juniper writes it: nothing before the oldest fix is safe, and a fix that is a
-      service release (22.3R3-S1) leaves its own release (22.3R3) exposed up to it. Anything older than the oldest fix is the part that is
-      certain; for a list that cannot be read exactly (or a lower bound that cannot) there is no range at all, never an open one."""
+    * A comma list of Junos fixes of one release line ("22.3R2-S2, 22.3R3-S1") is read as Juniper writes it: nothing before the oldest fix is safe,
+      and a fix that is a service release (22.3R3-S1) leaves its own release (22.3R3) exposed up to it.
+    * Any other list ("2026.1.3, 2025.11.7") names the fix of each release line (``fix_lists``): one range per line, and the whole list on the first,
+      so a version on a line the list does not name is never called fixed.
+    For a list that cannot be read exactly (or a lower bound that cannot) there is no range at all, never an open one."""
     text = str(value or "").strip()
+    junos = [_JUNOS_FIX.match(part.strip()) for part in text.split(",") if part.strip()]
+    if fix_lists.is_list(text) and not (all(junos) and len({found.group(1) for found in junos}) == 1):
+        return fix_lists.ranges(start, fix_lists.parse(text)) if start_readable else []
     if "," in text:
-        bounds = [_bound(part.strip()) for part in text.split(",") if part.strip()]
-        if len(bounds) < 2 or not start_readable or not all(bound and exact for bound, exact in bounds) or any(_cmp(b, b) is None for b, _ in bounds):
-            return []
-        fixes = sorted({bound for bound, _exact in bounds}, key=cmp_to_key(lambda x, y: _cmp(x, y)))
-        if start and _cmp(fixes[0], start) != 1:
-            return []
-        out = [{**({"introduced": start} if start else {}), "fixed": fixes[0]}]
-        for later in fixes[1:]:
-            release = _SERVICE_BASE.match(later)
-            if release and _cmp(release.group(1), fixes[0]) == 1 and (not start or _cmp(release.group(1), start) == 1):
-                out.append({"introduced": release.group(1), "fixed": later})
-        return out
+        return _service_releases(start, text, start_readable)
     branch = _wildcard_base(text)
     if branch and start and _in_branch(start, branch):
         return [{"introduced": start, "fixed": _next_branch(branch)}]
     return None
+
+
+def _service_releases(start, text, start_readable=True):
+    """The ranges of a comma list of Junos fixes of one release line (``_upper_split``). Read so, a list of any other vendor loses every fix but the oldest:
+    what ``overlay_fix_lists`` looks for in stored data."""
+    bounds = [_bound(part.strip()) for part in text.split(",") if part.strip()]
+    if len(bounds) < 2 or not start_readable or not all(bound and exact for bound, exact in bounds) or any(_cmp(b, b) is None for b, _ in bounds):
+        return []
+    fixes = sorted({bound for bound, _exact in bounds}, key=cmp_to_key(lambda x, y: _cmp(x, y)))
+    if start and _cmp(fixes[0], start) != 1:
+        return []
+    out = [{**({"introduced": start} if start else {}), "fixed": fixes[0]}]
+    for later in fixes[1:]:
+        release = _SERVICE_BASE.match(later)
+        if release and _cmp(release.group(1), fixes[0]) == 1 and (not start or _cmp(release.group(1), start) == 1):
+            out.append({"introduced": release.group(1), "fixed": later})
+    return out
 
 
 def _join_split_branches(versions):
@@ -922,6 +943,8 @@ def _normalized_range(rng):
         if split is not None:
             rest = {k: v for k, v in clean.items() if k not in ("introduced", "fixed")}
             return [{**rest, **piece} for piece in split]
+    if fix_lists.is_list(clean.get("lastAffected")):
+        return []  # several last affected releases in one bound: the first of them would clear the lines of the others
     if clean != rng and not any(_cmp(clean[k], clean[k]) is not None for k in _RANGE_BOUNDS if clean.get(k)):
         return []
     return [clean]
@@ -1033,6 +1056,12 @@ def _ranges(entry):
         branch = _wildcard_base(version_text)  # "2.3.x": every release of 2.3 (a wildcard is not a version bound)
         start = branch or _bound(version_text)[0]
         start = None if start in ("0", "0.0", "0.0.0") else start
+        fixes = fix_lists.of_changes(v) if kind != "GIT" and (start or version_text in _ZERO or _placeholder(version_text)) else []
+        if fixes and not any(_JUNOS_FIX.match(fix) for fix in fixes):  # (Junos states its service releases in order, as below)
+            listed = fix_lists.ranges(start, fixes)
+            if listed:  # the fix of each release line, written as ``changes``: read in order, the oldest of them ended the range for every line
+                out += [{"type": kind, **piece} for piece in listed]
+                continue
         if v.get("lessThan") and not v.get("changes"):
             split = _upper_split(start, v["lessThan"], bool(start) or version_text in _ZERO or _placeholder(version_text))
             if split is not None:  # a wildcard branch or a comma list of fixes: one range per release train, never an open one
@@ -1041,12 +1070,12 @@ def _ranges(entry):
         upper = {}
         if v.get("lessThan"):
             below = _wildcard_base(v.get("lessThan"))
-            bound, exact = (below, True) if below else _bound(v.get("lessThan"))
+            bound, exact = (below, True) if below else _upper(v.get("lessThan"))
             if bound:
                 upper = {"fixed": bound} if exact else {"lastAffected": bound}
         elif v.get("lessThanOrEqual"):
             through = _wildcard_base(v.get("lessThanOrEqual"))
-            bound, _exact = _bound(v.get("lessThanOrEqual"))
+            bound, _exact = _upper(v.get("lessThanOrEqual"))
             if through:  # "<= 2.3.x" ends after the last 2.3 release
                 upper = {"fixed": _next_branch(through)}
             elif bound:
@@ -1084,7 +1113,7 @@ def _unreadable_upper(v):
     upper = v.get("lessThan") or v.get("lessThanOrEqual")
     if not upper or _open_upper(v) or _wildcard_base(upper):
         return False
-    return not _bound(upper)[0]
+    return not _upper(upper)[0] and not (v.get("lessThan") and fix_lists.parse(upper))
 
 
 def _exact_builds(entry):
@@ -1348,7 +1377,7 @@ def _sound_entry(entry):
         upper = v.get("lessThan") or v.get("lessThanOrEqual")
         if upper:
             start = v.get("version")
-            if not (_wildcard_base(upper) or _readable_version(upper)) or not (_wildcard_base(start) or _readable_version(start, True)):
+            if not (_wildcard_base(upper) or _readable_version(upper) or (v.get("lessThan") and fix_lists.parse(upper))) or not (_wildcard_base(start) or _readable_version(start, True)):
                 return False
         elif not (_text_range(v.get("version")) or _wildcard_base(v.get("version")) or _readable_version(v.get("version"))):
             return False
@@ -1416,6 +1445,74 @@ def overlay_from_record(affected, doc):
             out[i] = {**out[i], **{k: match[k] for k in ("ranges", "builds", "reading") if match.get(k)}}
             overlaid = True
     return out, overlaid
+
+
+def _oldest_fix_only(v):
+    """The range a release before the lists of fixes (``fix_lists``) stored for the CVE 5 ``versions`` entry ``v``, as ``[{introduced?, fixed | lastAffected}]``:
+    the oldest fix of a comma list or of its ``changes``, the first version of a list written with words. [] when ``v`` states no list, or it stored none."""
+    upper = v.get("lessThan") or v.get("lessThanOrEqual")
+    version_text = _version_text(v.get("version"))
+    start = _wildcard_base(version_text) or _bound(version_text)[0]
+    start = None if start in _ZERO else start
+    first = {"introduced": start} if start else {}
+    if fix_lists.of_changes(v):
+        ats = [_bound(c["at"])[0] for c in v["changes"]]
+        return [{**first, "fixed": min(ats, key=cmp_to_key(_cmp))}]
+    if not fix_lists.is_list(upper) or v.get("changes"):
+        return []
+    if "," in str(upper) and v.get("lessThan"):
+        return _service_releases(start, str(upper).strip(), bool(start) or version_text in _ZERO or _placeholder(version_text))
+    bound = _bound(upper)[0]
+    return [{**first, "lastAffected": bound}] if bound else []
+
+
+def overlay_fix_lists(affected, doc):
+    """``(affected, overlaid)``: each vendor's block whose record ``doc`` states a list of fixes (``fix_lists``), with the range that kept only the oldest of
+    them (``_oldest_fix_only``) replaced by the ranges of the whole list, and a block with no range (cve.now drops the list of CVE-2026-63077) given the
+    record's. Any other range stays as it was: one the feed reads wider than the list, an ecosystem's own, one NVD widened (``range_crosscheck.reapply`` puts
+    it back)."""
+    from cveFeed import range_crosscheck
+    from cveFeed.correlation import affected_product_tokens
+    if not isinstance(doc, dict) or (doc.get("cveMetadata") or {}).get("state") != "PUBLISHED":
+        return affected, False
+    containers = doc.get("containers") or {}
+    entries = [e for c in [containers.get("cna") or {}, *(a for a in containers.get("adp") or [] if isinstance(a, dict))] for e in c.get("affected") or []
+               if isinstance(e, dict)]
+    out, overlaid = list(affected or []), False
+    for i, item in enumerate(out):
+        if not isinstance(item, dict) or not item.get("product") or item.get("ecosystem"):
+            continue
+        wanted = affected_product_tokens(item)
+        ranges = range_crosscheck._unwiden(item.get("ranges") or [], item["nvd_ranges"]) if item.get("nvd_ranges") else list(item.get("ranges") or [])
+        changed = False
+        for entry in entries:
+            if not wanted & affected_product_tokens(entry) or not _same_vendor(item, entry):
+                continue
+            entry = _without_product_name(entry)
+            if not item.get("ranges") and not item.get("builds"):
+                new = _ranges(entry)
+                if any(r.get("fixes") for r in new) and not ranges:
+                    ranges, changed = new, True
+                continue
+            for v in entry.get("versions") or []:
+                if not isinstance(v, dict) or v.get("status") != "affected":
+                    continue
+                old = _oldest_fix_only(v)
+                new = _ranges({"versions": [v]}) if old else []
+                at = [next((n for n, r in enumerate(ranges) if isinstance(r, dict) and not r.get("fixes") and _bounds_of(r) == o), None) for o in old]
+                if not old or None in at or [_bounds_of(r) for r in new if not r.get("fixes")] == old:
+                    continue
+                ranges = [piece for n, r in enumerate(ranges) for piece in (new if n == at[0] else [] if n in at else [r])]
+                changed = True
+        if changed:
+            out[i] = {**{k: value for k, value in item.items() if k != "nvd_ranges"}, "ranges": ranges[:100]}
+            overlaid = True
+    return out, overlaid
+
+
+def _bounds_of(rng):
+    """The bounds of a range alone, a start of zero being none."""
+    return {k: rng[k] for k in _RANGE_BOUNDS if rng.get(k) and not (k == "introduced" and rng[k] in _ZERO)}
 
 
 def overlay_exact_versions(cve_id, affected, get=None):
@@ -1705,7 +1802,8 @@ def repair_ranges(limit=200, get=None, workers=8, scan=1000, now=None):
                         new, from_record = keep_published_ranges(affected, published), True
                     if empty:  # a block the feed passed on as bare ``versions`` takes what the record states for it, when that is sound
                         new, bare = overlay_from_record(new, doc)
-                        from_record = from_record or bare
+                        new, listed = overlay_fix_lists(new, doc)  # and one whose list of fixes the feed dropped (TeamCity's "2026.1.3, 2025.11.7")
+                        from_record = from_record or bare or listed
         new, _corrected = range_corrections.apply(row.cve_id, new)  # a sourced correction of a too-narrow bound stays applied
         new = range_crosscheck.reapply(new, row.affected)  # an NVD widening stays while the feed still states the bound it replaced (issue 1161)
         if new != row.affected:
@@ -1810,6 +1908,7 @@ def _reread_walk(lane, candidates, reread, limit=200, get=None, workers=4, mater
             CVEEntry.objects.filter(pk=row.pk).update(affected=new, sources=sources, needs_recorrelation=True, synced_at=timezone.now())
             MatchVerdict.objects.filter(cve_entry_id=row.pk).delete()
             out["updated"] += 1
+            out.setdefault("updated_pks", []).append(row.pk)
     cursor, _ = BackgroundCursor.objects.get_or_create(lane=lane)
     cursor.last_pk = max(cursor.last_pk, rows[-1].pk)
     cursor.save(update_fields=["last_pk", "updated_at"])
@@ -1930,6 +2029,52 @@ def reset_open_ranges():
     BackgroundCursor.objects.filter(lane=OPEN_LANE).delete()
 
 
+# ----------------------------------------------------------------------------- lists of fixes stored as their oldest fix
+
+FIX_LISTS_LANE = "fix-lists"  # the BackgroundCursor lane of ``repair_fix_lists``
+FIX_LISTS_FILE = os.path.join(os.path.dirname(__file__), "data", "fix_list_cves.json")
+_LISTED_IN_WORDS = r"[0-9]\.[0-9][^ ,]*(,| and| or) *((and|or) +)?v?[0-9]+\.[0-9]"  # "before 2026.1.3, 2025.11.7"
+
+
+def fix_list_cves():
+    """``(CVE ids, day)``: the published records of the CVE List whose list of fixes an older release read as its oldest fix, as the whole list stood on that
+    day (``data/fix_list_cves.json``). A stored range does not show that fixes were lost, so the records that lost some are named."""
+    with open(FIX_LISTS_FILE, encoding="utf-8") as handle:
+        data = json.load(handle)
+    return data["cves"], datetime.strptime(data["read_at"], "%Y-%m-%d").replace(tzinfo=dt_timezone.utc)
+
+
+def fix_list_candidates():
+    """The stored entries ``repair_fix_lists`` reads the CVE List record of, from where the last run stopped: the named CVEs, and of those published since the
+    list was made the known exploited ones and the ones whose description names several versions in a row."""
+    from django.db.models import Q
+
+    from cveFeed.models import BackgroundCursor, CVEEntry
+    cursor = BackgroundCursor.objects.filter(lane=FIX_LISTS_LANE).values_list("last_pk", flat=True).first() or 0
+    ids, day = fix_list_cves()
+    later = Q(published_at__gte=day, cve_id__startswith="CVE-") & (Q(kev=True) | Q(original_description__iregex=_LISTED_IN_WORDS))
+    return CVEEntry.objects.filter(Q(cve_id__in=ids) | later, pk__gt=cursor).order_by("pk")
+
+
+def repair_fix_lists(limit=200, get=None, workers=4):
+    """One bounded step of giving the stored CVEs whose list of fixes was read as its oldest fix the whole list (``overlay_fix_lists``, CVE-2026-63077). The same
+    walk as ``backfill_bare_versions``; a changed CVE is marked for re-correlation, and the decisions that called a host "not affected" on it are due at once."""
+    from cveFeed import cve_decision
+    from cveFeed.models import CVEDecision
+    out = _reread_walk(FIX_LISTS_LANE, fix_list_candidates(), lambda row, doc: overlay_fix_lists(normalize_feed_ranges(row.affected), doc)[0],
+                       limit=limit, get=get, workers=workers)
+    changed = out.get("updated_pks") or []
+    if changed:
+        cve_decision.touch(CVEDecision.objects.filter(cve_entry_id__in=changed, not_affected__gt=0).values_list("cve_entry_id", flat=True))
+    return out
+
+
+def reset_fix_lists():
+    """Start the walk of ``repair_fix_lists`` again from the first stored entry."""
+    from cveFeed.models import BackgroundCursor
+    BackgroundCursor.objects.filter(lane=FIX_LISTS_LANE).delete()
+
+
 def retype_distro_ranges(apply=False, chunk=500):
     """Type the stored ranges whose bounds are distribution package builds (``_distro_typed``): "0:8.7p1-38.el9_4.4" was read as the upstream
     release 8.7p1 and put every RHEL 9 OpenSSH 8.7 in range. Reads only the stored data (no request). Returns ``{"cves": n, "ids": [...]}``;
@@ -1957,7 +2102,7 @@ def retype_distro_ranges(apply=False, chunk=500):
 
 
 RECORD_WALKS = (("bare-versions", BARE_LANE, "backfill_bare_versions"), ("exact-builds", BUILDS_LANE, "backfill_exact_builds"),
-                ("open-ranges", OPEN_LANE, "backfill_open_ranges"))
+                ("open-ranges", OPEN_LANE, "backfill_open_ranges"), ("fix-lists", FIX_LISTS_LANE, "repair_fix_lists"))
 WALK_HOLD_TRIES = 3
 
 

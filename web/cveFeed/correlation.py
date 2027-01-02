@@ -24,6 +24,7 @@ from cvengine_scanner import cms, versions
 
 from cveFeed import cms_evidence
 from cveFeed import distro as distro_lib
+from cveFeed import fix_lists
 from cveFeed import js_libraries
 from cveFeed import match_policy
 from cveFeed import outside_checks
@@ -349,9 +350,10 @@ def version_in_range(ver, rng):
     if rng.get("build_bound") and fixed is not None and getattr(ver, "revision", None) is None and _vcmp(ver, fixed) == 0:
         return None  # the update the fix belongs to, read without its build (nmap's "7.0.3"): which build it runs is not known
     if introduced is not None and _vcmp(ver, introduced) < 0:
-        return False
+        return None if fix_lists.unsettled(ver, rng) else False
     if fixed is not None and _vcmp(ver, fixed) >= 0:
-        return False
+        # the first range of a list of fixes ("2026.1.3, 2025.11.7"): past the oldest fix is not past the fix of the version's own line
+        return None if fix_lists.unsettled(ver, rng) else False
     if last is not None:
         # "up to 8.9" and a single listed "1.0.2" mean the whole release: a build with a patch suffix (8.9p1, 1.0.2k) is inside it,
         # unless the bound names a patch level itself
@@ -730,6 +732,8 @@ def clean_affected(value):
         ranges = item.get("ranges")
         if ranges is not None:
             item = {**item, "ranges": [r for r in ranges[:MAX_RANGES_PER_ITEM] if isinstance(r, dict)] if isinstance(ranges, list) else []}
+            if any("fixes" in r and not fix_lists.sound(r["fixes"]) for r in item["ranges"]):  # not the list ``fix_lists`` writes
+                item["ranges"] = [{k: v for k, v in r.items() if k != "fixes" or fix_lists.sound(v)} for r in item["ranges"]]
             if item["ranges"] and _is_netscaler(item):
                 item["ranges"] = [_netscaler_range(r) for r in item["ranges"]]
             if item["ranges"] and is_llamacpp(item):  # build tags read as the build number (``llamacpp_range``)
@@ -1065,7 +1069,7 @@ def _item_hits(item, token, aliases=(), cpe_product=None, cpe_vendor="", led=())
 
 
 def _bounded(rng):
-    return version_in_range((0,), rng) is not None  # a range with at least one usable bound
+    return version_in_range((0,), {k: v for k, v in rng.items() if k != "fixes"} if rng.get("fixes") else rng) is not None  # a range with at least one usable bound
 
 
 class _Unpaired(dict):
@@ -1100,7 +1104,7 @@ def _join(rng, nxt):
     if order < 0 or (order == 0 and two[0] == "fixed"):
         return None  # the fix is older than the start (a branch with no release, "fixed" at its own start), or the last affected is
     key = "fixed" if two[0] == "fixed" else "lastAffected"
-    return {**rng, key: nxt[key]}
+    return {**rng, key: nxt[key], **({"fixes": nxt["fixes"]} if nxt.get("fixes") else {})}
 
 
 def _pair_interleaved(ranges):
@@ -1144,7 +1148,7 @@ def _pair_interleaved(ranges):
     if not ok:
         unsure = set(opens + inside)
         return [_Unpaired(r) if i in unsure else r for i, r in enumerate(ranges)]
-    joined = {o: {**ranges[o], **{k: ranges[c][k] for k in ("fixed", "lastAffected") if ranges[c].get(k)}} for o, c in pairs.items()}
+    joined = {o: {**ranges[o], **{k: ranges[c][k] for k in ("fixed", "lastAffected", "fixes") if ranges[c].get(k)}} for o, c in pairs.items()}
     used = set(pairs.values())
     return [joined.get(i, r) for i, r in enumerate(ranges) if i not in used]
 
@@ -1291,7 +1295,7 @@ def range_verdict(ver, ranges, branch_rule=True, extra=()):
     fixes = branch_fixes(prepared) if branch_rule else {}
     # ``extra``: the fixed bounds of sibling entries for the same product (structured, never free text), read beside this entry's own
     pool = prepared + [r for r in extra or () if isinstance(r, dict)]
-    unknown, basis = False, None
+    unknown, basis, listed = False, None, None
     for rng in prepared:
         named = open_range_fix(rng, pool) if branch_rule else None
         if named is not None and (_line(ver) == _line(named[0]) or _line(ver) not in fixes):
@@ -1309,8 +1313,10 @@ def range_verdict(ver, ranges, branch_rule=True, extra=()):
         if result is True:
             return True, {k: str(v)[:60] for k, v in rng.items() if k in ("introduced", "fixed", "lastAffected")}, False
         unknown = unknown or result is None
-    if unknown and basis is not None:
-        return None, {"open_fix": basis}, False  # needs validation: the advisory's fix on this branch does not settle this version
+        if result is None and listed is None and fix_lists.sound(rng.get("fixes")):
+            listed = {"fixes": [str(f)[:60] for f in rng["fixes"]]}
+    if unknown and (basis or listed) is not None:
+        return None, {"open_fix": basis or listed}, False  # needs validation: the advisory's fixes do not settle this version
     return (None if unknown else False), None, False
 
 
@@ -1392,7 +1398,7 @@ def fix_only_branch_list(ranges):
     if len(ranges) < 2:
         return False
     for rng in ranges:
-        if (rng.get("introduced") or rng.get("lastAffected") or not rng.get("fixed")
+        if (rng.get("introduced") or rng.get("lastAffected") or not rng.get("fixed") or rng.get("fixes")
                 or str(rng.get("type") or "SEMVER").upper() not in ("SEMVER", "ECOSYSTEM") or parse_version(rng.get("fixed"), strict=True) is None):
             return False
     return True

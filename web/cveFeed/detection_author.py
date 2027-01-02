@@ -338,7 +338,9 @@ def user_parts(cve, current=None, guidance=''):
     affected = []
     for item in clean_affected(cve.affected)[:10]:
         part = {k: clean_text(item.get(k), 100, strict=True) for k in ('vendor', 'product', 'package') if item.get(k)}
-        part['ranges'] = [{k: clean_text(v, 64, strict=True) for k, v in r.items() if isinstance(v, (str, int, float))}
+        part['ranges'] = [{**{k: clean_text(v, 64, strict=True) for k, v in r.items() if isinstance(v, (str, int, float))},
+                           # the fix of each release line (fix_lists); a version on a line between them is not known
+                           **({'fixed_release_of_each_line': [clean_text(f, 64, strict=True) for f in r['fixes'][:30]]} if isinstance(r.get('fixes'), list) else {})}
                           for r in prepared_ranges(item.get('ranges'), keep_unusable=True)[:10]]  # as matching reads them, then capped
         affected.append(part)
     refs = [clean_text(r.get('url') if isinstance(r, dict) else r, 200, strict=True) for r in (cve.references or [])[:6]]

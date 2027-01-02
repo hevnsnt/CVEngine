@@ -136,7 +136,8 @@ def _texts(entries):
         for a in affected or []:
             if isinstance(a, dict):
                 product = str(a.get('product') or '').strip().lower()
-                fixed.setdefault(product, set()).update(str(r['fixed']) for r in (a.get('ranges') or []) if isinstance(r, dict) and r.get('fixed'))
+                fixed.setdefault(product, set()).update(str(f) for r in (a.get('ranges') or []) if isinstance(r, dict) and r.get('fixed')
+                                                        for f in (r['fixed'], *(r.get('fixes') or ())))
         plain = summary or (title if title and not _CVE.fullmatch((title or '').strip()) else '')
         cve_text[cve_id.upper()] = {'summary': plain, 'fixed': fixed}
     vuln_text = {pk: {'description': d, 'remediation': r} for pk, d, r in

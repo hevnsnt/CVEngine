@@ -899,6 +899,25 @@ The Sentinels run the templates of one pinned nuclei release, and a template for
 
 Measured on January 1, 2027, against release v10.5.4: upstream had 141 CVE templates more, 21 of them for known exploited CVEs; 134 carry a valid signature, and the gate passes 8, 1 of them for a known exploited CVE (CVE-2026-136858). Most refusals (88) are for `flow`. Nine more files do not run unless the maintainers allow their text in a release: four carry a query or an encoded path, three follow a redirect, and two ask for a page whose name is an action. `manage.py cve_decisions` prints the counts of a server.
 
+### A list of fixed releases
+
+Some vendors name the fixed release of each release line in one field of the CVE List: `lessThan: "2026.1.3, 2025.11.7"` (JetBrains, CVE-2026-63077), or several `changes` of one entry, each "unaffected" from a release on (PAN-OS, Vault, nginx, Erlang). `cveFeed/fix_lists.py` reads both the same way. With the list `2026.1.3, 2025.11.7`:
+
+| The version is | Example | Answer |
+| --- | --- | --- |
+| older than the oldest fix | 2025.11.6, 2024.12 | affected: the vendor says "before" |
+| on the line of a listed fix, below it | 2026.1.2 | affected |
+| on the line of a listed fix, at it or later | 2025.11.8 | not affected |
+| the newest fix or later | 2026.1.3, 2026.2 | not affected |
+| older than the only fix of its own major version, and newer than the lines of an older major version | 2026.0.4 | affected |
+| anything else between two fixes | 2025.12.1 | **not known**: the list does not name its line, and such a line often never got a fix |
+
+The list does not say what a release line is, and vendors differ. The narrowest line the list allows is taken: all numbers of the longest fix but the last, and for a hotfix (11.1.4-h33) the release it patches. A line read too narrow only costs certainty: 18.20.0 is "not known" with `18.19.1, 20.11.1, 21.6.2`. One read too wide would call an affected release fixed.
+
+The order, spaces, "and", "or" or a semicolon between the versions change nothing. A slash is different: it often stands between two things, such as a BIOS and its controller ("1.39 / 1.15"). Only the newest version of such a list counts as the fix, and everything older is affected. When one part is not exactly one version ("2.45.2, revision 8539", "8.2.x, 9.0.0.x"), the list gives no range, and every version is "not known". Juniper's lists of service releases ("22.3R2-S2, 22.3R3-S1") are read as Juniper writes them. A list of last affected releases gives no range either.
+
+A "not known" version is a match that needs validation, and it names the listed fixes. The stored ranges are one per line, with the whole list as `fixes` on the first, so matching, the WordPress matcher, versions read as a range, the fix text and the decisions give the same answer.
+
 ## Detection strategies
 
 Every CVE has one detection record, shared by all organizations, that says how to tell whether a product is affected: **remote

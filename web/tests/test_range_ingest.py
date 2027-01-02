@@ -189,9 +189,9 @@ class JunosTests(TestCase):
         entry = {'product': 'X', 'versions': [{'version': '1.0', 'lessThan': '1.4.2, 1.5.1', 'status': 'affected'},
                                               {'version': 'next of 3', 'lessThan': '4.1, 4.2', 'status': 'affected'}]}
         ranges = intel._ranges(entry)
-        # a list of plain fixes says only that nothing before the oldest is safe: that is the part that is certain
-        self.assertEqual(intro_fixed(ranges), [('1.0', '1.4.2')])
-        self.assertEqual(verdict([{'product': 'Xprod', 'ranges': ranges}], 'Xprod', '1.5.0'), False)
+        # a list of plain fixes names the fix of each line: 1.5.0 is below the fix of its own line (this read "not affected" before, test_fix_lists)
+        self.assertEqual(intro_fixed(ranges), [('1.0', '1.4.2'), ('1.5', '1.5.1')])
+        self.assertEqual(verdict([{'product': 'Xprod', 'ranges': ranges}], 'Xprod', '1.5.0'), True)
         self.assertEqual(verdict([{'product': 'Xprod', 'ranges': ranges}], 'Xprod', '1.3.0'), True)
 
 

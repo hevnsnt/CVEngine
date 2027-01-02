@@ -733,7 +733,8 @@ def _dotted_ranges(ranges):
     for rng in ranges or []:
         if not isinstance(rng, dict):
             continue
-        out.append({**rng, **{k: java.dotted(str(rng[k])) for k in ('introduced', 'fixed', 'lastAffected') if rng.get(k) not in (None, '')}})
+        out.append({**rng, **{k: java.dotted(str(rng[k])) for k in ('introduced', 'fixed', 'lastAffected') if rng.get(k) not in (None, '')},
+                    **({'fixes': [java.dotted(str(f)) for f in rng['fixes']]} if isinstance(rng.get('fixes'), list) else {})})
     return out
 
 

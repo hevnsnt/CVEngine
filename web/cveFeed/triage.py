@@ -509,8 +509,11 @@ def _names(*values):
 
 
 def _range(rng, names=()):
-    return {k: _s(rng[k], 80, names) for k in ('introduced', 'fixed', 'lastAffected', 'last_affected', 'version', 'status', 'less_than', 'build')
-            if isinstance(rng, dict) and rng.get(k) not in (None, '')}
+    out = {k: _s(rng[k], 80, names) for k in ('introduced', 'fixed', 'lastAffected', 'last_affected', 'version', 'status', 'less_than', 'build')
+           if isinstance(rng, dict) and rng.get(k) not in (None, '')}
+    if isinstance(rng, dict) and isinstance(rng.get('fixes'), list):  # the fix of each release line; a version on a line between them is not known
+        out['fixed_release_of_each_line'] = _s(', '.join(map(str, rng['fixes'])), 400, names)
+    return out
 
 
 def affected_brief(affected, names=()):

@@ -52,7 +52,8 @@ def match_rows(sub, found, cve_by_id, product_index, scan_history=None):
                 if not names & affected_product_tokens(item):
                     continue
                 result, hit, _no_lower_bound = range_verdict(version, item.get('ranges') or [])  # the same reading of the ranges as main correlation
-                # a needs-validation answer (an open range whose branch the advisory names a fix for) is kept, never dropped (open_fix_verdict)
+                # a needs-validation answer (an open range whose branch the advisory names a fix for, a release line a list of fixes does not name) is
+                # kept, never dropped (open_fix_verdict, fix_lists)
                 open_fix = result is None and isinstance(hit, dict) and bool(hit.get('open_fix'))
                 if result is not True and not open_fix:
                     continue

@@ -465,7 +465,7 @@ class RecordWalkTests(TestCase):
 		self.assertEqual(out['open-ranges']['failed'], 1)
 		from cveFeed.models import BackgroundCursor
 		self.assertEqual(BackgroundCursor.objects.get(lane=intel.OPEN_LANE).last_pk, row.pk - 1)  # asked again next pass
-		self.assertEqual(set(out), {'bare-versions', 'exact-builds', 'open-ranges'})
+		self.assertEqual(set(out), {'bare-versions', 'exact-builds', 'open-ranges', 'fix-lists'})
 
 
 class CatalogImportTests(TestCase):
