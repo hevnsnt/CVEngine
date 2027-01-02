@@ -603,17 +603,17 @@ The rule is asked when a draft is made, before each gate, when a check is chosen
 
 A list of bad words never ends. Before this list, a reviewer wrote 30 pages that act or hand out secrets (`/outlet/3/cycle`, `/service/bounce`, `/cluster/node1/fence`, `/rom-0`), and 27 of them passed, most with names that say what they do. So the rule no longer asks whether a page looks bad. It asks whether the page is known to be read. The list holds:
 
-- the pages that installed Nuclei templates ask for with a plain GET or HEAD, when the template was judged to only read, sends no credential and is not held by this server (925 pages with nuclei-templates v10.5.4);
+- the pages that installed Nuclei templates ask for with a plain GET or HEAD, when the template was judged to only read, sends no credential and is not held by this server (882 pages with nuclei-templates v10.5.4);
 - 22 pages that exist only to be read, such as `/`, `/robots.txt`, `/favicon.ico`, `/.well-known/security.txt`, `/version` and `/readme.txt`;
 - `readme.txt` of any WordPress plugin and `style.css` of any theme. The web server sends these files and runs nothing.
 
-Not on it are the pages that only a template for exposed files or wrong settings asks for, because such a page is likely to hold secrets, and 180 pages that were taken out one by one: they act, hand out passwords, people, logs or other stored data, or nobody could say what they do. The file names each of them with the reason.
+Not on it are the pages that only a template for exposed files or wrong settings asks for, because such a page is likely to hold secrets, and 223 pages that were taken out one by one: they act, hand out passwords, people, logs or other stored data, or nobody could say what they do. The file names each of them with the reason, and 63 pages that stay although they show or do a little more on some product.
 
 A script of the Sentinel's repository makes the list (`scripts/generate_read_pages.py`), and both repositories ship the same file.
 
 **Only the host being checked.** A check may not give a value of its own to a name the scanner fills in from the target (`Host`, `Port` and the others), because a later step would then go to another host or port. That holds for an extractor, a variable, a constant and a payload, in any letter case, and no judgment of a text lifts it.
 
-**What the rule cannot do.** It knows a page by its name, not by what your host does with it. A page that only reads on the product its template was written for can act on another one, and then the check acts on your host. The judgments behind the list come from code and an AI model. An AI agent read the list once, page by page. No person has read it, and no page was tried on a product. A page can also show more than its name says. The other gates, the rate limit and the limit to hosts of your own project bound this. Nothing excludes it. If that matters for your hosts, switch **Validate AI-written checks automatically** off.
+**What the rule cannot do.** It knows a page by its name, not by what your host does with it. A page that only reads on the product its template was written for can act on another one, and then the check acts on your host. The judgments behind the list come from code and an AI model. Two AI agents read the list page by page, one after the other, and the second took out 43 pages the first had kept. No person has read it, and no page was tried on a product. A page can also show more than its name says. The other gates, the rate limit and the limit to hosts of your own project bound this. Nothing excludes it. If that matters for your hosts, switch **Validate AI-written checks automatically** off.
 
 The price is that few checks run. Of 20 recent known exploited CVEs in our offline test, 8 got a check that passes every other gate. This rule lets 1 of them run.
 

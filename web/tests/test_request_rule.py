@@ -20,7 +20,7 @@ PLAIN = [c for c in CASES if c['unjudged']]
 CVE = 'CVE-2026-99999'
 # The sha256 of the five files both repositories ship, in this order. The Sentinel's ``test_request_rule`` holds the same line: change both together.
 SHARED = ('request_rule.py', 'check_allowlist.py', 'data/read_pages.json', 'data/check_judgments.json', 'corpus.json')
-SHARED_SHA256 = '5cce9363b57c907e1ffb855390f0b1208c70520726a7a6907b311abc7b1516cc'
+SHARED_SHA256 = '7205769c914b62ea5c444839b508ec3da5d036243a69ec11c61405d8faf4f30b'
 DATA = pathlib.Path(request_rule.__file__).parent / 'data'
 
 
