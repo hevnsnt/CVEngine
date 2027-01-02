@@ -69,6 +69,30 @@ def _regex_found(pattern, text):
     return value
 
 
+_TAKEN_CHILD = ("import json, re, sys\n"
+          "data = json.load(sys.stdin)\n"
+          "out = []\n"
+          "for found in re.finditer(data['pattern'], data['text'], re.DOTALL):\n"
+          "    out.append([found.group(data['group']) or '', data['text'][found.end(data['group']):][:3]])\n"
+          "    if len(out) == 20:\n"
+          "        break\n"
+          "sys.stdout.write(json.dumps(out))\n")
+
+
+def taken(pattern, text, group):
+    """``[[what the group holds, the three characters after it]]`` of the first matches, from an interpreter that is ended at the limit, as in
+    ``_regex_found``."""
+    import json
+    import subprocess
+    import sys
+    try:
+        done = subprocess.run([sys.executable, '-I', '-c', _TAKEN_CHILD], input=json.dumps({'pattern': pattern, 'text': text, 'group': group}), capture_output=True,
+                              text=True, timeout=REGEX_SECONDS, check=False)
+        return json.loads(done.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
+        raise Unsupported(f'a pattern that could not be read ({type(exc).__name__})') from None
+
+
 def clean_fixture(value):
     """A bounded, well-formed fixture from a model's JSON object, or None when it is not one."""
     if not isinstance(value, dict):

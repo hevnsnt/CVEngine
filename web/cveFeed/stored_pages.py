@@ -21,8 +21,6 @@ import hashlib
 import json
 import logging
 import re
-import subprocess
-import sys
 import time
 from collections import namedtuple
 from datetime import timedelta
@@ -227,27 +225,6 @@ def paths_of(text):
         return set()
 
 
-_CHILD = ("import json, re, sys\n"
-          "data = json.load(sys.stdin)\n"
-          "out = []\n"
-          "for found in re.finditer(data['pattern'], data['text'], re.DOTALL):\n"
-          "    out.append([found.group(data['group']) or '', data['text'][found.end(data['group']):][:3]])\n"
-          "    if len(out) == 20:\n"
-          "        break\n"
-          "sys.stdout.write(json.dumps(out))\n")
-
-
-def _taken(pattern, text, group):
-    """``[[what the group holds, the three characters after it]]`` of the first matches, from an interpreter that is ended at the limit (``templatefixture``)."""
-    from cveFeed.templatefixture import REGEX_SECONDS, Unsupported
-    try:
-        done = subprocess.run([sys.executable, '-I', '-c', _CHILD], input=json.dumps({'pattern': pattern, 'text': text, 'group': group}), capture_output=True,
-                              text=True, timeout=REGEX_SECONDS, check=False)
-        return json.loads(done.stdout)
-    except (subprocess.TimeoutExpired, OSError, ValueError) as exc:
-        raise Unsupported(f'a pattern that could not be read ({type(exc).__name__})') from None
-
-
 def read_page(text, page):
     """What the template ``text`` reads on ``page``: ``{'version', 'distro'}``, ``{'version': ''}`` when everything but the version is there, or None when this is not
     the page it looks for, or nothing certain can be said."""
@@ -278,7 +255,7 @@ def _read_block(block, answer, templatefixture, templategen, version_of):
         text = parts.get(str(item.get('part') or '').lower())
         if not isinstance(name, str) or item.get('type') != 'regex' or text is None:
             continue
-        found = [hit for pattern in item.get('regex') or [] for hit in _taken(str(pattern), text, group)]
+        found = [hit for pattern in item.get('regex') or [] for hit in templatefixture.taken(str(pattern), text, group)]
         names.setdefault(name, found[0][0] if found else '')
         taken.setdefault(name, []).extend(found)
     matchers = [m for m in block.get('matchers') or [] if isinstance(m, dict) and not m.get('internal')]
@@ -512,7 +489,7 @@ def _states_none(text, page):
     if page.status != 200 or not page.whole:
         return False
     try:
-        return not any(_taken(str(pattern), parts.get(str(item.get('part') or '').lower()) or '', int(item.get('group') or 0))
+        return not any(templatefixture.taken(str(pattern), parts.get(str(item.get('part') or '').lower()) or '', int(item.get('group') or 0))
                        for paths, block in _blocks(text) if page.path in paths for item in block.get('extractors') or [] if item.get('type') == 'regex'
                        for pattern in item.get('regex') or [])
     except Exception:  # noqa: BLE001 - not known: the version stays
