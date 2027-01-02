@@ -16,10 +16,8 @@ SHOWN = 4
 
 RELEASES = {
     '1.5.6.4': [
-        # CHANGELOG v1.5.6.4, Fixed: "**An open CVE match stays open when the technology pass did not run.**"
-        {'text': 'An open CVE match stays open when a scan could not look at the host. It was sometimes listed as resolved.', 'link': 'findings'},
-        # CHANGELOG v1.5.6.4, Fixed: "**Scan work waits two minutes for a scanner.**"
-        {'text': 'A scanner that does not ask for work for a minute no longer costs a scan that check.', 'link': 'overview'},
+        # CHANGELOG v1.5.6.4, Fixed: "**A scan stage waits two minutes for a scanner.**"
+        {'text': 'A scan stage waits two minutes for a scanner with room, so fewer checks are left out while your scanners can keep up.', 'link': 'overview'},
     ],
     '1.5.6.3': [
         # CHANGELOG v1.5.6.3, Security: "**A check may not name its own host or port.**"

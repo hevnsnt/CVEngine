@@ -14,9 +14,12 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 
 **What changes for you after the update.**
 
-- **A scan stage waits up to two minutes for a scanner** that has a free slot, instead of 8 seconds. A stage is no longer lost because a scanner with room did not ask for a minute. A scan can take longer when your scanners are busy. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays in force ([settings](CONFIGURATION.md)). On a hosted server the 30 seconds of the hosted setup count as the default, so it waits two minutes too.
-- **CVE matches can come back as open.** A match that was listed as resolved only because the technology pass did not run is open again after the next scan of its host, and the score of the host follows. Nobody has to do anything.
-- **The update does not add scanner capacity.** When your scanners have more work than they can do, about as many stages are given up as before, and they stay due.
+- **A scan stage waits up to two minutes for a scanner** that has a free slot, instead of 8 seconds. A stage is no longer lost because a scanner with room did not ask for a minute. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays in force ([settings](CONFIGURATION.md)). On a hosted server the 30 seconds of the hosted setup count as the default, so its stages wait two minutes too.
+- **It helps while your scanners can keep up.** With light and normal work, fewer stages are given up. When there is half as much work again as your scanners can do, about a third of it cannot be done in that time, however long a stage waits. That work is given up and stays due. Only more scanner capacity or fewer scans at once change that.
+- **Scans can take longer when your scanners are busy**, because a stage waits longer before it gives its work up.
+- **Stop works during the name lookup** at the start of a scan. Lookups and single checks outside a scan stage wait as long as before: 8 seconds, or 30 on a hosted server.
+
+**What it does not change.** When no scanner did the technology pass of a scan, an open CVE match of that host can still be listed as resolved until a later scan reads the host again.
 
 ## Upgrading from 1.5.6.2 to 1.5.6.3
 

@@ -6,15 +6,13 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Highlights
 
-- **An open CVE match stays open when the scan did not look.** A scan whose technology pass did not run no longer lists the match as resolved.
-- **Scan work waits two minutes for a scanner.** It was given up after 8 seconds, or 30 on a hosted server.
+- **A scan stage waits two minutes for a scanner.** It gave its work up after 8 seconds, or 30 on a hosted server, also when a scanner had room.
 
 ### Fixed
 
-- **An open CVE match stays open when the technology pass did not run.** When no scanner took that pass, it failed or it was only partly done, the host lost the products it had read before. Their open matches were listed as resolved and the score went down, although nobody had looked. The host now keeps what the last attempt held until a pass reads it again. A pass that runs and no longer finds the product still resolves the match.
-- **A product only the weekly deep pass saw stays on the host.** When its login page states no version, the next ordinary scan dropped the product and listed its matches as resolved until the next deep pass. It now stays for 12 days after it was last seen, while the finding of the page is open.
-- **Scan work waits two minutes for a scanner.** A scanner can have a free slot and still not ask for work for a while, because its machine is full or an address is in use. The work was then given up after 8 seconds (30 on a hosted server). A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays. With no live scanner nothing waits.
+- **A scan stage waits two minutes for a scanner.** A scanner can have a free slot and still not ask for work for a while, because its machine is full or an address is in use. The work was then given up after 8 seconds (30 on a hosted server). This helps while your scanners can keep up with the work. When they have more work than they can do, part of it is still given up and stays due. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays. With no live scanner nothing waits.
 - **Work is held back for another scanner for 6 seconds at most.** With a longer wait the server kept work for a less busy scanner almost until the wait was over, also when that one never asked. A value you saved for either hold stays.
+- **Stop ends the name lookup at the start of a scan.** A scan that was stopped while it waited for its lookup kept a worker until the wait was over. Lookups and single checks outside a scan stage keep the short wait, so they do not hold up other scans.
 
 ## v1.5.6.3 (2027-01-02)
 
