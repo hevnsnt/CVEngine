@@ -568,8 +568,27 @@ def job_expired(job):
 
 # ----------------------------------------------------------------------------- what the owner sees and what the reviewer reports
 
+def waiting_count(limit=1000):
+    """How many of the checks that passed every gate run on no host now (``validation.waits_for``). Each text is read for it, so the count is kept for ten minutes."""
+    from django.core.cache import cache
+    from django.db.models import Count, Max
+
+    from cveFeed import validation
+    from cveFeed.models import GeneratedTemplate as G
+    valid = G.objects.filter(status=G.STATUS_VALID)
+    have = valid.aggregate(n=Count('id'), newest=Max('id'))
+    if not have['n']:
+        return 0
+    key = f"cvengine:checks-waiting:{have['n']}:{have['newest']}"
+    found = cache.get(key)
+    if found is None:
+        found = sum(bool(validation.waits_for(row)) for row in valid.select_related('cve_entry').order_by('-id')[:limit])
+        cache.set(key, found, 600)
+    return found
+
+
 def summary(now=None):
-    """Counts and the plain reasons of rejections, for the AI usage page and the headline: {valid, pending, rejected, expired, reasons}."""
+    """Counts and the plain reasons of rejections, for the AI usage page and the headline: {valid, waiting (of the valid), pending, rejected, expired, reasons}."""
     from django.db.models import Count
 
     from cveFeed.models import GeneratedTemplate as G
@@ -583,7 +602,7 @@ def summary(now=None):
         reason = re.sub(r'\s*\(tried \d+ times\)$', '', reason)[:160]
         reasons[reason] = reasons.get(reason, 0) + 1
     top = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
-    return {'valid': counts.get(G.STATUS_VALID, 0), 'pending': counts.get(G.STATUS_DRAFT, 0), 'rejected': counts.get(G.STATUS_INVALID, 0),
+    return {'valid': counts.get(G.STATUS_VALID, 0), 'waiting': waiting_count(), 'pending': counts.get(G.STATUS_DRAFT, 0), 'rejected': counts.get(G.STATUS_INVALID, 0),
             'expired': counts.get(G.STATUS_EXPIRED, 0), 'reasons': [{'reason': r, 'count': n} for r, n in top]}
 
 

@@ -335,7 +335,12 @@ def usable(row):
     """Whether the template is still on its way to the hosts: listed and not judged yet, or passed by the gate with a draft nobody refused."""
     if row is None or row.verdict == UpstreamTemplate.REFUSED:
         return False
-    return row.draft is None or row.draft.status in ('draft', 'valid')
+    return row.draft is None or row.draft.status == 'draft' or (row.draft.status == 'valid' and not _stopped(row.draft))
+
+
+def _stopped(draft):
+    from cveFeed import validation
+    return validation.waits_for(draft)
 
 
 def words(row):
@@ -352,7 +357,8 @@ def words(row):
     if draft is None:
         return f'Upstream published {name}, and the read-only gate passes it. Another check of this CVE is installed or held.'
     if draft.status == 'valid':
-        return f'Upstream published {name}. It passed every gate and may run on hosts.'
+        stopped = _stopped(draft)
+        return f'Upstream published {name}. It is waiting: {stopped}.' if stopped else f'Upstream published {name}. It passed every gate and may run on hosts.'
     if draft.status != 'draft':
         return f"Upstream published {name}. It did not pass validation: {(draft.validation_reason or 'no reason recorded').rstrip('.')}."
     return (f'Upstream published {name}, and the read-only gate passes it. It is being validated.' if templatevalidate.enabled()

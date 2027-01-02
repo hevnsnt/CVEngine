@@ -125,13 +125,13 @@ class BankTemplateTests(SimpleTestCase):
                 self.assertIn(row['basis'], ('live', 'published'))
                 self.assertTrue(row['basis_text'])
 
-    def test_each_one_waits_for_a_person_and_the_finding_says_so(self):
+    def test_none_runs_until_a_release_allows_it_and_the_finding_says_so(self):
         """All five climb a path, encode one or send a parameter. An AI wrote them, so none runs before a person has judged its text."""
         for cve_id, row in outside_checks.templates().items():
             with self.subTest(cve_id):
-                self.assertIn('waits until a person', templategen.gate_problem(row['yaml'], cve_id))
+                self.assertIn('cvENGINE maintainers', templategen.gate_problem(row['yaml'], cve_id))
                 self.assertFalse(outside_checks.can_prove(BANK[cve_id]))
-                self.assertIn('no person has judged its text yet', BANK[cve_id]['why'])
+                self.assertIn('only the cvENGINE maintainers can allow its exact text, in a release', BANK[cve_id]['why'])
                 with mock.patch('cveFeed.request_rule.judged', return_value=True):
                     self.assertEqual(outside_checks.can_prove(BANK[cve_id]), cve_id != 'CVE-2020-5902')  # that one also needs the owner's switch
 

@@ -530,7 +530,8 @@ TOOLS = [
      _schema({'cve_id': {'type': 'string'}, 'guidance': {'type': 'string'}, 'strategy': {'type': 'object'}}, ['cve_id']),
      lambda c, a: svc.update_cve_detection(c, a.get('cve_id', ''), guidance=a.get('guidance'), strategy=a.get('strategy')), True),
     ('list_generated_templates', 'The scan templates the AI wrote for CVEs no installed template covers, newest first, with their AI and person revisions. '
-     'Each row: id, cve_id, template_id, status (draft: being validated, valid: may run on hosts, invalid: rejected or retired, expired), '
+     'Each row: id, cve_id, template_id, status (draft: being validated, valid: passed every gate, invalid: rejected or retired, expired), may_run (true only for a '
+     'valid one that nothing stops now; false means it covers no CVE, and waits_for says why and who can allow it), '
      'validation_stage and validation_reason, created_at, validated_at, ai_model, author (ai or revision), evidence (version: a hit only reads the '
      'version string again; behavior: it may show the flaw), matches (counts of the CVE matches it recorded on hosts of YOUR projects by '
      'template_result: vulnerable, version_only, no_match, error), supersedes and superseded_by. Filters: cve_id, status, evidence (version or behaviour).',

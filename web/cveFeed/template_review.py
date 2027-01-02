@@ -157,6 +157,10 @@ def report(tmpl, matches):
                   "would_be": (templategen.VERSION_ONLY_RESULT if reading == templategen.VERSION_EVIDENCE else "vulnerable" if stored
                                else None)} for pk in ids]
     findings = []
+    from cveFeed import validation
+    waits_for = validation.waits_for(tmpl)
+    if waits_for:
+        findings.append(f"is waiting and covers no CVE now: {waits_for}")
     if not gate["ok"]:
         findings.append(f"fails the static safety gate: {gate['reason']}")
     if evidence == templategen.VERSION_EVIDENCE:

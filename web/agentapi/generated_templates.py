@@ -73,9 +73,11 @@ def _superseded_by(rows):
 
 
 def _row(tmpl, counts, superseded_by, evidence=None):
-    from cveFeed import template_review
+    from cveFeed import template_review, validation
+    waits_for = validation.waits_for(tmpl)  # ``valid`` is what the gates said once; a check the rule or an owner's hold stops covers no CVE now
     return {
         'id': tmpl.pk, 'cve_id': tmpl.cve_entry.cve_id, 'template_id': tmpl.template_id, 'status': tmpl.status,
+        'may_run': tmpl.status == tmpl.STATUS_VALID and not waits_for, 'waits_for': waits_for,
         'validation_stage': tmpl.validation_stage, 'validation_reason': tmpl.validation_reason, 'created_at': _iso(tmpl.created_at),
         'validated_at': _iso(tmpl.validated_at), 'ai_model': tmpl.ai_model,
         'author': 'revision' if tmpl.supersedes_id else 'ai',

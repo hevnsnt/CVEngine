@@ -901,6 +901,10 @@ def _flaw_fact(match, row, in_range, template):
         return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
                       {'by': 'owner', 'text': "The owner's decision to run the installed check. Until then, someone on the host checks the installed build against the advisory.",
                        'command': known['on_host']['command'] if known else _on_host(match, light)})
+    if outcome['code'] == check_outcome.STOPPED and not held:
+        return _state(NEEDS_FACT, f"{in_range} {outcome['text']}", [], fact,
+                      {'by': 'host', 'text': 'Until then, someone on the host checks the installed build against the advisory.',
+                       'command': known['on_host']['command'] if known else _on_host(match, light)})
     if held:
         return _state(NEEDS_FACT, f'{in_range} {why[0].upper() + why[1:]}.', [], fact,
                       {'by': 'owner', 'text': 'A read-only check for this CVE, or the owner\'s decision to run the installed one on the built-in scanner.'})

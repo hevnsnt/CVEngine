@@ -6,19 +6,21 @@ it against one corpus (``fixtures/checks/corpus.json``, the cases with a field `
 A method says little about what a request does. A GET can run a command, restart a device, delete a user, sign in, or make the host call another host, and no
 list of bad requests is ever complete. So the rule names what MAY be sent. A check whose exact text was not judged may send:
 
-* GET or HEAD, as a path or as one raw request;
+* GET or HEAD, as a path or as one raw request, at most ``MAX_REQUESTS`` of them in one check;
 * to a fixed path of at most ``MAX_PATH`` characters out of letters, digits, ``.``, ``_``, ``~``, ``-`` and ``/``. So no query, no encoded character, no
   parameter, no placeholder but the host's own, no ``..``, no doubled slash, no hidden file but ``.well-known``, and no address of another machine;
 * with no header of its own but ``Accept``, which holds media types and nothing else;
 * without following a redirect, because the host would then choose the next path;
-* to a path in which no word holds the name of an action (``formReboot``, ``userDelete.do``), or of stored secrets and copies of data.
+* to a path in which no word names an action (``formReboot``, ``userDelete.do``, ``wp-cron.php``) or stored secrets (``/actuator/env``), and that is no file of
+  settings, logs, keys or data (``wp-config.php~``, ``database.yml``, ``users.json``).
 
 A network check reads a banner, a DNS check asks for the name of the host and a TLS check makes a handshake. None of them sends a text of its own
 (``check_allowlist``), so they pass.
 
-Everything else waits until its exact text is judged: ``data/check_judgments.json`` holds ``{sha256: {"by": "person" or "reading", "why": ...}}``. ``reading``
-is a deterministic reading of the text by code, ``person`` is a person. The answer of an AI is never a judgment: an entry with any other ``by`` counts for
-nothing. One changed letter gives another sha256, so the changed text waits again.
+Everything else does not run until its exact text is judged: ``data/check_judgments.json`` holds ``{sha256: {"by": "person" or "reading", "why": ...}}``.
+``reading`` is a deterministic reading of the text by code, ``person`` is a person. The list is a part of the release, so the cvENGINE maintainers judge, and a
+server has no page, command or setting for it. The answer of an AI is never a judgment: an entry with any other ``by`` counts for nothing. One changed letter
+gives another sha256, so the changed text is not judged.
 
 What the rule cannot do: tell what a page with a name that says nothing does (``/api/v1/x7``). A GET of a plain page that acts all the same would pass.
 
@@ -34,8 +36,9 @@ from . import check_allowlist
 
 JUDGMENTS = Path(__file__).with_name('data') / 'check_judgments.json'
 JUDGES = ('person', 'reading')
-WAITS = 'so it waits until a person or a fixed reading has judged this exact text'  # how every refusal of this rule ends
+WAITS = 'so it does not run: only the cvENGINE maintainers can allow this exact text, in a release'  # how every refusal of this rule ends
 MAX_PATH = 200
+MAX_REQUESTS = 6
 METHODS = ('GET', 'HEAD')
 
 _BASE = re.compile(r'\{\{(?:BaseURL|RootURL)\}\}')
@@ -44,26 +47,50 @@ _ACCEPT = re.compile(r'(?:[A-Za-z0-9.+-]{1,60}|\*)/(?:[A-Za-z0-9.+-]{1,60}|\*)(?
 _RAW_LINE = re.compile(r'(GET|HEAD) (\S+) HTTP/1\.[01]')
 _ADDRESS = re.compile(r'(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?![0-9.])')
 _CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
-_COPIES = re.compile(r'\.(?:7z|bak|bkp|cer|crt|db|dmp|gz|jks|kdbx|key|old|orig|p12|pem|pfx|rar|sav|sql|sqlite3?|swp|tar|tgz|zip)$', re.I)
+# A file that holds settings, a log, a key or a copy of data, told by its ending. ``openapi.yaml`` and the like describe an interface. The last line is the source
+# of a page under another ending (``config.php.txt``).
+_FILES = re.compile(
+    r'~$|\.(?:7z|accdb|aof|asc|bak|bkf|bkp|bz2|cab|cap|cer|cfg|cnf|conf|config|core|crt|csr|csv|db|db3|der|dmp|eml|env|gpg|gz|hprof|inc|ini|jceks|jks|kdb|kdbx|key|keytab|ldb|ldf|ldif|log'
+    r'|lz|lzma|mbox|mdb|mdf|myd|old|ora|orig|ova|ovpn|p12|p7b|p8|pcap|pcapng|pem|pfx|pgp|phps|ppk|properties|pst|rar|rdb|rdp|sav|save|sql|sqlite3?|sw[a-p]|tar|tbz2?|tfstate|tfvars|tgz|toml'
+    r'|truststore|txz|vhdx?|vmdk|war|xlsx?|xz|zip)$'
+    r'|(?<!openapi)(?<!swagger)(?<!asyncapi)\.ya?ml$'
+    r'|\.(?:aspx?|cfm|cgi|jspx?|php[0-9]?)\.[a-z0-9]+$', re.I)
+# A list of people, settings or keys written out as data (``users.json``). ``/users`` and ``/config.php`` are pages.
+_LISTS = re.compile(r'(?:^|[._-])(?:accounts?|config(?:s|uration)?|connections?|customers?|db|employees?|ftp|keys?|members?|parameters|sessions?|settings|sftp|smtp|tokens?|users?)(?:\.[a-z]+)?\.(?:dat|json|txt)$'
+                    r'|^(?:accounts?|connections?|context|customers?|db|employees?|members?|sessions?|settings|users?)\.xml$', re.I)
 
 # The names of actions, of stored secrets and of copies of data: found anywhere in a word, its parts written together (``re-boot`` is ``reboot``).
 _ANYWHERE = re.compile('|'.join((
-    'abort|activat|adduser|append|approv|autologin|backup|callback|cancel|chang|checkout|clean|clear|cmd|command|commit|config(?:ure|save|write)|confirm|copyto|crash|creat|credential',
-    'curl|debug|delet|deploy|destroy|disabl|disconnect|dispatch|download|dump|duplicat|edituser|enabl|enqueue|enrol|eras|eval|exec|exploit|export|factory|fetch|firmware|flush|forgot',
-    'forward|generat|grant|guestlogin|halt|heap|hibernat|htpasswd|id_?(?:rsa|dsa|ecdsa|ed25519)|impersonat|import|insert|install|invalidat|invit|invok|keystore|launch|loaddefault',
-    'lockdown|lockout|loginas|logoff|logout|migrat|modif|newuser|notif|nslookup|overwrit|panic|passw|payload|payment|poweroff|poweron|powercycle|pprof|privatekey|provision|proxy|publish',
-    'purchas|purg|reboot|rebuild|recover|redirect|refresh|refund|regist|reindex|reject|reload|remov|renam|renew|repair|replac|reset|restart|restor|resum|revert|revok|rollback|rotat',
-    'savecfg|schedul|secret|sendmail|shadow|shell|shred|shutdown|signoff|signout|sleep|snapshot|spawn|submit|subscrib|suspend|switch|terminat|toggl|tracerout|transfer|trigger|truncat',
-    'unban|unblock|undo|unlock|unregister|unset|updat|upgrad|upload|useradd|userdel|verif|webhook|wget|wipe|writ')))
+    'abort|acknowledg|activat|adduser|apikey|append|approv|appsettings|authorizedkeys|autologin|backup|broadcast|buzzer|calibrat|callback|cancel|chang|checkout|chmod|chown|cipher|clean|clear',
+    'cmd|coldboot|command|commit|config(?:props|save|ure|write)|confirm|connectionstring|copyto|cordon|crash|crawl|creat|credential|cron(?!is|os|trol|us|ym)|curl|database|dbconf|dbpass|debug',
+    'declin|decommission|decrypt|defrag|delet|deploy|dequeue|destroy|detach|dhcprelease|disabl|disarm|disconnect|dismiss|dispatch|dotenv|download|downgrad|drain|dump|duplicat|edituser|eject',
+    'enabl|enqueue|enrol|eras|eval|evict|exec|expir|exploit|export|extract|factory|failback|failover|fetch|finaliz|firmware|firstboot|flashfw|flashrom|flush|forgot',
+    'format(?:all|card|disk|drive|flash|hdd|media|sd|storage|usb)|(?:card|disk|drive|flash|hdd?|media|sd|storage|usb)format|forward|generat|getenv|grant|guestlogin|halt|hangup|heap|hibernat',
+    'hostkey|htpasswd|httptrace|id_?(?:rsa|dsa|ecdsa|ed25519)|impersonat|import|inject|insert|install|invalidat|invit|invok|keystore|kickoff|knownhosts|kubeconfig|latch|launch|loadconfig',
+    'loaddefault|loadtest|lockdown|lockout|logfile|loginas|logoff|logout|mailtest|masterkey|migrat|mkdir|mkfs|modif|netboot|netrc|newuser|notif|nslookup|optout|overwrit|panic|passw|payload',
+    'payment|pgpass|phpinfo|populat|powercycle|poweroff|poweron|pprof|precach|preload|prewarm|printenv|printtest|privatekey|privkey|provision|proxy|prune|publish|purchas|purg|quiesc',
+    'rebalanc|reboot|rebuild|recentservers|recover|recycl|redirect|refresh|refund|regist|reindex|reject|reload|relocat|remount|remov|renam|renew|repair|replac|reset|restart|restor|resum|revert',
+    'revok|rmdir|rollback|rollover|rotat|savecfg|savewifi|schedul|secret|selftest|sendmail|shadow|shell|showenv|shred|shutdown|shutoff|signingkey|signoff|signout|siren|sitemanager|sleep|snapshot',
+    'snooz|spawn|speedtest|sshkey|stepdown|stresstest|strobe|submit|subscrib|sudo|suspend|switch|sysboot|takeover|teardown|telnet|terminat|(?<!la)test(?:alarm|alert|call|e?mail|fire|print|send|sms|smtp)',
+    'toggl|tracerout|transfer|trigger|truncat|turnoff|turnon|unarchiv|unassign|unban|unbind|unblock|undo|unfollow|unfreez|unhold|unlatch|unlink|unload|unlock|unmap|unmount|unmute|unpack|unpair|unpaus',
+    'unpin|unregister|unseal|unset|unshar|untrust|unzip|updat|upgrad|upload|useradd|userdel|vacuum|verif|warmboot|warmup|webconfig|webhook|webinf|wget|wipe|wpconfig|writ')))
 # Short ones: as a word of their own, or at its start or end (``setPassword``, ``useradd``, ``runJob``).
-_AT_AN_EDGE = ('add', 'allow', 'alter', 'apply', 'assign', 'copy', 'del', 'deny', 'drop', 'edit', 'init', 'kill', 'merge', 'move', 'patch', 'permit', 'pull', 'push', 'put', 'run', 'save',
-               'send', 'set', 'setup', 'start', 'stop', 'sync', 'wake')
-_ALONE = frozenset({'accept', 'ban', 'block', 'call', 'close', 'connect', 'cp', 'defaults', 'etc', 'fork', 'lock', 'mv', 'new', 'off', 'on', 'open', 'ping', 'pingtest', 'post', 'power', 'proc',
-                    'rm', 'vote', 'wol'})
+_AT_AN_EDGE = ('add', 'allow', 'alter', 'apply', 'assign', 'copy', 'del', 'deny', 'drop', 'edit', 'exit', 'init', 'kick', 'kill', 'leave', 'merge', 'move', 'mute', 'patch', 'pause', 'permit', 'pull',
+               'push', 'put', 'pwd', 'quit', 'reauth', 'recalc', 'reconfig', 'reconnect', 'redial', 'rejoin', 'replay', 'requeue', 'reroute', 'rescan', 'retry', 'run', 'save', 'send', 'set', 'setup',
+               'start', 'stop', 'sync', 'wake')
+_ALONE = frozenset({'accept', 'ack', 'agree', 'arm', 'attach', 'ban', 'block', 'boafrm', 'buy', 'call', 'charge', 'checkin', 'close', 'complete', 'connect', 'cp', 'creds', 'cron', 'defaults', 'demote',
+                    'dial', 'discover', 'down', 'empty', 'encrypt', 'env', 'etc', 'expunge', 'fail', 'finish', 'follow', 'fork', 'freeze', 'gc', 'goform', 'gpio', 'hold', 'join', 'like', 'lock', 'mount',
+                    'mv', 'new', 'off', 'on', 'open', 'pair', 'pass', 'pay', 'perform', 'ping', 'pingtest', 'post', 'power', 'proc', 'promote', 'ptz', 'rearm', 'rekey', 'rm', 'scale', 'scan', 'seal',
+                    'sessionlist', 'sessions', 'standby', 'swap', 'thaw', 'token', 'tokens', 'trace', 'umount', 'unlike', 'vote', 'wol'})
+# As the whole name of the page that is asked. The word is common inside other names: ``/_optimize`` acts, ``/wp-optimize/readme.txt`` is a text.
+_PAGE = frozenset({'boot', 'build', 'clone', 'core', 'format', 'keys', 'optimize', 'play', 'print', 'process'})
+# A switch by its name: ``led1on``, ``relay2-off``, ``dooropen``, ``openGate``.
+_THING = 'alarm|barrier|blind|curtain|door|fan|garage|gate|heater|horn|lamp|led|light|motor|outlet|pump|radio|relay|socket|valve|wifi'
+_SWITCH = re.compile(rf'(?:{_THING}|[0-9])(?:close|down|off|on|open|up)$|^(?:arm|close|lock|open)(?:{_THING})s?$')
 # Whole words that hold one of the above and name no action.
-_HARMLESS = frozenset({'additional', 'addon', 'addons', 'address', 'addresses', 'async', 'changelog', 'changelogs', 'changes', 'charset', 'copyright', 'credits', 'dataset', 'datasets',
-                       'dropdown', 'edition', 'exchange', 'initial', 'input', 'model', 'offset', 'output', 'registry', 'resultset', 'runtime', 'setting', 'settings', 'started',
-                       'subset', 'toolset', 'asset'})
+_HARMLESS = frozenset({'additional', 'addon', 'addons', 'address', 'addresses', 'async', 'changelog', 'changelogs', 'changes', 'charset', 'copyright', 'credits', 'csrftoken', 'dataset', 'datasets',
+                       'dropdown', 'edition', 'exchange', 'fmresultset', 'getcsrftoken', 'initial', 'input', 'kickstart', 'kickstarter', 'model', 'offset', 'output', 'registry', 'resultset', 'runtime',
+                       'sealstatus', 'setting', 'settings', 'started', 'subset', 'toolset', 'asset'})
 
 
 def digest(text):
@@ -86,18 +113,24 @@ def judged(text):
 
 def action_in(path):
     """The word of a path that names an action, a stored secret or a copy of data, or ''."""
-    for segment in path.split('/'):
-        words = [w.lower() for w in re.split(r'[^A-Za-z0-9]+', _CAMEL.sub('_', segment)) if w]
-        whole = re.sub(r'[^A-Za-z0-9]+', '', segment).lower()
+    segments = [s for s in path.split('/') if s]
+    for n, segment in enumerate(segments, 1):
+        split = _CAMEL.sub('_', segment)
+        if _FILES.search(segment) or _LISTS.search(split):
+            return segment
+        words = [w.lower() for w in re.split(r'[^A-Za-z0-9]+', split) if w]
+        whole = ''.join(words)
         if not words or whole in _HARMLESS:
             continue
-        found = _ANYWHERE.search(''.join('/' if w in _HARMLESS else w for w in words))
+        found = _ANYWHERE.search(''.join('/' if w in _HARMLESS else w for w in words)) or _SWITCH.search(re.sub(r'[^A-Za-z0-9]+', '', segment.partition('.')[0]).lower())
         if found:
             return found.group()
         for word in words:
-            if word in _ALONE or (word not in _HARMLESS and any(word.startswith(verb) or word.endswith(verb) for verb in _AT_AN_EDGE)):
+            if word in _ALONE or (word not in _HARMLESS and (any(word.startswith(verb) or word.endswith(verb) for verb in _AT_AN_EDGE) or _SWITCH.search(word))):
                 return word
-        if _COPIES.search(segment):
+        if words[0] == 'do' and len(words) > 1:  # ``doReboot``: a page that says it does something
+            return segment
+        if n == len(segments) and re.sub(r'[^A-Za-z0-9]+', '', segment.partition('.')[0]).lower() in _PAGE:
             return segment
     return ''
 
@@ -160,6 +193,16 @@ def _block_problem(block):
     return next((why for why in map(path_problem, block['path']) if why), '')
 
 
+def _count(doc):
+    """The requests a check makes of a host. Each read of a banner keeps the connection open, so it counts as one."""
+    total = 0
+    for key in ('http', 'requests'):
+        total += sum(len(block.get('raw') or block.get('path') or []) for block in doc.get(key) or [])
+    for key in ('network', 'tcp'):
+        total += sum(len(block['host']) * max(1, len(block.get('inputs') or [])) for block in doc.get(key) or [])
+    return total + len(doc.get('dns') or []) + len(doc.get('ssl') or [])
+
+
 def problem(text):
     """Why a check may not be sent to any host, or '': it is not a plain read and its exact text was not judged. ``text`` is a check that was written or taken
     from outside the release; an installed template of the release has judgments of its own. It refuses, it never raises."""
@@ -171,7 +214,8 @@ def problem(text):
             return found
         import yaml
         doc = yaml.safe_load(text)  # the allowlist has read it: one document, no alias, known keys only
-        why = next((w for key in ('http', 'requests') for w in map(_block_problem, doc.get(key) or []) if w), '')
+        why = next((w for key in ('http', 'requests') for w in map(_block_problem, doc.get(key) or []) if w), '') or (
+            f'it makes more than {MAX_REQUESTS} requests' if _count(doc) > MAX_REQUESTS else '')
     except Exception as exc:  # noqa: BLE001 - a rule that cannot read a check refuses it
         return f'template not validated: it could not be checked ({type(exc).__name__}), so it is refused'
     return f'template not validated: {why}, {WAITS}' if why else ''

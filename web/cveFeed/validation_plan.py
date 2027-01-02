@@ -383,7 +383,7 @@ def generate_candidate(project_id, cve, provider):
         return {'status': 'not_needed', 'reason': skip}
     from cveFeed import check_outcome
     outcome = check_outcome.of(cve, ai=True)
-    if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):  # nothing could prove the flaw, or nothing may validate a draft: no model is asked
+    if outcome['code'] in check_outcome.NONE_COMES:  # nothing could prove the flaw, or nothing may validate a draft: no model is asked
         check_outcome.say(cve, outcome, project_id)
         return {'status': 'not_needed' if outcome['code'] == check_outcome.CANNOT else 'waiting', 'reason': outcome['text']}
     signature = hashlib.sha256(f'validation-template-v1:{project_id}:{cve.cve_id}'.encode()).hexdigest()[:40]

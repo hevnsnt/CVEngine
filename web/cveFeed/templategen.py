@@ -67,7 +67,8 @@ def sentinel_rules():
 # ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
 ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: at most {request_rule.MAX_PATH} characters of letters, digits and . _ ~ - /, with no query, encoding, .. or placeholder "
             "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path may name an action, a secret or a copy of data "
-            "(delete, reset, setup, install, export, backup and the like). ")
+            "(delete, reset, setup, install, cron, export, backup, env, database and the like), and the page is no file of settings, logs, keys or data (.yml, .conf, .log, .ini, "
+            "users.json). ")
 
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "
@@ -255,7 +256,7 @@ def destination_check(doc, allow_root_url=False, allow_host_redirects=False):
             for key in ("host", "address"):
                 values = block.get(key) or []
                 for h in values if isinstance(values, list) else [values]:
-                    requests_seen += 1
+                    requests_seen += max(1, len(inputs))  # each read of a connection keeps it open, so it counts as a request
                     if not _HOST_OK.match(str(h)):
                         return f"network {key} must be {{{{Hostname}}}} or {{{{Host}}}} (optionally with a port): {str(h)[:60]!r}"
     for block in doc.get("ssl") or []:
@@ -1953,7 +1954,7 @@ def run_cve_tests(cve, hosts, ai=False, project=None):
         for key, why in (('not_remote', not_remote_reason(cve)), ('banner_only', banner_only_reason(cve)), ('undecided', undecided_reason(cve))):
             if why:  # a draft could only be refused at its fixture: the CVE data does not say what an affected host shows from outside
                 return none(why, **{key: True})
-        if outcome['code'] in (check_outcome.CANNOT, check_outcome.WAITS, check_outcome.HELD):
+        if outcome['code'] in check_outcome.NONE_COMES:
             return none(outcome['reason'] or outcome['text'])  # no model is asked for a check that nothing may validate, or that cannot exist
         try:
             job = generate_template(cve, project=project, candidate_only=True)

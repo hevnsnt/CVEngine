@@ -1,10 +1,12 @@
-"""What becomes of the check of one CVE, in one of five words, so no path ends at "no check was written":
+"""What becomes of the check of one CVE, in one of six words, so no path ends at "no check was written":
 
 * ``exists``: a check that may run is there.
 * ``writing``: one is being written or validated, or is next in line (the CVE's record first, the day's budget, a Sentinel that can try it).
 * ``cannot``: none can be written, with the reason. A person on the host settles it, or the version does.
 * ``waits_for_setting``: a check is drafted, or could be, and nothing may validate it until a person turns on "Validate AI-written checks" in Settings.
 * ``held``: the installed check would change something on the host, so it waits for the owner of the server, and no other check exists or is coming.
+* ``waits_for_release``: a check was written and approved earlier, and the rule for a text nobody judged stops it (``validation.waits_for``). Only the cvENGINE
+  maintainers can allow it, in a release, so it covers nothing until then.
 
 ``of`` works it out from what is stored and changes nothing. ``say`` writes the activity line, only when the outcome of the CVE in that project changed: the same
 answer every half hour is not news. While the setting is off that is one line per project, with the number of drafts and CVEs that wait
@@ -15,7 +17,8 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-EXISTS, WRITING, CANNOT, WAITS, HELD = 'exists', 'writing', 'cannot', 'waits_for_setting', 'held'
+EXISTS, WRITING, CANNOT, WAITS, HELD, STOPPED = 'exists', 'writing', 'cannot', 'waits_for_setting', 'held', 'waits_for_release'
+NONE_COMES = (CANNOT, WAITS, HELD, STOPPED)  # the outcomes in which no model is asked for a check
 SETTING = 'Settings, AI model, Validate AI-written checks'
 WAITS_TEXT = f'A check waits: validation of AI-written checks is off. Only a person can turn it on ({SETTING}).'
 SAID_FOR = 30 * 86400      # an outcome said once is not said again for this long unless it changes
@@ -49,7 +52,7 @@ def _work_out(cve, template, ai):
 
 
 def _written(cve, template, ai):
-    from cveFeed import ai_jobs, outside_checks, templategen, templatevalidate
+    from cveFeed import ai_jobs, outside_checks, templategen, templatevalidate, validation
     from cveFeed.models import AIJob, GeneratedTemplate
     path = template[0]
     found = outside_checks.entry(cve.cve_id)
@@ -61,11 +64,15 @@ def _written(cve, template, ai):
             return _out(CANNOT, f'The installed check {name} cannot prove the flaw. {weak} {why}', why, name)
         return _out(EXISTS, f'The check {name} runs on a Sentinel.', template=name)
     on = templatevalidate.enabled()
+    stopped = next((why for why in map(validation.waits_for, GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_VALID)
+                                       .select_related('cve_entry').order_by('-created_at', '-id')[:3]) if why), '')
     rows = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id').values('status', 'template_id', 'validation_reason', 'input_hash', 'created_at')[:10])
     draft = next((r for r in rows if r['status'] == GeneratedTemplate.STATUS_DRAFT), None)
     if draft:
         return (_out(WRITING, 'A check is written and is being validated.', template=draft['template_id']) if on
                 else _out(WAITS, WAITS_TEXT, templatevalidate.SWITCHED_OFF, draft['template_id']))
+    if stopped:  # no other one is asked for: a check with the id of the CVE is installed, and one id always means one text
+        return _out(STOPPED, f'The check written for this CVE is waiting: {stopped}.', stopped)
     if on and AIJob.objects.filter(kind='template_generation', dedupe=f'template:{cve.pk}', status__in=AIJob.OPEN).exists():
         return _out(WRITING, 'A check is being written.')
     if found and not outside_checks.can_prove(found):

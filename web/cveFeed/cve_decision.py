@@ -267,7 +267,7 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
     template = validation.resolve_template(cve.cve_id)
     check = check_outcome.of(cve, template)
     shows = check['code'] == check_outcome.EXISTS
-    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if shows or check['code'] == check_outcome.HELD or template[0] else 'No installed template covers this CVE.',
+    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if shows or check['code'] in (check_outcome.HELD, check_outcome.STOPPED) or template[0] else 'No installed template covers this CVE.',
                               [check['template'] if shows else '', template[1] if not template[0] else '']))
     upstream = None if shows else upstream_templates.for_cve(cve.cve_id)
     if not shows:

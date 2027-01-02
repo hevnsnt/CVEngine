@@ -479,6 +479,17 @@ def approved_template(path, cve_id=None):
     return ('', problem) if problem else (text, '')
 
 
+def waits_for(row):
+    """Why a generated check that passed every gate earlier runs on no host now, or '': the owner's hold, a hold on the upstream file it was made from, or the rule
+    for a text nobody judged, as ``approved_template`` asks them. A row that is not ``valid`` says so itself. Every page, the API and MCP show this
+    beside the word "valid", because a check that waits covers no CVE."""
+    from cveFeed import request_rule, upstream_templates
+    if row.status != row.STATUS_VALID:
+        return ''
+    why = outside_checks.owner_hold(text=row.yaml, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row) or request_rule.problem(row.yaml)
+    return why.removeprefix('template not validated: ')
+
+
 def resolve_template(cve_id):
     """Choose only a currently approved, read-only and destination-bound template. An installed template the Sentinels refused for its content in
     the last days (``refused_templates``) is skipped: sending it to the next host is refused the same way."""

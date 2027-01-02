@@ -104,7 +104,7 @@ def bank():
                              **product, **check, 'read': read, 'read_label': data['reads'][read]['label'] if read else '',
                              'sources': data['reads'][read]['sources'] if read else []}
         if out[check['cve']]['template'] and waits(check['cve']):
-            out[check['cve']]['why'] += ' The read-only check written here sends more than a plain page, and no person has judged its text yet, so it waits.'
+            out[check['cve']]['why'] += ' The read-only check written here sends more than a plain page, so it does not run: only the cvENGINE maintainers can allow its exact text, in a release.'
     return out
 
 
@@ -180,7 +180,7 @@ def can_prove(found):
 
 
 def waits(cve_id):
-    """Why the check written here for a CVE waits for a judgment, or ''."""
+    """Why the check written here for a CVE does not run until the maintainers allow its text in a release, or ''."""
     from cveFeed import request_rule
     row = templates().get(cve_id)
     return request_rule.problem(row['yaml']) if row else ''

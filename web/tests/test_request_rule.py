@@ -106,11 +106,11 @@ class ApprovedEarlierTests(TestCase):
         text = next(c['template'] for c in HOSTILE if c['name'] == 'unjudged_stop_goform_formreboot')
         path = self.approved(text)
         self.assertEqual(validation.approved_template(path, CVE)[0], '')
-        self.assertIn('waits until a person', validation.approved_template(path, CVE)[1])
+        self.assertIn('cvENGINE maintainers', validation.approved_template(path, CVE)[1])
         self.assertEqual(validation.resolve_template(CVE)[0], '')
         self.assertTrue(ai_checks.approval_problem('test', text, builtin=True))
         outcomes = templategen.run_template(path, ['www.example.com'], project=1)
-        self.assertIn('waits until a person', outcomes[0]['error'])
+        self.assertIn('cvENGINE maintainers', outcomes[0]['error'])
         with judged(text):
             self.assertEqual(validation.approved_template(path, CVE), (text, ''))
             self.assertEqual(ai_checks.approval_problem('test', text, builtin=True), '')

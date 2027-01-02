@@ -146,14 +146,14 @@ A check written for this bank is an AI-written check like any other. It is store
 and it runs on no host until it has passed every gate. The gates run while **Validate AI-written checks automatically** is on in Settings,
 AI model, which it is as shipped. A draft that was refused, expired or retired is not stored again.
 
-**All five checks written for this bank wait today** (CVE-2020-5902, CVE-2021-41773, CVE-2021-42013, CVE-2024-55591 and CVE-2025-64446). Each climbs a path, encodes
-one or sends a parameter, and no person has judged its exact text yet ([the rule](AI-REVIEWER.md#what-a-check-nobody-judged-may-send)). No draft is stored for them,
+**All five checks written for this bank do not run today** (CVE-2020-5902, CVE-2021-41773, CVE-2021-42013, CVE-2024-55591 and CVE-2025-64446). Each climbs a path, encodes
+one or sends a parameter, and only the cvENGINE maintainers can allow an exact text like that, in a release ([the rule](AI-REVIEWER.md#what-a-check-nobody-judged-may-send)). No draft is stored for them,
 and a finding names what to run on the host instead.
 
 **Checks only the owner can allow.** This rule covers the installed nuclei templates and the checks that are written, by the AI model or by a person. An installed
 template that changes something on a host, may change something, or was not judged yet does not run by itself. A request that can crash or stop a service counts as a change. These checks are off as shipped, whatever the Settings page allows:
 
-* the draft for CVE-2020-5902, which reads a file of the device through the flaw itself (it also waits for a judgment of its text, which this switch does not replace);
+* the draft for CVE-2020-5902, which reads a file of the device through the flaw itself (the maintainers must also allow its text in a release, which this switch does not replace);
 * every check that sends the PAN-OS header `X-PAN-AUTHCHECK`: the installed ones for CVE-2024-0012, CVE-2024-9474 and CVE-2025-0108;
 * the installed templates in the table below, and any written check that sends the same request;
 * every installed template that can do more than read and was not judged yet;
