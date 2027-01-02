@@ -72,8 +72,10 @@ def _says(raw):
     answer = _answer(raw)
     if answer is None:
         return ''
-    title = _TITLE.search(answer[2])
-    return _sha(json.dumps([answer[0], title.group(1).strip() if title else '', sorted(set(_LIKE_VERSION.findall(answer[2])))[:50]]))[:32]
+    from cveFeed.panel_versions import AFTER, pre_release
+    title, body = _TITLE.search(answer[2]), answer[2]
+    numbers = {found.group(0) + (' before release' if pre_release(body[found.end():found.end() + AFTER]) else '') for found in _LIKE_VERSION.finditer(body)}
+    return _sha(json.dumps([answer[0], title.group(1).strip() if title else '', sorted(numbers)[:50]]))[:32]
 
 
 def _asked(line):
@@ -226,11 +228,11 @@ def paths_of(text):
 
 
 def read_page(text, page):
-    """What the template ``text`` reads on ``page``: ``{'version', 'distro'}``, ``{'version': ''}`` when everything but the version is there, or None when this is not
-    the page it looks for, or nothing certain can be said."""
+    """What the template ``text`` reads on ``page``: ``{'version', 'distro'}``, ``{'version': ''}`` when everything but the version is there (``unsure``: a
+    version is there, and which release it is cannot be said), or None when this is not the page it looks for, or nothing can be said."""
     from cveFeed import templatefixture, templategen
     from cveFeed.panel_versions import version_of
-    key = f'cvengine:stored-page:{_sha(text)[:24]}:{_sha(json.dumps([page.path, page.status, page.headers, page.body, page.whole]))[:40]}'
+    key = f'cvengine:stored-page-2:{_sha(text)[:24]}:{_sha(json.dumps([page.path, page.status, page.headers, page.body, page.whole]))[:40]}'
     kept = cache.get(key)
     if kept is not None:
         return kept[0]
@@ -238,17 +240,26 @@ def read_page(text, page):
     try:
         for paths, block in _blocks(text):
             if page.path in paths:
-                out = _read_block(block, answer, templatefixture, templategen, version_of)
+                out = _read_block(block, answer, templatefixture, templategen, version_of, page.whole)
                 break
     except Exception as exc:  # noqa: BLE001 - a hostile page, or a field of an unexpected shape: nothing was read
         logger.debug('a stored page could not be read: %s', exc)
-    if out is not None and not out['version'] and not page.whole:
+    if out is not None and not out['version'] and not out.get('unsure') and not page.whole:
         out = None  # the page went on: what is missing may stand further down
     cache.set(key, [out], int(MAX_AGE.total_seconds()))
     return out
 
 
-def _read_block(block, answer, templatefixture, templategen, version_of):
+def _in_part(value, after, whole):
+    """Whether ``value``, which a pattern took from a page, is not the release it looks like: the page goes on with more of the version or with the mark of a build
+    before the release (``panel_versions.goes_on``), or was cut so close behind it that such a mark may have stood there."""
+    from cveFeed.panel_versions import AFTER, goes_on, pre_release
+    number = re.match(r'\s*[vV]?\d+(?:\.\d+)*', value)
+    rest = value[number.end():] if number else ''
+    return (pre_release(rest + after) if rest else goes_on(after)) or (not whole and len(after) < min(AFTER, 40))
+
+
+def _read_block(block, answer, templatefixture, templategen, version_of, whole=True):
     parts, names, taken = templatefixture._parts(answer), {}, {}
     for item in block.get('extractors') or []:
         name, group = item.get('name'), int(item.get('group') or 0)
@@ -256,6 +267,8 @@ def _read_block(block, answer, templatefixture, templategen, version_of):
         if not isinstance(name, str) or item.get('type') != 'regex' or text is None:
             continue
         found = [hit for pattern in item.get('regex') or [] for hit in templatefixture.taken(str(pattern), text, group)]
+        if str(item.get('part')).lower() == 'header':  # a header ends with its line, and the headers are never what was cut
+            found = [[value, re.split(r'[\r\n]', after, maxsplit=1)[0] + '\n' + ' ' * 40] for value, after in found]
         names.setdefault(name, found[0][0] if found else '')
         taken.setdefault(name, []).extend(found)
     matchers = [m for m in block.get('matchers') or [] if isinstance(m, dict) and not m.get('internal')]
@@ -272,8 +285,8 @@ def _read_block(block, answer, templatefixture, templategen, version_of):
     if not found:
         return {'version': ''}
     versions = {version_of(value) for value, _after in found}
-    if len(versions) != 1 or '' in versions or any(re.match(r'[.]?\d', after) for _value, after in found):
-        return None  # two versions on one page, or a part of one: which it is, is not known
+    if len(versions) != 1 or '' in versions or any(_in_part(value, after, whole) for value, after in found):
+        return {'version': '', 'unsure': True}  # two versions on one page, a part of one, or a build before the release: which it is, is not known
     version = versions.pop()
     response = f"{parts['header']}\r\n{answer['body']}"
     return {'version': version, 'distro': templategen.answer_distro({'hit': {'response': response, 'extracted-results': [version]}})}

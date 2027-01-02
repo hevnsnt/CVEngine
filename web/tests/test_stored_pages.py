@@ -326,3 +326,58 @@ class AgainTests(Live):
         self.assertEqual((note.observed_at, note.evidence['changed_at']), (self.ago(20), self.ago(30).isoformat()))
         self.scan_host(login('2026.1.5'), 25)  # a result that is filed late
         self.assertEqual(ProbeObservation.objects.get(probe=stored_pages.PROBE).observed_at, self.ago(20))
+
+
+class MarkTests(Live):
+    """A build from before the fixed release is not that release."""
+
+    def page(self, body, whole=True, headers=None):
+        return stored_pages.Page(HOST, 443, '/login.html', self.now, ADDRESS, 200, headers or {}, body, whole)
+
+    def version(self, body, **kw):
+        got = stored_pages.read_page(self.usable().yaml, self.page(body, **kw))
+        return got and got['version']
+
+    def test_the_decision_on_a_build_before_the_fixed_release(self):
+        """Seen by the reviewer: "2026.2.3 EAP 1" closed the match and the host was not affected. The fix is in 2026.2.3."""
+        self.first_hours()
+        for ago, body in ((20, login('2026.2.3 EAP 1')), (18, login('2026.2.3-rc1')), (16, login('2026.2.3-beta')), (14, login('2026.2.3').replace('</html>', ' <b>EAP</b></html>')),
+                          (12, login('2026.2.3</span> <small class="label">Preview</small>'))):
+            self.scan_host(body, ago, person=True)
+            row = self.decision()
+            self.assertEqual((row.affected, row.not_affected, row.unknown), (0, 0, 1), row.summary)
+            self.assertEqual((self.panel().version, self.panel().outcome), ('', 'hidden'), body)
+        self.scan_host(login('2026.2.3'), 10, person=True)  # the release itself: the numbers are the same, and the page says something else
+        row = self.decision()
+        self.assertEqual((self.panel().version, row.not_affected), ('2026.2.3', 1), row.summary)
+
+    def test_which_marks_count(self):
+        for after in (' EAP 1', '-rc1', '.RC2', '~rc1', ' (EAP)', '&nbsp;EAP', '</span><sup>beta</sup>', ' (build 222300) EAP', '-20260101-SNAPSHOT', '-SNAPSHOT', '-M1', '.M2', ' Milestone 2', '.dev4', '-dev',
+                      '-nightly', ' Nightly Build', '-alpha.1', 'b1', '-b1', ' Preview 3', ' Early Access', ' Release Candidate', ' CR1', '-canary.4', '-ea', ' pre-release', ' &ndash; Beta',
+                      '<!-- x --> rc', 'k'):
+            self.assertEqual(self.version(f'TeamCity Version</span> 2026.2.3{after} <p>and more of the page, which goes on for a while</p>') or '', '', after)
+
+    def test_what_is_no_mark(self):
+        for after in ('', ' (build 222300)', '</span> (build 222300)', '-222300', '-b222300', ' GA', ' Final', '-SP1', '-p1', ' LTS', ' Developer Edition', ' Previous releases', ' Copyright', ' Release notes', '-hotfix2',
+                      ' Devices', ' Mac'):
+            self.assertEqual(self.version(f'TeamCity Version</span> 2026.2.3{after}'), '2026.2.3', after)
+
+    def test_a_page_that_was_cut_right_behind_the_version(self):
+        body = 'TeamCity Version</span> 2026.2.3'
+        self.assertEqual(self.version(body), '2026.2.3')
+        self.assertFalse(self.version(body, whole=False))  # " EAP 1" may have stood there
+        self.assertEqual(self.version(body + ' (build 222300)</span> <p>and more of the page</p>', whole=False), '2026.2.3')
+
+    def test_a_version_in_a_header_ends_with_its_line(self):
+        for value, want in (('2026.2.3', '2026.2.3'), ('2026.2.3-rc1', '')):
+            got = stored_pages._read_block(
+                {'extractors': [{'type': 'regex', 'name': 'version', 'part': 'header', 'group': 1, 'regex': ['X-Version: ([0-9.]+)']}],
+                 'matchers': [{'type': 'dsl', 'dsl': ['compare_versions(version, "< 2026.1.7")']}]},
+                {'status': 200, 'headers': {'X-Version': value, 'Dev': 'x'}, 'body': ''}, *self.parts(), False)
+            self.assertEqual(got['version'], want, value)
+
+    @staticmethod
+    def parts():
+        from cveFeed import templatefixture
+        from cveFeed.panel_versions import version_of
+        return templatefixture, templategen, version_of

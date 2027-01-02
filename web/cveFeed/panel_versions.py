@@ -30,6 +30,7 @@ product or CPE, another first-party reading), or every one that does is a less p
 version, or another one, from another source stands; the panel's is not added next to it.
 """
 import logging
+import html
 import re
 from urllib.parse import urlsplit
 
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 PANEL_TAG = 'panel'
 FINDING_SOURCE = 'nuclei'  # Vulnerability.source of a template finding (cvengine.definitions.NUCLEI)
 MAX_VERSION = 30
+AFTER = 300  # characters behind a version that are looked at for a mark
 INFO = 'info'
 # what a panel template's name says about the page, not the product: "Grafana Login Panel - Detect", "Jenkins Login Detected", "Zabbix Admin"
 _SUFFIX = re.compile(r'(?:^|[\s:\u2013\u2014-]+)(?:login|log[\s-]?in|logon|sign[\s-]?in|panel|detect|detected|detection|admin|administrator|'
@@ -87,6 +89,31 @@ def version_of(value):
     if _DATE.match(text) or parse_version(text) is None:
         return ''
     return text
+
+
+# What may stand between a version and the mark of a build before the release: markup, signs, and the number of the build ("2026.2.3 (build 222300) EAP").
+_MARKUP = re.compile(r'<!--.{0,200}?-->|<[^<>]{0,300}>', re.S)
+_SIGNS = r'[\s\-_.~+,:;()\[\]|/*\u2010-\u2015\u2022\u00b7]{0,8}'
+_BUILD_NUMBER = r'(?:[\s(\[,-]{0,4}build[\s#:.-]{0,4}\d[\d.]{0,30}|\s\(\d[\d. -]{0,30}\)|[-+]\d{1,14})?'
+# "b10" and "a2" count with at most two digits: a longer number is the number of a build. GA, Final, LTS, SP1, P2, hotfix and a build number come with or after the release.
+_PRE_RELEASE = re.compile(rf"""{_BUILD_NUMBER}{_SIGNS}(?:
+    eap | ea | ctp | rc | release[ -]candidate | candidate | cr(?=[-. ]?\d) | m(?=[-.]?\d) | milestone | [ab](?=[-.]?\d{{1,2}}(?!\d))
+    | alpha | beta | pre[ -]?(?:release|alpha|beta) | pre | preview | early[ -]access | (?:technical|technology|tech|public|developer|limited|closed|open|early)[ ](?:preview|beta|alpha)
+    | nightly | daily | canary | insiders? | snapshot | dev | devel | development | experimental | unstable | unreleased
+    )(?![a-z])""", re.IGNORECASE | re.VERBOSE)
+
+
+def pre_release(after):
+    """Whether ``after``, the text that follows a version on a page, marks it as a build from before that release: "2026.2.3 EAP 1", "2026.2.3-rc1",
+    "2026.2.3</b> <i>beta</i>". Such a build may lack what the release fixed, and may have it."""
+    text = html.unescape(_MARKUP.sub(' ', str(after or '')[:AFTER]))
+    return bool(_PRE_RELEASE.match(re.sub(r'\s+', ' ', text)))
+
+
+def goes_on(after):
+    """Whether a version that was taken from a page is not the whole of what the page states: a further number, a letter (1.1.1k), or the mark of a build from
+    before the release (``pre_release``)."""
+    return bool(re.match(r'[.]?\d|[A-Za-z]', str(after or ''))) or pre_release(after)
 
 
 def highest_version(values):
