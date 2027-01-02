@@ -4337,15 +4337,19 @@ def _detection(c):
     row = getattr(c, 'detection', None) if c.pk else None
     if row is None:
         return None
-    strategy = row.strategy or None
+    strategy, left_out = row.strategy or None, []
     if strategy:
         # re-validated and re-rendered on read: the commands and the profile are always the current renderer's (an older record's dpkg
         # check of an npm packaging, or an nmap step for a JavaScript file, is never shown), whoever wrote the record
         from cveFeed import detection
         clean, _ = detection.validate_strategy(strategy)
+        clean, left_out = detection.as_offered(clean, c) if clean else (None, [])
         strategy = detection.finalize(clean, c.cvss_vector, c.cve_id) if clean else strategy
-    return {'source': row.source, 'schema_version': row.schema_version, 'strategy': strategy,
-            'ai_model': row.ai_model or None, 'updated': _iso(row.updated_at)}
+    out = {'source': row.source, 'schema_version': row.schema_version, 'strategy': strategy,
+           'ai_model': row.ai_model or None, 'updated': _iso(row.updated_at)}
+    if left_out:
+        out['note'] = f'not offered, because it is stopped or not installed: the nuclei template {", ".join(left_out)}'
+    return out
 
 
 def get_cve(ctx, cve_id):

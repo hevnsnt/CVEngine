@@ -506,6 +506,18 @@ def resolve_template(cve_id):
     return '', reason
 
 
+def may_offer(template_id, cve_id):
+    """Whether the check a detection record names can run today: a file of that name is installed or was written here, and passes every gate
+    (``approved_template``, ``held_from_sentinels``). A record keeps the name of a check for as long as the CVE does not change, and a check can be stopped
+    or leave the release meanwhile. Anything that cannot be read is a no."""
+    from cveFeed import templategen
+    try:
+        return any(not approved_template(path, cve_id)[1] and not held_from_sentinels(path) for path in templategen.find_existing_template(template_id))
+    except Exception:  # noqa: BLE001 - an unreadable directory or index must not take the CVE page down, and it offers nothing
+        logger.exception('cannot tell whether the check of %s may run', cve_id)
+        return False
+
+
 HELD_TEMPLATE = 'the installed template for this CVE is not read-only, so no Sentinel may run it'
 
 

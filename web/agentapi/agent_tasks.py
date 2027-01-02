@@ -69,7 +69,7 @@ def strategy_of(cve):
     from cveFeed import detection
     row = getattr(cve, 'detection', None)
     clean, _ = detection.validate_strategy(row.strategy) if row is not None and row.strategy else (None, [])
-    return detection.finalize(clean, cve.cvss_vector) if clean else {}
+    return detection.finalize(detection.as_offered(clean, cve)[0], cve.cvss_vector) if clean else {}
 
 
 def tier_of(match):

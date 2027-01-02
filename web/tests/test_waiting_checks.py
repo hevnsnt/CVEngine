@@ -1,5 +1,6 @@
 """A check that passed every gate earlier and is stopped by the rule now covers no CVE (``validation.waits_for``): the CVE page, the decision, the finding, the API
 and MCP say that it is waiting, why, and who can allow it, and no model is asked for another one."""
+import json
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -7,10 +8,10 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
-from agentapi import generated_templates
+from agentapi import agent_tasks, generated_templates, services
 from agentapi.services import Ctx
-from cveFeed import check_outcome, cve_decision, cve_explorer, outside_checks, proof, request_rule, template_review, templategen, templatevalidate, validation
-from cveFeed.models import GeneratedTemplate
+from cveFeed import check_outcome, cve_decision, cve_explorer, detection, outside_checks, proof, request_rule, template_review, templategen, templatevalidate, validation
+from cveFeed.models import CVEDetection, CVEEntry, GeneratedTemplate
 from tests.test_cve_decision import DecisionBase
 from tests.test_template_validation import GOOD
 
@@ -69,6 +70,44 @@ class WaitingCheckTests(DecisionBase):
         self.assertEqual(step['answer'], 'no')
         self.assertIn('is waiting', step['text'])
         self.assertNotIn(found['outcome'], (cve_decision.INSTALLED_CHECK, cve_decision.CHECK_WRITING))
+
+    def record(self, *template_ids):
+        """The CVE's stored detection record, written by the rules while the checks named here covered it."""
+        CVEDetection.objects.filter(cve_entry=self.cve).delete()
+        strategy = detection.finalize(detection.rules_strategy(self.cve, list(template_ids)), self.cve.cvss_vector)
+        CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy=strategy, rules_at=timezone.now(), schema_version=detection.SCHEMA_VERSION)
+        self.assertIn('the nuclei template', json.dumps(strategy))
+        return CVEEntry.objects.select_related('detection').get(pk=self.cve.pk)
+
+    def test_the_stored_detection_record_does_not_offer_it(self):
+        ctx = Ctx(user=get_user_model().objects.create_superuser('reader', 'reader@example.com', 'x'), token=None)
+        match, cve = self.match(self.sub, cve=self.cve), self.record('cve-2099-7001')
+
+        def shown():
+            return [services.get_cve(ctx, cve.cve_id)['detection'], services.get_cve_detection(ctx, cve.cve_id),
+                    services.finding_detail(ctx, self.project.slug, 'match', match.pk)['cve']['detection'], {'strategy': agent_tasks.strategy_of(cve)}]
+        for found in shown():
+            self.assertNotRegex(json.dumps(found['strategy']), r'(?i)nuclei|validate now')
+            self.assertTrue(found['strategy']['remote_checks'])  # the version check stays
+        self.assertIn('cve-2099-7001', shown()[1]['note'])
+        with self.allowed():  # a release that carries the judgment: the record offers it again, nothing had to be rewritten
+            for found in shown():
+                self.assertIn('nuclei_template', [c['kind'] for c in found['strategy']['remote_checks']])
+                self.assertIn('Run Validate now: the nuclei template for this CVE checks it from outside.', found['strategy']['confirm_steps'])
+                self.assertNotIn('note', found)
+
+    def test_the_record_names_a_template_that_is_not_installed(self):
+        cve = self.record('CVE-2099-7001-gone')
+        found = services._detection(cve)
+        self.assertNotRegex(json.dumps(found['strategy']), r'(?i)nuclei|validate now')
+        self.assertIn('CVE-2099-7001-gone', found['note'])
+
+    def test_one_of_two_checks_still_runs(self):
+        cve = self.record('cve-2099-7001', 'CVE-2099-7001-gone')
+        with self.allowed():
+            found = services._detection(cve)
+        self.assertEqual([c['params']['template_id'] for c in found['strategy']['remote_checks'] if c['kind'] == 'nuclei_template'], ['cve-2099-7001'])
+        self.assertIn('Run Validate now: the nuclei template for this CVE checks it from outside.', found['strategy']['confirm_steps'])
 
     def test_no_model_is_asked_for_another_one(self):
         with mock.patch.object(templategen, 'generate_template') as asked, mock.patch.object(templategen, 'undecided_reason', return_value=''), \
