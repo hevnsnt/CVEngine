@@ -13,8 +13,13 @@ from django.utils import timezone
 
 from agentapi import sentinel_broker as sb
 from agentapi import sentinel_dispatch as dispatch
+from agentapi import stage_runs
 from agentapi.models import Agent, SentinelTask
+from cveFeed import discovery
+from cvengine import resources
 from cvengine.resources import ScannerUnavailable
+from startScan.models import EngineType, ScanHistory
+from targetApp.models import Domain
 from tests.test_sentinel_balance import BalanceBase
 
 CLAIM, QUEUE, HOSTED = 'CVENGINE_SENTINEL_CLAIM_TIMEOUT', 'CVENGINE_SENTINEL_QUEUE_TIMEOUT', 'CVENGINE_HOSTED'
@@ -27,7 +32,7 @@ def settings_of(**values):
     with mock.patch.dict(os.environ):
         for name in (CLAIM, QUEUE, HOSTED, BALANCE, PREFER, GRACE, 'CVENGINE_SENTINEL_DISPATCH_TIMEOUT', 'CVENGINE_SENTINEL_BALANCE'):
             os.environ.pop(name, None)
-        os.environ.update(values)
+        os.environ.update({'CVENGINE_ASYNC_STAGES': '1', **values})  # as on a server; the test settings turn them off
         yield
 
 
@@ -62,19 +67,38 @@ class Clock:
 
 
 class WaitBase(BalanceBase):
-    def wait_for(self, each, kind='naabu', alive=True):
-        """One stage that hands ``kind`` over while ``each(second)`` says what the scanners do. Returns the task and the seconds the stage waited for it."""
+    def wait_for(self, each, kind='naabu', worker=False):
+        """One stage that hands ``kind`` over while ``each(second)`` says what the scanners do. Returns the task and the seconds the stage waited for it.
+        The stage gives its worker back while it waits (``stage_runs``); with ``worker`` the caller keeps it, as work outside a stage run does."""
         def second_passes(second):
-            if alive:
-                Agent.objects.update(last_seen=timezone.now())
+            Agent.objects.update(last_seen=timezone.now())
             each(second)
         clock = Clock(second_passes)
         with clock.running():
-            try:
-                dispatch.dispatch_or_none(self.project, kind, {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
-            except ScannerUnavailable:
-                pass
+            (self.blocking if worker else self.in_a_stage)(clock, kind)
         return SentinelTask.objects.filter(kind=kind).latest('pk'), clock.passed
+
+    def send(self, kind):
+        return dispatch.dispatch_or_none(self.project, kind, {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
+
+    def blocking(self, clock, kind='naabu'):
+        try:
+            self.send(kind)
+        except ScannerUnavailable:
+            pass
+
+    def in_a_stage(self, clock, kind='naabu'):
+        """The stage in a stage run, driven every second until its task is over. ``ScannerUnavailable`` when it never got to send one."""
+        stage_runs.adapter('test.wait', queue='discovery_queue')(lambda context: self.send(kind))
+        self.addCleanup(stage_runs.ADAPTERS.pop, 'test.wait', None)
+        began = clock.passed
+        with mock.patch('cveFeed.tasks.stage_run_drive.apply_async'), mock.patch('cveFeed.tasks.stage_run_resume.apply_async'):
+            first = stage_runs.run('test.wait', {}, first=lambda: self.send(kind), project=self.project)
+            self.assertTrue(stage_runs.is_waiting(first))
+            self.assertEqual(clock.passed, began)  # the worker is free
+            while SentinelTask.objects.filter(kind=kind).latest('pk').status not in ('done', 'failed', 'expired') and clock.passed < began + 1000:
+                clock.sleep(1)
+                stage_runs.drive(first['stage_run'])
 
     def asks(self, agent, kind='naabu'):
         """``agent`` asks for work and finishes what it gets at once."""
@@ -169,8 +193,10 @@ class ClaimWindowTests(WaitBase):
         with settings_of(), clock.running():
             Agent.objects.update(last_seen=timezone.now())
             for _stage in range(8):
-                with self.assertRaises(ScannerUnavailable):
-                    dispatch.dispatch_or_none(self.project, 'naabu', {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
+                try:
+                    self.in_a_stage(clock)
+                except ScannerUnavailable:
+                    pass
         self.assertLess(clock.passed, 195)
         self.assertEqual(SentinelTask.objects.count(), 2)
 
@@ -190,3 +216,83 @@ class LastResortTests(BalanceBase):
         for window, grace in (('8', 120), ('30', 120), ('120', 120), ('200', 98), ('300', 0)):  # at 300 the built-in scanner no longer waits for the others
             with settings_of(**{CLAIM: window}):
                 self.assertEqual(sb.builtin_fallback_for('nmap'), grace, window)
+
+
+class WorkerTests(WaitBase):
+    """Work that waits outside a stage run keeps its Celery worker while it waits: it keeps the short wait, and a stop of its scan ends it."""
+
+    def host_run(self, stop_at=None):
+        """The run of one host with a scanner that takes nothing: its first step is the name lookup, before its stages can give the worker back."""
+        domain = Domain.objects.create(name='example.net', project=self.project)
+        engine, _ = EngineType.objects.get_or_create(engine_name='test', defaults={'yaml_configuration': ''})
+        self.external('Silent', caps=('dns_resolve',), max_concurrent=10)
+
+        def second_passes(second):
+            Agent.objects.update(last_seen=timezone.now())
+            if stop_at and second >= stop_at:
+                ScanHistory.objects.filter(scan_status=1).update(scan_status=3)  # what the Stop button writes first
+        clock = Clock(second_passes)
+        with clock.running(), mock.patch.object(discovery, 'pick_engine', return_value=engine):
+            result = discovery.run_host_pipeline(domain.pk, ['www.example.net'], retest=True, force=True, by_person=True)
+        return result, clock.passed, SentinelTask.objects.get(kind='dns_resolve')
+
+    def test_the_name_lookup_of_a_host_run_holds_its_worker_no_longer_than_before(self):
+        for values, seconds in (({}, 8), ({HOSTED: '1', CLAIM: '30'}, 30), ({HOSTED: '1'}, 30), ({CLAIM: '45'}, 45)):
+            with settings_of(**values):
+                Agent.objects.all().delete()
+                SentinelTask.objects.all().delete()
+                Domain.objects.filter(name='example.net').delete()
+                result, waited, task = self.host_run()
+                self.assertEqual((result['status'], task.status), ('inconclusive', 'expired'), values)
+                self.assertTrue(seconds - 1 <= waited <= seconds + 2, (values, waited))
+
+    def test_a_stop_ends_the_name_lookup(self):
+        for values in ({HOSTED: '1', CLAIM: '30'}, {CLAIM: '300'}):
+            with settings_of(**values):
+                Agent.objects.all().delete()
+                SentinelTask.objects.all().delete()
+                Domain.objects.filter(name='example.net').delete()
+                result, waited, task = self.host_run(stop_at=5)
+                self.assertEqual((result['status'], task.status), ('aborted', 'expired'), values)
+                self.assertLess(waited, 9)
+
+    def test_with_the_stages_kept_in_their_workers_every_stage_keeps_the_short_wait(self):
+        self.external('Silent', max_concurrent=10)
+        with settings_of(CVENGINE_ASYNC_STAGES='0'):
+            stage_runs.adapter('test.sync', queue='discovery_queue')(lambda context: None)
+            self.addCleanup(stage_runs.ADAPTERS.pop, 'test.sync', None)
+            clock = Clock(lambda second: Agent.objects.update(last_seen=timezone.now()))
+            with clock.running(), self.assertRaises(ScannerUnavailable):
+                stage_runs.run('test.sync', {}, first=lambda: dispatch.dispatch_or_none(self.project, 'naabu', {'addresses': ['192.0.2.10']}, ips=['192.0.2.10']))
+        self.assertLess(clock.passed, 10)
+
+    def test_a_single_check_of_a_person_keeps_the_short_wait_too(self):
+        self.external('Silent', caps=('nmap_verify',), max_concurrent=10)
+        with settings_of(**{HOSTED: '1', CLAIM: '30'}):
+            task, waited = self.wait_for(lambda second: None, kind='nmap_verify', worker=True)
+        self.assertEqual(task.status, 'expired')
+        self.assertLess(waited, 32)
+
+    def test_work_for_a_scan_that_was_stopped_long_ago_is_not_stopped_with_it(self):
+        """A check of a finding names the scan that found it. That one may have been stopped: only the scan this work runs in can stop it."""
+        domain = Domain.objects.create(name='example.net', project=self.project)
+        engine, _ = EngineType.objects.get_or_create(engine_name='test', defaults={'yaml_configuration': ''})
+        old = ScanHistory.objects.create(domain=domain, scan_type=engine, start_scan_date=timezone.now(), scan_status=3, results_dir='/tmp')
+        scanner = self.external('Only', max_concurrent=10)
+        clock = Clock(lambda second: (Agent.objects.update(last_seen=timezone.now()), self.asks(scanner) if second == 6 else None))
+        with settings_of(), clock.running():
+            result = dispatch.dispatch_or_none(self.project, 'naabu', {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'], scan=old)
+        self.assertEqual(result['outcome'], 'done')
+
+    def test_a_stop_ends_a_wait_for_a_busy_scanner_as_well(self):
+        scanner = self.external('Full', max_concurrent=1)
+        self.hold(scanner, 1)
+        domain = Domain.objects.create(name='example.net', project=self.project)
+        engine, _ = EngineType.objects.get_or_create(engine_name='test', defaults={'yaml_configuration': ''})
+        scan = ScanHistory.objects.create(domain=domain, scan_type=engine, start_scan_date=timezone.now(), scan_status=1, results_dir='/tmp')
+        SentinelTask.objects.update(lease_expires_at=timezone.now() + timedelta(hours=1))
+        clock = Clock(lambda second: (Agent.objects.update(last_seen=timezone.now()), ScanHistory.objects.filter(pk=scan.pk).update(scan_status=3) if second == 5 else None))
+        with settings_of(**{CLAIM: '300'}), clock.running(), resources.scan_context(scan.pk), self.assertRaises(resources.ScanAborted):
+            dispatch.dispatch_or_none(self.project, 'naabu', {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
+        self.assertLess(clock.passed, 9)
+        self.assertFalse(SentinelTask.objects.filter(kind='naabu', status='queued').exists())
