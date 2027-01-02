@@ -345,7 +345,7 @@ def _stopped(draft):
 
 def words(row):
     """One plain sentence on what became of it."""
-    from cveFeed import check_outcome, templatevalidate
+    from cveFeed import check_outcome, templategen, templatevalidate
     if row is None:
         return 'Upstream has published no template for this CVE that the installed release lacks.'
     name = row.path.rsplit('/', 1)[-1]
@@ -360,7 +360,7 @@ def words(row):
         stopped = _stopped(draft)
         return f'Upstream published {name}. It is waiting: {stopped}.' if stopped else f'Upstream published {name}. It passed every gate and may run on hosts.'
     if draft.status != 'draft':
-        return f"Upstream published {name}. It did not pass validation: {(draft.validation_reason or 'no reason recorded').rstrip('.')}."
+        return f"Upstream published {name}. It did not pass validation: {(templategen.in_todays_words(draft.validation_reason) or 'no reason recorded').rstrip('.')}."
     return (f'Upstream published {name}, and the read-only gate passes it. It is being validated.' if templatevalidate.enabled()
             else f'Upstream published {name}, and the read-only gate passes it. It waits for a person to turn on "Validate AI-written checks" ({check_outcome.SETTING}).')
 

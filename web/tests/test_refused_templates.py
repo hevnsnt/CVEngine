@@ -1,6 +1,7 @@
 """A community template the Sentinels refuse for its content is remembered by hash for seven days: resolve_template skips it, the scanner run
 does not send it, and auto-tuning reads its repeated refusal as the task's fault, not the Sentinel's."""
 import hashlib
+import json
 from datetime import timedelta
 from unittest import mock
 
@@ -11,10 +12,12 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from agentapi.models import Agent, SentinelTask
-from cveFeed import autotune, refused_templates, templategen, validation
+from cveFeed import autotune, cve_decision, refused_templates, templategen, validation
 from cveFeed.models import CVEEntry, TuningDecision
 from dashboard.models import Org, Project
 from tests.test_alerts_tell_the_truth import Base as SentinelBase
+from tests.test_cve_decision import DecisionBase
+from tests.test_proof_path import RANGE
 from tests.test_validation import GET_TEMPLATE, using_index
 
 REFUSAL = "refused: template not validated: a http block uses a key not on the allowlist: 'disable-path-automerge'"
@@ -112,6 +115,38 @@ class ResolveTests(TestCase):
         self.assertEqual(len(outcomes), 1)
         self.assertTrue(outcomes[0]['error'].startswith('not tested: template skipped'))
         self.assertFalse(outcomes[0]['vulnerable'])
+
+
+class OneOrganizationTests(DecisionBase):
+    """One organization's Sentinels refuse the installed check. Its decision must not promise the check, and the other organization keeps it."""
+
+    def setUp(self):
+        super().setUp()
+        refused_templates.forget()
+        self.addCleanup(refused_templates.forget)
+        templategen.invalidate_template_index()
+        self.addCleanup(templategen.invalidate_template_index)
+        self.theirs = Project.objects.create(name='Theirs', slug='theirs', org=Org.objects.create(name='Theirs', slug='theirs-org'), insert_date=timezone.now())
+        self.cve_1 = CVEEntry.objects.create(cve_id='CVE-2099-1', cvss=7.5, kev=True, affected=RANGE, published_at=timezone.now(), title='nginx flaw', original_description='x')
+        self.sub = self.host('hidden.example.com', '', '192.0.2.10')
+        SentinelTask.objects.create(project=self.project, kind='nuclei_validate', target=target(), status='failed', error=REFUSAL, finished_at=timezone.now())
+
+    def test_the_decision_says_why_and_promises_nothing(self):
+        with using_index({RELATIVE: GET_TEMPLATE}):
+            self.assertEqual(validation.resolve_template('CVE-2099-1', self.project.pk), ('', refused_templates.ORG_REASON))
+            self.assertEqual(validation.resolve_template('CVE-2099-1', self.theirs)[1], '')
+            self.assertEqual(validation.resolve_template('CVE-2099-1')[1], '')
+            found = cve_decision.evaluate(self.cve_1, self.project.pk)
+        text = json.dumps(found, default=str)
+        self.assertNotIn('first in the validation queue', text)
+        self.assertNotIn(found['outcome'], (cve_decision.INSTALLED_CHECK, cve_decision.CHECK_WRITING))
+        self.assertIn("This organization's Sentinels refused the installed check", next(s for s in found['steps'] if s['step'] == 'c')['text'])
+
+    def test_an_organization_without_a_project_does_not_count(self):
+        self.theirs.delete()
+        refused_templates.forget()
+        with using_index({RELATIVE: GET_TEMPLATE}):
+            self.assertEqual(validation.resolve_template('CVE-2099-1')[1], refused_templates.SKIP_REASON)
 
 
 class PauseTests(SentinelBase):

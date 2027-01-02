@@ -32,7 +32,12 @@ def _out(code, text, reason='', template=''):
 
 def of(cve, template=None, ai=None):
     """The outcome of ``cve``: ``{code, text, reason, template}``. ``template`` is ``validation.resolve_template`` of the CVE when the caller has it, ``ai``
-    whether an AI provider is on. Kept on the CVE object: many matches of one CVE share one answer."""
+    whether an AI provider is on. Kept on the CVE object: many matches of one CVE share one answer. A check only one organization's Sentinels refuse is the
+    exception: it is that organization's answer alone, so it is not kept."""
+    from cveFeed import refused_templates
+    if template is not None and template[1] == refused_templates.ORG_REASON:
+        why = refused_templates.ORG_REASON.split(': ', 1)[1]
+        return _out(CANNOT, f'{why[0].upper()}{why[1:]}.', why)
     kept = getattr(cve, '_check_outcome', None)
     if kept is None:
         kept = cve._check_outcome = _work_out(cve, template, ai)
@@ -87,7 +92,7 @@ def _written(cve, template, ai):
         return _out(CANNOT, f'No check is written: {held}.', held)
     recent = [r for r in rows if r['status'] in (GeneratedTemplate.STATUS_INVALID, GeneratedTemplate.STATUS_EXPIRED)]
     if len(recent) >= templatevalidate.MAX_DRAFTS:
-        why = (recent[0]['validation_reason'] or 'the gates refused it')[:200]
+        why = (templategen.in_todays_words(recent[0]['validation_reason']) or 'the gates refused it')[:200]
         return _out(CANNOT, f'{len(recent)} checks were written and none passed. The last reason: {why}.', why)
     if skip:
         return _out(WRITING, 'The record that says how to tell an affected host is written first, then the check.', skip)

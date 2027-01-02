@@ -73,12 +73,14 @@ def _superseded_by(rows):
 
 
 def _row(tmpl, counts, superseded_by, evidence=None):
-    from cveFeed import template_review, validation
+    from cveFeed import template_review, templategen, validation
     waits_for = validation.waits_for(tmpl)  # ``valid`` is what the gates said once; a check the rule or an owner's hold stops covers no CVE now
+    if not waits_for and tmpl.status == tmpl.STATUS_VALID:  # nor does one whose file is gone or edited, that has no reviewed fixture, or that the static gate refuses today
+        waits_for = validation.approved_template(tmpl.path, tmpl.cve_entry.cve_id)[1].removeprefix('template not validated: ')
     return {
         'id': tmpl.pk, 'cve_id': tmpl.cve_entry.cve_id, 'template_id': tmpl.template_id, 'status': tmpl.status,
         'may_run': tmpl.status == tmpl.STATUS_VALID and not waits_for, 'waits_for': waits_for,
-        'validation_stage': tmpl.validation_stage, 'validation_reason': tmpl.validation_reason, 'created_at': _iso(tmpl.created_at),
+        'validation_stage': tmpl.validation_stage, 'validation_reason': templategen.in_todays_words(tmpl.validation_reason), 'created_at': _iso(tmpl.created_at),
         'validated_at': _iso(tmpl.validated_at), 'ai_model': tmpl.ai_model,
         'author': 'revision' if tmpl.supersedes_id else 'ai',
         'revised_by': tmpl.revised_by.username if tmpl.revised_by_id and tmpl.revised_by else None,

@@ -189,7 +189,9 @@ def reread(subdomain_ids, report=None):
         report[sub.pk] = result
         if result == 'read':
             read += 1
-            _remember(project, sub.name)
+            _remember(_read_key(project, sub.name))
+        elif result in ('partly', 'no_answer', 'challenged'):
+            _remember(_tried_key(project, sub.name))
     return read
 
 
@@ -203,25 +205,35 @@ def _read_key(project, host):
     return f'cvengine:version-read:{project}:{hashlib.sha256(str(host).lower().encode()).hexdigest()[:24]}'
 
 
-def _remember(project, host):
+def _tried_key(project, host):
+    return _read_key(project, host).replace('version-read', 'version-tried', 1)
+
+
+def _remember(key):
     from django.core.cache import cache
     try:
-        cache.set(_read_key(project, host), 1, FRESH_HOURS * 3600)
+        cache.set(key, 1, FRESH_HOURS * 3600)
     except Exception:  # noqa: BLE001 - no cache: the host may be read once more today
         logger.info('could not note the version read of a host')
 
 
-def read_today(project, host):
-    """Whether ``reread`` read this host in the last ``FRESH_HOURS``, for whatever CVE: the answer is stored, and asking again brings no other."""
+def _noted(key):
     from django.core.cache import cache
     try:
-        return bool(cache.get(_read_key(project, host)))
+        return bool(cache.get(key))
     except Exception:  # noqa: BLE001
         return False
 
 
+def read_today(project, host):
+    """Whether ``reread`` read this host in the last ``FRESH_HOURS``, for whatever CVE: the answer is stored, and asking again brings no other."""
+    return _noted(_read_key(project, host))
+
+
 def not_read_today(subdomain_ids):
-    """The ids of ``subdomain_ids`` whose host nothing read in the last ``FRESH_HOURS``."""
+    """The ids of ``subdomain_ids`` whose host nothing read in the last ``FRESH_HOURS``, and nothing tried in vain or read in half either. This is the road of the
+    held matches: it asks once for each CVE and has no limit of its own, so eight CVEs on a host that answers in half read it eight times a day. A new CVE's
+    decision (``cve_decision``) asks such a host again by itself, three times at most, and every read correlates the host for all its CVEs."""
     from startScan.models import Subdomain
     rows = Subdomain.objects.filter(pk__in=list(subdomain_ids)).values_list('pk', 'target_domain__project_id', 'name')
-    return sorted(pk for pk, project, host in rows if not read_today(project, host))
+    return sorted(pk for pk, project, host in rows if not read_today(project, host) and not _noted(_tried_key(project, host)))

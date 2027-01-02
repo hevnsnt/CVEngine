@@ -1289,10 +1289,18 @@ _WARNING_LINE = re.compile(r"^\s*(?:\[wrn\]|\[warn(?:ing)?\]|warn(?:ing)?\b)", r
 _WARNING_TAIL = re.compile(r":\s*(?:\[wrn\]|warning\b).*$", re.I | re.S)
 
 
+_OLD_WAITS = 'so it waits until a person or a fixed reading has judged this exact text'  # how 1.5.6.2 ended a refusal, and stored it
+
+
+def in_todays_words(reason):
+    """A stored reason as it is shown: one that 1.5.6.2 wrote promised a judgment that no server has a way to give."""
+    return str(reason or "").replace(_OLD_WAITS, request_rule.WAITS)
+
+
 def plain_reason(output, fallback="", limit=400, first_line=False):
     """The words of a check's output that say why, on one line: the tool's own warning lines (``_WARNING_LINE``) are left out, and a one-line
     message that holds the warning after a colon is cut there. ``first_line``: only the first line left. ``fallback`` when nothing is left."""
-    lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
+    lines = [line.strip() for line in in_todays_words(output).splitlines() if line.strip()]
     kept = [line for line in lines if not _WARNING_LINE.match(line)][:1 if first_line else None]
     text = _WARNING_TAIL.sub("", " ".join(kept)).strip()
     return " ".join((text or fallback).split())[:limit]
@@ -1419,7 +1427,7 @@ def normalize_draft(text):
 def repair_hint(reason):
     """A plain instruction for the one repair request, from the gate's reason: a writer told only \"forbidden key 'redirects'\" tends to answer
     with ``redirects: false``, which the gate refuses the same way."""
-    reason = str(reason or "")
+    reason = in_todays_words(reason)
     if request_rule.WAITS in reason:
         return (ONE_PAGE + "If no such page tells an affected release from a fixed one, reply with one line instead of YAML, NO CHECK: and the reason in one sentence.")
     if "redirects" in reason:

@@ -1446,7 +1446,7 @@ def validate_match_on_demand(request_id):
         OnDemandValidation.objects.filter(pk=job.pk, status='running').update(evidence_signature=row.signature)
         unattended = not by_person(job)  # the bug bounty gate holds a run the system started to the project's confirmation
         subject = validation.subject_for(row, match, unattended=unattended)
-        template = validation.resolve_template(match.cve_entry.cve_id)
+        template = validation.resolve_template(match.cve_entry.cve_id, job.project_id)
         available_checks, plan_notes = validation.plan_checks(subject, row.signature, template)
         available_checks = [check for check in available_checks if check]
         from cveFeed import host_context

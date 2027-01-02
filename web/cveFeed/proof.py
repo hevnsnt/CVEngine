@@ -875,7 +875,7 @@ def _flaw_fact(match, row, in_range, template):
         return _unprovable(match, known, in_range)
     if light:
         return _state(NEEDS_FACT, in_range, [], fact, {'by': 'cvengine', 'text': 'A check of the flaw itself; the finding names it, or says that none exists yet.'})
-    path, why = template if template is not None else validation.resolve_template(cve_id)
+    path, why = template if template is not None else validation.resolve_template(cve_id, match.subdomain.target_domain.project_id if match.subdomain_id and match.subdomain.target_domain_id else None)
     if hopeless and (not path or templategen.installed_version_only(path)):
         return _unprovable(match, known, in_range)
     weak = templategen.installed_shows_no_flaw(path) if path else ''
@@ -1205,7 +1205,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import CVEMatch
     now = now or timezone.now()
-    template = validation.resolve_template(cve.cve_id)
+    template = validation.resolve_template(cve.cve_id, project_id)
     matches = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__'))
     # the two costly rules are asked for the rows a check or a reading wrote on, not inside the statement: there they were worked out for every match of the install
     matches = (matches.annotate(proof_facet=facet_expr(known=known(matches)))

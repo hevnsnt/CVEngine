@@ -236,7 +236,7 @@ def host_steps(cve, product=''):
 def evaluate(cve, project_id, now=None, named=None, reads=None):
     """The decision on ``cve`` in one project from what is stored now: ``{outcome, step, summary, steps, fact, hosts, affected, not_affected, unknown,
     to_read}``. Rules only. ``to_read``: the hosts whose missing fact can be read and was not read for this CVE. ``reads``: ``{host: CVEDecisionRead}``."""
-    from cveFeed import check_outcome, proof, templategen, upstream_templates, validation
+    from cveFeed import check_outcome, proof, refused_templates, templategen, upstream_templates, validation
     now, reads = now or timezone.now(), reads or {}
     path = proof.cve_path(cve, project_id, now, named=named, limit=None)
     sorted_ = {'affected': [], 'not_affected': [], 'read': [], 'open': []}
@@ -264,15 +264,17 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
         lead = (sorted_['read'] or unknown)[0]
         out['fact'] = lead['missing']
         out['steps'].append(_missing(sorted_, lead, reads))
-    template = validation.resolve_template(cve.cve_id)
+    template = validation.resolve_template(cve.cve_id, project_id)
     check = check_outcome.of(cve, template)
     shows = check['code'] == check_outcome.EXISTS
-    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if shows or check['code'] in (check_outcome.HELD, check_outcome.STOPPED) or template[0] else 'No installed template covers this CVE.',
+    refused_here = template[1] == refused_templates.ORG_REASON  # a check that runs for the other organizations: none is written for this one
+    says_why = shows or refused_here or check['code'] in (check_outcome.HELD, check_outcome.STOPPED) or template[0]
+    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why else 'No installed template covers this CVE.',
                               [check['template'] if shows else '', template[1] if not template[0] else '']))
     upstream = None if shows else upstream_templates.for_cve(cve.cve_id)
     if not shows:
         out['steps'].append(_said('d', 'yes' if upstream else 'no', upstream_templates.words(upstream), upstream_templates.evidence(upstream)))
-        waits = not upstream_templates.usable(upstream) and check['code'] == check_outcome.CANNOT and bool(templategen.skip_draft_reason(cve)) and _record_waits(cve)
+        waits = not refused_here and not upstream_templates.usable(upstream) and check['code'] == check_outcome.CANNOT and bool(templategen.skip_draft_reason(cve)) and _record_waits(cve)
         text = ('The rules know only the version range. The AI reads the advisory first, and a check is written when it names an answer that shows the flaw.' if waits else check['text'])
         can = waits or check['code'] in (check_outcome.WRITING, check_outcome.WAITS)
         out['steps'].append(_said('e', 'yes' if can else 'no', text, [check['reason'] if not can else '', check['template'] if not upstream else '']))
@@ -686,6 +688,10 @@ def _absent(cve):
     if not any(re.search('[a-z0-9]', n, re.I) for n in _product_names(cve)):  # hosts are found by names in Latin letters, so a name in another script finds none
         return {**out, 'outcome': NO_PRODUCT, 'summary': 'The CVE names its product in a script cvENGINE cannot search hosts by, so nothing says which hosts run it. Look for it by hand.',
                 'steps': [_said('a', 'no', 'Hosts are searched by names in Latin letters, and the CVE gives none.', [_products(cve)])]}
+    from cveFeed.correlation import clean_affected, product_name, searchable
+    if not any(searchable(i) for i in clean_affected(cve.affected) if product_name(i)):  # "qs", "AWS", "1С-Битрикс": no search word came out of it, so none was made
+        return {**out, 'outcome': NO_PRODUCT, 'summary': 'The name of the product in the CVE is too short or too general to search hosts by, so nothing says which hosts run it. Look for it by hand.',
+                'steps': [_said('a', 'no', 'No host was searched: the CVE gives no name that tells one product from another.', [_products(cve)])]}
     return {**out, 'outcome': NOT_PRESENT, 'summary': 'No current host runs a product this CVE names. A host that shows one later reopens it.',
             'steps': [_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)])]}
 

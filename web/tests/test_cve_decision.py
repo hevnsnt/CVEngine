@@ -125,6 +125,20 @@ class WhatIsKnownTests(DecisionBase):
                     self.assertIn('names no product', row.summary)
                     self.assertNotIn('No current host', row.summary)
 
+    def test_a_description_is_no_product_and_a_name_without_a_search_word_was_not_searched(self):
+        described = ('Multiple Routers', 'Unspecified robots', 'Multiple MFPs (multifunction printers)', 'n/a (see description)', 'To be determined', 'version')
+        blind = ('qs', 'os', 'Service', 'AWS', 'WAF', '1С-Битрикс', '用友U8')
+        names = ('Multiple Page Generator Plugin', 'Various Tool', 'Widget (see advisory)', 'Citroën App')
+        n = 8600
+        for group, outcome, said in ((described, cd.NO_PRODUCT, 'names no product'), (blind, cd.NO_PRODUCT, 'too short or too general'), (names, cd.NOT_PRESENT, 'No current host runs')):
+            for name in group:
+                n += 1
+                with self.subTest(name=name):
+                    cve = self.new(n, affected=[{'vendor': 'n/a', 'product': name, 'ranges': []}], kev=True)
+                    found = cd._absent(cve)
+                    self.assertEqual(found['outcome'], outcome)
+                    self.assertIn(said, found['summary'])
+
     def test_a_name_beside_a_placeholder_is_a_name(self):
         none = {'vendor': 'n/a', 'product': 'n/a'}
         for n, affected in enumerate(([*[none] * 6, {'vendor': 'acme', 'product': 'Widget Server'}], [{**none, 'package': 'widgetlib'}])):
@@ -341,7 +355,24 @@ class ReadTests(DecisionBase):
                 text = self.row(cve).steps[1]['text']
                 self.assertIn('1 host could not be read', text)
                 self.assertNotIn('none states it', text)
-                self.assertFalse(kev_freshness.read_today(self.project.pk, 'hidden.example.com'))  # a held match may ask for a reading at once
+                self.assertFalse(kev_freshness.read_today(self.project.pk, 'hidden.example.com'))  # it was not read, and the road of the decisions may ask it again
+                self.assertEqual(kev_freshness.not_read_today([self.hidden_pk()]), [])  # the road of the held matches asks it once a day
+
+    def hidden_pk(self):
+        return Subdomain.objects.get(name='hidden.example.com').pk
+
+    def test_held_matches_ask_a_half_read_host_once_a_day(self):
+        """Eight known exploited CVEs held on one host whose port stays silent: each may ask, and only the first read is made."""
+        asked = []
+
+        def one(_project, _domain, _sub, entry):
+            asked.append(entry['probe'])
+            entry['silent'] = entry['probe'] == 'version-port'
+            return []
+        self.probes(one, ('front-page', 'version-port'))
+        for _cve in range(8):
+            tasks.reread_stale_fingerprints([self.hidden_pk()])
+        self.assertEqual(asked, ['front-page', 'version-port'])
 
     def test_half_a_read_that_is_whole_the_second_time_is_a_read(self):
         cve = self.new(8142)

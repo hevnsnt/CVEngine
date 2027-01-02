@@ -885,20 +885,35 @@ _NO_VENDOR = frozenset({"na", "unknown", "none", "unspecified"})
 # What a CVE record writes for a product it does not name, without punctuation or case: every spelling found in the 457,158 records of the public CVE List
 # ("n/a" in 144,547 entries, then "multiple", "unspecified", "various", "not a product", "see references") and the same words as other feeds write them.
 _NO_PRODUCT = _NO_VENDOR | frozenset({
+    "version", "versions", "tobedetermined", "tobeannounced", "tobeassigned", "seethedescription",
     "null", "nil", "undefined", "tbd", "tba", "todo", "placeholder", "blank", "product", "products", "productname", "other", "others", "misc", "noneavailable", "noneprovided",
     "notapplicable", "notavailable", "notspecified", "notprovided", "notknown", "notdefined", "notdisclosed", "undisclosed", "notpublic", "notaproduct", "noproduct", "notyetassigned",
     "unknownproduct", "unspecifiedproduct", "unidentified", "unnamed", "any", "all", "anyproduct", "allproducts", "allversions", "multiple", "various", "several", "multipleproducts",
     "variousproducts", "severalproducts", "multiplevendors", "variousvendors", "seereferences", "seereferencessection", "seeadvisory", "seedescription"})
 
 
+_SOME = re.compile(r"(?:multiple|various|several|unspecified|unknown|undisclosed|certain)\s.*s\Z", re.I | re.S)
+
+
 def product_name(item):
-    """The product an affected entry names, or its package when the product is a placeholder ("n/a", "Unknown", "-"), or '' when it names neither."""
+    """The product an affected entry names, or its package when the product is a placeholder ("n/a", "Unknown", "-") or only describes a kind of product
+    ("Multiple Routers", "n/a (see description)"), or '' when it names neither. "Multiple Page Generator" is a name: it does not end in a plural."""
     for key in ("product", "package"):
         name = str(item.get(key) or "").strip()
-        bare = re.sub(r"[\W_]+", "", name.lower())  # letters of any script: a name written in Chinese is a name
-        if bare and bare not in _NO_PRODUCT:
+        said = re.sub(r"\([^()]*\)", " ", name).strip() or name  # what stands in brackets explains the name
+        bare = re.sub(r"[\W_]+", "", said.lower())  # letters of any script: a name written in Chinese is a name
+        if bare and bare not in _NO_PRODUCT and not _SOME.match(said):
             return name
     return ""
+
+
+def searchable(item):
+    """Whether hosts can be searched by the name of an affected entry: a product token comes out of it (``affected_product_tokens``), and it is the name and not
+    the few Latin letters of a name in another script. Without one nothing was searched, so "no host runs it" would rest on nothing."""
+    tokens = affected_product_tokens(item)
+    if any(ord(c) > 0x24F and c.isalpha() for c in product_name(item)):
+        return any(len(re.sub(r"[^a-z]", "", t)) >= _MIN_TOKEN for t in tokens)
+    return bool(tokens)
 
 
 def mend_affected(cve):

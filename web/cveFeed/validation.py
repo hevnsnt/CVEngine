@@ -490,15 +490,16 @@ def waits_for(row):
     return why.removeprefix('template not validated: ')
 
 
-def resolve_template(cve_id):
+def resolve_template(cve_id, project=None):
     """Choose only a currently approved, read-only and destination-bound template. An installed template the Sentinels refused for its content in
-    the last days (``refused_templates``) is skipped: sending it to the next host is refused the same way."""
+    the last days (``refused_templates``) is skipped: sending it to the next host is refused the same way. With ``project`` (or its id) that holds for a
+    template only the Sentinels of its organization refused too: it runs for the others, and a decision for this one must not promise it."""
     from cveFeed import refused_templates, templategen
     reason = 'no template covers this CVE'
     for path in templategen.find_existing_template(cve_id):
         _text, reason = approved_template(path, cve_id)
-        if not reason and templategen.installed_relative(path) is not None and refused_templates.refused(template_fingerprint(path)):
-            reason = refused_templates.SKIP_REASON
+        if not reason and templategen.installed_relative(path) is not None and refused_templates.refused(template_fingerprint(path), project):
+            reason = refused_templates.SKIP_REASON if refused_templates.refused(template_fingerprint(path)) else refused_templates.ORG_REASON
             continue
         reason = reason or held_from_sentinels(path)  # allowed by Settings, but no scanner of this install may run it: planned, it only ever failed
         if not reason:
