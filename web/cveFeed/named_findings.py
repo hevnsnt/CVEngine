@@ -79,13 +79,14 @@ def of(names, project_ids, proofs=True):
     names = sorted({str(n).strip().upper() for n in names if n})
     rows = _naming(names).filter(target_domain__project_id__in=list(project_ids)).order_by('-severity', '-pk').annotate(
         is_open=Case(When(counts.open_finding_q(), then=Value(True)), default=Value(False), output_field=BooleanField()))
-    rows = list(rows.values('pk', 'cve', 'is_open', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', project=F('target_domain__project_id'),
+    rows = list(rows.values('pk', 'cve', 'is_open', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', 'template_id', 'ip_address', 'subdomain_id', project=F('target_domain__project_id'),
                             host=F('subdomain__name'))) if names else []
     if not rows:
         return {}
     current = _current({(r['project'], r['host']) for r in rows if r['is_open']})
     counted = [r for r in rows if r['is_open'] and (r['project'], r['host'].lower()) in current]
-    shown, out = proof.findings_shown_among({r['pk'] for r in counted}) if proofs else (), {}
+    shown, out = proof.findings_shown_among({r['pk'] for r in counted}) if proofs else set(), {}
+    shown -= _left([r for r in counted if r['pk'] in shown and not r['ip_address']])
     for r in rows:
         out.setdefault((r['project'], r['cve']), Reported()).left_out += 1
     for r in counted:
@@ -93,8 +94,25 @@ def of(names, project_ids, proofs=True):
         found = out[(r['project'], r['cve'])]
         found.left_out -= 1
         found.setdefault(r['host'].lower(), []).append(
-            {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown})
+            {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown,
+             'template': r['template_id'] or ''})
     return out
+
+
+def _left(rows):
+    """The pks of the findings of ``rows`` (none names an address) that were made on a host row with an address the host does not have now: a proof is about the server
+    that answered, and it may have been that one (the rule of ``kept_findings``). Two statements, and none for no row."""
+    from cveFeed import host_resolver
+    from startScan.models import Subdomain
+    if not rows:
+        return set()
+    then, now = {}, {}
+    for sub, address in Subdomain.objects.filter(pk__in={r['subdomain_id'] for r in rows}, ip_addresses__address__isnull=False).values_list('pk', 'ip_addresses__address'):
+        then.setdefault(sub, set()).add(address)
+    here = host_resolver.current_rows({r['project'] for r in rows}).filter(name__in={name for r in rows for name in (r['host'], r['host'].lower())}, ip_addresses__address__isnull=False)
+    for project, name, address in here.values_list('target_domain__project_id', 'name', 'ip_addresses__address'):
+        now.setdefault((project, name.lower()), set()).add(address)
+    return {r['pk'] for r in rows if now.get((r['project'], r['host'].lower())) and then.get(r['subdomain_id'], set()) - now[(r['project'], r['host'].lower())]}
 
 
 def speaking(findings, has_match):

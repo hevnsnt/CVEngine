@@ -121,6 +121,33 @@ class AFindingIsAnAnswerTests(NamedBase):
         self.assertIn(f'(not seen again on {timezone.now().date().isoformat()})', self.decided().summary)
 
 
+class AMovedHostTests(NamedBase):
+    """A proof is about the server that answered (the rule of ``kept_findings``): on another address now, the finding is a report and no proof."""
+
+    def test_a_finding_of_an_earlier_scan_whose_address_the_host_left(self):
+        old = self.bare('www.example.com', '192.0.2.40')
+        self.finding(old, **PASSWD)
+        self.assertIn('1 proven by a check', self.decided().summary)
+        self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, scan_status=2, start_scan_date=timezone.now(), stop_scan_date=timezone.now())
+        new = self.bare('www.example.com', '192.0.2.40')
+        cd.touch([self.widget.pk])
+        self.assertIn('1 proven by a check', self.decided().summary)  # the same address, read again
+        new.ip_addresses.set([IpAddress.objects.create(address='192.0.2.99')])
+        cd.touch([self.widget.pk])
+        row = self.decided()
+        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
+        self.assertIn('1 reported by nuclei', row.summary)
+        self.assertNotIn('proven', row.summary)
+
+    def test_a_check_that_proves_its_match_no_more_proves_it_through_its_finding_neither(self):
+        nginx = self.new(9507)
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.41')
+        self.match(sub, cve=nginx, template_result='vulnerable', template_id=nginx.cve_id, template_address='192.0.2.77')  # the host left that address
+        self.finding(sub, nginx, **PASSWD)
+        path = proof.cve_path(nginx, self.project.pk)
+        self.assertEqual((path['considered'], path['proven'], path['might_be_affected']), (1, 0, 1))
+
+
 class WhatDoesNotCountTests(NamedBase):
     """Item 2: closed or dismissed findings, and hosts that are archived, excluded, out of scope or gone, by the rules the findings lists use."""
 

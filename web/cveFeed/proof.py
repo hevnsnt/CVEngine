@@ -1384,6 +1384,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
                .order_by('subdomain__name', '-confidence', '-id'))
     rank = {PROVEN: 3, NEEDS_FACT: 2, NOT_FROM_OUTSIDE: 1, RULED_OUT: 0}
     hosts, first, stamps, by_reading, spelled, by_openvas = {}, None, [], set(), {}, set()  # spelled: one host, however its rows write its name
+    unproved = {}  # {host: the checks whose confirmation of a match there proves nothing now}
 
     def weight(row):  # an answer OpenVAS stored, then a version in the range, come before a fact another copy of the host still misses; one a later read replaced comes last
         if row.get('replaced') or row['distro'] or rank[row['state']] not in (1, 2):
@@ -1409,6 +1410,8 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         name = spelled.setdefault(match.subdomain.name.lower(), match.subdomain.name)
         if match.source == 'openvas':
             by_openvas.add(name)
+        if decision['state'] != PROVEN and flagged(match, row):  # its check confirmed it, and that is no proof now: the finding of the same check is none either
+            unproved.setdefault(name, set()).add(match.template_id or '')
         if name not in hosts or weight(decision) > weight(hosts[name]):
             hosts[name] = decision
             by_reading.add(name) if decision['state'] == RULED_OUT and match.remediation_status != 'false_positive' else by_reading.discard(name)
@@ -1437,6 +1440,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         if address in by_openvas:
             by_openvas.add(name)
     for name, rows in named_.items():
+        rows = [{**f, 'shown': f['shown'] and f['template'] not in unproved.get(name, ())} for f in rows]
         rows = named_findings.speaking(rows, name in by_openvas)
         if rows:
             hosts[name] = _with_findings(cve, name, hosts.get(name), rows)
