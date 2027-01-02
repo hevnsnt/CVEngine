@@ -856,7 +856,7 @@ def run(pipeline=None, clock=time.monotonic):
     waiting = scanner_state.skip_note('nmap_udp')  # no scanner can run it and this server never does: nothing is dispatched, raised or logged
     if waiting:
         return {'skipped': waiting}
-    if coverage_topup.backlog_exists():
+    if coverage_topup.backlog_exists() and not coverage_topup.sweep_turn('udp'):
         coverage_topup.log_deferral('UDP scan')
         return {'skipped': 'coverage backlog: first-pass hosts are still outstanding'}
     if resources.global_pause_requested(fail_closed=True):

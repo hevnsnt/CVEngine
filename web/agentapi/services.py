@@ -629,6 +629,7 @@ def _scan(s, detail=False, queued=None, stalled_before=None):
            'status': s.scan_status, 'state': SCAN.key(s.scan_status),  # status: the stored code (kept); state: its name (cvengine.state_machines.SCAN)
            'started': _iso(s.start_scan_date), 'finished': _iso(s.stop_scan_date),
            'error': s.error_message,
+           'not_finished': unfinished_text(s.error_message) if s.scan_status == 2 else '',  # the stages no scanner did and why; '' when every stage was done
            'stalled': s.scan_status == 1 and s.start_scan_date < stalled_before,  # marked running, but older than any scan can run
            'kind': 'retest' if 'retest' in (s.tasks or []) else 'hosts' if 'host_pipeline' in (s.tasks or []) else 'discovery'}
     if s.scan_status == -1:  # how many scans are ahead of this one in the queue
@@ -801,7 +802,7 @@ def scan_activity(ctx, slug, scan_id, params):
     qs = ScanActivity.objects.filter(scan_of=scan).order_by('time', 'id')
     return paginate(qs, params, lambda a: {
         'id': a.id, 'title': a.title, 'name': a.name, 'time': _iso(a.time),
-        'status': labels.get(a.status, str(a.status)), 'error': a.error_message})
+        'status': 'not_finished' if a.status == 2 and unfinished_text(a.error_message) else labels.get(a.status, str(a.status)), 'error': a.error_message})
 
 
 def start_scan(ctx, slug, target_id, engine_id=None):
@@ -1594,6 +1595,7 @@ def _secret_reasons(sub):
     return list(sub._secret_reasons)
 
 
+from cveFeed.scanner_wait import unfinished_q, unfinished_text  # noqa: E402 - a stage no scanner did is stored as finished, with text that says otherwise
 NUCLEI_STAGES = NUCLEI_SCAN_ACTIVITY_NAMES  # see cveFeed.discovery.NUCLEI_SCAN_ACTIVITY_NAMES: the one shared list of stage names that mean "nuclei ran"
 
 
@@ -1606,7 +1608,7 @@ def _host_heat(sub, reasons=None):
     from startScan.models import ScanActivity
     scan_ran = getattr(sub, '_nuclei_ran_scan', None)  # set for a whole page at once by ``_prime_nuclei``
     if scan_ran is None:
-        scan_ran = bool(sub.scan_history_id and ScanActivity.objects.filter(scan_of_id=sub.scan_history_id, name__in=NUCLEI_STAGES, status=2).exists())
+        scan_ran = bool(sub.scan_history_id and ScanActivity.objects.filter(scan_of_id=sub.scan_history_id, name__in=NUCLEI_STAGES, status=2).exclude(unfinished_q()).exists())
     return 'clean' if bool(sub.vulnerability_set.all()) or scan_ran else 'unscanned'
 
 
@@ -1629,7 +1631,7 @@ def _prime_nuclei(*groups):
     rows = [r for group in groups for r in group if r.scan_history_id]
     if not rows:
         return
-    done = set(ScanActivity.objects.filter(scan_of_id__in={r.scan_history_id for r in rows}, name__in=NUCLEI_STAGES, status=2).values_list('scan_of_id', flat=True).distinct())
+    done = set(ScanActivity.objects.filter(scan_of_id__in={r.scan_history_id for r in rows}, name__in=NUCLEI_STAGES, status=2).exclude(unfinished_q()).values_list('scan_of_id', flat=True).distinct())
     for r in rows:
         r._nuclei_ran_scan = r.scan_history_id in done
 
@@ -3369,7 +3371,7 @@ def _heat_facets(project, qs):
     for sub_id, key in names.items():
         if key in secret_rank:
             rank[sub_id] = max(rank.get(sub_id, 0), secret_rank[key])
-    done = set(ScanActivity.objects.filter(scan_of_id__in={s for s in scans.values() if s}, name__in=NUCLEI_STAGES, status=2)
+    done = set(ScanActivity.objects.filter(scan_of_id__in={s for s in scans.values() if s}, name__in=NUCLEI_STAGES, status=2).exclude(unfinished_q())
                .order_by().values_list('scan_of_id', flat=True).distinct())
     names = {3: 'fire', 2: 'smoke', 1: 'ice'}
     counts = {v: 0 for v in HEAT_FACET_VALUES}

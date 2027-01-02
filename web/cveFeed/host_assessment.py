@@ -29,6 +29,7 @@ ACTIVE = ('queued', 'running')
 
 
 def serialize(job):
+    from cveFeed import scanner_wait
     from startScan.models import ScanActivity
 
     stages = []
@@ -37,8 +38,10 @@ def serialize(job):
             'name', 'title', 'status', 'error_message', 'time'))
         for stage in stages:
             stage['time'] = stage['time'].isoformat() if stage['time'] else None
+            stage['not_finished'] = scanner_wait.unfinished_text(stage['error_message'])  # the code says finished; no scanner did its work
     return {'id': job.id, 'host': job.host, 'status': job.status, 'source': job.source,
             'scan_id': job.scan_id, 'front': job.front, 'stages': stages, 'result': job.result, 'error': job.error,
+            'not_finished': (job.result or {}).get('not_finished') or [],  # the stages no scanner did: stage, title, kind, why, retry
             'created_at': job.created_at.isoformat(),
             'started_at': job.started_at.isoformat() if job.started_at else None,
             'finished_at': job.finished_at.isoformat() if job.finished_at else None}
@@ -487,17 +490,18 @@ def _finish(job, result):
     from cveFeed.unresolved_archive import record_attempt
     state = result.get('status')
     # a stage that failed leaves the assessment incomplete even though the scan (and the inventory it found) stands
-    status = (('failed' if result.get('failed_stages') else 'completed') if state == 2 else 'stopped' if state == 'aborted' else
+    # and one that no scanner did leaves it incomplete too: it is asked again (``scanner_wait``), and the host check never reads as completed without it
+    status = (('failed' if result.get('failed_stages') else 'inconclusive' if result.get('not_finished') else 'completed') if state == 2 else 'stopped' if state == 'aborted' else
               'inconclusive' if state in ('empty', 'inconclusive') else 'failed')
     record_attempt(job.project, job.domain, job.host, result)
-    HostAssessment.objects.filter(pk=job.pk, status='running').update(
-        status=status, result=result, error=str(result.get('error') or '')[:300], finished_at=timezone.now())
+    said = '. '.join(filter(None, [str(result.get('error') or ''), str(result.get('not_finished_text') or '')]))
+    HostAssessment.objects.filter(pk=job.pk, status='running').update(status=status, result=result, error=said[:300], finished_at=timezone.now())
     if job.requested_by_id is None:
         activity.rollup('discovery', 'assessments', {status: 1}, _outcome_text, project=job.project_id)
         if status != 'failed':
             return status
     activity.log('discovery', f'Host assessment #{job.pk} {status} for {job.host}' +
-                 (f': {str(result.get("error"))[:160]}' if result.get('error') else ''),
+                 (f': {said[:300]}' if said else ''),
                  project=job.project_id, status='failed' if status == 'failed' else 'done', scan_id=result.get('scan_id'))
     return status
 

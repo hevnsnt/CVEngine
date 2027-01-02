@@ -569,6 +569,8 @@ def scan_finished(scan, results):
         text = (f'CVEngine: discovery of {_name(scan.domain.name)} finished (scan #{scan.id}): {hosts} host{"s" if hosts != 1 else ""}, '
                 f'{matches} CVE match{"es" if matches != 1 else ""}, {findings} nuclei finding{"s" if findings != 1 else ""}, '
                 f'{exposed} exposed database{"s" if exposed != 1 else ""}')
+        if results.get('not_finished_text'):
+            text += f'. {results["not_finished_text"]}'
         return _send(text, 'send_scan_status_notif')
     except Exception as exc:  # noqa: BLE001
         logger.warning('scan finished notification failed (%s)', type(exc).__name__)

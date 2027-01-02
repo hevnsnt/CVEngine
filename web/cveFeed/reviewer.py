@@ -1609,8 +1609,8 @@ def ops_checks(now=None, templates_release=None, _out=None):
     from cveFeed import coverage_topup
     done_2h = SentinelTask.objects.filter(status='done', finished_at__gte=now - timedelta(hours=2)).count() if live else 0
     queued = sum((sentinels.get('queue') or {}).values()) if live else 0
-    backlog = coverage_topup.backlog_exists(now) if live else False
     if live and not done_2h and not queued:
+        backlog = coverage_topup.backlog_exists(now)
         checks.append(_check('sentinels_idle', 'problem' if backlog else 'warning', 'Sentinels are idle',
                              f'{live} live Sentinel(s) finished no task in the last two hours and none is queued'
                              + (', while hosts still need their first scan.' if backlog else '.'),

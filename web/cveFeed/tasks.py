@@ -2440,7 +2440,7 @@ def _finish_retest(outcome, domain_id, names, row_ids, deferred_ids):
         good = outcome.get('status') == SUCCESS and not outcome.get('error')
         waited = [r.pk for r in rows if outcome.get('status') == NOT_RUN or (outcome.get('scanner_waited') and r.signature == retest_scanner_wait.SIGNATURE)]
         if waited:  # hosts queued again because a scanner was missing, and it was missing again: they stay pending, without spending an attempt
-            DeferredRetest.objects.filter(pk__in=waited).update(status='pending', attempts=0, next_attempt_at=retest.next_wait(rows),
+            DeferredRetest.objects.filter(pk__in=waited).update(status='pending', attempts=retest.HAD_A_TURN, next_attempt_at=retest.next_wait(rows),
                                                                 updated_at=timezone.now())
             rows = [r for r in rows if r.pk not in set(waited)]
         if not rows:
