@@ -337,9 +337,9 @@ def _names_it(page, tokens):
     return any(word and word in said for word in (re.sub(r'[^a-z0-9]+', '', t.lower()) for t in tokens))
 
 
-def _keep(sub, cve, text, check, page, got, now):
+def _keep(sub, cve, text, check, page, got, now, again=False):
     """Store what ``page`` states as a reading of its port. Not when the page came from another address or port than the product, when a version was read there since,
-    or when another source states one (``panel_versions.superseded``)."""
+    or when another source states one (``panel_versions.superseded``). ``again``: the page had a version before, and the newer one takes its place whatever others state."""
     from cveFeed import panel_versions, probes, source_versions, tech_links, version_sources
     from cveFeed.correlation import _norm
     from cveFeed.models import ProbeObservation
@@ -360,7 +360,7 @@ def _keep(sub, cve, text, check, page, got, now):
     label = next((row.product for row in here if row.probe == source_versions.PANEL_PROBE), name)
     reading = source_versions.product_reading(label, got['version'], source_versions.PANEL_SOURCE, url=page.path, cpe=f"{cpe}:{got['version']}" if cpe else '',
                                               evidence=f"{page.path} states {got['version']}, read {page.at:%Y-%m-%d %H:%M} UTC with the pattern of {check}")
-    if not reading or reading.get('kind') != 'product' or panel_versions.superseded(sub, reading):
+    if not reading or reading.get('kind') != 'product' or (not again and panel_versions.superseded(sub, reading)):
         return False
     reading.update(read_at=page.at, **({'distribution': got['distro']} if got.get('distro') else {}))
     version_sources.store_readings(sub, source_versions.PANEL_PROBE, [reading], port=page.port, now=now)
@@ -384,31 +384,46 @@ def _place(sub, label, page, source):
 
 
 def _read_again(sub):
-    """A page of ``sub`` changed: the versions read from one of its pages are read again there. Another version takes its place, and a page that names the product
-    and no version any more takes it back (``evidence.earlier`` keeps it). A page that is not the product's now, or that was cut, says neither."""
+    """A page of ``sub`` changed: the versions read from one of its pages are read again there, with the template that read it or the one of the CVE that reads
+    this page now (a copy gives way to the file of the next release, under another name). Another version takes its place. The version is taken back
+    (``evidence.earlier`` keeps it) when the page names the product and states no version any more, one that cannot be told (``read_page``, ``unsure``), or, with no
+    template at hand, when the old version is not on it: an old version never stands beside a newer page that says something else. A page of another address,
+    one that is not the product's now, and one that was cut before the version say neither."""
     from cveFeed import identity_readings, panel_versions, probes, source_versions, version_sources
+    from cveFeed.correlation import _norm
     from cveFeed.models import CVEEntry, ProbeObservation
     project, host = sub.target_domain.project_id, sub.name.lower().rstrip('.')
+    here = {ip.address for ip in sub.ip_addresses.all()}
     rows = [row for row in ProbeObservation.objects.filter(project_id=project, host=host, probe=source_versions.PANEL_PROBE, kind='version', outcome='found', evidence__has_key='page')
             if isinstance(row.evidence.get('page'), dict)]
     for row in rows:
         source = row.evidence['page']
-        cve = CVEEntry.objects.filter(cve_id=source.get('cve')).first()
-        page = next((p for p in _pages(project, [host], {source.get('path')}).get(host, ()) if p.port == row.port and p.at > row.observed_at), None) if cve else None
-        text = dict(templates_of(cve, project)).get(source.get('check')) if page else None
-        got = read_page(text, page) if text else None
-        if got is not None and got['version'] and got['version'] != row.version:
-            _keep(sub, cve, text, source['check'], page, got, timezone.now())
+        page = next((p for p in _pages(project, [host], {source.get('path')}).get(host, ()) if p.port == row.port and p.at > row.observed_at), None)
+        if page is None or (page.address and page.address not in here):
             continue
-        product = _product(cve, text) if text and (got is None or not got['version']) else None
-        if product is None or not _names_it(page, product[2]) or not _states_none(text, page):
-            continue  # the same version, or nothing certain
+        cve = CVEEntry.objects.filter(cve_id=source.get('cve')).first()
+        texts = sorted([(name, text) for name, text in (templates_of(cve, project) if cve else []) if page.path in paths_of(text)], key=lambda t: t[0] != source.get('check'))
+        name, text, got = next(((name, text, got) for name, text in texts for got in [read_page(text, page)] if got), ('', '', None))
+        if got is not None and got['version'] and (got['version'] == row.version or _keep(sub, cve, text, name, page, got, timezone.now(), again=True)):
+            continue
+        if got is None and not (all(_states_none(text, page) for _name, text in texts) if texts else page.status == 200 and not _still_there(row.version, page)):
+            continue  # nothing certain
+        product = _product(cve, text) if text else None
+        if not _names_it(page, product[2] if product else {_norm(row.product)}):
+            continue
         hidden = identity_readings.reading(row.product, source_versions.PANEL_SOURCE, url=page.path, cpe=str(row.evidence.get('cpe') or '').rpartition(':')[0],
-                                           evidence=f'{page.path} names the product and no version, read {page.at:%Y-%m-%d %H:%M} UTC')
+                                           evidence=f'{page.path} names the product and no version that can be told, read {page.at:%Y-%m-%d %H:%M} UTC')
         version_sources.store_readings(sub, source_versions.PANEL_PROBE, [{**hidden, 'read_at': page.at}], port=row.port)
         _place(sub, row.product, page, source)
         panel_versions.bare_technology(sub, hidden)
         probes.recorrelate(sub)
+
+
+def _still_there(version, page):
+    """Whether the kept part of ``page`` holds ``version`` as a whole one."""
+    from cveFeed.panel_versions import goes_on
+    said = f"{' '.join(page.headers.values())} {page.body}"
+    return any(not goes_on(said[found.end():found.end() + 300]) for found in re.finditer(rf'(?<![\d.]){re.escape(version)}', said))
 
 
 def readings(project_id, rows):

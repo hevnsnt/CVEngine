@@ -381,3 +381,76 @@ class MarkTests(Live):
         from cveFeed import templatefixture
         from cveFeed.panel_versions import version_of
         return templatefixture, templategen, version_of
+
+
+class NewestPageTests(Live):
+    """An old version never stands beside a newer page that says something else."""
+
+    def was(self, version, ago=30):
+        self.first_hours()
+        self.scan_host(login(version), ago)
+        self.decision()
+        self.assertEqual(self.panel().version, version)
+
+    def test_the_template_has_another_name_now(self):
+        """The copy of upstream's file gives way to the file of the next release: cve-2026-136858 is CVE-2026-136858 then."""
+        from cveFeed.models import GeneratedTemplate
+        self.was('2026.2.3')
+        text = GeneratedTemplate.objects.first().yaml
+        with mock.patch('cveFeed.stored_pages.templates_of', side_effect=lambda cve, project: [(cve.cve_id, text)]):
+            self.scan_host(login('2026.1.5'), 10)
+        self.assertEqual((self.panel().version, self.panel().evidence['page']['check']), ('2026.1.5', self.good.cve_id))
+        row = self.decision()
+        self.assertEqual((row.affected, row.not_affected), (1, 0), row.summary)
+
+    def test_the_text_of_the_template_is_gone(self):
+        for first, then, counts in (('2026.2.3', '2026.1.5', (1, 0)), ('2026.1.5', '2026.2.3', (0, 1))):
+            for cut in ('', 'x' * 9000):  # a login page is often longer than what is kept
+                with self.subTest(first=first, cut=bool(cut)):
+                    self.reset()
+                    self.was(first)
+                    with mock.patch('cveFeed.stored_pages.templates_of', return_value=[]):
+                        self.scan_host(login(then) + cut, 10)
+                        row = self.decision()
+                        self.assertEqual((self.panel().version, row.affected, row.not_affected), ('', 0, 0), row.summary)
+                        self.assertNotIn('/login.html states', row.summary)
+                    self.scan_host(login(then) + cut, 5)  # the same page, and the text is there again
+                    row = self.decision()
+                    self.assertEqual((self.panel().version, row.affected, row.not_affected), (then, *counts), row.summary)
+
+    def reset(self):
+        cache.clear()
+        for model in (CVEDecisionRead, CVEDecision, OnDemandValidation, Triage, CVEMatch, ProbeObservation, Vulnerability, Subdomain, SentinelTask):
+            model.objects.all().delete()
+
+    def test_the_old_version_is_still_on_the_page(self):
+        self.was('2026.1.5')
+        with mock.patch('cveFeed.stored_pages.templates_of', return_value=[]):
+            self.scan_host(login('2026.1.5') + '<p>jquery 3.6.0</p>', 10)
+            self.assertEqual(self.panel().version, '2026.1.5')
+            self.scan_host('<title>Maintenance</title>back soon', 8)  # not the product's page: it says nothing of the product
+            self.assertEqual(self.panel().version, '2026.1.5')
+            self.scan_host(login('2026.1.5 EAP 1'), 5)
+            self.assertEqual(self.panel().version, '')
+
+    def test_a_newer_page_whose_version_cannot_be_told(self):
+        for body in (login('2026.2.3 EAP 1'), login('2026.1.5') + '<span>Version</span> 2026.2.3'):
+            with self.subTest(body=body):
+                self.reset()
+                self.was('2026.2.3')
+                self.scan_host(body, 10)
+                row = self.decision()
+                self.assertEqual((self.panel().version, row.affected, row.not_affected), ('', 0, 0), row.summary)
+
+    def test_another_source_states_the_new_version_too(self):
+        """The host was updated and nmap saw it first: the old version of the page goes, whoever else states one."""
+        self.was('2026.1.5')
+        Port.objects.filter(number=443).update(product='TeamCity', version='2026.2.3')
+        self.scan_host(login('2026.2.3'), 10)
+        row = self.decision()
+        self.assertEqual((self.panel().version, row.affected, row.not_affected), ('2026.2.3', 0, 1), row.summary)
+
+    def test_a_page_of_an_address_the_host_has_not(self):
+        self.was('2026.1.5')
+        self.scan_host(login('2026.2.3'), 10, address='192.0.2.99')
+        self.assertEqual(self.panel().version, '2026.1.5')
