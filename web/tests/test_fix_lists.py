@@ -2,6 +2,7 @@
 exploited) wrote ``lessThan: "2026.1.3, 2025.11.7"``, and only the oldest fix was kept, so TeamCity 2026.1.2 read "not affected". The records are the real
 ones of the CVE List (only the fields the code reads were kept); every expected answer is the vendor's text read by the rule in the module's docstring."""
 import re
+import time
 from datetime import timedelta
 from io import StringIO
 from types import SimpleNamespace
@@ -114,6 +115,12 @@ class TheRule(SimpleTestCase):
                      '2.0 beta and 3.0 beta', '1:9.2p1-2+deb12u3, 9.3', ', '.join(f'{n}.1' for n in range(1, 40))):
             self.assertEqual(ranges(text), [], text)
             self.assertIsNone(range_verdict(parse_version('1.0'), ranges(text))[0], text)
+
+    def test_a_long_text_is_read_in_no_time(self):
+        for text in ('0.0, 0.0' + '00 0.0' * 5000 + ' x', '1.0 and ' * 5000, '1.0 / ' * 5000, '1 ' * 5000 + ',', '1.0' + ' ' * 5000 + 'x, 2.0'):
+            began = time.monotonic()
+            self.assertEqual(ranges(text), [])
+            self.assertLess(time.monotonic() - began, 2)
 
     def test_a_start_bounds_the_list(self):
         self.check('2026.1.3, 2025.11.7', {'2025.9': False, '2025.10': True, '2025.11.6': True, '2026.1.2': True, '2025.12': None}, start='2025.10')

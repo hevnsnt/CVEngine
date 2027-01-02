@@ -27,7 +27,7 @@ MAX_FIXES = 30
 # what separates two fixes: a comma or a semicolon, or the words "and", "or", "&" and a slash with spaces around it ("6.7.3578 / 14.3.1105")
 _SEPARATOR = re.compile(r'\s*[,;]\s*(?:(?:and|or)\s+)?|\s+(?:and|or|&|/)\s+', re.I)
 _WORD_LIST = re.compile(r'\d.*\s(?:and|or|&|/)\s+(?:v|version\s+)?\d', re.I)
-_ONLY_VERSIONS = re.compile(r'^v?\d+(?:\.\d+)+\S*(?:\s+v?\d+(?:\.\d+)+\S*)+$', re.I)  # "1.42.7 1.43.2": a separator was left out
+_A_VERSION = re.compile(r'v?\d+\.\d', re.I)  # how each word of "1.42.7 1.43.2" begins: a separator was left out
 _DECIMAL_COMMA = re.compile(r'(?:^|[\s,;])\d+,\d')  # "2,24.1" is Git 2.24.1 and "1,06" is 1.06: one version, or two that cannot be told from it
 _SLASH = re.compile(r'\s/\s')
 _NOT_ONE_RELEASE = re.compile(r'(?:^|\.)[x*](?:\.|$)|\+$|^\d+-', re.I)  # "8.2.x", "6.0+", "16-2"
@@ -49,7 +49,8 @@ def parse(text):
         return []
     parts = []
     for part in filter(None, (p.strip() for p in _SEPARATOR.split(text))):
-        parts += part.split(' ') if _ONLY_VERSIONS.match(part) else [part]
+        words = part.split(' ')
+        parts += words if all(map(_A_VERSION.match, words)) else [part]
     return read(parts)[-1:] if _SLASH.search(text) else read(parts)
 
 
