@@ -20,7 +20,6 @@ from cveFeed import ledger
 logger = logging.getLogger(__name__)
 
 SERVICE = 'naabu'  # ledger service of the discovery pass (TTL 7 days); also the source its Port rows carry
-READ_SERVICES = ('nmap-fast', 'nmap-full')  # a run of one of these read what the open ports of an address say
 FAST_SERVICE = 'nmap-fast'  # ledger service of the fingerprint pass; what the check coverage of a host reads
 MAX_TARGETS = 200
 

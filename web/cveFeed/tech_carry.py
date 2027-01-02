@@ -27,13 +27,14 @@ def carry_waiting(scan, project_id, hosts, service):
     from cveFeed.models import ServiceRun
     read = set(ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=[ledger._norm(h) for h in hosts],
                                          status__in=('done', ledger.DUE)).values_list('asset', flat=True)) if hosts else set()
-    return carry(scan, project_id, {h: h for h in hosts if ledger._norm(h) in read}, service) if read else {}
+    return carry(scan, project_id, {h: h for h in hosts if ledger._norm(h) in read}, service, here=True) if read else {}
 
 
-def carry(scan, project_id, assets, service):
+def carry(scan, project_id, assets, service, here=False):
     """For the hosts of ``assets`` (``{ledger asset: host name}``: what ``service`` records a run against, a host or a ``host:port``), copy onto
     this scan's rows the technologies the row of the scan that last ran ``service`` on the host carries and this row lacks, less any product
-    this row already names. Returns ``{host: [technology names carried]}``."""
+    this row already names. ``here`` (the source did not run now): only from a row that shares an address with this one. What a host that moved
+    runs at its new address is not known until the source has read it there. Returns ``{host: [technology names carried]}``."""
     from cveFeed import ledger
     from cveFeed.models import ServiceRun
     from startScan.models import Subdomain
@@ -44,6 +45,14 @@ def carry(scan, project_id, assets, service):
     if not mine:
         return {}
     norm = {ledger._norm(a): h for a, h in assets.items()}
+    near = {}
+    if here:
+        for name, address in Subdomain.objects.filter(pk__in=[s.pk for s in mine.values()], ip_addresses__address__isnull=False).values_list('name', 'ip_addresses__address'):
+            near.setdefault(name, set()).add(address)
+
+    def same_place(other):
+        theirs = {ip.address for ip in other.ip_addresses.all()} if here else set()
+        return not theirs or not near.get(other.name) or bool(theirs & near[other.name])  # a row without an address says nothing of a move
     last = {}  # host -> the newest scan id another run of the source was recorded under
     for asset, scan_id in ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=list(norm), status__in=('done', ledger.DUE)) \
             .exclude(scan_id=scan.pk).values_list('asset', 'scan_id'):
@@ -53,15 +62,15 @@ def carry(scan, project_id, assets, service):
     source, rows_of = {}, {}  # host -> technologies of the row carried from; host -> that row's id
     if last:
         for other in Subdomain.objects.filter(target_domain__project_id=project_id, scan_history_id__in=set(last.values()), name__in=list(last)) \
-                .prefetch_related('technologies').order_by('-id'):
+                .prefetch_related('technologies', 'ip_addresses').order_by('-id'):
             if last.get(other.name) == other.scan_history_id and other.name not in source:
-                source[other.name] = list(other.technologies.all())
+                source[other.name] = list(other.technologies.all()) if same_place(other) else []
                 rows_of[other.name] = other.pk
     rest = [h for h in mine if h not in source]
     if rest:  # no scan recorded for the run (deleted since): the host's newest other row, as before
         for other in Subdomain.objects.filter(target_domain__project_id=project_id, name__in=rest).exclude(scan_history=scan) \
-                .prefetch_related('technologies').order_by('-id').iterator(chunk_size=500):
-            if other.name not in source and other.technologies.all():
+                .prefetch_related('technologies', 'ip_addresses').order_by('-id').iterator(chunk_size=500):
+            if other.name not in source and other.technologies.all() and same_place(other):
                 source[other.name] = list(other.technologies.all())
                 rows_of[other.name] = other.pk
     through = Subdomain.technologies.through

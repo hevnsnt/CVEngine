@@ -10,12 +10,12 @@ A finding is compared with the copy of the same key (cveFeed.finding_key) on the
 ``resolved`` is the other way round: a copy the previous scan held and the current scan of the same host does not (for a CVE the scan
 checked: the ``covered`` pool of correlation). The previous copy is marked with ``resolved_in_host``, the host row of the scan that
 found it gone, so the findings list reads the resolved findings of the current inventory from those rows. A later scan that holds the
-key again clears the mark. Copies written before this release have ``diff_state`` '' and no mark until their host is scanned again.
+key again clears the mark. A host that moved while a stage of its scan did not run gets no mark: whether the product still runs is not
+known then (``_not_known``). Copies written before this release have ``diff_state`` '' and no mark until their host is scanned again.
 """
 from django.db.models import Q
 
 CHANGED_FIELDS = ('matched_version', 'version_in_range', 'distro_status', 'template_result')
-PORT_SOURCES = ('port', 'product')  # matches that rest on what an open port said, or can (``product``: a name without a version)
 STATES = ('new', 'changed', 'unchanged', 'resolved')
 
 
@@ -23,19 +23,24 @@ def _readings(row):
     return tuple(getattr(row, field) for field in CHANGED_FIELDS)
 
 
-def _ports_unread(host_ids):
-    """Those of the current host rows ``host_ids`` with an address whose ports nobody ever read in their project: the host moved there and its port scan did not
-    run. What an open port said at the old address is then not gone, only not looked for. One read, and none without such a match."""
-    if not host_ids:
+def _not_known(moves):
+    """Those of ``moves`` (``{current host row: the row of the scan before}``) whose host has other addresses than before and whose scan has a stage that failed or
+    that no scanner did. What the old address ran is not read there any more and was not fully looked for at the new one: it is not known, so nothing says that
+    it is resolved. Two reads, and none when nothing is gone."""
+    if not moves:
         return set()
-    from cveFeed import port_stage
-    from cveFeed.models import ServiceRun
-    from startScan.models import Subdomain
-    places = list(Subdomain.objects.filter(pk__in=host_ids, ip_addresses__address__isnull=False, ip_addresses__is_cdn=False, ip_addresses__ports__isnull=True).order_by()
-                  .values_list('pk', 'target_domain__project_id', 'ip_addresses__address'))
-    read = set(ServiceRun.objects.filter(service__in=port_stage.READ_SERVICES, status='done', asset__in={address.lower() for _pk, _project, address in places})
-               .values_list('project_id', 'asset'))
-    return {pk for pk, project, address in places if (project, address.lower()) not in read}
+    from cveFeed.discovery import FAILED
+    from cveFeed.scanner_wait import unfinished_q
+    from startScan.models import ScanActivity, Subdomain
+    scans = dict(Subdomain.objects.filter(pk__in=moves).values_list('pk', 'scan_history_id'))
+    part = set(ScanActivity.objects.filter(unfinished_q() | Q(status=FAILED), scan_of_id__in=set(scans.values())).values_list('scan_of_id', flat=True))
+    moves = {now: before for now, before in moves.items() if scans.get(now) in part}
+    if not moves:
+        return set()
+    at = {}
+    for pk, address in Subdomain.ip_addresses.through.objects.filter(subdomain_id__in={*moves, *moves.values()}).values_list('subdomain_id', 'ipaddress__address'):
+        at.setdefault(pk, set()).add(address)
+    return {now for now, before in moves.items() if at.get(now) and at.get(before) and not at[now] & at[before]}
 
 
 def apply(fresh, covered=None):
@@ -69,7 +74,7 @@ def apply(fresh, covered=None):
         if cves:
             condition |= Q(cve_entry_id__in=cves)
         for row in CVEMatch.objects.filter(subdomain_id__in=prev_ids).filter(condition).order_by().only(
-                'id', 'subdomain_id', 'finding_key', 'cve_entry_id', 'matched_version', 'version_in_range', 'distro_status', 'template_result', 'source'):
+                'id', 'subdomain_id', 'finding_key', 'cve_entry_id', 'matched_version', 'version_in_range', 'distro_status', 'template_result'):
             copies[(row.subdomain_id, row.finding_key)] = row
     for m in fresh:
         host = hosts.get(m.subdomain_id)
@@ -90,8 +95,8 @@ def apply(fresh, covered=None):
         now = current.get(prev_host.get(prev_sub))
         if now is not None and (now, key) not in held:
             gone[row.pk] = now
-    unread = _ports_unread({gone[row.pk] for row in copies.values() if row.pk in gone and row.source in PORT_SOURCES})
-    gone = {row.pk: gone[row.pk] for row in copies.values() if row.pk in gone and not (row.source in PORT_SOURCES and gone[row.pk] in unread)}
+    unknown = _not_known({gone[row.pk]: row.subdomain_id for row in copies.values() if row.pk in gone})
+    gone = {pk: now for pk, now in gone.items() if now not in unknown}
     if gone:
         CVEMatch.objects.bulk_update([CVEMatch(pk=pk, resolved_in_host=sub) for pk, sub in gone.items()], ['resolved_in_host'], batch_size=1000)
     CVEMatch.objects.filter(resolved_in_host__in=covered_hosts).exclude(pk__in=list(gone)).update(resolved_in_host=None)

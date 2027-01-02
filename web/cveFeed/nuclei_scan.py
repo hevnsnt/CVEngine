@@ -666,20 +666,20 @@ def _version_order(text):
     return ([int(p) for p in re.findall(r'\d+', text)[:8]], text)
 
 
-def reuse_technologies(scan, project, hosts):
+def reuse_technologies(scan, project, hosts, here=False):
     """Carry the technologies the light pass's last run found on ``hosts`` (``{ledger target: host}``, or host names) onto this scan's rows for
-    them: what the rows lack, even when another source already gave them some (``tech_carry.carry``). Returns how many hosts got any."""
+    them: what the rows lack, even when another source already gave them some (``tech_carry.carry``, ``here`` too). Returns how many hosts got any."""
     from cveFeed import tech_carry
     assets = hosts if isinstance(hosts, dict) else {h: h for h in hosts}
-    return len(tech_carry.carry(scan, project, assets, LIGHT_SERVICE))
+    return len(tech_carry.carry(scan, project, assets, LIGHT_SERVICE, here=here))
 
 
 def keep_last_read(scan, targets=None):
-    """The light pass did not read ``targets`` of ``scan`` (all of them when None: no scanner takes the pass): the technologies its last run found stay on the
-    new rows, or their open matches would read as resolved although nobody looked."""
+    """The light pass did not read ``targets`` of ``scan`` (all of them when None: no scanner takes the pass): the technologies its last run found at the same
+    address stay on the new rows, or their open matches would read as resolved although nobody looked."""
     targets = build_targets(*scan_targets(scan)) if targets is None else list(targets)
     if targets:
-        reuse_technologies(scan, scan.domain.project_id, {t: host_of({'host': t}) for t in targets})
+        reuse_technologies(scan, scan.domain.project_id, {t: host_of({'host': t}) for t in targets}, here=True)
 
 
 def printer_targets(targets, ports):

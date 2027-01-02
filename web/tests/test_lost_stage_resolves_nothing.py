@@ -99,6 +99,20 @@ class LostStageTests(RescanBase):
         self.assertEqual(list(Subdomain.objects.get(scan_history_id=job.scan_id).ip_addresses.values_list('address', flat=True)), ['192.0.2.77'])
         self.assertEqual(CVEMatch.objects.exclude(resolved_in_host=None).count(), 0)
 
+    def test_a_lost_technology_pass_of_a_host_that_moved_is_not_known(self):
+        """What ran at the old address is not stated of the new one, and neither is that it is gone."""
+        self.technology()
+        Lose(self, lambda t: t.kind == 'nuclei_light', times=99)
+        self.node.names[HOST] = '192.0.2.77'
+        with mock.patch('agentapi.probe_dispatch.resolve_for', return_value={(HOST, '192.0.2.77')}):
+            job = self.run_again(front=True)
+        now = Subdomain.objects.get(scan_history_id=job.scan_id)
+        self.assertEqual(list(now.ip_addresses.values_list('address', flat=True)), ['192.0.2.77'])
+        self.assertEqual(job.status, 'inconclusive')
+        self.assertEqual(now.technologies.filter(name__startswith='Nginx').count(), 0)
+        self.assertEqual(CVEMatch.objects.filter(subdomain=now).count(), 0)
+        self.assertEqual(CVEMatch.objects.exclude(resolved_in_host=None).count(), 0)
+
     def test_a_host_that_moved_and_was_port_scanned_resolves_the_match_of_the_old_address(self):
         self.service()
         self.node.names[HOST] = '192.0.2.77'
