@@ -61,6 +61,18 @@ def missed(kind, why, retry=True):
         found.append({'kind': kind, 'why': str(why or 'no scanner took it')[:200], 'retry': bool(retry)})
 
 
+def missed_now():
+    """What the stage in this context missed so far, [] outside one."""
+    return _stage_missed.get() or []
+
+
+def missed_again(entries):
+    """Say once more what an earlier pass of the stage missed (``stage_runs.once``)."""
+    found = _stage_missed.get()
+    if found is not None and entries:
+        found.extend(entries)
+
+
 @contextmanager
 def stage_watch():
     """Collects what the stage run inside it missed (``missed``)."""

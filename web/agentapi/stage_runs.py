@@ -414,11 +414,22 @@ def stage(name):
 
 
 def once(name, fn):
-    """``fn()`` once per run: on a later pass its remembered result (as JSON) is returned and ``fn`` is not called. Outside a run, just ``fn()``."""
+    """``fn()`` once per run: on a later pass its remembered result (as JSON) is returned and ``fn`` is not called. Outside a run, just ``fn()``.
+    What no scanner did in it (``scanner_wait.missed``) is remembered with the result."""
     p = current()
     if p is None:
         return fn()
-    return p.once(name, fn)
+    from cveFeed import scanner_wait
+    key = f'{name}:missed'  # the work in this step no scanner did: a later pass only reads the result, and must say it again or its stage reads as done
+    if name in p.memo:
+        scanner_wait.missed_again(p.memo.get(key))
+        return p.memo[name]
+    before = len(scanner_wait.missed_now())
+    value = p.once(name, fn)
+    new = scanner_wait.missed_now()[before:]
+    if new:
+        p.memo[key] = _jsonable(new)
+    return value
 
 
 class _LeaseKeeper:

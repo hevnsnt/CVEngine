@@ -166,3 +166,52 @@ class HeldBackTests(BusyBase):
     def test_the_port_scan_and_the_nuclei_passes_always_count_as_missing(self):
         with mock.patch.object(scanner_state, 'state', return_value={'offline': True, 'kinds': ['nmap', 'wafw00f'], 'never_seen': ['nmap', 'wafw00f']}):
             self.assertEqual(scanner_wait.not_offered(), {'wafw00f'})
+
+
+class Lose:
+    """Ends, as the dispatcher does when nobody claims a task in time, the queued tasks that ``match`` accepts (at most ``times``)."""
+
+    def __init__(self, test, match, times=1):
+        from agentapi import sentinel_broker
+        self.left, real = times, sentinel_broker.next_task
+
+        def before(ctx, body=None):
+            for task in SentinelTask.objects.filter(status='queued'):
+                if self.left and match(task):
+                    self.left -= 1
+                    sentinel_broker.expire(task, 'no Sentinel claimed the task in time; the targets stay due until a scanner can take the work')
+            return real(ctx, body)
+        patcher = mock.patch('agentapi.sentinel_broker.next_task', before)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
+class GroupsTests(RescanBase):
+    """A targeted pass of two groups, one host each, sent one after the other: a later pass of the run reads the first group from its memo."""
+    OTHER, OTHER_IP = 'b.example.test', '192.0.2.11'
+
+    def batch(self, lost):
+        from startScan.models import IpAddress
+        plan = ([{'hosts': [HOST], 'tags': ['nginx'], 'severities': []}, {'hosts': [self.OTHER], 'tags': ['apache'], 'severities': []}], [])
+        self.node.names[self.OTHER] = self.OTHER_IP
+        Subdomain.objects.create(scan_history=self.scan, target_domain=self.domain, name=self.OTHER).ip_addresses.add(IpAddress.objects.create(address=self.OTHER_IP))
+        jobs = [HostAssessment.objects.create(project=self.project, domain=self.domain, host=h, front=False, source='topup', celery_id='b') for h in (HOST, self.OTHER)]
+        if lost:
+            Lose(self, lambda t: t.kind == 'nuclei_targeted' and t.target.get('tags') == [lost], times=9)
+        with mock.patch('cveFeed.nuclei_templates.plan_targeting', return_value=plan), \
+                mock.patch('agentapi.probe_dispatch.resolve_for', return_value={(HOST, IP), (self.OTHER, self.OTHER_IP)}):
+            host_assessment.execute_batch([j.pk for j in jobs])
+            return self.until_ended(jobs[0])
+
+    def test_a_group_lost_before_the_last_one_leaves_the_run_unfinished(self):
+        job = self.batch('nginx')
+        self.assertIn('nuclei_targeted', self.node.ran)  # the second group ran after it
+        self.assertEqual(job.status, 'inconclusive')
+        self.assertTrue(self.stage(job.scan_id, 'nuclei_targeted_scan').error_message.startswith(scanner_wait.UNFINISHED))
+        self.assertTrue(DeferredRetest.objects.exists())
+
+    def test_the_last_group_lost(self):
+        self.assertEqual(self.batch('apache').status, 'inconclusive')
+
+    def test_no_group_lost(self):
+        self.assertEqual(self.batch(None).status, 'completed')
