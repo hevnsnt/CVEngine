@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from agentapi import once_a_day, sentinel_adopt
 from agentapi.models import SentinelTask
-from cveFeed import cve_decision, hot_validation, probes, stored_pages, tasks, templatedsl, templategen, triage
+from cveFeed import cve_decision, hot_validation, probes, stored_pages, tasks, templatedsl, templategen, triage, validation
 from cveFeed.models import CVEDecision, CVEDecisionRead, CVEEntry, CVEMatch, OnDemandValidation, ProbeObservation, Triage
 from dashboard.models import AIProviderSettings
 from startScan.models import IpAddress, Port, ScanHistory, Subdomain, Vulnerability
@@ -267,6 +267,28 @@ class AgainTests(Live):
         self.assertEqual(stored_pages.rows_again([row]), {row.pk: 'person'})
         self.assertEqual(hot_validation.enqueue(row, hot_validation.tier_for(row)), 'queued')
         self.assertEqual(stored_pages.rows_again([row]), {})
+
+    def test_the_validation_of_the_match_sends_the_check_once_more(self):
+        """The whole road of a match: neither the ledger nor the once-a-day guard answers it from the run before the person's scan."""
+        match, row = self.matched()
+
+        def validate():
+            Triage.objects.filter(pk=row.pk).update(validation_steps=[], validation_status='pending')
+            return validation.run_validation(self.project.pk, [row.pk], selected_kinds={'nuclei_template'})
+        validate()
+        self.assertEqual(self.fresh, [False])
+        validate()
+        self.assertEqual(self.fresh, [False])  # the same day: not again
+        CVEMatch.objects.filter(pk=match.pk).update(template_tested_at=self.ago(40))
+        ScanHistory.objects.filter(pk=match.subdomain.scan_history_id).update(initiated_by=self.person, stop_scan_date=self.ago(16))
+        validate()
+        self.assertEqual(self.fresh, [False, True])
+        validate()
+        self.assertEqual(self.fresh, [False, True])
+        CVEDecision.objects.update(unknown=0)
+        ScanHistory.objects.filter(pk=match.subdomain.scan_history_id).update(stop_scan_date=self.ago(1))
+        validate()
+        self.assertEqual(self.fresh, [False, True])  # no decision waits for it
 
     def test_a_changed_page_waits_for_the_day_to_be_over(self):
         _match, row = self.matched()
