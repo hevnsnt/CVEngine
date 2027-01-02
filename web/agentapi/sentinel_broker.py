@@ -2583,6 +2583,9 @@ def _claim(agent, kinds, now):
                 else:
                     expire(task, reason=f'cancelled: {refusal}')
                 continue
+            if holds.taken(task):  # by another Sentinel, in this moment
+                waiting.append((task, target_hold.TARGET, holds.by.get(task.pk)))
+                continue
             won = SentinelTask.objects.filter(pk=task.pk, status='queued').update(
                 status='claimed', agent=agent, last_holder=agent.pk, attempts=task.attempts + 1, claimed_at=now, lease_expires_at=now + OFFER_LEASE, error='', not_before=None)
             if won:

@@ -104,3 +104,35 @@ class QueueTests(DispatchBase):
         self.assertEqual(claim(sentinel('two', learned=False)[0]), waiting)
 
 
+class RaceTests(TransactionTestCase):
+    def test_two_sentinels_that_claim_the_same_address_at_once_get_one_task(self):
+        DispatchBase.setUp(self)
+        agents = [sentinel(f'r{n}')[0] for n in range(2)]
+        for kind in ('nmap', 'nmap_udp'):
+            SentinelTask.objects.create(project=self.project, scan=self.scan, kind=kind, target={'addresses': [HELD]}, ips=[HELD])
+        inside, go_on, real, first, got = threading.Event(), threading.Event(), sentinel_notify.task_changed, {}, {}
+
+        def slow(task, agent_id=None):
+            if first.setdefault('thread', threading.get_ident()) == threading.get_ident():
+                inside.set()  # the first claim is written and not committed
+                go_on.wait(3)
+            return real(task, agent_id)
+
+        def run(n, kind):
+            try:
+                got[n] = claim(agents[n], [kind])
+            finally:
+                connections.close_all()
+        with mock.patch('agentapi.sentinel_notify.task_changed', slow):
+            threads = [threading.Thread(target=run, args=(0, 'nmap')), threading.Thread(target=run, args=(1, 'nmap_udp'))]
+            threads[0].start()
+            inside.wait(5)
+            threads[1].start()
+            threads[1].join(2)
+            go_on.set()
+            for thread in threads:
+                thread.join()
+        self.assertEqual([t.kind for t in got.values() if t], ['nmap'])
+        self.assertIsNone(claim(agents[1], ['nmap_udp']))  # and now that it is committed the second one waits for it
+        SentinelTask.objects.filter(kind='nmap').update(status='done')
+        self.assertEqual(claim(agents[1], ['nmap_udp']).kind, 'nmap_udp')

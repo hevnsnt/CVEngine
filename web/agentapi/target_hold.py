@@ -185,6 +185,7 @@ def _named(tasks):
 
 
 FIELDS = ('pk', 'kind', 'target', 'host', 'ips', 'scan_id', 'project_id')
+LOCK = 0x7461  # the first key of the advisory locks on names and addresses (``Holds.taken``)
 
 
 def _active(now):
@@ -226,6 +227,27 @@ class Holds:
         if self._busy is not None:
             self._names.update(_named([t for t in tasks if t.kind in HEAVY]))
 
+    def taken(self, task):
+        """Asked inside the claim's transaction, just before ``task`` is handed out: whether another Sentinel took its target since this one looked. A claim reads
+        what was committed before it, so two at the same moment both saw the address free. Each first locks the names and addresses of its task until its
+        transaction ends; one that finds a lock taken leaves the task for its next look. It never waits for a lock: a claim goes through several tasks, and two
+        that waited for each other's would stand still."""
+        from django.db import connection
+        if task.kind not in HEAVY or not self._applies():
+            return False
+        if self._busy is None:
+            self._load()
+        mine = sorted(self._names.get(task.pk) or ())
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT bool_and(pg_try_advisory_xact_lock(%s, h)) FROM (SELECT DISTINCT hashtext(n) AS h FROM unnest(%s::text[]) AS n) AS names', [LOCK, mine])
+            if cursor.fetchone()[0] is False:
+                return True
+        new = list(_active(self.now).exclude(pk__in=list(self._busy)).only(*FIELDS))
+        if new:
+            named = _named(new)
+            self._names.update(named)
+            self._busy.update(named)
+        return bool(self.why(task))
 
     def _after_run(self, task, mine):
         """Whether the sweep's ``task`` lets the stages of a run go first: a person's run is open on its host, or a stage of a scan is queued for it."""
