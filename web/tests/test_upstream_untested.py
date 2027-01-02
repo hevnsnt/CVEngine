@@ -12,28 +12,34 @@ from agentapi import ai_checks
 from cveFeed import (
     check_evidence,
     cve_decision,
+    hot_validation,
     proof,
     tasks,
     templatefixture,
     templategen,
     templatevalidate,
     threat,
+    triage,
     validation,
 )
 from cveFeed import upstream_templates as ut
 from cveFeed.models import (
     AgentActivity,
     AIJob,
+    CVEDecision,
+    CVEDecisionRead,
     CVEDetection,
     CVEEntry,
     CVEEvidence,
     CVEMatch,
     GeneratedTemplate,
+    OnDemandValidation,
+    Triage,
     UpstreamTemplate,
 )
-from dashboard.models import Org, Project
+from dashboard.models import AIProviderSettings, Org, Project
 from scanEngine.models import EngineType
-from startScan.models import IpAddress, ScanHistory, Vulnerability
+from startScan.models import IpAddress, ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
 from tests import test_proof_path
 from tests.test_new_cve_review import PATH, PEM, signed
@@ -630,3 +636,147 @@ class SecondLookTests(OneFile):
         with mock.patch.object(templatevalidate, 'enabled', return_value=False):
             self.run_validator()
         self.assertEqual(self.row().status, 'invalid')
+
+
+class DecisionTests(Hosts):
+    """Step d: the decision waits for upstream's check, runs it, and takes its answer."""
+
+    def setUp(self):
+        super().setUp()
+        AIProviderSettings.objects.update_or_create(pk=AIProviderSettings.objects.values_list('pk', flat=True).first(), defaults={'auto_fire': True})
+        self.sent = []
+        patched = mock.patch('cveFeed.tasks.template_test_for_cve.delay', side_effect=lambda *args: self.sent.append(args))
+        patched.start()
+        self.addCleanup(patched.stop)
+        for n, name in enumerate(('build.example.com', 'hides.example.com')):
+            self.host(name, '', f'192.0.2.{10 + n}')
+        self.pages = {'build.example.com': page('2026.1.2'), 'hides.example.com': {**page('x'), 'body': '<title>Log in to TeamCity</title>'}}
+
+    def row_of(self, now=None):
+        cve_decision.run(now=now)
+        return CVEDecision.objects.get(cve_entry=self.good, project=self.project)
+
+    def read(self):
+        """The CVE arrived, and the reads of the version brought none."""
+        cve_decision.arrived([self.good.pk])
+        self.assertEqual(self.row_of().outcome, cve_decision.READ_QUEUED)
+        CVEDecisionRead.objects.update(done_at=timezone.now(), result='read')
+        cve_decision.touch([self.good.pk])
+
+    def step(self, row, name):
+        return next(s for s in row.steps if s['step'] == name)
+
+    def run_sent(self):
+        sent, self.sent[:] = list(self.sent), []
+        for args in sent:
+            tasks.template_test_for_cve(*args)
+        return [sorted(args[1]) for args in sent]
+
+    def test_it_waits_for_the_check_runs_it_and_takes_its_answer(self):
+        self.sync()
+        self.read()
+        row = self.row_of()
+        self.assertEqual((row.outcome, self.sent), (cve_decision.UPSTREAM_CHECK, []))  # on its way: nothing runs
+        self.assertIn('It is being validated.', row.summary)
+        CVEDecision.objects.update(recheck_at=timezone.now() + datetime.timedelta(hours=5))
+        self.run_validator()
+        self.assertLessEqual(CVEDecision.objects.get(cve_entry=self.good).recheck_at, timezone.now())  # due at once
+        row = self.row_of()
+        self.assertEqual(row.outcome, cve_decision.UPSTREAM_CHECK)
+        self.assertIn('It was not tested on the answer of an affected host, so a hit says that the version is in the affected range, and is no proof of the flaw.', row.summary)
+        self.assertEqual((self.step(row, 'c')['answer'], self.step(row, 'c')['text']), ('no', 'No installed template covers this CVE.'))
+        self.assertIn('a hit shows the version only', self.step(row, 'd')['evidence'])
+        self.assertEqual(self.run_sent(), [['build.example.com', 'hides.example.com']])
+        row = self.row_of()
+        self.assertEqual((row.outcome, row.affected, row.not_affected, row.unknown), (cve_decision.HOST_ONLY, 1, 0, 1))
+        self.assertIn('ran on every one of them. 1 host did not match, which rules nothing out', row.summary)
+        for hours in (1, 30, 60):  # the same file is not sent to the same host again
+            cve_decision.touch([self.good.pk])
+            self.row_of(timezone.now() + datetime.timedelta(hours=hours))
+        self.assertEqual(self.sent, [])
+        self.assertFalse(AIJob.objects.filter(kind__in=('template_generation', 'template_validation')).exists())
+
+    def test_every_host_with_an_affected_version_ends_as_affected_by_version(self):
+        self.pages['hides.example.com'] = page('2026.1.3')
+        self.usable()
+        self.read()
+        self.row_of()
+        self.run_sent()
+        row = self.row_of()
+        self.assertEqual((row.outcome, row.affected), (cve_decision.AFFECTED, 2))
+        self.assertIn('2 affected by version', row.summary)
+        self.assertIn('no proof of the flaw itself', row.summary)
+
+    def test_a_copy_that_shows_a_page_is_never_said_to_show_the_flaw(self):
+        self.file = self.text(NO_COMPARISON, ('auth-bypass,passive,kev', 'auth-bypass,kev'))
+        with self.ours():
+            self.usable()
+            self.read()
+            row = self.row_of()
+            self.assertEqual(row.outcome, cve_decision.UPSTREAM_CHECK)
+            self.assertNotIn('shows the flaw itself', row.summary)
+            self.assertIn('a hit says that the host may be affected, and is no proof of the flaw', row.summary)
+            self.run_sent()
+            row = self.row_of()
+        self.assertEqual((row.outcome, row.affected, row.unknown), (cve_decision.HOST_ONLY, 1, 1))  # its finding is a report, as that of an installed one nobody judged
+        self.assertIn('0 affected, 1 reported by nuclei', row.summary)
+        self.assertNotIn('proven by a check', row.summary)
+
+    def test_nothing_runs_with_auto_fire_off_or_while_it_is_held(self):
+        self.usable()
+        self.read()
+        AIProviderSettings.objects.update(auto_fire=False)
+        self.assertIn('auto-fire is off, so a person starts it there', self.row_of().summary)
+        AIProviderSettings.objects.update(auto_fire=True)
+        with mock.patch.object(ut, 'hold', return_value='it deletes a user'):
+            cve_decision.touch([self.good.pk])
+            self.row_of()
+        self.assertEqual(self.sent, [])
+
+    def test_an_answer_of_another_check_does_not_stand_in_for_this_one(self):
+        self.read()
+        CVEDecisionRead.objects.update(check_result='no_match', check_at=timezone.now() - datetime.timedelta(days=2))
+        self.usable()
+        self.assertEqual(self.row_of().outcome, cve_decision.UPSTREAM_CHECK)
+        self.assertEqual(self.run_sent(), [['build.example.com', 'hides.example.com']])
+
+    def matched(self):
+        match = self.match(Subdomain.objects.get(name='build.example.com'), version='', in_range=None, cve=self.good)
+        triage.track([match])
+        return match, lambda: Triage.objects.select_related('match__cve_entry', 'match__subdomain__target_domain').get(match=match)
+
+    def test_a_host_with_a_match_that_was_validated_before_is_due_once(self):
+        match, row = self.matched()
+        before = timezone.now() - datetime.timedelta(days=2)
+        job = OnDemandValidation.objects.create(match=match, project=self.project, status='completed', evidence_signature=row().signature, finished_at=before, result={'ai_state': 'done'})
+        OnDemandValidation.objects.filter(pk=job.pk).update(created_at=before)
+        Triage.objects.filter(match=match).update(validation_status='no_check', validated_at=before)
+        with mock.patch('cveFeed.tasks.validate_match_on_demand.apply_async') as queued, mock.patch('cveFeed.hot_validation._backfill_projects', return_value=0):
+            lane = hot_validation.tier_for(row())
+            self.assertEqual(hot_validation.enqueue(row(), lane), 'fresh')  # validated two days ago, and no check for it
+            self.sync()
+            self.assertEqual(hot_validation.enqueue(row(), lane), 'fresh')  # not usable yet
+            self.run_validator()
+            hot_validation.sweep()
+            queued.assert_called_once()
+            self.assertEqual(hot_validation.newly_checkable([row()]), set())
+            OnDemandValidation.objects.filter(status='queued').update(status='completed', finished_at=timezone.now(), result={'ai_state': 'done'})
+            later = timezone.now() + datetime.timedelta(days=2)
+            self.assertEqual(hot_validation.newly_checkable([row()], later), set())  # once
+            self.assertEqual(hot_validation.enqueue(row(), lane), 'fresh')
+
+    def test_a_match_is_checked_at_most_once_a_day_for_it(self):
+        match, row = self.matched()
+        before = timezone.now() - datetime.timedelta(hours=3)
+        job = OnDemandValidation.objects.create(match=match, project=self.project, status='completed', evidence_signature=row().signature, finished_at=before, result={'ai_state': 'done'})
+        OnDemandValidation.objects.filter(pk=job.pk).update(created_at=before)
+        self.usable()
+        self.assertEqual(hot_validation.newly_checkable([row()]), {row().pk})
+        self.assertEqual(hot_validation.enqueue(row(), hot_validation.tier_for(row())), 'fresh')
+
+    def test_the_validation_of_a_match_plans_the_check(self):
+        match, row = self.matched()
+        self.usable()
+        subject = validation.subject_for(row(), CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(pk=match.pk))
+        checks, _notes = validation.plan_checks(subject, row().signature, validation.resolve_template(GOOD, self.project.pk))
+        self.assertIn('nuclei_template', [c['kind'] for c in checks if c])

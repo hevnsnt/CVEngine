@@ -42,6 +42,7 @@ WRITER = 'upstream:nuclei-templates'  # GeneratedTemplate.ai_model of a draft ma
 PER_RUN = 40                     # files one run downloads
 PER_CVE = 3                      # files of one CVE that are judged; one of them at a time is a draft
 READ_AGAIN = timedelta(hours=24)  # a judged file is read again after this
+FRESH_FOR = timedelta(days=7)     # how long a check that became usable makes the hosts due that were validated before it: after that the usual round has come by
 MAX_LIST, MAX_FILE = 30_000_000, 200_000  # bytes: the list, and one file
 MAX_DRAFT = 20000                # templategen.MAX_TEMPLATE_BYTES: what a written check may hold
 _PATH = re.compile(r'(?:http|network|tcp|ssl|dns|javascript|code|headless|file|workflows)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.yaml')
@@ -268,7 +269,7 @@ def judge(row, raw, commit, now=None):
         problem = held_templates.held_file(row.path, row.sha256) or templategen.gate_problem(draft_text(text), row.cve_id)
     row.verdict = UpstreamTemplate.REFUSED if problem else UpstreamTemplate.PASSES
     row.reason = templategen.plain_reason(problem, limit=400)
-    row.evidence = '' if problem else templategen.written_evidence(draft_text(text))
+    row.evidence = '' if problem else templategen.installed_evidence(draft_text(text))
     row.save()
     return row
 
@@ -344,6 +345,16 @@ def copy_at(path):
     return GeneratedTemplate.objects.filter(path=str(path), status=GeneratedTemplate.STATUS_VALID, supersedes__isnull=True).exclude(upstream_path='').select_related('cve_entry').first()
 
 
+def fresh_for(cve_pks, now=None):
+    """``{CVE: since when}`` of these CVEs whose upstream file may run since a week at most: a host that was checked before that was not asked by it."""
+    from cveFeed import validation
+    from cveFeed.models import GeneratedTemplate
+    now = now or timezone.now()
+    rows = (GeneratedTemplate.objects.filter(cve_entry_id__in=set(cve_pks), status=GeneratedTemplate.STATUS_VALID, supersedes__isnull=True, validated_at__gte=now - FRESH_FOR)
+            .exclude(upstream_path='').select_related('cve_entry'))
+    return {row.cve_entry_id: row.validated_at for row in rows if not validation.waits_for(row)}
+
+
 def hold(check):
     """Why a check made from an upstream file may not run now, or ''. Asked at every run, with the path and the sha256 of the ORIGINAL file, because the copy has
     other bytes. Once the installed release has the file, the installed one decides; before that, what was judged of the file does."""
@@ -405,7 +416,13 @@ def words(row):
         return f'Upstream published {name}, and the read-only gate passes it. Another check of this CVE is installed or held.'
     if draft.status == 'valid':
         stopped = _stopped(draft)
-        return f'Upstream published {name}. It is waiting: {stopped}.' if stopped else f'Upstream published {name}. It passed every gate and may run on hosts.'
+        if stopped:
+            return f'Upstream published {name}. It is waiting: {stopped}.'
+        if tested(draft):
+            return f'Upstream published {name}. It passed every gate and may run on hosts.'
+        shows = 'the version is in the affected range' if templategen.installed_evidence(draft.yaml) == templategen.VERSION_EVIDENCE else 'the host may be affected'
+        return (f'Upstream published {name}. It runs like a template of the installed release. It was not tested on the answer of an affected host, so a hit says that {shows}, '
+                'and is no proof of the flaw.')
     if draft.status != 'draft':
         return f"Upstream published {name}. It did not pass validation: {(templategen.in_todays_words(draft.validation_reason) or 'no reason recorded').rstrip('.')}."
     return (f'Upstream published {name}, and the read-only gate passes it. It is being validated.' if templatevalidate.enabled()

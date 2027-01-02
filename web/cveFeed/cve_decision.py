@@ -431,10 +431,13 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
         out['steps'].append(_missing(sorted_, lead, reads))
     template = validation.resolve_template(cve.cve_id, project_id)
     check = check_outcome.of(cve, template)
-    shows = check['code'] == check_outcome.EXISTS
+    copy = upstream_templates.copy_at(template[0])  # the check that runs is a file upstream published since: step d, and no proof while it was not tested
+    if copy is not None and check['code'] == check_outcome.EXISTS and upstream_templates.tested(copy):
+        copy = None
+    shows = check['code'] == check_outcome.EXISTS and copy is None
     refused_here = template[1] == refused_templates.ORG_REASON  # a check that runs for the other organizations: none is written for this one
     says_why = shows or refused_here or check['code'] in (check_outcome.HELD, check_outcome.STOPPED) or template[0]
-    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why else _no_check(template[1]),
+    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why and copy is None else _no_check(template[1]),
                               [check['template'] if shows else '', template[1] if not template[0] else '']))
     upstream = None if shows else upstream_templates.for_cve(cve.cve_id)
     if not shows:
@@ -442,6 +445,8 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
         waits = not refused_here and not upstream_templates.usable(upstream) and check['code'] == check_outcome.CANNOT and bool(templategen.skip_draft_reason(cve)) and _record_waits(cve)
         text = ('The rules know only the version range. The AI reads the advisory first, and a check is written when it names an answer that shows the flaw.' if waits else check['text'])
         can = waits or check['code'] in (check_outcome.WRITING, check_outcome.WAITS)
+        if copy is not None:
+            text = 'No other check is written while the one upstream published may run.'
         out['steps'].append(_said('e', 'yes' if can else 'no', text, [check['reason'] if not can else '', check['template'] if not upstream else '']))
     else:
         waits = can = False
@@ -465,6 +470,12 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     lead = f"{said} Missing: {out['fact']['text']}."
     if shows and untested:
         return end(INSTALLED_CHECK, f"{lead} The installed check {check['template']} needs no version and shows the flaw itself. {_when_it_runs(cve, untested)}")
+    if copy is not None:
+        answers = _answers_of(copy, project_id, reads)
+        left = [r for r in unknown if r['host'].lower() not in answers]
+        if left:
+            return end(UPSTREAM_CHECK, f'{lead} {upstream_templates.words(upstream)} {_when_it_runs(cve, left)}')
+        return end(HOST_ONLY, f"{lead} {_ran(copy, [answers[r['host'].lower()] for r in unknown])} Nothing else from outside settles it. On the host: {text_of(out, 'f')}")
     if upstream_templates.usable(upstream):
         return end(UPSTREAM_CHECK, f'{lead} {upstream_templates.words(upstream)}')
     if can:
@@ -473,6 +484,27 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
         f" The installed check {check['template']} answered on {_n(answered, 'host')} as an affected host would, and its answer alone is not known to prove the flaw." if answered else
         f" The installed check {check['template']} ran on every one of them and the flaw did not answer, which rules nothing out.")
     return end(HOST_ONLY, f'{lead}{ran} Nothing from outside settles it. On the host: {text}')
+
+
+def _answers_of(copy, project_id, reads):
+    """``{host: what it answered}`` of the check made from an upstream file, since it may run. What another check said before is no answer of this one."""
+    from cveFeed.models import CVEMatch
+    from cveFeed.templategen import PRESENCE_RESULT, VERSION_ONLY_RESULT
+    said, since = ('no_match', 'vulnerable', PRESENCE_RESULT, VERSION_ONLY_RESULT), copy.validated_at
+    out = {host.lower(): r.check_result for host, r in reads.items() if r.check_result in said and r.check_at and r.check_at >= since}
+    out.update((name.lower(), result) for name, result in CVEMatch.objects.filter(
+        cve_entry=copy.cve_entry_id, subdomain__target_domain__project_id=project_id, template_id=copy.template_id, template_tested_at__gte=since, template_result__in=said)
+        .values_list('subdomain__name', 'template_result'))
+    return out
+
+
+def _ran(copy, answers):
+    """What the check upstream published brought on the hosts that are still not known."""
+    missed = answers.count('no_match')
+    hit = len(answers) - missed
+    parts = [f"{_n(hit, 'host')} answered as an affected host would, and that answer alone is not known to prove the flaw." if hit else '',
+             f"{_n(missed, 'host')} did not match, which rules nothing out: a host that hides its version does not match either." if missed else '']
+    return ' '.join([f'The upstream check {copy.template_id} ran on every one of them.', *filter(None, parts)])
 
 
 def _no_check(reason):
@@ -547,6 +579,7 @@ def _may_test():
 def test_hosts(cve, row, now=None):
     """Run the installed or validated check of the CVE on the hosts of this decision that hide the fact and have no match, whose validation would run it. Only
     with auto-fire on, within its number of hosts, once a host (again a day later when it was not answered). Returns the number of hosts."""
+    from cveFeed import upstream_templates, validation
     from cveFeed.models import CVEDecisionRead
     from cveFeed.tasks import template_test_for_cve
     from dashboard.models import AIProviderSettings
@@ -556,6 +589,11 @@ def test_hosts(cve, row, now=None):
         return 0
     matched = set(_matched_hosts(cve, row.project_id))
     again = Q(check_result='') | Q(check_result__in=('sent', 'error'), check_at__lt=now - timedelta(days=1))
+    copy = upstream_templates.copy_at(validation.resolve_template(cve.cve_id, row.project_id)[0])
+    if copy is not None:  # what another check answered before upstream published this one
+        again |= Q(check_at__lt=min(copy.validated_at, now - timedelta(days=1)))
+    elif row.outcome == UPSTREAM_CHECK:
+        return 0  # it is still on its way
     rows = [r for r in row.reads.filter(again, done_at__isnull=False).exclude(result__in=('gone', 'not_allowed')).order_by('id')[:5000] if r.host not in matched][:max(1, cfg.auto_fire_max_scans)]
     if not rows:
         return 0
@@ -765,7 +803,7 @@ def work(cve, row, ai):
     (``detection_author``, ``templategen._generation_lease``), and neither while a version read is still on its way. Returns what was asked."""
     from cveFeed import check_evidence, check_outcome, detection_author, templategen, templatevalidate, validation
     from cvengine.resources import ScannerUnavailable
-    if row.outcome == INSTALLED_CHECK:
+    if row.outcome in (INSTALLED_CHECK, UPSTREAM_CHECK):
         return 'test' if test_hosts(cve, row) else ''
     if not ai or not row.unknown or row.outcome not in (CHECK_WRITING, HOST_ONLY):
         return ''

@@ -230,8 +230,20 @@ def moved(rows):
     return set(Triage.objects.filter(pk__in=ids).filter(proof.left_q('match__')).values_list('pk', flat=True)) if ids else set()
 
 
+def newly_checkable(rows, now=None):
+    """The pks of the CVE match ``rows`` that no validation looked at since a file upstream published for the CVE may run: they are due for it, whatever ran
+    before. Once: the next validation of the match, whatever it brings, is the one after it."""
+    from cveFeed import upstream_templates
+    since = upstream_templates.fresh_for([row.match.cve_entry_id for row in rows if row.match_id], now)
+    rows = [row for row in rows if row.match_id and row.match.cve_entry_id in since]
+    rows = [row for row in rows if not any(at and at >= since[row.match.cve_entry_id] for at in (row.validated_at, row.match.template_tested_at))]
+    jobs = dict(OnDemandValidation.objects.filter(match_id__in=[row.match_id for row in rows]).order_by('created_at').values_list('match_id', 'created_at')) if rows else {}
+    return {row.pk for row in rows if row.match_id not in jobs or jobs[row.match_id] < since[row.match.cve_entry_id]}
+
+
 def _asked_lately(job, now):
-    """Whether a job of the finding is waiting, running, or ended less than a day ago: a host that moved is checked again at most once a day."""
+    """Whether a job of the finding is waiting, running, or ended less than a day ago: a host that moved, or that a new check may ask, is checked again at most
+    once a day."""
     return job is not None and (job.status in ('queued', 'running') or (job.finished_at or job.created_at) > now - timedelta(days=1))
 
 
@@ -377,7 +389,7 @@ def enqueue(row, lane, source='automatic', first=False, requested_by=None):
             return 'stale'
         row.signature = signature  # every comparison below is with the evidence the finding has now, not the one last tracked
         if row.match_id:
-            left = bool(moved([row]))
+            left = bool(moved([row]) or newly_checkable([row], now))
             previous = OnDemandValidation.objects.filter(match_id=row.match_id).order_by('-id').first()
             carried = _carried_job(row) if previous is None else None
             if previous and previous.status in ('queued', 'running'):
@@ -531,7 +543,7 @@ def sweep(page=PAGE, max_jobs=MAX_ENQUEUE):
             cursor.last_pk = 0
             rows = list(base[:page])
         jobs = _latest_jobs(rows)
-        held, left = validation_gate.held_reasons(rows), moved(rows)
+        held, left = validation_gate.held_reasons(rows), moved(rows) | newly_checkable(rows, now)
         last = None
         for row in rows:
             if stats[FIRE] + stats[SMOKE] + stats[ICE] >= max_jobs:
