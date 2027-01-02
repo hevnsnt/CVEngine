@@ -90,6 +90,11 @@ def scan_context(scan_id):
         _current_scan.reset(token)
 
 
+def current_scan():
+    """The id of the scan the work in this context belongs to (``scan_context``), or None."""
+    return _current_scan.get()
+
+
 def request_abort(scan_id):
     _aborted_here.add(int(scan_id))
     client = getattr(get_store(), 'r', None)
