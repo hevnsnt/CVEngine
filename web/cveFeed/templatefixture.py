@@ -73,14 +73,14 @@ _TAKEN_CHILD = ("import json, re, sys\n"
           "data = json.load(sys.stdin)\n"
           "out = []\n"
           "for found in re.finditer(data['pattern'], data['text'], re.DOTALL):\n"
-          "    out.append([found.group(data['group']) or '', data['text'][found.end(data['group']):][:3]])\n"
+          "    out.append([found.group(data['group']) or '', data['text'][found.end(data['group']):][:300]])\n"
           "    if len(out) == 20:\n"
           "        break\n"
           "sys.stdout.write(json.dumps(out))\n")
 
 
 def taken(pattern, text, group):
-    """``[[what the group holds, the three characters after it]]`` of the first matches, from an interpreter that is ended at the limit, as in
+    """``[[what the group holds, up to 300 characters after it]]`` of the first matches, from an interpreter that is ended at the limit, as in
     ``_regex_found``."""
     import json
     import subprocess

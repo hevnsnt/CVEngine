@@ -326,3 +326,158 @@ class AgainTests(Live):
         self.assertEqual((note.observed_at, note.evidence['changed_at']), (self.ago(20), self.ago(30).isoformat()))
         self.scan_host(login('2026.1.5'), 25)  # a result that is filed late
         self.assertEqual(ProbeObservation.objects.get(probe=stored_pages.PROBE).observed_at, self.ago(20))
+
+
+class MarkTests(Live):
+    """A build from before the fixed release is not that release."""
+
+    def page(self, body, whole=True, headers=None):
+        return stored_pages.Page(HOST, 443, '/login.html', self.now, ADDRESS, 200, headers or {}, body, whole)
+
+    def version(self, body, **kw):
+        got = stored_pages.read_page(self.usable().yaml, self.page(body, **kw))
+        return got and got['version']
+
+    def test_the_decision_on_a_build_before_the_fixed_release(self):
+        """Seen by the reviewer: "2026.2.3 EAP 1" closed the match and the host was not affected. The fix is in 2026.2.3."""
+        self.first_hours()
+        for ago, body in ((20, login('2026.2.3 EAP 1')), (18, login('2026.2.3-rc1')), (16, login('2026.2.3-beta')), (14, login('2026.2.3').replace('</html>', ' <b>EAP</b></html>')),
+                          (12, login('2026.2.3</span> <small class="label">Preview</small>'))):
+            self.scan_host(body, ago, person=True)
+            row = self.decision()
+            self.assertEqual((row.affected, row.not_affected, row.unknown), (0, 0, 1), row.summary)
+            self.assertEqual((self.panel().version, self.panel().outcome), ('', 'hidden'), body)
+        self.scan_host(login('2026.2.3'), 10, person=True)  # the release itself: the numbers are the same, and the page says something else
+        row = self.decision()
+        self.assertEqual((self.panel().version, row.not_affected), ('2026.2.3', 1), row.summary)
+
+    def test_which_marks_count(self):
+        for after in (' EAP 1', '-rc1', '.RC2', '~rc1', ' (EAP)', '&nbsp;EAP', '</span><sup>beta</sup>', ' (build 222300) EAP', '-20260101-SNAPSHOT', '-SNAPSHOT', '-M1', '.M2', ' Milestone 2', '.dev4', '-dev',
+                      '-nightly', ' Nightly Build', '-alpha.1', 'b1', '-b1', ' Preview 3', ' Early Access', ' Release Candidate', ' CR1', '-canary.4', '-ea', ' pre-release', ' &ndash; Beta',
+                      '<!-- x --> rc', 'k'):
+            self.assertEqual(self.version(f'TeamCity Version</span> 2026.2.3{after} <p>and more of the page, which goes on for a while</p>') or '', '', after)
+
+    def test_what_is_no_mark(self):
+        for after in ('', ' (build 222300)', '</span> (build 222300)', '-222300', '-b222300', ' GA', ' Final', '-SP1', '-p1', ' LTS', ' Developer Edition', ' Previous releases', ' Copyright', ' Release notes', '-hotfix2',
+                      ' Devices', ' Mac'):
+            self.assertEqual(self.version(f'TeamCity Version</span> 2026.2.3{after}'), '2026.2.3', after)
+
+    def test_a_page_that_was_cut_right_behind_the_version(self):
+        body = 'TeamCity Version</span> 2026.2.3'
+        self.assertEqual(self.version(body), '2026.2.3')
+        self.assertFalse(self.version(body, whole=False))  # " EAP 1" may have stood there
+        self.assertEqual(self.version(body + ' (build 222300)</span> <p>and more of the page</p>', whole=False), '2026.2.3')
+
+    def test_a_version_in_a_header_ends_with_its_line(self):
+        for value, want in (('2026.2.3', '2026.2.3'), ('2026.2.3-rc1', '')):
+            got = stored_pages._read_block(
+                {'extractors': [{'type': 'regex', 'name': 'version', 'part': 'header', 'group': 1, 'regex': ['X-Version: ([0-9.]+)']}],
+                 'matchers': [{'type': 'dsl', 'dsl': ['compare_versions(version, "< 2026.1.7")']}]},
+                {'status': 200, 'headers': {'X-Version': value, 'Dev': 'x'}, 'body': ''}, *self.parts(), False)
+            self.assertEqual(got['version'], want, value)
+
+    @staticmethod
+    def parts():
+        from cveFeed import templatefixture
+        from cveFeed.panel_versions import version_of
+        return templatefixture, templategen, version_of
+
+
+class NewestPageTests(Live):
+    """An old version never stands beside a newer page that says something else."""
+
+    def was(self, version, ago=30):
+        self.first_hours()
+        self.scan_host(login(version), ago)
+        self.decision()
+        self.assertEqual(self.panel().version, version)
+
+    def test_the_template_has_another_name_now(self):
+        """The copy of upstream's file gives way to the file of the next release: cve-2026-136858 is CVE-2026-136858 then."""
+        from cveFeed.models import GeneratedTemplate
+        self.was('2026.2.3')
+        text = GeneratedTemplate.objects.first().yaml
+        with mock.patch('cveFeed.stored_pages.templates_of', side_effect=lambda cve, project: [(cve.cve_id, text)]):
+            self.scan_host(login('2026.1.5'), 10)
+        self.assertEqual((self.panel().version, self.panel().evidence['page']['check']), ('2026.1.5', self.good.cve_id))
+        row = self.decision()
+        self.assertEqual((row.affected, row.not_affected), (1, 0), row.summary)
+
+    def test_the_text_of_the_template_is_gone(self):
+        for first, then, counts in (('2026.2.3', '2026.1.5', (1, 0)), ('2026.1.5', '2026.2.3', (0, 1))):
+            for cut in ('', 'x' * 9000):  # a login page is often longer than what is kept
+                with self.subTest(first=first, cut=bool(cut)):
+                    self.reset()
+                    self.was(first)
+                    with mock.patch('cveFeed.stored_pages.templates_of', return_value=[]):
+                        self.scan_host(login(then) + cut, 10)
+                        row = self.decision()
+                        self.assertEqual((self.panel().version, row.affected, row.not_affected), ('', 0, 0), row.summary)
+                        self.assertNotIn('/login.html states', row.summary)
+                    self.scan_host(login(then) + cut, 5)  # the same page, and the text is there again
+                    row = self.decision()
+                    self.assertEqual((self.panel().version, row.affected, row.not_affected), (then, *counts), row.summary)
+
+    def reset(self):
+        cache.clear()
+        for model in (CVEDecisionRead, CVEDecision, OnDemandValidation, Triage, CVEMatch, ProbeObservation, Vulnerability, Subdomain, SentinelTask):
+            model.objects.all().delete()
+
+    def test_the_old_version_is_still_on_the_page(self):
+        self.was('2026.1.5')
+        with mock.patch('cveFeed.stored_pages.templates_of', return_value=[]):
+            self.scan_host(login('2026.1.5') + '<p>jquery 3.6.0</p>', 10)
+            self.assertEqual(self.panel().version, '2026.1.5')
+            self.scan_host('<title>Maintenance</title>back soon', 8)  # not the product's page: it says nothing of the product
+            self.assertEqual(self.panel().version, '2026.1.5')
+            self.scan_host(login('2026.1.5 EAP 1'), 5)
+            self.assertEqual(self.panel().version, '')
+
+    def test_a_newer_page_whose_version_cannot_be_told(self):
+        for body in (login('2026.2.3 EAP 1'), login('2026.1.5') + '<span>Version</span> 2026.2.3'):
+            with self.subTest(body=body):
+                self.reset()
+                self.was('2026.2.3')
+                self.scan_host(body, 10)
+                row = self.decision()
+                self.assertEqual((self.panel().version, row.affected, row.not_affected), ('', 0, 0), row.summary)
+
+    def test_another_source_states_the_new_version_too(self):
+        """The host was updated and nmap saw it first: the old version of the page goes, whoever else states one."""
+        self.was('2026.1.5')
+        Port.objects.filter(number=443).update(product='TeamCity', version='2026.2.3')
+        self.scan_host(login('2026.2.3'), 10)
+        row = self.decision()
+        self.assertEqual((self.panel().version, row.affected, row.not_affected), ('2026.2.3', 0, 1), row.summary)
+
+    def test_a_page_of_an_address_the_host_has_not(self):
+        self.was('2026.1.5')
+        self.scan_host(login('2026.2.3'), 10, address='192.0.2.99')
+        self.assertEqual(self.panel().version, '2026.1.5')
+
+    def test_a_page_a_sentinel_cut_takes_no_version_back(self):
+        """A Sentinel's result keeps 4,096 characters of an answer, the finding 8,192: such a page went on."""
+        from agentapi import sentinel_broker
+        self.was('2026.1.5')
+        raw = 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n' + PLAIN + 'x' * 9000 + login('2026.1.5')
+        kept = sentinel_broker._evidence({'type': 'http', 'response': raw})['response']
+        self.assertEqual(len(kept), sentinel_broker.MAX_EVIDENCE)
+        self.scan_host(kept.partition('\r\n\r\n')[2], 10)
+        self.assertEqual(self.panel().version, '2026.1.5')
+
+    def test_a_match_that_a_page_closes_names_the_page(self):
+        self.was('2026.1.5')
+        self.assertEqual(CVEMatch.objects.filter(cve_entry=self.good).latest('pk').matched_version, '2026.1.5')
+        self.scan_host(login('2026.2.3'), 10)
+        row = self.decision()
+        self.assertEqual((row.affected, row.not_affected), (0, 1), row.summary)
+        self.assertRegex(row.summary, r'/login\.html states .*2026\.2\.3, read on ')
+
+    def test_a_hostile_page_costs_little(self):
+        text = self.usable().yaml
+        for filler in ('11111111.', '1.', '1', '1.1-', '1.1.1.1.1.1 ', '<', '<a ', '1.1<'):
+            body = (login('2026.1.5') + ' ' + filler * 8000)[:8100]
+            began = time.process_time()
+            stored_pages.read_page(text, stored_pages.Page(HOST, 443, '/login.html', self.now, ADDRESS, 200, {}, body, True))
+            stored_pages._says('HTTP/1.1 200 OK\r\n\r\n' + body)
+            self.assertLess(time.process_time() - began, 0.7, filler)

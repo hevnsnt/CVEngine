@@ -55,6 +55,22 @@ class ResultBase(Base):
 class LostResultTests(ResultBase):
     """A unit is done when its result was stored, not when its task was done."""
 
+    def setUp(self):
+        """The fake scanner serves one task at a time, and a task is given up when nobody claimed it in time. The fake's window is one second, and that clock sees
+        the real time too: where storing 64 findings takes longer, the next task was given up and rested. A server's window is minutes."""
+        super().setUp()
+        self.enterContext(mock.patch.dict('os.environ', {'CVENGINE_SENTINEL_CLAIM_TIMEOUT': '120', 'CVENGINE_SENTINEL_DISPATCH_TIMEOUT': '120'}))
+
+    def test_the_same_on_a_machine_where_every_task_takes_seconds(self):
+        from tests.fake_scanner import FakeScanner
+        real = FakeScanner.result_for
+
+        def slow(fake, task):
+            fake.clock.offset += 3
+            return real(fake, task)
+        with mock.patch.object(FakeScanner, 'result_for', slow):
+            self.test_a_whole_pass_with_one_failed_chunk_stores_every_finding_and_asks_only_that_chunk_again()
+
     def first_scan_loses_a_chunk(self):
         """Scan 1: 70 targets, two tasks. The first finds a critical, the second is reported as failed. Scan 2 comes later the same day."""
         served = []
