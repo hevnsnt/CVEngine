@@ -7,7 +7,7 @@ from unittest import mock
 from django.utils import timezone
 
 from cveFeed import cve_decision as cd
-from cveFeed import probes, proof, tasks, templategen
+from cveFeed import kev_freshness, probes, proof, tasks, templategen
 from cveFeed.models import CVEDecision, CVEDecisionRead, CVEDetection, CVEEntry, CVEMatch, GeneratedTemplate, ReviewerSettings, UpstreamTemplate
 from dashboard.models import AIProviderSettings, Project
 from startScan.models import Subdomain
@@ -283,10 +283,11 @@ class ReadTests(DecisionBase):
         self.assertEqual(sizes, [2, 2, 1])
         self.assertFalse(CVEDecisionRead.objects.filter(done_at=None).exists())
 
-    def probes(self, effect):
-        """``kev_freshness.reread`` itself, with one probe a host that does ``effect``."""
-        plan = [{'probe': 'front-page', 'family': 'http', 'target': {'base': 'https://www.example.com'}}]
-        for patch in (mock.patch.object(probes, 'plan_for_host', return_value=plan), mock.patch.object(probes, 'run_one', side_effect=effect), mock.patch.object(probes, 'recorrelate', return_value=0),
+    def probes(self, effect, names=('front-page',)):
+        """``kev_freshness.reread`` itself, with the probes ``names`` a host, each of which does ``effect``."""
+        def plan(*_args, **_kw):
+            return [{'probe': name, 'family': 'http', 'target': {'base': 'https://www.example.com'}} for name in names]
+        for patch in (mock.patch.object(probes, 'plan_for_host', side_effect=plan), mock.patch.object(probes, 'run_one', side_effect=effect), mock.patch.object(probes, 'recorrelate', return_value=0),
                       mock.patch('cvengine.resources.global_pause_requested', return_value=False), mock.patch('cveFeed.validation_gate.refusals', return_value={})):
             patch.start()
             self.addCleanup(patch.stop)
@@ -312,6 +313,65 @@ class ReadTests(DecisionBase):
         self.assertEqual(row.outcome, cd.HOST_ONLY)
         self.assertIn('1 host could not be read', row.steps[1]['text'])
         self.assertNotIn('none states it', row.steps[1]['text'])
+
+    def test_half_a_read_is_no_read_and_is_tried_three_times(self):
+        """The front page answers and the probe that could state the version does not, with an error or, for a port, with nothing at all."""
+        for n, silent in enumerate((False, True)):
+            with self.subTest(silent=silent):
+                CVEDecisionRead.objects.all().delete()
+                cve = self.new(8140 + n, kev=True)
+                cd.arrived([cve.pk])
+                asked = []
+
+                def one(_project, _domain, _sub, entry):
+                    asked.append(entry['probe'])
+                    if entry['probe'] == 'version-port':
+                        if not silent:
+                            raise RuntimeError('timed out')
+                        entry['silent'] = True
+                    return []
+                self.probes(one, ('front-page', 'version-port'))
+                now = timezone.now()
+                for hour in range(72):
+                    self.run_once(now=now + timedelta(hours=hour))
+                    while self.sent:
+                        cd.read_hosts(self.sent.pop(), now=now + timedelta(hours=hour))
+                read = CVEDecisionRead.objects.get(decision__cve_entry=cve)
+                self.assertEqual((asked.count('version-port'), read.result), (cd.MAX_TRIES, 'partly'))
+                text = self.row(cve).steps[1]['text']
+                self.assertIn('1 host could not be read', text)
+                self.assertNotIn('none states it', text)
+                self.assertFalse(kev_freshness.read_today(self.project.pk, 'hidden.example.com'))  # a held match may ask for a reading at once
+
+    def test_half_a_read_that_is_whole_the_second_time_is_a_read(self):
+        cve = self.new(8142)
+        cd.arrived([cve.pk])
+        fails = iter([True, False])
+
+        def one(_project, _domain, _sub, entry):
+            if entry['probe'] == 'version-port' and next(fails):
+                raise RuntimeError('timed out')
+            return []
+        self.probes(one, ('front-page', 'version-port'))
+        now = timezone.now()
+        for hour in range(6):
+            self.run_once(now=now + timedelta(hours=hour))
+            while self.sent:
+                cd.read_hosts(self.sent.pop(), now=now + timedelta(hours=hour))
+        self.assertEqual(CVEDecisionRead.objects.get().result, 'read')
+        self.assertTrue(kev_freshness.read_today(self.project.pk, 'hidden.example.com'))
+
+    def test_an_edge_that_refuses_the_read_is_not_the_host(self):
+        cve = self.new(8143)
+        cd.arrived([cve.pk])
+        self.probes(lambda *_a: [{'kind': 'edge', 'outcome': 'challenged', 'product': 'Cloudflare'}])
+        self.run_once()
+        cd.read_hosts(self.sent.pop())
+        self.run_once()
+        self.assertEqual(CVEDecisionRead.objects.get().result, 'challenged')
+        text = str(self.row(cve).steps[1])
+        self.assertIn('1 host could not be read', text)
+        self.assertIn('refused the read', text)
 
     def test_a_task_that_is_ended_keeps_what_it_read_and_no_host_is_asked_again_and_again(self):
         for n in range(5):

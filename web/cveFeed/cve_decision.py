@@ -501,9 +501,10 @@ def send_reads(now=None):
     return len(subs)
 
 
-ANSWERED = ('read', 'no_answer', 'no_probe')  # what a read of the host itself ended in: it holds for every CVE that asks the same day
+ANSWERED = ('read', 'no_answer', 'partly', 'challenged', 'no_probe')  # what a read of the host itself ended in: it holds for every CVE that asks the same day
 NO_ANSWER = f'the host gave no answer in {MAX_TRIES} tries'
-NOTES = {'read': '', 'not_allowed': 'cvENGINE may not read this host: it is passive, excluded, archived or outside the scope', 'gone': 'the host is not in the inventory any more',
+PARTLY = f'the read that could state the version got no answer in {MAX_TRIES} tries, though another one was answered'
+NOTES = {'read': '', 'challenged': 'a CDN or firewall in front of the host refused the read', 'not_allowed': 'cvENGINE may not read this host: it is passive, excluded, archived or outside the scope', 'gone': 'the host is not in the inventory any more',
          'no_probe': 'cvENGINE has no read that states the version of what this host runs'}
 
 
@@ -517,14 +518,14 @@ def _done(reads, result, note, now):
     CVEDecision.objects.filter(pk__in={r.decision_id for r in reads}).exclude(pk__in=still).update(recheck_at=now)
 
 
-def _tried(reads, now):
-    """A try that brought no answer: made again after a pause, and closed after ``MAX_TRIES``."""
+def _tried(reads, now, partly=False):
+    """A try that did not bring what was asked for (``partly``: another probe was answered): made again after a pause, and closed after ``MAX_TRIES``."""
     from cveFeed.models import CVEDecisionRead
     last = [r for r in reads if r.tries >= MAX_TRIES]
-    _done(last, 'no_answer', NO_ANSWER, now)
+    _done(last, 'partly' if partly else 'no_answer', PARTLY if partly else NO_ANSWER, now)
     for tries in {r.tries for r in reads} - {r.tries for r in last}:
         CVEDecisionRead.objects.filter(pk__in=[r.pk for r in reads if r.tries == tries]).update(
-            sent_at=None, not_before=now + TRY_AGAIN[min(tries, len(TRY_AGAIN)) - 1], note='the host gave no answer, and is asked again')
+            sent_at=None, not_before=now + TRY_AGAIN[min(tries, len(TRY_AGAIN)) - 1], note='the read got no answer, and is made again')
 
 
 def read_hosts(subdomain_ids, now=None, clock=time.monotonic):
@@ -560,8 +561,8 @@ def read_hosts(subdomain_ids, now=None, clock=time.monotonic):
                 going = None
                 out[result] = len(reads)
                 break
-            if result == 'no_answer':
-                _tried(reads, started)
+            if result in ('no_answer', 'partly'):
+                _tried(reads, started, partly=result == 'partly')
             else:
                 _done(reads, result, NOTES[result], started)
             going = None

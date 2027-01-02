@@ -131,9 +131,11 @@ def reread(subdomain_ids, report=None):
     address; then correlate it again whatever they found, so a held KEV match is raised on a fresh reading or not at
     all. A host of a passive or manual only target, an excluded or archived host, one no validation may be queued for (``validation_gate``), or one whose
     project is paused is left for its next scan. Returns the number of hosts read. ``report``, a dict, receives what became of each host:
-    ``{subdomain id: 'read' | 'no_answer' | 'no_probe' | 'not_allowed' | 'paused' | 'no_scanner'}``; a host that is not in it has no row any more. ``read``:
-    at least one probe brought an answer. ``no_answer``: every probe failed, so nothing is known that was not known before. ``no_probe``: there is no probe
-    that could state the version of what the host runs."""
+    ``{subdomain id: 'read' | 'partly' | 'no_answer' | 'challenged' | 'no_probe' | 'not_allowed' | 'paused' | 'no_scanner'}``; a host that is not in it has no
+    row any more. ``read``: every planned probe was answered by the host, so the one that could state the version was. ``partly``: some were and some were not (an
+    error, a time limit, a port that stayed silent): the missing one may be the one that states the version, so the host is asked again. ``no_answer``: none was.
+    ``challenged``: an edge in front of the host refused a probe; asking again brings the same. ``no_probe``: there is no probe that could state the version of
+    what the host runs. Only a host that was ``read`` is left alone for the rest of the day (``read_today``)."""
     from cveFeed import probes, validation_gate
     from cveFeed.archive_rediscovery import archived_names
     from cveFeed.exclusions import excluded_names, normalize
@@ -170,11 +172,12 @@ def reread(subdomain_ids, report=None):
         leads += unversioned_products(sub)
         ips, _moved = validation_gate.current_ips(project, sub.name, sub)
         plan = [e for e in probes.plan_for_host(sub, leads) if e['family'] == 'http' or e['target'].get('ip') in ips]
-        answered = 0
+        answered = refused = 0
         for entry in plan:
             try:
-                probes.run_one(project, target.id, sub, entry)
-                answered += 1
+                found = probes.run_one(project, target.id, sub, entry)
+                answered += not entry.get('silent')
+                refused += _edge_refused(found)
             except resources.ScannerUnavailable as exc:  # no scanner can take the probes (they never run here): the host is read at its next scan
                 logger.info('version re-read waits for a scanner: %s', exc)
                 report.update({s.pk: 'no_scanner' for s in subs if s.pk not in report})
@@ -182,11 +185,18 @@ def reread(subdomain_ids, report=None):
             except Exception as exc:  # noqa: BLE001 - one probe failing never stops the rest; the next scan reads the host anyway
                 logger.info('version re-read %s on host %s failed: %s', entry['probe'], sub.pk, type(exc).__name__)
         probes.recorrelate(sub)
-        report[sub.pk] = 'read' if answered else 'no_answer' if plan else 'no_probe'
-        read += bool(answered)
-        if answered:
+        result = 'no_probe' if not plan else 'no_answer' if not answered else 'partly' if answered < len(plan) else 'challenged' if refused else 'read'
+        report[sub.pk] = result
+        if result == 'read':
+            read += 1
             _remember(project, sub.name)
     return read
+
+
+def _edge_refused(found):
+    """Whether the answer of a probe was only that of an edge (a CDN or a firewall) that challenged it, so the host itself said nothing."""
+    outcomes = [o.get('outcome') for o in found if isinstance(o, dict)] if isinstance(found, (list, tuple)) else []
+    return 'challenged' in outcomes and set(outcomes) <= {'challenged', 'edge'}
 
 
 def _read_key(project, host):

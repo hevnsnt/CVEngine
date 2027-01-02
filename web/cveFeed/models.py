@@ -613,7 +613,7 @@ class CVEDecisionRead(models.Model):
     asked_at = models.DateTimeField(default=timezone.now)
     sent_at = models.DateTimeField(null=True, blank=True)  # handed to a worker; empty: still to be sent
     done_at = models.DateTimeField(null=True, blank=True)
-    result = models.CharField(max_length=16, blank=True, default="")  # read | no_answer | no_probe | not_read | not_allowed | gone
+    result = models.CharField(max_length=16, blank=True, default="")  # read | partly | no_answer | challenged | no_probe | not_read | not_allowed | gone
     note = models.CharField(max_length=300, blank=True, default="")
     tries = models.PositiveSmallIntegerField(default=0, db_default=0)  # how often a worker asked the host; ``cve_decision.MAX_TRIES`` closes it
     not_before = models.DateTimeField(null=True, blank=True)  # a try that brought no answer is made again after this
