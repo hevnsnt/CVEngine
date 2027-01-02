@@ -1412,6 +1412,20 @@ def fix_only_branch_verdict(ver, ranges):
     return None, None
 
 
+def named_ids(token, product_index):
+    """The CVEs a discovered product ``token`` may be the product of, by its name and its aliases. Wider than ``named_hits``, which reads each record."""
+    ids = set(_fuzzy_ids(token, product_index))
+    for alias in PRODUCT_ALIASES.get(token, ()):
+        ids |= product_index.get(alias, set())
+        if ALIAS_VENDORS.get((token, alias)):
+            ids |= _fuzzy_ids(alias, product_index)
+    for _lead, rest in _vendor_led(token):
+        ids |= _fuzzy_ids(rest, product_index)
+    for product_token in AI_ALIASES.get(token, ()):
+        ids |= product_index.get(product_token, set()) | _fuzzy_ids(product_token, product_index)
+    return ids
+
+
 def named_hits(token, product_index, cve_by_id, cpe=None, cpe_derived=False):
     """Yield ``(cve, [(affected index, item), ...])`` for every CVE with an affected entry that names the discovered product ``token``
     (normalized): its CPE's vendor and product first, then the name itself and its aliases (``PRODUCT_ALIASES``, ``ALIAS_VENDORS``). The one
@@ -2962,6 +2976,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     if _AI_STATE["version"] is None:
         load_ai_aliases()  # a caller that is not a pass (correlate_subdomains loads them once per pass)
     unversioned = {'pending': [], 'versioned': set(), 'decided': set(), 'undecided': set()}  # a vendor-built product seen without a version (``_unversioned_rows``)
+    shown = subdomain._shown = set()  # the products the host shows, whatever their version (``cve_decision.shown``)
 
     # Technology fingerprints (httpx tech-detect). A version of a one-core product the evidence disproves (jQuery's number read as
     # WordPress's) is kept on the host as evidence and not matched.
@@ -2990,6 +3005,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
         token = _norm(name)
         if len(token) < _MIN_TOKEN:
             continue
+        shown.add(name)
         library, cap = {}, None
         if libraries is not None and version:
             skip, library, cap = libraries.judge(name, version)
@@ -3028,6 +3044,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
             token = _norm(name)
             if len(token) < _MIN_TOKEN:
                 continue
+            shown.add(name)
             info = port_distro(port)
             if host and info.get("distro") in distro_lib.RHEL_FAMILY and not info.get("release") and host.get("release"):
                 info["release"] = host["release"]  # the release another service or the host's OS states
@@ -3111,6 +3128,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     retriage = scan_history is None if retriage is None else retriage
     hosts = matches = 0
     rows, ids, undecided = [], set(), set()
+    shown = {}  # {target domain id: the products its hosts show}
     pool = set(cve_by_id)
     fix_lookup = fix_lookup or DbFixLookup()
     from itertools import islice
@@ -3132,10 +3150,16 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
             ids.add(sub.id)
             collect_subdomain_matches(sub, product_index, cve_by_id, min_confidence, scan_history, rows, fix_lookup, leads)
             undecided |= getattr(sub, '_undecided', None) or set()
+            if scan_history is None and sub.target_domain_id:  # the rows of a scan that runs are not the inventory yet: ``cve_decision.scans_done`` looks when it ends
+                shown.setdefault(sub.target_domain_id, set()).update(sub._shown)
             if hosts % batch == 0:
                 matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
                 rows, ids, undecided = [], set(), set()
-    return hosts, matches + save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
+    matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
+    if shown:
+        from cveFeed import cve_decision
+        cve_decision.shown(shown, product_index, cve_by_id)
+    return hosts, matches
 
 
 # One product index per process. When the CVE table changes (a new or re-synced entry moves the key) the cached pool is refreshed in place of
