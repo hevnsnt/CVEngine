@@ -1031,7 +1031,10 @@ def validate_anywhere(text, project=None):
     mode ``validate``). The kind never runs on this server: a check no scanner could take is not a verdict on the template,
     ``ScannerUnavailable`` goes to the caller."""
     from agentapi import sentinel_dispatch
+    from cvengine.resources import ScannerUnavailable
     valid, output, fixture_ok, fixture_note = sentinel_dispatch.try_nuclei_validate(text, project)
+    if valid and not sentinel_dispatch.draft_verdict(valid, output, fixture_ok, fixture_note):
+        raise ScannerUnavailable('nuclei_validate', sentinel_dispatch.NO_CONTROL)
     if valid:
         output = (output + '\n' + (fixture_note or 'the benign local fixture was not run')).strip()
         valid = fixture_ok is True
@@ -1493,7 +1496,7 @@ def job_answer(job, text):
             valid, output = validate_anywhere(text, project)
         except ScannerUnavailable as exc:  # the scanner went away between the check above and now: the draft waits for its check
             from cveFeed import templatevalidate
-            why = f'no Sentinel can run template checks ({exc.kind}) right now'
+            why = templatevalidate.no_answer_reason(exc)
             tmpl.validation_next_at = timezone.now() + templatevalidate.WAIT_SYSTEM
             tmpl.validation_reason = f'waiting: {why}'
             tmpl.validation_output = f'not validated yet: {why}; the syntax check runs again when a Sentinel can take it'

@@ -588,6 +588,111 @@ class SharedDraftTests(Base):
         self.assertEqual(dispatch.try_nuclei_validate(TEMPLATE, None)[:3], (True, 'ok', True))
         self.assertEqual(len(theirs.served), 1)
 
+    def test_a_control_that_did_not_run_is_no_second_no(self):
+        from django.core.cache import cache
+
+        from cveFeed import templatevalidate
+        theirs = []
+        for note, ok in (('local fixture test unavailable or timed out', False), ('local fixture execution failed', False), ('', None)):
+            with self.subTest(note=note):
+                cache.clear()
+                self.sentinel(self.project, f'mine-{ok}-{len(note)}', **self.NO)
+                theirs.append(self.sentinel(self.other, f'theirs-{ok}-{len(note)}', fixture_ok=ok, fixture_note=note))
+                before = sum(len(one.served) for one in theirs)
+                self.assertEqual(templatevalidate._sentinel_gate(self.draft, timezone.now()), 'waiting')
+                self.draft.refresh_from_db()
+                self.assertEqual((self.draft.status, self.draft.validation_attempts), ('draft', 0))
+                self.assertEqual(self.draft.validation_reason, f'waiting: {dispatch.ONE_NO}')  # the true reason, not "no Sentinel can run template checks"
+                self.assertEqual(sum(len(one.served) for one in theirs), before + 1)
+
+    def test_two_real_false_matches_settle_it(self):
+        from cveFeed import templatevalidate
+        matched = {'fixture_ok': False, 'fixture_note': 'matched a benign local fixture (possible false positive)'}
+        self.sentinel(self.project, 'mine', **matched)
+        self.sentinel(self.other, 'theirs', **matched)
+        self.assertEqual(templatevalidate._sentinel_gate(self.draft, timezone.now()), 'invalid')
+
+    def test_a_draft_one_organization_refused_ends_after_its_window_and_stays_closed(self):
+        from cveFeed import templatevalidate
+        from cveFeed.models import GeneratedTemplate
+        now = timezone.now()
+        self.sentinel(self.project, 'mine', **self.NO)
+        GeneratedTemplate.objects.filter(pk=self.draft.pk).update(validation_started_at=now)
+        self.assertEqual(templatevalidate._sentinel_gate(self.draft, now), 'waiting')
+        later = now + timezone.timedelta(days=templatevalidate.expiry_days(), hours=1)
+        self.assertEqual(templatevalidate.expire_stale(later), 1)
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.status, 'expired')
+        self.assertIn(dispatch.ONE_NO[:60], self.draft.validation_reason)
+        self.assertNotIn(self.draft.pk, [row.pk for row in templatevalidate._repairable(later)])
+
+    def passes(self, silent, count, drafts=1):
+        """Run ``count`` passes of the drafts while the Sentinels of the projects in ``silent`` take every check and never report: each costs 600 seconds, and the
+        task ends at 840 (``tasks.validate_template_drafts``). The others say yes at once. Returns ``(rows, asked of each pass)``."""
+        from billiard.exceptions import SoftTimeLimitExceeded
+        from django.core.cache import cache
+
+        from cveFeed import templatevalidate
+        from cveFeed.models import GeneratedTemplate, ReviewerSettings
+        ReviewerSettings.current()
+        ReviewerSettings.objects.update(template_validation_enabled=True)
+        GeneratedTemplate.objects.exclude(pk=self.draft.pk).delete()
+        rows = [self.draft] + [GeneratedTemplate.objects.create(cve_entry=self.cve, template_id=f'x{n}', yaml=TEMPLATE + f'# {n}\n', status='draft') for n in range(1, drafts)]
+        self.sentinel(self.project, 'mine')
+        self.sentinel(self.other, 'theirs')
+        clock, asked, at = [0], [], timezone.now()
+
+        def ask(project, kind, target, **kw):
+            asked[-1].append(project.slug)
+            if project not in silent:
+                return echo()({'target': target})
+            clock[0] += 600
+            if clock[0] - start > 840:
+                raise SoftTimeLimitExceeded()
+            return None
+        with mock.patch.object(dispatch, 'dispatch_or_none', side_effect=ask), mock.patch.object(dispatch, 'draft_clock', side_effect=lambda: clock[0], create=True), \
+                mock.patch.object(templatevalidate, '_ask', side_effect=lambda tmpl, phase, now: 'asked'):
+            for n in range(count):
+                if n % 2 == 0:
+                    cache.clear()  # an hour went by since the last one: what was kept of a silent organization has ended
+                start = clock[0]
+                asked.append([])
+                templatevalidate.run_pending(at)
+                at += timezone.timedelta(minutes=35)
+                clock[0] += 35 * 60
+        for row in rows:
+            row.refresh_from_db()
+        return rows, asked
+
+    def test_sentinels_that_never_report_use_up_no_try(self):
+        rows, asked = self.passes([self.project, self.other], 4)
+        self.assertEqual((rows[0].status, rows[0].validation_attempts), ('draft', 0))
+        self.assertIn('gave no answer', rows[0].validation_reason)
+        self.assertEqual(asked, [[self.project.slug], [self.other.slug]] * 2)  # one silent Sentinel a pass, and the other organization gets the next one
+
+    def test_one_silent_organization_costs_the_drafts_no_try(self):
+        rows, _asked = self.passes([self.project], 6, drafts=4)
+        self.assertEqual([(row.status, row.validation_attempts, row.validation_stage) for row in rows], [('draft', 0, 'fixture')] * 4)
+
+    def test_the_time_limit_means_wait(self):
+        from billiard.exceptions import SoftTimeLimitExceeded
+
+        from cveFeed import templatevalidate
+        from cveFeed.models import ReviewerSettings
+        ReviewerSettings.current()
+        ReviewerSettings.objects.update(template_validation_enabled=True)
+        with mock.patch.object(templatevalidate, 'step', side_effect=SoftTimeLimitExceeded()) as step:
+            templatevalidate.run_pending()
+        self.draft.refresh_from_db()
+        self.assertEqual((self.draft.status, self.draft.validation_attempts, step.call_count), ('draft', 0, 1))
+        self.assertIn('ran out', self.draft.validation_reason)
+
+    def test_the_lock_outlasts_the_task(self):
+        from cveFeed import tasks, templatevalidate
+        with mock.patch('django.core.cache.cache.add', return_value=False) as add, mock.patch.object(templatevalidate, 'enabled', return_value=True):
+            templatevalidate.run_pending()
+        self.assertGreater(add.call_args.kwargs['timeout'], tasks.validate_template_drafts.time_limit)
+
     def test_two_noes_settle_it(self):
         from cveFeed import templatevalidate
         self.sentinel(self.project, 'mine', **self.NO)
