@@ -55,12 +55,14 @@ def sentinel_rules():
         "anchors, aliases, tags or duplicate keys, at most %d levels of nesting, no control characters; write true, false, whole numbers or a "
         "decimal such as 9.8 plain, and quote every other value that could be read as another type (on, yes, no, 1e3, 0x1F, 1:30) and every "
         "value that starts with {{. Metadata keys are plain words; info.author is text or a list of text. Expressions, in {{ }} and in dsl, may call "
-        "only these helpers: %s; a bare name must be one of %s, or a variable you define; a string inside an expression must not contain a quote character "
+        "only these helpers: %s; a bare name must be one of %s, or a variable you define (never name one, or an extractor, like these or %s); "
+        "a string inside an expression must not contain a quote character "
         "of either kind (put such text in a word or regex matcher); no member access or indexing. Requests: GET, HEAD or OPTIONS only; a raw entry "
         "is one request line and header lines, no blank line, body or @ annotation; at most %d headers; Host only inside raw, as {{Hostname}}, "
         "{{Host}} or {{Host}}:{{Port}}; never Authorization, Cookie, Proxy-, X-Forwarded- or any header that carries a credential. Only the keys "
         "nuclei documents for http, network, dns and ssl; matcher types %s; extractor types %s. " % (
             rules.MAX_DEPTH, ", ".join(sorted(rules.FUNCTIONS)), ", ".join(sorted(rules.PLACEHOLDERS | {"body", "header", "status_code", "content_length"})),
+            ", ".join(sorted(rules.TARGET_NAMES - rules.PLACEHOLDERS)),
             rules.MAX_HEADERS, ", ".join(sorted(rules.MATCHER_TYPES)), ", ".join(sorted(rules.EXTRACTOR_TYPES))))
 
 

@@ -2758,6 +2758,254 @@
       "own_target": true,
       "sentinel": true,
       "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_baseurl",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: BaseURL\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_rooturl",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: RootURL\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_hostname",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Hostname\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Host\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_port",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Port\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_path",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Path\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_query",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Query\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_file",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: File\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_scheme",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Scheme\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_input",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Input\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_fqdn",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: FQDN\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_rdn",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: RDN\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_dn",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: DN\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_tld",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: TLD\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_sd",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: SD\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_ip",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: ip\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_randstr",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: randstr\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_in_a_network_step",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nnetwork:\n  - host:\n      - \"{{Hostname}}\"\n    inputs:\n      - read: 64\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Host\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_in_a_dns_step",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\ndns:\n  - name: \"{{FQDN}}\"\n    type: TXT\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Host\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_in_a_ssl_step",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nssl:\n  - address: \"{{Host}}:{{Port}}\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Host\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_not_internal",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: Host\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_in_lower_case",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: host\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_port_in_upper_case",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: PORT\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_by_escape",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: \"Ho\\u0073t\"\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_with_a_blank",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: \"Host \"\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_host_in_full_width",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: \"\\uff28ost\"\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_variable_named_host_in_upper_case",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nvariables:\n  HOST: x\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_variable_named_tld",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nvariables:\n  TLD: x\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_variable_named_randstr_1",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nvariables:\n  randstr_1: x\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": false,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_extractor_named_hostname_in_lower_case",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: hostname\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": true,
+      "unjudged": false
+    },
+    {
+      "name": "unjudged_plain_extractor_with_a_name_of_its_own",
+      "template": "id: cve-2026-99999\ninfo:\n  name: Sample - Flaw\n  author: x\n  severity: high\n  tags: cve,cve2026\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/login\"\n    matchers:\n      - type: word\n        words: [\"marker-of-the-flaw\"]\n    extractors:\n      - type: regex\n        name: release_host\n        internal: true\n        regex:\n          - \"v[0-9]+\"\n",
+      "read_only": true,
+      "own_target": true,
+      "sentinel": true,
+      "unjudged": true
     }
   ]
 }

@@ -611,6 +611,8 @@ Not on it are the pages that only a template for exposed files or wrong settings
 
 A script of the Sentinel's repository makes the list (`scripts/generate_read_pages.py`), and both repositories ship the same file.
 
+**Only the host being checked.** A check may not give a value of its own to a name the scanner fills in from the target (`Host`, `Port` and the others), because a later step would then go to another host or port. That holds for an extractor, a variable, a constant and a payload, in any letter case, and no judgment of a text lifts it.
+
 **What the rule cannot do.** It knows a page by its name, not by what your host does with it. A page that only reads on the product its template was written for can act on another one, and then the check acts on your host. The judgments behind the list come from code and an AI model. An AI agent read the list once, page by page. No person has read it, and no page was tried on a product. A page can also show more than its name says. The other gates, the rate limit and the limit to hosts of your own project bound this. Nothing excludes it. If that matters for your hosts, switch **Validate AI-written checks automatically** off.
 
 The price is that few checks run. Of 20 recent known exploited CVEs in our offline test, 8 got a check that passes every other gate. This rule lets 1 of them run.

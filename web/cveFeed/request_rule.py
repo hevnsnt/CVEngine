@@ -19,6 +19,9 @@ list of bad requests is ever complete. So the rule names what MAY be sent. A che
   settings, logs, keys or data (``wp-config.php~``, ``database.yml``, ``users.json``). This holds on top of the list;
 * to a host, or a host and a port. A target that brings a path of its own (``https://host/app``) would be put in front of the page, so it is refused.
 
+And it may not give a value to a name that the scanner fills from the target (``{{Host}}``, ``{{Port}}``...), by an extractor or any other way: a later
+step would go to another host or port. This one holds for a judged text as well.
+
 A network check reads a banner, a DNS check asks for the name of the host and a TLS check makes a handshake. None of them sends a text of its own
 (``check_allowlist``), so they pass.
 
@@ -253,14 +256,17 @@ def _count(doc):
 def problem(text, targets=None):
     """Why a check may not be sent to any host (or not to ``targets``), or '': it is not a plain read and its exact text was not judged. ``text`` is a check that
     was written or taken from outside the release; an installed template of the release has judgments of its own. It refuses, it never raises."""
-    if judged(text):
-        return ''
     try:
-        found = check_allowlist.allowlist_problem(text)
+        import yaml
+        found = '' if judged(text) else check_allowlist.allowlist_problem(text)
         if found:
             return found
-        import yaml
-        doc = yaml.safe_load(text)  # the allowlist has read it: one document, no alias, known keys only
+        doc = yaml.safe_load(text)  # unless it was judged, the allowlist has read it: one document, no alias, known keys only
+        own = check_allowlist.own_name_problem(doc)
+        if own:
+            return f'template not validated: {own}'
+        if judged(text):
+            return ''
         why = next((w for key in ('http', 'requests') for w in map(_block_problem, doc.get(key) or []) if w), '') or (
             f'it makes more than {MAX_REQUESTS} requests' if _count(doc) > MAX_REQUESTS else '') or target_problem(targets)
     except Exception as exc:  # noqa: BLE001 - a rule that cannot read a check refuses it

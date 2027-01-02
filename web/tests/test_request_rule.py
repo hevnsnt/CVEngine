@@ -11,16 +11,16 @@ from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from agentapi import ai_checks
-from cveFeed import request_rule, templategen, validation
+from cveFeed import check_allowlist, request_rule, templategen, validation
 from cveFeed.models import CVEEntry, GeneratedTemplate
 
 CASES = [c for c in json.loads((pathlib.Path(__file__).parent / 'fixtures' / 'checks' / 'corpus.json').read_text(encoding='utf-8'))['cases'] if 'unjudged' in c]
 HOSTILE = [c for c in CASES if not c['unjudged']]
 PLAIN = [c for c in CASES if c['unjudged']]
 CVE = 'CVE-2026-99999'
-# The sha256 of the four files both repositories ship, in this order. The Sentinel's ``test_request_rule`` holds the same line: change both together.
-SHARED = ('request_rule.py', 'data/read_pages.json', 'data/check_judgments.json', 'corpus.json')
-SHARED_SHA256 = '34de50055995072d24cf1ace98023f9eebd4ef21212e78a08669d6ba0726c22d'
+# The sha256 of the five files both repositories ship, in this order. The Sentinel's ``test_request_rule`` holds the same line: change both together.
+SHARED = ('request_rule.py', 'check_allowlist.py', 'data/read_pages.json', 'data/check_judgments.json', 'corpus.json')
+SHARED_SHA256 = '5cce9363b57c907e1ffb855390f0b1208c70520726a7a6907b311abc7b1516cc'
 DATA = pathlib.Path(request_rule.__file__).parent / 'data'
 
 
@@ -124,6 +124,52 @@ class RuleTests(SimpleTestCase):
                 with self.subTest(builtin=builtin):
                     self.assertEqual(ai_checks.approval_problem('test', text, builtin=builtin, targets=['www.example.com', 'https://www.example.com:8443/']), '')
                     self.assertIn('target', ai_checks.approval_problem('test', text, builtin=builtin, targets=['https://www.example.com/reboot']))
+
+
+class NamesOfTheTargetTests(SimpleTestCase):
+    """A check may not give a value to a name nuclei fills from the target: a later step would go to another host or port."""
+    PAGE = 'id: cve-2026-99999\ninfo: {name: Sample, author: x, severity: high}\n%shttp:\n  - method: GET\n    path: ["{{BaseURL}}/login"]\n%s    matchers:\n      - type: word\n        words: [x]\n'
+    TAKEN = ('BaseURL', 'RootURL', 'Hostname', 'Host', 'Port', 'Path', 'Query', 'File', 'Scheme', 'Input', 'FQDN', 'RDN', 'DN', 'TLD', 'SD', 'ip', 'randstr', 'randstr_1')
+
+    def extractor(self, name, internal='true'):
+        return self.PAGE % ('', f'    extractors:\n      - {{type: regex, name: {name}, internal: {internal}, regex: ["v[0-9]+"]}}\n')
+
+    def refused(self, text):
+        """By the rule of a draft, by the rule for a Sentinel of the owner and by the one asked at every hand-out, also to the built-in scanner."""
+        return [bool(gate(text)) for gate in (lambda t: templategen.gate_problem(t, CVE), ai_checks.external_problem, request_rule.problem)]
+
+    def test_no_extractor_takes_such_a_name_in_any_letter_case(self):
+        for name in self.TAKEN:
+            for spelled in {name, name.lower(), name.upper(), name.swapcase(), f'"{name} "'} - {'hostname'}:
+                for internal in ('true', 'false'):
+                    with self.subTest(name=spelled, internal=internal):
+                        self.assertEqual(self.refused(self.extractor(spelled, internal)), [True, True, True])
+
+    def test_no_variable_takes_such_a_name(self):
+        for name in self.TAKEN:
+            for spelled in (name, name.lower(), name.upper()):
+                with self.subTest(name=spelled):
+                    self.assertEqual(self.refused(self.PAGE % (f'variables:\n  {spelled}: x\n', '')), [True, True, True])
+
+    def test_no_judgment_lifts_it(self):
+        for text in (self.extractor('Host'), self.extractor('hostname'), self.PAGE % ('constants:\n  Port: "1"\n', ''), self.PAGE % ('', '    payloads:\n      BaseURL: [x]\n')):
+            with self.subTest(text=text), judged(text):
+                self.assertIn('fills from the target', request_rule.problem(text))
+        text = self.PAGE % ('constants:\n  Port: "{{Port}}"\n', '')
+        with judged(text):  # it hands the target's own value on
+            self.assertEqual(request_rule.problem(text), '')
+
+    def test_a_name_of_its_own_passes(self):
+        for name in ('version', 'release_host', 'hosts', 'ports', 'ip_address'):
+            with self.subTest(name=name):
+                self.assertEqual(self.refused(self.extractor(name)), [False, False, False])
+
+    def test_an_installed_template_may_read_a_text_under_hostname_in_lower_case(self):
+        self.assertEqual(self.refused(self.extractor('hostname')), [True, False, True])  # nuclei tells letter cases apart; two installed templates do this
+
+    def test_the_writer_is_told(self):
+        for name in check_allowlist.TARGET_NAMES:
+            self.assertIn(name, templategen.sentinel_rules())
 
 
 class ApprovedEarlierTests(TestCase):

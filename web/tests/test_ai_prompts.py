@@ -67,9 +67,10 @@ def system_prompts():
 # tells an affected release from a fixed one, and how to say that there is none. Without them every check was refused for want of that answer.
 # template_generation grew by about 300 characters for the rule that a check nobody judged asks only for pages known to be read (templategen.ONE_PAGE): a draft that breaks it
 # is paid for and runs nowhere.
+# template_generation grew by about 100 characters for the names of the target, which no variable or extractor may take (check_allowlist.TARGET_NAMES).
 SYSTEM_BUDGET = {
     'finding_triage': 4900, 'local_check_suggestion': 2190, 'validation_plan': 2950, 'cve_detection': 8150,
-    'template_generation': 4350, 'template_validation': 2000, 'autotune_advisor': 1900, 'rdp_screenshot': 680, 'finding_review': 4450, 'operations_check': 2850,
+    'template_generation': 4450, 'template_validation': 2000, 'autotune_advisor': 1900, 'rdp_screenshot': 680, 'finding_review': 4450, 'operations_check': 2850,
 }
 
 
