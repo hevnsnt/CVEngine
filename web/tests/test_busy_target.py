@@ -250,3 +250,70 @@ class StoppedTests(BusyBase):
                                                lease_expires_at=self.clock.now() + timedelta(hours=1), partial_seq=seq)
             sentinel_broker.release_task(self.node.ctx, task.pk, 'Sentinel shutting down')
             self.assertEqual(SentinelTask.objects.get(pk=task.pk).status, status, seq)
+
+
+class RunFirstTests(BusyBase):
+    """The stages of a run come before the sweeps' full port scan, UDP scan and deep pass of the same host."""
+
+    def persons_run(self):
+        from cveFeed.models import HostAssessment
+        from cveFeed.discovery import HOST_PIPELINE_TASK
+        self.scan.tasks, self.scan.initiated_by = [HOST_PIPELINE_TASK], self.node.ctx.user
+        self.scan.save(update_fields=['tasks', 'initiated_by'])
+        return HostAssessment.objects.create(project=self.project, domain=self.domain, host=HOST, front=True, requested_by=self.node.ctx.user, status='queued')
+
+    def stage_task(self, kind):
+        target = {'addresses': [IP]} if kind == 'nmap' else {'targets': [HOST]}
+        return SentinelTask.objects.create(project=self.project, kind=kind, target=target, scan=self.scan, priority=dispatch.person_priority(self.scan, 1))
+
+    def test_a_full_port_scan_queued_in_the_second_of_the_rescan_lets_the_stages_of_the_run_go_first(self):
+        job = self.persons_run()  # 08:24:59: the button, and the sweep's task in the same second
+        sweep_task(self.project, 'nmap_full')
+        sweep_task(self.project, 'nmap_udp')
+        run_until(self.node, 10)
+        self.assertEqual(self.node.ran, [])
+        type(job).objects.filter(pk=job.pk).update(status='running', scan=self.scan)
+        for kind in ('nmap', 'nuclei_light', 'nuclei_targeted'):
+            self.stage_task(kind)
+            run_until(self.node, 90, lambda: SentinelTask.objects.filter(kind=kind, status='done').exists())
+        self.assertEqual(self.node.ran, ['nmap', 'nuclei_light', 'nuclei_targeted'], self.node.log)
+        type(job).objects.filter(pk=job.pk).update(status='completed')
+        type(self.scan).objects.filter(pk=self.scan.pk).update(scan_status=2)
+        run_until(self.node, 400, lambda: not SentinelTask.objects.exclude(status='done').exists())
+        self.assertEqual(self.node.ran[3:], ['nmap_full', 'nmap_udp'], self.node.log)  # nothing of it is lost
+
+    def test_a_sweep_lets_a_queued_stage_of_an_automatic_scan_go_first(self):
+        sweep_task(self.project, 'nmap_full')
+        SentinelTask.objects.create(project=self.project, kind='nmap', target={'addresses': [IP]}, scan=self.scan, priority=1)
+        self.node.poll()
+        self.assertEqual(self.node.ran, ['nmap'])
+
+    def test_the_sweeps_of_other_hosts_go_on(self):
+        self.persons_run()
+        sweep_task(self.project, 'nmap_full', address='192.0.2.99')
+        self.node.poll()
+        self.assertEqual(self.node.ran, ['nmap_full'])
+
+    def test_a_run_that_never_ends_does_not_hold_the_sweeps_for_ever(self):
+        job = self.persons_run()
+        type(job).objects.filter(pk=job.pk).update(created_at=self.clock.now() - timedelta(hours=4))
+        type(self.scan).objects.filter(pk=self.scan.pk).update(start_scan_date=self.clock.now() - timedelta(hours=4))
+        sweep_task(self.project, 'nmap_full')
+        self.node.poll()
+        self.assertEqual(self.node.ran, ['nmap_full'])
+
+    def test_a_host_is_held_by_the_address_it_has_now_not_by_one_it_left(self):
+        from django.utils import timezone
+        from startScan.models import IpAddress, ScanHistory, Subdomain
+        target_hold.learn(self.node.agent.pk)
+        for address in (IP, '192.0.2.77'):  # two finished scans: the host moved from .10 to .77
+            scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, start_scan_date=timezone.now(), scan_status=2, results_dir='/tmp')
+            sub = Subdomain.objects.create(scan_history=scan, target_domain=self.domain, name='moved.example.test')
+            sub.ip_addresses.add(IpAddress.objects.get_or_create(address=address)[0])
+        self.node.names['moved.example.test'] = '192.0.2.77'
+        sweep_task(self.project, 'nmap_full')
+        self.node.poll()
+        deep = sweep_task(self.project, 'nuclei_deep', name='moved.example.test')
+        self.assertEqual(target_hold._named([deep])[deep.pk], {'moved.example.test', '192.0.2.77'})
+        self.node.poll()
+        self.assertEqual(self.node.ran, ['nmap_full', 'nuclei_deep'])

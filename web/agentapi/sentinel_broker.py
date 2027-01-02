@@ -2553,10 +2553,10 @@ def _claim(agent, kinds, now):
                         held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} is held for a less loaded Sentinel for up to {balance_for} seconds')
                         continue
             busy = holds.why(task)
-            if busy:  # another heavy scan of this server holds its address: it waits here, where the order of the queue decides who is next
+            if busy:  # another heavy scan of this server holds its address, or a run of its host goes first: it waits here, where the order of the queue decides who is next
                 target_hold.note_waiting(task, busy, now)
                 _hint.wake = min(getattr(_hint, 'wake', None) or 1e9, target_hold.LOOK_EVERY)
-                held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} waits until the scan that holds its target is over')
+                held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} waits until the ' + ('run of its host' if busy == target_hold.AFTER_RUN else 'scan that holds its target') + ' is over')
                 continue
             from agentapi import address_guard
             refusal = address_guard.task_refusal(task)  # an address excluded after this task was queued: it is never leased

@@ -8,7 +8,8 @@ scan held the host. Two rules replace that:
   and is handed out at most ``MAX_RETURNS`` times more.
 * ``Holds``: a heavy task whose address one of this server's own tasks holds stays in the queue, and with it the order: when the address is free the
   work of the highest priority is next. Only for a Sentinel that keeps the rule (it said so with a ``per_target`` refusal), so a Sentinel that runs two
-  scans of a host side by side goes on as before, and no host is ever scanned harder than it was.
+  scans of a host side by side goes on as before, and no host is ever scanned harder than it was. A sweep's scan (``EXTRAS``) also stays in the queue while a run a person asked for works on
+  its host, and while a stage of any scan is queued for its host: the stages of a run come first, whichever was queued earlier.
 
 The wait is kept in the task itself (``SentinelTask.result['target_wait']``, a field a task without a result leaves empty): ``since`` and ``until`` (seconds
 since the epoch), ``returns`` (how often it was handed back) and ``why``. A report replaces it.
@@ -26,6 +27,9 @@ KEY = 'target_wait'
 # the kinds of which a hosted scanner runs one per address at a time (cvengine-fleet, ``cvlfleet.tasks.HEAVY_KINDS``)
 HEAVY = frozenset(('nmap', 'nmap_full', 'nmap_udp', 'naabu', 'nuclei_light', 'nuclei_targeted', 'nuclei_deep', 'testssl', 'openvas', 'bbot_discovery',
                    'secrets_scan', 'web_screenshot', 'node2shell', 'source_scan'))
+# the sweeps that go over the whole inventory on their own schedule: an extra next to the stages of a host's run, and the longest scans there are
+EXTRAS = frozenset(('nmap_full', 'nmap_udp', 'nuclei_deep', 'openvas'))
+ASKED_FOR = timedelta(hours=3)  # a person's run older than this no longer holds the sweeps back: something else is wrong with it
 DEFAULT_LIMIT = 2700  # seconds: a full port scan, the longest ordinary one, has 30 minutes to finish, and its report and the next poll need some more
 MAX_RETURNS = 10
 MAX_STOPS = 3  # a task whose Sentinel stopped under it is started again this often: a fourth stop may be the task's own doing
@@ -33,7 +37,7 @@ RESTART = 600  # seconds a task waits for a Sentinel to come back after one stop
 BACKOFF = 30  # seconds before a task is offered again when no task of this server explains why its target was busy, or when a Sentinel stopped
 LOOK_EVERY = 5  # seconds between two looks of a Sentinel's long poll while a task waits for its target
 KNOWN_FOR = 30 * 24 * 3600
-TARGET, NET, DISCOVERY, STOPPED = 'per_target', 'per_net', 'discovery_busy', 'stopped'
+TARGET, NET, DISCOVERY, STOPPED, AFTER_RUN = 'per_target', 'per_net', 'discovery_busy', 'stopped', 'after_run'
 _REFUSED = re.compile(r'refused \((per_target|per_net|discovery_busy)\)')
 _STOPPED = re.compile(r'worker[ _]stopped|shutting down|is draining|node_draining|worker_not_ready|lease left by a restart|not running the task', re.I)
 GAVE_UP = 'the target stayed busy with another scan'  # how the error of a task starts whose wait ended without a turn (``sentinel_broker.WAITING_ERRORS``)
@@ -140,11 +144,16 @@ def keeps_rule(agent_id):
 
 # --- what is busy now ------------------------------------------------------------------------------------------------------------------------
 
+def _placed(project, names):
+    """``{name: addresses}``: where the inventory says each of ``names`` is now. An address it left is not its target any more and holds nothing."""
+    from cveFeed.exclusions import _placed_addresses
+    return {name: {str(ip) for ip, now in found if now} for name, found in _placed_addresses(project, names).items()}
+
+
 def _named(tasks):
     """``{task id: what it scans}``: the addresses and host names each task names, and the addresses of those names on record (those of the scan's own host rows,
     else the project's). At most one query for the scans of all the tasks and one per project for the rest."""
     from agentapi import sentinel_broker
-    from cveFeed.exclusions import stored_addresses
     from startScan.models import Subdomain
     out, names = {}, {}
     for task in tasks:
@@ -164,7 +173,7 @@ def _named(tasks):
                 out[task.pk] |= on_scan[(task.scan_id, name)]
             else:
                 left.setdefault(task.project_id, set()).add(name)
-    stored = {project: {name: {str(ip) for ip in ips} for name, ips in stored_addresses(project, wanted).items()} for project, wanted in left.items()}
+    stored = {project: _placed(project, wanted) for project, wanted in left.items()}
     for task in tasks:
         for name in names[task.pk]:
             out[task.pk] |= stored.get(task.project_id, {}).get(name, set())
@@ -175,12 +184,10 @@ class Holds:
     """What keeps the heavy tasks among ``tasks`` in the queue when Sentinel ``agent_id`` asks for work. Nothing is read before a task needs it."""
 
     def __init__(self, agent_id, now, tasks):
-        self.agent_id, self.now, self.tasks = agent_id, now, tasks
-        self._rule = self._busy = self._names = None
+        self.agent_id, self.now, self.tasks = agent_id, now, list(tasks)
+        self._rule = self._busy = self._names = self._asked = None
 
-    def _applies(self, task):
-        if task.kind not in HEAVY:
-            return False
+    def _applies(self):
         if self._rule is None:
             self._rule = keeps_rule(self.agent_id)
         return self._rule
@@ -193,14 +200,47 @@ class Holds:
         self._names = _named([*held, *heavy])
         self._busy = {t.pk: self._names[t.pk] for t in held}
 
+    def _after_run(self, task, mine):
+        """Whether the sweep's ``task`` lets the stages of a run go first: a person's run is open on its host, or a stage of a scan is queued for it."""
+        from agentapi import sentinel_dispatch
+        if task.kind not in EXTRAS or task.priority >= sentinel_dispatch.PERSON_PRIORITY:
+            return False
+        if any(t.scan_id and t.kind in HEAVY and t.kind not in EXTRAS and mine & self._names.get(t.pk, set()) for t in self.tasks if t.pk != task.pk):
+            return True
+        if self._asked is None:
+            self._asked = _asked_hosts(self.now)
+        return bool(mine & self._asked.get(task.project_id, set()))
+
     def why(self, task):
-        """Why ``task`` has to wait (``TARGET``), or ''."""
-        if not self._applies(task):
+        """Why ``task`` has to wait (``TARGET`` or ``AFTER_RUN``), or ''."""
+        if task.kind not in HEAVY or not (self._applies() or task.kind in EXTRAS):
             return ''
         if self._busy is None:
             self._load()
         mine = self._names.get(task.pk) or set()
-        return TARGET if any(mine & theirs for pk, theirs in self._busy.items() if pk != task.pk) else ''
+        if self._applies() and any(mine & theirs for pk, theirs in self._busy.items() if pk != task.pk):
+            return TARGET
+        return AFTER_RUN if self._after_run(task, mine) else ''
+
+
+def _asked_hosts(now):
+    """``{project id: names and addresses}`` of the host runs people asked for that are open now: a Rescan host that waits or runs, and a host run marked as
+    a person's. A full discovery a person started is not one of them: it can hold thousands of hosts for hours."""
+    from agentapi import once_a_day, sentinel_broker
+    from cveFeed.discovery import HOST_PIPELINE_TASK
+    from cveFeed.models import HostAssessment
+    from django.db.models import Q
+    from startScan.models import ScanHistory, Subdomain
+    out = {}
+    for project, host in HostAssessment._base_manager.filter(front=True, status__in=('queued', 'running'), created_at__gt=now - ASKED_FOR).values_list('project_id', 'host'):
+        out.setdefault(project, set()).add(host.lower())
+    scans = (ScanHistory.objects.filter(Q(initiated_by__isnull=False) | Q(tasks__contains=[once_a_day.PERSON_TASK]), scan_status=1, tasks__contains=[HOST_PIPELINE_TASK],
+                                        start_scan_date__gt=now - ASKED_FOR).order_by())
+    for project, name, address in Subdomain.objects.filter(scan_history__in=scans).values_list('scan_history__domain__project_id', 'name', 'ip_addresses__address'):
+        out.setdefault(project, set()).update(v for v in (name.lower(), sentinel_broker._address(address) if address else None) if v)
+    for project, names in out.items():
+        names |= set().union(*_placed(project, set(names)).values())
+    return out
 
 
 def note_waiting(task, why, now):
@@ -225,7 +265,8 @@ def busy_now(task, now=None):
         now = now or timezone.now()
         holds = Holds(None, now, [task])
         holds._rule = True
-        return bool(holds.why(task)) and note_waiting(task, TARGET, now)
+        why = holds.why(task)
+        return bool(why) and note_waiting(task, why, now)
     except Exception:  # noqa: BLE001 - the stage gives the task up as it did before
         logger.exception('could not tell whether the target of sentinel task %s is busy', task.pk)
     return False
