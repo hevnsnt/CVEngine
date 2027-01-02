@@ -344,12 +344,13 @@ NOTHING_READ = 'what is published of this CVE could not be read'
 NO_ANSWER_KNOWN = 'the detection record of this CVE names no answer that an affected host changes'
 NOT_READABLE = 'the offline test cannot read one of its matchers'
 NO_ANSWER_GIVEN = 'the AI gave no usable answer on what an affected host shows'
+CONTRADICTED = 'the template did not match the response an affected host gives'
 
 
 def _official(tmpl):
-    """Whether the draft needs no fixture. Not once the answer of an affected host contradicted it (``validation_attempts``): that is settled as for any check."""
+    """Whether the draft needs no fixture. Not once the answer of an affected host contradicted it (``CONTRADICTED``): that is settled as for any check."""
     from cveFeed import upstream_templates
-    return bool(tmpl.upstream_path) and not tmpl.validation_attempts and not upstream_templates.official_problem(tmpl)
+    return bool(tmpl.upstream_path) and CONTRADICTED not in tmpl.validation_output and not upstream_templates.official_problem(tmpl)
 
 
 def _no_fixture(tmpl, now):
@@ -500,7 +501,13 @@ def repair_drafts(now=None, limit=2):
     since) goes back to the start of validation as it is, which costs nothing. Any other is written again by the AI from the exact reason it
     failed, within the day's template budget. Returns ``{'returned', 'asked'}``."""
     from agentapi import sentinel_dispatch
-    from cveFeed import ai_jobs, ai_value, check_evidence, upstream_templates, validation
+    from cveFeed import (
+        ai_jobs,
+        ai_value,
+        check_evidence,
+        upstream_templates,
+        validation,
+    )
     from cveFeed.models import AIJob
     from cvengine.resources import ScannerUnavailable
     now = now or timezone.now()
@@ -621,10 +628,11 @@ def job_answer(job, text):
 
 
 def _fixture_answer(tmpl, data, now):
-    from cveFeed import upstream_templates
     if data.get('vulnerable') is None and data.get('not_affected') is None:
-        if not upstream_templates.official_problem(tmpl):
+        if _official(tmpl):
             return _use_official(tmpl, ASKED_BEFORE, now)
+        if CONTRADICTED in tmpl.validation_output:  # an earlier answer said what an affected host gives, and the check did not match it
+            return reject(tmpl, CONTRADICTED)
         return reject(tmpl, templategen.FIXTURE_UNKNOWN_REASON)  # the CVE is not asked again until its data or record changes
     affected, fixed = templatefixture.clean_fixture(data.get('vulnerable')), templatefixture.clean_fixture(data.get('not_affected'))
     if affected is None or fixed is None:
@@ -634,13 +642,15 @@ def _fixture_answer(tmpl, data, now):
         wrong = [name for name, response in (('the fixed release', fixed), ('a benign page', templatefixture.BENIGN), ('a 404 page', templatefixture.NOT_FOUND))
                  if templatefixture.matches_whole(tmpl.yaml, response)]
     except templatefixture.Unsupported as exc:
-        if not upstream_templates.official_problem(tmpl):
+        if _official(tmpl):
             return _use_official(tmpl, NOT_READABLE, now)
         return reject(tmpl, f'it uses a matcher that cannot be tested offline ({exc})')
     if wrong:
         return reject(tmpl, f'it also matches {" and ".join(wrong)}, so it would flag hosts that are not affected')
     if not hit:
-        return _retry(tmpl, 'the template did not match the response an affected host gives', now)
+        if tmpl.upstream_path and CONTRADICTED not in tmpl.validation_output:
+            _save(tmpl, validation_output=f'{tmpl.validation_output}\nautomatic validation: {CONTRADICTED}'.strip()[-6000:])
+        return _retry(tmpl, CONTRADICTED, now)
     own = _submitted_fixture_problem(tmpl)  # a revision's own fixture is a gate on top of the AI's, never instead of it
     if own:
         return reject(tmpl, own)
