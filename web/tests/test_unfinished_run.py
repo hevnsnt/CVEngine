@@ -71,7 +71,7 @@ class UnfinishedTests(RescanBase):
 
     def test_the_host_check_the_scan_and_the_api_say_which_stages_did_not_run_and_why(self):
         job, scan = self.job, ScanHistory.objects.get(pk=self.job.scan_id)
-        why = 'another scan used the same address the whole time'
+        why = 'the address was busy the whole time'
         self.assertEqual(job.status, 'inconclusive')
         for text in (job.error, scan.error_message):
             self.assertTrue(text.startswith('Not finished: nmap scan ('), text)

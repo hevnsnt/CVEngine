@@ -173,7 +173,7 @@ The hosted scanners run one heavy scan per address at a time: a port scan, a UDP
 - **The stages of a run come first.** The sweeps that go over the whole inventory (full port scan, UDP scan, the weekly deep pass, OpenVAS) leave a host alone while a run a person asked for waits or works on it, and while a stage of any scan is queued for it. They take their turn after it. A full scan of a whole target that a person started does not hold them back for hours; there only the queued stages go first.
 - **No host is scanned harder.** There is still one heavy scan per address. A Sentinel that runs several scans of a host side by side is handed work as before.
 
-A wait that ends without a turn leaves the targets due and says `the target stayed busy with another scan`. The audit log has a `sentinel.task.requeue` line for each return. None of this needs a newer scanner.
+A wait that ends without a turn leaves the targets due and says `the target stayed busy`. The audit log has a `sentinel.task.requeue` line for each return. None of this needs a newer scanner.
 
 ## Once a day
 

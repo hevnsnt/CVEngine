@@ -1259,7 +1259,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
                 except resources.ScannerUnavailable as exc:  # no scanner can resolve them and it may not run here: nothing is recorded, all stay due
                     pairs = set()
                     lookups_waited = bool(getattr(exc, 'waiting', False))
-                    lookup_errors.update({name: f'waiting for a scanner ({exc.why or "none is live"})'[:120] for name in wanted})
+                    lookup_errors.update({name: f'waiting for a scanner ({exc.public})'[:120] for name in wanted})
             else:
                 pairs = resolver(wanted)
             if lookup_errors:  # a name whose lookup was not answered is not recorded as a host with no address: the next pass looks again

@@ -1258,7 +1258,7 @@ The rows above are the classic stage-to-kind pairs. The rest of the 41 kinds are
 
 **A stage nobody could do.** When no scanner did the work of a stage, the run does not read as complete:
 
-- The stage says `Not finished:` with the kind of work and the reason, for example that another scan used the same address the whole time. Its row keeps the stored code of a finished stage, so the hosts the run found stay; `GET .../scans/{id}/activity` calls it `not_finished`.
+- The stage says `Not finished:` with the kind of work and the reason, for example that the address was busy the whole time. The reasons are sentences of this server: no scanner is named, and nothing a scanner wrote is repeated, because it may belong to another organization. Its row keeps the stored code of a finished stage, so the hosts the run found stay; `GET .../scans/{id}/activity` calls it `not_finished`.
 - The scan's text names every such stage, and the scans list and the scan page show **not finished** instead of success. The API has the text in `not_finished`.
 - The host check ends as **inconclusive**, not completed, and its `not_finished` lists each stage with its kind, the reason and whether it is asked again.
 - The hosts of the run are queued again, also when a person started it: after 10 minutes (`CVENGINE_SCANNER_REQUEUE_MINUTES`), then after longer pauses, for at most 24 hours (`CVENGINE_SCANNER_REQUEUE_MAX_HOURS`). The second run does what is still due, and for a person's request it stays that person's. A run a person stopped is not queued again. An internal target is not queued this way; its own cadence scans it again.

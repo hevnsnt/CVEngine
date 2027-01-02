@@ -4185,9 +4185,9 @@ REFUSAL_WORDS = {
     'denylist': 'the target is on the list of addresses that are never scanned',
     'opt_out': 'the owner of the target opted out of scanning',
     'expired': 'the permission to scan the target has expired',
-    'per_target': 'another scan used the same address the whole time',
-    'per_net': 'too many scans of the same network were running',
-    'discovery_busy': 'another discovery was running',
+    'per_target': 'the address was busy the whole time',
+    'per_net': 'the network of the target was busy the whole time',
+    'discovery_busy': 'the scanner had no room for it',
 }
 
 

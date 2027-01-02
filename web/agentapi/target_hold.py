@@ -42,7 +42,7 @@ _REFUSED = re.compile(r'refused \((per_target|per_net|discovery_busy)\)')
 # the words of a Sentinel, and the codes the hosted gateway gives for the state of its node (``Enforcer.claim_refusal``): neither is about the task
 _STOPPED = re.compile(r'worker[ _]stopped|shutting down|is draining|lease left by a restart|not running the task|'
                       r'\b(?:node_draining|node_standby|worker_not_ready|global_pause|server_paused|heartbeat_stale|scope_unknown)\b', re.I)
-GAVE_UP = 'the target stayed busy with another scan'  # how the error of a task starts whose wait ended without a turn (``sentinel_broker.WAITING_ERRORS``)
+GAVE_UP = 'the target stayed busy'  # how the error of a task starts whose wait ended without a turn (``sentinel_broker.WAITING_ERRORS``)
 
 
 def limit(task):
