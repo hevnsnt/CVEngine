@@ -161,6 +161,8 @@ class _Facts:
         if link.source in (tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE):
             if not rows and link.source != tech_links.PANEL:
                 return True  # these keep the last answer by host: a version that is not stored any more was replaced
+            if link.source == tech_links.PANEL and rows and link.observed_at > max(row.observed_at for row in rows) + timedelta(hours=1):
+                return False  # another check has seen it on this row since, and a row keeps the source that came first
             found = [self.found.get((project, host, _template(row))) for row in rows if row.probe == tech_links.PANEL]
             return len(found) == len(rows) and False in found and True not in found
         service, asset = ('bbot', _host(self.targets.get(target))) if link.source == tech_links.BBOT else (self.services.get(link.source), host)
@@ -258,6 +260,27 @@ def bring(subs, now=None):
     return out
 
 
+def drop_gone(subs):
+    """Take from the host rows ``subs`` the products whose check has read the host again since and did not see them: a pass that answered after its scan had ended, when
+    the product had been copied onto the row already, or a deep pass between two scans. Returns the ids of the rows that lost one. A fixed number of statements."""
+    from cveFeed import tech_links
+    from startScan.models import SubdomainTechnology
+    subs = {s.pk: s for s in subs if s.target_domain_id}
+    sources = [*_services(), tech_links.BBOT, tech_links.PANEL]
+    rows = SubdomainTechnology.objects.filter(subdomain_id__in=list(subs), source__in=sources, observed_at__isnull=False).values_list('pk', 'subdomain_id', 'technology_id', 'source', 'observed_at', 'technology__name')
+    links = [SimpleNamespace(pk=pk, subdomain_id=sub, technology_id=tech, source=source, observed_at=at, tech=name, name=subs[sub].name, target=subs[sub].target_domain_id)
+             for pk, sub, tech, source, at, name in rows]
+    if not links:
+        return set()
+    held = {(link.target, link.name): subs[link.subdomain_id] for link in links}
+    facts = _Facts({key: sub.target_domain.project_id for key, sub in held.items()}, links, held)
+    gone = [link for link in links if facts.looked_again(link, subs[link.subdomain_id].target_domain.project_id, link.target)]
+    if gone:
+        SubdomainTechnology.objects.filter(pk__in=[link.pk for link in gone]).delete()
+        tech_links.forget(*(subs[link.subdomain_id] for link in gone))
+    return {link.subdomain_id for link in gone}
+
+
 def _read(rows):
     return rows.select_related('target_domain', 'scan_history__domain').prefetch_related('technologies', 'ip_addresses__ports').order_by('pk')
 
@@ -289,9 +312,11 @@ def for_scan(scan, match=False):
     try:
         for subs in _chunks(Subdomain.objects.filter(scan_history=scan)):
             with transaction.atomic():
+                changed = drop_gone(subs) if match else set()
                 brought = bring(subs)
-                if brought and match:
-                    _match([s for s in subs if s.pk in brought])
+                changed |= set(brought)
+                if changed and match:
+                    _match([s for s in subs if s.pk in changed])
             count += len(brought)
     except Exception:  # noqa: BLE001 - the scan stands without it, and ``sweep`` and the decisions look again
         logger.exception('could not bring what is known of the hosts of scan %s onto it', getattr(scan, 'pk', None))
@@ -328,7 +353,8 @@ def _settle(subs, now, scans=()):
     from cveFeed import kept_findings, wp_correlation
     try:
         with transaction.atomic():
-            changed, plugins, carried = set(bring(subs, now)), set(), 0
+            changed, plugins, carried = drop_gone(subs), set(), 0  # first, so that another reading of the same product can take the place
+            changed |= set(bring(subs, now))
             if scans:
                 by_scan = {}
                 for sub in subs:

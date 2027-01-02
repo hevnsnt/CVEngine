@@ -2853,8 +2853,7 @@ def close_stale(current, covered, undecided=()):
         outside = proof.reads_outside([m for m in stale_keep if m.pk not in reasons])  # what was read now rules it out; the rest is only gone
         for m in stale_keep:
             reason = reasons.get(m.pk) or (f'{proof.READ_OUTSIDE}, so the host no longer matches this CVE.' if m.pk in outside else
-                "Closed automatically: the host no longer matches this CVE (the version moved out of the affected range "
-                "or the product is gone).")
+                f"{proof.NO_MATCH} (the version moved out of the affected range or the product is gone).")
             by_reason.setdefault(reason, []).append(m.pk)
         for reason, ids in by_reason.items():
             CVEMatch.objects.filter(pk__in=ids).update(ai_verdict="not_affected", confidence=0.0, updated_at=timezone.now(), ai_reason=reason)

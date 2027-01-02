@@ -322,6 +322,19 @@ def record(service, assets, project=None, scan=None, status='done', at=None):
     return not_read
 
 
+def looked(service, assets, project, scan, at):
+    """A good run of ``service`` (``NAMES_PRODUCTS``) whose result was filed long after it read ``assets`` at ``at``: what it did not see is gone. The service's own row
+    stays as it is, and a later good run is not replaced. Never raises."""
+    from cveFeed.models import ServiceRun
+    names = {_norm(a) for a in assets}
+    try:
+        for part in _chunks(names):
+            names -= set(ServiceRun.objects.filter(service=LOOKED + service, project_id=_pk(project), asset__in=part, finished_at__gt=at).values_list('asset', flat=True))
+        _write(LOOKED + service, names, project, scan, 'done', at)
+    except Exception:  # noqa: BLE001 - the product stays until the next run
+        logger.exception('ledger: could not note the good run of %s', service)
+
+
 def _write(service, names, project, scan, status, now):
     """One row per asset of ``names``."""
     from cveFeed.models import ServiceRun

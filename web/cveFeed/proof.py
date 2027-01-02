@@ -57,6 +57,7 @@ PROVING_QOD = ('exploit', 'remote_vul')
 PROVING_QOD_LEAST = 99  # the least quality of those two, for a result that names no type
 # The closures of the engine that rest on a reading of the matched service itself. Every other one is an absence (the product is gone, a scan no longer
 # reports it), a rule about the record, or a verdict of the model: it closes work and rules nothing out
+NO_MATCH = 'Closed automatically: the host no longer matches this CVE'  # the product is gone from the row, or is there in another version: the row's products answer, not the match
 READ_OUTSIDE = 'Closed automatically: a later reading of the matched service is outside the affected range'
 RULING_CLOSURES = (READ_OUTSIDE, 'Closed automatically: fresh script read', 'Closed automatically: precondition not met',
                    'Closed automatically: a later testssl.sh test of this service no longer finds it vulnerable')
@@ -1468,6 +1469,8 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
                     'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched', 'on_port': matched_port(match),
                     'listed': bool(listed), 'also': (listed or {}).get('words', ''),
                     'replaced': bool(fixed_since(match))}
+        if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(NO_MATCH) and match.source != 'openvas' and decision['state'] != PROVEN:
+            continue
         if listed and listed['kind'] == 'moved' and decision['state'] != PROVEN:
             decision.update(_state(NEEDS_FACT, listed['words'], [], _flaw(cve.cve_id), {'by': 'owner', 'text': 'The next OpenVAS scan of the host answers it.'}), in_range=None, distro='')
         if decision['replaced'] and decision['state'] != PROVEN:

@@ -204,6 +204,10 @@ def _nuclei(task, result, agent):
         out['panel_readings'] = panels.stored
     if techs is not None:
         techs.flush()
+        from cveFeed import ledger, nuclei_scan
+        answered = {str(t).strip().lower() for t in result.get('answered') or ()}  # the targets that answered every request: what is not named on them is not there
+        if at is not None and answered:
+            ledger.looked(nuclei_scan.LIGHT_SERVICE, [t for t in (task.target or {}).get('targets') or () if str(t).strip().lower() in answered], task.project_id, scan, at)
         out['technologies'] = sum(len(v) for v in techs.found.values())
         from cveFeed import probes
         for sub in named:

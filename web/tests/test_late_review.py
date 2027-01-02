@@ -4,7 +4,8 @@ from unittest import mock
 
 from django.utils import timezone
 
-from agentapi.models import ScannerWork
+from agentapi import sentinel_adopt
+from agentapi.models import ScannerWork, SentinelTask
 from cveFeed import correlation, decision_marks, kept_findings, late_facts, ledger, not_seen, nuclei_scan, tech_links
 from cveFeed import cve_decision as cd
 from cveFeed.discovery import run_host_pipeline
@@ -341,3 +342,63 @@ class AHostThatChangesAnAddressTests(CarryBase):
                                         evidence={'source': kind, **({'source_id': tech.pk} if kind == 'tech' else {'ip': '192.0.2.10', 'port': 443})})
             self.end(self.day(1)[0])
             self.assertEqual(self.says()[1:], (1, 0, 1), kinds)
+
+
+class APassThatAnswersLateTests(CarryBase):
+    """M2: the technology pass of a scan waits, the scan ends and the product is copied onto its row. Then the pass answers without it."""
+
+    def waits(self):
+        first, a = self.day(4)
+        self.tech(a, 'Jenkins:2.400', 4)
+        self.light(first, 4)
+        late_facts._match([a])
+        second, b = self.day(3)
+        self.end(second)
+        self.assertEqual((self.has(b), self.says()[0]), ((['Jenkins:2.400'], 1), cd.AFFECTED))
+        return second, b
+
+    def test_it_ends_the_product_here_and_in_the_next_scan(self):
+        second, row = self.waits()
+        self.light(second, 3)
+        late_facts.sweep()
+        self.assertEqual((self.has(row), self.says()[0]), (([], 0), cd.NOT_PRESENT))
+        third, c = self.day(1)
+        self.end(third)
+        self.assertEqual(self.has(c), ([], 0))
+
+    def test_the_result_is_filed_by_the_adopter(self):
+        """Filed a day later: as old as the moment the Sentinel took the task. Only a host that answered every request counts as looked at."""
+        for answered, left in (([], ['Jenkins:2.400']), ([NAME], [])):
+            Subdomain.objects.all().delete()
+            ServiceRun.objects.all().delete()
+            second, row = self.waits()
+            task = SentinelTask.objects.create(project=self.project, kind='nuclei_light', status='done', scan=second, target={'targets': [NAME]}, claimed_at=self.ago(3) + timedelta(minutes=2), finished_at=self.now)
+            self.assertTrue(sentinel_adopt.adopt(task, {'findings': [], 'answered': answered})['adopted'])
+            late_facts.sweep()
+            self.assertEqual(self.techs(row), left)
+
+    def test_it_saw_the_product_after_all(self):
+        second, row = self.waits()
+        self.tech(row, 'Jenkins:2.400', 3 - 1 / 1440)
+        self.light(second, 3)
+        late_facts.sweep()
+        self.assertEqual(self.has(row), (['Jenkins:2.400'], 1))
+
+    def test_a_deep_pass_between_two_scans(self):
+        _scan, row = self.day(2)
+        found = self.deep(row)
+        self.assertEqual(self.has(row), (['TeamCity'], 5))
+        not_seen.mark([found.pk])
+        late_facts.sweep()
+        self.assertEqual(self.has(row), ([], 0))
+
+    def test_what_a_closed_match_leaves_is_what_the_row_shows(self):
+        """The product read again on the same row at a fixed version, or without one: its old match was closed, and says nothing any more."""
+        for name, said in (('Jenkins:2.600', (1, 0, 0)), ('Jenkins', (1, 0, 1))):
+            Subdomain.objects.all().delete()
+            ServiceRun.objects.all().delete()
+            second, row = self.waits()
+            self.tech(row, name, 3 - 1 / 1440)
+            self.light(second, 3)
+            late_facts.sweep()
+            self.assertEqual((self.techs(row), self.says()[1:]), ([name], said))
