@@ -114,3 +114,79 @@ class HoldTests(WaitBase):
             task, waited = self.wait_for(lambda second: self.asks(busier) if second < 5 else self.asks(idle))
         self.assertEqual((task.status, task.last_holder), ('done', idle.pk))
         self.assertLess(waited, 7)
+
+
+class ClaimWindowTests(WaitBase):
+    """How long a stage waits for a scanner that has a free slot on paper: 120 seconds, unless an owner saved another number."""
+
+    def test_the_default_and_what_an_owner_saved(self):
+        for values, seconds in (({}, 120), ({CLAIM: ''}, 120), ({CLAIM: 'soon'}, 120), ({CLAIM: '8'}, 8), ({CLAIM: '30'}, 30), ({CLAIM: '300'}, 300), ({CLAIM: '0'}, 1)):
+            with settings_of(**values):
+                self.assertEqual(dispatch._claim_timeout(), seconds, values)
+                self.assertEqual(dispatch.budgets()['claim_seconds'], seconds, values)  # what the Sentinels page and the API show
+
+    def test_the_30_seconds_the_hosted_setup_wrote_are_not_an_owners_choice(self):
+        """The Compose file of a hosted server sets 30 for web and celery itself, over whatever .env says: that number, on such a server, is nobody's choice."""
+        for values, seconds in (({HOSTED: '1', CLAIM: '30'}, 120), ({HOSTED: '1'}, 120), ({HOSTED: '1', CLAIM: '45'}, 45), ({HOSTED: '1', CLAIM: '8'}, 8),
+                                ({HOSTED: '0', CLAIM: '30'}, 30), ({HOSTED: 'false', CLAIM: '30'}, 30), ({HOSTED: '', CLAIM: '30'}, 30)):
+            with settings_of(**values):
+                self.assertEqual(dispatch._claim_timeout(), seconds, values)
+
+    def test_a_scanner_that_pauses_for_a_minute_still_gets_the_task(self):
+        scanner = self.external('Only', max_concurrent=10)
+        with settings_of():
+            task, waited = self.wait_for(lambda second: self.asks(scanner) if second % 70 >= 60 else None)
+        self.assertEqual(task.status, 'done')
+        self.assertLess(waited, 70)
+        with settings_of(**{CLAIM: '30'}):  # an owner's own number: the stage gives up after it, as before
+            task, waited = self.wait_for(lambda second: self.asks(scanner) if second % 70 >= 60 else None)
+        self.assertEqual(task.status, 'expired')
+        self.assertLess(waited, 32)
+
+    def test_nobody_takes_it_the_stage_waits_two_minutes_and_no_longer(self):
+        self.external('Silent', max_concurrent=10)
+        with settings_of():
+            task, waited = self.wait_for(lambda second: None)
+        self.assertIn('no Sentinel claimed the task in time', task.error)
+        self.assertTrue(119 <= waited <= 122, waited)
+
+    def test_without_a_live_scanner_no_stage_waits_at_all(self):
+        gone = self.external('Gone', max_concurrent=10)
+        Agent.objects.filter(pk=gone.pk).update(last_seen=timezone.now() - timedelta(minutes=4))
+        with settings_of():
+            clock = Clock()
+            with clock.running():
+                for _stage in range(5):
+                    with self.assertRaises(ScannerUnavailable):
+                        dispatch.dispatch_or_none(self.project, 'naabu', {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
+        self.assertEqual(clock.passed, 0)
+        self.assertFalse(SentinelTask.objects.exists())
+
+    def test_a_scanner_that_dies_ends_the_wait_of_every_stage_together(self):
+        """It counts as live for three minutes after its last word, so the stages that start in that time share those three minutes: not two minutes each."""
+        self.external('Dying', max_concurrent=10)
+        clock = Clock()
+        with settings_of(), clock.running():
+            Agent.objects.update(last_seen=timezone.now())
+            for _stage in range(8):
+                with self.assertRaises(ScannerUnavailable):
+                    dispatch.dispatch_or_none(self.project, 'naabu', {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
+        self.assertLess(clock.passed, 195)
+        self.assertEqual(SentinelTask.objects.count(), 2)
+
+
+class LastResortTests(BalanceBase):
+    """The built-in scanner stays the last resort: it leaves a task to the external ones for two minutes, and then has time left to take it."""
+
+    def test_the_longer_window_changes_nothing_about_it(self):
+        with settings_of():
+            self.assertEqual(sb.builtin_fallback_for('nmap'), 120)
+        with settings_of(**{QUEUE: '60'}):  # an owner's shorter queue time: 50 seconds, as before, and not none at all
+            self.assertEqual(sb.builtin_fallback_for('nmap'), 50)
+        with settings_of(**{GRACE: '250'}):
+            self.assertEqual(sb.builtin_fallback_for('nmap'), 250)
+
+    def test_a_window_an_owner_saved_counts_as_it_did(self):
+        for window, grace in (('8', 120), ('30', 120), ('120', 120), ('200', 98), ('300', 0)):  # at 300 the built-in scanner no longer waits for the others
+            with settings_of(**{CLAIM: window}):
+                self.assertEqual(sb.builtin_fallback_for('nmap'), grace, window)
