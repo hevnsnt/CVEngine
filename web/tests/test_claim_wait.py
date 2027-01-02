@@ -78,8 +78,8 @@ class WaitBase(BalanceBase):
             (self.blocking if worker else self.in_a_stage)(clock, kind)
         return SentinelTask.objects.filter(kind=kind).latest('pk'), clock.passed
 
-    def send(self, kind):
-        return dispatch.dispatch_or_none(self.project, kind, {'addresses': ['192.0.2.10']}, ips=['192.0.2.10'])
+    def send(self, kind, address='192.0.2.10'):
+        return dispatch.dispatch_or_none(self.project, kind, {'addresses': [address]}, ips=[address])
 
     def blocking(self, clock, kind='naabu'):
         try:
@@ -87,13 +87,13 @@ class WaitBase(BalanceBase):
         except ScannerUnavailable:
             pass
 
-    def in_a_stage(self, clock, kind='naabu'):
+    def in_a_stage(self, clock, kind='naabu', address='192.0.2.10'):
         """The stage in a stage run, driven every second until its task is over. ``ScannerUnavailable`` when it never got to send one."""
-        stage_runs.adapter('test.wait', queue='discovery_queue')(lambda context: self.send(kind))
+        stage_runs.adapter('test.wait', queue='discovery_queue')(lambda context: self.send(kind, address))
         self.addCleanup(stage_runs.ADAPTERS.pop, 'test.wait', None)
         began = clock.passed
         with mock.patch('cveFeed.tasks.stage_run_drive.apply_async'), mock.patch('cveFeed.tasks.stage_run_resume.apply_async'):
-            first = stage_runs.run('test.wait', {}, first=lambda: self.send(kind), project=self.project)
+            first = stage_runs.run('test.wait', {}, first=lambda: self.send(kind, address), project=self.project)
             self.assertTrue(stage_runs.is_waiting(first))
             self.assertEqual(clock.passed, began)  # the worker is free
             while SentinelTask.objects.filter(kind=kind).latest('pk').status not in ('done', 'failed', 'expired') and clock.passed < began + 1000:
@@ -187,14 +187,15 @@ class ClaimWindowTests(WaitBase):
         self.assertFalse(SentinelTask.objects.exists())
 
     def test_a_scanner_that_dies_ends_the_wait_of_every_stage_together(self):
-        """It counts as live for three minutes after its last word, so the stages that start in that time share those three minutes: not two minutes each."""
+        """It counts as live for three minutes after its last word, so the stages that start in that time share those three minutes: not two minutes each.
+        Each stage has its own address: work nobody took rests before the same address is sent again (``once_a_day.REST``)."""
         self.external('Dying', max_concurrent=10)
         clock = Clock()
         with settings_of(), clock.running():
             Agent.objects.update(last_seen=timezone.now())
-            for _stage in range(8):
+            for stage in range(8):
                 try:
-                    self.in_a_stage(clock)
+                    self.in_a_stage(clock, address=f'192.0.2.{10 + stage}')
                 except ScannerUnavailable:
                     pass
         self.assertLess(clock.passed, 195)
