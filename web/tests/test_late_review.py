@@ -5,15 +5,15 @@ from unittest import mock
 from django.utils import timezone
 
 from agentapi.models import ScannerWork
-from cveFeed import correlation, decision_marks, kept_findings, late_facts, ledger, nuclei_scan, tech_links
+from cveFeed import correlation, decision_marks, kept_findings, late_facts, ledger, not_seen, nuclei_scan, tech_links
 from cveFeed import cve_decision as cd
 from cveFeed.discovery import run_host_pipeline
 from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ProbeObservation, ServiceRun
 from cveFeed.tasks import correlate_cves
-from startScan.models import Port, ScanHistory, Subdomain, SubdomainTechnology, Technology
+from startScan.models import IpAddress, Port, ScanHistory, Subdomain, SubdomainTechnology, Technology
 from tests.test_decision_review import ReviewBase
 from tests.test_late_facts import NAME, LateBase
-from tests.test_named_findings import WIDGET
+from tests.test_named_findings import PASSWD, WIDGET
 from tests.test_once_a_day import RESPONDERS, Base, open_port
 
 JENKINS = [{'vendor': 'Jenkins', 'product': 'Jenkins', 'ranges': [{'introduced': '0', 'fixed': '2.500'}]}]
@@ -243,3 +243,34 @@ class DecisionsSettleTests(ReviewBase):
         cd.decide(cd.due(now, 20), now)
         self.assertEqual(self.row(late).outcome, cd.AFFECTED)
         self.assertGreater(self.row(late).recheck_at or now, self.now)  # the clock has it again
+
+
+class AnAddressThatChangedTests(ReviewBase):
+    """H3: what was proven or reported on an address the host has left is not known for the new one, whatever version is read there."""
+
+    def moves(self, number, **kw):
+        """The finding on nginx 1.24.0, which is outside the range, and the next scan, which reads the same version on another address."""
+        cve, name = self.new(number), f'w{number}.example.com'
+        first = self.new_scan()
+        found = self.finding(self.host(name, '1.24.0', f'192.0.2.{number % 100}'), cve, **{'ip_address': f'192.0.2.{number % 100}', **kw})
+        self.end(first)
+        self.standing(cve, cd.AFFECTED)
+        second = self.new_scan(tasks=['host_pipeline'])
+        row = self.host(name, '1.24.0', f'192.0.2.{number % 100 + 100}')
+        self.end(second)
+        kept_findings.carry(second)
+        return cve, found, row
+
+    def test_it_is_not_known_until_its_check_ran_there(self):
+        for number, kw in ((9510, PASSWD), (9511, {}), (9512, {**PASSWD, 'ip_address': None})):
+            cve, found, _row = self.moves(number, **kw)
+            row = self.next_run(cve)
+            self.assertEqual((row.hosts, row.affected, row.not_affected, row.unknown, (row.fact or {}).get('key')), (1, 0, 0, 1, 'flaw'), kw)
+            self.assertIn('The host has another address now.', str(row.steps))
+            not_seen.mark([found.pk])
+            self.assertEqual(self.next_run(cve, 10).outcome, cd.NOT_AFFECTED)
+
+    def test_the_address_is_still_one_of_the_hosts(self):
+        cve, _found, row = self.moves(9513, **PASSWD)
+        row.ip_addresses.add(IpAddress.objects.get(address='192.0.2.13'))
+        self.assertEqual(self.next_run(cve).outcome, cd.AFFECTED)

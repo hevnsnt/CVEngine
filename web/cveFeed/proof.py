@@ -1369,8 +1369,9 @@ def _flaw(cve_id):
 
 def _with_weak(cve, host, have, findings):
     """The decision on ``host`` when the only scanner findings on it are weak ones (``named_findings.weak``): a hit nobody could screen, on a page that may answer
-    everything alike, one of a server the name does not point to any more, or a test that only lists the CVE. None of them makes a host affected, and none stops a version read or a check. A hit that nobody screened still
-    leaves a host open that a reading rules out, until someone looks at it. ``have``: as in ``_with_findings``."""
+    everything alike, one of a server the name does not point to any more, or a test that only lists the CVE. None of
+    them makes a host affected, and none stops a version read or a check. A hit that nobody screened leaves a host open that a reading rules out, until someone looks
+    at it, and so does one of an address the host left, until its check ran on the new one: it had spoken against the same reading before. ``have``: as in ``_with_findings``."""
     from cveFeed import named_findings
     from cveFeed.correlation import clean_affected, product_name
     by, said = named_findings.words(findings)
@@ -1380,7 +1381,7 @@ def _with_weak(cve, host, have, findings):
     ruled = have is not None and have['state'] == RULED_OUT
     if ruled and have.get('ported'):
         ruled = any(not f['port'] or str(f['port']) != str(have.get('on_port') or '') for f in findings)
-    if have is not None and not (ruled and any(f['weak'] == 'unscreened' for f in findings)):
+    if have is not None and not (ruled and any(f['weak'] in ('unscreened', 'moved') for f in findings)):
         return {**have, 'evidence': [*have['evidence'], said], 'also': ' '.join(filter(None, [have.get('also'), said]))}
     product = next(filter(None, map(product_name, clean_affected(cve.affected))), '') or 'the service that was tested'
     base = have or {'match_id': None, 'product': product, 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
