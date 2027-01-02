@@ -10,7 +10,7 @@ A scanner finding stays on the host row of the scan that first reported it, so i
 import re
 from types import SimpleNamespace
 
-from django.db.models import F, Func, TextField, Value
+from django.db.models import BooleanField, Case, F, Func, TextField, Value, When
 from django.db.models.functions import Upper
 
 LABELS = {'nuclei': 'nuclei', 'nuclei-cve': 'nuclei', 'wpscan': 'WPScan', 'nmap': 'Nmap', 'openvas': 'OpenVAS', 'node2shell': 'the node2shell check',
@@ -35,33 +35,65 @@ def _naming(names=None):
 
 
 def _current(hosts):
-    """The ``(project id, lower case name)`` pairs of ``hosts`` (pairs as the findings write them) that are hosts of the inventory of today."""
+    """The ``(project id, lower case name)`` pairs of ``hosts`` (pairs as the findings write them) that count: hosts of the inventory of today that are not
+    archived, not excluded and inside the scope of their target and of the project's bug bounty program. Two statements, and a few small ones per project."""
     from cveFeed import host_resolver
+    from cveFeed.bounty_gate import Gate
+    from cveFeed.exclusions import excluded_names
+    from targetApp.models import in_target_scope_q
     wanted = {(project, name.lower()) for project, name in hosts}
     spelled = {name for _project, name in hosts} | {name for _project, name in wanted}
-    rows = host_resolver.current_rows({project for project, _name in hosts}).filter(name__in=spelled)
-    return wanted & {(project, name.lower()) for project, name in rows.values_list('target_domain__project_id', 'name')}
+    projects = {project for project, _name in hosts}
+    rows = host_resolver.current_rows(projects).filter(in_target_scope_q(), name__in=spelled)
+    found = wanted & {(project, name.lower()) for project, name in rows.values_list('target_domain__project_id', 'name')}
+    banned, gate = {project: excluded_names(project, names_only=True) for project in {p for p, _name in found}}, Gate(blocked=())
+    return {(project, name) for project, name in found if name not in banned[project] and not gate.refusal(project, name, unattended=False, derived=_is_address(name))}
+
+
+def _is_address(name):
+    from cveFeed import proof
+    return proof._is_address(name)
+
+
+class Reported(dict):
+    """``{host (lower case): [finding, ...]}`` of one CVE in one project. ``left_out``: how many findings name the CVE there and do not count."""
+    left_out = 0
 
 
 def of(names, project_ids):
-    """``{(project id, CVE id): {host (lower case): [finding, ...]}}`` of the open findings that name one of the CVEs ``names`` on a current host of these projects, the
-    worst finding of a host first. A finding is a dict: ``source``, ``name``, ``port``, ``note`` (its check looked again and did not see it) and ``shown``
-    (proven, by the rules every list uses). Three statements."""
+    """``{(project id, CVE id): Reported}`` of the findings that name one of the CVEs ``names`` in these projects. Open ones on a host that counts
+    (``counts.open_finding_q``, ``_current``) are its hosts, the worst finding of a host first. A finding is a dict: ``source``, ``name``, ``port``, ``note`` (its
+    check looked again and did not see it) and ``shown`` (proven, by the rules every list uses). A fixed number of statements for any number of CVEs and hosts."""
     from agentapi.services import scanner_location
-    from cveFeed import not_seen, proof
+    from cveFeed import counts, not_seen, proof
     names = sorted({str(n).strip().upper() for n in names if n})
-    rows = _naming(names).filter(open_status=True, target_domain__project_id__in=list(project_ids)).order_by('-severity', '-pk')
-    rows = list(rows.values('pk', 'cve', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', project=F('target_domain__project_id'), host=F('subdomain__name'))) if names else []
+    rows = _naming(names).filter(target_domain__project_id__in=list(project_ids)).order_by('-severity', '-pk').annotate(
+        is_open=Case(When(counts.open_finding_q(), then=Value(True)), default=Value(False), output_field=BooleanField()))
+    rows = list(rows.values('pk', 'cve', 'is_open', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', project=F('target_domain__project_id'),
+                            host=F('subdomain__name'))) if names else []
     if not rows:
         return {}
-    current = _current({(r['project'], r['host']) for r in rows})
-    rows = [r for r in rows if (r['project'], r['host'].lower()) in current]
-    shown, out = proof.findings_shown_among({r['pk'] for r in rows}), {}
+    current = _current({(r['project'], r['host']) for r in rows if r['is_open']})
+    counted = [r for r in rows if r['is_open'] and (r['project'], r['host'].lower()) in current]
+    shown, out = proof.findings_shown_among({r['pk'] for r in counted}), {}
     for r in rows:
+        out.setdefault((r['project'], r['cve']), Reported()).left_out += 1
+    for r in counted:
         port = r['port'] or scanner_location(SimpleNamespace(http_url=r['http_url']))[0]
-        out.setdefault((r['project'], r['cve']), {}).setdefault(r['host'].lower(), []).append(
+        found = out[(r['project'], r['cve'])]
+        found.left_out -= 1
+        found.setdefault(r['host'].lower(), []).append(
             {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown})
     return out
+
+
+def not_counted(number):
+    """Why ``number`` findings that name the CVE count for no host, in words, or '' for none."""
+    if not number:
+        return ''
+    one = number == 1
+    return (f"{number:,} scanner finding{'' if one else 's'} that name{'s' if one else ''} it {'does' if one else 'do'} not count: {'it is' if one else 'each is'} closed or dismissed, "
+            'or its host is archived, excluded, outside the scope or gone from the inventory.')
 
 
 def words(findings):

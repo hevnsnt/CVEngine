@@ -533,11 +533,17 @@ def issues_text(findings, issues):
     return (f"{findings:,} finding{'' if findings == 1 else 's'} in {issues:,} distinct issue{'' if issues == 1 else 's'}")
 
 
+def open_finding_q():
+    """A scanner finding (``startScan.Vulnerability``) that is open work: its scanner still reports it, no person closed it (fixed, accepted risk, false positive)
+    and the triage did not dismiss it. Every severity, the review queue included: ``actionable_findings`` leaves those out on top."""
+    return Q(open_status=True) & ~Q(remediation_status__in=CLOSED) & ~dismissed_q()
+
+
 def actionable_findings(qs):
     """Open scanner findings of low severity or worse. This is the Findings page's Actionable filter for scanner findings:
     informational detections, closed findings (fixed, an accepted risk or a false positive too), dismissed ones (``dismissed_q``) and the review
     queue (``held_q``: a nuclei hit the screen could not check) are the rest (``status=all``; the review queue also under ``status=review``)."""
-    return qs.filter(open_status=True, severity__gte=1).exclude(remediation_status__in=CLOSED).exclude(dismissed_q()).exclude(held_q('vulnerability'))
+    return qs.filter(open_finding_q(), severity__gte=1).exclude(held_q('vulnerability'))
 
 
 # Long-horizon planning items (cveFeed.crypto_readiness: a key exchange that is not post-quantum). Stored as low hygiene findings so a team can

@@ -115,3 +115,77 @@ class AFindingIsAnAnswerTests(NamedBase):
     def test_a_finding_its_check_did_not_see_again_says_so(self):
         self.finding(self.bare('www.example.com', '192.0.2.40'), not_seen_at=timezone.now())
         self.assertIn(f'(not seen again on {timezone.now().date().isoformat()})', self.decided().summary)
+
+
+class WhatDoesNotCountTests(NamedBase):
+    """Item 2: closed or dismissed findings, and hosts that are archived, excluded, out of scope or gone, by the rules the findings lists use."""
+
+    def setUp(self):
+        super().setUp()
+        self.sub = self.bare('www.example.com', '192.0.2.40')
+        self.found = self.finding(self.sub)
+        self.assertEqual(self.decided().affected, 1)
+
+    def assertNotCounted(self, outcome=cd.NOT_PRESENT):
+        cd.touch([self.widget.pk])
+        row = self.decided()
+        self.assertEqual((row.outcome, row.hosts, row.affected), (outcome, 0, 0))
+        self.assertNotIn('No current host', row.summary + str(row.steps))  # a finding was there: what it says is that it does not count
+        self.assertIn('1 scanner finding that names it does not count', row.summary)
+        path = proof.cve_path(self.widget, self.project.pk)
+        self.assertEqual((path['considered'], path['findings_not_counted']), (0, 1))
+
+    def test_a_closed_finding(self):
+        rows = Vulnerability.objects.filter(pk=self.found.pk)
+        for change in ({'open_status': False}, {'remediation_status': 'fixed'}, {'remediation_status': 'false_positive'}, {'remediation_status': 'accepted_risk'}):
+            with self.subTest(change=change):
+                rows.update(**{'open_status': True, 'remediation_status': 'open', **change})
+                self.assertNotCounted()
+        rows.update(open_status=True, remediation_status='in_progress')  # somebody works on it: still open
+        cd.touch([self.widget.pk])
+        self.assertEqual(self.decided().affected, 1)
+
+    def test_a_finding_the_triage_dismissed(self):
+        from cveFeed.models import Triage
+        row = Triage.objects.create(vulnerability=self.found, project=self.project, kind='nuclei', host=self.sub.name, classification='likely_false_positive')
+        self.assertNotCounted()
+        Triage.objects.filter(pk=row.pk).update(classification='needs_validation')
+        cd.touch([self.widget.pk])
+        self.assertEqual(self.decided().affected, 1)
+
+    def test_an_archived_host(self):
+        from cveFeed.models import HostState
+        HostState.objects.create(project=self.project, domain=self.domain, host='www.example.com', archived_at=timezone.now())
+        self.assertNotCounted()
+
+    def test_an_excluded_host(self):
+        from cveFeed.models import HostExclusion
+        for host, subtree in (('www.example.com', False), ('example.com', True)):
+            with self.subTest(host=host):
+                row = HostExclusion.objects.create(org=self.org, host=host, include_subdomains=subtree)
+                self.assertNotCounted()
+                HostExclusion.objects.filter(pk=row.pk).delete()
+
+    def test_a_host_outside_the_scope_of_its_target(self):
+        type(self.domain).objects.filter(pk=self.domain.pk).update(scope_mode='host')  # =example.com: no name under it
+        self.assertNotCounted()
+
+    def test_a_host_outside_the_scope_of_the_bug_bounty_program(self):
+        from cveFeed.models import BountyAsset, BountyEngagement, BountyProgram
+        program = BountyProgram.objects.create(platform='hackerone', handle='ex', name='Example')
+        BountyAsset.objects.create(program=program, kind='wildcard', identifier='*.example.com', in_scope=True)
+        BountyEngagement.objects.create(project=self.project, program=program, status='active')
+        cd.touch([self.widget.pk])
+        self.assertEqual(self.decided().affected, 1)
+        BountyAsset.objects.create(program=program, kind='domain', identifier='www.example.com', in_scope=False)
+        self.assertNotCounted()
+
+    def test_a_host_the_latest_scan_does_not_hold(self):
+        new = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=timezone.now(), scan_status=2)
+        self.bare('other.example.com', '192.0.2.41', scan=new)
+        self.assertNotCounted()
+
+    def test_the_cve_that_names_no_product_says_it_too(self):
+        type(self.widget).objects.filter(pk=self.widget.pk).update(affected=[])
+        Vulnerability.objects.filter(pk=self.found.pk).update(remediation_status='false_positive')
+        self.assertNotCounted(cd.NO_PRODUCT)

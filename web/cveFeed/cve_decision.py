@@ -316,7 +316,7 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     def end(outcome, summary):
         return {**out, 'outcome': outcome, 'step': STEP_OF[outcome], 'summary': f'{summary}{more}'.strip()[:1000]}
     if not path['hosts']:
-        return end(PARTLY_READ, _partly(out, 'None of the readings that were looked at names a current host.')) if path['partial'] else _absent(cve)
+        return end(PARTLY_READ, _partly(out, 'None of the readings that were looked at names a current host.')) if path['partial'] else _absent(cve, path['findings_not_counted'])
     last = _last_read(project_id, [r['host'] for r in path['hosts']])
     told = [r for r in sorted_['affected'] if r.get('reported') and r['state'] != proof.PROVEN]  # by a scanner, each in the words of what it did
     # a check of the CVE that answered on a host without a match is a check's answer, unless its finding is stored: then the rules for findings say what it is
@@ -717,7 +717,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     matched = {}
     for cve_id, project_id in CVEMatch.objects.filter(cve_entry_id__in=list(by_cve)).order_by().values_list('cve_entry_id', 'subdomain__target_domain__project_id').distinct():
         matched.setdefault(cve_id, set()).add(project_id)
-    reported = {}  # {CVE: {project: what scanners reported of it there}}
+    reported, nothing = {}, named_findings.Reported()  # {CVE: {project: what scanners reported of it there}}
     for (project_id, name), hosts in named_findings.of([c.cve_id for c in cves.values()], {r.project_id for r in rows}).items():
         reported.setdefault(name, {})[project_id] = hosts
     ai, walked = ai_jobs.ai_on(), False
@@ -731,7 +731,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
             CVEDecision.objects.filter(pk__in=[r.pk for r in group]).delete()  # withdrawn or rejected: there is nothing to decide
             continue
         told = reported.get(cve.cve_id.upper(), {})
-        here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set()) | told.keys()
+        here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set()) | {project for project, hosts in told.items() if hosts}
         if here:
             detection_author.ensure_record(cve)
             outside_checks.ensure_drafts([cve])
@@ -739,7 +739,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
         for row in group:
             try:
                 if row.project_id in here:
-                    reads, known = {r.host: r for r in row.reads.all()}, {'named': named[cve_id], 'findings': told.get(row.project_id, {})}
+                    reads, known = {r.host: r for r in row.reads.all()}, {'named': named[cve_id], 'findings': told.get(row.project_id, nothing)}
                     found = evaluate(cve, row.project_id, now, reads=reads, **known)
                     if found['unmatched'] and _first_look(row) and not walked:
                         # matched first: a host whose version is known and in range needs its match, not a read. One walk for all the CVEs that arrived together
@@ -749,7 +749,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
                     if found['to_read'] and _share(row, found['to_read'], now):
                         found = evaluate(cve, row.project_id, now, reads={r.host: r for r in row.reads.all()}, **known)
                 else:
-                    found = _absent(cve)
+                    found = _absent(cve, told.get(row.project_id, nothing).left_out)
                 kept.append(keep(row, found, now))
                 if found['to_read']:
                     out['reads'] += ask_reads(row, found['to_read'], now)
@@ -772,7 +772,17 @@ def _cves(pks):
     return [mend_affected(c) for c in CVEEntry.objects.filter(pk__in=list(pks)).select_related('detection', 'evidence')]
 
 
-def _absent(cve):
+def _absent(cve, left_out=0):
+    """No host for this CVE. ``left_out``: scanner findings that name it and do not count, which the decision says, so nobody reads more into it."""
+    from cveFeed import named_findings
+    out, said = _nobody(cve, bool(left_out)), named_findings.not_counted(left_out)
+    if said:
+        out['summary'] = f"{out['summary']} {said}"
+        out['steps'][0]['evidence'].append(said)
+    return out
+
+
+def _nobody(cve, left_out):
     out = {'step': 'a', 'fact': None, 'hosts': 0, 'affected': 0, 'not_affected': 0, 'unknown': 0, 'to_read': [], 'unmatched': False}
     if not _product_names(cve):  # new CVEs often arrive so: it says nothing about the hosts
         return {**out, 'outcome': NO_PRODUCT, 'summary': 'The CVE names no product yet, so nothing says which hosts run it. It is decided again when its record changes.',
@@ -784,8 +794,10 @@ def _absent(cve):
     if not any(searchable(i) for i in clean_affected(cve.affected) if product_name(i)):  # "qs", "AWS", "1С-Битрикс": no search word came out of it, so none was made
         return {**out, 'outcome': NO_PRODUCT, 'summary': 'The name of the product in the CVE is too short or too general to search hosts by, so nothing says which hosts run it. Look for it by hand.',
                 'steps': [_said('a', 'no', 'No host was searched: the CVE gives no name that tells one product from another.', [_products(cve)])]}
-    return {**out, 'outcome': NOT_PRESENT, 'summary': 'No current host runs a product this CVE names. A host that shows one later reopens it.',
-            'steps': [_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)])]}
+    # a finding that is closed or on a host that does not count may still be of a host that runs the product: only what was looked at is said then
+    none = 'No other host shows a product this CVE names.' if left_out else 'No current host runs a product this CVE names.'
+    return {**out, 'outcome': NOT_PRESENT, 'summary': f'{none} A host that shows one later reopens it.',
+            'steps': [_said('a', 'no', none if left_out else 'No current host runs a product the CVE names.', [_products(cve)])]}
 
 
 def due(now, limit=BATCH):

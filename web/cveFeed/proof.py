@@ -1347,7 +1347,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
                            'in_range': None, 'distro': '', 'tested': '', 'reported': None}
     _one_machine(hosts, project_id, weight)
     if findings is None:
-        findings = named_findings.of([cve.cve_id], [project_id]).get((project_id, cve.cve_id.upper())) or {}
+        findings = named_findings.of([cve.cve_id], [project_id]).get((project_id, cve.cve_id.upper()), named_findings.Reported())
     for host, rows in findings.items():
         name = spelled.setdefault(host.lower(), host)
         if name not in hosts:
@@ -1364,7 +1364,8 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
             'considered': len(rows), 'proven': counts[PROVEN], 'might_be_affected': counts[NEEDS_FACT] + counts[NOT_FROM_OUTSIDE],
             'ruled_out': counts[RULED_OUT], 'undecided': len(waiting), 'overdue': len(waiting) if now > due else 0,
             'check': check_outcome.of(cve, template), 'waiting_for_setting': check_outcome.waiting([project_id]),
-            'hosts': rows[:limit], 'hosts_cut': max(0, len(rows) - limit) if limit is not None else 0, 'partial': partial}
+            'hosts': rows[:limit], 'hosts_cut': max(0, len(rows) - limit) if limit is not None else 0, 'partial': partial,
+            'findings_not_counted': findings.left_out}
 
 
 # ----------------------------------------------------------------------------- what starts by itself
