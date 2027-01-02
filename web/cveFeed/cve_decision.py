@@ -216,7 +216,8 @@ def scans_done(now=None):
 def matches_changed(now=None):
     """A match of these CVEs was stored, changed, tested or worked by a person since the decision was worked out, or the scan that made it ended since: due at
     once, whatever the decision says and however old it is. So is one whose match the scan of the host no longer found. Asked of what is stored, so it holds for
-    everything that writes a match. A copy that a scan only carried over is no change, and a scan that still runs is not the inventory yet. Two statements,
+    everything that writes a match. A copy that a scan only carried over is no change, and a scan that still runs is not the inventory yet. An "affected"
+    that has an OpenVAS result is also due when a port of the host was seen since: a later reading may replace the result (``proof.fixed_since``). Three statements,
     whatever the number of matches and decisions. Returns how many are due."""
     from django.db.models import Exists, OuterRef
 
@@ -231,7 +232,9 @@ def matches_changed(now=None):
     ended = Subdomain.objects.filter(pk=OuterRef('resolved_in_host'), scan_history__stop_scan_date__gt=OuterRef(OuterRef('checked_at'))).exclude(
         scan_history__scan_status__in=RUNNING)
     gone = mine.filter(Exists(ended), resolved_in_host__isnull=False)
-    return sum(CVEDecision.objects.filter(Q(recheck_at__isnull=True) | Q(recheck_at__gt=now)).filter(Exists(rows)).update(recheck_at=now) for rows in (moved, gone))
+    read = mine.exclude(running).filter(source='openvas').filter(Q(subdomain__scan_history__stop_scan_date__gt=at) | Q(subdomain__ip_addresses__ports__last_seen__gt=at))
+    waiting = CVEDecision.objects.filter(Q(recheck_at__isnull=True) | Q(recheck_at__gt=now))
+    return sum(rows.update(recheck_at=now) for rows in (waiting.filter(Exists(moved)), waiting.filter(Exists(gone)), waiting.filter(Exists(read), outcome=AFFECTED)))
 
 
 def reported(now=None):

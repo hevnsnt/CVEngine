@@ -101,6 +101,23 @@ class AMatchComesLaterTests(ReopenBase):
         self.assertEqual([r.project_id for r in CVEDecision.objects.filter(cve_entry=cve, recheck_at__isnull=False)], [theirs.pk])
 
 
+class AnUpdatedHostTests(ReopenBase):
+    def test_a_port_that_is_read_again_reopens_an_answer_of_openvas(self):
+        cve = self.new(9665)
+        sub = self.host('www.example.com', '1.24.0', '192.0.2.40')
+        CVEMatch.objects.create(cve_entry=cve, subdomain=sub, scan_history=self.scan, source='openvas', matched_product='OpenVAS NVT 1.2.3 on 443/tcp', matched_version='1.18.0', confidence=0.3,
+                                evidence={'source': 'openvas', 'oid': '1.2.3', 'nvt': 'nginx < 1.20.1 flaw', 'port': '443/tcp', 'qod': 30, 'installed_version': '1.18.0', 'fixed_version': '1.20.1',
+                                          'tested_at': self.old.isoformat()})
+        cd.arrived([cve.pk])
+        CVEDecision.objects.filter(cve_entry=cve).update(arrived_at=self.old)
+        self.run_once()
+        self.assertEqual(self.counts(cve), (cd.AFFECTED, 1, 0, 0))  # when the port was read is not known
+        self.assertEqual(cd.matches_changed(), 0)
+        sub.ip_addresses.first().ports.update(last_seen=timezone.now(), extra={'text_at': {'product': timezone.now().isoformat()}})
+        self.assertEqual(self.run_once(now=self.later)['matched'], 1)
+        self.assertEqual(self.counts(cve), (cd.NOT_AFFECTED, 0, 1, 0))
+
+
 class AScanEndsTests(ReopenBase):
     def setUp(self):
         super().setUp()
@@ -162,4 +179,4 @@ class CostTests(ReopenBase):
         fill(0, 10)
         few = cost()
         fill(10, 9990)
-        self.assertEqual((few, cost()), ((5, 2), (4995, 2)))
+        self.assertEqual((few, cost()), ((5, 3), (4995, 3)))
