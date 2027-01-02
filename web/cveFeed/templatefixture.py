@@ -153,11 +153,11 @@ def _names(answers, here, extra):
     return {**names, **of(here), **extra}
 
 
-def _dsl(matcher, names):
+def _dsl(matcher, names, functions=None):
     found = []
     for expr in matcher.get('dsl') or []:
         try:
-            found.append(templatedsl.true(str(expr), names, _regex_found))
+            found.append(templatedsl.true(str(expr), names, _regex_found, functions))
         except templatedsl.Unsupported as exc:
             raise Unsupported(f'a dsl matcher with {exc}') from None
         except RecursionError:

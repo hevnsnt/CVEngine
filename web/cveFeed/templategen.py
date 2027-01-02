@@ -1201,7 +1201,18 @@ def run_template(path, hosts, project=None):
     address a name resolves to and reports a host it refuses as not tested. A host no scanner took, or a call with no project, is reported as not
     tested (an error outcome) and stays due."""
     hosts = [hosts] if isinstance(hosts, str) else list(hosts)
-    return _run_on_scanner(path, hosts, project) if hosts else []
+    if not hosts:
+        return []
+    from agentapi import once_a_day
+    from cveFeed import stored_pages
+    asked = stored_pages.person_wants(path, hosts, getattr(project, 'pk', project), take=True)  # a person scanned them again: never answered from the run before that
+    out = []
+    for person, mine in ((True, [h for h in hosts if h in asked]), (False, [h for h in hosts if h not in asked])):
+        if mine:
+            with once_a_day.person(person):
+                out += _run_on_scanner(path, mine, project)
+    order = {_host_key(host): n for n, host in enumerate(hosts)}
+    return sorted(out, key=lambda o: order.get(_host_key(o.get('host')), len(order)))
 
 
 def _not_tested(hosts, why):
@@ -1248,10 +1259,11 @@ def _run_on_scanner(path, hosts, project):
         entry, problem = installed_approval(relative)
         if problem:
             return _not_tested(hosts, problem)
-        from cveFeed import refused_templates
+        from cveFeed import refused_templates, stored_pages
         if refused_templates.refused(entry.get("sha256"), project):  # its Sentinels refuse this file for its content: another host is refused the same way
             return _not_tested(hosts, "not tested: " + refused_templates.SKIP_REASON)
         outcomes, text = sentinel_dispatch.try_installed_template_test(relative, entry["sha256"], hosts, project)
+        stored_pages.keep_text(entry["sha256"], text)
         if not text:  # a hit cannot be read without the text that ran (a version check is not a confirmation): not tested, it stays due
             outcomes = [{"host": o.get("host"), "vulnerable": False, "output": "",
                          "error": "not tested: the scanner did not send back the template it ran, so its hit cannot be read"}

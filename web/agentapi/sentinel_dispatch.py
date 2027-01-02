@@ -1613,6 +1613,13 @@ def _said_of(stream, data, items):
         stream.callbacks.update(items)
 
 
+def _claimed_at(data):
+    """The earliest the findings of a result can have been read: when a Sentinel took its task. A run of earlier today may answer this one."""
+    from agentapi.models import SentinelTask
+    task = getattr(data, 'task_id', None)
+    return SentinelTask._base_manager.filter(pk=task).values_list('claimed_at', flat=True).first() if task else None
+
+
 def _read_pass(stream, result, chunk, labels, kind, kwargs):
     """The findings of one chunk's result as result lines, with what was not reached or not fully checked noted on ``stream``. A target the once-a-day guard
     answered from an earlier run keeps that run's coverage (reached or not, checked or not). Findings that run already put in the store are not reported a
@@ -1629,8 +1636,10 @@ def _read_pass(stream, result, chunk, labels, kind, kwargs):
         stream.not_checked += named + _no_check_of(data, items, labels, kind, kwargs, named) + _cut_check_of(data, items, named)
         if not fresh:
             stream.known.update(items)
-        for finding in data.get('findings', []) if fresh or kind == 'nuclei_light' else ():
-            yield _finding_to_nuclei_line(finding)
+        found = data.get('findings', []) if fresh or kind == 'nuclei_light' else ()
+        read_at = _claimed_at(data) if found else None
+        for finding in found:
+            yield {**_finding_to_nuclei_line(finding), 'read-at': read_at}
 
 
 def wrap_nuclei_stream(scan, kind, timeout=None, internal=False):

@@ -816,6 +816,12 @@ def _trim(value, limit=EVIDENCE_CAP):
     return str(value if value is not None else '')[:limit]
 
 
+def _person_rescan(check, project_id):
+    """Whether a person scanned the host again since this template ran there, and a decision still waits for its CVE: it runs once more."""
+    from cveFeed import stored_pages
+    return check['kind'] == 'nuclei_template' and bool(stored_pages.person_wants(check['params']['template'], [check['target']], project_id))
+
+
 def run_nuclei_template(check):
     """Run the planned template against the one host, on the built-in scanner (see ``templategen.run_template``)."""
     from cveFeed import templategen
@@ -2227,7 +2233,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                     row.save(update_fields=['validation_steps', 'validation_status', 'validated_at', 'updated_at'])
                     stats['blocked'] += 1
                     continue
-                if ledger.fresh(check['service'], [check['asset']], project_id):
+                if ledger.fresh(check['service'], [check['asset']], project_id) and not _person_rescan(check, project_id):
                     was_hit = row.validation_status == 'hit'
                     if _adopt(row, check) or any((s.get('kind'), s.get('target')) == (check['kind'], check['target'])
                                                  for s in row.validation_steps or []):

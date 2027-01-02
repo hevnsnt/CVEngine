@@ -16,7 +16,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from cveFeed import activity, match_policy, triage, validation_gate
+from cveFeed import activity, match_policy, stored_pages, triage, validation_gate
 from cveFeed.correlation import latest_scan_q
 from cveFeed.models import AutomaticValidation, HotValidationCursor, OnDemandValidation, Triage
 from cveFeed.threat import FIRE, HEAT_RANK, ICE, LEGACY_POLICY, SMOKE, finding_heat, finding_heat_rank_expr, heat_policy, hot_q, validation_heat
@@ -389,7 +389,8 @@ def enqueue(row, lane, source='automatic', first=False, requested_by=None):
             return 'stale'
         row.signature = signature  # every comparison below is with the evidence the finding has now, not the one last tracked
         if row.match_id:
-            left = bool(moved([row]) or newly_checkable([row], now))
+            again = stored_pages.rows_again([row], now)
+            left = bool(moved([row]) or newly_checkable([row], now) or again)
             previous = OnDemandValidation.objects.filter(match_id=row.match_id).order_by('-id').first()
             carried = _carried_job(row) if previous is None else None
             if previous and previous.status in ('queued', 'running'):
@@ -397,7 +398,7 @@ def enqueue(row, lane, source='automatic', first=False, requested_by=None):
                     job, task, promoted = previous, validate_match_on_demand, True
                 else:
                     return 'inflight'
-            elif _asked_lately(previous, now) if left else _recently_handled(previous, row.signature, now):
+            elif (not again.get(row.pk) == 'person' and _asked_lately(previous, now)) if left else _recently_handled(previous, row.signature, now):
                 return 'fresh'
             elif not left and carried is not None and carried.status not in ('queued', 'running') and _job_current(carried, now):
                 return 'fresh'  # the finding's earlier match was handled, and that stands for this one (its evidence is the same)
@@ -508,14 +509,14 @@ def _latest_jobs(rows):
     return out
 
 
-def _settled(row, lane, jobs, active, now, first=False, left=False):
+def _settled(row, lane, jobs, active, now, first=False, left=False, person=False):
     """The outcome label of a candidate that ``enqueue`` would only turn away, or None when it might queue or promote a job and must be looked at under
     its lock. Read from the page's jobs and the projects' active counts, so the many candidates a sweep turns away (a project at its cap, a finding whose
     validation is running or finished a day ago) cost no statement each."""
     job = jobs.get(row.pk)
     if job is not None and job.status in ('queued', 'running'):
         return None if job.status == 'queued' and job.priority > PRIORITY[FIRE if first else lane] else 'inflight'
-    if job is not None and (_asked_lately(job, now) if left else _recently_handled(job, row.signature, now) and not _changed_since(row, job)):
+    if job is not None and not person and (_asked_lately(job, now) if left else _recently_handled(job, row.signature, now) and not _changed_since(row, job)):
         return 'fresh'
     if active.get(row.project_id, 0) >= (PROJECT_ICE_CAP if lane == ICE and not first else PROJECT_ACTIVE_CAP):
         return 'project_cap'
@@ -543,7 +544,8 @@ def sweep(page=PAGE, max_jobs=MAX_ENQUEUE):
             cursor.last_pk = 0
             rows = list(base[:page])
         jobs = _latest_jobs(rows)
-        held, left = validation_gate.held_reasons(rows), moved(rows) | newly_checkable(rows, now)
+        again = stored_pages.rows_again(rows, now)
+        held, left = validation_gate.held_reasons(rows), moved(rows) | newly_checkable(rows, now) | set(again)
         last = None
         for row in rows:
             if stats[FIRE] + stats[SMOKE] + stats[ICE] >= max_jobs:
@@ -560,7 +562,7 @@ def sweep(page=PAGE, max_jobs=MAX_ENQUEUE):
                 reason = held.get(row.pk) or validation_gate.NO_SCANNER
                 holds.setdefault(row.project_id, {}).setdefault(reason, set()).add(row.pk)
             result = ('stale' if own is None else 'held' if row.pk in held else 'no_scanner' if not ready[row.project_id]
-                      else _settled(row, own, jobs, active, now, first, row.pk in left) or enqueue(row, own, first=first))
+                      else _settled(row, own, jobs, active, now, first, row.pk in left, again.get(row.pk) == 'person') or enqueue(row, own, first=first))
             if result in stats:
                 stats[result] += 1
             elif result == 'queued':

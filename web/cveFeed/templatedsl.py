@@ -107,8 +107,8 @@ def _number(value):
 
 
 class _Reader:
-    def __init__(self, expr, names, regex):
-        self.tokens, self.at, self.names, self.functions = _tokens(expr), 0, names, _functions(regex)
+    def __init__(self, expr, names, regex, functions=None):
+        self.tokens, self.at, self.names, self.functions = _tokens(expr), 0, names, {**_functions(regex), **(functions or {})}
 
     def peek(self):
         return self.tokens[self.at] if self.at < len(self.tokens) else ('end', '')
@@ -205,10 +205,10 @@ def _bool(value):
     return value
 
 
-def true(expr, names, regex):
+def true(expr, names, regex, functions=None):
     """Whether the expression holds. ``names``: ``{name: text or float}`` of the response and the template's own variables. ``regex(pattern, text)``: the
-    caller's bounded regular expression search."""
-    reader = _Reader(expr, names, regex)
+    caller's bounded regular expression search. ``functions``: helpers that take the place of the ones here."""
+    reader = _Reader(expr, names, regex, functions)
     out = _bool(reader.any_of())
     if reader.peek()[0] != 'end':
         raise Unsupported(f'{reader.peek()[1]!r} in an expression')

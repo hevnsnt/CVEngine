@@ -252,7 +252,7 @@ PROBE_ORDER = ('-observed_at', '-id')  # a host's probe rows, newest first, in o
 
 
 # the OpenVAS add-on's rows are its own evidence; a web port's raw answer (cveFeed.web_identity) is shown to people, its readings are rows of their own
-NOT_FOR_THE_MODEL = ('openvas', 'web-answer')
+NOT_FOR_THE_MODEL = ('openvas', 'web-answer', 'finding-page')
 
 
 def _probe_rows(project_id, host):
