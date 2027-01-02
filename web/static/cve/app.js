@@ -1594,6 +1594,7 @@ const guidanceBox = (det, cveId, fill = null) => {
   box.append(head);
   if (det.source === "ai") box.append(el("p", "note", "AI-written guidance: confirm it against the vendor advisory before acting on it."));
   if (strategy.summary) box.append(el("p", "", strategy.summary));
+  if (det.note) box.append(el("p", "note", `${det.note[0].toUpperCase()}${det.note.slice(1)}.`)); // a check the record names that is stopped or not installed
   if (strategy.identify) box.append(el("p", "note", `How to tell it applies: ${strategy.identify}`));
   const list = (title, items, tone) => {
     if (!items || !items.length) return;

@@ -428,7 +428,7 @@ def template_fingerprint(path):
 
 
 def _then_plain_read(approve):
-    """Whatever approved a generated check, and whenever: a text nobody judged sends one plain page and nothing else, or it is not used
+    """Whatever approved a generated check, and whenever: a text nobody judged asks only for pages known to be read, or it is not used
     (``cveFeed.request_rule``). Asked each time the check is chosen or run."""
     def approved(path, cve_id=None):
         from cveFeed import request_rule
@@ -490,20 +490,36 @@ def waits_for(row):
     return why.removeprefix('template not validated: ')
 
 
-def resolve_template(cve_id):
+NO_TEMPLATE = 'no template covers this CVE'
+
+
+def resolve_template(cve_id, project=None):
     """Choose only a currently approved, read-only and destination-bound template. An installed template the Sentinels refused for its content in
-    the last days (``refused_templates``) is skipped: sending it to the next host is refused the same way."""
+    the last days (``refused_templates``) is skipped: sending it to the next host is refused the same way. With ``project`` (or its id) that holds for a
+    template only the Sentinels of its organization refused too: it runs for the others, and a decision for this one must not promise it."""
     from cveFeed import refused_templates, templategen
-    reason = 'no template covers this CVE'
+    reason = NO_TEMPLATE
     for path in templategen.find_existing_template(cve_id):
         _text, reason = approved_template(path, cve_id)
-        if not reason and templategen.installed_relative(path) is not None and refused_templates.refused(template_fingerprint(path)):
-            reason = refused_templates.SKIP_REASON
+        if not reason and templategen.installed_relative(path) is not None and refused_templates.refused(template_fingerprint(path), project):
+            reason = refused_templates.SKIP_REASON if refused_templates.refused(template_fingerprint(path)) else refused_templates.ORG_REASON
             continue
         reason = reason or held_from_sentinels(path)  # allowed by Settings, but no scanner of this install may run it: planned, it only ever failed
         if not reason:
             return path, ''
     return '', reason
+
+
+def may_offer(template_id, cve_id):
+    """Whether the check a detection record names can run today: a file of that name is installed or was written here, and passes every gate
+    (``approved_template``, ``held_from_sentinels``). A record keeps the name of a check for as long as the CVE does not change, and a check can be stopped
+    or leave the release meanwhile. Anything that cannot be read is a no."""
+    from cveFeed import templategen
+    try:
+        return any(not approved_template(path, cve_id)[1] and not held_from_sentinels(path) for path in templategen.find_existing_template(template_id))
+    except Exception:  # noqa: BLE001 - an unreadable directory or index must not take the CVE page down, and it offers nothing
+        logger.exception('cannot tell whether the check of %s may run', cve_id)
+        return False
 
 
 HELD_TEMPLATE = 'the installed template for this CVE is not read-only, so no Sentinel may run it'
@@ -907,7 +923,8 @@ def run_fact_probe(check):
             if found is None:
                 raise ScannerUnavailable('http_probe', 'no scanner returned a result for this probe')
             if isinstance(found, Exception):
-                return {'status': 'failed', 'error': str(found)[:200], 'summary': 'the scanner could not run the probe'}
+                silent = str(found).startswith('no answer')  # what a Sentinel says when no request of the probe got one (version_probes.run_batch)
+                return {'status': 'failed', 'error': str(found)[:200], 'summary': 'the host gave no answer to the probe' if silent else 'the scanner could not run the probe'}
             found = probes.apply_remote(params['project_id'], params['domain_id'], sub, entry, found)
     except ScannerUnavailable as exc:
         return _no_scanner(exc)

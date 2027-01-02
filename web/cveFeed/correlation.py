@@ -885,20 +885,47 @@ _NO_VENDOR = frozenset({"na", "unknown", "none", "unspecified"})
 # What a CVE record writes for a product it does not name, without punctuation or case: every spelling found in the 457,158 records of the public CVE List
 # ("n/a" in 144,547 entries, then "multiple", "unspecified", "various", "not a product", "see references") and the same words as other feeds write them.
 _NO_PRODUCT = _NO_VENDOR | frozenset({
+    "version", "versions", "tobedetermined", "tobeannounced", "tobeassigned", "seethedescription",
     "null", "nil", "undefined", "tbd", "tba", "todo", "placeholder", "blank", "product", "products", "productname", "other", "others", "misc", "noneavailable", "noneprovided",
     "notapplicable", "notavailable", "notspecified", "notprovided", "notknown", "notdefined", "notdisclosed", "undisclosed", "notpublic", "notaproduct", "noproduct", "notyetassigned",
     "unknownproduct", "unspecifiedproduct", "unidentified", "unnamed", "any", "all", "anyproduct", "allproducts", "allversions", "multiple", "various", "several", "multipleproducts",
     "variousproducts", "severalproducts", "multiplevendors", "variousvendors", "seereferences", "seereferencessection", "seeadvisory", "seedescription"})
 
 
+# Words that say "not named" when a name holds nothing else ("Not yet known", "none specified", "n/a, n/a"): at least one of the first, the rest of either kind.
+_SAYS_NOTHING = frozenset({"no", "not", "non", "none", "na", "nan", "nil", "null", "unknown", "unknow", "unkown", "unspecified", "undisclosed", "undefined", "undetermined", "tbc", "tbd", "tba", "other",
+                           "others", "various", "multiple"})
+_BESIDE_IT = frozenset({"a", "n", "the", "to", "be", "is", "yet", "currently", "known", "assigned", "specified", "provided", "available", "applicable", "disclosed", "defined", "determined", "confirmed",
+                        "announced", "given", "named", "stated", "listed", "public", "name", "names", "product", "products", "vendor", "vendors", "version", "versions"})
+
+
+def _says_nothing(name):
+    words = re.findall(r"[^\W_]+", re.sub(r"\bn/a\b", "na", name.lower()))
+    return any(w in _SAYS_NOTHING for w in words) and all(w in _SAYS_NOTHING or w in _BESIDE_IT for w in words)
+
+
+_SOME = re.compile(r"(?:multiple|various|several|unspecified|unknown|undisclosed|certain)\s.*s\Z", re.I | re.S)
+
+
 def product_name(item):
-    """The product an affected entry names, or its package when the product is a placeholder ("n/a", "Unknown", "-"), or '' when it names neither."""
+    """The product an affected entry names, or its package when the product is a placeholder ("n/a", "Unknown", "-") or only describes a kind of product
+    ("Multiple Routers", "n/a (see description)"), or '' when it names neither. "Multiple Page Generator" is a name: it does not end in a plural."""
     for key in ("product", "package"):
         name = str(item.get(key) or "").strip()
-        bare = re.sub(r"[\W_]+", "", name.lower())  # letters of any script: a name written in Chinese is a name
-        if bare and bare not in _NO_PRODUCT:
+        said = re.sub(r"\([^()]*\)", " ", name).strip() or name  # what stands in brackets explains the name
+        bare = re.sub(r"[\W_]+", "", said.lower())  # letters of any script: a name written in Chinese is a name
+        if bare and bare not in _NO_PRODUCT and not _SOME.match(said) and not _says_nothing(said):
             return name
     return ""
+
+
+def searchable(item):
+    """Whether hosts can be searched by the name of an affected entry: a product token comes out of it (``affected_product_tokens``), and it is the name and not
+    the few Latin letters of a name in another script. Without one nothing was searched, so "no host runs it" would rest on nothing."""
+    tokens = affected_product_tokens(item)
+    if any(ord(c) > 0x24F and c.isalpha() for c in product_name(item)):
+        return any(len(re.sub(r"[^a-z]", "", t)) >= _MIN_TOKEN for t in tokens)
+    return bool(tokens)
 
 
 def mend_affected(cve):
@@ -1383,6 +1410,20 @@ def fix_only_branch_verdict(ver, ranges):
         fix = same_major[0]
         return (_vcmp(ver, fix[0]) < 0), fix[1]
     return None, None
+
+
+def named_ids(token, product_index):
+    """The CVEs a discovered product ``token`` may be the product of, by its name and its aliases. Wider than ``named_hits``, which reads each record."""
+    ids = set(_fuzzy_ids(token, product_index))
+    for alias in PRODUCT_ALIASES.get(token, ()):
+        ids |= product_index.get(alias, set())
+        if ALIAS_VENDORS.get((token, alias)):
+            ids |= _fuzzy_ids(alias, product_index)
+    for _lead, rest in _vendor_led(token):
+        ids |= _fuzzy_ids(rest, product_index)
+    for product_token in AI_ALIASES.get(token, ()):
+        ids |= product_index.get(product_token, set()) | _fuzzy_ids(product_token, product_index)
+    return ids
 
 
 def named_hits(token, product_index, cve_by_id, cpe=None, cpe_derived=False):
@@ -2935,6 +2976,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
     if _AI_STATE["version"] is None:
         load_ai_aliases()  # a caller that is not a pass (correlate_subdomains loads them once per pass)
     unversioned = {'pending': [], 'versioned': set(), 'decided': set(), 'undecided': set()}  # a vendor-built product seen without a version (``_unversioned_rows``)
+    shown = subdomain._shown = set()  # the products the host shows, whatever their version (``cve_decision.shown``)
 
     # Technology fingerprints (httpx tech-detect). A version of a one-core product the evidence disproves (jQuery's number read as
     # WordPress's) is kept on the host as evidence and not matched.
@@ -2963,6 +3005,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
         token = _norm(name)
         if len(token) < _MIN_TOKEN:
             continue
+        shown.add(name)
         library, cap = {}, None
         if libraries is not None and version:
             skip, library, cap = libraries.judge(name, version)
@@ -3001,6 +3044,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
             token = _norm(name)
             if len(token) < _MIN_TOKEN:
                 continue
+            shown.add(name)
             info = port_distro(port)
             if host and info.get("distro") in distro_lib.RHEL_FAMILY and not info.get("release") and host.get("release"):
                 info["release"] = host["release"]  # the release another service or the host's OS states
@@ -3084,6 +3128,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     retriage = scan_history is None if retriage is None else retriage
     hosts = matches = 0
     rows, ids, undecided = [], set(), set()
+    shown = {}  # {target domain id: the products its hosts show}
     pool = set(cve_by_id)
     fix_lookup = fix_lookup or DbFixLookup()
     from itertools import islice
@@ -3105,10 +3150,16 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
             ids.add(sub.id)
             collect_subdomain_matches(sub, product_index, cve_by_id, min_confidence, scan_history, rows, fix_lookup, leads)
             undecided |= getattr(sub, '_undecided', None) or set()
+            if scan_history is None and sub.target_domain_id:  # the rows of a scan that runs are not the inventory yet: ``cve_decision.scans_done`` looks when it ends
+                shown.setdefault(sub.target_domain_id, set()).update(sub._shown)
             if hosts % batch == 0:
                 matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
                 rows, ids, undecided = [], set(), set()
-    return hosts, matches + save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
+    matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
+    if shown:
+        from cveFeed import cve_decision
+        cve_decision.shown(shown, product_index, cve_by_id)
+    return hosts, matches
 
 
 # One product index per process. When the CVE table changes (a new or re-synced entry moves the key) the cached pool is refreshed in place of

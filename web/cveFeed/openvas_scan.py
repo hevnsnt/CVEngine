@@ -951,6 +951,28 @@ _REFERENCE_NAME = re.compile(
 PROTOCOL_VENDORS = ('ietf',)  # a CPE of a protocol (cpe:/a:ietf:transport_layer_security:1.0), not of a product a CVE could be about
 
 
+_LEAD = re.compile(r'([^:]{2,60}?)\s+(?:(?:<=?|>=?|prior to|before|through|up to|version)\s*)?v?\d+(?:\.[\w-]+)+(?![\w.])', re.I)  # "nginx 0.6.18 - 1.20.0 1-byte ..."
+
+
+def product_named(evidence, cve=None):
+    """The product a result is about, in words for a person or a model: what the test identified, else the name its title puts before a version, else the
+    first product the CVE names, else the service it tested. Never the number of the test (``CVEMatch.matched_product`` is that number, as the row's key)."""
+    from cveFeed.correlation import clean_affected, product_name
+    from cvengine.ai_providers import clean_text
+    evidence = evidence if isinstance(evidence, dict) else {}
+    lead = _LEAD.match(str(evidence.get('nvt') or ''))
+    for name in (evidence.get('product'), lead.group(1) if lead else ''):
+        name = clean_text(str(name or ''), 80, strict=True)
+        if name:
+            return name
+    if cve is not None and 'affected' not in cve.get_deferred_fields():  # a list row does not load it
+        found = next(filter(None, map(product_name, clean_affected(cve.affected))), '')
+        if found:
+            return clean_text(found, 80, strict=True)
+    port = re.fullmatch(r'\d{1,5}/\w{2,5}', str(evidence.get('port') or ''))
+    return f'the service on {port.group()}' if port else 'the host'
+
+
 def reference_check(nvt, seen):
     """Whether an NVT is a policy check that lists its CVEs as references rather than testing them (issue 414): its name says it reports a
     protocol, a cipher or key exchange setting or an end-of-life release, or the CPE it detected is a protocol's (IETF), not a product's.
@@ -1119,6 +1141,9 @@ def apply_observations(sub, file=True):
                                       **({'generic_check': True} if generic else {}), **({'reference_check': True} if reference else {}),
                                       **{k: v for k, v in seen.items() if v}}})
     correlation.save_matches(rows)
+    if rows:  # a decision that lacks a fact is worked out again with this one
+        from cveFeed.models import CVEDecision
+        CVEDecision.objects.filter(project_id=domain.project_id, cve_entry_id__in={r['cve_entry_id'] for r in rows}).exclude(outcome='affected').update(recheck_at=timezone.now())
     for row in rows:
         hard = confirmed(row['evidence']) and not row['evidence'].get('generic_check')
         # when and where OpenVAS looked, not when and where this runs: a stored result says nothing about a server the name points to since

@@ -1229,6 +1229,25 @@ def finalize(strategy, cvss_vector='', cve_id=''):
     return out
 
 
+_TEMPLATE_WORDS = re.compile(r'\bnuclei\b|\bvalidate now\b', re.I)
+
+
+def as_offered(strategy, cve):
+    """``(strategy, left_out)``: a stored strategy as it may be shown or handed out now. A nuclei check that is stopped or no longer installed is left out
+    (``validation.may_offer``), and when none is left, so are the steps and signs that speak of it. ``left_out`` names the templates. The stored record
+    stays as it is: the check comes back by itself when it may run again. Give it a validated strategy and ``finalize`` the result."""
+    from cveFeed.validation import may_offer
+    checks = [c for c in (strategy or {}).get('remote_checks') or [] if c.get('kind') == 'nuclei_template']
+    left_out = [c['params']['template_id'] for c in checks if not may_offer(c['params']['template_id'], cve.cve_id)]
+    if not left_out:
+        return strategy, []
+    out = {**strategy, 'remote_checks': [c for c in strategy['remote_checks'] if c not in checks or c['params']['template_id'] not in left_out]}
+    if len(left_out) == len(checks):
+        for key in ('confirm_steps', 'true_positive_signs', 'false_positive_signs'):
+            out[key] = [t for t in out.get(key) or [] if not _TEMPLATE_WORDS.search(t)]
+    return out, left_out
+
+
 def max_remote_state(cve):
     """The highest triage classification a check from outside can give a match of ``cve``: ``validation.max_remote_state`` of its stored
     strategy (confirmed, likely or needs_validation), or '' when the CVE has no record yet. Safe to read on any CVEEntry."""

@@ -8,7 +8,7 @@ template hashes refused that way in the last ``WINDOW_DAYS``; ``validation.resol
 memory ends by itself: a refusal older than the window is not counted, so a newer template release or a newer Sentinel is tried again.
 
 A Sentinel belongs to one customer, so its refusal counts for its own organization. For the whole server it takes the built-in scanner, the Sentinels of two
-organizations, or a server that has only one organization.
+organizations, or a server on which only one organization has projects (one that was left empty has no Sentinel that could ever say a second "no").
 
 One query over the finished task index (``sentineltask_finished_idx``) per ``CACHE_SECONDS``, shared by every process through the cache.
 """
@@ -24,6 +24,8 @@ CONTENT_PREFIX = 'refused: template not validated'
 KIND = 'nuclei_validate'
 SKIP_REASON = (f'template skipped: the Sentinels refused this template in the last {WINDOW_DAYS} days because their content rules do not allow it, '
                'so it is not sent again until then')
+ORG_REASON = (f"template skipped: this organization's Sentinels refused the installed check in the last {WINDOW_DAYS} days because their content rules do not allow it, "
+              "so it is not sent to this organization's hosts until then. An update of the Sentinel can change that")
 
 
 def _read(now=None):
@@ -33,7 +35,7 @@ def _read(now=None):
 
     from agentapi import sentinel_broker
     from agentapi.models import SentinelTask
-    from dashboard.models import Org
+    from dashboard.models import Project
     since = (now or timezone.now()) - timedelta(days=WINDOW_DAYS)
     rows = (SentinelTask.objects.filter(kind=KIND, status='failed', finished_at__gte=since, error__startswith=CONTENT_PREFIX)
             .annotate(sha=KT('target__template_sha256')).values_list('sha', 'project__org_id', 'agent_id').distinct())
@@ -42,7 +44,7 @@ def _read(now=None):
         if sha:
             by.setdefault(str(sha).lower(), set()).add((org, agent))
     if by:
-        builtin, one = sentinel_broker.builtin_pk(), Org.objects.count() < 2
+        builtin, one = sentinel_broker.builtin_pk(), Project.objects.order_by().values('org_id').distinct().count() < 2
         for sha, sources in by.items():
             by_org = {org for org, _agent in sources}
             if one or len(by_org) > 1 or any(builtin is not None and agent == builtin for _org, agent in sources):

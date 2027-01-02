@@ -63,7 +63,7 @@ class RoadTests(Base):
             draft.refresh_from_db()
         return draft
 
-    def test_two_of_twenty_get_a_check_as_shipped_and_six_do_not_run(self):
+    def test_one_of_twenty_gets_a_check_as_shipped_and_seven_do_not_run(self):
         """What the rule for a text nobody judged leaves of the eight. It is not loosened to raise this number (``cveFeed.request_rule``)."""
         passed, waits = [], {}
         for case in (c for c in CASES if c['expect'] == 'valid'):
@@ -74,10 +74,12 @@ class RoadTests(Base):
                 continue
             self.assertIn('cvENGINE maintainers', problem)
             waits[case['cve']] = problem.removeprefix('template not validated: ').split(', so ')[0]
-        self.assertEqual(passed, ['CVE-2026-136858', 'CVE-2024-37152'])
+        self.assertEqual(passed, ['CVE-2026-136858'])
+        unlisted = 'it asks for a page that is not on the list of pages known to only be read'
         self.assertEqual(waits, {'CVE-2026-136716': 'it follows a redirect', 'CVE-2026-72529': 'it follows a redirect', 'CVE-2026-72530': 'it follows a redirect',
                                  'CVE-2026-154269': 'a word of its path names an action or stored data (install)',
-                                 'CVE-2026-86934': 'it sends a header of its own (X-FMI-PE-ExtendedPrivilege)',  # the header is the bypass itself
+                                 'CVE-2026-86934': f'{unlisted} (/fmi/xml/fmresultset.dtd)',  # and it sends the header that is the bypass itself
+                                 'CVE-2024-37152': f'{unlisted} (/api/v1/settings)',  # the settings of an Argo CD server
                                  'CVE-2026-140097': 'its path is not a fixed one of plain letters, digits, dots and dashes'})
 
     def test_the_road_ends_where_the_rule_stops_it(self):

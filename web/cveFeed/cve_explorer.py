@@ -296,7 +296,7 @@ def coverage(entry, host_count, unknown=0):
     held = '' if approved else held_templates.for_cve(entry.cve_id)
     if draft is not None:
         stopped = validation.waits_for(draft)
-        out['drafted'] = {'status': 'waiting' if stopped else draft.status, 'reason': (stopped or draft.validation_reason or '')[:300],
+        out['drafted'] = {'status': 'waiting' if stopped else draft.status, 'reason': (stopped or templategen.in_todays_words(draft.validation_reason))[:300],
                           'at': draft.created_at.isoformat() if draft.created_at else None}
         if not approved and draft.status == GeneratedTemplate.STATUS_INVALID and draft.validation_reason == templategen.FIXTURE_UNKNOWN_REASON:
             out['drafted']['reason'] += '; it is asked again only when the CVE data, its references or its detection record change'

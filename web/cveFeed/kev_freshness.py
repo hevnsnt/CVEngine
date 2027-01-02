@@ -142,14 +142,13 @@ def reread(subdomain_ids, report=None):
     from cveFeed.match_policy import unversioned_products
     from cvengine import resources
     from startScan.models import Subdomain
-    from targetApp.models import Domain
     read, banned, held = 0, {}, {}
     report = {} if report is None else report
     subs = Subdomain.objects.filter(pk__in=list(subdomain_ids)[:MAX_REREAD_HOSTS]).select_related('target_domain').prefetch_related(
         'technologies', 'ip_addresses__ports')
     for sub in subs:
         target = sub.target_domain
-        if target is None or getattr(target, 'discovery_mode', '') in (Domain.DISCOVERY_PASSIVE, Domain.DISCOVERY_MANUAL):
+        if _target_refuses(target):
             report[sub.pk] = 'not_allowed'
             continue
         project = target.project_id
@@ -189,8 +188,39 @@ def reread(subdomain_ids, report=None):
         report[sub.pk] = result
         if result == 'read':
             read += 1
-            _remember(project, sub.name)
+            _remember(_read_key(project, sub.name))
+        elif result in ('partly', 'no_answer', 'challenged'):
+            _remember(_tried_key(project, sub.name))
     return read
+
+
+def _target_refuses(target):
+    """Why the target of a host lets nothing be read from it, or ''."""
+    from targetApp.models import Domain
+    if target is None:
+        return 'it belongs to no target'
+    return {Domain.DISCOVERY_PASSIVE: 'its target is passive, so only public sources are read',
+            Domain.DISCOVERY_MANUAL: 'its target is set to manual only'}.get(getattr(target, 'discovery_mode', ''), '')
+
+
+def why_refused(subdomain_id):
+    """The one reason ``reread`` answered ``not_allowed`` for a host, asked in the same order, or '' when nothing holds it any more."""
+    from cveFeed import validation_gate
+    from cveFeed.archive_rediscovery import archived_names
+    from cveFeed.exclusions import excluded_names, normalize
+    from startScan.models import Subdomain
+    sub = Subdomain.objects.filter(pk=subdomain_id).select_related('target_domain').first()
+    if sub is None:
+        return ''
+    why = _target_refuses(sub.target_domain)
+    if why:
+        return why
+    project, name = sub.target_domain.project_id, normalize(sub.name)
+    if name and name in excluded_names(project):
+        return 'it is excluded from scanning'
+    if sub.name.lower() in archived_names(project):
+        return 'it is archived'
+    return validation_gate.HELD_TEXT.get(validation_gate.refusals(project, [sub.name]).get(sub.name), '')
 
 
 def _edge_refused(found):
@@ -203,25 +233,35 @@ def _read_key(project, host):
     return f'cvengine:version-read:{project}:{hashlib.sha256(str(host).lower().encode()).hexdigest()[:24]}'
 
 
-def _remember(project, host):
+def _tried_key(project, host):
+    return _read_key(project, host).replace('version-read', 'version-tried', 1)
+
+
+def _remember(key):
     from django.core.cache import cache
     try:
-        cache.set(_read_key(project, host), 1, FRESH_HOURS * 3600)
+        cache.set(key, 1, FRESH_HOURS * 3600)
     except Exception:  # noqa: BLE001 - no cache: the host may be read once more today
         logger.info('could not note the version read of a host')
 
 
-def read_today(project, host):
-    """Whether ``reread`` read this host in the last ``FRESH_HOURS``, for whatever CVE: the answer is stored, and asking again brings no other."""
+def _noted(key):
     from django.core.cache import cache
     try:
-        return bool(cache.get(_read_key(project, host)))
+        return bool(cache.get(key))
     except Exception:  # noqa: BLE001
         return False
 
 
+def read_today(project, host):
+    """Whether ``reread`` read this host in the last ``FRESH_HOURS``, for whatever CVE: the answer is stored, and asking again brings no other."""
+    return _noted(_read_key(project, host))
+
+
 def not_read_today(subdomain_ids):
-    """The ids of ``subdomain_ids`` whose host nothing read in the last ``FRESH_HOURS``."""
+    """The ids of ``subdomain_ids`` whose host nothing read in the last ``FRESH_HOURS``, and nothing tried in vain or read in half either. This is the road of the
+    held matches: it asks once for each CVE and has no limit of its own, so eight CVEs on a host that answers in half read it eight times a day. A new CVE's
+    decision (``cve_decision``) asks such a host again by itself, three times at most, and every read correlates the host for all its CVEs."""
     from startScan.models import Subdomain
     rows = Subdomain.objects.filter(pk__in=list(subdomain_ids)).values_list('pk', 'target_domain__project_id', 'name')
-    return sorted(pk for pk, project, host in rows if not read_today(project, host))
+    return sorted(pk for pk, project, host in rows if not read_today(project, host) and not _noted(_tried_key(project, host)))

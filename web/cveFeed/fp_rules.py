@@ -91,7 +91,8 @@ def rule_for(match, validation_status='', edge=None):
         return '', ''
     if match.ai_verdict == 'not_affected' and not closed_by(match):
         return '', ''  # another rule of the engine (or the AI) already ruled it out: nothing to close
-    what = ' '.join(x for x in (match.matched_product, match.matched_version) if x) or 'this product'
+    from cveFeed.proof import product_of
+    what = ' '.join(x for x in (product_of(match) if match.matched_product else '', match.matched_version) if x) or 'this product'
     if (match.distro_status or '') == 'patched':
         distro = (match.evidence or {}).get('distro') if isinstance(match.evidence, dict) else None
         name = (distro or {}).get('distro') if isinstance(distro, dict) else ''

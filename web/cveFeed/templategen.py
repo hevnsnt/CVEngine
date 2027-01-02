@@ -55,19 +55,21 @@ def sentinel_rules():
         "anchors, aliases, tags or duplicate keys, at most %d levels of nesting, no control characters; write true, false, whole numbers or a "
         "decimal such as 9.8 plain, and quote every other value that could be read as another type (on, yes, no, 1e3, 0x1F, 1:30) and every "
         "value that starts with {{. Metadata keys are plain words; info.author is text or a list of text. Expressions, in {{ }} and in dsl, may call "
-        "only these helpers: %s; a bare name must be one of %s, or a variable you define; a string inside an expression must not contain a quote character "
+        "only these helpers: %s; a bare name must be one of %s, or a variable you define (never name one, or an extractor, like these or %s); "
+        "a string inside an expression must not contain a quote character "
         "of either kind (put such text in a word or regex matcher); no member access or indexing. Requests: GET, HEAD or OPTIONS only; a raw entry "
         "is one request line and header lines, no blank line, body or @ annotation; at most %d headers; Host only inside raw, as {{Hostname}}, "
         "{{Host}} or {{Host}}:{{Port}}; never Authorization, Cookie, Proxy-, X-Forwarded- or any header that carries a credential. Only the keys "
         "nuclei documents for http, network, dns and ssl; matcher types %s; extractor types %s. " % (
             rules.MAX_DEPTH, ", ".join(sorted(rules.FUNCTIONS)), ", ".join(sorted(rules.PLACEHOLDERS | {"body", "header", "status_code", "content_length"})),
+            ", ".join(sorted(rules.TARGET_NAMES - rules.PLACEHOLDERS)),
             rules.MAX_HEADERS, ", ".join(sorted(rules.MATCHER_TYPES)), ", ".join(sorted(rules.EXTRACTOR_TYPES))))
 
 
 # ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
-ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: at most {request_rule.MAX_PATH} characters of letters, digits and . _ ~ - /, with no query, encoding, .. or placeholder "
-            "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path names an action, secret or stored data "
-            "(reset, setup, cron, export, env); no settings, log or key file (.yml, .log). ")
+ONE_PAGE = (f"Every request is a GET or HEAD of a page known to be read: /, /robots.txt, /version, /readme.txt, /wp-content/plugins/NAME/readme.txt, or a sign-in, about, health "
+            "or version page that an installed Nuclei template asks for. No other path runs. "
+            f"At most {request_rule.MAX_REQUESTS} requests, no query, encoding, .. or placeholder but {{{{BaseURL}}}}; no header but Accept; no redirect, so name the final page. ")
 
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "
@@ -1031,7 +1033,10 @@ def validate_anywhere(text, project=None):
     mode ``validate``). The kind never runs on this server: a check no scanner could take is not a verdict on the template,
     ``ScannerUnavailable`` goes to the caller."""
     from agentapi import sentinel_dispatch
+    from cvengine.resources import ScannerUnavailable
     valid, output, fixture_ok, fixture_note = sentinel_dispatch.try_nuclei_validate(text, project)
+    if valid and not sentinel_dispatch.draft_verdict(valid, output, fixture_ok, fixture_note):
+        raise ScannerUnavailable('nuclei_validate', sentinel_dispatch.NO_CONTROL)
     if valid:
         output = (output + '\n' + (fixture_note or 'the benign local fixture was not run')).strip()
         valid = fixture_ok is True
@@ -1286,10 +1291,18 @@ _WARNING_LINE = re.compile(r"^\s*(?:\[wrn\]|\[warn(?:ing)?\]|warn(?:ing)?\b)", r
 _WARNING_TAIL = re.compile(r":\s*(?:\[wrn\]|warning\b).*$", re.I | re.S)
 
 
+_OLD_WAITS = 'so it waits until a person or a fixed reading has judged this exact text'  # how 1.5.6.2 ended a refusal, and stored it
+
+
+def in_todays_words(reason):
+    """A stored reason as it is shown: one that 1.5.6.2 wrote promised a judgment that no server has a way to give."""
+    return str(reason or "").replace(_OLD_WAITS, request_rule.WAITS)
+
+
 def plain_reason(output, fallback="", limit=400, first_line=False):
     """The words of a check's output that say why, on one line: the tool's own warning lines (``_WARNING_LINE``) are left out, and a one-line
     message that holds the warning after a colon is cut there. ``first_line``: only the first line left. ``fallback`` when nothing is left."""
-    lines = [line.strip() for line in str(output or "").splitlines() if line.strip()]
+    lines = [line.strip() for line in in_todays_words(output).splitlines() if line.strip()]
     kept = [line for line in lines if not _WARNING_LINE.match(line)][:1 if first_line else None]
     text = _WARNING_TAIL.sub("", " ".join(kept)).strip()
     return " ".join((text or fallback).split())[:limit]
@@ -1313,7 +1326,7 @@ def _repair_room():
 
 
 def _then_plain_read(gate):
-    """The last step of the gate: a text nobody judged sends one plain page and nothing else (``cveFeed.request_rule``)."""
+    """The last step of the gate: a text nobody judged asks only for pages known to be read (``cveFeed.request_rule``)."""
     def judged(text, cve_id):
         from cveFeed import request_rule
         return gate(text, cve_id) or request_rule.problem(text)
@@ -1416,7 +1429,7 @@ def normalize_draft(text):
 def repair_hint(reason):
     """A plain instruction for the one repair request, from the gate's reason: a writer told only \"forbidden key 'redirects'\" tends to answer
     with ``redirects: false``, which the gate refuses the same way."""
-    reason = str(reason or "")
+    reason = in_todays_words(reason)
     if request_rule.WAITS in reason:
         return (ONE_PAGE + "If no such page tells an affected release from a fixed one, reply with one line instead of YAML, NO CHECK: and the reason in one sentence.")
     if "redirects" in reason:
@@ -1493,7 +1506,7 @@ def job_answer(job, text):
             valid, output = validate_anywhere(text, project)
         except ScannerUnavailable as exc:  # the scanner went away between the check above and now: the draft waits for its check
             from cveFeed import templatevalidate
-            why = f'no Sentinel can run template checks ({exc.kind}) right now'
+            why = templatevalidate.no_answer_reason(exc)
             tmpl.validation_next_at = timezone.now() + templatevalidate.WAIT_SYSTEM
             tmpl.validation_reason = f'waiting: {why}'
             tmpl.validation_output = f'not validated yet: {why}; the syntax check runs again when a Sentinel can take it'

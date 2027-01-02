@@ -14,8 +14,10 @@ gate passes:
 
 A failed gate marks the row ``invalid`` with a plain reason, and ``repair_drafts`` has the check written again from that reason, up to
 ``MAX_DRAFTS`` drafts of one CVE. A gate that could not run because of the system (no Sentinel can take
-``nuclei_validate``) makes the draft wait without using a try; a gate that failed in a way that may pass next time (the AI's answer
-was unreadable, its fixture did not match) is retried up to ``MAX_ATTEMPTS`` times with back-off. A draft still pending
+``nuclei_validate``, one took it and did not report, the pass ran out of time) makes the draft wait without using a try. An answer whose control did not run
+uses one: the cause may be the check itself, so after ``MAX_ATTEMPTS`` of them it is tried once a day until its window ends, and then it is closed for good
+(``_control_did_not_run``). A gate
+that failed in a way that may pass next time (the AI's answer was unreadable, its fixture did not match) is retried up to ``MAX_ATTEMPTS`` times with back-off. A draft still pending
 ``expiry_days()`` days after its turn came is closed as ``expired``. While no AI is connected, its budget is spent or the day's questions
 (``TEMPLATE_VALIDATION_MAX_PER_DAY``) are used, drafts wait and do not expire. Nothing here runs a template on a host and nothing here asks a person to do anything.
 """
@@ -36,10 +38,13 @@ KIND = STAGE = 'template_validation'
 MAX_ATTEMPTS = 3
 BACKOFF = (datetime.timedelta(minutes=15), datetime.timedelta(hours=1), datetime.timedelta(hours=4))
 WAIT_SYSTEM = datetime.timedelta(minutes=30)  # a Sentinel or the AI is missing: look again in half an hour, no try used
+CONTROL_REST = datetime.timedelta(days=1)  # after MAX_ATTEMPTS answers whose control did not run
 BATCH = 10
 DEFAULT_EXPIRY_DAYS = 7
 STUCK_AFTER = datetime.timedelta(hours=6)  # a draft pending longer than this with the same blocker is a real problem the system cannot fix itself
 LOCK = 'cvengine:template-validation'
+LOCK_SECONDS = 960  # longer than the task may live (``tasks.validate_template_drafts``: 900 seconds), so no second pass starts beside a slow one
+PASS_SECONDS = 60  # no further draft is started after this: one may cost ten minutes (a Sentinel that takes it and does not report), and the task has fourteen
 
 FIXTURE_SYSTEM_BODY = (
     'Reply with ONLY one JSON object, no prose: {"vulnerable": {"status": 200, "headers": {"Server": "..."}, "body": "..."}, '
@@ -140,6 +145,19 @@ def _wait(tmpl, reason, now=None):
     """The system cannot run a gate right now: the draft waits, no try is used (the expiry window still runs)."""
     now = now or timezone.now()
     _save(tmpl, validation_next_at=now + WAIT_SYSTEM, validation_reason=f'waiting: {reason}')
+    return 'waiting'
+
+
+def _control_did_not_run(tmpl, now=None):
+    """A Sentinel answered, and its harmless page test did not run. That judges nothing, and it may never run with this check: a few tries, then one a day."""
+    now = now or timezone.now()
+    attempts = min(tmpl.validation_attempts + 1, MAX_ATTEMPTS)
+    if attempts < MAX_ATTEMPTS:
+        from agentapi import sentinel_dispatch
+        _save(tmpl, validation_attempts=attempts, validation_next_at=now + BACKOFF[attempts - 1],
+              validation_reason=f'waiting: {NOT_JUDGED}: {sentinel_dispatch.NO_CONTROL} (try {attempts} of {MAX_ATTEMPTS})')
+    else:
+        _save(tmpl, validation_attempts=attempts, validation_next_at=now + CONTROL_REST, validation_reason=f'waiting: {CONTROL_ENDED}')
     return 'waiting'
 
 
@@ -250,14 +268,28 @@ def _sentinel_gate(tmpl, now):
     try:
         valid, output, fixture_ok, note = sentinel_dispatch.try_nuclei_validate(tmpl.yaml, None)
     except ScannerUnavailable as exc:
-        return _wait(tmpl, f'{NO_SENTINEL} ({exc.kind}) right now', now)
+        if exc.why == sentinel_dispatch.NO_CONTROL:
+            return _control_did_not_run(tmpl, now)
+        return _wait(tmpl, no_answer_reason(exc), now)
     if not valid:
         return reject(tmpl, f'the scanner did not accept the template: {templategen.plain_reason(output, "no output", 200)}')
-    if fixture_ok is False:
+    verdict = sentinel_dispatch.draft_verdict(valid, output, fixture_ok, note)
+    if verdict == 'no':
         return reject(tmpl, 'it matched a benign page on the Sentinel, so it would flag hosts that are not affected')
-    if fixture_ok is None:
-        return _retry(tmpl, 'the Sentinel did not run the benign control', now)
+    if not verdict:
+        return _control_did_not_run(tmpl, now)
     return None
+
+
+def no_answer_reason(exc):
+    """Why a draft waits for a Sentinel, in the words a person reads. ``NO_SENTINEL``, ``NOT_JUDGED`` and ``NO_TARGET`` mark a draft nobody judged, which comes back after it
+    expired (``_repairable``). One that waits for the second of two organizations was judged by one, so it ends with its window."""
+    from agentapi import sentinel_dispatch
+    if exc.why in (sentinel_dispatch.ONE_NO, sentinel_dispatch.NO_TARGET):
+        return exc.why
+    if exc.why in (sentinel_dispatch.SILENT, sentinel_dispatch.NO_CONTROL):
+        return f'{NOT_JUDGED}: {exc.why}'
+    return f'{NO_SENTINEL} ({exc.kind}) right now'
 
 
 def _ask(tmpl, phase, now):
@@ -306,7 +338,7 @@ def step(tmpl, now=None):
         outcome = _sentinel_gate(tmpl, now)
         if outcome:
             return outcome
-        _save(tmpl, validation_stage='fixture')
+        _save(tmpl, validation_stage='fixture', validation_attempts=0)  # the tries of the control are not those of the AI's questions
         stage = 'fixture'
     if stage in ('fixture', 'critique'):
         if stage == 'critique' and not (tmpl.fixture and tmpl.fixture.get('vulnerable') and tmpl.fixture.get('not_affected')):
@@ -322,6 +354,9 @@ MAX_DRAFTS = 3  # the first draft of a CVE and two more written from the exact r
 REPAIR_DAYS = 30
 NOT_REPAIRABLE = ('a different check with the same id', 'the AI provider call failed', 'the AI declined', 'upstream withdrew this template')
 NO_SENTINEL = 'no Sentinel can run template checks'  # a draft that expired for this alone was never judged
+NOT_JUDGED = 'the check was not tested'  # nor was one whose Sentinel gave no yes and no no
+# Not a draft nobody judged: it had its tries, so it does not come back after its window ended
+CONTROL_ENDED = f'no Sentinel could run the harmless page test with this check ({MAX_ATTEMPTS} tries, then one a day)'
 NO_AI = 'the AI provider is not turned on'  # so was one an earlier version let expire for this
 SWITCHED_OFF = 'waiting: automatic validation of AI-written checks is off; an administrator turns it on in Settings, AI model'
 
@@ -332,12 +367,13 @@ def _repairable(now):
     never judged, so it counts as well. One refused because the data did not say what an affected host shows waits for new data about its CVE."""
     from django.db.models import Count, Max, Q
 
+    from agentapi.sentinel_dispatch import NO_TARGET
     from cveFeed.models import GeneratedTemplate as G
     mine = Q(generated_templates__created_at__gte=now - datetime.timedelta(days=REPAIR_DAYS), generated_templates__supersedes__isnull=True)
     from cveFeed.models import CVEEntry
     newest = CVEEntry.objects.filter(mine).annotate(newest=Max('generated_templates__id'), drafts=Count('generated_templates')) \
         .filter(drafts__lt=MAX_DRAFTS).values('newest')
-    never = Q(status=G.STATUS_EXPIRED) & (Q(validation_reason__contains=NO_SENTINEL) | Q(validation_reason__contains=NO_AI))
+    never = Q(status=G.STATUS_EXPIRED) & (Q(validation_reason__contains=NO_SENTINEL) | Q(validation_reason__contains=NO_TARGET) | Q(validation_reason__contains=NOT_JUDGED) | Q(validation_reason__contains=NO_AI))
     rows = G.objects.filter(pk__in=newest).filter(Q(status=G.STATUS_INVALID) | never) \
         .exclude(yaml='').select_related('cve_entry__detection', 'cve_entry__evidence') \
         .order_by('-cve_entry__kev', '-cve_entry__exploit_db', '-cve_entry__cvss', '-id')
@@ -433,9 +469,11 @@ def repair_drafts(now=None, limit=2):
 def run_pending(now=None, limit=BATCH):
     """The five-minute task: expire stale drafts and advance the due ones, known exploited CVEs first. Calls no AI itself (it queues jobs for the reviewer
     container) and runs no template. The expiry window of a draft starts when its turn comes, so one that waits in line, or for the AI, does not expire."""
+    from billiard.exceptions import SoftTimeLimitExceeded
     from django.core.cache import cache
     from django.db.models import F
 
+    from agentapi.sentinel_dispatch import draft_clock
     from cveFeed.models import GeneratedTemplate
     now = now or timezone.now()
     out = {'stamped': 0, 'expired': 0, 'valid': 0, 'invalid': 0, 'asked': 0, 'waiting': 0, 'retry': 0, 'busy': 0}
@@ -443,8 +481,9 @@ def run_pending(now=None, limit=BATCH):
     if not enabled():  # nothing is validated, asked or expired; each waiting draft says why, so none sits there without a reason
         drafts.exclude(validation_reason=SWITCHED_OFF).update(validation_reason=SWITCHED_OFF)
         return {**out, 'skipped': 'automatic validation of AI-written checks is off until an administrator turns it on'}
-    if not cache.add(LOCK, 1, timeout=600):
+    if not cache.add(LOCK, 1, timeout=LOCK_SECONDS):
         return {**out, 'skipped': 'another run is in progress'}
+    began = draft_clock()
     try:
         drafts.filter(validation_reason=SWITCHED_OFF).update(validation_started_at=None, validation_reason='')  # the time it was off does not count
         out['expired'] = expire_stale(now)
@@ -453,11 +492,17 @@ def run_pending(now=None, limit=BATCH):
         for tmpl in due:
             if sum(out[k] for k in ('valid', 'invalid', 'asked', 'waiting', 'retry')) >= limit:
                 break  # one whose question is out ('busy') takes no place, so the known exploited ones never block the rest
+            if draft_clock() - began > PASS_SECONDS:
+                break  # the rest has its turn in the next pass, in five minutes
             if tmpl.validation_started_at is None:
                 _save(tmpl, validation_started_at=now)
                 out['stamped'] += 1
             try:
                 outcome = step(tmpl, now)
+            except SoftTimeLimitExceeded:  # the time of this pass is over, which says nothing about the draft
+                out['waiting'] += 1
+                _wait(tmpl, f'{NOT_JUDGED}: the time of this pass ran out', now)
+                break
             except Exception:  # noqa: BLE001 - one broken draft never stops the others
                 logger.exception('automatic validation of generated template %s failed', tmpl.pk)
                 outcome = _retry(tmpl, 'an unexpected error stopped the check', now)

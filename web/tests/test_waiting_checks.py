@@ -1,5 +1,6 @@
 """A check that passed every gate earlier and is stopped by the rule now covers no CVE (``validation.waits_for``): the CVE page, the decision, the finding, the API
 and MCP say that it is waiting, why, and who can allow it, and no model is asked for another one."""
+import json
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -7,10 +8,10 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
-from agentapi import generated_templates
+from agentapi import agent_tasks, generated_templates, services
 from agentapi.services import Ctx
-from cveFeed import check_outcome, cve_decision, cve_explorer, outside_checks, proof, request_rule, template_review, templategen, templatevalidate, validation
-from cveFeed.models import GeneratedTemplate
+from cveFeed import check_outcome, cve_decision, cve_explorer, detection, outside_checks, proof, request_rule, template_review, templategen, templatevalidate, upstream_templates, validation
+from cveFeed.models import CVEDetection, CVEEntry, GeneratedTemplate, UpstreamTemplate
 from tests.test_cve_decision import DecisionBase
 from tests.test_template_validation import GOOD
 
@@ -70,6 +71,44 @@ class WaitingCheckTests(DecisionBase):
         self.assertIn('is waiting', step['text'])
         self.assertNotIn(found['outcome'], (cve_decision.INSTALLED_CHECK, cve_decision.CHECK_WRITING))
 
+    def record(self, *template_ids):
+        """The CVE's stored detection record, written by the rules while the checks named here covered it."""
+        CVEDetection.objects.filter(cve_entry=self.cve).delete()
+        strategy = detection.finalize(detection.rules_strategy(self.cve, list(template_ids)), self.cve.cvss_vector)
+        CVEDetection.objects.create(cve_entry=self.cve, source='rules', strategy=strategy, rules_at=timezone.now(), schema_version=detection.SCHEMA_VERSION)
+        self.assertIn('the nuclei template', json.dumps(strategy))
+        return CVEEntry.objects.select_related('detection').get(pk=self.cve.pk)
+
+    def test_the_stored_detection_record_does_not_offer_it(self):
+        ctx = Ctx(user=get_user_model().objects.create_superuser('reader', 'reader@example.com', 'x'), token=None)
+        match, cve = self.match(self.sub, cve=self.cve), self.record('cve-2099-7001')
+
+        def shown():
+            return [services.get_cve(ctx, cve.cve_id)['detection'], services.get_cve_detection(ctx, cve.cve_id),
+                    services.finding_detail(ctx, self.project.slug, 'match', match.pk)['cve']['detection'], {'strategy': agent_tasks.strategy_of(cve)}]
+        for found in shown():
+            self.assertNotRegex(json.dumps(found['strategy']), r'(?i)nuclei|validate now')
+            self.assertTrue(found['strategy']['remote_checks'])  # the version check stays
+        self.assertIn('cve-2099-7001', shown()[1]['note'])
+        with self.allowed():  # a release that carries the judgment: the record offers it again, nothing had to be rewritten
+            for found in shown():
+                self.assertIn('nuclei_template', [c['kind'] for c in found['strategy']['remote_checks']])
+                self.assertIn('Run Validate now: the nuclei template for this CVE checks it from outside.', found['strategy']['confirm_steps'])
+                self.assertNotIn('note', found)
+
+    def test_the_record_names_a_template_that_is_not_installed(self):
+        cve = self.record('CVE-2099-7001-gone')
+        found = services._detection(cve)
+        self.assertNotRegex(json.dumps(found['strategy']), r'(?i)nuclei|validate now')
+        self.assertIn('CVE-2099-7001-gone', found['note'])
+
+    def test_one_of_two_checks_still_runs(self):
+        cve = self.record('cve-2099-7001', 'CVE-2099-7001-gone')
+        with self.allowed():
+            found = services._detection(cve)
+        self.assertEqual([c['params']['template_id'] for c in found['strategy']['remote_checks'] if c['kind'] == 'nuclei_template'], ['cve-2099-7001'])
+        self.assertIn('Run Validate now: the nuclei template for this CVE checks it from outside.', found['strategy']['confirm_steps'])
+
     def test_no_model_is_asked_for_another_one(self):
         with mock.patch.object(templategen, 'generate_template') as asked, mock.patch.object(templategen, 'undecided_reason', return_value=''), \
                 mock.patch.object(templategen, 'banner_only_reason', return_value=''), mock.patch.object(templategen, 'not_remote_reason', return_value=''):
@@ -89,6 +128,39 @@ class WaitingCheckTests(DecisionBase):
         row = generated_templates.list_generated_templates(ctx, {})['results'][0]
         self.assertEqual((row['may_run'], row['waits_for']), (True, ''))
         self.assertEqual(templatevalidate.summary()['waiting'], 0)
+
+    def test_may_run_is_false_for_a_check_no_host_gets(self):
+        """``waits_for`` knows the holds and the rule. A file that is gone or edited, a fixture nobody reviewed and a text the gate refuses today stop a check too."""
+        ctx = Ctx(user=get_user_model().objects.create_superuser('reader', 'reader@example.com', 'x'), token=None)
+
+        def row():
+            return generated_templates.list_generated_templates(ctx, {})['results'][0]
+        self.check.delete()
+        check = self.approved(WAITING_TEXT.replace('?x=1', ''))
+        path = Path(check.path)
+        self.assertTrue(row()['may_run'])
+        path.write_text(check.yaml + '# edited\n', encoding='utf-8')
+        self.assertEqual((row()['status'], row()['may_run']), ('valid', False))
+        self.assertIn('unchanged', row()['waits_for'])
+        path.unlink()
+        self.assertFalse(row()['may_run'])
+        path.write_text(check.yaml, encoding='utf-8')
+        GeneratedTemplate.objects.filter(pk=check.pk).update(positive_fixture_source='')
+        self.assertFalse(row()['may_run'])
+
+    def test_a_reason_stored_by_1562_is_shown_in_todays_words(self):
+        ctx = Ctx(user=get_user_model().objects.create_superuser('reader', 'reader@example.com', 'x'), token=None)
+        old = 'template not validated: its path carries a query, so it waits until a person or a fixed reading has judged this exact text'
+        GeneratedTemplate.objects.filter(pk=self.check.pk).update(status='invalid', validation_reason=old, validated_at=timezone.now())
+        shown = [generated_templates.list_generated_templates(ctx, {})['results'][0]['validation_reason'], cve_explorer.coverage(self.cve, 1)['drafted']['reason'],
+                 str(templatevalidate.summary()['reasons']), templategen.repair_hint(old),
+                 upstream_templates.words(UpstreamTemplate(cve_id=self.cve.cve_id, path='http/cves/2099/CVE-2099-7001.yaml', verdict=UpstreamTemplate.PASSES,
+                                                           draft=GeneratedTemplate.objects.get(pk=self.check.pk)))]
+        for text in shown:
+            self.assertNotIn('a person or a fixed reading', text)
+        self.assertIn(MAINTAINERS, shown[0])
+        self.assertIn(MAINTAINERS, shown[1])
+        self.assertIn('known to be read', shown[3])
 
     def test_no_text_promises_a_judgment_the_server_has_no_way_to_give(self):
         for text in (request_rule.WAITS, *(row['why'] for row in outside_checks.bank().values())):

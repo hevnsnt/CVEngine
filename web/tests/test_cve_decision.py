@@ -112,7 +112,8 @@ class WhatIsKnownTests(DecisionBase):
         """Every spelling found in the public CVE List, and the shapes a feed can send by mistake. None may read as "no host runs it"."""
         self.host('runs.example.com', '1.18.0', '192.0.2.13')
         names = ('n/a', 'N/A', 'na', 'Unknown', '[UNKNOWN]', 'unspecified', '-', '*', '?', ' ', '', None, 'none', 'None available', 'null', 'TBD', 'Not a product', 'Not public', 'not applicable',
-                 'see "References" section', 'See references', 'multiple', 'Multiple products', 'various', 'product', 'placeholder', 'all versions')
+                 'see "References" section', 'See references', 'multiple', 'Multiple products', 'various', 'product', 'placeholder', 'all versions',
+                 'unknown unknown', 'N/A - not assigned yet', 'NaN', 'TBC', 'other products', 'Not yet known', 'unknow', 'No product name', 'n/a, n/a', 'none specified')
         shapes = [[{'vendor': 'n/a', 'product': name, 'ranges': []}] for name in names]
         shapes += [[{'vendor': 'x', 'package': 'N/A'}], [{'vendor': 'f5'}], [], {}, 'nginx', ['nginx', None], [[{'product': 'nginx'}]], 7]
         for n, affected in enumerate(shapes):
@@ -124,6 +125,20 @@ class WhatIsKnownTests(DecisionBase):
                     self.assertEqual(row.outcome, cd.NO_PRODUCT)
                     self.assertIn('names no product', row.summary)
                     self.assertNotIn('No current host', row.summary)
+
+    def test_a_description_is_no_product_and_a_name_without_a_search_word_was_not_searched(self):
+        described = ('Multiple Routers', 'Unspecified robots', 'Multiple MFPs (multifunction printers)', 'n/a (see description)', 'To be determined', 'version')
+        blind = ('qs', 'os', 'Service', 'AWS', 'WAF', '1С-Битрикс', '用友U8')
+        names = ('Other Half Player', 'None Shall Pass', 'NanoCMS', 'Product Designer', 'Multiple Page Generator Plugin', 'Various Tool', 'Widget (see advisory)', 'Citroën App')
+        n = 8600
+        for group, outcome, said in ((described, cd.NO_PRODUCT, 'names no product'), (blind, cd.NO_PRODUCT, 'too short or too general'), (names, cd.NOT_PRESENT, 'No current host runs')):
+            for name in group:
+                n += 1
+                with self.subTest(name=name):
+                    cve = self.new(n, affected=[{'vendor': 'n/a', 'product': name, 'ranges': []}], kev=True)
+                    found = cd._absent(cve)
+                    self.assertEqual(found['outcome'], outcome)
+                    self.assertIn(said, found['summary'])
 
     def test_a_name_beside_a_placeholder_is_a_name(self):
         none = {'vendor': 'n/a', 'product': 'n/a'}
@@ -341,7 +356,24 @@ class ReadTests(DecisionBase):
                 text = self.row(cve).steps[1]['text']
                 self.assertIn('1 host could not be read', text)
                 self.assertNotIn('none states it', text)
-                self.assertFalse(kev_freshness.read_today(self.project.pk, 'hidden.example.com'))  # a held match may ask for a reading at once
+                self.assertFalse(kev_freshness.read_today(self.project.pk, 'hidden.example.com'))  # it was not read, and the road of the decisions may ask it again
+                self.assertEqual(kev_freshness.not_read_today([self.hidden_pk()]), [])  # the road of the held matches asks it once a day
+
+    def hidden_pk(self):
+        return Subdomain.objects.get(name='hidden.example.com').pk
+
+    def test_held_matches_ask_a_half_read_host_once_a_day(self):
+        """Eight known exploited CVEs held on one host whose port stays silent: each may ask, and only the first read is made."""
+        asked = []
+
+        def one(_project, _domain, _sub, entry):
+            asked.append(entry['probe'])
+            entry['silent'] = entry['probe'] == 'version-port'
+            return []
+        self.probes(one, ('front-page', 'version-port'))
+        for _cve in range(8):
+            tasks.reread_stale_fingerprints([self.hidden_pk()])
+        self.assertEqual(asked, ['front-page', 'version-port'])
 
     def test_half_a_read_that_is_whole_the_second_time_is_a_read(self):
         cve = self.new(8142)
@@ -635,3 +667,89 @@ class ShownTests(DecisionBase):
         from cveFeed.models import CVEMatch
         match = CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(cve_entry=self.cve)
         self.assertEqual(services._cve_decision(match)['outcome'], cd.AFFECTED)
+
+
+class AHostShowsItLaterTests(DecisionBase):
+    """"No current host runs a product this CVE names. A host that shows one later reopens it": within one run of the decisions, not once a day or never."""
+
+    WIDGET = [{'vendor': 'acme', 'product': 'Widget Server', 'ranges': [{'introduced': '0', 'fixed': '3.0'}]}]
+
+    def setUp(self):
+        super().setUp()
+        from django.core.cache import cache
+        cache.clear()
+        self.old = timezone.now() - timedelta(days=40)  # past RECHECK_FOR: the clock looks at it no more
+        self.nginx, self.kev, self.widget = self.new(9101), self.new(9102, kev=True), self.new(9103, affected=self.WIDGET)
+        cd.arrived([self.nginx.pk, self.kev.pk, self.widget.pk])
+        CVEDecision.objects.update(arrived_at=self.old)
+        self.run_once()
+        self.assertEqual(set(CVEDecision.objects.values_list('outcome', flat=True)), {cd.NOT_PRESENT})
+        self.assertIsNone(self.row(self.nginx).recheck_at)
+        self.before = {r.pk: (r.checked_at, r.recheck_at) for r in CVEDecision.objects.all()}
+
+    def correlate(self, subs, scan=None):
+        from cveFeed import correlation
+        by_id, index = correlation.cve_pool()
+        return correlation.correlate_subdomains(subs, index, by_id, min_confidence=0.4, scan_history=scan)
+
+    def assertReopened(self, later):
+        for cve in (self.nginx, self.kev):
+            row = self.row(cve)
+            self.assertEqual((row.outcome, row.reopened, row.history[-1]['reason']), (cd.AFFECTED, 1, 'a host now runs the product'), cve.cve_id)
+            self.assertEqual(row.checked_at, later)
+        for row in [self.row(self.widget), *CVEDecision.objects.filter(project=self.other)]:
+            self.assertEqual((row.outcome, (row.checked_at, row.recheck_at)), (cd.NOT_PRESENT, self.before[row.pk]))
+
+    def test_a_host_that_is_read_and_matched_reopens_the_decision_in_the_next_run(self):
+        later = timezone.now() + timedelta(minutes=5)
+        self.correlate([self.host('new.example.com', '1.18.0', '192.0.2.30')])
+        self.run_once(now=later)
+        self.assertReopened(later)
+
+    def test_a_scan_reopens_it_when_it_ends(self):
+        from startScan.models import ScanHistory
+        ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2, stop_scan_date=self.old)
+        running = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, scan_status=1, start_scan_date=timezone.now())
+        sub = self.host('new.example.com', '1.18.0', '192.0.2.31')
+        Subdomain.objects.filter(pk=sub.pk).update(scan_history=running)
+        self.correlate([Subdomain.objects.get(pk=sub.pk)], running)
+        self.run_once(now=timezone.now() + timedelta(minutes=5))
+        self.assertEqual(self.row(self.nginx).outcome, cd.NOT_PRESENT)  # the scan runs: its hosts are not the inventory yet
+        ScanHistory.objects.filter(pk=running.pk).update(scan_status=2, stop_scan_date=timezone.now())
+        later = timezone.now() + timedelta(minutes=10)
+        self.run_once(now=later)
+        self.assertReopened(later)
+        with mock.patch.object(cd, 'shown') as again:
+            self.run_once(now=later + timedelta(minutes=5))
+        again.assert_not_called()  # one look at each scan
+
+    def test_ten_thousand_decisions_cost_what_ten_do(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        from cveFeed import correlation
+
+        def fill(start, count):
+            made = CVEEntry.objects.bulk_create([CVEEntry(cve_id=f'CVE-2098-{100000 + n}', affected=[{'vendor': 'acme', 'product': f'Gadget {n} Controller', 'ranges': []}], published_at=self.old)
+                                                 for n in range(start, start + count)], batch_size=1000)
+            CVEDecision.objects.bulk_create([CVEDecision(cve_entry=c, project=self.project, outcome=cd.NOT_PRESENT, arrived_at=self.old, decided_at=self.old, checked_at=timezone.now())
+                                             for c in made], batch_size=1000)
+
+        def cost():
+            correlation._INDEX_CACHE.update(key=None, value=None)
+            by_id, index = correlation.cve_pool()
+            names = {self.domain.pk: {'nginx', 'OpenSSH', 'Gadget 5 Controller'}}
+            with CaptureQueriesContext(connection, ) as seen:
+                due = cd.shown(names, index, by_id)
+            return due, len(seen)
+        fill(0, 10)
+        few = cost()
+        CVEDecision.objects.filter(pk__in=self.before).update(recheck_at=None)
+        fill(10, 9990)
+        many = cost()
+        self.assertEqual((few, many), ((3, 3), (3, 3)))  # the two nginx CVEs and the one gadget, in three statements
+        self.assertEqual(CVEDecision.objects.filter(recheck_at__isnull=False).count(), 3)
+
+    def test_known_exploited_ones_are_worked_out_first(self):
+        self.correlate([self.host('new.example.com', '1.18.0', '192.0.2.32')])
+        self.assertEqual([r.cve_entry_id for r in cd.due(timezone.now() + timedelta(minutes=1))][:2], [self.kev.pk, self.nginx.pk])

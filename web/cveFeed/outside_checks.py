@@ -123,7 +123,8 @@ def entry(cve_id, product=''):
 
 
 def for_match(match):
-    return entry(match.cve_entry.cve_id, match.matched_product or '-')
+    from cveFeed.proof import product_of
+    return entry(match.cve_entry.cve_id, product_of(match) if match.matched_product else '-')
 
 
 def _numbers(version):
