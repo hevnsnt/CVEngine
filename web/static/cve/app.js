@@ -70,7 +70,7 @@ const projectOf = (row) => (ALL ? (row && row.project) || null : slug);
 const baseOf = (project) => `/api/v1/projects/${encodeURIComponent(project)}`;
 const scanHref = (project, id) => `/cve/${encodeURIComponent(project)}/scans/${id}/`;
 // a finished run that looked at no host (cveFeed.nothing_due): its note says why, and it never reads as an ordinary finished scan
-const idleWord = (run) => (run.nothing_due ? "nothing was due" : "waits for a scanner");
+const idleWord = (run) => (run.nothing_due ? "nothing was due" : "nothing was scanned");
 const SCAN_STATUS = {
   "-1": "queued",
   0: "failed",
