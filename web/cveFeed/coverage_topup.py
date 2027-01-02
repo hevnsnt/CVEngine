@@ -541,9 +541,13 @@ def backlog_exists(now=None):
     now = now or timezone.now()
     if pause_requested(fail_closed=True):
         return False
-    blocked, stages = bounty_blocked_projects(), asked_stages()
+    blocked, stages = bounty_blocked_projects(), HOST_STAGES
     for project in Project.objects.exclude(pk__in=blocked).order_by('pk')[:GATE_PROJECT_LIMIT]:
         _, due_ids = host_coverage_due(project, now, limit=1, need_count=False, stages=stages)
+        if due_ids and stages is HOST_STAGES:  # only now it matters what the scanners can do: on a healthy server that is never asked
+            stages = asked_stages()
+            if stages != HOST_STAGES:
+                _, due_ids = host_coverage_due(project, now, limit=1, need_count=False, stages=stages)
         if due_ids:
             return True
     return False
