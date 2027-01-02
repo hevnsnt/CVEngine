@@ -117,10 +117,10 @@ def sweep_turn(label, now=None):
         return False
 
 
-def host_coverage_due(project, at, limit=1, need_count=True, stages=None):
-    """Count every distinct current-inventory name missing a successful core stage; return up to ``limit`` due stored host
+def host_coverage_due(project, at, limit=1, need_count=True, stages=HOST_STAGES):
+    """Count every distinct current-inventory name missing a successful one of ``stages``; return up to ``limit`` due stored host
     ids, ordered by id so every caller (the top-up below, the deep-scan gate, the Sentinel feed) walks the same deterministic
-    queue.
+    queue. A sweep passes ``asked_stages()``, which it reads once for all its projects.
 
     A recent attempt or active scan is deferred, not falsely counted as covered. This query
     evaluates the full project population in the database, including scanless CT hosts.
@@ -143,7 +143,7 @@ def host_coverage_due(project, at, limit=1, need_count=True, stages=None):
 
     completed = Subdomain.objects.filter(target_domain__project=project, name=OuterRef('name'),
                                          scan_history__scan_status=2)
-    for index, stage in enumerate(asked_stages() if stages is None else stages):  # a caller that goes over many projects asks once
+    for index, stage in enumerate(stages):
         check = ScanActivity.objects.filter(scan_of_id=OuterRef('scan_history_id'), name=stage, status=2).exclude(unfinished_q())  # one no scanner did covers nothing
         key = f'stage_{index}'
         completed = completed.annotate(**{key: Exists(check)}).filter(**{key: True})
@@ -574,10 +574,10 @@ def backlog_summary(now=None, limit=GATE_PROJECT_LIMIT):
     from dashboard.models import Project
 
     now = now or timezone.now()
-    blocked = bounty_blocked_projects()
+    blocked, stages = bounty_blocked_projects(), asked_stages()
     hosts, projects_with_backlog = 0, 0
     for project in Project.objects.exclude(pk__in=blocked).order_by('pk')[:limit]:
-        count, _ = host_coverage_due(project, now, limit=1)
+        count, _ = host_coverage_due(project, now, limit=1, stages=stages)
         if count:
             hosts += count
             projects_with_backlog += 1

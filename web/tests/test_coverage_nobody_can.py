@@ -31,7 +31,8 @@ class NobodyCanTests(BacklogExistsTests):
         for state in (OFF, NEVER):
             with self.subTest(state=state), mock.patch('agentapi.scanner_state.state', return_value=state):
                 self.assertFalse(coverage_topup.backlog_exists(now=self.now))
-                self.assertEqual(coverage_topup.host_coverage_due(self.project, self.now), (0, []))
+                self.assertEqual(coverage_topup.backlog_summary(self.now), (0, 0))
+                self.assertEqual(coverage_topup.host_coverage_due(self.project, self.now, stages=coverage_topup.asked_stages()), (0, []))
                 self.assertFalse(scanner_wait.held_back())
                 result = {}
                 text = scanner_wait.settle_run({'nuclei_targeted_scan': {'title': 'Targeted nuclei', 'missed': self.settled(result)}}, result)
