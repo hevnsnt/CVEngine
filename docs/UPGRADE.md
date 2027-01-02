@@ -14,9 +14,9 @@ Press the Update button: **Settings, Updates**, **Check now**, then **Approve** 
 
 **What changes for you after the update.**
 
-- **A scan stage waits up to two minutes for a scanner** that has a free slot, instead of 8 seconds. A scan can take longer when your scanners are busy, and fewer of its stages are given up. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays in force ([settings](CONFIGURATION.md)). On a hosted server the 30 seconds of the hosted setup count as the default, so it waits two minutes too.
+- **A scan stage waits up to two minutes for a scanner** that has a free slot, instead of 8 seconds. A stage is no longer lost because a scanner with room did not ask for a minute. A scan can take longer when your scanners are busy. A value you saved as `CVENGINE_SENTINEL_CLAIM_TIMEOUT` stays in force ([settings](CONFIGURATION.md)). On a hosted server the 30 seconds of the hosted setup count as the default, so it waits two minutes too.
 - **CVE matches can come back as open.** A match that was listed as resolved only because the technology pass did not run is open again after the next scan of its host, and the score of the host follows. Nobody has to do anything.
-- **The update does not add scanner capacity.** When your scanners have more work than they can do, some stages are still given up and stay due.
+- **The update does not add scanner capacity.** When your scanners have more work than they can do, about as many stages are given up as before, and they stay due.
 
 ## Upgrading from 1.5.6.2 to 1.5.6.3
 

@@ -73,7 +73,7 @@ cvENGINE is a self-hosted external attack surface and vulnerability assessment p
 
 ### New in 1.5.6.4
 
-- **Scan work waits longer for a scanner, and a finding stays open when nobody looked.** Fewer scan stages are given up while a scanner is busy, and an open CVE match is no longer listed as resolved because the technology pass did not run ([upgrade notes](docs/UPGRADE.md#upgrading-from-1563-to-1564)).
+- **Scan work waits longer for a scanner, and a finding stays open when nobody looked.** A scanner that does not ask for work for a minute no longer costs a scan that stage, and an open CVE match is no longer listed as resolved because the technology pass did not run ([upgrade notes](docs/UPGRADE.md#upgrading-from-1563-to-1564)).
 
 ### New in 1.5.6.3
 
