@@ -22,10 +22,11 @@ not known, and never "no host runs it". That holds for a host that changed an ad
 a port or a check of it has answered.
 """
 import logging
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Q
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,10 @@ FRESH = timedelta(days=21)  # how long a version counts that nobody read again: 
 ROUNDS = 6  # how many rounds of the weekly deep pass a product without a version outlives unseen (``known_for``): a pass that waits, fails or is cut off is tried again
 LATE = timedelta(hours=26)  # how far back ``sweep`` looks for finished tasks: a result no stage came back for is filed within a day (``once_a_day.file_left``)
 CHUNK = 200                 # hosts one round reads at once, and how many of the whole inventory ``sweep`` looks at each time
+AROUND = timedelta(minutes=30)  # a result that came this long before a newer scan ended may have missed the look at its end
+LATE_HOSTS = 1000  # hosts with a late result that one ``sweep`` looks at, and the seconds after which it starts no further part of them
+SWEEP_SECONDS = 30
+LATE_KEY, FILED_KEY = 'cvengine:late-facts:late', 'cvengine:late-facts:filed:'
 ROUND_KEY = 'cvengine:late-facts:round'
 RUNNING = (-1, 1)
 STILL_RUNS = 'still_runs'   # the missing fact of a host whose match was left behind
@@ -354,27 +359,84 @@ def for_scan(scan, match=False):
     return count
 
 
-def sweep(now=None, bad=None):
-    """The five-minute look (``cve_decision.run``): the hosts of which a task that finished lately stored its result on a row that is not the current one, and the
-    next ``CHUNK`` hosts of the whole inventory in turn, for what was left behind before. Returns how many hosts got a product, a finding or a match by it. A scan
-    that still runs brings its own along when it ends."""
+def filed(scan_id, at=None):
+    """A result of this scan was filed now, which may be long after its task had finished: ``sweep`` looks at its hosts once more. Never raises."""
     from django.core.cache import cache
+    from django.db import transaction
+
+    def note():
+        try:
+            cache.set(f'{FILED_KEY}{scan_id}', at or timezone.now(), int(LATE.total_seconds()))
+        except Exception:  # noqa: BLE001 - no cache: the turn through the inventory finds it
+            logger.exception('could not note the late result of scan %s', scan_id)
+    transaction.on_commit(note)  # not before the result can be read
+
+
+def _late_scans(now):
+    """``{scan id: when its last result came}`` for the scans of the last ``LATE`` whose result came after a newer scan of the same target had ended, or just before. A
+    newer scan that ends later brings it along itself (``for_scan``), so an ordinary day has none. Three statements and one look at the cache."""
+    from django.core.cache import cache
+    from django.db.models import Max
 
     from agentapi.models import SentinelTask
+    from startScan.models import ScanHistory
+    tasks = SentinelTask._base_manager.filter(status='done', scan__isnull=False).order_by()
+    came = dict(tasks.filter(finished_at__gt=now - LATE).values_list('scan_id').annotate(at=Max('finished_at')))
+    asked = set(came) | set(tasks.filter(finished_at__gt=now - 2 * LATE, finished_at__lte=now - LATE).values_list('scan_id', flat=True).distinct())
+    for key, at in cache.get_many([f'{FILED_KEY}{scan}' for scan in asked]).items():
+        scan = int(key.removeprefix(FILED_KEY))
+        came[scan] = max(at, came.get(scan, at))
+    if not came:
+        return {}
+    domains = dict(ScanHistory.objects.filter(pk__in=came).exclude(scan_status__in=RUNNING).values_list('pk', 'domain_id'))
+    ended = {}
+    for pk, domain, stop in ScanHistory.objects.filter(domain_id__in=set(domains.values()), pk__gt=min(came), stop_scan_date__isnull=False).exclude(scan_status__in=RUNNING).values_list('pk', 'domain_id', 'stop_scan_date'):
+        ended.setdefault(domain, []).append((pk, stop))
+    return {scan: came[scan] for scan, domain in domains.items() if any(pk > scan and stop < came[scan] + AROUND for pk, stop in ended.get(domain, ()))}
+
+
+def _walk(rows, now, until, bad):
+    """The hosts of the scans with a late result, ``CHUNK`` of one scan after another, until ``LATE_HOSTS`` were looked at or the time is up. Where each scan stands is
+    kept in the cache, so the next run goes on there, a small scan does not wait for a large one, and a scan is not looked at again before something new came."""
+    from django.core.cache import cache
+
+    from startScan.models import Subdomain
+    late, was = _late_scans(now), cache.get(LATE_KEY) or {}  # {scan: (when its last result came, the last row looked at, or None when it is done)}
+    state = {scan: was[scan] for scan in was if scan in late and was[scan][0] == late[scan]}
+    state.update({scan: (at, 0) for scan, at in late.items() if scan not in state})
+    todo, moved, seen = [scan for scan, (_at, last) in state.items() if last is not None], 0, 0
+    while todo and seen < LATE_HOSTS and time.monotonic() < until:
+        scan = todo.pop(0)
+        at, last = state.pop(scan)  # written back at the end: the next run begins with the scans this one did not come to
+        older = list(Subdomain.objects.filter(scan_history_id=scan, pk__gt=last).order_by('pk').values_list('pk', 'target_domain_id', 'name')[:CHUNK])
+        keys = {(target, name) for _pk, target, name in older}
+        subs = _read(rows.filter(scan_history_id__gt=scan, target_domain_id__in={t for t, _n in keys}, name__in={n for _t, n in keys})) if older else []
+        subs = [sub for sub in subs if (sub.target_domain_id, sub.name) in keys]
+        seen += len(older)
+        if subs:
+            moved += _settle(subs, now, [scan], bad)
+        state[scan] = (at, older[-1][0] if len(older) == CHUNK else None)
+        if len(older) == CHUNK:
+            todo.append(scan)
+    cache.set(LATE_KEY, state, int(2 * LATE.total_seconds()))
+    return moved
+
+
+def sweep(now=None, bad=None):
+    """The five-minute look (``cve_decision.run``): the hosts of which a task that finished lately stored its result on a row that is not the current one (``_walk``), and
+    the next ``CHUNK`` hosts of the whole inventory in turn, for what was left behind before. Never more than ``LATE_HOSTS`` and ``CHUNK`` hosts, and no new part after
+    ``SWEEP_SECONDS``. Returns how many hosts got a product, a finding or a match by it, and adds the hosts that failed to ``bad``. A scan that still runs brings its
+    own along when it ends."""
+    from django.core.cache import cache
+
     from cveFeed import host_resolver
     from dashboard.models import Project
-    from startScan.models import Subdomain
     from targetApp.models import in_target_scope_q
-    now, moved, bad = now or timezone.now(), 0, [] if bad is None else bad
+    now, bad, until = now or timezone.now(), [] if bad is None else bad, time.monotonic() + SWEEP_SECONDS
     rows = host_resolver.current_rows(Project.objects.values_list('id', flat=True)).filter(in_target_scope_q(), scan_history__isnull=False).exclude(scan_history__scan_status__in=RUNNING)
-    scans = dict(SentinelTask._base_manager.filter(finished_at__gt=now - LATE, status='done', scan__isnull=False).order_by().values_list('scan_id', 'scan__domain_id').distinct())
-    if scans:
-        older = Subdomain.objects.filter(target_domain_id=OuterRef('target_domain_id'), name=OuterRef('name'), scan_history_id__in=list(scans), scan_history_id__lt=OuterRef('scan_history_id'))
-        for subs in _chunks(rows.filter(Exists(older), target_domain_id__in=set(scans.values()))):
-            moved += _settle(subs, now, scans, bad)
     subs = list(_read(rows).filter(pk__gt=cache.get(ROUND_KEY) or 0)[:CHUNK])
     cache.set(ROUND_KEY, subs[-1].pk if len(subs) == CHUNK else 0, None)
-    return moved + (_settle(subs, now, (), bad) if subs else 0)
+    return _walk(rows, now, until, bad) + (_settle(subs, now, (), bad) if subs else 0)
 
 
 def _settle(subs, now, scans, bad):

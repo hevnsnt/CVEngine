@@ -509,3 +509,55 @@ class OneBadHostTests(CarryBase):
         with mock.patch('cveFeed.correlation.correlate_subdomains', side_effect=breaks):
             self.assertEqual(self.left_out(cd.run, subs)['failed'], 1)
         self.assertEqual([self.open_on(s) for s in subs], [1, 1, 1, 0, 1, 1])
+
+
+class TheSweepIsBoundedTests(CarryBase):
+    """M6: hosts with a late result are looked at once for each result, and no more than so many in one run."""
+
+    def late_scan(self, hosts=5, name='h', days=2):
+        """An older scan of many hosts, a newer one that ended, and a result of the older one that came after it."""
+        now, scans = timezone.now(), []
+        for n in (days, days - 1):
+            scans.append(ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=self.ago(n), stop_scan_date=self.ago(n) + timedelta(minutes=5), scan_status=2, tasks=['host_pipeline']))
+            Subdomain.objects.bulk_create([Subdomain(name=f'{name}{i}.example.com', target_domain=self.domain, scan_history=scans[-1], discovered_date=self.now) for i in range(hosts)])
+        self.task(scans[0], now)
+        return scans
+
+    def task(self, scan, at):
+        return SentinelTask.objects.create(project=self.project, kind='nuclei_deep', status='done', scan=scan, finished_at=at)
+
+    def looked(self, now=None):
+        """The names of the hosts with a late result that one run looks at."""
+        names = []
+        with mock.patch.object(late_facts, '_settle', side_effect=lambda subs, now, scans, bad: names.extend(s.name for s in subs if scans) or 0):
+            late_facts.sweep(now)
+        return names
+
+    def test_so_many_in_one_run_and_each_once(self):
+        first, _second = self.late_scan()
+        with mock.patch.multiple(late_facts, CHUNK=2, LATE_HOSTS=4):
+            self.assertEqual([len(self.looked()) for _ in range(4)], [4, 1, 0, 0])
+        self.task(first, timezone.now())  # another result of it
+        self.assertEqual(len(self.looked()), 5)
+        with self.captureOnCommitCallbacks(execute=True):
+            late_facts.filed(first.pk)  # one that had waited on its task
+        self.assertEqual([len(self.looked()) for _ in range(2)], [5, 0])
+
+    def test_a_small_scan_does_not_wait_for_a_large_one(self):
+        self.late_scan(12)
+        self.late_scan(1, 'small', 1)
+        with mock.patch.multiple(late_facts, CHUNK=2, LATE_HOSTS=4):
+            runs = [self.looked() for _ in range(3)]
+        self.assertIn('small0.example.com', runs[0] + runs[1])
+
+    def test_the_time_is_up(self):
+        self.late_scan()
+        with mock.patch.multiple(late_facts, CHUNK=2, SWEEP_SECONDS=0):
+            self.assertEqual(self.looked(), [])
+        self.assertEqual(len(self.looked()), 5)
+
+    def test_an_ordinary_day_has_none(self):
+        """The result came while the newer scan had long not ended: that scan brought it along itself."""
+        first, _second = self.late_scan()
+        SentinelTask.objects.update(finished_at=self.ago(1) - timedelta(hours=1))
+        self.assertEqual(self.looked(self.ago(1) + timedelta(hours=2)), [])

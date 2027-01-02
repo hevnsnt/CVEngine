@@ -102,6 +102,9 @@ def adopt(task, result, agent=None):
     except Exception:  # noqa: BLE001 - one result that cannot be filed must not turn a Sentinel's report into an error
         logger.exception('adopting a %s result of task %s failed', task.kind, task.pk)
         return {'adopted': False, 'error': 'the result could not be filed'}
+    if task.scan_id:
+        from cveFeed import late_facts
+        late_facts.filed(task.scan_id)  # the scan may be over, and a newer one may hold the current rows
     return {'adopted': True, **filed}
 
 
