@@ -76,7 +76,7 @@ def link(links, source, now=None):
             row.source, row.cpe = source, cpe  # a stated CPE wins; a derived one only fills a link without one or replaces a derived one
         elif not row.source:
             row.source = source  # stored before the column existed: the reading that confirms it now
-        row.observed_at = now
+        row.observed_at = max(row.observed_at or now, now)  # a result filed late is as old as its reading
         changed.append(row)
     if new:
         SubdomainTechnology.objects.bulk_create(new, ignore_conflicts=True)

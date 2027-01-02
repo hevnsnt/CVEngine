@@ -1149,6 +1149,7 @@ def apply_observations(sub, file=True):
                          'scan_history_id': sub.scan_history_id, 'distro_status': 'no_data', 'distro_fixed_version': '',
                          'evidence': {'source': 'openvas', 'oid': ev['oid'], 'nvt': ev['name'], 'port': ev['port'], 'qod': ev['qod'], 'qod_type': ev['qod_type'],
                                       'severity': ev['severity'], 'result': ev['result'][:RESULT_EVIDENCE], 'tested_at': obs.observed_at.isoformat(),
+                                      **({'ip': address} if address else {}),  # the address it tested: a later reading of another one says nothing about the result
                                       **({'generic_check': True} if generic else {}), **({'reference_check': True} if reference else {}),
                                       **{k: v for k, v in seen.items() if v}}})
     correlation.save_matches(rows)

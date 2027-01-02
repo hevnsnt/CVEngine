@@ -328,7 +328,9 @@ def _run(scan_id, dispatch=None, nuclei_stream=None, provider=False, wp_runner=N
                    lambda: nuclei_scan.run_light_nuclei(scan.id, stream=stream('nuclei_light')), fallback={'targets': 0, 'techs': {}})
             _stage(scan, 'WordPress scan of WordPress sites (internal Sentinel)', 'internal_wpscan',
                    lambda: wpscan_scan.run_wpscan(scan.id, runner=wp_runner, internal=True), fallback={'sites': 0})
+            from cveFeed import late_facts
             from cveFeed.tasks import correlate_cves
+            late_facts.for_scan(scan)  # as in an outside scan (``discovery``)
             _stage(scan, 'CVE correlation', 'cve_correlation', lambda: correlate_cves(scan_history_id=scan.id),
                    fallback={'subdomains': 0, 'matches': 0})
             _stage(scan, 'Nuclei targeted pass (internal Sentinel)', 'nuclei_targeted_scan',

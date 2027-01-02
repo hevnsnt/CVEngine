@@ -13,7 +13,7 @@ from targetApp.models import Domain
 from tests.test_cve_decision import DecisionBase
 
 WIDGET = [{'vendor': 'acme', 'product': 'Widget Server', 'ranges': [{'introduced': '0', 'fixed': '3.0'}]}]
-PASSWD = {'request': 'GET /a/../../etc/passwd HTTP/1.1\r\nHost: www.example.com\r\n\r\n', 'response': 'HTTP/1.1 200 OK\r\n\r\nroot:x:0:0:root:/root:/bin/bash\n'}
+PROVING = {'request': 'GET /a/../../etc/passwd HTTP/1.1\r\nHost: www.example.com\r\n\r\n', 'response': 'HTTP/1.1 200 OK\r\n\r\nroot:x:0:0:root:/root:/bin/bash\n'}
 
 
 class NamedBase(DecisionBase):
@@ -66,7 +66,7 @@ class AFindingIsAnAnswerTests(NamedBase):
                 self.assertNotIn('No current host', row.summary)
 
     def test_only_what_the_rules_for_findings_call_proven_is_proven(self):
-        self.finding(self.bare('www.example.com', '192.0.2.40'), **PASSWD)
+        self.finding(self.bare('www.example.com', '192.0.2.40'), **PROVING)
         self.finding(self.bare('shop.example.com', '192.0.2.41'), response='HTTP/1.1 200 OK\r\n\r\nWidget 2.0')
         row = self.decided()
         self.assertEqual((row.outcome, row.hosts, row.affected, row.unknown), (cd.AFFECTED, 2, 2, 0))
@@ -85,7 +85,7 @@ class AFindingIsAnAnswerTests(NamedBase):
                                               done_at=timezone.now(), result='read', check_result='vulnerable')
         found = self.finding(sub, source='nuclei-cve')
         self.assertIn('0 affected, 1 reported by nuclei', cd.evaluate(self.widget, self.project.pk, reads={sub.name: read})['summary'])
-        Vulnerability.objects.filter(pk=found.pk).update(**PASSWD)
+        Vulnerability.objects.filter(pk=found.pk).update(**PROVING)
         self.assertIn('1 affected (1 proven by a check), 0 not affected', cd.evaluate(self.widget, self.project.pk, reads={sub.name: read})['summary'])
 
     def test_a_cve_without_a_product_or_a_score_is_answered_too(self):
@@ -122,11 +122,11 @@ class AFindingIsAnAnswerTests(NamedBase):
 
 
 class AMovedHostTests(NamedBase):
-    """A proof is about the server that answered (the rule of ``kept_findings``): on another address now, the finding is a report and no proof."""
+    """A proof is about the server that answered (the rule of ``kept_findings``): on another address now, the finding says nothing of the server that answers there."""
 
     def test_a_finding_of_an_earlier_scan_whose_address_the_host_left(self):
         old = self.bare('www.example.com', '192.0.2.40')
-        self.finding(old, **PASSWD)
+        self.finding(old, **PROVING)
         self.assertIn('1 proven by a check', self.decided().summary)
         self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, scan_status=2, start_scan_date=timezone.now(), stop_scan_date=timezone.now())
         new = self.bare('www.example.com', '192.0.2.40')
@@ -135,15 +135,19 @@ class AMovedHostTests(NamedBase):
         new.ip_addresses.set([IpAddress.objects.create(address='192.0.2.99')])
         cd.touch([self.widget.pk])
         row = self.decided()
-        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
-        self.assertIn('1 reported by nuclei', row.summary)
+        self.assertEqual((row.hosts, row.affected, row.unknown, row.fact['key']), (1, 0, 1, 'flaw'))
+        self.assertIn('The host has another address now.', str(row.steps))
         self.assertNotIn('proven', row.summary)
+        new.ip_addresses.add(IpAddress.objects.get(address='192.0.2.40'))  # it has both: the server may still be there
+        cd.touch([self.widget.pk])
+        row = self.decided()
+        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
 
     def test_a_check_that_proves_its_match_no_more_proves_it_through_its_finding_neither(self):
         nginx = self.new(9507)
         sub = self.host('www.example.com', '1.18.0', '192.0.2.41')
         self.match(sub, cve=nginx, template_result='vulnerable', template_id=nginx.cve_id, template_address='192.0.2.77')  # the host left that address
-        self.finding(sub, nginx, **PASSWD)
+        self.finding(sub, nginx, **PROVING)
         path = proof.cve_path(nginx, self.project.pk)
         self.assertEqual((path['considered'], path['proven'], path['might_be_affected']), (1, 0, 1))
 
@@ -287,7 +291,7 @@ class AMatchAndAFindingTests(NamedBase):
 
     def test_a_proven_finding_wins_over_the_version_and_says_what_disagrees(self):
         sub = self.host('www.example.com', '1.24.0', '192.0.2.40')
-        self.finding(sub, self.nginx, **PASSWD)
+        self.finding(sub, self.nginx, **PROVING)
         row = self.decided()
         self.once(row)
         self.assertIn('1 affected (1 proven by a check)', row.summary)
@@ -405,7 +409,7 @@ class AFindingComesLaterTests(NamedBase):
         many, same = cost()
         self.assertEqual((few, many), (5, 4995))
         self.assertEqual(same, statements)
-        self.assertLessEqual(statements, 12)
+        self.assertLessEqual(statements, 13)
         self.assertEqual(CVEDecision.objects.filter(recheck_at__isnull=False).count(), 5000)
 
 

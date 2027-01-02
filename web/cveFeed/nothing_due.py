@@ -15,14 +15,17 @@ logger = logging.getLogger(__name__)
 
 PREFIX = 'Nothing was due: '
 WAITS = 'Nothing was scanned: what is due waits for a scanner. '  # the other run that looks at no host: no stage found a scanner for what was due
-_WAITED = re.compile(r'\bscanner\b|\bstopped\b|\bwait|\bnot scanned\b|\bpaused\b', re.I)  # why a stage did not run although something was due
+PAUSED = 'Nothing was scanned: scanning is paused. '
+FAILED = 'Nothing was scanned: no scanner finished its work. '
+_LEADS = (PREFIX, WAITS, PAUSED, FAILED)
+_WAITED = re.compile(r'\bscanner\b|\bstopped\b|\bwait|\bnot scanned\b', re.I)  # why a stage did not run although something was due
 _WORK = ('queued', 'tls_hosts')  # counts of work a stage starts that is no Sentinel task of the scan: pages to photograph, TLS reads
 
 
 def note_of(scan):
     """What to tell a person about a finished run that looked at no host, or ''."""
     text = scan.error_message or ''
-    return text if scan.scan_status == 2 and text.startswith((PREFIX, WAITS)) else ''
+    return text if scan.scan_status == 2 and text.startswith(_LEADS) else ''
 
 
 def is_idle(scan):
@@ -77,21 +80,23 @@ def sentence(hosts, scanned):
 
 
 def of(scan, results):
-    """``PREFIX`` or ``WAITS`` for a run that looked at no host, '' for any other. No stage sent a scanner to the hosts (the DNS lookup every run starts with looks
+    """``PREFIX``, ``WAITS``, ``PAUSED`` or ``FAILED`` for a run that looked at no host, '' for any other. No stage sent a scanner to the hosts (the DNS lookup every run starts with looks
     at no host) or queued a page to photograph, none failed, and no address was left out by the do-not-scan list. It is ``WAITS`` when a stage had something due
-    and found no scanner for it. ``results``: what the stages returned."""
+    and found no scanner for it, ``PAUSED`` when scanning was paused, and ``FAILED`` when every task a scanner got ended without a result. ``results``: what the stages returned."""
     from agentapi.models import SentinelTask
     from cveFeed.models import AgentActivity
-    waits = False
+    waits = paused = False
     for result in results:
         if not isinstance(result, dict):
             continue
         if result.get('error') or any(result.get(key) for key in _WORK):
             return ''
         skipped = result.get('skipped')
+        paused |= isinstance(skipped, str) and 'paused' in skipped.lower()
         waits |= bool(result.get('waiting') or (isinstance(skipped, str) and _WAITED.search(skipped)))
-    if SentinelTask.objects.filter(scan=scan).exclude(kind='dns_resolve').exists():
+    sent = set(SentinelTask.objects.filter(scan=scan).exclude(kind='dns_resolve').values_list('status', flat=True))
+    if sent - {'failed', 'expired'}:
         return ''
     if AgentActivity.objects.filter(created_at__gte=scan.start_scan_date, detail__scan_id=scan.pk, detail__address_excluded=True).exists():
         return ''
-    return WAITS if waits else PREFIX
+    return FAILED if sent else PAUSED if paused else WAITS if waits else PREFIX

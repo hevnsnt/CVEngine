@@ -706,6 +706,15 @@ MAX_AFFECTED_ITEMS = 500
 MAX_RANGES_PER_ITEM = 100
 
 
+_NAME_KEYS, _LIST_KEYS = ("vendor", "product", "package"), ("cpes", "platforms", "modules")
+
+
+def _sound_names(item):
+    """Whether the names of one affected entry are text, and its lists of names are lists of text."""
+    return (all(isinstance(item.get(k), (str, type(None))) for k in _NAME_KEYS)
+            and all(item.get(k) is None or (isinstance(item[k], list) and all(isinstance(v, str) for v in item[k])) for k in _LIST_KEYS))
+
+
 def clean_affected(value):
     """The dict entries of a CVE's ``affected`` list, each with a list of dict ranges. A third-party feed decides this shape, and one
     malformed entry (a string, a null, ranges that are not a list) must not stop correlation for every CVE after it."""
@@ -715,6 +724,9 @@ def clean_affected(value):
     for item in value[:MAX_AFFECTED_ITEMS]:
         if not isinstance(item, dict):
             continue
+        if not _sound_names(item):
+            item = {**item, **{k: str(item[k]) if isinstance(item[k], (int, float)) else "" for k in _NAME_KEYS if not isinstance(item.get(k), (str, type(None)))},
+                    **{k: [v for v in item[k] if isinstance(v, str)] if isinstance(item[k], list) else [] for k in _LIST_KEYS if item.get(k) is not None}}
         ranges = item.get("ranges")
         if ranges is not None:
             item = {**item, "ranges": [r for r in ranges[:MAX_RANGES_PER_ITEM] if isinstance(r, dict)] if isinstance(ranges, list) else []}
@@ -932,7 +944,7 @@ def mend_affected(cve):
     """Give ``cve`` a list of entries to read when its ``affected`` is anything else (a text, a mapping, a list with a text in it). A sound one is left as it
     is, because its text is part of what the AI was asked with."""
     value = cve.affected
-    sound = isinstance(value, list) and all(isinstance(i, dict) and (i.get("ranges") is None or (isinstance(i["ranges"], list) and all(isinstance(r, dict) for r in i["ranges"])))
+    sound = isinstance(value, list) and all(isinstance(i, dict) and _sound_names(i) and (i.get("ranges") is None or (isinstance(i["ranges"], list) and all(isinstance(r, dict) for r in i["ranges"])))
                                             for i in value)
     if not sound:
         cve.affected = clean_affected(value)
@@ -2775,8 +2787,9 @@ def close_rejected():
     stay in the findings for good. Matches a person already worked keep their remediation state. Returns how many were closed."""
     from django.utils import timezone
 
-    from cveFeed.models import CVEMatch
+    from cveFeed.models import CVEDecision, CVEMatch
     from cveFeed import scoring
+    CVEDecision.objects.filter(cve_entry__status__iregex=DEAD_STATUS_RE).delete()  # of any age: nothing is left to decide, and it would say "affected" for good
     open_matches = CVEMatch.objects.filter(cve_entry__status__iregex=DEAD_STATUS_RE).exclude(
         ai_verdict="not_affected", ai_reason__startswith="Closed automatically:")
     closed = 0
@@ -2857,8 +2870,7 @@ def close_stale(current, covered, undecided=()):
         outside = proof.reads_outside([m for m in stale_keep if m.pk not in reasons])  # what was read now rules it out; the rest is only gone
         for m in stale_keep:
             reason = reasons.get(m.pk) or (f'{proof.READ_OUTSIDE}, so the host no longer matches this CVE.' if m.pk in outside else
-                "Closed automatically: the host no longer matches this CVE (the version moved out of the affected range "
-                "or the product is gone).")
+                f"{proof.NO_MATCH} (the version moved out of the affected range or the product is gone).")
             by_reason.setdefault(reason, []).append(m.pk)
         for reason, ids in by_reason.items():
             CVEMatch.objects.filter(pk__in=ids).update(ai_verdict="not_affected", confidence=0.0, updated_at=timezone.now(), ai_reason=reason)
@@ -3168,7 +3180,11 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
     if shown:
         from cveFeed import cve_decision
-        cve_decision.shown(shown, product_index, cve_by_id, hidden=hides)
+        for _round in range(20):  # a look opens a part of the known exploited CVEs without a decision: no later scan may come for the rest
+            left = []
+            cve_decision.shown(shown, product_index, cve_by_id, hidden=hides, left=left)
+            if not any(left):
+                break
     return hosts, matches
 
 
