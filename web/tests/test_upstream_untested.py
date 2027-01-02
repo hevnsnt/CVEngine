@@ -666,6 +666,21 @@ class SecondLookTests(OneFile):
             self.run_validator()
         self.assertEqual(self.row().status, 'invalid')
 
+    def test_one_that_expired_or_was_contradicted_before_stays_closed(self):
+        row = self.closed()
+        for trace in (templatevalidate.EXPIRED, templatevalidate.CONTRADICTED):
+            GeneratedTemplate.objects.update(validation_output=f'{trace}\n{row.validation_output}')
+            self.assertEqual(templatevalidate.reopen_upstream(self.now), 0)
+
+    def test_what_can_never_come_back_does_not_take_the_place_of_what_can(self):
+        row = self.closed()
+        for n in range(6):  # newer, and for a known exploited CVE as well: a file upstream does not publish any more
+            cve = CVEEntry.objects.create(cve_id=f'CVE-2026-{70000 + n}', title='x', affected=[], references=[], kev=True)
+            GeneratedTemplate.objects.create(cve_entry=cve, template_id='x', yaml='x', status='invalid', validation_reason=templategen.FIXTURE_UNKNOWN_REASON, upstream_path=f'gone/{n}.yaml', upstream_sha256='0' * 64)
+        self.assertEqual(templatevalidate.reopen_upstream(self.now, limit=1), 1)
+        row.refresh_from_db()
+        self.assertEqual(row.status, 'draft')
+
 
 class WordsTests(Hosts):
     """The reason a person reads at each stage."""
@@ -846,3 +861,45 @@ class DecisionTests(Hosts):
         subject = validation.subject_for(row(), CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(pk=match.pk))
         checks, _notes = validation.plan_checks(subject, row().signature, validation.resolve_template(GOOD, self.project.pk))
         self.assertIn('nuclei_template', [c['kind'] for c in checks if c])
+
+
+class GoneTests(Hosts):
+    """A file upstream moves, withdraws, or that cannot be asked for."""
+
+    def test_a_file_that_is_published_again_or_moved_is_used_again(self):
+        file = self.file
+        self.usable()
+        self.file = None
+        self.assertEqual(self.sync(25)['changed'], 1)
+        self.assertEqual(self.row().status, 'invalid')
+        self.file, self.listing, self.etag = file, line(GOOD, f'http/cves/2026/moved/{GOOD}.yaml'), '"again"'
+        self.sync(28)
+        self.assertEqual(GeneratedTemplate.objects.filter(status='draft').count(), 1)
+        self.run_validator()
+        self.assertEqual(GeneratedTemplate.objects.filter(status='valid').count(), 1)
+        self.assertTrue(validation.resolve_template(GOOD)[0])
+
+    def test_a_passed_file_without_a_check_is_not_on_its_way(self):
+        self.sync()
+        UpstreamTemplate.objects.update(draft=None)
+        self.assertFalse(ut.usable(UpstreamTemplate.objects.get()))
+        UpstreamTemplate.objects.update(verdict='listed')
+        self.assertTrue(ut.usable(UpstreamTemplate.objects.get()))
+
+    def test_a_copy_waits_when_upstream_could_not_be_asked_for_two_weeks(self):
+        row = self.usable()
+        UpstreamTemplate.objects.update(judged_at=timezone.now() - datetime.timedelta(days=15))
+        self.assertIn('could not be asked for 14 days', validation.waits_for(row))
+        self.refused(row)
+        self.assertEqual(self.row().status, 'valid')  # it runs again with the next reading
+        UpstreamTemplate.objects.update(judged_at=timezone.now())
+        self.assertEqual(validation.waits_for(row), '')
+
+    def test_a_task_that_was_queued_before_the_withdrawal_is_not_handed_out(self):
+        row = self.usable()
+        self.assertEqual(ai_checks.approval_problem('test', row.yaml), '')
+        self.file = None
+        self.sync(25)
+        for builtin in (True, False):
+            self.assertTrue(ai_checks.approval_problem('test', row.yaml, builtin=builtin))
+        self.assertIn('was withdrawn', ai_checks.approval_problem('test', row.yaml))

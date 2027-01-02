@@ -129,7 +129,8 @@ def _plain_read_only(approval):
     @functools.wraps(approval)
     def approved(mode, text, *args, **kwargs):
         from cveFeed import request_rule, upstream_templates
-        return approval(mode, text, *args, **kwargs) or request_rule.problem(text, kwargs.get('targets')) or upstream_templates.text_hold(text)
+        return approval(mode, text, *args, **kwargs) or request_rule.problem(text, kwargs.get('targets')) or upstream_templates.text_hold(text) \
+            or (upstream_templates.text_withdrawn(text) if mode == 'test' else '')
     return approved
 
 

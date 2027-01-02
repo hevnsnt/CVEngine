@@ -42,6 +42,7 @@ WRITER = 'upstream:nuclei-templates'  # GeneratedTemplate.ai_model of a draft ma
 PER_RUN = 40                     # files one run downloads
 PER_CVE = 3                      # files of one CVE that are judged; one of them at a time is a draft
 READ_AGAIN = timedelta(hours=24)  # a judged file is read again after this
+ASKED_WITHIN = timedelta(days=14)  # a file that was not read again for this long may be withdrawn: an untested copy of it waits
 FRESH_FOR = timedelta(days=7)     # how long a check that became usable makes the hosts due that were validated before it: after that the usual round has come by
 MAX_LIST, MAX_FILE = 30_000_000, 200_000  # bytes: the list, and one file
 MAX_DRAFT = 20000                # templategen.MAX_TEMPLATE_BYTES: what a written check may hold
@@ -57,6 +58,7 @@ SIGNER_KEY = (b'-----BEGIN PUBLIC KEY-----\n'
               b'-----END PUBLIC KEY-----\n')
 # all that may follow the signed text: the line of today's key and, for older nuclei releases, one line of the retired key
 _SIGNED = re.compile(rb'\n# digest-v2: ([0-9a-f]{16,400}):[0-9a-f]{32}(?:\r?\n# digest: [0-9a-f]+:[0-9a-f]{32})?\s*\Z')
+WITHDREW = 'upstream withdrew this template'
 INSTALLED_NOW = 'template not validated: the installed release has this template now, and that one is used'
 
 
@@ -227,7 +229,7 @@ def judge_wanted(get=None, now=None, limit=PER_RUN):
         except intel.SourceError:
             status, raw = 200, b''  # larger than any template may be: judged as a file without a signature
         if again and status == 404:
-            _retire(row, 'upstream withdrew this template')
+            _retire(row, WITHDREW)
             row.delete()
             out['changed'] += 1
             touched |= {cve.pk} if cve is not None else set()
@@ -290,7 +292,8 @@ def make_draft(row, cve):
     text = draft_text(row.text)
     template_id = str((templategen.load_template(text) or {}).get('id') or '')[:128]
     mine, open_ = GeneratedTemplate.objects.filter(cve_entry=cve), (GeneratedTemplate.STATUS_DRAFT, GeneratedTemplate.STATUS_VALID)
-    if mine.filter(yaml=text).exists() or mine.filter(status__in=open_).exclude(upstream_path='').exists():
+    # the same text that upstream withdrew before is no reason against it: upstream publishes it again, or under another path
+    if mine.filter(yaml=text).exclude(status=GeneratedTemplate.STATUS_INVALID, validation_reason__endswith=WITHDREW).exists() or mine.filter(status__in=open_).exclude(upstream_path='').exists():
         return None
     row.draft = GeneratedTemplate.objects.create(
         cve_entry=cve, template_id=template_id, yaml=text, status=GeneratedTemplate.STATUS_DRAFT, ai_model=f'{WRITER}@{row.commit[:12]}', upstream_path=row.path, upstream_sha256=row.sha256,
@@ -311,6 +314,8 @@ def official_problem(check):
         row = UpstreamTemplate.objects.filter(path=check.upstream_path, sha256=check.upstream_sha256, verdict=UpstreamTemplate.PASSES).first()
     if row is None:
         return 'it is not a file upstream publishes now'
+    if row.judged_at is None or row.judged_at < timezone.now() - ASKED_WITHIN:
+        return f'upstream could not be asked for {ASKED_WITHIN.days} days whether it still publishes this file'
     raw = row.text.encode('utf-8')
     if hashlib.sha256(raw).hexdigest() != row.sha256:
         return 'the stored file is not the one that was judged'
@@ -376,6 +381,15 @@ def text_hold(text):
     return next((why for why in map(hold, rows) if why), '')
 
 
+def text_withdrawn(text):
+    """Why the exact text of an upstream file may not run on a host now, or '': none of the checks that hold it may (``tested_or_official``). '' for any other text."""
+    from cveFeed.models import GeneratedTemplate
+    rows = list(GeneratedTemplate.objects.filter(yaml=text).exclude(upstream_path='').select_related('cve_entry')) if text else []
+    if not rows or tested_or_official([row for row in rows if row.status == row.STATUS_VALID]) is not None:
+        return ''
+    return 'template not validated: the upstream check it was made from was withdrawn, or is not approved now'
+
+
 def from_upstream(template):
     """Whether a ``GeneratedTemplate`` is an upstream file: it cost no request, and a day's budget does not count it."""
     return (template.ai_model or '').startswith(WRITER)
@@ -393,7 +407,9 @@ def usable(row):
     """Whether the template is still on its way to the hosts: listed and not judged yet, or passed by the gate with a draft nobody refused."""
     if row is None or row.verdict == UpstreamTemplate.REFUSED:
         return False
-    return row.draft is None or row.draft.status == 'draft' or (row.draft.status == 'valid' and not _stopped(row.draft))
+    if row.draft is None:
+        return row.verdict == UpstreamTemplate.LISTED  # the gate passed it and no check was made of it: nothing is on its way
+    return row.draft.status == 'draft' or (row.draft.status == 'valid' and not _stopped(row.draft))
 
 
 def _stopped(draft):
@@ -413,7 +429,7 @@ def words(row):
         return f'Upstream published {name}, and the read-only gate refuses it: {row.reason}. It never runs. Its text helps the AI to write a read-only check.'
     draft = row.draft
     if draft is None:
-        return f'Upstream published {name}, and the read-only gate passes it. Another check of this CVE is installed or held.'
+        return f'Upstream published {name}, and the read-only gate passes it. Another check of this CVE is installed or held, or this text was refused before.'
     if draft.status == 'valid':
         stopped = _stopped(draft)
         if stopped:

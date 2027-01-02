@@ -210,7 +210,7 @@ def expire_stale(now=None):
         if tmpl.pk in asked:
             continue
         last = (tmpl.validation_reason or 'no gate could run').replace('waiting: ', '').replace('trying again later: ', '')
-        reason = f'expired, not validated: still pending after {expiry_days()} days ({last})'[:400]
+        reason = f'{EXPIRED}: still pending after {expiry_days()} days ({last})'[:400]
         _save(tmpl, status=GeneratedTemplate.STATUS_EXPIRED, validation_reason=reason, validated_at=now, validation_stage='', validation_next_at=None,
               validation_output=(tmpl.validation_output + '\nautomatic validation: ' + reason).strip()[:6000])
         _say(tmpl, f'{_named(tmpl)} expired and was closed without being validated: {reason}')
@@ -394,17 +394,26 @@ def _use_official(tmpl, why, now):
     return promote(tmpl, None, now, untested=why)
 
 
+EXPIRED = 'expired, not validated'
 REOPENED = 'looked at again, because a file upstream signed needs no answer of an affected host any more'
 
 
 def reopen_upstream(now=None, limit=10):
     """The upstream drafts an earlier version closed because nothing says what an affected host shows get one new look, at most ``limit`` a call and each one
     once (``REOPENED`` in its record): the Sentinel's check again, and no AI request. Only a file that is still, to the letter, the one upstream signed, for a
-    CVE without another check. One that had used a try stays closed: its record does not say whether an affected answer contradicted it. Returns how many."""
+    CVE without another check. One that had used a try stays closed, and so does one that expired before (its tries were counted from zero again): the record
+    does not say whether an affected answer contradicted it. Returns how many."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed.models import UpstreamTemplate
     from cveFeed.models import GeneratedTemplate as G
     now, done = now or timezone.now(), 0
     rows = (G.objects.filter(status=G.STATUS_INVALID, validation_reason=templategen.FIXTURE_UNKNOWN_REASON, validation_attempts=0, supersedes__isnull=True)
-            .exclude(upstream_path='').exclude(validation_output__contains=REOPENED).select_related('cve_entry').order_by('-cve_entry__kev', '-id'))
+            .exclude(upstream_path='').exclude(validation_output__contains=REOPENED).exclude(validation_output__contains=CONTRADICTED).exclude(validation_output__contains=EXPIRED)
+            # what can never come back is left out here, so that it does not take the place of what can
+            .filter(Exists(UpstreamTemplate.objects.filter(path=OuterRef('upstream_path'), sha256=OuterRef('upstream_sha256'), verdict=UpstreamTemplate.PASSES)))
+            .exclude(Exists(G.objects.filter(cve_entry=OuterRef('cve_entry'), status__in=(G.STATUS_DRAFT, G.STATUS_VALID))))
+            .select_related('cve_entry').order_by('-cve_entry__kev', '-id'))
     for row in rows[:5 * limit]:
         if done >= limit:
             break
