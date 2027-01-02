@@ -214,9 +214,11 @@ def dispatch_deferred_retests(limit=None):
         # within the project, the hottest changed hosts go first (HostState.score), oldest first at equal heat
         heat = Coalesce(Subquery(HostState.objects.filter(project_id=OuterRef('project_id'), host=OuterRef('host'))
                                  .values('score')[:1]), Value(0))
-        # a row that waited past age_first() goes first, oldest first: heat alone let every newer, hotter row overtake a cold one for ever
+        # a row that waited past age_first() goes first: heat alone let every newer, hotter row overtake a cold one for ever. Of those the ones never tried, then
+        # the one whose turn came first. By age, the oldest hosts whose scanner was missing each time were tried all day long and the rest never
+        tried = models.Case(models.When(attempts__gt=0, then=1), default=0, output_field=models.IntegerField())
         chosen = list(due.select_for_update(skip_locked=True).filter(project_id=project, created_at__lt=now - age_first())
-                      .order_by('created_at', 'id')[:1])
+                      .annotate(tried=tried).order_by('tried', 'next_attempt_at', 'id')[:1])
         if not chosen:
             chosen = list(due.select_for_update(skip_locked=True).filter(project_id=project).annotate(heat=heat)
                           .order_by('-heat', 'created_at', 'id')[:1])
@@ -225,7 +227,7 @@ def dispatch_deferred_retests(limit=None):
         first = chosen[0]
         waited = models.Q(signature__in=WITHOUT_CHANGE)  # hosts that changed and hosts that only waited never share a run: only the first are forced
         batch = list(due.select_for_update(skip_locked=True).filter(waited if first.signature in WITHOUT_CHANGE else ~waited, domain_id=first.domain_id, scan_id=first.scan_id)
-                     .annotate(heat=heat).order_by('-heat', 'created_at', 'id')[:min(limit or max_hosts(), max_hosts())])
+                     .annotate(heat=heat, tried=tried).order_by('tried', '-heat', 'created_at', 'id')[:min(limit or max_hosts(), max_hosts())])
         ids, names = [r.id for r in batch], [r.host for r in batch]
         # Commit this claim before publishing: a fast worker must be able to see it.
         DeferredRetest.objects.filter(pk__in=ids).update(status='dispatching', attempts=models.F('attempts') + 1,
