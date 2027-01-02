@@ -2233,8 +2233,7 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                     row.save(update_fields=['validation_steps', 'validation_status', 'validated_at', 'updated_at'])
                     stats['blocked'] += 1
                     continue
-                rescanned = _person_rescan(check, project_id)
-                if ledger.fresh(check['service'], [check['asset']], project_id) and not rescanned:
+                if ledger.fresh(check['service'], [check['asset']], project_id) and not _person_rescan(check, project_id):
                     was_hit = row.validation_status == 'hit'
                     if _adopt(row, check) or any((s.get('kind'), s.get('target')) == (check['kind'], check['target'])
                                                  for s in row.validation_steps or []):
@@ -2247,8 +2246,8 @@ def run_validation(project_id, triage_ids, scan_id=None, runners=None, template_
                             scoring.evidence_arrived([row.match_id])
                         stats['reused'] += 1
                         continue
-                shared = _shared_read(project_id, check) if unattended and not rescanned else None  # a person's own request always reads again
-                if shared is not None:
+                shared = _shared_read(project_id, check) if unattended else None  # a person's own request always reads again
+                if shared is not None and not _person_rescan(check, project_id):  # asked only when there is an answer of before
                     # dated at the read, not now: what changed on the host after that read is read again 24 hours after it
                     read_at = parse_datetime(str(shared.get('read_at') or '')) or now
                     apply_validation(row, check, interpret(subject, check, shared), now=read_at)
