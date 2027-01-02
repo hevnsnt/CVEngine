@@ -24,7 +24,7 @@ from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, HostState, ProbeObse
 from startScan.models import CveId, IpAddress, Port, ScanHistory, Subdomain, SubdomainTechnology, Technology, Vulnerability, VulnerabilityTags
 from targetApp.models import Domain
 from tests.test_cve_decision import DecisionBase
-from tests.test_named_findings import PASSWD
+from tests.test_named_findings import PROVING
 
 COLUMNS = {
     # what the port 443 of the host, or a technology, says of the product
@@ -251,7 +251,7 @@ class TableBase(DecisionBase):
         found = Vulnerability.objects.create(target_domain=case.domain, scan_history=case.sub.scan_history, subdomain=case.sub, name=f'{case.word} flaw', severity=4, source='nuclei',
                                              template_id=case.cve.cve_id, http_url=f'https://{case.name}/' if port == 443 else f'https://{case.name}:{port}/', port=port, open_status=said != 'reopened',
                                              ip_address=case.ip.address if case.row.host == 'moved on its row' else None,
-                                             discovered_date=self.now - timedelta(days=4), **(PASSWD if said == 'proven' else {}))
+                                             discovered_date=self.now - timedelta(days=4), **(PROVING if said == 'proven' else {}))
         found.cve_ids.add(CveId.objects.get_or_create(name=case.cve.cve_id)[0])
         case.found = found
         if said == 'unscreened':

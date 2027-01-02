@@ -11,7 +11,7 @@ from cveFeed.models import CVEDecision, CVEDecisionRead, CVEEntry, CVEMatch, Pro
 from cveFeed.counts import UNSCREENED_TAG
 from cvengine.tasks import save_vulnerability
 from startScan.models import CveId, IpAddress, Port, ScanHistory, Vulnerability, VulnerabilityTags
-from tests.test_named_findings import PASSWD, WIDGET, NamedBase
+from tests.test_named_findings import PROVING, WIDGET, NamedBase
 
 HTTPD = [{'vendor': 'Apache Software Foundation', 'product': 'Apache HTTP Server', 'ranges': [{'introduced': '2.4.0', 'fixed': '2.4.51'}]}]
 
@@ -269,7 +269,7 @@ class AnUpdatedHostTests(ReviewBase):
 
     def test_a_proof_whose_check_ran_again_and_did_not_see_it(self):
         cve = self.new(9891)
-        found = self.finding(self.host('www.example.com', '1.24.0', '192.0.2.81'), cve, discovered_date=self.old, **PASSWD)
+        found = self.finding(self.host('www.example.com', '1.24.0', '192.0.2.81'), cve, discovered_date=self.old, **PROVING)
         self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.AFFECTED)
         not_seen.note([found.pk])  # a first miss that is not certain
         self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.AFFECTED)
@@ -339,6 +339,6 @@ class AWeakFindingTests(ReviewBase):
         self.standing(cve, cd.AFFECTED)
         self.assertEqual(cd.as_dict(self.row(cve))['label'], 'Reported as affected')
         self.assertNotIn('affected_by', str(cd.as_dict(self.row(cve))))
-        Vulnerability.objects.filter(pk=found.pk).update(**PASSWD)
+        Vulnerability.objects.filter(pk=found.pk).update(**PROVING)
         cd.touch([cve.pk])
         self.assertEqual(cd.as_dict(self.next_run(cve))['label'], 'Affected, shown by a check')

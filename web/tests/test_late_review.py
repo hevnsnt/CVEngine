@@ -14,7 +14,7 @@ from cveFeed.tasks import correlate_cves
 from startScan.models import IpAddress, Port, ScanHistory, Subdomain, SubdomainTechnology, Technology, Vulnerability
 from tests.test_decision_review import ReviewBase
 from tests.test_late_facts import NAME, LateBase
-from tests.test_named_findings import PASSWD, WIDGET
+from tests.test_named_findings import PROVING, WIDGET
 from tests.test_once_a_day import RESPONDERS, Base, open_port
 
 JENKINS = [{'vendor': 'Jenkins', 'product': 'Jenkins', 'ranges': [{'introduced': '0', 'fixed': '2.500'}]}]
@@ -263,7 +263,7 @@ class AnAddressThatChangedTests(ReviewBase):
         return cve, found, row
 
     def test_it_is_not_known_until_its_check_ran_there(self):
-        for number, kw in ((9510, PASSWD), (9511, {}), (9512, {**PASSWD, 'ip_address': None})):
+        for number, kw in ((9510, PROVING), (9511, {}), (9512, {**PROVING, 'ip_address': None})):
             cve, found, _row = self.moves(number, **kw)
             row = self.next_run(cve)
             self.assertEqual((row.hosts, row.affected, row.not_affected, row.unknown, (row.fact or {}).get('key')), (1, 0, 0, 1, 'flaw'), kw)
@@ -272,7 +272,7 @@ class AnAddressThatChangedTests(ReviewBase):
             self.assertEqual(self.next_run(cve, 10).outcome, cd.NOT_AFFECTED)
 
     def test_the_address_is_still_one_of_the_hosts(self):
-        cve, _found, row = self.moves(9513, **PASSWD)
+        cve, _found, row = self.moves(9513, **PROVING)
         row.ip_addresses.add(IpAddress.objects.get(address='192.0.2.13'))
         self.assertEqual(self.next_run(cve).outcome, cd.AFFECTED)
 
