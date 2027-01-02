@@ -217,6 +217,20 @@ class ALaterReadingTests(WhatOpenVASStoredTests):
         self.assertEqual(self.outcome(self.ranged), (0, 1, 0))
         self.assertNotIn('OpenVAS read', cd.evaluate(self.ranged, self.project.pk)['summary'])
 
+    def test_what_the_port_scan_stores_is_such_a_reading(self):
+        """Through the writer of the port scan: a service probe dates what it read, and a scan that only finds the port open does not."""
+        from cveFeed.port_inventory import persist_inventory
+        self.stored(self.ranged)
+        Port.objects.filter(pk=self.port.pk).update(version='1.18.0')
+        seen = {'number': 8443, 'protocol': 'tcp', 'state': 'open', 'service_name': 'https'}
+
+        def scan(**said):
+            persist_inventory([{'ip': '192.0.2.40', 'ports': [{**seen, **said}]}], org_id=self.sub.ip_addresses.first().org_id)
+            return self.outcome(self.ranged)
+        self.assertEqual(scan(), (1, 0, 0))
+        self.assertEqual(scan(product='nginx', version='1.18.0', method='probed'), (1, 0, 0))
+        self.assertEqual(scan(product='nginx', version='1.24.0', method='probed'), (0, 1, 0))
+
     def test_without_a_range_the_host_is_open_and_nothing_is_read_again(self):
         self.stored(self.nginx)
         self.read()
