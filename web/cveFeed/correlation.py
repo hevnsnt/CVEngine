@@ -2783,8 +2783,9 @@ def close_rejected():
     stay in the findings for good. Matches a person already worked keep their remediation state. Returns how many were closed."""
     from django.utils import timezone
 
-    from cveFeed.models import CVEMatch
+    from cveFeed.models import CVEDecision, CVEMatch
     from cveFeed import scoring
+    CVEDecision.objects.filter(cve_entry__status__iregex=DEAD_STATUS_RE).delete()  # of any age: nothing is left to decide, and it would say "affected" for good
     open_matches = CVEMatch.objects.filter(cve_entry__status__iregex=DEAD_STATUS_RE).exclude(
         ai_verdict="not_affected", ai_reason__startswith="Closed automatically:")
     closed = 0

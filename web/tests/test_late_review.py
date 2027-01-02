@@ -625,3 +625,19 @@ class OneBadCVETests(ReviewBase):
                 correlation._INDEX_CACHE.update(key=None, value=None)
                 self.pair(9720 + 10 * n, affected=[{**entry, 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}])
                 self.assertEqual((self.run_once()['failed'], self.undecided()), (0, set()))
+
+
+class AWithdrawnCVETests(ReviewBase):
+    """M8, older than the work on late results: the decision of a CVE that arrived long ago outlived the CVE."""
+
+    def test_its_decision_goes_with_it(self):
+        cve, other = self.new(9801), self.new(9802)
+        self.host('www.example.com', '1.18.0', '192.0.2.2')
+        for one in (cve, other):
+            CVEDecision.objects.create(cve_entry=one, project=self.project, arrived_at=self.old, recheck_at=self.now)
+        self.run_once()
+        CVEDecision.objects.update(recheck_at=None)  # no clock looks at a CVE of this age again
+        CVEEntry.objects.filter(pk=cve.pk).update(status='REJECTED', synced_at=timezone.now())
+        correlation.close_rejected()  # what the feed and every matching run call
+        left = set(CVEDecision.objects.values_list('cve_entry_id', flat=True))
+        self.assertEqual((cve.pk in left, other.pk in left), (False, True))
