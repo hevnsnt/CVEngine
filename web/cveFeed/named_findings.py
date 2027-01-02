@@ -60,10 +60,20 @@ class Reported(dict):
     left_out = 0
 
 
-def of(names, project_ids):
+def newest():
+    """``{(project id, CVE id): when its newest finding was made}`` of every open finding that names a CVE, one statement. Its host may still not count (``of``)."""
+    from django.db.models import Max
+
+    from cveFeed import counts
+    rows = _naming().filter(counts.open_finding_q()).values_list('target_domain__project_id', 'cve').annotate(at=Max('discovered_date'))
+    return {(project, cve): at for project, cve, at in rows}
+
+
+def of(names, project_ids, proofs=True):
     """``{(project id, CVE id): Reported}`` of the findings that name one of the CVEs ``names`` in these projects. Open ones on a host that counts
     (``counts.open_finding_q``, ``_current``) are its hosts, the worst finding of a host first. A finding is a dict: ``source``, ``name``, ``port``, ``note`` (its
-    check looked again and did not see it) and ``shown`` (proven, by the rules every list uses). A fixed number of statements for any number of CVEs and hosts."""
+    check looked again and did not see it) and ``shown`` (proven, by the rules every list uses). A fixed number of statements for any number of CVEs and hosts.
+    ``proofs=False``: for a caller that only asks which hosts count, ``shown`` is not worked out."""
     from agentapi.services import scanner_location
     from cveFeed import counts, not_seen, proof
     names = sorted({str(n).strip().upper() for n in names if n})
@@ -75,7 +85,7 @@ def of(names, project_ids):
         return {}
     current = _current({(r['project'], r['host']) for r in rows if r['is_open']})
     counted = [r for r in rows if r['is_open'] and (r['project'], r['host'].lower()) in current]
-    shown, out = proof.findings_shown_among({r['pk'] for r in counted}), {}
+    shown, out = proof.findings_shown_among({r['pk'] for r in counted}) if proofs else (), {}
     for r in rows:
         out.setdefault((r['project'], r['cve']), Reported()).left_out += 1
     for r in counted:

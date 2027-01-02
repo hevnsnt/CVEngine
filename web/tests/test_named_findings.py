@@ -1,9 +1,11 @@
 """A scanner finding that names a CVE, in the decision of the CVE and in the path of its hosts (``cveFeed.named_findings``)."""
+from datetime import timedelta
+
 from django.utils import timezone
 
 from cveFeed import cve_decision as cd
 from cveFeed import proof
-from cveFeed.models import AIJob, CVEDecisionRead, GeneratedTemplate
+from cveFeed.models import AIJob, CVEDecision, CVEDecisionRead, CVEEntry, GeneratedTemplate
 from startScan.models import CveId, IpAddress, Port, ScanHistory, Subdomain, Vulnerability
 from tests.test_cve_decision import DecisionBase
 
@@ -74,7 +76,6 @@ class AFindingIsAnAnswerTests(NamedBase):
 
     def test_a_check_of_the_cve_whose_finding_is_stored_is_counted_by_the_rules_for_findings(self):
         """The answer of the check is also kept on the decision's read. It is one host, and proven only when its finding is."""
-        from cveFeed.models import CVEDecision
         sub = self.bare('www.example.com', '192.0.2.40')
         cd.arrived([self.widget.pk])
         read = CVEDecisionRead.objects.create(decision=CVEDecision.objects.get(cve_entry=self.widget, project=self.project), host=sub.name, subdomain_id=sub.pk, asked_at=timezone.now(),
@@ -298,3 +299,82 @@ class AMatchAndAFindingTests(NamedBase):
         self.assertEqual(cd.evaluate(self.nginx, self.project.pk)['affected'], 0)
         match.delete()  # the match is not made again after some weeks, and the finding stays
         self.assertEqual(cd.evaluate(self.nginx, self.project.pk)['affected'], 1)
+
+
+class AFindingComesLaterTests(NamedBase):
+    """Item 4: a new or changed finding makes a decision that found no host due in the next run, also one the clock looks at no more."""
+
+    def setUp(self):
+        super().setUp()
+        self.old = timezone.now() - timedelta(days=40)  # past RECHECK_FOR
+        self.none, self.else_ = self.new(9503, affected=[]), self.new(9504, affected=WIDGET)
+        cd.arrived([self.widget.pk, self.none.pk, self.else_.pk])
+        CVEDecision.objects.update(arrived_at=self.old)
+        self.run_once()
+        self.assertEqual((self.row(self.widget).outcome, self.row(self.none).outcome), (cd.NOT_PRESENT, cd.NO_PRODUCT))
+        self.assertEqual(set(CVEDecision.objects.values_list('recheck_at', flat=True)), {None})
+        self.sub = self.bare('www.example.com', '192.0.2.40')
+        self.later = timezone.now() + timedelta(minutes=5)
+
+    def test_a_new_finding_reopens_the_decisions_of_its_cves_in_the_next_run_and_no_other(self):
+        found = self.finding(self.sub)
+        found.cve_ids.add(CveId.objects.create(name=self.none.cve_id))  # one finding, two CVEs
+        out = self.run_once(now=self.later)
+        self.assertEqual((out['reported'], out['decided']), (2, 2))
+        for cve in (self.widget, self.none):
+            row = self.row(cve)
+            self.assertEqual((row.outcome, row.checked_at, row.reopened, row.history[-1]['reason']), (cd.AFFECTED, self.later, 1, 'a scanner finding names the CVE on a host now'))
+        for row in [self.row(self.else_), *CVEDecision.objects.filter(project=self.other)]:
+            self.assertEqual((row.outcome in (cd.NOT_PRESENT, cd.NO_PRODUCT), row.recheck_at), (True, None))
+            self.assertLess(row.checked_at, self.later)
+        self.assertEqual(self.run_once(now=self.later + timedelta(minutes=5))['reported'], 0)  # once, not at every run
+
+    def test_a_changed_finding_and_a_host_that_counts_again_reopen_it_too(self):
+        from cveFeed.models import HostState
+        found = self.finding(self.sub, remediation_status='false_positive')
+        state = HostState.objects.create(project=self.project, domain=self.domain, host='www.example.com', archived_at=timezone.now())
+        self.assertEqual(self.run_once(now=self.later)['decided'], 0)  # closed, on an archived host
+        Vulnerability.objects.filter(pk=found.pk).update(remediation_status='open')
+        self.assertEqual(self.run_once(now=self.later)['decided'], 0)  # open, on an archived host
+        HostState.objects.filter(pk=state.pk).update(archived_at=None)
+        self.assertEqual(self.run_once(now=self.later)['decided'], 1)
+        self.assertEqual(self.row(self.widget).outcome, cd.AFFECTED)
+
+    def test_a_host_called_not_affected_is_looked_at_again_when_a_scanner_reports_it(self):
+        nginx = self.new(9505)
+        sub = self.host('fixed.example.com', '1.24.0', '192.0.2.41')
+        self.assertEqual(self.decided(nginx).outcome, cd.NOT_AFFECTED)
+        self.finding(sub, nginx, discovered_date=timezone.now() + timedelta(seconds=1))
+        self.assertEqual(self.run_once(now=self.later)['reported'], 1)
+        self.assertEqual(self.row(nginx).outcome, cd.AFFECTED)
+        CVEDecision.objects.filter(cve_entry=nginx).update(outcome=cd.NOT_AFFECTED)
+        self.assertEqual(cd.reported(self.later), 0)  # the finding is older than that decision: it was looked at
+
+    def test_ten_thousand_decisions_and_findings_cost_what_ten_do(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def fill(start, count):
+            """``count`` decisions that found no host, and one finding for each of their CVEs: every second one is open."""
+            ids = [f'CVE-2098-{100000 + n}' for n in range(start, start + count)]
+            cves = CVEEntry.objects.bulk_create([CVEEntry(cve_id=i, affected=WIDGET, published_at=self.old) for i in ids], batch_size=1000)
+            CVEDecision.objects.bulk_create([CVEDecision(cve_entry=c, project=self.project, outcome=cd.NOT_PRESENT, arrived_at=self.old, decided_at=self.old, checked_at=timezone.now())
+                                             for c in cves], batch_size=1000)
+            names = CveId.objects.bulk_create([CveId(name=i) for i in ids], batch_size=1000)
+            found = Vulnerability.objects.bulk_create([Vulnerability(target_domain=self.domain, scan_history=self.scan, subdomain=self.sub, source='nuclei', template_id=i, name=i, severity=3,
+                                                                     http_url='https://www.example.com/', discovered_date=self.old, open_status=n % 2 == 0) for n, i in enumerate(ids)], batch_size=1000)
+            link = Vulnerability.cve_ids.through
+            link.objects.bulk_create([link(vulnerability_id=v.pk, cveid_id=c.pk) for v, c in zip(found, names)], batch_size=1000)
+
+        def cost():
+            with CaptureQueriesContext(connection) as seen:
+                due = cd.reported()
+            return due, len(seen)
+        fill(0, 10)
+        few, statements = cost()
+        fill(10, 9990)
+        many, same = cost()
+        self.assertEqual((few, many), (5, 4995))
+        self.assertEqual(same, statements)
+        self.assertLessEqual(statements, 12)
+        self.assertEqual(CVEDecision.objects.filter(recheck_at__isnull=False).count(), 5000)
