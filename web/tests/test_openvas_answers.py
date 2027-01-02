@@ -1,4 +1,5 @@
 """What an OpenVAS result already says about a CVE, in the decision of the CVE and in the path of its hosts (``proof.reported``)."""
+from datetime import timedelta
 from unittest import mock
 
 from django.utils import timezone
@@ -166,3 +167,92 @@ class WhatOpenVASStoredTests(DecisionBase):
         twice = self.bare('www.example.com', domain=manual)  # the newest row is the manual only one: the other target may still be read
         self.assertGreater(twice.pk, free.pk)
         self.assertEqual(cd._current_ids(self.project.pk, ['www.example.com']), {'www.example.com': free.pk})
+
+
+class ALaterReadingTests(WhatOpenVASStoredTests):
+    """An OpenVAS result is about the service as it was: a later reading of the same port at a fixed version replaces it."""
+
+    def setUp(self):
+        super().setUp()
+        self.ranged = self.new(9203, kev=True)  # nginx, affected below 1.20.0
+        self.then = timezone.now() - timedelta(days=7)
+        self.sub = self.bare('www.example.com', '192.0.2.40', product='nginx', version='1.24.0')
+        self.port = Port.objects.get(number=8443)
+
+    def read(self, at=None, **fields):
+        """The port as the last service probe left it. ``at``: when it read the product line."""
+        Port.objects.filter(pk=self.port.pk).update(**{'extra': {'text_at': {'product': (at or timezone.now()).isoformat()}}, 'last_seen': timezone.now(), **fields})
+
+    def stored(self, cve, **kw):
+        return self.openvas(self.sub, cve, {**NGINX, 'tested_at': self.then.isoformat()}, **kw)
+
+    def outcome(self, cve):
+        found = cd.evaluate(cve, self.project.pk)
+        return found['affected'], found['not_affected'], found['unknown']
+
+    def test_an_updated_host_is_not_affected_any_more(self):
+        self.stored(self.ranged)
+        self.read(at=self.then - timedelta(days=1))
+        self.assertEqual(self.outcome(self.ranged), (1, 0, 0))  # the reading is older than the result
+        self.read()
+        self.assertEqual(self.outcome(self.ranged), (0, 1, 0))
+        self.assertNotIn('OpenVAS read', cd.evaluate(self.ranged, self.project.pk)['summary'])
+
+    def test_without_a_range_the_host_is_open_and_nothing_is_read_again(self):
+        self.stored(self.nginx)
+        self.read()
+        self.assertEqual(self.outcome(self.nginx), (0, 0, 1))
+        row = self.decided(self.nginx)
+        self.assertEqual((row.affected, self.sent, CVEDecisionRead.objects.count()), (0, [], 0))
+        self.assertNotIn('affected by version', row.summary)
+
+    def test_the_release_it_names_as_fixed_is_fixed(self):
+        self.stored(self.ranged)
+        for version, affected in (('1.20.1', 0), ('1.20.0', 1), ('1.18.0', 1)):
+            self.read(version=version)
+            self.assertEqual(self.outcome(self.ranged)[0], affected, version)
+
+    def test_what_does_not_clear_it(self):
+        self.stored(self.ranged)
+        ip, earlier = self.sub.ip_addresses.first(), (self.then - timedelta(days=30)).isoformat()
+        now = timezone.now().isoformat()
+        for label, fields in (('no version', {'version': ''}), ('no date', {'extra': {}}), ('another product', {'product': 'Apache httpd', 'version': '2.4.62'}), ('a closed port', {'state': 'closed'}),
+                              ('a version the last answer left out', {'extra': {'text_at': {'product': now}, 'version_omitted': {'version': '1.24.0', 'read_at': earlier, 'at': now}}}),
+                              ('only a lower bound', {'version': '1.24.0 or later'})):
+            self.read(**{'product': 'nginx', 'version': '1.24.0', 'state': 'open', **fields})
+            self.assertEqual(self.outcome(self.ranged)[0], 1, label)
+        Port.objects.filter(pk=self.port.pk).delete()
+        ip.ports.add(Port.objects.create(number=443, service_name='https', product='nginx', version='1.24.0', state='open', protocol='tcp', extra={'text_at': {'product': now}}))
+        self.assertEqual(self.outcome(self.ranged)[0], 1)  # another port
+
+    def test_one_of_two_addresses_does_not_clear_it(self):
+        self.stored(self.ranged)
+        self.read()
+        second = IpAddress.objects.create(address='192.0.2.41')
+        second.ports.add(Port.objects.create(number=8443, service_name='https', product='nginx', version='1.18.0', state='open', protocol='tcp', extra={'text_at': {'product': timezone.now().isoformat()}}))
+        self.sub.ip_addresses.add(second)
+        self.assertEqual(self.outcome(self.ranged)[0], 1)
+
+    def test_a_distribution_build_stays_open_after_a_later_reading(self):
+        self.stored(self.ranged)
+        self.read(service_extra='Ubuntu')
+        self.assertEqual(self.outcome(self.ranged), (0, 0, 1))
+
+    def test_a_proven_result_and_the_finding_say_what_they_said(self):
+        from cveFeed import proof
+        match = self.stored(self.ranged)
+        self.read()
+        match = CVEMatch.objects.select_related('cve_entry', 'subdomain__target_domain').get(pk=match.pk)
+        said = proof.decide(match)
+        self.assertIn('nginx 1.24.0 was read on 8443/tcp on', said['summary'])
+        self.assertEqual((said['state'], said['fact']['key']), (proof.NEEDS_FACT, 'openvas_again'))
+
+    def test_a_text_with_one_fixed_release_per_line(self):
+        from cveFeed.proof import against
+        for version, fixed, order in (('8.0.3', '7.4.21/8.0.8', -1), ('8.0.8', '7.4.21, 8.0.8', 0), ('7.4.30', '7.4.21 and 8.0.8', 1), ('7.3.1', '7.4.21/8.0.8', -1), ('8.1.0', '7.4.21/8.0.8', 1),
+                                      ('7.5.1', '7.4.21/8.0.8', None), ('1.18.0', '1.20.1 or later', -1), ('1.18.0', 'None', None), ('9.3p1', '9.3p2', -1)):
+            self.assertEqual(against(version, fixed), order, (version, fixed))
+
+
+for _name in [n for n in dir(WhatOpenVASStoredTests) if n.startswith('test')]:
+    setattr(ALaterReadingTests, _name, None)  # its helpers are used here, and its tests run once

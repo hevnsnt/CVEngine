@@ -632,6 +632,8 @@ def reported(match, read=None):
         return None  # a behavior several vendors share: whether the CVE's product runs here is the question
     if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(CLOSED_AUTOMATICALLY) or (read or {}).get('verdict') == OUTSIDE:
         return None
+    if fixed_since(match):
+        return None
     installed, fixed = ('' if reference else str(ev.get('installed_version') or '')[:100]), str(ev.get('fixed_version') or '')[:100]
     try:
         order = _cmp(installed, fixed) if installed and fixed else None
@@ -648,6 +650,59 @@ def reported(match, read=None):
     what = 'It saw that condition, and its test lists this CVE as a reference.' if reference else 'It did not see the flaw itself.'
     return {'kind': 'seen', 'by': 'OpenVAS', 'version': installed, 'distro': _built_by(match, ev, installed) if installed else '',
             'words': f'OpenVAS reported "{_plain(ev["nvt"], 160)}"{where}{quality}. {what}'}
+
+
+def against(version, fixed):
+    """-1, 0 or 1: a version beside the release a result names as fixed, None when nothing can tell. A text that names one fixed release per line
+    ("7.4.21/8.0.8") is read by the line of the version: 8.0.3 is below 8.0.8, and 7.5.1 is between two lines, so nothing is known of it."""
+    from cveFeed.correlation import parse_version
+    from cveFeed.intel import _cmp
+    try:
+        named = [part for part in re.split(r'\s*(?:[/,;]|\band\b|\bor\b)\s*', fixed) if re.match(r'v?\d+\.', part, re.I)]
+        if len(named) < 2:
+            return _cmp(version, fixed)
+        have, orders = parse_version(version, strict=True), [_cmp(version, part) for part in named]
+        if have is None or None in orders:
+            return None
+        if len(set(orders)) == 1:
+            return orders[0]  # below every one of them, or at or above every one
+        own = [order for part, order in zip(named, orders) if parse_version(part, strict=True)[:2] == have[:2]]
+        return own[0] if len(own) == 1 else None
+    except Exception:  # noqa: BLE001 - a version text nothing can compare
+        return None
+
+
+def fixed_since(match):
+    """The version of the same product that was read on the port of an OpenVAS result after that result, when it is not below the release the result names as
+    fixed: ``{product, version, port, at, fixed}``, or None. The result says nothing about the host as it is now then. A later reading without a version, one of
+    another port or product, one whose date is not known, and a build of a distribution (its version says nothing of its patches) leave the result as it is, and
+    so does one address of several where the port was not read."""
+    from django.utils.dateparse import parse_datetime
+
+    from cveFeed import port_inventory, service_records, version_spans
+    from cveFeed.correlation import _norm, parse_version, port_distro, split_port_product
+    from cveFeed.match_explain import family_of
+    from cveFeed.source_versions import _names_port
+    ev = match.evidence if isinstance(match.evidence, dict) else {}
+    fixed, number = str(ev.get('fixed_version') or '')[:100], matched_port(match)
+    if match.source != 'openvas' or not fixed or not number or not match.subdomain_id:
+        return None
+    then, own, newest = parse_datetime(str(ev.get('tested_at') or '')) or match.template_tested_at or match.updated_at, product_of(match), None
+    protocols = ('udp',) if str(ev.get('port') or '').endswith('/udp') else ('', 'tcp')
+    for port in (p for ip in match.subdomain.ip_addresses.all() for p in ip.ports.all() if p.number == number and p.state == 'open' and p.protocol in protocols):
+        extra = port.extra if isinstance(port.extra, dict) else {}
+        omitted = extra.get(port_inventory.OMITTED_KEY)  # the newest answer stated no version: the one kept was read before it
+        stamp = omitted.get('read_at') if isinstance(omitted, dict) else (extra.get('text_at') or {}).get('product')
+        at = parse_datetime(str(stamp or ''))  # when the product line was read, not when the port was last seen open
+        name, version, _rest = split_port_product(port.product or '', port.version or '')
+        same = service_records.identify(name)[0] == service_records.identify(own)[0] or _names_port(own, _norm(name))
+        if not at or not then or at <= then or not name or not same or parse_version(version, strict=True) is None or version_spans.parse(version):
+            return None
+        order = against(version, fixed)
+        if order is None or order < 0 or port_distro(port).get('distro') or family_of(version):
+            return None
+        newest = {'product': name, 'version': version, 'port': str(ev.get('port')), 'at': at, 'fixed': fixed}
+    return newest
 
 
 def _built_by(match, ev, version):
@@ -807,6 +862,12 @@ def _undecided(match, row, template, light, product, cve_id, match_explain):
 
 def _missing_fact(match, row, template, light, product, cve_id, match_explain):
     """The one fact that is missing, with the check that would get it."""
+    since = fixed_since(match)
+    if since:
+        now_is = f"{since['product']} {since['version']}"
+        return _state(NEEDS_FACT, f"{now_is} was read on {since['port']} on {since['at'].date()}, after OpenVAS reported this. That is not below {since['fixed'][:60]}, the release OpenVAS names as "
+                      'fixed, so its result says nothing about the host as it is now.', [], {'key': 'openvas_again', 'text': f'whether OpenVAS still reports the host now that it runs {now_is}'},
+                      {'by': 'owner', 'text': 'The next OpenVAS scan of the host answers it.'})
     never = _outside_never(match, light)
     if never and not light and _can_show(match, template):
         never = ''  # what the CVE's record says of checks from outside is an estimate, and here is one
@@ -1330,8 +1391,8 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
     rank = {PROVEN: 3, NEEDS_FACT: 2, NOT_FROM_OUTSIDE: 1, RULED_OUT: 0}
     hosts, first, stamps, by_reading, spelled, by_openvas = {}, None, [], set(), {}, set()  # spelled: one host, however its rows write its name
 
-    def weight(row):  # an answer OpenVAS stored comes before a fact another match of the host still misses
-        return 2.5 if row.get('reported') and not row['distro'] and rank[row['state']] in (1, 2) else rank[row['state']]
+    def weight(row):  # an answer OpenVAS stored comes before a fact another match of the host still misses, and one that a later read replaced after everything
+        return -1 if row.get('replaced') else 2.5 if row.get('reported') and not row['distro'] and rank[row['state']] in (1, 2) else rank[row['state']]
     loaded = list(matches[:MAX_PATH_MATCHES + 1])
     for match in loaded[:MAX_PATH_MATCHES]:
         match.cve_entry = cve  # one object for every match: what is read of the CVE (its detection record) is read once
@@ -1343,7 +1404,12 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
                     'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
                     'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or '',
-                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched'}
+                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched',
+                    'replaced': bool(fixed_since(match))}
+        if decision['replaced'] and decision['state'] != PROVEN:
+            decision['in_range'] = None
+        else:
+            decision['replaced'] = False
         name = spelled.setdefault(match.subdomain.name.lower(), match.subdomain.name)
         if match.source == 'openvas':
             by_openvas.add(name)
@@ -1357,7 +1423,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
     for host, (found, product, version) in surveyed.items():
         name = spelled.setdefault(host.lower(), host)
         # a copy of the product with no version, beside the one a reading ruled out, leaves the host undecided
-        if name not in hosts or (found == 'hidden' and name in by_reading):
+        if name not in hosts or hosts[name].get('replaced') or (found == 'hidden' and name in by_reading):
             inside = host in surveyed.inside
             hosts[name] = {**_surveyed(cve, found, product, version, inside), 'match_id': None, 'product': product, 'version': version,
                            'in_range': None, 'distro': '', 'tested': '', 'reported': None, 'ported': found == 'elsewhere'}
@@ -1382,7 +1448,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))
     due = since + DECIDE_WITHIN[kind]
-    rows = [{'host': name, **{k: v for k, v in decision.items() if k != 'ported'}} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
+    rows = [{'host': name, **{k: v for k, v in decision.items() if k not in ('ported', 'replaced')}} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
     counts = {state: sum(r['state'] == state for r in rows) for state in LABELS}
     waiting = [r for r in rows if r['state'] == NEEDS_FACT and (r['check'] or {}).get('by') == 'cvengine']
     return {'cve_id': cve.cve_id, 'urgency': kind, 'published': _iso(cve.published_at), 'arrived': _iso(cve.created_at), 'kev_listed': _iso(listed),
