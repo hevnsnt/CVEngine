@@ -64,9 +64,11 @@ def _written(cve, template, ai):
             return _out(CANNOT, f'The installed check {name} cannot prove the flaw. {weak} {why}', why, name)
         return _out(EXISTS, f'The check {name} runs on a Sentinel.', template=name)
     on = templatevalidate.enabled()
-    stopped = next((why for why in map(validation.waits_for, GeneratedTemplate.objects.filter(cve_entry=cve, status=GeneratedTemplate.STATUS_VALID)
-                                       .select_related('cve_entry').order_by('-created_at', '-id')[:3]) if why), '')
-    rows = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id').values('status', 'template_id', 'validation_reason', 'input_hash', 'created_at')[:10])
+    written = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id')[:10])
+    for row in written:
+        row.cve_entry = cve  # the row in hand: nothing is read again for it
+    stopped = next((why for why in map(validation.waits_for, written) if why), '')
+    rows = [{key: getattr(row, key) for key in ('status', 'template_id', 'validation_reason', 'input_hash', 'created_at')} for row in written]
     draft = next((r for r in rows if r['status'] == GeneratedTemplate.STATUS_DRAFT), None)
     if draft:
         return (_out(WRITING, 'A check is written and is being validated.', template=draft['template_id']) if on

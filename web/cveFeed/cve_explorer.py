@@ -216,11 +216,10 @@ def _approved_check(cve_id):
     return path
 
 
-def _waiting_check(entry):
-    """Why the newest check written for the CVE that passed every gate runs on no host now (``validation.waits_for``), or ''."""
+def _waiting_check(written):
+    """Why the newest of the CVE's ``written`` checks that passed every gate runs on no host now (``validation.waits_for``), or ''."""
     from cveFeed import validation
-    from cveFeed.models import GeneratedTemplate
-    row = GeneratedTemplate.objects.filter(cve_entry=entry, status=GeneratedTemplate.STATUS_VALID).select_related('cve_entry').order_by('-created_at', '-id').first()
+    row = next((r for r in written if r.status == r.STATUS_VALID), None)
     return validation.waits_for(row) if row is not None else ''
 
 
@@ -253,9 +252,10 @@ def coverage(entry, host_count, unknown=0):
     strategy = (record.strategy if record is not None else None) or {}
     profile = strategy.get('validation') if isinstance(strategy, dict) and isinstance(strategy.get('validation'), dict) else {}
     decidable = str(profile.get('remote_determinable') or '')
-    draft = GeneratedTemplate.objects.filter(cve_entry=entry).order_by('-created_at').select_related('cve_entry').first()
+    written = list(GeneratedTemplate.objects.filter(cve_entry=entry).order_by('-created_at', '-id').select_related('cve_entry')[:20])  # one query for both answers
+    draft = written[0] if written else None
     approved = bool(_approved_check(entry.cve_id))  # only what ``resolve_template`` hands out covers the CVE: a check approved earlier can be stopped since
-    waiting = '' if approved else _waiting_check(entry)
+    waiting = '' if approved else _waiting_check(written)
     state = ('check' if approved else 'waiting' if waiting else 'unknown' if record is None or not decidable else 'decidable' if decidable == 'yes' else 'outside_limit')
     out = {'state': state, 'decidable': decidable, 'max_state': str(profile.get('max_remote_state') or ''),
            'needs': [str(n)[:240] for n in (profile.get('needs_validation_when') or [])[:4]], 'host_count': host_count, 'patch_unknown': unknown}

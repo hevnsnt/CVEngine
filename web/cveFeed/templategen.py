@@ -66,9 +66,8 @@ def sentinel_rules():
 
 # ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
 ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: at most {request_rule.MAX_PATH} characters of letters, digits and . _ ~ - /, with no query, encoding, .. or placeholder "
-            "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path may name an action, a secret or a copy of data "
-            "(delete, reset, setup, install, cron, export, backup, env, database and the like), and the page is no file of settings, logs, keys or data (.yml, .conf, .log, .ini, "
-            "users.json). ")
+            "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path names an action, secret or stored data "
+            "(reset, setup, cron, export, env); no settings, log or key file (.yml, .log). ")
 
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "

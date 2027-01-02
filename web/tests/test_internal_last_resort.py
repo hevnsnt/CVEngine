@@ -159,7 +159,8 @@ class ClaimRuleTests(LastResortBase):
         created = timezone.now()
         for kind in sb.BUILTIN_KINDS:
             task = self.queue(kind, created=created)
-            taken, why = self.claim(fake.agent, [kind], created + timedelta(seconds=1))
+            with mock.patch('agentapi.ai_checks.task_problem', return_value=''):  # an approved check: the gate of the hand-out is proved in test_ai_checks_on_sentinels
+                taken, why = self.claim(fake.agent, [kind], created + timedelta(seconds=1))
             self.assertEqual(taken.pk, task.pk, f'{kind}: {why}')
 
     def test_signed_in_work_goes_to_the_built_in_scanner_at_once(self):
