@@ -1,0 +1,79 @@
+"""Scanner findings that name a CVE, as stored answers about the hosts of a project (``proof.cve_path``, ``cve_decision``).
+
+A scanner can name a CVE on a host that has no match for it: a template whose product no reading shows, a CVE that arrived after the scan, a plugin. The
+finding is an answer then, and it is said as what it is: proven by a check only when the rules that call any finding proven say so
+(``proof.findings_shown_among``), else reported by the scanner it came from, which is no proof of the flaw itself.
+
+A scanner finding stays on the host row of the scan that first reported it, so its host is looked up by name in the inventory of today
+(``host_resolver.current_rows``). Everything here reads for many CVEs and hosts at once: the number of statements does not follow either.
+"""
+import re
+from types import SimpleNamespace
+
+from django.db.models import F, Func, TextField, Value
+from django.db.models.functions import Upper
+
+LABELS = {'nuclei': 'nuclei', 'nuclei-cve': 'nuclei', 'wpscan': 'WPScan', 'nmap': 'Nmap', 'openvas': 'OpenVAS', 'node2shell': 'the node2shell check',
+          'db_exposure': 'the database check', 'ssh-probe': 'the SSH inspection'}
+SAID = 3  # the scanners one host names; the host counts once, however many findings it has
+
+
+def label(source):
+    """The scanner a finding came from, as a person reads it."""
+    from cveFeed.match_explain import _plain
+    return LABELS.get(source or '') or _plain(source, 40) or 'a scanner'
+
+
+def _naming(names=None):
+    """The scanner findings of a host that name a CVE, one row per CVE (``cve``, upper case as the catalog writes it): of ``names`` only, when given."""
+    from cveFeed.proof import _any_text
+    from cveFeed.threat import CVE_NAME_BLANKS
+    from startScan.models import Vulnerability
+    rows = Vulnerability.objects.filter(subdomain__isnull=False, target_domain__project__isnull=False).order_by().annotate(
+        cve=Upper(Func(F('cve_ids__name'), Value(CVE_NAME_BLANKS), function='BTRIM', output_field=TextField()), output_field=TextField()))
+    return rows.exclude(cve='').exclude(cve__isnull=True) if names is None else rows.filter(cve__in_array=_any_text(names))
+
+
+def _current(hosts):
+    """The ``(project id, lower case name)`` pairs of ``hosts`` (pairs as the findings write them) that are hosts of the inventory of today."""
+    from cveFeed import host_resolver
+    wanted = {(project, name.lower()) for project, name in hosts}
+    spelled = {name for _project, name in hosts} | {name for _project, name in wanted}
+    rows = host_resolver.current_rows({project for project, _name in hosts}).filter(name__in=spelled)
+    return wanted & {(project, name.lower()) for project, name in rows.values_list('target_domain__project_id', 'name')}
+
+
+def of(names, project_ids):
+    """``{(project id, CVE id): {host (lower case): [finding, ...]}}`` of the open findings that name one of the CVEs ``names`` on a current host of these projects, the
+    worst finding of a host first. A finding is a dict: ``source``, ``name``, ``port``, ``note`` (its check looked again and did not see it) and ``shown``
+    (proven, by the rules every list uses). Three statements."""
+    from agentapi.services import scanner_location
+    from cveFeed import not_seen, proof
+    names = sorted({str(n).strip().upper() for n in names if n})
+    rows = _naming(names).filter(open_status=True, target_domain__project_id__in=list(project_ids)).order_by('-severity', '-pk')
+    rows = list(rows.values('pk', 'cve', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', project=F('target_domain__project_id'), host=F('subdomain__name'))) if names else []
+    if not rows:
+        return {}
+    current = _current({(r['project'], r['host']) for r in rows})
+    rows = [r for r in rows if (r['project'], r['host'].lower()) in current]
+    shown, out = proof.findings_shown_among({r['pk'] for r in rows}), {}
+    for r in rows:
+        port = r['port'] or scanner_location(SimpleNamespace(http_url=r['http_url']))[0]
+        out.setdefault((r['project'], r['cve']), {}).setdefault(r['host'].lower(), []).append(
+            {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown})
+    return out
+
+
+def words(findings):
+    """``(the scanners, what they said)`` of the findings of one host: one sentence per scanner, the worst finding of each."""
+    from cveFeed.match_explain import _plain
+    first = {}
+    for found in findings:
+        first.setdefault(label(found['source']), found)
+    said = []
+    for by, found in list(first.items())[:SAID]:
+        title = _plain(re.sub(r'^OpenVAS: ', '', found['name'] or ''), 160) or 'a finding that names this CVE'
+        said.append(f"{by[0].upper() + by[1:] if by.startswith('the ') else by} reported \"{title}\"" + (f" on port {found['port']}" if found['port'] else '')
+                    + (f" ({found['note']})" if found['note'] else '') + '.')
+    names = sorted(list(first)[:SAID], key=str.lower)  # one order, so the hosts of the same scanners are counted together
+    return ' and '.join(filter(None, [', '.join(names[:-1]), names[-1]])), ' '.join(said)

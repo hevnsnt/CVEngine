@@ -1,0 +1,117 @@
+"""A scanner finding that names a CVE, in the decision of the CVE and in the path of its hosts (``cveFeed.named_findings``)."""
+from django.utils import timezone
+
+from cveFeed import cve_decision as cd
+from cveFeed import proof
+from cveFeed.models import AIJob, CVEDecisionRead, GeneratedTemplate
+from startScan.models import CveId, IpAddress, Port, ScanHistory, Subdomain, Vulnerability
+from tests.test_cve_decision import DecisionBase
+
+WIDGET = [{'vendor': 'acme', 'product': 'Widget Server', 'ranges': [{'introduced': '0', 'fixed': '3.0'}]}]
+PASSWD = {'request': 'GET /a/../../etc/passwd HTTP/1.1\r\nHost: www.example.com\r\n\r\n', 'response': 'HTTP/1.1 200 OK\r\n\r\nroot:x:0:0:root:/root:/bin/bash\n'}
+
+
+class NamedBase(DecisionBase):
+    def setUp(self):
+        super().setUp()
+        self.widget = self.new(9501, affected=WIDGET, title='Widget flaw')
+
+    def bare(self, name, address='', domain=None, scan=None, **shown):
+        """A host row, with an open port that shows ``shown`` (product, version) when given."""
+        domain = domain or self.domain
+        sub = Subdomain.objects.create(name=name, target_domain=domain, scan_history=scan or (self.scan if domain == self.domain else None), discovered_date=timezone.now())
+        if address:
+            ip = IpAddress.objects.filter(address=address).first() or IpAddress.objects.create(address=address)
+            if shown:
+                ip.ports.add(Port.objects.create(number=443, service_name='https', state='open', protocol='tcp', **shown))
+            sub.ip_addresses.add(ip)
+        return sub
+
+    def finding(self, sub, cve=None, source='nuclei', **kw):
+        cve = cve or self.widget
+        found = Vulnerability.objects.create(**{'target_domain': sub.target_domain, 'scan_history': sub.scan_history, 'subdomain': sub, 'name': 'Widget flaw', 'severity': 4,
+                                                'source': source, 'template_id': cve.cve_id, 'http_url': f'https://{sub.name}/', 'open_status': True,
+                                                'discovered_date': timezone.now(), **kw})
+        found.cve_ids.add(CveId.objects.get_or_create(name=cve.cve_id)[0])
+        return found
+
+    def decided(self, cve=None):
+        cve = cve or self.widget
+        cd.arrived([cve.pk])
+        self.assertEqual(self.run_once()['failed'], 0)
+        return self.row(cve)
+
+    def nothing_started(self):
+        self.assertEqual((self.sent, CVEDecisionRead.objects.count(), AIJob.objects.count(), GeneratedTemplate.objects.count()), ([], 0, 0, 0))
+
+
+class AFindingIsAnAnswerTests(NamedBase):
+    """Item 1: the host counts, the scanner is named, and the finding is said as what it is."""
+
+    def test_a_finding_of_every_scanner_counts_its_host_and_names_the_scanner(self):
+        for n, (source, by) in enumerate((('nuclei', 'nuclei'), ('nuclei-cve', 'nuclei'), ('wpscan', 'WPScan'), ('nmap', 'Nmap'), ('openvas', 'OpenVAS'), ('another-tool', 'another-tool'))):
+            with self.subTest(source=source):
+                cve = self.new(9510 + n, affected=WIDGET)
+                self.finding(self.bare(f'h{n}.example.com', f'192.0.2.{40 + n}'), cve, source)
+                row = self.decided(cve)
+                self.assertEqual((row.outcome, row.hosts, row.affected, row.unknown, row.fact), (cd.AFFECTED, 1, 1, 0, None))
+                self.assertEqual(row.summary, f'1 host runs it: 0 affected, 1 reported by {by}, 0 not affected, 0 not known. {by} reported "Widget flaw" on port 443. '
+                                              'That is no proof of the flaw itself.')
+                self.assertIn(f'{by} reported "Widget flaw" on port 443.', row.steps[0]['evidence'])
+                self.assertNotIn('No current host', row.summary)
+
+    def test_only_what_the_rules_for_findings_call_proven_is_proven(self):
+        self.finding(self.bare('www.example.com', '192.0.2.40'), **PASSWD)
+        self.finding(self.bare('shop.example.com', '192.0.2.41'), response='HTTP/1.1 200 OK\r\n\r\nWidget 2.0')
+        row = self.decided()
+        self.assertEqual((row.outcome, row.hosts, row.affected, row.unknown), (cd.AFFECTED, 2, 2, 0))
+        self.assertIn('2 hosts run it: 1 affected (1 proven by a check), 1 reported by nuclei, 0 not affected, 0 not known.', row.summary)
+        path = proof.cve_path(self.widget, self.project.pk)
+        self.assertEqual((path['considered'], path['proven'], path['might_be_affected']), (2, 1, 1))
+        by_name = {h['host']: h for h in path['hosts']}
+        self.assertEqual(by_name['www.example.com']['state'], proof.PROVEN)
+        self.assertIn('no proof of the flaw itself', by_name['shop.example.com']['summary'])
+
+    def test_a_check_of_the_cve_whose_finding_is_stored_is_counted_by_the_rules_for_findings(self):
+        """The answer of the check is also kept on the decision's read. It is one host, and proven only when its finding is."""
+        from cveFeed.models import CVEDecision
+        sub = self.bare('www.example.com', '192.0.2.40')
+        cd.arrived([self.widget.pk])
+        read = CVEDecisionRead.objects.create(decision=CVEDecision.objects.get(cve_entry=self.widget, project=self.project), host=sub.name, subdomain_id=sub.pk, asked_at=timezone.now(),
+                                              done_at=timezone.now(), result='read', check_result='vulnerable')
+        found = self.finding(sub, source='nuclei-cve')
+        self.assertIn('0 affected, 1 reported by nuclei', cd.evaluate(self.widget, self.project.pk, reads={sub.name: read})['summary'])
+        Vulnerability.objects.filter(pk=found.pk).update(**PASSWD)
+        self.assertIn('1 affected (1 proven by a check), 0 not affected', cd.evaluate(self.widget, self.project.pk, reads={sub.name: read})['summary'])
+
+    def test_a_cve_without_a_product_or_a_score_is_answered_too(self):
+        cve = self.new(9520, affected=[], cvss=None)
+        self.finding(self.bare('www.example.com', '192.0.2.40'), cve, 'nuclei-cve', severity=0)  # a check of a CVE without a score is stored as informational
+        self.assertEqual((self.decided(cve).outcome, self.row(cve).affected), (cd.AFFECTED, 1))
+
+    def test_the_finding_stays_on_the_row_of_an_older_scan_and_its_name_can_be_written_in_lower_case(self):
+        old = self.bare('www.example.com', '192.0.2.40')
+        found = self.finding(old)
+        found.cve_ids.set([CveId.objects.create(name=f' {self.widget.cve_id.lower()} ')])
+        new = ScanHistory.objects.create(domain=self.domain, scan_type=self.engine, start_scan_date=timezone.now(), scan_status=2)
+        self.bare('www.example.com', '192.0.2.40', scan=new)
+        self.assertEqual(self.decided().affected, 1)
+
+    def test_two_scanners_on_one_host_are_one_host(self):
+        sub = self.bare('www.example.com', '192.0.2.40')
+        for source in ('nuclei', 'nuclei-cve', 'wpscan'):
+            self.finding(sub, source=source)
+        row = self.decided()
+        self.assertEqual((row.hosts, row.affected), (1, 1))
+        self.assertIn('0 affected, 1 reported by nuclei and WPScan, 0 not affected', row.summary)
+
+    def test_a_decision_that_found_no_host_says_why_it_changed(self):
+        self.assertEqual(self.decided().outcome, cd.NOT_PRESENT)
+        self.finding(self.bare('www.example.com', '192.0.2.40'))
+        cd.touch([self.widget.pk])
+        row = self.decided()
+        self.assertEqual((row.outcome, row.reopened, row.history[-1]['reason']), (cd.AFFECTED, 1, 'a scanner finding names the CVE on a host now'))
+
+    def test_a_finding_its_check_did_not_see_again_says_so(self):
+        self.finding(self.bare('www.example.com', '192.0.2.40'), not_seen_at=timezone.now())
+        self.assertIn(f'(not seen again on {timezone.now().date().isoformat()})', self.decided().summary)

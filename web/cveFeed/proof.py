@@ -643,10 +643,10 @@ def reported(match, read=None):
     quality = f' (quality of detection {qod:g}%)' if isinstance(qod, (int, float)) and not isinstance(qod, bool) else ''
     where = f' on {where}' if where else ''
     if order is not None:
-        return {'kind': 'version', 'version': installed, 'distro': _built_by(match, ev, installed),
+        return {'kind': 'version', 'by': 'OpenVAS', 'version': installed, 'distro': _built_by(match, ev, installed),
                 'words': f'OpenVAS read {product_of(match)} {_plain(installed, 60)}{where}, which is below {_plain(fixed, 60)}, the release it names as fixed{quality}.'}
     what = 'It saw that condition, and its test lists this CVE as a reference.' if reference else 'It did not see the flaw itself.'
-    return {'kind': 'seen', 'version': installed, 'distro': _built_by(match, ev, installed) if installed else '',
+    return {'kind': 'seen', 'by': 'OpenVAS', 'version': installed, 'distro': _built_by(match, ev, installed) if installed else '',
             'words': f'OpenVAS reported "{_plain(ev["nvt"], 160)}"{where}{quality}. {what}'}
 
 
@@ -1282,10 +1282,27 @@ def _is_address(name):
     return True
 
 
-def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
+def _with_findings(cve, have, findings):
+    """The decision on a host with what scanners reported of the CVE on it (``named_findings.of``). ``have``: the decision its matches and its inventory gave, or
+    None. A finding is proof only when the rules for findings call it that (``findings_shown_among``)."""
+    from cveFeed import named_findings
+    from cveFeed.correlation import clean_affected, product_name
+    shown = [f for f in findings if f['shown']]
+    by, said = named_findings.words(shown or findings)
+    product = next(filter(None, map(product_name, clean_affected(cve.affected))), '') or 'the service that was tested'
+    base = {'match_id': None, 'product': product, 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
+    if shown:
+        return {**base, **_state(PROVEN, f'A check showed {cve.cve_id} on this host. {said}', [said]), 'also': said}
+    return {**base, **_state(NEEDS_FACT, f'{said} That is no proof of the flaw itself.', [], {'key': 'flaw', 'text': f'whether the flaw answers on this host ({cve.cve_id})'},
+                             {'by': 'owner', 'text': 'Someone reads the answer the finding keeps. It is proof when a host without the flaw could not have sent it.'}),
+            'reported': {'kind': 'seen', 'by': by, 'version': '', 'distro': '', 'words': said}}
+
+
+def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findings=None):
     """The whole path of ``cve`` in one project: when it was published, listed and matched, how long its hosts may wait, and one decision per host.
-    ``named``: the CVE's entry of ``named_by``. ``limit``: how many hosts the answer lists, None for all of them."""
-    from cveFeed import validation
+    ``named``: the CVE's entry of ``named_by``. ``limit``: how many hosts the answer lists, None for all of them. ``findings``: the CVE's entry of
+    ``named_findings.of``, when the caller has it."""
+    from cveFeed import named_findings, validation
     from cveFeed.correlation import latest_scan_q
     from cveFeed.models import CVEMatch
     now = now or timezone.now()
@@ -1329,6 +1346,12 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
             hosts[name] = {**_surveyed(cve, found, product, version, inside), 'match_id': None, 'product': product, 'version': version,
                            'in_range': None, 'distro': '', 'tested': '', 'reported': None}
     _one_machine(hosts, project_id, weight)
+    if findings is None:
+        findings = named_findings.of([cve.cve_id], [project_id]).get((project_id, cve.cve_id.upper())) or {}
+    for host, rows in findings.items():
+        name = spelled.setdefault(host.lower(), host)
+        if name not in hosts:
+            hosts[name] = _with_findings(cve, None, rows)
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))

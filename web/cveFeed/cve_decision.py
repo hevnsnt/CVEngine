@@ -20,6 +20,7 @@ sends anything to a host: the reads go through ``cveFeed.kev_freshness``, on a S
 import logging
 import re
 import time
+from collections import Counter
 from datetime import timedelta
 
 from django.db.models import F, Q
@@ -220,7 +221,7 @@ def _class_of(row, reads):
     told = row.get('reported')
     if row.get('in_range') is True or told:
         if row.get('distro') and told and told['kind'] != 'version' and row.get('in_range') is not True:
-            return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: OpenVAS reported the host, and the distribution may have ported the fix back", 'from_outside': False}
+            return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: {told['by']} reported the host, and the distribution may have ported the fix back", 'from_outside': False}
         if row.get('distro'):  # a build of a distribution that ports fixes back: the upstream version says nothing about its patches
             return 'open', {'key': 'distro_build', 'text': f"the {row['distro']} package build of {row['product']}: the version is in the range, and the distribution may have ported the fix back", 'from_outside': False}
         return 'affected', None
@@ -293,12 +294,13 @@ def host_steps(cve, product=''):
     return steps[0] if steps else f"Read the installed version on the host and compare it with the vendor's advisory{where}.", ''
 
 
-def evaluate(cve, project_id, now=None, named=None, reads=None):
+def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     """The decision on ``cve`` in one project from what is stored now: ``{outcome, step, summary, steps, fact, hosts, affected, not_affected, unknown,
-    to_read}``. Rules only. ``to_read``: the hosts whose missing fact can be read and was not read for this CVE. ``reads``: ``{host: CVEDecisionRead}``."""
+    to_read}``. Rules only. ``to_read``: the hosts whose missing fact can be read and was not read for this CVE. ``reads``: ``{host: CVEDecisionRead}``.
+    ``findings``: what scanners reported of the CVE in the project (the entry of ``named_findings.of``), when the caller has it."""
     from cveFeed import check_outcome, proof, refused_templates, templategen, upstream_templates, validation
     now, reads = now or timezone.now(), reads or {}
-    path = proof.cve_path(cve, project_id, now, named=named, limit=None)
+    path = proof.cve_path(cve, project_id, now, named=named, limit=None, findings=findings)
     sorted_ = {'affected': [], 'not_affected': [], 'read': [], 'open': []}
     for row in path['hosts']:
         kind, fact = _class_of(row, reads)
@@ -307,7 +309,8 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
     unknown = sorted_['read'] + sorted_['open']
     counts = {'hosts': len(path['hosts']), 'affected': len(sorted_['affected']), 'not_affected': len(sorted_['not_affected']), 'unknown': len(unknown)}
     out = {**counts, 'fact': None, 'to_read': [r['host'] for r in sorted_['read']], 'steps': [],
-           'unmatched': any(r['match_id'] is None and r['version'] for r in sorted_['read'])}  # its version is known and in range: matching it needs no read
+           'unmatched': any(r['match_id'] is None and r['version'] for r in sorted_['read']),  # its version is known and in range: matching it needs no read
+           'by_scanners': bool(path['hosts']) and all(r['match_id'] is None and (r.get('reported') or r.get('also')) for r in path['hosts'])}
     more = ' There are more readings of the product than one look counts, so the numbers are a floor.' if path['partial'] else ''
 
     def end(outcome, summary):
@@ -315,15 +318,19 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
     if not path['hosts']:
         return end(PARTLY_READ, _partly(out, 'None of the readings that were looked at names a current host.')) if path['partial'] else _absent(cve)
     last = _last_read(project_id, [r['host'] for r in path['hosts']])
-    proven = sum(r['state'] == proof.PROVEN for r in path['hosts']) + sum(r.get('match_id') is None and r['tested'] == 'vulnerable' for r in sorted_['affected'])
-    told = [r for r in sorted_['affected'] if r.get('reported') and r['state'] != proof.PROVEN]  # by OpenVAS, each in the words of what it did
-    seen_only = sum(r['reported']['kind'] == 'seen' for r in told)
-    by_version = counts['affected'] - seen_only
+    told = [r for r in sorted_['affected'] if r.get('reported') and r['state'] != proof.PROVEN]  # by a scanner, each in the words of what it did
+    # a check of the CVE that answered on a host without a match is a check's answer, unless its finding is stored: then the rules for findings say what it is
+    proven = (sum(r['state'] == proof.PROVEN for r in path['hosts'])
+              + sum(r.get('match_id') is None and r['tested'] == 'vulnerable' and r['state'] != proof.PROVEN and not r.get('reported') for r in sorted_['affected']))
+    seen = Counter(r['reported']['by'] for r in told if r['reported']['kind'] == 'seen')
+    by_version = counts['affected'] - sum(seen.values())
+    also = list(dict.fromkeys(r['also'] for r in path['hosts'] if r.get('also')))  # what a scanner said of a host whose answer is another one
     said = (f"{_n(counts['hosts'], 'host')} run{'s' if counts['hosts'] == 1 else ''} it: {by_version} affected"
-            f"{f' ({proven} proven by a check)' if proven else ' by version' if by_version else ''}{f', {seen_only} reported by OpenVAS' if seen_only else ''}, "
+            f"{f' ({proven} proven by a check)' if proven else ' by version' if by_version else ''}{''.join(f', {n} reported by {by}' for by, n in seen.items())}, "
             f"{counts['not_affected']} not affected, {counts['unknown']} not known.")
     out['steps'].append(_said('a', 'yes' if not unknown else 'partly' if len(unknown) < counts['hosts'] else 'no', said,
-                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), f'last read {last.isoformat()}' if last else 'no read is dated']))
+                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), *also[:3],
+                               f'last read {last.isoformat()}' if last else 'no read is dated']))
     if unknown:
         lead = (sorted_['read'] or unknown)[0]
         out['fact'] = lead['missing']
@@ -351,7 +358,7 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
             rest = ' The others have a version in the affected range.' if len(told) < counts['affected'] else ''
             return end(AFFECTED, f"{said} {told[0]['reported']['words']}{rest} That is no proof of the flaw itself.")
         if counts['affected']:
-            return end(AFFECTED, said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.')
+            return end(AFFECTED, ' '.join([said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.', *also[:1]]))
         if path['partial']:  # a host that was not looked at may hide its version, or run an affected one
             return end(PARTLY_READ, _partly(out, said))
         return end(NOT_AFFECTED, f'{said} A stored reading rules each one out.')
@@ -486,6 +493,8 @@ def _past(row, reason):
 
 
 def _why_changed(row, found):
+    if row.outcome in (NOT_PRESENT, NO_PRODUCT) and found.get('by_scanners'):
+        return 'a scanner finding names the CVE on a host now'
     if row.outcome == READ_QUEUED:
         return 'the version reads finished'
     if row.outcome == NOT_PRESENT:
@@ -694,7 +703,7 @@ def _first_look(row):
 
 def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     """Work out these decisions, grouped by CVE, in the order given, until the time is up. Returns the counts."""
-    from cveFeed import ai_jobs, autofire, detection_author, outside_checks, proof
+    from cveFeed import ai_jobs, autofire, detection_author, named_findings, outside_checks, proof
     from cveFeed.models import CVEDecision, CVEMatch
     now, deadline = now or timezone.now(), clock() + seconds
     by_cve = {}
@@ -708,6 +717,9 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     matched = {}
     for cve_id, project_id in CVEMatch.objects.filter(cve_entry_id__in=list(by_cve)).order_by().values_list('cve_entry_id', 'subdomain__target_domain__project_id').distinct():
         matched.setdefault(cve_id, set()).add(project_id)
+    reported = {}  # {CVE: {project: what scanners reported of it there}}
+    for (project_id, name), hosts in named_findings.of([c.cve_id for c in cves.values()], {r.project_id for r in rows}).items():
+        reported.setdefault(name, {})[project_id] = hosts
     ai, walked = ai_jobs.ai_on(), False
     for cve_id, group in by_cve.items():
         if clock() >= deadline:
@@ -718,7 +730,8 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
         if _dead(cve):
             CVEDecision.objects.filter(pk__in=[r.pk for r in group]).delete()  # withdrawn or rejected: there is nothing to decide
             continue
-        here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set())
+        told = reported.get(cve.cve_id.upper(), {})
+        here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set()) | told.keys()
         if here:
             detection_author.ensure_record(cve)
             outside_checks.ensure_drafts([cve])
@@ -726,15 +739,15 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
         for row in group:
             try:
                 if row.project_id in here:
-                    reads = {r.host: r for r in row.reads.all()}
-                    found = evaluate(cve, row.project_id, now, named=named[cve_id], reads=reads)
+                    reads, known = {r.host: r for r in row.reads.all()}, {'named': named[cve_id], 'findings': told.get(row.project_id, {})}
+                    found = evaluate(cve, row.project_id, now, reads=reads, **known)
                     if found['unmatched'] and _first_look(row) and not walked:
                         # matched first: a host whose version is known and in range needs its match, not a read. One walk for all the CVEs that arrived together
                         walked = True
                         autofire.correlate_hot_cves([c for pk, c in cves.items() if any(named[pk]) and not _dead(c) and any(_first_look(r) for r in by_cve[pk])])
-                        found = evaluate(cve, row.project_id, now, named=named[cve_id], reads=reads)
+                        found = evaluate(cve, row.project_id, now, reads=reads, **known)
                     if found['to_read'] and _share(row, found['to_read'], now):
-                        found = evaluate(cve, row.project_id, now, named=named[cve_id], reads={r.host: r for r in row.reads.all()})
+                        found = evaluate(cve, row.project_id, now, reads={r.host: r for r in row.reads.all()}, **known)
                 else:
                     found = _absent(cve)
                 kept.append(keep(row, found, now))
