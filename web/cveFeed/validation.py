@@ -464,11 +464,10 @@ def approved_template(path, cve_id=None):
         text = data.decode('utf-8')
     except (OSError, UnicodeError):
         return '', 'template not validated: cannot read UTF-8 template'
-    rows = GeneratedTemplate.objects.filter(path=path, status=GeneratedTemplate.STATUS_VALID,
-                positive_fixture_verified_at__isnull=False).exclude(positive_fixture_source='')
+    rows = GeneratedTemplate.objects.filter(path=path, status=GeneratedTemplate.STATUS_VALID)
     if cve_id:
         rows = rows.filter(cve_entry__cve_id__iexact=cve_id)
-    row = rows.select_related('cve_entry').first()
+    row = upstream_templates.tested_or_official(rows.select_related('cve_entry'))
     if row is None or row.yaml != text:
         return '', 'template not validated: not an unchanged valid generated template with a reviewed positive fixture'
     held = outside_checks.owner_hold(text=text, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row)
@@ -487,6 +486,8 @@ def waits_for(row):
     if row.status != row.STATUS_VALID:
         return ''
     why = outside_checks.owner_hold(text=row.yaml, cve_id=row.cve_entry.cve_id) or upstream_templates.hold(row) or request_rule.problem(row.yaml)
+    if not why and row.upstream_path and not upstream_templates.tested(row):
+        why = upstream_templates.official_problem(row)
     return why.removeprefix('template not validated: ')
 
 

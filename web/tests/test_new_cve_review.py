@@ -15,7 +15,7 @@ from django.utils import timezone
 from agentapi import ai_checks
 from cveFeed import check_evidence, outside_checks, templatefixture, templategen, templatevalidate, validation
 from cveFeed import upstream_templates as ut
-from cveFeed.models import AIJob, BackgroundCursor, CVEEntry, CVEEvidence, GeneratedTemplate, ReviewerSettings, UpstreamTemplate
+from cveFeed.models import AIJob, BackgroundCursor, CVEDetection, CVEEntry, CVEEvidence, GeneratedTemplate, ReviewerSettings, UpstreamTemplate
 from tests.test_template_validation import AGREE, FIXTURE_REPLY, GOOD as PLAIN, Base
 from tests.test_upstream_templates import COMMIT, FILES, GOOD, UpstreamBase, line
 
@@ -156,8 +156,9 @@ class FileTests(UpstreamBase):
                     self.assertEqual(validation.approved_template(row.path)[1], '')
 
     def test_the_fixture_question_does_not_hold_the_file_that_is_tested(self):
+        CVEDetection.objects.create(cve_entry=self.good, source='ai', ai_model='m', strategy={'validation': {'remote_determinable': 'yes'}})
+        CVEEvidence.objects.create(cve_entry=self.good, sources=[{'source': 'reference', 'url': '', 'text': 'The sign-in page names the version.'}], digest='x')  # what makes it worth asking
         self.sync()
-        CVEEvidence.objects.filter(cve_entry=self.good).update(read_at=timezone.now())
         self.run_validator()
         packet = json.dumps(AIJob.objects.get(kind='template_validation').packet)
         self.assertIn('REQUESTS', packet)

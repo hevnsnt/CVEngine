@@ -56,6 +56,10 @@ class RoadTests(Base):
             draft = self.write(case, CVEEntry.objects.select_related('detection', 'evidence').get(pk=cve.pk))
         if draft.status == 'draft':
             self.run_validator()
+            draft.refresh_from_db()
+            if draft.status == 'valid':  # upstream's own file, and nothing is published that could say what an affected host shows: no question is paid for
+                self.assertEqual((case['by'], case['published'], AIJob.objects.filter(kind='template_validation', context__template=draft.pk).count()), ('upstream', [], 0))
+                return draft
             asked = self.open_job('fixture')
             self.assertIn('REQUESTS', [p.get('fence') for p in asked.packet['parts']])
             self.answer('fixture', json.dumps(case['answers']['fixture']))

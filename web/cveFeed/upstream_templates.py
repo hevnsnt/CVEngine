@@ -12,8 +12,10 @@ judged file is read again about once a day: when it changed or is gone, the draf
 Nothing runs because upstream published it. Each text is judged by the same deterministic gate as an AI-written check (``templategen.gate_problem``:
 GET, HEAD or OPTIONS, no body, no credentials, no step outside the scanned host, a real matcher, the allowlist each Sentinel applies again). A text that
 fails is kept as evidence for the AI-written check (``cveFeed.check_evidence``) and never runs. A text that passes becomes a draft ``GeneratedTemplate``
-and takes the whole road of a written check (``cveFeed.templatevalidate``): a Sentinel's syntax check with the benign page, the offline fixture, the
-second reading. What was judged of the file, or of the template a later release installs, holds for the copy at every run (``hold``). Only then is its exact
+and goes through ``cveFeed.templatevalidate``: a Sentinel's syntax check with the benign page, and the offline fixture with the second reading when what is
+published allows one. Without one it is used all the same while it is, to the letter, the file upstream signed (``official_problem``): a template of the
+installed release, from the same publisher with the same signature, needs no more. What was judged of the file, or of the template a later release installs,
+holds for the copy at every run (``hold``). Only then is its exact
 text sent to a Sentinel, bound by sha256 (``agentapi.ai_checks``, contract 4 and later), so no new scanner release is needed. That road is closed while a
 person has not turned on the validation of written checks.
 """
@@ -295,6 +297,42 @@ def make_draft(row, cve):
                           'Its signature was verified, and the read-only gate passes it.')
     row.save(update_fields=['draft'])
     return row.draft
+
+
+def official_problem(check):
+    """Why ``check`` is not, to the letter, a file upstream signed and the gate passed for this CVE, or ''. Only such a check may run without a test on the answer
+    of an affected host (``tested_or_official``). Asked at every run of one, of the stored bytes: their sha256, the signature once more, and the text that runs
+    made from them again. A file upstream changed or withdrew, a revision and a text anybody touched are none. So is one the policy for installed templates
+    refuses (a tag or a field that sends credentials)."""
+    from cveFeed import templategen, validation
+    row = None
+    if check.upstream_path and not check.supersedes_id:
+        row = UpstreamTemplate.objects.filter(path=check.upstream_path, sha256=check.upstream_sha256, verdict=UpstreamTemplate.PASSES).first()
+    if row is None:
+        return 'it is not a file upstream publishes now'
+    raw = row.text.encode('utf-8')
+    if hashlib.sha256(raw).hexdigest() != row.sha256:
+        return 'the stored file is not the one that was judged'
+    unsigned = signature_problem(raw)
+    if unsigned:
+        return unsigned
+    if draft_text(row.text) != check.yaml:
+        return 'its text is not the one upstream signed'
+    named = str((templategen.load_template(check.yaml) or {}).get('id') or '')
+    if not row.cve_id.lower() == check.cve_entry.cve_id.lower() == named.lower() == check.template_id.lower():
+        return 'its id is not the CVE it is used for'
+    return validation.installed_template_problem(check.yaml).removeprefix('template not validated: ')
+
+
+def tested(check):
+    """Whether the check was tested on the answers of an affected and a fixed host."""
+    return bool(check.positive_fixture_verified_at and check.positive_fixture_source)
+
+
+def tested_or_official(rows):
+    """The first of these ``valid`` checks that may run: a ``tested`` one, as every check the AI wrote or a person brought must be, or a file upstream signed
+    (``official_problem``). None when there is none."""
+    return next((row for row in rows if tested(row) or not official_problem(row)), None)
 
 
 def hold(check):
