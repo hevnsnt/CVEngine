@@ -1,12 +1,15 @@
 """A scanner finding that names a CVE, in the decision of the CVE and in the path of its hosts (``cveFeed.named_findings``)."""
 from datetime import timedelta
+from unittest import mock
 
 from django.utils import timezone
 
 from cveFeed import cve_decision as cd
 from cveFeed import proof
 from cveFeed.models import AIJob, CVEDecision, CVEDecisionRead, CVEEntry, GeneratedTemplate
+from dashboard.models import Org, Project
 from startScan.models import CveId, IpAddress, Port, ScanHistory, Subdomain, Vulnerability
+from targetApp.models import Domain
 from tests.test_cve_decision import DecisionBase
 
 WIDGET = [{'vendor': 'acme', 'product': 'Widget Server', 'ranges': [{'introduced': '0', 'fixed': '3.0'}]}]
@@ -218,7 +221,6 @@ class AMatchAndAFindingTests(NamedBase):
         self.assertIn('nuclei reported "nginx flaw" on port 443.', row.summary)
 
     def test_a_host_under_two_rows_and_one_for_its_address_counts_once(self):
-        from targetApp.models import Domain
         second = Domain.objects.create(name='www.example.com', project=self.project, insert_date=timezone.now())
         rows = [self.bare('www.example.com', '192.0.2.40'), self.bare('WWW.example.com', '192.0.2.40', domain=second), self.bare('192.0.2.40', '192.0.2.40')]
         for sub in rows:
@@ -378,3 +380,61 @@ class AFindingComesLaterTests(NamedBase):
         self.assertEqual(same, statements)
         self.assertLessEqual(statements, 12)
         self.assertEqual(CVEDecision.objects.filter(recheck_at__isnull=False).count(), 5000)
+
+
+class OneProjectOnlyTests(NamedBase):
+    """Item 5: a finding counts in the decision of its own project, never in another project or another organization that holds a host of the same name."""
+
+    def setUp(self):
+        super().setUp()
+        self.foreign_org = Org.objects.create(name='Foreign', slug='foreign')
+        self.foreign = Project.objects.create(name='Foreign', slug='foreign', org=self.foreign_org, insert_date=timezone.now())
+        self.foreign_domain = Domain.objects.create(name='example.com', project=self.foreign, insert_date=timezone.now())
+        self.sibling_domain = Domain.objects.create(name='www.example.com', project=self.other, insert_date=timezone.now())  # the same organization, another project
+        self.mine, self.theirs = self.bare('www.example.com', '192.0.2.40'), self.bare('www.example.com', '192.0.2.40', domain=self.foreign_domain)
+        self.sibling = self.bare('www.example.com', '192.0.2.40', domain=self.sibling_domain)
+
+    def outcomes(self):
+        return {row.project_id: (row.outcome, row.affected) for row in CVEDecision.objects.filter(cve_entry=self.widget)}
+
+    def test_a_finding_of_another_organization_says_nothing_here(self):
+        none = (cd.NOT_PRESENT, 0)
+        self.decided()
+        self.assertEqual(self.outcomes(), {self.project.pk: none, self.other.pk: none, self.foreign.pk: none})
+        self.finding(self.theirs, name='Secret flaw of the other organization')
+        self.assertEqual(cd.reported(), 1)
+        self.decided()
+        self.assertEqual(self.outcomes(), {self.project.pk: none, self.other.pk: none, self.foreign.pk: (cd.AFFECTED, 1)})
+        for project in (self.project, self.other):
+            row, path = self.row(self.widget, project), proof.cve_path(self.widget, project.pk)
+            self.assertIn('No current host runs a product this CVE names.', row.summary)  # not even that there is a finding somewhere
+            self.assertEqual((path['considered'], path['findings_not_counted']), (0, 0))
+            self.assertNotIn('Secret', f'{row.summary} {row.steps} {path}')
+
+    def test_each_project_gets_its_own_findings_in_one_batch(self):
+        self.finding(self.mine, source='nuclei')
+        self.finding(self.theirs, source='wpscan')
+        self.finding(self.sibling, source='nmap', open_status=False)
+        self.decided()
+        self.assertEqual(self.outcomes(), {self.project.pk: (cd.AFFECTED, 1), self.other.pk: (cd.NOT_PRESENT, 0), self.foreign.pk: (cd.AFFECTED, 1)})
+        self.assertIn('reported by nuclei,', self.row(self.widget).summary)
+        self.assertIn('reported by WPScan,', self.row(self.widget, self.foreign).summary)
+
+    def test_the_exclusions_and_the_archive_of_one_organization_do_not_reach_the_other(self):
+        from cveFeed.models import HostExclusion, HostState
+        self.finding(self.mine)
+        self.finding(self.theirs)
+        HostExclusion.objects.create(org=self.foreign_org, host='www.example.com')
+        HostState.objects.create(project=self.other, domain=self.sibling_domain, host='www.example.com', archived_at=timezone.now())
+        self.decided()
+        self.assertEqual(self.outcomes(), {self.project.pk: (cd.AFFECTED, 1), self.other.pk: (cd.NOT_PRESENT, 0), self.foreign.pk: (cd.NOT_PRESENT, 0)})
+
+    def test_the_api_gives_a_project_only_its_own(self):
+        from types import SimpleNamespace
+
+        from agentapi import services
+        self.finding(self.theirs, name='Secret flaw of the other organization')
+        with mock.patch.object(services, 'get_one_project', side_effect=lambda ctx, slug: (Project.objects.get(slug=slug), None)):
+            said = {slug: services.get_cve_decision(SimpleNamespace(), slug, self.widget.cve_id) for slug in ('proof', 'foreign')}
+        self.assertEqual((said['proof']['outcome'], said['foreign']['outcome']), (cd.NOT_PRESENT, cd.AFFECTED))
+        self.assertNotIn('Secret', str(said['proof']))
