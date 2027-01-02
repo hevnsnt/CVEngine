@@ -600,6 +600,7 @@ class _Dispatch:
         if task.status == 'done' and self.waiting and not self.internal:  # part of it is under way elsewhere or rests: the reader leaves those due
             from cveFeed import scanner_wait
             scanner_wait.noted(self.kind)
+            scanner_wait.missed(self.kind, 'a part of it is under way in another run, or rests after it was not finished')
         if task.status == 'done' or self.internal:
             return
         if self.answered:  # the same work is under way, or rests after nobody finished it: back-pressure, asked again later

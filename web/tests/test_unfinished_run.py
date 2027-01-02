@@ -115,6 +115,29 @@ class UnfinishedTests(RescanBase):
         self.assertEqual(list(Subdomain.objects.filter(pk__in=due).values_list('name', flat=True)), [HOST])
 
 
+class PartTests(RescanBase):
+    def test_a_run_that_left_out_a_target_that_rests_says_so(self):
+        """Two targets of the technology pass; nobody took the work on one of them a while ago, so it rests and only the other one is sent."""
+        from agentapi.models import ScannerWork
+        from startScan.models import IpAddress, Port
+        IpAddress.objects.filter(address=IP).update(org=self.project.org)
+        IpAddress.objects.get(address=IP).ports.add(Port.objects.create(number=8443, state='open', protocol='tcp', service_name='https'))
+
+        def check():
+            job = HostAssessment.objects.create(project=self.project, domain=self.domain, host=HOST, front=False, source='topup')
+            host_assessment.execute(job.pk)
+            return self.until_ended(job)
+        Lose(self, lambda t: t.kind == 'nuclei_light')
+        check()
+        *free, rests = ScannerWork.objects.filter(kind='nuclei_light').order_by('unit')
+        ScannerWork.objects.filter(pk__in=[row.pk for row in free]).update(retry_at=None)
+        ScannerWork.objects.filter(pk=rests.pk).update(retry_at=self.clock.now() + timedelta(hours=10), broke=True)
+        job = check()
+        self.assertLessEqual(len(SentinelTask.objects.filter(kind='nuclei_light').order_by('-pk').first().target['targets']), len(free))  # the one that rests is left out
+        self.assertEqual(job.status, 'inconclusive')
+        self.assertIn('a part of it', self.stage(job.scan_id, 'nuclei_light_scan').error_message)
+
+
 class RulesTests(RescanBase):
     def test_a_run_a_person_stopped_is_not_started_again(self):
         self.node.elsewhere = {IP}
