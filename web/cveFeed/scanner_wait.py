@@ -99,9 +99,10 @@ def run_missed():
     return _run_missed.get() or {}
 
 
-def not_offered():
+def not_offered(core=False):
     """The kinds no scanner of this install can take because none has the tool or a person switched it off: waiting for one would never end. Empty while no
-    scanner was ever there: then everything waits for the first. Never one of ``CORE``."""
+    scanner was ever there: then everything waits for the first. Without ``core`` never one of ``CORE``: a run that lacks one is unfinished, whatever the reason.
+    With it also those, for the question whether asking again is of any use: one that is switched off, or that nobody has although a scanner does other core work."""
     try:
         from agentapi import scanner_state, sentinel_dispatch
         from agentapi.models import Agent
@@ -109,7 +110,9 @@ def not_offered():
         snapshot = scanner_state.state()
         if not snapshot.get('kinds') and not sentinel_dispatch.builtin_scanner_enrolled() and Agent.objects.filter(kind='scanner', status='active').exists():
             snapshot = scanner_state._compute(timezone.now())  # only Sentinels of its own: the page's state says nothing then, this asks what they have
-        return {*snapshot.get('never_seen', ()), *snapshot.get('disabled', ()), *license_safe.denied_kinds()} - CORE
+        never, off = set(snapshot.get('never_seen', ())), set(snapshot.get('disabled', ()))
+        useless = CORE & (off | (never if CORE - set(snapshot.get('kinds', ())) else set())) if core else set()
+        return {*never, *off, *license_safe.denied_kinds()} - CORE | useless
     except Exception:  # noqa: BLE001 - then every kind counts as one that will come back
         logger.warning('could not tell which kinds no scanner offers', exc_info=True)
         return set()
@@ -120,8 +123,8 @@ def settle_stage(result, found):
     if not found:
         return None
     from agentapi import sentinel_policy
-    off = not_offered()
-    by_kind = {entry['kind']: entry for entry in found}
+    off, useless = not_offered(), not_offered(core=True)
+    by_kind = {entry['kind']: {**entry, 'retry': entry['retry'] and entry['kind'] not in useless} for entry in found}
     missing = [entry for kind, entry in by_kind.items() if kind not in off]
     words = '; '.join(f'{sentinel_policy.label(e["kind"])}: {e["why"]}' for e in (missing or by_kind.values()))
     if not missing:
@@ -183,7 +186,7 @@ def requeues(names_of):
                 return result  # its stages go on in a callback, which is wrapped too; and a run a person stopped is not started again
             kinds |= set(result.get('scanner_waited') or ())  # what the stages say themselves, also those that ended in an earlier pass (``settle_run``)
             if kinds:
-                kinds -= not_offered()  # no scanner will ever take these: the hosts would be queued again for ever
+                kinds -= not_offered(core=True)  # no scanner will ever take these: the hosts would be queued again for ever
             if kinds:
                 result['scanner_waited'] = sorted(kinds)  # a re-test that waited again stays pending (cveFeed.tasks.retest_hosts)
             if kinds and result.get('scan_id'):
@@ -231,6 +234,6 @@ def held_back():
     tried at the next round)."""
     try:
         from agentapi import scanner_state
-        return bool(set(scanner_state.waiting_kinds()) - not_offered())  # a tool nobody has, or that is switched off, is not waited for
+        return bool(set(scanner_state.waiting_kinds()) - not_offered(core=True))  # a tool nobody has, or that is switched off, is not waited for
     except Exception:  # noqa: BLE001
         return True

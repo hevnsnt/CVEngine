@@ -89,9 +89,35 @@ PER_PROJECT_LIMIT = 5        # mirrors host_assessment's per-project active cap
 
 
 HOST_STAGES = ('nmap_scan', 'nuclei_light_scan', 'cve_correlation', 'nuclei_targeted_scan')
+STAGE_KINDS = {'nmap_scan': 'nmap', 'nuclei_light_scan': 'nuclei_light', 'nuclei_targeted_scan': 'nuclei_targeted'}
+SWEEP_TURN = 40 * 60  # seconds: while there is a backlog a deep sweep runs this often, about every fourth of its firings (``sweep_turn``)
 
 
-def host_coverage_due(project, at, limit=1, need_count=True):
+def asked_stages():
+    """Those of ``HOST_STAGES`` a first pass can have now. A stage whose kind a person switched off, or that no scanner has, will not run however often a host is
+    assessed: counted as missing, it kept every host due each day and the full port and UDP sweeps standing still for good. It counts again once a scanner can
+    do it."""
+    from cveFeed.scanner_wait import not_offered
+    off = not_offered(core=True)
+    return tuple(stage for stage in HOST_STAGES if STAGE_KINDS.get(stage) not in off)
+
+
+def sweep_turn(label, now=None):
+    """Whether the deep sweep ``label``, which a backlog would defer, runs all the same: once every ``SWEEP_TURN`` seconds, counted from its first deferral. First
+    passes go first and not alone: a server that is always behind would else never look at the other ports. Never raises."""
+    from django.core.cache import cache
+    key, at = f'cvengine:coverage-gate-turn:{label}', (now or timezone.now()).timestamp()
+    try:
+        last = cache.get(key)
+        if last is not None and at - last < SWEEP_TURN:
+            return False
+        cache.set(key, at, 24 * 3600)
+        return last is not None
+    except Exception:  # noqa: BLE001 - without the cache the backlog goes first, as before
+        return False
+
+
+def host_coverage_due(project, at, limit=1, need_count=True, stages=None):
     """Count every distinct current-inventory name missing a successful core stage; return up to ``limit`` due stored host
     ids, ordered by id so every caller (the top-up below, the deep-scan gate, the Sentinel feed) walks the same deterministic
     queue.
@@ -117,7 +143,7 @@ def host_coverage_due(project, at, limit=1, need_count=True):
 
     completed = Subdomain.objects.filter(target_domain__project=project, name=OuterRef('name'),
                                          scan_history__scan_status=2)
-    for index, stage in enumerate(HOST_STAGES):
+    for index, stage in enumerate(asked_stages() if stages is None else stages):  # a caller that goes over many projects asks once
         check = ScanActivity.objects.filter(scan_of_id=OuterRef('scan_history_id'), name=stage, status=2).exclude(unfinished_q())  # one no scanner did covers nothing
         key = f'stage_{index}'
         completed = completed.annotate(**{key: Exists(check)}).filter(**{key: True})
@@ -266,7 +292,7 @@ def _top_up(now, only_sentinel_projects):
     blocked = bounty_blocked_projects()
     budget = min(global_cap - global_active, MAX_PER_RUN_BASE + (global_cap - 20))  # runs this sweep may start
     from agentapi import sentinel_broker
-    last = None
+    last, stages = None, asked_stages()
     for project in _projects(blocked):
         if budget <= 0:
             break
@@ -282,7 +308,7 @@ def _top_up(now, only_sentinel_projects):
         size = batch_size_for(project)
 
         def due(limit, project=project):
-            _, ids = host_coverage_due(project, now, limit=limit, need_count=False)
+            _, ids = host_coverage_due(project, now, limit=limit, need_count=False, stages=stages)
             subs = Subdomain.objects.select_related('target_domain').in_bulk(ids) if ids else {}
             return [subs[i] for i in ids if i in subs]
         hosts, runs = _queue_due(project, now, free, size, due, 'topup')
@@ -515,9 +541,9 @@ def backlog_exists(now=None):
     now = now or timezone.now()
     if pause_requested(fail_closed=True):
         return False
-    blocked = bounty_blocked_projects()
+    blocked, stages = bounty_blocked_projects(), asked_stages()
     for project in Project.objects.exclude(pk__in=blocked).order_by('pk')[:GATE_PROJECT_LIMIT]:
-        _, due_ids = host_coverage_due(project, now, limit=1, need_count=False)
+        _, due_ids = host_coverage_due(project, now, limit=1, need_count=False, stages=stages)
         if due_ids:
             return True
     return False
