@@ -282,10 +282,10 @@ def _sentinel_gate(tmpl, now):
 
 
 def no_answer_reason(exc):
-    """Why a draft waits for a Sentinel, in the words a person reads. ``NO_SENTINEL`` and ``NOT_JUDGED`` mark a draft nobody judged, which comes back after it
+    """Why a draft waits for a Sentinel, in the words a person reads. ``NO_SENTINEL``, ``NOT_JUDGED`` and ``NO_TARGET`` mark a draft nobody judged, which comes back after it
     expired (``_repairable``). One that waits for the second of two organizations was judged by one, so it ends with its window."""
     from agentapi import sentinel_dispatch
-    if exc.why == sentinel_dispatch.ONE_NO:
+    if exc.why in (sentinel_dispatch.ONE_NO, sentinel_dispatch.NO_TARGET):
         return exc.why
     if exc.why in (sentinel_dispatch.SILENT, sentinel_dispatch.NO_CONTROL):
         return f'{NOT_JUDGED}: {exc.why}'
@@ -367,12 +367,13 @@ def _repairable(now):
     never judged, so it counts as well. One refused because the data did not say what an affected host shows waits for new data about its CVE."""
     from django.db.models import Count, Max, Q
 
+    from agentapi.sentinel_dispatch import NO_TARGET
     from cveFeed.models import GeneratedTemplate as G
     mine = Q(generated_templates__created_at__gte=now - datetime.timedelta(days=REPAIR_DAYS), generated_templates__supersedes__isnull=True)
     from cveFeed.models import CVEEntry
     newest = CVEEntry.objects.filter(mine).annotate(newest=Max('generated_templates__id'), drafts=Count('generated_templates')) \
         .filter(drafts__lt=MAX_DRAFTS).values('newest')
-    never = Q(status=G.STATUS_EXPIRED) & (Q(validation_reason__contains=NO_SENTINEL) | Q(validation_reason__contains=NOT_JUDGED) | Q(validation_reason__contains=NO_AI))
+    never = Q(status=G.STATUS_EXPIRED) & (Q(validation_reason__contains=NO_SENTINEL) | Q(validation_reason__contains=NO_TARGET) | Q(validation_reason__contains=NOT_JUDGED) | Q(validation_reason__contains=NO_AI))
     rows = G.objects.filter(pk__in=newest).filter(Q(status=G.STATUS_INVALID) | never) \
         .exclude(yaml='').select_related('cve_entry__detection', 'cve_entry__evidence') \
         .order_by('-cve_entry__kev', '-cve_entry__exploit_db', '-cve_entry__cvss', '-id')

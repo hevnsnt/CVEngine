@@ -2111,6 +2111,8 @@ def try_nuclei_validate(text, project=None):
             problem = ai_checks.binding_problem('validate', text, named, None)
             if problem and not ai_checks.draft_rows(text).exists():
                 return False, problem, None, ''  # no draft holds this text: it never will, so it is refused rather than left waiting
+        if named is None and ai_checks.draft_rows(text).exists() and not ai_checks.draft_projects(text):
+            raise ScannerUnavailable('nuclei_validate', NO_TARGET)  # a Sentinel may well be live: there is nobody to check the template for
         raise ScannerUnavailable('nuclei_validate', 'no Sentinel of a project that owns a target of this CVE can check the template now')
     return _ask_draft(carrier, text) if ai_checks.builtin_in_use() else _ask_organizations(carrier, text)
 
@@ -2120,6 +2122,7 @@ SLOW_SECONDS = 30  # a Sentinel that cost more than this ends the pass: no secon
 SILENT_SECONDS = 3600  # an organization whose Sentinels took a draft and did not report is left alone for this long, so the others get their turn
 MATCHED = 'matched'  # how the control of a Sentinel names a real false match; every other note says that it could not run
 NO_CONTROL = 'the Sentinel did not run the benign control'
+NO_TARGET = 'no host here runs the product this CVE names, so the check waits until one does'
 SILENT = 'a Sentinel took the check and gave no answer'
 CONTROL_TRIES = 3  # as often in a day one organization's Sentinels are asked about a draft whose control does not run there
 

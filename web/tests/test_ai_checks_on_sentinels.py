@@ -748,6 +748,26 @@ class SharedDraftTests(Base):
             self.assertEqual(templatevalidate.step(self.draft, timezone.now()), 'asked')
         self.assertEqual((self.draft.validation_attempts, self.draft.validation_stage), (0, 'fixture'))
 
+    def test_a_draft_no_host_needs_says_so_and_not_that_no_sentinel_is_live(self):
+        from cveFeed import templatevalidate
+        from cveFeed.models import CVEMatch, GeneratedTemplate
+        now = timezone.now()
+        mine = self.sentinel(self.project, 'mine')
+        CVEMatch.objects.all().delete()
+        GeneratedTemplate.objects.filter(pk=self.promoted.pk).delete()
+        GeneratedTemplate.objects.filter(pk=self.draft.pk).update(validation_started_at=now)
+        self.assertEqual(templatevalidate._sentinel_gate(self.draft, now), 'waiting')
+        self.assertEqual(self.draft.validation_reason, 'waiting: no host here runs the product this CVE names, so the check waits until one does')
+        self.assertEqual(mine.served, [])
+        later = now + timezone.timedelta(days=templatevalidate.expiry_days(), hours=1)
+        templatevalidate.expire_stale(later)
+        self.assertIn(self.draft.pk, [row.pk for row in templatevalidate._repairable(later)])  # nobody judged it, so it comes back when a host runs the product
+
+    def test_a_draft_a_host_needs_still_says_when_no_sentinel_is_live(self):
+        from cveFeed import templatevalidate
+        self.assertEqual(templatevalidate._sentinel_gate(self.draft, timezone.now()), 'waiting')
+        self.assertIn(templatevalidate.NO_SENTINEL, self.draft.validation_reason)
+
     def test_sentinels_that_never_report_use_up_no_try(self):
         rows, asked = self.passes([self.project, self.other], 4)
         self.assertEqual((rows[0].status, rows[0].validation_attempts), ('draft', 0))
