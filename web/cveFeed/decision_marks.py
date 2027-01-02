@@ -10,7 +10,7 @@ The mark is made of what the answer depends on, never of a row's number: the cop
 """
 import hashlib
 
-from django.db.models import Aggregate, Case, CharField, Exists, F, Func, OuterRef, TextField, Value, When
+from django.db.models import Aggregate, Case, CharField, Exists, F, Func, OuterRef, Subquery, TextField, Value, When
 from django.db.models.functions import Cast, Coalesce, Lower
 
 KEY = 'stands_on'  # in the first step of a decision (``CVEDecision.steps``); ``cve_decision.as_dict`` leaves it out
@@ -19,7 +19,7 @@ NONE = ''          # the mark of a CVE nothing names on a current host
 
 class _Sum(Aggregate):
     """One number for a set of texts, whatever their order."""
-    template = "sum(('x' || substr(md5(%(expressions)s), 1, 15))::bit(60)::bigint)"
+    template = "sum(('x' || substr(md5(%(expressions)s), 1, 15))::bit(60)::bigint)::text"
     output_field = TextField()
 
 
@@ -29,6 +29,13 @@ def _text(*fields):
     return Func(Value('|'), *parts, function='concat_ws', output_field=TextField())
 
 
+def ports_read(rows):
+    """What the ports of the host rows ``rows`` (Subdomain) say, as one text per row (``read``): a later reading may replace what OpenVAS reported (``proof.fixed_since``)."""
+    at = 'ip_addresses__ports__'
+    return rows.order_by().values('pk').annotate(read=_Sum(_text('ip_addresses__address', *(at + name for name in ('number', 'protocol', 'state', 'product', 'version', 'distro', 'extra__text_at',
+                                                                                                                  'extra__version_omitted')))))
+
+
 def _of_matches(cves):
     from cveFeed import proof
     from startScan.models import Subdomain
@@ -36,9 +43,11 @@ def _of_matches(cves):
     if cves is not None:
         rows = rows.filter(cve_entry_id__in=list(cves))
     there = Subdomain.objects.filter(pk=OuterRef('subdomain_id'), ip_addresses__address=OuterRef('template_address'))
-    rows = rows.order_by().annotate(moved=Case(When(template_address='', then=Value('')), When(Exists(there), then=Value('here')), default=Value('moved'), output_field=CharField()))
+    rows = rows.order_by().annotate(moved=Case(When(template_address='', then=Value('')), When(Exists(there), then=Value('here')), default=Value('moved'), output_field=CharField()),
+                                    ports=Case(When(source='openvas', then=Subquery(ports_read(Subdomain.objects.filter(pk=OuterRef('subdomain_id'))).values('read'))), default=Value(''),
+                                               output_field=TextField()))
     what = _text(Lower('subdomain__name'), 'source', 'matched_product', 'matched_version', 'version_in_range', 'distro_status', 'ai_verdict', 'ai_reason', 'remediation_status', 'template_result',
-                 'template_id', 'template_address', 'moved', 'triage__validated_at', 'evidence')
+                 'template_id', 'template_address', 'moved', 'ports', 'triage__validated_at', 'evidence')
     return {(project, cve): str(mark) for project, cve, mark in rows.values_list('subdomain__target_domain__project_id', 'cve_entry_id').annotate(mark=_Sum(what))}
 
 

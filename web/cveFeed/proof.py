@@ -1457,8 +1457,9 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
                            'in_range': None, 'distro': '', 'tested': '', 'reported': None, 'ported': found == 'elsewhere'}
     if findings is None:
         findings = named_findings.of([cve.cve_id], [project_id]).get((project_id, cve.cve_id.upper()), named_findings.Reported())
-    named_ = {}  # what scanners reported, under the name the path gives each host
+    named_, past = {}, named_findings.replaced(cve, project_id, findings)  # what scanners reported, under the name the path gives each host
     for host, rows in findings.items():
+        rows = [f for f in rows if f['id'] not in past]
         named_.setdefault(spelled.setdefault(host, host), []).extend(rows)
     for address, name in _one_machine(hosts.keys() | named_.keys(), project_id, spelled):  # the answer that weighs most stays, with the findings of both
         row = hosts.pop(address, None)

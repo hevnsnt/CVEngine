@@ -5,12 +5,12 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from cveFeed import correlation, decision_marks, proof
+from cveFeed import correlation, decision_marks, kept_findings, not_seen, proof
 from cveFeed import cve_decision as cd
-from cveFeed.models import CVEDecision, CVEEntry, CVEMatch
+from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ProbeObservation
 from cvengine.tasks import save_vulnerability
 from startScan.models import CveId, IpAddress, Port, ScanHistory, Vulnerability
-from tests.test_named_findings import WIDGET, NamedBase
+from tests.test_named_findings import PASSWD, WIDGET, NamedBase
 
 HTTPD = [{'vendor': 'Apache Software Foundation', 'product': 'Apache HTTP Server', 'ranges': [{'introduced': '2.4.0', 'fixed': '2.4.51'}]}]
 
@@ -245,3 +245,47 @@ class APatchedBuildOnOnePortTests(ReviewBase):
         out = cd.evaluate(cve, self.project.pk)
         self.assertEqual((out['outcome'], out['affected'], out['not_affected']), (cd.AFFECTED, 1, 0))
         self.assertIn('on port 8443', out['summary'])
+
+
+class AnUpdatedHostTests(ReviewBase):
+    """M5: an updated host is not affected through a finding cvENGINE itself has ended."""
+
+    def test_the_next_scan_reads_a_fixed_version_and_its_check_sees_nothing(self):
+        cve = self.new(9890)
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.80')
+        self.match(sub, cve=cve, template_result='vulnerable', template_id=cve.cve_id, template_address='192.0.2.80', template_tested_at=self.now - timedelta(days=5))
+        found = self.finding(sub, cve, 'nuclei-cve', name=f'{cve.cve_id}: nginx flaw', discovered_date=self.now - timedelta(days=5), port=443)
+        scan = self.new_scan()
+        again = self.bare('www.example.com', '192.0.2.80', scan=scan)
+        again.ip_addresses.first().ports.update(version='1.24.0', cpe='cpe:/a:nginx:nginx:1.24.0', last_seen=timezone.now(),
+                                                extra={'method': 'probed', 'conf': 10, 'text_at': {'product': timezone.now().isoformat()}})
+        self.correlate([again], scan)
+        self.end(scan)
+        kept_findings.carry(scan)
+        found.refresh_from_db()
+        self.assertTrue(found.open_status and found.not_seen_at)
+        self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.NOT_AFFECTED)
+
+    def test_a_proof_whose_check_ran_again_and_did_not_see_it(self):
+        cve = self.new(9891)
+        found = self.finding(self.host('www.example.com', '1.24.0', '192.0.2.81'), cve, discovered_date=self.old, **PASSWD)
+        self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.AFFECTED)
+        not_seen.note([found.pk])  # a first miss that is not certain
+        self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.AFFECTED)
+        not_seen.mark([found.pk])
+        self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.NOT_AFFECTED)
+
+    def test_an_openvas_finding_whose_match_is_not_made_any_more(self):
+        """The later reading of the port counts for the finding as it did for the match. One that was read before the result does not."""
+        cve = self.new(9895)
+        sub = self.host('www.example.com', '1.24.0', '192.0.2.85')
+        seen = ProbeObservation.objects.create(project=self.project, domain=self.domain, host=sub.name, probe='openvas', kind='openvas', outcome='found', port=443, address='192.0.2.85',
+                                               observed_at=self.now - timedelta(days=25), evidence={'oid': '1.2.3', 'name': 'nginx < 1.20.1 flaw', 'port': '443/tcp', 'cves': [cve.cve_id], 'qod': 80,
+                                                                                                    'result': 'Installed version: 1.18.0\nFixed version:     1.20.1'})
+        self.finding(sub, cve, 'openvas', name='OpenVAS: nginx < 1.20.1 flaw', template_id='openvas:1.2.3', http_url='www.example.com:443/tcp', ip_address='192.0.2.85',
+                     discovered_date=self.now - timedelta(days=60))
+        self.standing(cve, cd.AFFECTED)
+        self.read_now(sub.ip_addresses.first().ports.get(number=443))
+        self.assertEqual(self.next_run(cve).outcome, cd.NOT_AFFECTED)  # nobody asked for it
+        ProbeObservation.objects.filter(pk=seen.pk).update(observed_at=timezone.now() + timedelta(seconds=1))  # OpenVAS saw it again after that
+        self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.AFFECTED)

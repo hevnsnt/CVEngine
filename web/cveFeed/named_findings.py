@@ -64,8 +64,8 @@ def newest():
     """``{(project id, CVE id): when its newest finding was made}`` of every open finding that names a CVE, one statement. Its host may still not count (``of``)."""
     from django.db.models import Max
 
-    from cveFeed import counts
-    rows = _naming().filter(counts.open_finding_q()).values_list('target_domain__project_id', 'cve').annotate(at=Max('discovered_date'))
+    from cveFeed import counts, not_seen
+    rows = _naming().filter(counts.open_finding_q()).exclude(not_seen.q()).values_list('target_domain__project_id', 'cve').annotate(at=Max('discovered_date'))
     return {(project, cve): at for project, cve, at in rows}
 
 
@@ -78,7 +78,7 @@ def of(names, project_ids, proofs=True):
     from cveFeed import counts, not_seen, proof
     names = sorted({str(n).strip().upper() for n in names if n})
     rows = _naming(names).filter(target_domain__project_id__in=list(project_ids)).order_by('-severity', '-pk').annotate(
-        is_open=Case(When(counts.open_finding_q(), then=Value(True)), default=Value(False), output_field=BooleanField()))
+        is_open=Case(When(counts.open_finding_q() & ~not_seen.q(), then=Value(True)), default=Value(False), output_field=BooleanField()))
     rows = list(rows.values('pk', 'cve', 'is_open', 'source', 'name', 'http_url', 'port', 'not_seen_at', 'not_seen_why', 'template_id', 'ip_address', 'subdomain_id', project=F('target_domain__project_id'),
                             host=F('subdomain__name'))) if names else []
     if not rows:
@@ -95,14 +95,14 @@ def of(names, project_ids, proofs=True):
         found.left_out -= 1
         found.setdefault(r['host'].lower(), []).append(
             {'id': r['pk'], 'source': r['source'] or '', 'name': r['name'], 'port': port, 'note': not_seen.text_of(not_seen.note_of(r)), 'shown': r['pk'] in shown,
-             'template': r['template_id'] or ''})
+             'template': r['template_id'] or '', 'address': r['ip_address'] or ''})
     return out
 
 
 def stored(names=None):
     """``{(project id, CVE id): {text, ...}}``: what a decision makes of the open findings that name a CVE on a host that counts, one text per finding, for the mark
     of a decision (``decision_marks``). Of ``names`` only, when given. A fixed number of statements, and a few small ones per project."""
-    from cveFeed import counts, host_resolver, not_seen
+    from cveFeed import counts, decision_marks, host_resolver, not_seen
     rows = list(_naming(names).filter(counts.open_finding_q()).exclude(not_seen.q()).values_list(
         'target_domain__project_id', 'cve', 'subdomain__name', 'source', 'template_id', 'http_url', 'port', 'ip_address', 'severity', 'not_seen_at', 'triage__validated_at').distinct())
     current = _current({(row[0], row[2]) for row in rows}) if rows else set()
@@ -112,6 +112,12 @@ def stored(names=None):
     places = host_resolver.current_rows({project for project, _name in current}).filter(name__in={row[2] for row in rows} | {name for _project, name in current}, ip_addresses__address__isnull=False)
     for project, name, address in places.values_list('target_domain__project_id', 'name', 'ip_addresses__address').distinct():
         here.setdefault((project, name.lower()), set()).add(address)  # a proof is about the server that answered
+    told = {(row[0], row[2].lower()) for row in rows if row[3] == 'openvas'} & current
+    if told:
+        mine = host_resolver.current_rows({project for project, _name in told}).filter(name__in={row[2] for row in rows if row[3] == 'openvas'})
+        names = {pk: (project, name.lower()) for pk, project, name in mine.values_list('pk', 'target_domain__project_id', 'name')}
+        for pk, read in decision_marks.ports_read(mine).values_list('pk', 'read'):
+            here.setdefault(names.get(pk), set()).add(f'ports {read}')
     for project, cve, host, *said in rows:
         if (project, host.lower()) in current:
             out.setdefault((project, cve), set()).add(f'{host.lower()}|{said}|{sorted(here.get((project, host.lower()), ()))}')
@@ -138,6 +144,45 @@ def speaking(findings, has_match):
     """The findings of a host that answer for it. ``has_match``: OpenVAS has a match for the CVE there, which knows its quality, its versions and whether the test
     only lists the CVE: what the match says stands for its finding, unless the finding is proven."""
     return [f for f in findings if f['shown'] or f['source'] != 'openvas' or not has_match]
+
+
+def replaced(cve, project_id, told):
+    """The ids of the OpenVAS findings of ``told`` (``of``, for one project) that a later reading of their port replaces, as it replaces a match
+    (``proof.fixed_since``). OpenVAS's match is not made again after three weeks, and its finding stays. When it was seen last is in the stored
+    observation only (a finding keeps its first day), so one without an observation stands. What the test names as fixed is in the observation too, else in the answer
+    the finding keeps, else in its title ("nginx < 1.20.1"). Few statements, and none when OpenVAS reported nothing."""
+    from cveFeed import host_resolver, openvas_scan, proof
+    from cveFeed.models import ProbeObservation
+    from startScan.models import Vulnerability
+    mine = {f['id']: (host, f) for host, found in told.items() for f in found if f['source'] == openvas_scan.SOURCE and not f['shown']}
+    if not mine:
+        return set()
+    hosts = {host for host, _f in mine.values()}
+    subs = {s.name.lower(): s for s in host_resolver.current_rows([project_id]).filter(name__in=hosts | _spelled(project_id, hosts)).prefetch_related('ip_addresses__ports')}
+    seen = {(o.host, str(o.evidence.get('oid')), str(o.evidence.get('port'))): o for o in ProbeObservation.objects.filter(
+        project_id=project_id, host__in=hosts, probe=openvas_scan.PROBE, kind=openvas_scan.OBS_KIND) if isinstance(o.evidence, dict)}
+    out = set()
+    for pk, where, answer in Vulnerability.objects.filter(pk__in=list(mine)).values_list('pk', 'http_url', 'response'):
+        host, found = mine[pk]
+        port, title = (where or '').rpartition(':')[2], re.sub(r'^OpenVAS: ', '', found['name'] or '')
+        stored_ = seen.get((host, found['template'].partition(':')[2], port))
+        if stored_ is None:
+            continue
+        ev = {**openvas_scan.identified({'result': answer}), 'nvt': title, 'port': port, **{k: v for k, v in openvas_scan.identified(stored_.evidence).items() if v}}
+        below = re.search(r'<\s*v?(\d[\w.]*)', title)
+        fixed = ev['fixed_version'] or (below.group(1) if below else '')
+        own = openvas_scan.shown_product(openvas_scan.SOURCE, '', ev, cve)
+        if proof._read_fixed(subs.get(host), stored_.address or found['address'], port, own, fixed, stored_.observed_at):
+            out.add(pk)
+    return out
+
+
+def _spelled(project_id, hosts):
+    """How the inventory writes these lower case names."""
+    from django.db.models.functions import Lower
+
+    from startScan.models import Subdomain
+    return set(Subdomain.objects.filter(target_domain__project_id=project_id).annotate(low=Lower('name')).filter(low__in=hosts).values_list('name', flat=True))
 
 
 def _openvas_matches(cve_pks):
