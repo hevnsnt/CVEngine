@@ -324,13 +324,16 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
               + sum(r.get('match_id') is None and r['tested'] == 'vulnerable' and r['state'] != proof.PROVEN and not r.get('reported') for r in sorted_['affected']))
     seen = Counter(r['reported']['by'] for r in told if r['reported']['kind'] == 'seen')
     by_version = counts['affected'] - sum(seen.values())
-    also = list(dict.fromkeys(r['also'] for r in path['hosts'] if r.get('also')))  # what a scanner said of a host whose answer is another one
+    # what a scanner said of a host whose answer is another one: that the two disagree, or beside it
+    apart = list(dict.fromkeys(r['also'] for r in path['hosts'] if r.get('disagrees')))
+    also = list(dict.fromkeys(r['also'] for r in path['hosts'] if r.get('also') and not r.get('disagrees')))
     said = (f"{_n(counts['hosts'], 'host')} run{'s' if counts['hosts'] == 1 else ''} it: {by_version} affected"
             f"{f' ({proven} proven by a check)' if proven else ' by version' if by_version else ''}{''.join(f', {n} reported by {by}' for by, n in seen.items())}, "
             f"{counts['not_affected']} not affected, {counts['unknown']} not known.")
     out['steps'].append(_said('a', 'yes' if not unknown else 'partly' if len(unknown) < counts['hosts'] else 'no', said,
-                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), *also[:3],
+                              [*_names(sorted_['affected']), *dict.fromkeys(r['reported']['words'] for r in told[:3]), *apart[:3], *also[:3],
                                f'last read {last.isoformat()}' if last else 'no read is dated']))
+    said = ' '.join([said, *apart[:1], *([f"The same holds for {_n(len(apart) - 1, 'more host')}."] if len(apart) > 1 else [])])
     if unknown:
         lead = (sorted_['read'] or unknown)[0]
         out['fact'] = lead['missing']
@@ -356,12 +359,13 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     if not unknown:
         if told and not proven:
             rest = ' The others have a version in the affected range.' if len(told) < counts['affected'] else ''
-            return end(AFFECTED, f"{said} {told[0]['reported']['words']}{rest} That is no proof of the flaw itself.")
+            words = '' if told[0].get('disagrees') else f" {told[0]['reported']['words']}"  # else the sentence on the two that disagree holds them
+            return end(AFFECTED, f"{said}{words}{rest} That is no proof of the flaw itself.")
         if counts['affected']:
             return end(AFFECTED, ' '.join([said if proven else f'{said} The version is in the affected range, which is no proof of the flaw itself.', *also[:1]]))
         if path['partial']:  # a host that was not looked at may hide its version, or run an affected one
             return end(PARTLY_READ, _partly(out, said))
-        return end(NOT_AFFECTED, f'{said} A stored reading rules each one out.')
+        return end(NOT_AFFECTED, ' '.join([f'{said} A stored reading rules each one out.', *also[:1]]))
     if sorted_['read']:
         n = len(sorted_['read'])
         return end(READ_QUEUED, f"{said} Missing: {out['fact']['text']}. It can be read from outside, and the read of {_n(n, 'host')} is queued.")

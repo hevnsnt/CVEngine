@@ -189,3 +189,112 @@ class WhatDoesNotCountTests(NamedBase):
         type(self.widget).objects.filter(pk=self.widget.pk).update(affected=[])
         Vulnerability.objects.filter(pk=self.found.pk).update(remediation_status='false_positive')
         self.assertNotCounted(cd.NO_PRODUCT)
+
+
+class AMatchAndAFindingTests(NamedBase):
+    """Item 3: one host counts once, and where a reading and a scanner disagree the decision says what disagrees."""
+
+    def setUp(self):
+        super().setUp()
+        self.nginx = self.new(9502)  # affected below 1.20.0
+
+    def decided(self, cve=None):
+        return super().decided(cve or self.nginx)
+
+    def once(self, row):
+        self.assertEqual(row.hosts, 1)
+        self.assertEqual(row.affected + row.not_affected + row.unknown, 1)
+        self.assertEqual(proof.cve_path(row.cve_entry, self.project.pk)['considered'], 1)
+
+    def test_a_version_in_the_range_and_a_report_count_once(self):
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.40')
+        self.match(sub, cve=self.nginx)
+        self.finding(sub, self.nginx, name='nginx flaw')
+        row = self.decided()
+        self.once(row)
+        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
+        self.assertIn('1 affected by version, 0 not affected', row.summary)
+        self.assertIn('nuclei reported "nginx flaw" on port 443.', row.summary)
+
+    def test_a_host_under_two_rows_and_one_for_its_address_counts_once(self):
+        from targetApp.models import Domain
+        second = Domain.objects.create(name='www.example.com', project=self.project, insert_date=timezone.now())
+        rows = [self.bare('www.example.com', '192.0.2.40'), self.bare('WWW.example.com', '192.0.2.40', domain=second), self.bare('192.0.2.40', '192.0.2.40')]
+        for sub in rows:
+            self.finding(sub, self.nginx)
+        row = self.decided()
+        self.once(row)
+        self.assertEqual(row.affected, 1)
+        Vulnerability.objects.filter(subdomain__in=rows[:2]).delete()  # the finding is filed under the address, the match under the name
+        self.match(rows[0], cve=self.nginx)
+        cd.touch([self.nginx.pk])
+        self.once(self.decided())
+
+    def test_a_version_outside_the_range_and_a_report_disagree(self):
+        """Without a match (the inventory alone rules it out), with a match that a reading closed, and with one a person closed."""
+        for n, close in enumerate((None, {'in_range': False}, {'remediation_status': 'false_positive', 'remediation_by': self.person()})):
+            with self.subTest(close=close):
+                cve = self.new(9530 + n)
+                sub = self.host(f'h{n}.example.com', '1.24.0', f'192.0.2.{50 + n}')
+                if close is not None:
+                    self.match(sub, '1.24.0', cve=cve, **close)
+                self.finding(sub, cve, name='nginx flaw')
+                row = self.row_of(cve)
+                self.assertEqual((row.outcome, row.hosts - row.not_affected, row.affected, row.unknown), (cd.AFFECTED, 1, 1, 0))
+                self.assertIn('0 affected, 1 reported by nuclei', row.summary)
+                self.assertIn(f'On h{n}.example.com the stored answer and the scanner disagree.', row.summary)
+                self.assertIn('nuclei reported "nginx flaw" on port 443.', row.summary)
+                self.assertIn('marked it a false positive' if n == 2 else 'outside the affected range', row.summary)
+                self.assertEqual(row.summary.count('nuclei reported "nginx flaw"'), 1)
+                self.assertIn('no proof of the flaw itself', row.summary)
+
+    def person(self):
+        from django.contrib.auth.models import User
+        return User.objects.create(username='person')
+
+    def row_of(self, cve):
+        return super().decided(cve)
+
+    def test_a_proven_finding_wins_over_the_version_and_says_what_disagrees(self):
+        sub = self.host('www.example.com', '1.24.0', '192.0.2.40')
+        self.finding(sub, self.nginx, **PASSWD)
+        row = self.decided()
+        self.once(row)
+        self.assertIn('1 affected (1 proven by a check)', row.summary)
+        self.assertIn('the stored answer and the scanner disagree. nginx 1.24.0 is outside the affected range.', row.summary)
+
+    def test_a_distribution_build_keeps_its_treatment(self):
+        sub = self.host('www.example.com', '1.18.0', '192.0.2.40')
+        match = self.match(sub, cve=self.nginx, evidence={'distro': {'distro': 'ubuntu', 'release': '22.04'}}, distro_status='unknown')
+        before = self.decided()
+        self.finding(sub, self.nginx, name='nginx flaw')
+        cd.touch([self.nginx.pk])
+        row = self.decided()
+        self.once(row)
+        self.assertEqual((row.outcome, row.unknown, row.fact), (before.outcome, 1, before.fact))  # open: only the host can tell
+        self.assertEqual(row.fact['key'], 'distro_build')
+        self.assertIn('nuclei reported "nginx flaw" on port 443.', row.steps[0]['evidence'])
+        type(match).objects.filter(pk=match.pk).update(distro_status='patched', distro_fixed_version='1.18.0-6ubuntu14.4')
+        cd.touch([self.nginx.pk])
+        row = self.decided()
+        self.once(row)
+        self.assertEqual((row.outcome, row.not_affected), (cd.NOT_AFFECTED, 1))  # the distribution lists the build as fixed
+        self.assertIn('nuclei reported "nginx flaw" on port 443. The distribution lists the installed nginx build as fixed', row.summary)
+
+    def test_an_unknown_version_is_answered_by_the_report(self):
+        sub = self.host('www.example.com', '', '192.0.2.40')
+        self.finding(sub, self.nginx)
+        row = self.decided()
+        self.once(row)
+        self.assertEqual((row.outcome, row.affected, row.fact, self.sent), (cd.AFFECTED, 1, None, []))
+
+    def test_what_an_openvas_match_says_stands_for_its_finding(self):
+        """A behavior that several vendors share is no answer, and its finding does not make it one."""
+        from cveFeed.models import CVEMatch
+        sub = self.bare('www.example.com', '192.0.2.40')
+        match = CVEMatch.objects.create(cve_entry=self.nginx, subdomain=sub, scan_history=self.scan, source='openvas', matched_product='OpenVAS NVT 1.2.3 on 443/tcp', confidence=0.3,
+                                        evidence={'source': 'openvas', 'oid': '1.2.3', 'nvt': 'nginx flaw', 'port': '443/tcp', 'qod': 70, 'generic_check': True})
+        self.finding(sub, self.nginx, 'openvas')
+        self.assertEqual(cd.evaluate(self.nginx, self.project.pk)['affected'], 0)
+        match.delete()  # the match is not made again after some weeks, and the finding stays
+        self.assertEqual(cd.evaluate(self.nginx, self.project.pk)['affected'], 1)

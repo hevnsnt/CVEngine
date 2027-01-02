@@ -1260,18 +1260,20 @@ def _surveyed(cve, kind, product, version, inside=False):
                   {'by': 'cvengine', 'text': 'The feed is read again for a range.'})
 
 
-def _one_machine(hosts, project_id, weight):
-    """A host the inventory holds by its address and by a name that has this address now is one host: the name stays, with the answer that weighs most."""
+def _one_machine(names, project_id, spelled):
+    """``[(address, name), ...]``: a host the inventory holds by its address and by a name that has this address now is one host, which keeps the name.
+    ``names``: the hosts of one path. ``spelled``: how the path writes each name."""
     from cveFeed import host_resolver
-    bare = {name for name in hosts if _is_address(name)}
-    if not bare or len(bare) == len(hosts):
-        return
+    bare = {name for name in names if _is_address(name)}
+    if not bare or len(bare) == len(names):
+        return []
     links = host_resolver.current_rows([project_id]).filter(ip_addresses__address__in=bare).exclude(name__in=bare).order_by('name').values_list('ip_addresses__address', 'name')
+    out = {}
     for address, name in links:
-        if address in hosts and name in hosts:
-            row = hosts.pop(address)
-            if weight(row) > weight(hosts[name]):
-                hosts[name] = row
+        name = spelled.get(name.lower(), name)
+        if address in bare and name in names:
+            out.setdefault(address, name)
+    return list(out.items())
 
 
 def _is_address(name):
@@ -1282,20 +1284,32 @@ def _is_address(name):
     return True
 
 
-def _with_findings(cve, have, findings):
-    """The decision on a host with what scanners reported of the CVE on it (``named_findings.of``). ``have``: the decision its matches and its inventory gave, or
-    None. A finding is proof only when the rules for findings call it that (``findings_shown_among``)."""
+def _with_findings(cve, host, have, findings):
+    """The decision on ``host`` with what scanners reported of the CVE on it (``named_findings.of``). ``have``: the decision its matches and its inventory gave, or
+    None. A finding is proof only when the rules for findings call it that (``findings_shown_among``). A report never closes a host and never opens one that
+    a distribution's build leaves as it is: it answers a host nothing else answers, and where a reading says "not affected" it says that the two disagree.
+    ``also``: what the scanner said of a host whose answer is another one."""
     from cveFeed import named_findings
     from cveFeed.correlation import clean_affected, product_name
     shown = [f for f in findings if f['shown']]
     by, said = named_findings.words(shown or findings)
+    if have is not None and have['state'] == PROVEN:
+        return have
     product = next(filter(None, map(product_name, clean_affected(cve.affected))), '') or 'the service that was tested'
-    base = {'match_id': None, 'product': product, 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
+    base = have or {'match_id': None, 'product': product, 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
+    ruled = have is not None and have['state'] == RULED_OUT
+    apart = f"On {host} the stored answer and the scanner disagree. {have['summary']} {said}" if ruled else ''
     if shown:
-        return {**base, **_state(PROVEN, f'A check showed {cve.cve_id} on this host. {said}', [said]), 'also': said}
-    return {**base, **_state(NEEDS_FACT, f'{said} That is no proof of the flaw itself.', [], {'key': 'flaw', 'text': f'whether the flaw answers on this host ({cve.cve_id})'},
+        return {**base, **_state(PROVEN, f'A check showed {cve.cve_id} on this host. {said}', [said, *([apart] if ruled else [])]), 'also': apart or said, 'disagrees': ruled}
+    told = {'kind': 'seen', 'by': by, 'version': '', 'distro': '', 'words': said}
+    if ruled and have.get('ported'):  # the distribution lists its build as fixed: a scanner that knows upstream's versions only reports such a host again and again
+        return {**have, 'evidence': [*have['evidence'], said], 'also': f"{said} {have['summary']}"}
+    if have is not None and not ruled and (have['distro'] or have['in_range'] is True or have['reported']):
+        return {**have, 'evidence': [*have['evidence'], said], 'also': said, 'reported': have['reported'] or (told if have['distro'] else None)}
+    lead = f'{apart} So the host is not ruled out.' if ruled else said
+    return {**base, **_state(NEEDS_FACT, f'{lead} That is no proof of the flaw itself.', [], {'key': 'flaw', 'text': f'whether the flaw answers on this host ({cve.cve_id})'},
                              {'by': 'owner', 'text': 'Someone reads the answer the finding keeps. It is proof when a host without the flaw could not have sent it.'}),
-            'reported': {'kind': 'seen', 'by': by, 'version': '', 'distro': '', 'words': said}}
+            'reported': told, 'also': apart, 'disagrees': ruled}
 
 
 def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findings=None):
@@ -1314,7 +1328,7 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
                .prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')  # what the host command reads, not once per match
                .order_by('subdomain__name', '-confidence', '-id'))
     rank = {PROVEN: 3, NEEDS_FACT: 2, NOT_FROM_OUTSIDE: 1, RULED_OUT: 0}
-    hosts, first, stamps, by_reading, spelled = {}, None, [], set(), {}  # spelled: one host, however its rows write its name
+    hosts, first, stamps, by_reading, spelled, by_openvas = {}, None, [], set(), {}, set()  # spelled: one host, however its rows write its name
 
     def weight(row):  # an answer OpenVAS stored comes before a fact another match of the host still misses
         return 2.5 if row.get('reported') and not row['distro'] and rank[row['state']] in (1, 2) else rank[row['state']]
@@ -1329,8 +1343,10 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
                     'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
                     'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or '',
-                    'tested': match.template_result or '', 'reported': told}
+                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched'}
         name = spelled.setdefault(match.subdomain.name.lower(), match.subdomain.name)
+        if match.source == 'openvas':
+            by_openvas.add(name)
         if name not in hosts or weight(decision) > weight(hosts[name]):
             hosts[name] = decision
             by_reading.add(name) if decision['state'] == RULED_OUT and match.remediation_status != 'false_positive' else by_reading.discard(name)
@@ -1344,19 +1360,30 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         if name not in hosts or (found == 'hidden' and name in by_reading):
             inside = host in surveyed.inside
             hosts[name] = {**_surveyed(cve, found, product, version, inside), 'match_id': None, 'product': product, 'version': version,
-                           'in_range': None, 'distro': '', 'tested': '', 'reported': None}
-    _one_machine(hosts, project_id, weight)
+                           'in_range': None, 'distro': '', 'tested': '', 'reported': None, 'ported': found == 'elsewhere'}
     if findings is None:
         findings = named_findings.of([cve.cve_id], [project_id]).get((project_id, cve.cve_id.upper()), named_findings.Reported())
+    named_ = {}  # what scanners reported, under the name the path gives each host
     for host, rows in findings.items():
-        name = spelled.setdefault(host.lower(), host)
-        if name not in hosts:
-            hosts[name] = _with_findings(cve, None, rows)
+        named_.setdefault(spelled.setdefault(host, host), []).extend(rows)
+    for address, name in _one_machine(hosts.keys() | named_.keys(), project_id, spelled):  # the answer that weighs most stays, with the findings of both
+        row = hosts.pop(address, None)
+        if row is not None and (name not in hosts or weight(row) > weight(hosts[name])):
+            hosts[name] = row
+        if address in named_:
+            named_[name] = [*named_.get(name, ()), *named_.pop(address)]
+        if address in by_openvas:
+            by_openvas.add(name)
+    for name, rows in named_.items():
+        # the match of an OpenVAS result knows its quality, its versions and whether the test only lists the CVE: what it says stands for its finding
+        rows = [f for f in rows if f['shown'] or f['source'] != 'openvas' or name not in by_openvas]
+        if rows:
+            hosts[name] = _with_findings(cve, name, hosts.get(name), rows)
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))
     due = since + DECIDE_WITHIN[kind]
-    rows = [{'host': name, **decision} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
+    rows = [{'host': name, **{k: v for k, v in decision.items() if k != 'ported'}} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
     counts = {state: sum(r['state'] == state for r in rows) for state in LABELS}
     waiting = [r for r in rows if r['state'] == NEEDS_FACT and (r['check'] or {}).get('by') == 'cvengine']
     return {'cve_id': cve.cve_id, 'urgency': kind, 'published': _iso(cve.published_at), 'arrived': _iso(cve.created_at), 'kev_listed': _iso(listed),
