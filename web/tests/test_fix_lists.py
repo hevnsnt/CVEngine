@@ -1,12 +1,22 @@
 """One field that lists the fixed release of several release lines (cveFeed.fix_lists): CVE-2026-63077 and CVE-2026-136858 (JetBrains TeamCity, known
 exploited) wrote ``lessThan: "2026.1.3, 2025.11.7"``, and only the oldest fix was kept, so TeamCity 2026.1.2 read "not affected". The records are the real
 ones of the CVE List (only the fields the code reads were kept); every expected answer is the vendor's text read by the rule in the module's docstring."""
+import re
+from datetime import timedelta
+from io import StringIO
 from types import SimpleNamespace
+from unittest import mock
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import SimpleTestCase
+from django.utils import timezone
 
-from cveFeed import confirm_guide, correlation, edge_builds, fix_lists, intel, match_policy, version_spans
+from cveFeed import confirm_guide, correlation, edge_builds, fix_lists, intel, match_policy, proof, tasks, upgrade_backfills, version_spans, wp_correlation
+from cveFeed import cve_decision as cd
 from cveFeed.correlation import parse_version, prepared_ranges, range_verdict
+from cveFeed.models import CVEEntry, CVEMatch, MatchVerdict
+from tests.test_cve_decision import DecisionBase
 
 
 def record(cve_id, vendor, product, *versions, assigner='JetBrains', text=''):
@@ -211,3 +221,196 @@ class EveryReaderAgrees(SimpleTestCase):
         self.assertEqual(fix_lists.verdict(parse_version('1.0'), []), None)
         feed = correlation.clean_affected([{'product': 'X', 'ranges': [{'fixed': '1.2', 'fixes': 'abc'}, {'fixed': '1.2', 'fixes': ['1.2', '2.3']}]}])
         self.assertEqual(feed[0]['ranges'], [{'fixed': '1.2'}, {'fixed': '1.2', 'fixes': ['1.2', '2.3']}])
+
+    def test_a_plugin_on_a_line_that_is_not_named_is_kept_for_validation(self):
+        item = intel.normalize_feed_ranges([{'product': 'Widget Box', 'package': 'widget-box', 'ranges': [{'introduced': '0', 'fixed': '3.15.0, 3.12.3'}]}])[0]
+        cve = SimpleNamespace(id=1, affected=[item], kev=False)
+        sub = SimpleNamespace(id=1, scan_history_id=1)
+
+        def found(version):
+            sighting = {'slug': 'widget-box', 'title': 'Widget Box', 'version': version, 'kind': 'wp-plugin'}
+            return [(r['version_in_range'], r['evidence'].get('open_fix')) for r in wp_correlation.match_rows(sub, [sighting], {1: cve}, {'widgetbox': {1}})]
+        self.assertEqual(found('3.12.1'), [(True, None)])
+        self.assertEqual(found('3.13.0'), [(None, {'fixes': ['3.12.3', '3.15.0']})])
+        self.assertEqual(found('3.12.4'), [])
+
+    def test_builds_of_a_distribution_are_still_left_to_its_own_data(self):
+        rngs = ranges('0:8.7p1-38.el9_4.4, 0:8.0p1-25.el8_10')
+        self.assertTrue(rngs)
+        self.assertEqual({r['type'] for r in rngs}, {'RPM'})
+        self.assertIsNone(range_verdict(parse_version('8.7p1'), rngs)[0])
+
+
+def changes(start, upper, *ats):
+    return {'version': start, 'status': 'affected', 'versionType': 'custom', **({'lessThan': upper} if upper else {}), 'changes': [{'at': at, 'status': 'unaffected'} for at in ats]}
+
+
+class FixesWrittenAsChanges(SimpleTestCase):
+    """The same list as the ``changes`` of one entry. Read in order, the oldest fix ended the range for every release line."""
+
+    def check(self, entry, expected):
+        rngs = intel._ranges({'versions': [entry]})
+        self.assertEqual(answers(rngs, expected), expected)
+
+    def test_real_records(self):
+        # CVE-2026-0300 (PAN-OS, known exploited), CVE-2025-23419 (nginx), CVE-2024-9180 (Vault: the newest fix is the upper bound), CVE-2025-4748 (Erlang/OTP)
+        self.check(changes('12.1.0', '12.1.7', '12.1.7', '12.1.4-h5'), {'12.1.3': True, '12.1.4-h4': True, '12.1.4-h5': False, '12.1.5': None, '12.1.6': None, '12.1.7': False})
+        self.check(changes('1.11.4', '*', '1.27.4', '1.26.3'), {'1.25.5': True, '1.26.2': True, '1.26.3': False, '1.27.0': True, '1.27.3': True, '1.27.4': False, '1.28.0': False})
+        self.check(changes('0.10.4', '1.18.0', '1.17.7', '1.16.10', '1.15.16'), {'1.15.15': True, '1.15.16': False, '1.16.9': True, '1.16.11': False, '1.17.6': True, '1.17.7': False,
+                                                                                '1.18.0': False, '0.10.3': False})
+        self.check(changes('17.0', '*', '26.2.5.13', '27.3.4.1', '28.0.1'), {'26.2.5.12': True, '26.2.5.14': False, '27.3.4': True, '27.3.4.2': False, '28.0': True, '28.0.1': False})
+
+    def test_what_the_record_means_in_order_is_read_in_order(self):
+        one = changes('5.0', '6.0', '5.3.2')
+        self.check(one, {'5.3.1': True, '5.3.2': False, '5.4.0': False})
+        mixed = {**changes('2.0', '2.15.0', '2.3.1'), 'changes': [{'at': '2.3.1', 'status': 'unaffected'}, {'at': '2.4', 'status': 'affected'}, {'at': '2.12.2', 'status': 'unaffected'}]}
+        self.check(mixed, {'2.3.0': True, '2.3.1': False, '2.4': True, '2.12.1': True, '2.12.2': False, '2.13.0': False})
+
+    def test_junos_keeps_its_reading(self):
+        entry = changes('22.4', '22.4R2-S1, 22.4R3', '22.4R2-S1', '22.4R3')
+        self.assertEqual(intel._ranges({'versions': [entry]}), [{'type': 'SEMVER', 'introduced': '22.4', 'fixed': '22.4R3'}])  # as before: the service release reads affected
+
+
+class StoredRows(DecisionBase):
+    """What an older release stored, on a server that was updated."""
+
+    def setUp(self):
+        super().setUp()
+        self.docs = {d['cveMetadata']['cveId']: d for d in (TEAMCITY, TEAMCITY_3, PANOS)}
+        patched = mock.patch('cveFeed.intel.fetch_cve5', side_effect=lambda cve, get=None: self.docs.get(cve))
+        self.fetch = patched.start()
+        self.addCleanup(patched.stop)
+
+    def stored(self, cve_id, ranges=None, product='TeamCity', vendor='JetBrains', **kw):
+        return CVEEntry.objects.create(**{'cve_id': cve_id, 'cvss': 9.8, 'sources': ['CVE List V5'], 'published_at': timezone.now(), 'title': 'TeamCity flaw',
+                                          'affected': [{'vendor': vendor, 'product': product, 'ranges': SHORT[cve_id] if ranges is None else ranges}], **kw})
+
+    def teamcity(self, name, version, address):
+        sub = self.host(name, version, address)
+        sub.ip_addresses.first().ports.update(product='TeamCity', cpe='')
+        return sub
+
+    def answers(self, cve):
+        return {h['host']: h['state'] for h in proof.cve_path(CVEEntry.objects.get(pk=cve.pk), self.project.pk)['hosts']}
+
+    def test_the_repair_gives_the_whole_list_once(self):
+        two, three = self.stored('CVE-2026-63077'), self.stored('CVE-2026-136858')
+        panos = self.stored('CVE-2026-0257', [{'introduced': '12.1.0', 'fixed': '12.1.4-h6'}, {'introduced': '11.2.0', 'fixed': '11.2.4-h17'},
+                                              {'introduced': '11.1.0', 'fixed': '11.1.4-h33'}], product='PAN-OS', vendor='Palo Alto Networks')
+        other = self.stored('CVE-2099-1', [{'fixed': '2025.11.7'}], published_at=timezone.now() - timedelta(days=900))
+        MatchVerdict.objects.create(cve_entry=two, matched_product='TeamCity', matched_version='2026.1.2', version_in_range=False, ai_verdict='not_affected')
+        out = intel.repair_fix_lists(limit=10)
+        self.assertEqual((out['scanned'], out['updated'], out['failed']), (3, 3, 0))
+        for row, doc in ((two, TEAMCITY), (three, TEAMCITY_3), (panos, PANOS)):
+            row.refresh_from_db()
+            self.assertEqual(row.affected[0]['ranges'], affected(doc)[0]['ranges'])
+            self.assertTrue(row.needs_recorrelation)
+        self.assertFalse(MatchVerdict.objects.exists())
+        other.refresh_from_db()
+        self.assertFalse(other.needs_recorrelation)
+        CVEEntry.objects.update(needs_recorrelation=False)
+        self.assertEqual(intel.repair_fix_lists(limit=10)['scanned'], 0)
+        intel.reset_fix_lists()
+        self.assertEqual(intel.repair_fix_lists(limit=10)['updated'], 0)  # walked again, nothing changes twice
+        self.assertFalse(CVEEntry.objects.filter(needs_recorrelation=True).exists())
+
+    def test_a_block_cve_now_left_empty_gets_the_list(self):
+        row = self.stored('CVE-2026-63077', [], sources=['cvelistV5'])
+        self.assertEqual(intel.repair_fix_lists(limit=10)['updated'], 1)
+        row.refresh_from_db()
+        self.assertEqual(row.affected[0]['ranges'], affected(TEAMCITY)[0]['ranges'])
+        self.assertIn('CVE List V5', row.sources)  # what lets the next refresh of cve.now, which still sends none, keep it
+        CVEEntry.from_api({'id': 'CVE-2026-63077', 'affected': [{'vendor': 'JetBrains', 'product': 'TeamCity', 'ranges': []}], 'sources': []})
+        row.refresh_from_db()
+        self.assertEqual(row.affected[0]['ranges'], affected(TEAMCITY)[0]['ranges'])
+
+    def test_a_new_cve_cve_now_sends_empty_is_read_by_the_hourly_step(self):
+        row = self.stored('CVE-2026-63077', [], sources=['cvelistV5'])
+        self.assertEqual(intel.repair_ranges(limit=10)['repaired'], 1)
+        row.refresh_from_db()
+        self.assertEqual(row.affected[0]['ranges'], affected(TEAMCITY)[0]['ranges'])
+
+    def test_what_the_feed_reads_wider_and_what_another_source_says_stays(self):
+        doc = record('CVE-2026-0300', 'Palo Alto Networks', 'PAN-OS')
+        doc['containers']['cna']['affected'][0]['versions'] = [changes('12.1.0', '12.1.7', '12.1.7', '12.1.4-h5')]
+        self.docs['CVE-2026-0300'] = doc
+        wide = [{'introduced': '12.1.0', 'fixed': '12.1.7'}]  # cve.now's reading: nothing vulnerable is cleared, and the next refresh would bring it back
+        row = self.stored('CVE-2026-0300', wide, product='PAN-OS', vendor='Palo Alto Networks')
+        package = {'ecosystem': 'Maven', 'package': 'teamcity', 'ranges': [{'fixed': '2025.11.7'}]}
+        mixed = self.stored('CVE-2026-63077', affected=[{'vendor': 'JetBrains', 'product': 'TeamCity', 'ranges': [{'fixed': '2025.11.7'}, {'introduced': '2024.1', 'fixed': '2024.2'}]}, package])
+        self.assertEqual(intel.repair_fix_lists(limit=10)['updated'], 1)
+        row.refresh_from_db()
+        mixed.refresh_from_db()
+        self.assertEqual(row.affected[0]['ranges'], wide)
+        self.assertEqual(mixed.affected[0]['ranges'], [*affected(TEAMCITY)[0]['ranges'], {'introduced': '2024.1', 'fixed': '2024.2'}])
+        self.assertEqual(mixed.affected[1], package)
+
+    def test_a_list_that_cannot_be_read_takes_its_old_reading_away(self):
+        self.docs['CVE-2026-63077'] = record('CVE-2026-63077', 'JetBrains', 'TeamCity', ('0', '2026.1.3 beta and 2027.1 beta'))
+        row = self.stored('CVE-2026-63077', [{'type': 'SEMVER', 'lastAffected': '2026.1.3'}])
+        self.assertEqual(intel.repair_fix_lists(limit=10)['updated'], 1)
+        row.refresh_from_db()
+        self.assertEqual(row.affected[0]['ranges'], [])
+
+    def test_a_not_affected_decision_is_worked_out_again(self):
+        self.teamcity('behind.example.com', '2026.1.2', '192.0.2.20')
+        self.teamcity('between.example.com', '2025.12.1', '192.0.2.21')
+        self.teamcity('fixed.example.com', '2026.1.3', '192.0.2.22')
+        cve = self.stored('CVE-2026-63077')
+        cd.arrived([cve.pk])
+        self.run_once()
+        self.assertEqual(self.row(cve).outcome, cd.NOT_AFFECTED)  # the wrong answer
+        self.assertEqual(set(self.answers(cve).values()), {proof.RULED_OUT})
+        out = StringIO()
+        call_command('repair_fix_lists', stdout=out)
+        self.assertIn('dry run: 1 stored CVEs', out.getvalue())
+        call_command('repair_fix_lists', '--apply', stdout=out)
+        self.assertIn('1 got the fix of every release line', out.getvalue())
+        self.run_once()  # before the matches are made again: the decision is due, and asks the ranges
+        self.assertNotEqual(self.row(cve).outcome, cd.NOT_AFFECTED)
+        with mock.patch('cveFeed.triage.run_triage', return_value={'asked': 0}):
+            tasks.correlate_refreshed_cves()
+        self.run_once()
+        matches = {m.subdomain.name: m for m in CVEMatch.objects.filter(cve_entry=cve).select_related('subdomain')}
+        self.assertEqual({name: m.version_in_range for name, m in matches.items()}, {'behind.example.com': True, 'between.example.com': None})
+        self.assertEqual(matches['between.example.com'].evidence['open_fix'], {'fixes': ['2025.11.7', '2026.1.3']})
+        row = self.row(cve)
+        self.assertNotEqual(row.outcome, cd.NOT_AFFECTED)
+        self.assertEqual((row.affected, row.not_affected, row.unknown), (1, 1, 1))
+        self.assertEqual(self.answers(cve)['fixed.example.com'], proof.RULED_OUT)
+
+    def test_a_match_that_was_closed_on_the_short_list_opens_again(self):
+        sub = self.teamcity('behind.example.com', '2026.1.2', '192.0.2.20')
+        cve = self.stored('CVE-2026-63077')
+        match = CVEMatch.objects.create(cve_entry=cve, subdomain=sub, scan_history=self.scan, matched_product='TeamCity', matched_version='2026.1.2', version_in_range=False, source='port',
+                                        evidence={'source': 'port'}, ai_verdict='not_affected', ai_reason='Closed automatically: the version is outside the affected range')
+        intel.repair_fix_lists(limit=10)
+        with mock.patch('cveFeed.triage.run_triage', return_value={'asked': 0}):
+            tasks.correlate_refreshed_cves()
+        found = CVEMatch.objects.get(cve_entry=cve, subdomain=sub)
+        self.assertEqual((found.pk, found.version_in_range, found.ai_verdict), (match.pk, True, ''))
+
+    def test_a_record_that_cannot_be_read_now_is_asked_again(self):
+        cve = self.stored('CVE-2026-63077')
+        self.fetch.side_effect = intel.TransientSourceError('busy')
+        with mock.patch('cveFeed.intel._sleep'), self.assertRaises(CommandError):
+            call_command('repair_fix_lists', '--apply', stdout=StringIO())
+        cve.refresh_from_db()
+        self.assertEqual(cve.affected[0]['ranges'], SHORT['CVE-2026-63077'])
+        self.fetch.side_effect = lambda cve, get=None: self.docs.get(cve)
+        call_command('repair_fix_lists', '--apply', stdout=StringIO())
+        cve.refresh_from_db()
+        self.assertEqual(cve.affected[0]['ranges'], affected(TEAMCITY)[0]['ranges'])
+
+    def test_which_cves_are_asked_about(self):
+        ids, day = intel.fix_list_cves()
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue(all(re.fullmatch(r'CVE-\d{4}-\d{4,}', i) for i in ids))
+        self.assertLessEqual({'CVE-2026-63077', 'CVE-2026-136858', 'CVE-2026-0257'}, set(ids))
+        words = {'CVE-2099-10': 'In X before 2026.1.3, 2025.11.7 a flaw', 'CVE-2099-11': 'X before 1.2.3 and 1.3.4 has a flaw', 'CVE-2099-12': 'X 1.2.3 has a flaw'}
+        for cve_id, text in words.items():
+            self.stored(cve_id, [{'fixed': '1'}], original_description=text, published_at=day + timedelta(days=3))
+            self.stored(cve_id + '9', [{'fixed': '1'}], original_description=text, published_at=day - timedelta(days=3))
+        self.stored('CVE-2099-13', [{'fixed': '1'}], kev=True, published_at=day + timedelta(days=3))
+        self.assertEqual(set(intel.fix_list_candidates().values_list('cve_id', flat=True)), {'CVE-2099-10', 'CVE-2099-11', 'CVE-2099-13'})
+        self.assertIn('repair_fix_lists', upgrade_backfills.BACKFILLS)
