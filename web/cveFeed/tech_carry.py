@@ -9,6 +9,8 @@ difference, so a row another source already filled (discovery's "cloudflare", "h
 jQuery ...). A product the new row already names, at any version, is never carried (what this scan read is fresher). The row it reads is the
 one of the scan the ledger recorded for the source's run on the host; a run recorded without a scan (its scan was deleted) falls back to the
 host's newest other row. No request is made here.
+
+A source that was due and did not run on a host (``lost``: no scanner took it, it failed) is the same case: nothing was read, so nothing is gone.
 """
 import logging
 
@@ -20,10 +22,13 @@ def _key(name):
     return _norm(read_technology(name or '')[0]) or (name or '').strip().lower()
 
 
-def carry(scan, project_id, assets, service):
+def carry(scan, project_id, assets, service, lost=False):
     """For the hosts of ``assets`` (``{ledger asset: host name}``: what ``service`` records a run against, a host or a ``host:port``), copy onto
     this scan's rows the technologies the row of the scan that last ran ``service`` on the host carries and this row lacks, less any product
-    this row already names. Returns ``{host: [technology names carried]}``."""
+    this row already names. Returns ``{host: [technology names carried]}``.
+
+    ``lost``: the source was due on them and did not run. The row of the last attempt counts then, done or not (a lost attempt's row carries what the one
+    before it held), and without one the row of the newest finished scan, also when it holds nothing: a product an older scan saw never comes back."""
     from cveFeed import ledger
     from cveFeed.models import ServiceRun
     from startScan.models import Subdomain
@@ -35,8 +40,8 @@ def carry(scan, project_id, assets, service):
         return {}
     norm = {ledger._norm(a): h for a, h in assets.items()}
     last = {}  # host -> the newest scan id another run of the source was recorded under
-    for asset, scan_id in ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=list(norm), status='done') \
-            .exclude(scan_id=scan.pk).values_list('asset', 'scan_id'):
+    runs = ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=list(norm), **({} if lost else {'status': 'done'}))
+    for asset, scan_id in runs.exclude(scan_id=scan.pk).values_list('asset', 'scan_id'):
         host = norm.get(asset)
         if host in mine and scan_id and scan_id > last.get(host, 0):
             last[host] = scan_id
@@ -49,9 +54,10 @@ def carry(scan, project_id, assets, service):
                 rows_of[other.name] = other.pk
     rest = [h for h in mine if h not in source]
     if rest:  # no scan recorded for the run (deleted since): the host's newest other row, as before
-        for other in Subdomain.objects.filter(target_domain__project_id=project_id, name__in=rest).exclude(scan_history=scan) \
+        finished = {'scan_history__scan_status': 2} if lost else {}  # a scan still running has not read its rows yet
+        for other in Subdomain.objects.filter(target_domain__project_id=project_id, name__in=rest, **finished).exclude(scan_history=scan) \
                 .prefetch_related('technologies').order_by('-id').iterator(chunk_size=500):
-            if other.name not in source and other.technologies.all():
+            if other.name not in source and (lost or other.technologies.all()):
                 source[other.name] = list(other.technologies.all())
                 rows_of[other.name] = other.pk
     through = Subdomain.technologies.through
