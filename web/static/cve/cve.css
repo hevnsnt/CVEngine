@@ -1096,6 +1096,7 @@ pre.mono{margin:0 0 var(--s-2);padding:var(--s-2) var(--s-3);background:var(--in
 .pipe-step.running .pipe-dot::after{content:"";position:absolute;inset:3px;border-radius:50%;background:var(--brand)}
 @keyframes pipe-ping{to{box-shadow:0 0 0 8px transparent}}
 .pipe-step.failed .pipe-dot{border-color:var(--fire);background:var(--fire)}
+.pipe-step.not_finished .pipe-dot{border-color:var(--smoke);background:var(--smoke-bg)}
 .pipe-step.aborted .pipe-dot{border-color:var(--muted);background:var(--muted)}
 .pipe-step.queued .pipe-dot{border-style:dashed}
 .pipe-main{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px var(--s-3)}
@@ -1103,6 +1104,7 @@ pre.mono{margin:0 0 var(--s-2);padding:var(--s-2) var(--s-3);background:var(--in
 .pipe-state{font:var(--fw-medium) var(--fs-1) var(--mono);color:var(--muted)}
 .pipe-step.running .pipe-state{color:var(--ink)}
 .pipe-step.failed .pipe-state,.pipe-err{color:var(--fire-ink)}
+.pipe-step.not_finished .pipe-state,.pipe-step.not_finished .pipe-err{color:var(--smoke-ink)}
 .pipe-err{flex-basis:100%;margin:2px 0 0;font:var(--fw-medium) var(--fs-1)/1.45 var(--mono);overflow-wrap:anywhere}
 .pipe-bar{height:6px;margin-top:var(--s-2);border-radius:var(--r-s);background:var(--sunk);overflow:hidden}
 .pipe-bar i{display:block;height:100%;border-radius:var(--r-s);background:var(--ink-2);opacity:.55}

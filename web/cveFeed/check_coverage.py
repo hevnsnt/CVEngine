@@ -396,7 +396,8 @@ def load(entries, now=None):
         if key not in ev.certs or when > ev.certs[key]:
             ev.certs[key] = when
     if scans:
-        for scan_id, stage, status, when in ScanActivity.objects.filter(scan_of_id__in=scans, name__in=STAGE_NAMES).values_list(
+        from cveFeed.scanner_wait import unfinished_q
+        for scan_id, stage, status, when in ScanActivity.objects.filter(scan_of_id__in=scans, name__in=STAGE_NAMES).exclude(unfinished_q()).values_list(
                 'scan_of_id', 'name', 'status', 'time'):
             ev.stages.setdefault((scan_id, stage), []).append((status, when))
     ev.archived = {(project_id, host.lower()) for project_id, host in HostState.objects.filter(

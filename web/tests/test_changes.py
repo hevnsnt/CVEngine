@@ -204,7 +204,7 @@ class StageTests(ChangeFixture, TestCase):
 		with mock.patch('cveFeed.changes.record_scan_changes', side_effect=RuntimeError('boom')):
 			out = discovery.run_host_pipeline(self.domain.id, ['www.ct.test'], **kwargs)
 		scan = ScanHistory.objects.get(pk=out['scan_id'])
-		self.assertEqual((scan.scan_status, scan.error_message), (discovery.SUCCESS, 'Failed stages: asset_changes'))
+		self.assertEqual((scan.scan_status, scan.error_message.split('. ')[0]), (discovery.SUCCESS, 'Failed stages: asset_changes'))  # what follows names the stages no scanner did: there is none here
 		self.assertEqual(out['failed_stages'], ['asset_changes'])
 		self.assertEqual(ScanActivity.objects.get(scan_of_id=out['scan_id'], name='asset_changes').status, discovery.FAILED)
 
@@ -230,7 +230,7 @@ class TriageStageTests(ChangeFixture, TestCase):
 		with mock.patch('cveFeed.triage.run_for_scan', side_effect=RuntimeError('boom')):
 			out = discovery.run_host_pipeline(self.domain.id, ['www.ct.test'], **kwargs)
 		scan = ScanHistory.objects.get(pk=out['scan_id'])
-		self.assertEqual((scan.scan_status, scan.error_message), (discovery.SUCCESS, 'Failed stages: triage'))
+		self.assertEqual((scan.scan_status, scan.error_message.split('. ')[0]), (discovery.SUCCESS, 'Failed stages: triage'))  # what follows names the stages no scanner did: there is none here
 		self.assertEqual(ScanActivity.objects.get(scan_of_id=out['scan_id'], name='triage').status, discovery.FAILED)
 		self.assertEqual(ScanActivity.objects.get(scan_of_id=out['scan_id'], name='asset_changes').status, discovery.SUCCESS)
 

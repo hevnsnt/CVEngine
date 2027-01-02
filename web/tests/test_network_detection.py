@@ -378,7 +378,8 @@ class StageTests(Base):
             yield as_sent(line_of('redis-detect'), HOST)
             raise ScannerUnavailable('nuclei_light', 'gone')
         out = network_detection.run_for_scan(self.scan.id, stream)
-        self.assertIn('gone', out['skipped'])
+        self.assertIn('no scanner could take this work', out['skipped'])
+        self.assertNotIn('gone', out['skipped'])  # the scanner's own words stay in the server log: a member reads this
         self.assertEqual(self.port(6379).product, 'Redis')
         self.assertFalse(ledger.fresh(network_detection.SERVICE, [f'{HOST}:6379'], self.project.pk))
 

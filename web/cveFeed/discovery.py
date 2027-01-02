@@ -736,19 +736,23 @@ def _stage(scan, title, name, run, failed=lambda result: bool(result.get('error'
     current = stage_runs.current()
     memo = f'stage:{name}'
     if current is not None and memo in current.memo:
+        scanner_wait.note_stage(name, title, current.memo[memo])
         return current.memo[memo]
     stage_runs.stage(name)
     if current is None or not ScanActivity.objects.filter(scan_of=scan, name=name, status=RUNNING).exists():
         ScanActivity.objects.create(scan_of=scan, title=title, name=name, time=timezone.now(), status=RUNNING)
-    try:
-        result = run()
-    except Exception as exc:  # noqa: BLE001 - every stage after discovery records its own trouble
-        logger.exception('%s failed for scan %s', name, scan.id)
-        result = {**(fallback or {}), 'error': str(exc)[:290]}
+    with scanner_wait.stage_watch() as missed:
+        try:
+            result = run()
+        except Exception as exc:  # noqa: BLE001 - every stage after discovery records its own trouble
+            logger.exception('%s failed for scan %s', name, scan.id)
+            result = {**(fallback or {}), 'error': str(exc)[:290]}
     error = result.get('error') or result.get('full_error')
+    left = scanner_wait.settle_stage(result, missed)  # work no scanner did: the stage did not fail, and it does not read as finished either
+    scanner_wait.note_stage(name, title, result)
     # a stage a person stopped (the stop marks the running stage aborted) stays stopped, whatever the stage returned on its way out
     SCAN.move(ScanActivity.objects.filter(scan_of=scan, name=name), FAILED if (failed(result) or error) else SUCCESS, field='status',
-              time=timezone.now(), error_message=error)
+              time=timezone.now(), error_message=error or left)
     if current is not None:
         current.memo[memo] = stage_runs._jsonable(result)
     return result
@@ -820,6 +824,7 @@ def _run_pipeline(scan_id, mode=bbot_lib.DEFAULT_MODE, light_stream=None, target
 
 
 @stage_runs_adapter('pipeline')
+@scanner_wait.requeues(_scan_hosts)
 def _resume_pipeline(context):
     """The completion callback of a discovery's stages: take the target's lock back and run the stages again from where they stopped."""
     from cvengine import resources
@@ -842,7 +847,7 @@ def _run_stages(scan_id, found, due_only=False, **kwargs):
     """Everything after discovery (``_stages``). ``due_only`` is a run that finishes what an earlier one of the same hosts could not: work that waited for a
     scanner, or a read the once-a-day guard put off. Nothing on the hosts changed for it, so it forces nothing and repeats no failed try of the last day."""
     from cveFeed import ledger
-    with ledger.only_due(due_only):
+    with ledger.only_due(due_only), scanner_wait.run_watch():
         return _stages(scan_id, found, due_only=due_only, **kwargs)
 
 
@@ -1070,19 +1075,22 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     # ``failed_stages`` (assessments and re-tests read that); failing the whole scan would hide every host it found and keep
     # correlating the previous scan's ports and technologies.
     failed_names = list(ScanActivity.objects.filter(scan_of=scan, status=FAILED).values_list('name', flat=True))
+    unfinished = scanner_wait.settle_run(scanner_wait.run_missed(), found)  # the stages no scanner did: in the scan's text, in the result, and queued again (``requeues``)
     idle = found.pop('nothing_due_text', '')  # only a run of named hosts has it: a full discovery always looked for hosts
     doubles = (light_stream, targeted_stream, port_stage_run, db_exposure_checks, cve_runner, wpscan_runner, rdp_reader, screenshot_queuer)  # stages of a test, no Sentinel's
     from cveFeed import nothing_due
-    lead = '' if not idle or failed_names or any(doubles) else nothing_due.of(
+    # what was due and not done comes first: a run with a stage nobody did never says that nothing was due
+    lead = '' if not idle or failed_names or unfinished or any(doubles) else nothing_due.of(
         scan, (nmap_result, rdp_result, shot_result, db_result, light_result, netdetect_result, waf_result, route_result, secrets_result, ssh_result, probe_result, java_result,
                versions_result, wpscan_result, node2shell_result, targeted_result, hygiene_result))
     idle = lead + (idle if lead == nothing_due.PREFIX else idle[:1].upper() + idle[1:]) if lead else ''
+    said = '. '.join(filter(None, ['Failed stages: ' + ', '.join(failed_names) if failed_names else '', unfinished])) or idle
     # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success. The findings that no
     # check looked for again move in the same transaction: the pages read finished scans, so nobody sees the host without them.
     from cveFeed import kept_findings
     with transaction.atomic():
         ended = SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
-                          error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else idle[:290] or None)
+                          error_message=said[:290] or None)
         if ended:
             kept_findings.carry(scan)
     if not ended:
@@ -1091,7 +1099,7 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     late_facts.for_scan(scan, match=True)  # what an earlier pass stored on an older row after these hosts were matched
     snapshot_cache.bump_on_commit()  # the scan's hosts are now the target's current inventory: the live screen's counts move with it
     found['status'] = scan.scan_status
-    found['error'] = nothing_due.error_of(scan) or ''
+    found['error'] = ('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else ''  # a stage that only waited is no error (``not_finished``), nor is an idle run
     found['failed_stages'] = failed_names
     if idle:
         found['note'], found['nothing_due'] = idle, lead == nothing_due.PREFIX
@@ -1267,7 +1275,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
                 except resources.ScannerUnavailable as exc:  # no scanner can resolve them and it may not run here: nothing is recorded, all stay due
                     pairs = set()
                     lookups_waited = bool(getattr(exc, 'waiting', False))
-                    lookup_errors.update({name: f'waiting for a scanner ({exc.why or "none is live"})'[:120] for name in wanted})
+                    lookup_errors.update({name: f'waiting for a scanner ({exc.public})'[:120] for name in wanted})
             else:
                 pairs = resolver(wanted)
             if lookup_errors:  # a name whose lookup was not answered is not recorded as a host with no address: the next pass looks again
@@ -1337,6 +1345,7 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
 
 
 @stage_runs_adapter('pipeline.host')
+@scanner_wait.requeues(_scan_hosts)
 def _resume_host_pipeline(context):
     """The completion callback of a host pipeline's stages: run them again from where they stopped, ending the scan as ``run_host_pipeline`` does."""
     from cvengine import resources

@@ -797,13 +797,6 @@ def detect(scan, subs, candidates, force=False, only=None, leads=()):
     return results
 
 
-def _carry_waiting(scan, project, hosts):
-    """The versions the last scan of ``hosts`` read stay on this scan's rows while the scan of a changed site waits for a scanner (``tech_carry``)."""
-    from cveFeed import tech_carry
-    for service in (SERVICE, PARTIAL_SERVICE):
-        tech_carry.carry_waiting(scan, project, hosts, service)
-
-
 @ledger.reads
 def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, attempt=0):
     """The pipeline stage: probe for WordPress, then scan every host that shows any sign of it (and every grouped name that probes
@@ -898,7 +891,6 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
         logger.warning('WordPress scan of scan %s is waiting for a scanner: %s', scan_id, unavailable)
         for host in todo:
             record_state(project, domain.id, host, 'waiting', f'no scanner could take this work ({unavailable.kind}); it goes first next time')
-        _carry_waiting(scan, project, todo)
         activity.log('run_check', f'WordPress scan for {domain.name} is waiting: {message}', project=project, scan_id=scan.id)
         return {**summary, 'skipped': message}
     running = activity.log('run_check', f'The WordPress scan is checking {len(todo)} WordPress site(s) of {domain.name}'
@@ -979,7 +971,6 @@ def run_wpscan(scan_id, runner=None, force=False, internal=False, only=None, att
                                                                        else 'the scan was stopped or memory was short; it goes first next time'))
                 if not isinstance(exc, resources.ScanAborted):  # a person stopped the scan: nothing is queued behind them
                     deferred.append(waiting)
-            _carry_waiting(scan, project, todo[index:])
             break
         except Exception as exc:  # noqa: BLE001 - one site failing must not stop the rest
             logger.warning('WordPress scan failed for %s: %s', host, _redact(str(exc), token))

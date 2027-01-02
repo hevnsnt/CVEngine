@@ -4,8 +4,9 @@ from unittest import mock
 
 from django.utils import timezone
 
+from agentapi.models import ScannerWork
 from cveFeed import cve_decision as cd
-from cveFeed import correlation, nuclei_scan
+from cveFeed import correlation, late_facts, not_seen, nuclei_scan
 from cveFeed.discovery import run_host_pipeline
 from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ProbeObservation, ServiceRun
 from startScan.models import Subdomain, SubdomainTechnology, Vulnerability
@@ -32,10 +33,10 @@ class AnOrdinaryScanAfterADeepPassTests(Base):
         self.assertEqual(out['error'], '')
         return Subdomain.objects.get(scan_history_id=out['scan_id'])
 
-    def deep(self, sub, findings):
+    def deep(self, sub, findings, **said):
         from agentapi import sentinel_dispatch
         ServiceRun.objects.filter(service='nuclei-deep-target:rev1').delete()
-        answer = {'outcome': 'done', 'findings': findings, 'answered': [NAME]}
+        answer = {'outcome': 'done', 'findings': findings, **(said or {'answered': [NAME]})}
         with self.fake(kinds=['nuclei_deep', 'route_probe'], responders={**RESPONDERS, 'nuclei_deep': lambda task: answer}):
             out = nuclei_scan.run_nuclei(sub.scan_history_id, targets=[NAME], service_override='nuclei-deep-target:rev1', stream=sentinel_dispatch.wrap_nuclei_stream(sub.scan_history, 'nuclei_deep'))
         self.assertNotIn('error', out)
@@ -64,11 +65,26 @@ class AnOrdinaryScanAfterADeepPassTests(Base):
         self.assertEqual(Vulnerability.objects.filter(template_id='teamcity-login-panel').count(), 1)
 
     def test_it_is_gone_when_the_deep_pass_ran_again_and_did_not_see_it(self):
+        """The whole pass, with the installed templates and the rule for what it asked."""
         first = self.ordinary()
         self.deep(first, [LOGIN])
-        with mock.patch('cveFeed.not_seen.asked', return_value={'teamcity-login-panel': ('http/exposed-panels/teamcity-login-panel.yaml', frozenset())}):
-            self.deep(first, [])
+        second = self.ordinary()
+        self.assertEqual(self.has(second), (True, 5))
+        self.deep(second, [])
+        late_facts.sweep()  # the run five minutes later, before any other scan
+        self.assertEqual(self.has(second), (False, 0))
         second = self.ordinary()
         self.assertEqual(self.has(second), (False, 0))
         self.assertEqual(self.outcomes(), {cd.NOT_PRESENT})
         self.assertTrue(ProbeObservation.objects.filter(product='TeamCity').exists())
+
+    def test_a_sentinel_that_does_not_say_who_answered_needs_two_passes(self):
+        """One miss of an older Sentinel may be a host that stopped answering. The product stays until the second pass, a week later."""
+        row = self.ordinary()
+        self.deep(row, [LOGIN])
+        for passes, left in ((1, (True, 5)), (2, (False, 0))):
+            ScannerWork.objects.all().delete()  # a week went by for the once-a-day guard
+            self.deep(row, [], answered=[])
+            Vulnerability.objects.filter(not_seen_at__isnull=False).update(not_seen_at=timezone.now() - 2 * not_seen.SECOND_PASS)
+            row = self.ordinary()
+            self.assertEqual(self.has(row), left, passes)

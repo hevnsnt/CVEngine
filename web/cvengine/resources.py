@@ -44,6 +44,7 @@ class ScannerUnavailable(MemoryBusy):
     those done, and only the rest stays due. Empty everywhere else."""
 
     waiting = False  # back-pressure: every Sentinel that can run it was busy (or none claimed it in time); nothing is wrong, so it is not recorded as a failure
+    public = 'no scanner did it'  # why, for anybody who may read the scan: never a Sentinel's name, its state or its own words (``why`` may hold them)
     no_scanner = False  # no live, eligible Sentinel was there, so nothing was tried; False when one took the work and did not finish it
 
     def __init__(self, kind, why='', waiting=False, no_scanner=False):

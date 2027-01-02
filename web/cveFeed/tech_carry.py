@@ -8,7 +8,8 @@ found last time has to be carried onto the new row, or it drops out of the curre
 difference, so a row another source already filled (discovery's "cloudflare", "hsts") still gets the technology pass's (WordPress:7.1.4,
 jQuery ...). A product the new row already names, at any version, is never carried (what this scan read is fresher). The row it reads is the
 one of the scan the ledger recorded for the source's run on the host; a run recorded without a scan (its scan was deleted) falls back to the
-host's newest other row. No request is made here.
+host's newest other row. No request is made here. What a source that did NOT run read before is the work of ``cveFeed.late_facts``, which knows
+whether a newer reading, a closed port, a change of address or its age speaks against it.
 """
 import logging
 
@@ -18,14 +19,6 @@ logger = logging.getLogger(__name__)
 def _key(name):
     from cveFeed.correlation import _norm, read_technology
     return _norm(read_technology(name or '')[0]) or (name or '').strip().lower()
-
-
-def carry_waiting(scan, project_id, hosts, service):
-    """``carry`` for the ``hosts`` a source could not read again now although they changed since its last run (``ledger.DUE``: no scanner took it): what that run
-    found stays on this scan's rows until the source has read them."""
-    from cveFeed import ledger
-    due = ledger.still_due(service, hosts, project_id)
-    return carry(scan, project_id, {h: h for h in hosts if ledger._norm(h) in due}, service) if due else {}
 
 
 def carry(scan, project_id, assets, service):

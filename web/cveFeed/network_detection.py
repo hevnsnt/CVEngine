@@ -334,9 +334,9 @@ def run_for_scan(scan_id, stream, force=False):
             for line in stream(path, network_detection=True):
                 lines.append(line)
         except ScannerUnavailable as exc:
-            activity.settle(running, 'done', message=f'{TITLE} for {scan.domain.name} is waiting: {exc}')
+            activity.settle(running, 'done', message=f'{TITLE} for {scan.domain.name} is waiting: {exc.public}')
             got = ingest(scan, lines, mine)  # what a Sentinel already returned is kept; nothing is recorded as covered
-            return {**summary, 'sent': len(mine), 'ports': got['ports'], 'readings': got['readings'], 'hosts': got['hosts'], 'skipped': str(exc)[:290]}
+            return {**summary, 'sent': len(mine), 'ports': got['ports'], 'readings': got['readings'], 'hosts': got['hosts'], 'skipped': f'no scanner could take this work ({exc.kind}): {exc.public}; the ports stay due'}
         finally:
             os.unlink(path)
         got = ingest(scan, lines, mine)

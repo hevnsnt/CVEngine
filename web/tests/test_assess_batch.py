@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from agentapi import sentinel_dispatch
 from agentapi.auth import create_token
-from agentapi.models import Agent
+from agentapi.models import Agent, SentinelTask
 from cveFeed import coverage_topup, discovery, host_assessment, reaper
 from cveFeed.host_assessment import ASSESS_PRIORITY, PERSON_PRIORITY, BATCH_STOPPED, batch_size, batches, enqueue, enqueue_batch, execute_batch
 from cveFeed.models import HostAssessment, HostState
@@ -361,7 +361,8 @@ class ExecuteBatchTests(Base):
             return real(*args, **{**kw, **kwargs})
         with mock.patch('cveFeed.discovery.run_host_pipeline', side_effect=piped) as pipeline, \
                 mock.patch('cveFeed.tasks.run_hygiene_task.delay'), \
-                mock.patch('cveFeed.hygiene.run_hygiene', return_value={'tls_hosts': 1}) as hygiene:
+                mock.patch('cveFeed.scanner_wait.not_offered', return_value=set(SentinelTask.KINDS)), \
+                mock.patch('cveFeed.hygiene.run_hygiene', return_value={'tls_hosts': 1}) as hygiene:  # the stage doubles are all the scanners there are
             outcome = execute_batch([j.pk for j in jobs], celery_id='batch-task')
         return outcome, nmap, pipeline, hygiene
 
@@ -416,6 +417,7 @@ class ExecuteBatchTests(Base):
         real = discovery.run_host_pipeline
         with mock.patch('cveFeed.discovery.run_host_pipeline', side_effect=lambda *a, **k: real(*a, **{**k, **kwargs})), \
                 mock.patch('agentapi.probe_dispatch.resolve_for', side_effect=lookup), \
+                mock.patch('cveFeed.scanner_wait.not_offered', return_value=set(SentinelTask.KINDS)), \
                 mock.patch('cveFeed.tasks.run_hygiene_task.delay'), \
                 mock.patch('cveFeed.hygiene.run_hygiene', return_value={'tls_hosts': 1}):
             outcome = execute_batch([j.pk for j in jobs], celery_id='t')
