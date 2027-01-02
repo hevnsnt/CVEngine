@@ -237,6 +237,11 @@ def _token(name):
     return re.sub(r'[^a-z0-9]', '', str(name or '').lower())
 
 
+class _Listed(list):
+    """The ranges of an advisory that lists the fix of each release line in one field (``fix_lists``): ``fixes`` is that list."""
+    fixes = ()
+
+
 def _ranges_of(match):
     """``(own, every)``: the range the match was made on, and every affected range the advisory gives for the matched product (the entry the
     match was made on, else every entry naming the product), each once. A version outside ``own`` may still be inside another release
@@ -250,9 +255,10 @@ def _ranges_of(match):
     if not picked:
         token = _token(match.matched_product)
         picked = [e for e in entries if token and token in {_token(e.get('product')), _token(e.get('package'))}]
-    every = []
+    every, listed = [], []
     for entry in picked:
         for rng in prepared_ranges(entry.get('ranges'))[:20]:
+            listed += [v for v in map(_version, rng.get('fixes') or ()) if v]
             clean = _clean_range(rng)
             if clean and clean not in every:
                 every.append(clean)
@@ -271,7 +277,9 @@ def _ranges_of(match):
                     break
         except Exception:  # noqa: BLE001 - a version the comparator cannot read leaves the own range unknown
             pass
-    return own, every[:20]
+    every = _Listed(every[:20])
+    every.fixes = list(dict.fromkeys(listed))
+    return own, every
 
 
 def _range_words(rng):
@@ -286,8 +294,13 @@ def _range_words(rng):
     return 'in the range the advisory names'
 
 
+def _fixed_in(ranges):
+    """Every fixed release the ranges state, and the ones only the advisory's list of fixes names (the first release of a line, 2026.3)."""
+    return list(dict.fromkeys([r['fixed'] for r in ranges if r.get('fixed')] + list(getattr(ranges, 'fixes', ()))))
+
+
 def _other_fixes(ranges, own):
-    return list(dict.fromkeys(r['fixed'] for r in ranges if r.get('fixed') and r != own and r.get('fixed') != own.get('fixed')))
+    return [f for f in _fixed_in(ranges) if f != own.get('fixed')]
 
 
 def _verdict(product, version, ranges, where, cant_tell, extra_not=''):
@@ -310,7 +323,13 @@ def _verdict(product, version, ranges, where, cant_tell, extra_not=''):
             not_affected = f"{where} states a version after {own['last_affected']}" + (f', or {extra_not}' if extra_not else '') + ': not affected.'
         else:
             not_affected = (extra_not[0].upper() + extra_not[1:] + ': not affected.') if extra_not else 'The version is outside the advisory range: not affected.'
-    return {'fixed': fixed, 'fixed_releases': list(dict.fromkeys(r['fixed'] for r in every if r.get('fixed'))), 'affected_range': _range_words(own),
+    if getattr(every, 'fixes', ()):  # a fix for each release line that got one: being past the oldest of them clears no other line
+        words = ', '.join(every.fixes)
+        not_affected = (f'{where} states one of the fixed releases the advisory lists ({words}), a later patch of one of them, or a release after the newest'
+                        + (f', or {extra_not}' if extra_not else '') + ': not affected.')
+        cant_tell = (cant_tell + ' ' if cant_tell else '') + (f'The advisory lists fixed releases only for some release lines ({words}): whether a version on another '
+                                                              'line between them is affected is not known.')
+    return {'fixed': fixed, 'fixed_releases': _fixed_in(every), 'affected_range': _range_words(own),
             'affected_ranges': [_range_words(r) for r in every], 'affected': affected, 'not_affected': not_affected, 'cant_tell': cant_tell}
 
 
@@ -319,11 +338,13 @@ def _upgrade(product, ranges):
     own, every = ranges
     fixed = own.get('fixed')
     others = _other_fixes(every, own)
+    if getattr(every, 'fixes', ()):
+        return f'one of the fixed {product} releases the advisory lists ({", ".join(every.fixes)})' + (f'; the nearest is {fixed}' if fixed else '')
     if fixed:
         return f'{product} {fixed} or later' + (' on this release line' if others else '') + (
             f' (the other affected lines are fixed in {", ".join(others)})' if others else '')
     if others or any(r.get('fixed') for r in every):
-        return f'a fixed {product} release ({", ".join(dict.fromkeys(r["fixed"] for r in every if r.get("fixed")))} on their lines)'
+        return f'a fixed {product} release ({", ".join(_fixed_in(every))} on their lines)'
     return f'a {product} release the vendor lists as fixed'
 
 

@@ -17,6 +17,8 @@ exact rules would not give the span's own first release (``correlation.range_ver
 """
 import re
 
+from cveFeed import fix_lists
+
 _NUMBER = r'(\d{1,6}(?:\.\d{1,9}){0,4})'
 _OPEN = re.compile(rf'^{_NUMBER} or (later|newer|earlier|older)$', re.I)
 _BETWEEN = re.compile(rf'^{_NUMBER}(\.x)? - {_NUMBER}(\.x)?$', re.I)
@@ -189,6 +191,8 @@ def verdict(span, item, extra=()):
         return True, {k: str(whole[k])[:60] for k in _BOUNDS if whole.get(k)}, False
     if any(affected is None or _meets(affected, span) for _rng, affected in read) or item.get('builds'):
         return None, None, False
+    if any(fix_lists.unsettled_between(tuple(span), span.end, rng) for rng, _affected_range in read):
+        return None, None, False  # a release of the span may be on a line that a list of fixes does not name
     return (False if range_verdict(tuple(span), ranges, extra=extra)[0] is False else None), None, False
 
 

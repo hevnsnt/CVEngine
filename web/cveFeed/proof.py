@@ -728,6 +728,9 @@ def _missing_version(match):
     """``(key, text, from_outside)``: the version-shaped fact a match with no range result lacks, by why it has none."""
     evidence = match.evidence if isinstance(match.evidence, dict) else {}
     product = product_of(match)
+    if isinstance(evidence.get('open_fix'), dict) and evidence['open_fix'].get('fixes'):
+        return ('affected_versions', f'whether {product} {match.matched_version or "in this version"} is affected: the advisory names fixed releases for other '
+                'release lines only', True)
     if evidence.get('unbounded') or evidence.get('open_fix'):
         return 'affected_versions', f'which {product} versions are affected: the advisory names no usable range', True
     if evidence.get('windows_patch_unknown'):

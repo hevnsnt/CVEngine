@@ -588,7 +588,8 @@ def rules_strategy(cve, template_ids=()):
         if cls in ('os_platform', 'other') or not ranges:
             continue
         slug = _slug(name)
-        fixed = _only_fix(ranges) or next((r['fixed'] for r in ranges if r.get('fixed')), None)
+        listed = any(r.get('fixes') for e in entries for r in e.get('ranges') or [])  # one fix per release line: the oldest is no bound for the others
+        fixed = _only_fix(ranges) or (None if listed else next((r['fixed'] for r in ranges if r.get('fixed')), None))
         if cls == 'os_package':
             ecosystems = [c['ecosystem'] for c in comp['coordinates'] if c['ecosystem'] in classes.DISTRO] or \
                          [e for e in (classes.inferred_ecosystem({'package': name.lower(), 'ranges': ranges}),) if e in classes.DISTRO] or ['any']

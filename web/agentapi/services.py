@@ -4272,7 +4272,7 @@ def _cve_context(c):
             # every range matching reads, never a silent cut: a record with 25 release branches (WordPress' CVE-2026-119977, 4.7 through
             # 7.1.3) read as if it stopped at the 20th (6.6.10) looked like a match made from the description
             ranges = prepared_ranges((item.get('ranges') if isinstance(item.get('ranges'), list) else [])[:MAX_RANGES_PER_ITEM], keep_unusable=True)
-            part['ranges'] = [{k: v for k, v in rng.items() if isinstance(v, (str, int, float))} for rng in ranges[:MAX_LISTED_RANGES]]
+            part['ranges'] = [{k: v for k, v in rng.items() if isinstance(v, (str, int, float)) or k == 'fixes'} for rng in ranges[:MAX_LISTED_RANGES]]
             if len(ranges) > MAX_LISTED_RANGES:
                 part['ranges_total'] = len(ranges)  # the list above is the first MAX_LISTED_RANGES of them
             if isinstance(item.get('range_corrections'), list) and item['range_corrections']:
@@ -6117,6 +6117,7 @@ def _fixed_versions(cve, product):
         for rng in item.get('ranges', []) or []:
             if rng.get('fixed'):
                 fixed.append(rng['fixed'])
+            fixed += rng.get('fixes') or []  # every release a list of fixes names, also the first one of its line (fix_lists)
     return sorted(set(fixed))
 
 

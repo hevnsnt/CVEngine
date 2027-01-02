@@ -97,11 +97,15 @@ UNKNOWN_FLAGS = ('java_unknown', 'runtime_unknown', 'bundled_inferred', 'range_r
 
 
 def open_fix_reason(evidence):
-    """The plain sentence a needs-validation match on an open-ended range shows (evidence ``open_fix``): the start version, the fix the
+    """The plain sentence a needs-validation match on an open-ended range, or on a list of fixes, shows (evidence ``open_fix``): the start version, the fix the
     advisory names on that branch, and the version the host reads (``raw_version``)."""
     evidence = evidence if isinstance(evidence, dict) else {}
     basis = evidence.get('open_fix') if isinstance(evidence.get('open_fix'), dict) else {}
     host = str(evidence.get('raw_version') or '').strip()
+    if isinstance(basis.get('fixes'), list) and basis['fixes']:  # a list with the fix of each release line (cveFeed.fix_lists)
+        return ('The advisory names the fixed release of each release line it speaks of (' + ', '.join(str(f) for f in basis['fixes']) + '); your host reads '
+                + (host or 'a version that is not known') + ', which is on none of those lines. A line that is not named may never have got a fix, so whether '
+                'it is affected is not known; ask the vendor or move to one of the fixed releases.')
     return ('The advisory gives only a start version (' + str(basis.get('introduced') or 'not stated') + '); the fix named is '
             + str(basis.get('fixed') or 'not stated') + '; your host reads ' + (host or 'a version that is not known')
             + ', which is later than that fix, so it is probably fixed; confirm.')

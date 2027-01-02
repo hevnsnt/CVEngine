@@ -307,14 +307,16 @@ def _bounds(rng):
 
 def overlap(reading_ranges, affected_ranges):
     """Whether a release of the reading's range can be inside the affected ranges: True, False, or None (no affected bound can be read)."""
+    from cveFeed import fix_lists
     from cveFeed.correlation import _vcmp, prepared_ranges
-    usable, unknown = [], False
+    usable, unknown, listed = [], False, []
     for rng in prepared_ranges(affected_ranges):
         got = _bounds(rng)
         if got is None or (got[0] is None and got[2] is None):
             unknown = True
             continue
         usable.append(got)
+        listed += [rng] if rng.get('fixes') else []
     for mine in reading_ranges:
         low, high = _ver(mine.get('introduced') or '0'), _ver(mine.get('lastAffected') or mine.get('introduced'))
         if low is None or high is None:
@@ -324,6 +326,8 @@ def overlap(reading_ranges, affected_ranges):
             below = a_high is None or (_vcmp(low, a_high) <= 0 if a_high_inc else _vcmp(low, a_high) < 0)
             if above and below:
                 return True
+        if any(fix_lists.unsettled(high, rng) or fix_lists.unsettled_between(low, high, rng) for rng in listed):
+            return True  # a release on a line that a list of fixes ("12.1.7, 12.1.4-h6") does not name: it can be an affected one
     return None if unknown and not usable else False
 
 

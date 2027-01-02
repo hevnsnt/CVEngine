@@ -38,6 +38,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 
+from cveFeed import fix_lists
+
 logger = logging.getLogger(__name__)
 
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,19}$")  # the CVE JSON 5 schema allows up to 19 digits; a cap of 7 would cut an id short
@@ -707,6 +709,12 @@ def _wildcard_base(value):
     return (found.group(1) or found.group(2)) if found else None
 
 
+def _upper(value):
+    """``_bound`` of an upper bound. A list of several releases ("9.1.0.9 and 9.0.2.16") is not one bound: read as its first it would clear every release
+    after that one (``_upper_split`` reads the lists that name fixes)."""
+    return (None, False) if fix_lists.is_list(value) else _bound(value)
+
+
 def _next_branch(base):
     """"2.3" -> "2.4": the first version after every release of branch ``base``."""
     parts = base.split(".")
@@ -811,6 +819,7 @@ def _default_affected_ranges(entry, kind):
 # what a feed writes for a bound it does not state
 _PLACEHOLDERS = frozenset({"unspecified", "unknown", "n/a", "none"})
 _ZERO = ("", "*", "0", "0.0", "0.0.0")
+_JUNOS_FIX = re.compile(r"^(\d+\.\d+)R\d")  # the release line of a Junos fix: 22.3R3-S1 is of 22.3
 _SERVICE_BASE = re.compile(r"^(\d+\.\d+R\d+)-S\d+")  # Junos: 22.3R3-S1 is a service release of the release 22.3R3
 _COMMA_VERSION = re.compile(r"^(\d+),(\d+)$")  # a typo the record of CVE-2023-36845 has: the branch "23,2"
 _RANGE_BOUNDS = ("introduced", "fixed", "lastAffected")
@@ -843,10 +852,15 @@ def _upper_split(start, value, start_readable=True):
 
     * A wildcard that names the branch ``start`` is in ("21.1" below "21.1*", Juniper's way of saying every 21.1 release) is that whole
       branch: from ``start`` to where the next branch begins. Before this it read as "fixed 21.1", an empty range.
-    * A comma list of fixes ("22.3R2-S2, 22.3R3-S1") is read as Juniper writes it: nothing before the oldest fix is safe, and a fix that is a
-      service release (22.3R3-S1) leaves its own release (22.3R3) exposed up to it. Anything older than the oldest fix is the part that is
-      certain; for a list that cannot be read exactly (or a lower bound that cannot) there is no range at all, never an open one."""
+    * A comma list of Junos fixes of one release line ("22.3R2-S2, 22.3R3-S1") is read as Juniper writes it: nothing before the oldest fix is safe,
+      and a fix that is a service release (22.3R3-S1) leaves its own release (22.3R3) exposed up to it.
+    * Any other list ("2026.1.3, 2025.11.7") names the fix of each release line (``fix_lists``): one range per line, and the whole list on the first,
+      so a version on a line the list does not name is never called fixed.
+    For a list that cannot be read exactly (or a lower bound that cannot) there is no range at all, never an open one."""
     text = str(value or "").strip()
+    junos = [_JUNOS_FIX.match(part.strip()) for part in text.split(",") if part.strip()]
+    if fix_lists.is_list(text) and not (all(junos) and len({found.group(1) for found in junos}) == 1):
+        return fix_lists.ranges(start, fix_lists.parse(text)) if start_readable else []
     if "," in text:
         bounds = [_bound(part.strip()) for part in text.split(",") if part.strip()]
         if len(bounds) < 2 or not start_readable or not all(bound and exact for bound, exact in bounds) or any(_cmp(b, b) is None for b, _ in bounds):
@@ -922,6 +936,8 @@ def _normalized_range(rng):
         if split is not None:
             rest = {k: v for k, v in clean.items() if k not in ("introduced", "fixed")}
             return [{**rest, **piece} for piece in split]
+    if fix_lists.is_list(clean.get("lastAffected")):
+        return []  # several last affected releases in one bound: the first of them would clear the lines of the others
     if clean != rng and not any(_cmp(clean[k], clean[k]) is not None for k in _RANGE_BOUNDS if clean.get(k)):
         return []
     return [clean]
@@ -1033,6 +1049,12 @@ def _ranges(entry):
         branch = _wildcard_base(version_text)  # "2.3.x": every release of 2.3 (a wildcard is not a version bound)
         start = branch or _bound(version_text)[0]
         start = None if start in ("0", "0.0", "0.0.0") else start
+        fixes = fix_lists.of_changes(v) if kind != "GIT" and (start or version_text in _ZERO or _placeholder(version_text)) else []
+        if fixes and not any(_JUNOS_FIX.match(fix) for fix in fixes):  # (Junos states its service releases in order, as below)
+            listed = fix_lists.ranges(start, fixes)
+            if listed:  # the fix of each release line, written as ``changes``: read in order, the oldest of them ended the range for every line
+                out += [{"type": kind, **piece} for piece in listed]
+                continue
         if v.get("lessThan") and not v.get("changes"):
             split = _upper_split(start, v["lessThan"], bool(start) or version_text in _ZERO or _placeholder(version_text))
             if split is not None:  # a wildcard branch or a comma list of fixes: one range per release train, never an open one
@@ -1041,12 +1063,12 @@ def _ranges(entry):
         upper = {}
         if v.get("lessThan"):
             below = _wildcard_base(v.get("lessThan"))
-            bound, exact = (below, True) if below else _bound(v.get("lessThan"))
+            bound, exact = (below, True) if below else _upper(v.get("lessThan"))
             if bound:
                 upper = {"fixed": bound} if exact else {"lastAffected": bound}
         elif v.get("lessThanOrEqual"):
             through = _wildcard_base(v.get("lessThanOrEqual"))
-            bound, _exact = _bound(v.get("lessThanOrEqual"))
+            bound, _exact = _upper(v.get("lessThanOrEqual"))
             if through:  # "<= 2.3.x" ends after the last 2.3 release
                 upper = {"fixed": _next_branch(through)}
             elif bound:
@@ -1084,7 +1106,7 @@ def _unreadable_upper(v):
     upper = v.get("lessThan") or v.get("lessThanOrEqual")
     if not upper or _open_upper(v) or _wildcard_base(upper):
         return False
-    return not _bound(upper)[0]
+    return not _upper(upper)[0] and not (v.get("lessThan") and fix_lists.parse(upper))
 
 
 def _exact_builds(entry):
@@ -1348,7 +1370,7 @@ def _sound_entry(entry):
         upper = v.get("lessThan") or v.get("lessThanOrEqual")
         if upper:
             start = v.get("version")
-            if not (_wildcard_base(upper) or _readable_version(upper)) or not (_wildcard_base(start) or _readable_version(start, True)):
+            if not (_wildcard_base(upper) or _readable_version(upper) or (v.get("lessThan") and fix_lists.parse(upper))) or not (_wildcard_base(start) or _readable_version(start, True)):
                 return False
         elif not (_text_range(v.get("version")) or _wildcard_base(v.get("version")) or _readable_version(v.get("version"))):
             return False
