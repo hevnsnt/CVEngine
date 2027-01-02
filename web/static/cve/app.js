@@ -4846,7 +4846,7 @@ const pages = {
         title: projectOf(m) ? cveAnchor(projectOf(m), m.cve.cve_id, m.id) : m.cve.cve_id,
         lead: [heatBadge(m.cve.tier, m.heat_reason)],
         meta: [proofBadge(m.proof), m.cve.kev ? kevBadge(m.cve.heat_capped) : null, heatWhy(m.heat_reason), m.host_reported ? badge("Reported by the host", "success") : null, aiBadge(m.triage, { project: projectOf(m), kind: "match", id: m.id }), validationBadge(m.triage), statusBadge({ ...m, status: m.remediation_status }), agentTag(m.agent_task), projChip(m)],
-        notes: [rowLine(m.host ? hostLink(m.host, projectOf(m), m.host_label) : "-", ` · ${[m.product, m.version].filter(Boolean).join(" ") || "-"}`), m.cve.short_description || "Description unavailable in the CVE feed."],
+        notes: [rowLine(m.host ? hostLink(m.host, projectOf(m), m.host_label) : "-", ` · ${[m.product_name || m.product, m.version].filter(Boolean).join(" ") || "-"}`), m.cve.short_description || "Description unavailable in the CVE feed."],
       }),
     });
     paintCveNote();

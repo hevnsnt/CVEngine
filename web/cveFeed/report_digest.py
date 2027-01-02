@@ -32,7 +32,7 @@ from django.template.loader import render_to_string
 from django.urls import reverse
 
 from agentapi import services as svc
-from cveFeed import feed_notice, mailer, needs_now, overview, report_brief, report_data, report_schedule, report_threats, situations, whats_new
+from cveFeed import feed_notice, mailer, needs_now, openvas_scan, overview, report_brief, report_data, report_schedule, report_threats, situations, whats_new
 from cveFeed.report_data import HEAT_NAMES, clean
 
 TOP_FINDINGS = 5  # grouped rows of the top findings
@@ -197,7 +197,9 @@ def _top_findings(scope, sources, base, now):
             continue
         hosts = list(qs.order_by().annotate(host_label=host_expr).values_list('host_label', flat=True).distinct().order_by('host_label')[:FINDING_HOSTS_SHOWN])
         if kind == 'cve':
-            product = ' '.join(x for x in (rep.matched_product, rep.matched_version) if x)
+            product = ' '.join(x for x in (openvas_scan.product_of(rep), rep.matched_version) if x)
+            port = str((rep.evidence or {}).get('port') or '') if rep.source == openvas_scan.SOURCE else ''
+            product += f' on {port}' if port and port not in product else ''  # a row is one test on one port: two of one product are told apart by it
             title = f'{rep.cve_entry.cve_id} in {product}' if product else rep.cve_entry.cve_id
             project = rep.subdomain.target_domain.project
         elif kind == 'hygiene':

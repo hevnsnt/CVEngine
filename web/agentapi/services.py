@@ -1912,11 +1912,12 @@ def _port_distro_field(port):
 
 def _likely_matches(sub, others):
     """``{'cve_likely': n, 'likely_matches': [...]}`` of a host (all its current copies): its open CVE matches held for review because the version
-    or patch level cannot be read from outside (``counts.match_held``), one entry per CVE: ``{cve_id, title, kev, match_ids, patch_unknown, product}``,
+    or patch level cannot be read from outside (``counts.match_held``), one entry per CVE: ``{cve_id, title, kev, match_ids, patch_unknown, product, product_name}``,
     exploited first. They are what the host's settle panel lists, so its counts and the page's agree; they never count as confirmed."""
     from cveFeed import report_threats
     from cveFeed.counts import match_held, match_is_open
     from cveFeed.match_policy import patch_level_unknown
+    from cveFeed.openvas_scan import product_of
     by = {}
     for row in [sub, *others]:
         for m in row.cve_matches.all():
@@ -1926,7 +1927,7 @@ def _likely_matches(sub, others):
             e = by.get(cve.cve_id)
             if e is None:
                 e = by[cve.cve_id] = {'cve_id': cve.cve_id, 'title': report_threats.cve_title(cve), 'kev': bool(cve.kev), 'match_ids': [],
-                                      'patch_unknown': True, 'product': m.matched_product or ''}
+                                      'patch_unknown': True, 'product': m.matched_product or '', 'product_name': product_of(m)}
             e['match_ids'].append(m.id)
             e['patch_unknown'] = e['patch_unknown'] and patch_level_unknown(m)
     rows = sorted(by.values(), key=lambda r: (not r['kev'], r['cve_id']))
@@ -4422,6 +4423,7 @@ def update_cve_detection(ctx, cve_id, guidance=None, strategy=None):
 
 def _match(m):
     from cveFeed.distro import label_for
+    from cveFeed.openvas_scan import product_of
     from cveFeed.threat import heat_reason, match_heat, validation_heat
     sub = m.subdomain
     cve = _cve(m.cve_entry, brief=True)
@@ -4434,7 +4436,7 @@ def _match(m):
             'version_only': match_policy.is_version_only(m),
             'version_proven': match_policy.version_proven(m), 'heat_reason': heat_reason(m, cve['tier']),
             'heat_override': _heat_override(_triage_of(m)),
-            'product': m.matched_product, 'version': m.matched_version, 'in_affected_range': m.version_in_range,
+            'product': m.matched_product, 'product_name': product_of(m), 'version': m.matched_version, 'in_affected_range': m.version_in_range,
             'confidence': m.confidence, 'source': m.source, 'host_reported': m.source == 'host', **feed_notice.row_fields(m.source),
             'ai_verdict': m.ai_verdict, 'ai_reason': m.ai_reason,
             'assessment_status': ('closed_not_applicable' if m.ai_verdict == 'not_affected' and
@@ -4980,7 +4982,8 @@ def _finding_row(kind, obj):
     if kind == 'cve':
         cve, sub = obj.cve_entry, obj.subdomain
         title, host = cve.cve_id, sub.name if sub else None
-        note = ' '.join(filter(None, [obj.matched_product, obj.matched_version])) or ''
+        from cveFeed.openvas_scan import product_of
+        note = ' '.join(filter(None, [product_of(obj), obj.matched_version])) or ''
         port, protocol, url = match_location(obj)
         if port:
             note += f' on port {port}/{protocol}'
@@ -6281,9 +6284,10 @@ def _kv(label, value):
 
 def _how_found_match(m):
     from cveFeed.distro import label_for
+    from cveFeed.openvas_scan import product_of
     ev = m.evidence or {}
     steps, excerpts = [], {}
-    found = ' '.join(x for x in (m.matched_product, m.matched_version or '(no version)') if x)
+    found = ' '.join(x for x in (product_of(m), m.matched_version or '(no version)') if x)
     if m.source == 'host':
         steps.append(_kv('Observed', f'{found}, reported by the host itself' + (f' ({ev["component"]})' if ev.get('component') and ev['component'] != m.matched_product else '')))
         steps.append(_kv('Found by', 'the host inventory report' + (f' of {ev["reported_at"][:10]}' if ev.get('reported_at') else '')
@@ -6458,7 +6462,8 @@ def _finding_summary(kind, obj):
         cvss = obj.cve_entry.cvss
         base = 4 if cvss and cvss >= 9 else 3 if cvss and cvss >= 7 else 2 if cvss and cvss >= 4 else 1 if cvss else 0
         sub = obj.subdomain
-        return (f'{obj.cve_entry.cve_id} on {obj.matched_product or "a product"} {obj.matched_version}'.strip(), sub.name if sub else '',
+        from cveFeed.openvas_scan import product_of
+        return (f'{obj.cve_entry.cve_id} on {product_of(obj) or "a product"} {obj.matched_version}'.strip(), sub.name if sub else '',
                 sub.target_domain.name if sub and sub.target_domain else '', base)
     if kind == 'vulnerability':
         return (obj.name, obj.subdomain.name if obj.subdomain else '', obj.target_domain.name if obj.target_domain else '', obj.severity)

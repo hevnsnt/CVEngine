@@ -160,6 +160,7 @@ def detail(cve_id):
         return None
     matches = (CVEMatch.objects.filter(cve_entry=entry).exclude(ai_verdict='not_affected')
                .select_related('cve_entry', 'triage', 'subdomain__target_domain__project').order_by('subdomain__name', 'pk'))
+    from cveFeed.openvas_scan import product_of
     hosts, seen = [], set()
     for m in matches:
         sub = m.subdomain
@@ -170,7 +171,7 @@ def detail(cve_id):
         seen.add(key)
         if len(hosts) < MAX_HOSTS:
             hosts.append({'host': sub.name, 'project': project.slug if project else '', 'project_name': project.name if project else '',
-                          'product': m.matched_product, 'version': m.matched_version, 'in_range': m.version_in_range,
+                          'product': m.matched_product, 'product_name': product_of(m), 'version': m.matched_version, 'in_range': m.version_in_range,
                           'heat': match_heat(m), 'status': m.remediation_status, 'match_id': m.pk})
     epss = _epss(entry)
     return {**row(entry, len(seen)), 'title': entry.title or '', 'summary': entry.summary or '', 'description': entry.original_description or '',

@@ -46,6 +46,7 @@ FAILED_SERVICE = 'openvas-failed'  # a host that could not be scanned: asked aga
 PROBE = 'openvas'
 OBS_KIND = 'openvas'
 SOURCE = 'openvas'  # Vulnerability.source and CVEMatch.source
+KEY_PREFIX = 'OpenVAS NVT '  # how ``CVEMatch.matched_product`` of an OpenVAS match starts: the number of the test and the port follow
 QUEUE = 'openvas_queue'
 BEAT_NAME = 'cvengine-openvas-sweep'
 CONFIRMED_QOD = 95  # the lowest QoD of a hard type when a result carries no type (remote_active is 95, package and registry 97, remote_vul 99)
@@ -971,6 +972,16 @@ def product_named(evidence, cve=None):
             return clean_text(found, 80, strict=True)
     port = re.fullmatch(r'\d{1,5}/\w{2,5}', str(evidence.get('port') or ''))
     return f'the service on {port.group()}' if port else 'the host'
+
+
+def shown_product(source, matched_product, evidence, cve=None):
+    """The product of a match as a person reads it. ``matched_product`` of an OpenVAS match is the number of its test and its port: the row's key, and no product."""
+    return product_named(evidence, cve) if source == SOURCE else (matched_product or '')
+
+
+def product_of(match):
+    """``shown_product`` of a CVEMatch, '' when it names none."""
+    return shown_product(match.source, match.matched_product, match.evidence, match.cve_entry)
 
 
 def reference_check(nvt, seen):

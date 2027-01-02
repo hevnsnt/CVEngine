@@ -611,10 +611,8 @@ def _on_host(match, light=False):
 
 def product_of(match):
     """The product a match is about, as a person and a model read it. An OpenVAS match is keyed by the number of its test, which is no product."""
-    if match.source == 'openvas':
-        from cveFeed import openvas_scan
-        return openvas_scan.product_named(match.evidence, match.cve_entry)
-    return match.matched_product or 'the product'
+    from cveFeed import openvas_scan
+    return openvas_scan.product_of(match) or 'the product'
 
 
 def reported(match, read=None):

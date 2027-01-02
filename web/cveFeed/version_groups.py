@@ -69,17 +69,27 @@ def product_key(product):
     return norm, str(product).strip()[:80]
 
 
+SEEN = ('product', 'nvt', 'port')  # what names the product of an OpenVAS match (``openvas_scan.product_named``)
+
+
+def shown_product(row):
+    """The product of a row as a person reads it (``openvas_scan.shown_product``)."""
+    from cveFeed import openvas_scan
+    return openvas_scan.shown_product(row.get('source'), row.get('matched_product'), {key: row.get(f'seen_{key}') for key in SEEN})
+
+
 def rows_of(qs):
     """The one ``values()`` read the grouping needs of ``qs`` (CVE matches annotated with ``heat_rank`` and ``sev``, as the Findings list's
     sources are, ``with_list_annotations`` for a plain match queryset): the fields above, the range each match was made on
     (``evidence.range``, ``evidence.affected_index``) and whether it has hard evidence (``match_policy.hard_evidence_q``)."""
     from django.db.models import BooleanField, Case, Value, When
-    from django.db.models.fields.json import KeyTransform
+    from django.db.models.fields.json import KeyTextTransform, KeyTransform
 
     from cveFeed.match_policy import hard_evidence_q
     return qs.annotate(own_range=KeyTransform('range', 'evidence'), affected_index=KeyTransform('affected_index', 'evidence'),
+                       **{f'seen_{key}': KeyTextTransform(key, 'evidence') for key in SEEN},
                        hard=Case(When(hard_evidence_q(), then=Value(True)), default=Value(False), output_field=BooleanField())) \
-        .values(*BASE_FIELDS, 'own_range', 'affected_index', 'hard', *(('proven',) if 'proven' in qs.query.annotations else ()))
+        .values(*BASE_FIELDS, 'own_range', 'affected_index', 'hard', *(f'seen_{key}' for key in SEEN), *(('proven',) if 'proven' in qs.query.annotations else ()))
 
 
 def with_list_annotations(qs):
@@ -303,6 +313,8 @@ def summary(group, affected=None, iso=None):
     cves = sorted({m.get('cve_entry__cve_id') or '' for m in members} - {''})
     fix = fix_summary(members, affected)
     key, label = product_key(rep.get('matched_product'))
+    if rep.get('source') == 'openvas':
+        label = shown_product(rep)[:80]  # the key stays the test's, one group per test and port
     version = str(rep.get('matched_version') or '').strip()
     classes = _tally(m.get('triage__classification') or '' for m in members)
     firsts = [v for v in (m.get('triage__first_seen') or m.get('created_at') for m in members) if v]
@@ -354,7 +366,7 @@ def single(row, iso=None):
     from cveFeed.threat import HEAT_RANK
     heat_name = {rank: name for name, rank in HEAT_RANK.items()}
     return {'kind': 'match', 'id': row['id'], 'cve': row.get('cve_entry__cve_id') or '', 'host': row.get('subdomain__name'),
-            'product': row.get('matched_product') or '', 'version': row.get('matched_version') or '',
+            'product': row.get('matched_product') or '', 'product_name': shown_product(row), 'version': row.get('matched_version') or '',
             'heat': heat_name.get(row.get('heat_rank'), ''), 'severity': SEVERITY_BY_BAND.get(row.get('sev'), ''),
             'status': _member_status(row), 'remediation_status': row.get('remediation_status') or 'open',
             'classification': row.get('triage__classification') or '', 'validation_status': row.get('triage__validation_status') or 'none',

@@ -936,7 +936,17 @@ def _items_from_rows(rows, cap, keys=None, disputed=()):
                      'emergency': emergency_rule.kind_of(kind, r, disputed)} for r in rows_[:cap]]  # the emergency email's own rule
         out.sort(key=_item_key)
         items[key] = out
+    _name_products(items.values())
     return items
+
+
+def _name_products(item_lists):
+    """The product of each OpenVAS match, whose stored name is the number of its test: one query, and none when there is no such match."""
+    from cveFeed import openvas_scan
+    from cveFeed.models import CVEMatch
+    keyed = {i['id']: i for rows_ in item_lists for i in rows_ if i['kind'] == 'match' and (i.get('product') or '').startswith(openvas_scan.KEY_PREFIX)}
+    for m in CVEMatch.objects.filter(pk__in=list(keyed), source=openvas_scan.SOURCE).select_related('cve_entry').only('id', 'source', 'matched_product', 'evidence', 'cve_entry__affected') if keyed else ():
+        keyed[m.pk]['product'] = product(openvas_scan.product_of(m))
 
 
 def _add_proof(item_lists):
