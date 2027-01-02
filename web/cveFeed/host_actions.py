@@ -376,10 +376,23 @@ def _start_none(ctx, target):
 
 
 def _start_rescan(ctx, target):
+    """A person's step scans the host again as the host page's Rescan host does: at the front of the queue, every stage, whatever was scanned before. A step
+    the review or an agent started runs what is due."""
     from cveFeed.tasks import host_pipeline
     domain, host = ctx.gate()
-    host_pipeline.delay(domain.id, [host], by_person=ctx.by is not None and not ctx.agent)
-    return 'started', 'a rescan of the host is queued'
+    if ctx.by is None or ctx.agent:
+        host_pipeline.delay(domain.id, [host], by_person=False)
+        return 'started', 'a rescan of the host is queued; what was scanned inside its window is skipped'
+    from cveFeed import host_assessment
+    try:
+        job, _created = host_assessment.enqueue(ctx.project, ctx.sub, source=SOURCE, user=ctx.by, unattended=False)
+    except (ValueError, RuntimeError) as exc:
+        raise Refused(str(exc)) from exc
+    if job.status == 'running':
+        raise Refused('this host is being scanned now')
+    if job.status == 'failed':
+        raise Refused(job.error or 'the rescan could not be queued')
+    return 'started', f'a full rescan of the host is queued at the front (host assessment #{job.pk})'
 
 
 def _start_assess(ctx, target):

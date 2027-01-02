@@ -46,6 +46,7 @@ FAILED_SERVICE = 'openvas-failed'  # a host that could not be scanned: asked aga
 PROBE = 'openvas'
 OBS_KIND = 'openvas'
 SOURCE = 'openvas'  # Vulnerability.source and CVEMatch.source
+KEY_PREFIX = 'OpenVAS NVT '  # how ``CVEMatch.matched_product`` of an OpenVAS match starts: the number of the test and the port follow
 QUEUE = 'openvas_queue'
 BEAT_NAME = 'cvengine-openvas-sweep'
 CONFIRMED_QOD = 95  # the lowest QoD of a hard type when a result carries no type (remote_active is 95, package and registry 97, remote_vul 99)
@@ -973,6 +974,16 @@ def product_named(evidence, cve=None):
     return f'the service on {port.group()}' if port else 'the host'
 
 
+def shown_product(source, matched_product, evidence, cve=None):
+    """The product of a match as a person reads it. ``matched_product`` of an OpenVAS match is the number of its test and its port: the row's key, and no product."""
+    return product_named(evidence, cve) if source == SOURCE else (matched_product or '')
+
+
+def product_of(match):
+    """``shown_product`` of a CVEMatch, '' when it names none."""
+    return shown_product(match.source, match.matched_product, match.evidence, match.cve_entry)
+
+
 def reference_check(nvt, seen):
     """Whether an NVT is a policy check that lists its CVEs as references rather than testing them (issue 414): its name says it reports a
     protocol, a cipher or key exchange setting or an end-of-life release, or the CPE it detected is a protocol's (IETF), not a product's.
@@ -1138,6 +1149,7 @@ def apply_observations(sub, file=True):
                          'scan_history_id': sub.scan_history_id, 'distro_status': 'no_data', 'distro_fixed_version': '',
                          'evidence': {'source': 'openvas', 'oid': ev['oid'], 'nvt': ev['name'], 'port': ev['port'], 'qod': ev['qod'], 'qod_type': ev['qod_type'],
                                       'severity': ev['severity'], 'result': ev['result'][:RESULT_EVIDENCE], 'tested_at': obs.observed_at.isoformat(),
+                                      **({'ip': address} if address else {}),  # the address it tested: a later reading of another one says nothing about the result
                                       **({'generic_check': True} if generic else {}), **({'reference_check': True} if reference else {}),
                                       **{k: v for k, v in seen.items() if v}}})
     correlation.save_matches(rows)

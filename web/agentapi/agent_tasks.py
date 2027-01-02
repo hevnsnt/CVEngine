@@ -165,6 +165,7 @@ def _open_ports(match):
 def payload(task, match):
     """The task as an agent receives it. ``match`` is the task's CVEMatch with its CVE, detection and host loaded."""
     from agentapi import services
+    from cveFeed.openvas_scan import product_of
     cve = match.cve_entry
     strategy = strategy_of(cve)
     sub = match.subdomain
@@ -174,7 +175,7 @@ def payload(task, match):
     remote = _remote_checks(strategy) if task.mode == 'network' else []
     target = safe_target(sub.name) if sub else None
     data = {'host_name': clean_text(task.host, 200, strict=True), 'check_notes': _check_notes(strategy, task.mode),
-            'cve_title': clean_text(cve.title, 300), 'product': clean_text(match.matched_product, 120), 'version': clean_text(match.matched_version, 120),
+            'cve_title': clean_text(cve.title, 300), 'product': clean_text(match.matched_product, 120), 'product_name': clean_text(product_of(match), 120), 'version': clean_text(match.matched_version, 120),
             'in_affected_range': match.version_in_range, 'distro_status': match.distro_status,
             'distro_fixed_version': clean_text(match.distro_fixed_version, 80), 'fixed_in': services._fixed_versions(cve, match.matched_product),
             'ports': _open_ports(match), 'finding_status': match.remediation_status}

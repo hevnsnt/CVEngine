@@ -242,7 +242,7 @@ class PanelIdentityTests(Base):
 class AdoptionTests(Base):
     def test_an_adopted_result_reads_its_panel_hits_like_the_stage(self):
         from tests.test_panel_versions import GRAFANA_LOCAL
-        task = SimpleNamespace(kind='nuclei_targeted', target={'targets': [HOST]}, scan=self.scan)
+        task = SimpleNamespace(kind='nuclei_targeted', target={'targets': [HOST]}, scan=self.scan, project_id=self.scan.domain.project_id, claimed_at=timezone.now())
         findings = [{'template_id': 'fortinet-fortigate-panel', 'name': FORTIGATE['info']['name'], 'severity': 'info', 'host': HOST,
                      'matched_at': f'https://{HOST}/', 'tags': ['panel', 'fortigate', 'vpn'], 'extracted_results': []},
                     {'template_id': 'grafana-detect', 'name': GRAFANA_LOCAL['info']['name'], 'severity': 'info', 'host': HOST,

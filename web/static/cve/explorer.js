@@ -227,7 +227,7 @@ function detailView(d) {
   d.hosts.forEach((h) => {
     const li = el("li", "", null, { "data-heat": h.heat });
     li.append(el("a", "host-link", h.host, { href: hostHref(h.project, h.host) }));
-    const what = [h.project_name, [h.product, h.version].filter(Boolean).join(" "), h.status !== "open" ? h.status : ""].filter(Boolean).join(" · ");
+    const what = [h.project_name, [h.product_name || h.product, h.version].filter(Boolean).join(" "), h.status !== "open" ? h.status : ""].filter(Boolean).join(" · ");
     li.append(el("span", "note", what));
     li.append(el("a", `badge ${h.heat}`, h.heat, { href: cveHref(h.project, d.cve_id, h.match_id), title: "The match on this host" }));
     hosts.append(li);

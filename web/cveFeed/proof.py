@@ -57,6 +57,7 @@ PROVING_QOD = ('exploit', 'remote_vul')
 PROVING_QOD_LEAST = 99  # the least quality of those two, for a result that names no type
 # The closures of the engine that rest on a reading of the matched service itself. Every other one is an absence (the product is gone, a scan no longer
 # reports it), a rule about the record, or a verdict of the model: it closes work and rules nothing out
+NO_MATCH = 'Closed automatically: the host no longer matches this CVE'  # the product is gone from the row, or is there in another version: the row's products answer, not the match
 READ_OUTSIDE = 'Closed automatically: a later reading of the matched service is outside the affected range'
 RULING_CLOSURES = (READ_OUTSIDE, 'Closed automatically: fresh script read', 'Closed automatically: precondition not met',
                    'Closed automatically: a later testssl.sh test of this service no longer finds it vulnerable')
@@ -611,18 +612,16 @@ def _on_host(match, light=False):
 
 def product_of(match):
     """The product a match is about, as a person and a model read it. An OpenVAS match is keyed by the number of its test, which is no product."""
-    if match.source == 'openvas':
-        from cveFeed import openvas_scan
-        return openvas_scan.product_named(match.evidence, match.cve_entry)
-    return match.matched_product or 'the product'
+    from cveFeed import openvas_scan
+    return openvas_scan.product_of(match) or 'the product'
 
 
 def reported(match, read=None):
     """What an OpenVAS result says about the host, ``{kind, words, version, distro}``, or None when it says nothing that holds now. ``version``: the version it
     read is below the release it names as fixed. ``seen``: it reported the condition its test is about. Neither is proof of the flaw: that is ``facet_of``.
+    ``listed``: its test reports a protocol, a cipher or an old release and only lists the CVE, which says nothing about this host and the CVE.
     ``distro``: the distribution the service was built by, which may have ported the fix back, so the version alone decides nothing."""
     from cveFeed import openvas_scan
-    from cveFeed.intel import _cmp
     from cveFeed.match_explain import _plain
     ev = match.evidence if isinstance(match.evidence, dict) else {}
     if match.source != 'openvas' or not ev.get('nvt') or match.template_result == 'no_match' or match.remediation_status == 'fixed':
@@ -632,22 +631,84 @@ def reported(match, read=None):
         return None  # a behavior several vendors share: whether the CVE's product runs here is the question
     if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(CLOSED_AUTOMATICALLY) or (read or {}).get('verdict') == OUTSIDE:
         return None
+    if fixed_since(match):
+        return None
     installed, fixed = ('' if reference else str(ev.get('installed_version') or '')[:100]), str(ev.get('fixed_version') or '')[:100]
-    try:
-        order = _cmp(installed, fixed) if installed and fixed else None
-    except Exception:  # noqa: BLE001 - a version text nothing can compare: the report itself stands
-        order = None
+    order = against(installed, fixed) if installed and fixed else None  # None: nothing can compare them, and the report itself stands
     if order is not None and order >= 0:
         return None  # its own two versions contradict it
     where, qod = _plain(ev.get('port'), 20), ev.get('qod')
     quality = f' (quality of detection {qod:g}%)' if isinstance(qod, (int, float)) and not isinstance(qod, bool) else ''
     where = f' on {where}' if where else ''
     if order is not None:
-        return {'kind': 'version', 'version': installed, 'distro': _built_by(match, ev, installed),
+        return {'kind': 'version', 'by': 'OpenVAS', 'version': installed, 'distro': _built_by(match, ev, installed),
                 'words': f'OpenVAS read {product_of(match)} {_plain(installed, 60)}{where}, which is below {_plain(fixed, 60)}, the release it names as fixed{quality}.'}
     what = 'It saw that condition, and its test lists this CVE as a reference.' if reference else 'It did not see the flaw itself.'
-    return {'kind': 'seen', 'version': installed, 'distro': _built_by(match, ev, installed) if installed else '',
+    return {'kind': 'listed' if reference else 'seen', 'by': 'OpenVAS', 'version': installed, 'distro': '' if reference else _built_by(match, ev, installed),
             'words': f'OpenVAS reported "{_plain(ev["nvt"], 160)}"{where}{quality}. {what}'}
+
+
+def against(version, fixed):
+    """-1, 0 or 1: a version beside the release a result names as fixed, None when nothing can tell. A text that names one fixed release per line
+    ("7.4.21/8.0.8") is read by the line of the version: 8.0.3 is below 8.0.8, and 7.5.1 is between two lines, so nothing is known of it."""
+    from cveFeed.correlation import parse_version
+    from cveFeed.intel import _cmp
+    try:
+        named = [part for part in re.split(r'\s*(?:[/,;]|\band\b|\bor\b)\s*', fixed) if re.match(r'v?\d+\.', part, re.I)]
+        if len(named) < 2:
+            return _cmp(version, fixed)
+        have, orders = parse_version(version, strict=True), [_cmp(version, part) for part in named]
+        if have is None or None in orders:
+            return None
+        if len(set(orders)) == 1:
+            return orders[0]  # below every one of them, or at or above every one
+        own = [order for part, order in zip(named, orders) if parse_version(part, strict=True)[:2] == have[:2]]
+        return own[0] if len(own) == 1 else None
+    except Exception:  # noqa: BLE001 - a version text nothing can compare
+        return None
+
+
+def fixed_since(match):
+    """The later reading that replaces an OpenVAS result (``_read_fixed``), or None."""
+    ev = match.evidence if isinstance(match.evidence, dict) else {}
+    if match.source != 'openvas' or not match.subdomain_id:
+        return None
+    return _read_fixed(match.subdomain, match.template_address or str(ev.get('ip') or ''), str(ev.get('port') or ''), product_of(match), str(ev.get('fixed_version') or '')[:100],
+                       ev.get('tested_at') or match.template_tested_at or match.updated_at)
+
+
+def _read_fixed(sub, address, where, own, fixed, then):
+    """The version of the product ``own`` that was read on the port ``where`` ("443/tcp") of ``sub`` after ``then``, when it is not below the release a result names as
+    ``fixed``: ``{product, version, port, at, fixed}``, or None. The result says nothing about the host as it is now then. It counts for the address that was tested
+    (``address``) only, and when nobody wrote that down, every address of the host needs such a reading. A later reading without a version, one of another port or
+    product, one whose date is not known, and a build of a distribution (its version says nothing of its patches) leave the result as it is."""
+    from django.utils.dateparse import parse_datetime
+
+    from cveFeed import port_inventory, version_spans
+    from cveFeed.correlation import parse_version, port_distro, same_product, split_port_product
+    from cveFeed.match_explain import family_of
+    number, _slash, protocol = where.partition('/')
+    then = parse_datetime(then) if isinstance(then, str) else then
+    if not fixed or not number.isdigit() or not then or sub is None:
+        return None
+    protocols, newest = ('udp',) if protocol == 'udp' else ('', 'tcp'), None
+    for ip in (ip for ip in sub.ip_addresses.all() if not address or ip.address == address):
+        rows = [p for p in ip.ports.all() if p.number == int(number) and p.state == 'open' and p.protocol in protocols]
+        if not rows:
+            return None  # nobody read the port there again
+        for port in rows:
+            extra = port.extra if isinstance(port.extra, dict) else {}
+            omitted = extra.get(port_inventory.OMITTED_KEY)  # the newest answer stated no version: the one kept was read before it
+            stamp = omitted.get('read_at') if isinstance(omitted, dict) else (extra.get('text_at') or {}).get('product')
+            at = parse_datetime(str(stamp or ''))  # when the product line was read, not when the port was last seen open
+            name, version, _rest = split_port_product(port.product or '', port.version or '')
+            if not at or at <= then or not same_product(name, own) or parse_version(version, strict=True) is None or version_spans.parse(version):
+                return None
+            order = against(version, fixed)
+            if order is None or order < 0 or port_distro(port).get('distro') or family_of(version):
+                return None
+            newest = {'product': name, 'version': version, 'port': where, 'at': at, 'fixed': fixed}
+    return newest
 
 
 def _built_by(match, ev, version):
@@ -807,6 +868,12 @@ def _undecided(match, row, template, light, product, cve_id, match_explain):
 
 def _missing_fact(match, row, template, light, product, cve_id, match_explain):
     """The one fact that is missing, with the check that would get it."""
+    since = fixed_since(match)
+    if since:
+        now_is = f"{since['product']} {since['version']}"
+        return _state(NEEDS_FACT, f"{now_is} was read on {since['port']} on {since['at'].date()}, after OpenVAS reported this. That is not below {since['fixed'][:60]}, the release OpenVAS names as "
+                      'fixed, so its result says nothing about the host as it is now.', [], {'key': 'openvas_again', 'text': f'whether OpenVAS still reports the host now that it runs {now_is}'},
+                      {'by': 'owner', 'text': 'The next OpenVAS scan of the host answers it.'})
     never = _outside_never(match, light)
     if never and not light and _can_show(match, template):
         never = ''  # what the CVE's record says of checks from outside is an estimate, and here is one
@@ -822,6 +889,8 @@ def _missing_fact(match, row, template, light, product, cve_id, match_explain):
             return _state(NOT_FROM_OUTSIDE, f"{told['words']} The service is a {told['distro']} build, and the distribution may have ported the fix back.", [],
                           {'key': 'distro_build', 'text': f"the {told['distro']} package build of {product}"},
                           {'by': 'host', 'text': 'Someone on the host compares the installed package with the advisory of the distribution.', 'command': _on_host(match, light)})
+        if told and told['kind'] == 'listed':
+            return _state(NEEDS_FACT, f"{told['words']} Whether the host is affected is not known.", [], _flaw(cve_id), {'by': 'owner', 'text': READ_ANSWER})
         if told:
             return _affected(match, row, f"{told['words']} That is not proof.", never, light, template, match_explain)
         if read and read['verdict'] == INSIDE:
@@ -1260,18 +1329,29 @@ def _surveyed(cve, kind, product, version, inside=False):
                   {'by': 'cvengine', 'text': 'The feed is read again for a range.'})
 
 
-def _one_machine(hosts, project_id, weight):
-    """A host the inventory holds by its address and by a name that has this address now is one host: the name stays, with the answer that weighs most."""
+def _left_behind(old):
+    """The decision on a host whose match hangs on the row of an older scan (``late_facts.left_behind``): nothing says that the product is gone, and nothing has read it since."""
+    product = f"{old['product']} {old['version']}".strip()
+    since = 'The host has another address since, and nothing says what runs there.' if old['moved'] else 'No scan since has read it, and none says that it is gone.'
+    return _state(NEEDS_FACT, f"{product} was last read on this host on {old['seen_at'].date().isoformat()}. {since}", [],
+                  {'key': 'still_runs', 'text': f"whether the host still runs {product}{', because it has another address since' if old['moved'] else ''}"},
+                  {'by': 'cvengine', 'text': 'The next deep scan of the host looks for it again.'})
+
+
+def _one_machine(names, project_id, spelled):
+    """``[(address, name), ...]``: a host the inventory holds by its address and by a name that has this address now is one host, which keeps the name.
+    ``names``: the hosts of one path. ``spelled``: how the path writes each name."""
     from cveFeed import host_resolver
-    bare = {name for name in hosts if _is_address(name)}
-    if not bare or len(bare) == len(hosts):
-        return
+    bare = {name for name in names if _is_address(name)}
+    if not bare or len(bare) == len(names):
+        return []
     links = host_resolver.current_rows([project_id]).filter(ip_addresses__address__in=bare).exclude(name__in=bare).order_by('name').values_list('ip_addresses__address', 'name')
+    out = {}
     for address, name in links:
-        if address in hosts and name in hosts:
-            row = hosts.pop(address)
-            if weight(row) > weight(hosts[name]):
-                hosts[name] = row
+        name = spelled.get(name.lower(), name)
+        if address in bare and name in names:
+            out.setdefault(address, name)
+    return list(out.items())
 
 
 def _is_address(name):
@@ -1282,25 +1362,95 @@ def _is_address(name):
     return True
 
 
-def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
-    """The whole path of ``cve`` in one project: when it was published, listed and matched, how long its hosts may wait, and one decision per host.
-    ``named``: the CVE's entry of ``named_by``. ``limit``: how many hosts the answer lists, None for all of them."""
-    from cveFeed import validation
+READ_ANSWER = 'Someone reads the answer the finding keeps. It is proof when a host without the flaw could not have sent it.'
+
+
+def _flaw(cve_id):
+    return {'key': 'flaw', 'text': f'whether the flaw answers on this host ({cve_id})'}
+
+
+def _with_weak(cve, host, have, findings):
+    """The decision on ``host`` when the only scanner findings on it are weak ones (``named_findings.weak``): a hit nobody could screen, on a page that may answer
+    everything alike, one of a server the name does not point to any more, or a test that only lists the CVE. None of
+    them makes a host affected, and none stops a version read or a check. A hit that nobody screened leaves a host open that a reading rules out, until someone looks
+    at it, and so does one of an address the host left, until its check ran on the new one: it had spoken against the same reading before. ``have``: as in ``_with_findings``."""
+    from cveFeed import named_findings
+    from cveFeed.correlation import clean_affected, product_name
+    by, said = named_findings.words(findings)
+    why = ('The page may answer every request alike, and nobody has screened that.' if any(f['weak'] == 'unscreened' for f in findings) else
+           'The host has another address now.' if any(f['weak'] == 'moved' for f in findings) else f'The test of {by} only lists the CVE.')
+    said = f'{said} {why}'
+    ruled = have is not None and have['state'] == RULED_OUT
+    if ruled and have.get('ported'):
+        ruled = any(not f['port'] or str(f['port']) != str(have.get('on_port') or '') for f in findings)
+    if have is not None and not (ruled and any(f['weak'] in ('unscreened', 'moved') for f in findings)):
+        return {**have, 'evidence': [*have['evidence'], said], 'also': ' '.join(filter(None, [have.get('also'), said]))}
+    product = next(filter(None, map(product_name, clean_affected(cve.affected))), '') or 'the service that was tested'
+    base = have or {'match_id': None, 'product': product, 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
+    return {**base, **_state(NEEDS_FACT, ' '.join(filter(None, [(have or {}).get('summary'), said])), [], _flaw(cve.cve_id), {'by': 'owner', 'text': READ_ANSWER}), 'also': said}
+
+
+def _with_findings(cve, host, have, findings):
+    """The decision on ``host`` with what scanners reported of the CVE on it (``named_findings.of``). ``have``: the decision its matches and its inventory gave, or
+    None. A finding is proof only when the rules for findings call it that (``findings_shown_among``). A report never closes a host and never opens one that
+    a distribution's build leaves as it is: it answers a host nothing else answers, and where a reading says "not affected" it says that the two disagree.
+    ``also``: what the scanner said of a host whose answer is another one."""
+    from cveFeed import named_findings
+    from cveFeed.correlation import clean_affected, product_name
+    shown = [f for f in findings if f['shown']]
+    if have is not None and (have['distro'] or have.get('ported')) and have['state'] != PROVEN and not shown:
+        # what a distribution did to its build of one service says nothing about the service on another port
+        elsewhere = [f for f in findings if not f['port'] or str(f['port']) != str(have.get('on_port') or '')]
+        if elsewhere:
+            have, findings = {**have, 'ported': False, 'distro': '', 'in_range': None, 'reported': None}, elsewhere
+    by, said = named_findings.words(shown or findings)
+    if have is not None and have['state'] == PROVEN:
+        return have
+    product = next(filter(None, map(product_name, clean_affected(cve.affected))), '') or 'the service that was tested'
+    base = have or {'match_id': None, 'product': product, 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
+    ruled = have is not None and have['state'] == RULED_OUT
+    apart = f"On {host} the stored answer and the scanner disagree. {have['summary']} {said}" if ruled else ''
+    if shown:
+        return {**base, **_state(PROVEN, f'A check showed {cve.cve_id} on this host. {said}', [said, *([apart] if ruled else [])]), 'also': apart or said, 'disagrees': ruled}
+    told = {'kind': 'seen', 'by': by, 'version': '', 'distro': '', 'words': said}
+    if ruled and have.get('ported'):  # the distribution lists its build as fixed: a scanner that knows upstream's versions only reports such a host again and again
+        return {**have, 'evidence': [*have['evidence'], said], 'also': f"{said} {have['summary']}"}
+    if have is not None and not ruled and (have['distro'] or have['in_range'] is True or have['reported']):
+        return {**have, 'evidence': [*have['evidence'], said], 'also': said, 'reported': have['reported'] or (told if have['distro'] else None)}
+    lead = f'{apart} So the host is not ruled out.' if ruled else said
+    return {**base, **_state(NEEDS_FACT, f'{lead} That is no proof of the flaw itself.', [], _flaw(cve.cve_id), {'by': 'owner', 'text': READ_ANSWER}),
+            'reported': told, 'also': apart, 'disagrees': ruled}
+
+
+def current_matches():
+    """The matches a decision counts: on a host of the current inventory that is not archived."""
     from cveFeed.correlation import latest_scan_q
+    from cveFeed.counts import archived_host_q
     from cveFeed.models import CVEMatch
+    return CVEMatch.objects.filter(latest_scan_q('subdomain__')).filter(~archived_host_q('subdomain__'))
+
+
+def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findings=None):
+    """The whole path of ``cve`` in one project: when it was published, listed and matched, how long its hosts may wait, and one decision per host.
+    ``named``: the CVE's entry of ``named_by``. ``limit``: how many hosts the answer lists, None for all of them. ``findings``: the CVE's entry of
+    ``named_findings.of``, when the caller has it."""
+    from cveFeed import named_findings, validation
     now = now or timezone.now()
     template = validation.resolve_template(cve.cve_id, project_id)
-    matches = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__'))
+    matches = current_matches().filter(cve_entry=cve, subdomain__target_domain__project_id=project_id)
     # the two costly rules are asked for the rows a check or a reading wrote on, not inside the statement: there they were worked out for every match of the install
     matches = (matches.annotate(proof_facet=facet_expr(known=known(matches)))
                .select_related('subdomain__target_domain', 'triage')
                .prefetch_related('subdomain__technologies', 'subdomain__ip_addresses__ports')  # what the host command reads, not once per match
                .order_by('subdomain__name', '-confidence', '-id'))
     rank = {PROVEN: 3, NEEDS_FACT: 2, NOT_FROM_OUTSIDE: 1, RULED_OUT: 0}
-    hosts, first, stamps, by_reading, spelled = {}, None, [], set(), {}  # spelled: one host, however its rows write its name
+    hosts, first, stamps, by_reading, spelled, by_openvas = {}, None, [], set(), {}, set()  # spelled: one host, however its rows write its name
+    unproved = {}  # {host: the checks whose confirmation of a match there proves nothing now}
 
-    def weight(row):  # an answer OpenVAS stored comes before a fact another match of the host still misses
-        return 2.5 if row.get('reported') and not row['distro'] and rank[row['state']] in (1, 2) else rank[row['state']]
+    def weight(row):  # an answer OpenVAS stored, then a version in the range, come before a fact another copy of the host still misses; one a later read replaced comes last
+        if row.get('replaced') or row.get('listed') or row['distro'] or rank[row['state']] not in (1, 2):
+            return -1 if row.get('replaced') or row.get('listed') else rank[row['state']]
+        return 2.5 if row.get('reported') else 2.4 if row['in_range'] is True else rank[row['state']]
     loaded = list(matches[:MAX_PATH_MATCHES + 1])
     for match in loaded[:MAX_PATH_MATCHES]:
         match.cve_entry = cve  # one object for every match: what is read of the CVE (its detection record) is read once
@@ -1308,32 +1458,75 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
         first = min(filter(None, (first, match.created_at)))
         read = version_read(match, row) or {}
         told = reported(match, read)
+        was = match.template_address or named_ip(match) if match.source == 'openvas' and told else ''
+        if was and _addresses(match) and was not in _addresses(match):  # OpenVAS tested the server the name pointed to then
+            told = {**told, 'kind': 'moved', 'words': f"{told['words']} The host has another address now."}
+        listed, told = (told, None) if told and told['kind'] in ('listed', 'moved') else (None, told)
         evidence = match.evidence if isinstance(match.evidence, dict) else {}
         decision = {**decide(match, row, template), 'match_id': match.pk, 'product': product_of(match), 'version': (told or {}).get('version') or match.matched_version or read.get('version') or '',
                     'in_range': match.version_in_range if match.version_in_range is not None else True if read.get('verdict') == INSIDE else None,
                     'distro': '' if match.distro_status in ('patched', 'vulnerable') else str((evidence.get('distro') or {}).get('distro') or '') or (told or {}).get('distro') or '',
-                    'tested': match.template_result or '', 'reported': told}
+                    'tested': match.template_result or '', 'reported': told, 'ported': match.distro_status == 'patched', 'on_port': matched_port(match),
+                    'listed': bool(listed), 'also': (listed or {}).get('words', ''),
+                    'replaced': bool(fixed_since(match))}
+        if match.ai_verdict == 'not_affected' and (match.ai_reason or '').startswith(NO_MATCH) and match.source != 'openvas' and decision['state'] != PROVEN:
+            continue
+        if listed and listed['kind'] == 'moved' and decision['state'] != PROVEN:
+            decision.update(_state(NEEDS_FACT, listed['words'], [], _flaw(cve.cve_id), {'by': 'owner', 'text': 'The next OpenVAS scan of the host answers it.'}), in_range=None, distro='')
+        if decision['replaced'] and decision['state'] != PROVEN:
+            decision['in_range'] = None
+        else:
+            decision['replaced'] = False
         name = spelled.setdefault(match.subdomain.name.lower(), match.subdomain.name)
+        if match.source == 'openvas':
+            by_openvas.add(name)
+        if decision['state'] != PROVEN and flagged(match, row):  # its check confirmed it, and that is no proof now: the finding of the same check is none either
+            unproved.setdefault(name, set()).add(match.template_id or '')
         if name not in hosts or weight(decision) > weight(hosts[name]):
             hosts[name] = decision
             by_reading.add(name) if decision['state'] == RULED_OUT and match.remediation_status != 'false_positive' else by_reading.discard(name)
         if row is not None and row.validated_at:
             stamps.append(row.validated_at)
+    named = named or named_by([cve])[cve.pk]
     surveyed = survey(cve, project_id, named)
     partial = surveyed.cut or len(loaded) > MAX_PATH_MATCHES  # more than one answer reads: the counts are a floor then, and the answer says so
     for host, (found, product, version) in surveyed.items():
         name = spelled.setdefault(host.lower(), host)
         # a copy of the product with no version, beside the one a reading ruled out, leaves the host undecided
-        if name not in hosts or (found == 'hidden' and name in by_reading):
+        if name not in hosts or hosts[name].get('replaced') or hosts[name].get('listed') or (found == 'hidden' and name in by_reading):
             inside = host in surveyed.inside
             hosts[name] = {**_surveyed(cve, found, product, version, inside), 'match_id': None, 'product': product, 'version': version,
-                           'in_range': None, 'distro': '', 'tested': '', 'reported': None}
-    _one_machine(hosts, project_id, weight)
+                           'in_range': None, 'distro': '', 'tested': '', 'reported': None, 'ported': found == 'elsewhere'}
+    if findings is None:
+        findings = named_findings.of([cve.cve_id], [project_id]).get((project_id, cve.cve_id.upper()), named_findings.Reported())
+    named_, past = {}, named_findings.replaced(cve, project_id, findings)  # what scanners reported, under the name the path gives each host
+    for host, rows in findings.items():
+        rows = [f for f in rows if f['id'] not in past]
+        named_.setdefault(spelled.setdefault(host, host), []).extend(rows)
+    for address, name in _one_machine(hosts.keys() | named_.keys(), project_id, spelled):  # the answer that weighs most stays, with the findings of both
+        row = hosts.pop(address, None)
+        if row is not None and (name not in hosts or weight(row) > weight(hosts[name])):
+            hosts[name] = row
+        if address in named_:
+            named_[name] = [*named_.get(name, ()), *named_.pop(address)]
+        if address in by_openvas:
+            by_openvas.add(name)
+    for name, rows in named_.items():
+        rows = [{**f, 'shown': f['shown'] and f['template'] not in unproved.get(name, ())} for f in rows]
+        weak = [f for f in rows if f['weak'] and not f['shown'] and not (f['weak'] == 'listed' and name in by_openvas)]
+        rows = named_findings.speaking(rows, name in by_openvas)
+        if rows:
+            hosts[name] = _with_findings(cve, name, hosts.get(name), rows)
+        if weak and (not rows or hosts[name]['state'] == RULED_OUT):  # a report on the port of a patched build does not hide a hit on another one
+            hosts[name] = _with_weak(cve, name, hosts.get(name), weak)
+    from cveFeed import late_facts
+    for host, old in late_facts.left_behind(cve, project_id, {name.lower() for name in hosts}, named).items():
+        hosts[host] = {**_left_behind(old), 'match_id': None, 'product': old['product'], 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))
     due = since + DECIDE_WITHIN[kind]
-    rows = [{'host': name, **decision} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
+    rows = [{'host': name, **{k: v for k, v in decision.items() if k not in ('ported', 'replaced', 'on_port', 'listed')}} for name, decision in sorted(hosts.items(), key=lambda kv: (-rank[kv[1]['state']], kv[0]))]
     counts = {state: sum(r['state'] == state for r in rows) for state in LABELS}
     waiting = [r for r in rows if r['state'] == NEEDS_FACT and (r['check'] or {}).get('by') == 'cvengine']
     return {'cve_id': cve.cve_id, 'urgency': kind, 'published': _iso(cve.published_at), 'arrived': _iso(cve.created_at), 'kev_listed': _iso(listed),
@@ -1341,7 +1534,8 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS):
             'considered': len(rows), 'proven': counts[PROVEN], 'might_be_affected': counts[NEEDS_FACT] + counts[NOT_FROM_OUTSIDE],
             'ruled_out': counts[RULED_OUT], 'undecided': len(waiting), 'overdue': len(waiting) if now > due else 0,
             'check': check_outcome.of(cve, template), 'waiting_for_setting': check_outcome.waiting([project_id]),
-            'hosts': rows[:limit], 'hosts_cut': max(0, len(rows) - limit) if limit is not None else 0, 'partial': partial}
+            'hosts': rows[:limit], 'hosts_cut': max(0, len(rows) - limit) if limit is not None else 0, 'partial': partial,
+            'findings_not_counted': findings.left_out}
 
 
 # ----------------------------------------------------------------------------- what starts by itself
@@ -1350,7 +1544,7 @@ def ask_versions(cve):
     """Ask every host that runs a product ``cve`` names and hides its version: one version read per host for this CVE, kept on its decision (``cve_decision.ask_reads``, shared with
     every other CVE that waits for the host), after which the host is matched again; and, with auto-fire on, the CVE's own check when one may run, which needs no version. Returns the number of hosts asked
     for their version. Only for a CVE that is urgent (``urgency``)."""
-    from cveFeed import autofire, cve_decision, host_resolver, validation
+    from cveFeed import autofire, cve_decision, host_resolver, named_findings, validation
     from cveFeed.models import CVEMatch
     from dashboard.models import AIProviderSettings, Project
     if urgency(cve) == 'other':
@@ -1359,10 +1553,11 @@ def ask_versions(cve):
     asked_now = 0
     for project_id in Project.objects.order_by('id').values_list('id', flat=True):
         hidden = [host for host, (kind, _p, _v) in survey(cve, project_id).items() if kind == 'hidden']
-        if hidden:  # what OpenVAS reported of the host is stored: nothing is read for it
+        if hidden:  # what OpenVAS reported of the host is stored, and so is what another scanner did: nothing is read for it
             known_ = CVEMatch.objects.filter(cve_entry=cve, source='openvas', subdomain__in=host_resolver.current_rows([project_id]).filter(name__in=hidden))
-            known_ = {m.subdomain.name for m in known_.select_related('subdomain').prefetch_related('subdomain__ip_addresses__ports') if reported(m)}
-            hidden = [host for host in hidden if host not in known_]
+            known_ = {m.subdomain.name for m in known_.select_related('subdomain').prefetch_related('subdomain__ip_addresses__ports') if (reported(m) or {}).get('kind') in ('version', 'seen')}
+            named_ = named_findings.hosts_reported(cve, project_id)
+            hidden = [host for host in hidden if host not in known_ and host.lower() not in named_]
         if not hidden:
             continue
         rows = host_resolver.current_rows([project_id]).filter(name__in=hidden)
@@ -1430,18 +1625,20 @@ def check_work():
 
 
 def store_bank_drafts():
-    """The read-only checks the release ships (``outside_checks``) become drafts for the CVEs that have a match here. Costs no model call, so it does not
-    wait for the setting that lets a draft be validated: the drafts do."""
+    """The read-only checks the release ships (``outside_checks``) become drafts for the CVEs that have a match here no scanner finding answers for. Costs no model
+    call, so it does not wait for the setting that lets a draft be validated: the drafts do."""
+    from cveFeed import named_findings
     from cveFeed.models import CVEEntry, CVEMatch
     cves = CVEEntry.objects.filter(cve_id__in=list(outside_checks.templates()))
-    return outside_checks.ensure_drafts(cves.filter(pk__in=CVEMatch.objects.filter(cve_entry__in=cves).values('cve_entry_id')))
+    return outside_checks.ensure_drafts(cves.filter(pk__in=named_findings.unreported(CVEMatch.objects.filter(cve_entry__in=cves))))
 
 
 def fill_check_gaps(limit=1):
     """An AI draft for the most urgent CVEs that have an undecided host and no check that could decide it. At most
-    ``limit`` a call, within the template budget, and only for a CVE a check from outside can decide (``templategen.skip_draft_reason``)."""
-    from cveFeed import ai_jobs, hot_validation, templatevalidate, templategen, validation
-    from cveFeed.models import CVEEntry
+    ``limit`` a call, within the template budget, and only for a CVE a check from outside can decide (``templategen.skip_draft_reason``) and that no scanner finding
+    names on each of these hosts already."""
+    from cveFeed import ai_jobs, hot_validation, named_findings, templatevalidate, templategen, validation
+    from cveFeed.models import CVEEntry, CVEMatch
     from cvengine.resources import ScannerUnavailable
     if not ai_jobs.ai_on() or not templatevalidate.enabled():
         return 0  # a draft nothing would judge is not asked for
@@ -1452,6 +1649,8 @@ def fill_check_gaps(limit=1):
             if asked_now >= limit:
                 return asked_now
             if templategen.skip_draft_reason(cve) or validation.resolve_template(cve.cve_id)[0]:
+                continue
+            if not named_findings.unreported(CVEMatch.objects.filter(pk__in=hot_validation._proof_rows(step).filter(match__cve_entry=cve).order_by().values('match_id'))):
                 continue
             try:
                 templategen.generate_template(cve)

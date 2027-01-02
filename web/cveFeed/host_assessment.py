@@ -41,6 +41,8 @@ def serialize(job):
             stage['not_finished'] = scanner_wait.unfinished_text(stage['error_message'])  # the code says finished; no scanner did its work
     return {'id': job.id, 'host': job.host, 'status': job.status, 'source': job.source,
             'scan_id': job.scan_id, 'front': job.front, 'stages': stages, 'result': job.result, 'error': job.error,
+            # the run looked at no host: why, with when it was last scanned, and whether that is because nothing was due
+            'note': str((job.result or {}).get('note') or ''), 'nothing_due': bool((job.result or {}).get('nothing_due')),
             'not_finished': (job.result or {}).get('not_finished') or [],  # the stages no scanner did: stage, title, kind, why, retry
             'created_at': job.created_at.isoformat(),
             'started_at': job.started_at.isoformat() if job.started_at else None,

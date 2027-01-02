@@ -7,9 +7,10 @@ from django.utils import timezone
 
 from agentapi import services
 from agentapi.services import Ctx
-from cveFeed import ledger, tech_carry
+from cveFeed import late_facts, ledger, tech_links
 from cveFeed.models import CVEEntry, CVEMatch, HostAssessment, ServiceRun
-from startScan.models import IpAddress, Port, Subdomain, Technology
+from cveFeed.tasks import correlate_cves
+from startScan.models import IpAddress, Port, ScanHistory, Subdomain, SubdomainTechnology, Technology
 from tests.test_busy_target import HOST, IP
 from tests.test_unfinished_run import Lose, RescanBase
 
@@ -27,9 +28,12 @@ class LostStageTests(RescanBase):
 
     def technology(self, hours=200):
         """The technology pass of an earlier run read nginx 1.18.0, so many hours ago."""
-        self.before.technologies.add(Technology.objects.get_or_create(name='Nginx:1.18.0')[0])
+        tech_links.link_host(self.before, [Technology.objects.get_or_create(name='Nginx:1.18.0')[0]], tech_links.NUCLEI)  # as the pass stores it
+        correlate_cves(scan_history_id=self.scan.pk)  # and the match that scan made, while the reading was fresh
+        SubdomainTechnology.objects.update(observed_at=timezone.now() - timedelta(hours=hours))
         ledger.record('nuclei-light', [HOST], self.project.pk, self.scan)
-        ServiceRun.objects.filter(service='nuclei-light').update(finished_at=timezone.now() - timedelta(hours=hours))
+        ServiceRun.objects.filter(service__endswith='nuclei-light').update(finished_at=timezone.now() - timedelta(hours=hours))  # the last run, and the last good one
+        ScanHistory.objects.filter(pk=self.scan.pk).update(start_scan_date=timezone.now() - timedelta(hours=hours, minutes=5))
 
     def service(self):
         """The port scan of an earlier run read nginx 1.18.0 on port 443."""
@@ -38,7 +42,6 @@ class LostStageTests(RescanBase):
         IpAddress.objects.get(address=IP).ports.add(port)
 
     def run_again(self, front=False):
-        from cveFeed.tasks import correlate_cves
         correlate_cves(scan_history_id=self.scan.pk)
         self.assertEqual(CVEMatch.objects.count(), 1)
         job = HostAssessment.objects.create(project=self.project, domain=self.domain, host=HOST, front=front, source='person' if front else 'topup')
@@ -126,14 +129,11 @@ class LostStageTests(RescanBase):
 class CarryTests(RescanBase):
     def test_what_the_last_wordpress_or_firewall_scan_read_stays_while_its_next_one_waits(self):
         from django.utils import timezone as tz
-        from startScan.models import ScanHistory
         before = Subdomain.objects.get(scan_history=self.scan)
-        before.technologies.add(Technology.objects.get_or_create(name='Old Plugin:1.0')[0])
+        for name, source in (('Old Plugin:1.0', tech_links.WPSCAN), ('Old Firewall', tech_links.WAF)):
+            tech_links.link_host(before, [Technology.objects.get_or_create(name=name)[0]], source, now=tz.now() - timedelta(days=9))
         scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, start_scan_date=tz.now(), scan_status=1, results_dir='/tmp')
         row = Subdomain.objects.create(scan_history=scan, target_domain=self.domain, name=HOST)
-        tech_carry.carry_waiting(scan, self.project.pk, [HOST], 'wpscan')
-        self.assertEqual(row.technologies.count(), 0)  # that scan never ran on the host: it has nothing to keep
-        ledger.record('wpscan', [HOST], self.project.pk, self.scan)
-        ServiceRun.objects.filter(service='wpscan').update(finished_at=tz.now() - timedelta(hours=900))
-        tech_carry.carry_waiting(scan, self.project.pk, [HOST], 'wpscan')
-        self.assertEqual(list(row.technologies.values_list('name', flat=True)), ['Old Plugin:1.0'])
+        row.ip_addresses.set(before.ip_addresses.all())
+        late_facts.for_scan(scan)
+        self.assertEqual(sorted(row.technologies.values_list('name', flat=True)), ['Old Firewall', 'Old Plugin:1.0'])

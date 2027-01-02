@@ -96,7 +96,7 @@ def _capped(qs):
 
 def _findings(project, names, current_ids):
     """Every finding of the host's names, of every kind and every status, hottest first: ``({kind: [rows]}, {kind: cut})``."""
-    from cveFeed import match_explain
+    from cveFeed import match_explain, openvas_scan
     from startScan.models import Subdomain
     sources = svc._finding_sources(project, {'status': 'all'}, current_ids=current_ids)
     sources['cve'] = sources['cve'].filter(_name_q(names, 'subdomain__name'))
@@ -122,7 +122,7 @@ def _findings(project, names, current_ids):
                     if hint is None:
                         first = Subdomain.objects.filter(pk=obj.subdomain_id).prefetch_related('ip_addresses__ports', 'technologies').first()
                         hint = match_explain.host_hint(first) if first else ''
-                    row.update({'cve_id': obj.cve_entry.cve_id, 'product': obj.matched_product, 'version': obj.matched_version,
+                    row.update({'cve_id': obj.cve_entry.cve_id, 'product': obj.matched_product, 'product_name': openvas_scan.product_of(obj), 'version': obj.matched_version,
                                 'in_affected_range': obj.version_in_range, 'confidence': obj.confidence, 'source': obj.source,
                                 'ai_verdict': obj.ai_verdict, 'ai_reason': obj.ai_reason, 'distro_status': obj.distro_status,
                                 'distro_fixed_version': obj.distro_fixed_version, 'evidence': obj.evidence or {},

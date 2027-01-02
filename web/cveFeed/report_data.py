@@ -25,7 +25,7 @@ from datetime import timedelta
 from django.db.models import Count, Max, Min, Q
 from django.utils import timezone
 
-from cveFeed import closure, feed_notice, kev_lists
+from cveFeed import closure, feed_notice, kev_lists, openvas_scan
 from targetApp.alias_note import ALIAS_MAX, NOTE_MAX
 
 HEAT_NAMES = {3: 'fire', 2: 'smoke', 1: 'ice'}
@@ -394,7 +394,7 @@ def _match_entry(m, heat):
     basis, confirmed = match_basis(m)
     flags = [text for on, text in ((cve.kev, kev_lists.phrase(cve.intel)), (cve.exploit_db, 'public exploit'),
                                    (cve.epss_reached, 'high exploitation probability (EPSS)')) if on]
-    product = ' '.join(x for x in (m.matched_product, m.matched_version) if x)
+    product = ' '.join(x for x in (openvas_scan.product_of(m), m.matched_version) if x)
     fixed = svc._fixed_versions(cve, m.matched_product)
     sub = m.subdomain
     from cveFeed.threat import heat_reason
@@ -649,7 +649,8 @@ def _instance(kind, obj, everywhere):
         weak = obj.distro_status == 'patched' or match_policy.version_unknown(obj) or (cve.cvss is not None and cve.cvss < 4.0)
         base = cve_base(cve.cvss, cve.kev)
         level = rate('cve', heat, base, kev=bool(cve.kev), confirmed=confirmed, version_only=version_only, weak=weak)
-        product = ' '.join(x for x in (obj.matched_product, obj.matched_version) if x)
+        named = openvas_scan.product_of(obj)
+        product = ' '.join(x for x in (named, obj.matched_version) if x)
         ev = obj.evidence if isinstance(obj.evidence, dict) else {}
         where = f"port {ev['port']}" if obj.source == 'port' and ev.get('port') else 'host inventory' if obj.source == 'host' else ''
         detail = clean(', '.join(x for x in (product, where) if x), 160)
@@ -659,7 +660,7 @@ def _instance(kind, obj, everywhere):
         exploit = bool(cve.exploit_db)
         kev_phrase = kev_lists.phrase(cve.intel, bool(cve.kev))  # the list that lists it, never CISA for another list
         first = svc._seen(obj, 'first_seen', obj.created_at)
-        product_key = clean((obj.matched_product or '').strip(), 80)
+        product_key = clean(named.strip(), 80)
     elif kind == 'scanner':
         t = svc._triage_of(obj)
         confirmed = bool(t and t.validation_status == 'hit') and rule.finding_shown(obj)
@@ -940,7 +941,7 @@ def _writeup(issue, caps):
     if kind == 'cve':
         entry = _match_entry(obj, rep['heat'])
         cve = obj.cve_entry
-        product = clean(obj.matched_product, 80)
+        product = clean(openvas_scan.product_of(obj), 80)
         out.update(description=entry['description'] or entry['subtitle'], subtitle=entry['subtitle'], signals=entry['signals'], cves=entry['cves'],
                    fixed_in=entry['fixed_in'], evidence=entry['evidence'], references=_cve_references(cve))
         out['impact'] = entry['impact'] or _cve_impact(cve, product, issue['basis'] == 'Confirmed')

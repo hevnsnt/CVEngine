@@ -253,6 +253,15 @@ def _versioned(sub, label):
                                            kind='version', product=label, outcome='found').exclude(version='').exists()
 
 
+def _newer_kept(sub, readings, now):
+    """``readings`` less the ones a later read of the same page answered already: what a Sentinel held for hours never replaces what was read since."""
+    from cveFeed import source_versions
+    from cveFeed.models import ProbeObservation
+    later = set(ProbeObservation.objects.filter(project_id=sub.target_domain.project_id, host=sub.name.lower().rstrip('.'), probe=source_versions.PANEL_PROBE, observed_at__gt=now)
+                .values_list('port', 'product'))
+    return [r for r in readings if r and (r['port'], r['label']) not in later]
+
+
 def bare_technology(sub, r, now=None):
     """Link the product an identity reading names to ``sub`` as a technology with no version (``Fortinet FortiGate SSL VPN``), its CPE and source
     on the link, unless a technology of the host already names the product (at any version). Returns whether a link was added."""
@@ -266,7 +275,7 @@ def bare_technology(sub, r, now=None):
     return True
 
 
-def store(sub, readings):
+def store(sub, readings, now=None):
     """Store ``readings`` (``reading``'s and ``identity``'s) of one host under ``vsrc:panel``, each on its port, except a version reading another source
     supersedes (``superseded``) and an identity reading of a product the panel source already holds a version of (a version reading of the same
     product, from this pass or one before, stands: an identity never replaces it). The product an identity reading names is also linked as a
@@ -274,6 +283,8 @@ def store(sub, readings):
     from cveFeed import source_versions, version_sources
     if sub is None or sub.target_domain_id is None:
         return 0, False
+    if now is not None:
+        readings = _newer_kept(sub, readings, now)
     stored, changed = 0, False
     by_port, named = {}, []
     for r in readings:
@@ -285,20 +296,21 @@ def store(sub, readings):
             by_port.setdefault(r['port'], {}).setdefault(r['label'], r)
             named.append(r)
     for port, kept in by_port.items():
-        count, moved = version_sources.store_readings(sub, source_versions.PANEL_PROBE, list(kept.values()), port=port)
+        count, moved = version_sources.store_readings(sub, source_versions.PANEL_PROBE, list(kept.values()), port=port, now=now)
         stored += count
         changed = changed or moved
     for r in {r['label']: r for r in named}.values():
-        if bare_technology(sub, r):
+        if bare_technology(sub, r, now=now):
             changed = True
     return stored, changed
 
 
 class Collector:
     """The panel readings of one template pass, stored per host when a chunk is in (``flush``): a host whose readings are new or changed is
-    correlated again. Never fatal: the findings stand without it."""
+    correlated again. Never fatal: the findings stand without it. ``now``: when the pages were read, for a result that is filed long after (``sentinel_adopt``)."""
 
-    def __init__(self):
+    def __init__(self, now=None):
+        self.now = now
         self.pending = {}  # host row pk -> (row, [readings])
         self.index = None
         self.stored = 0
@@ -325,7 +337,7 @@ class Collector:
         for sub, readings in pending.values():
             try:
                 with transaction.atomic():  # a savepoint: inside a caller's transaction (an adopted result) one host's failure leaves the rest usable
-                    count, changed = store(sub, readings)
+                    count, changed = store(sub, readings, now=self.now)
                     if changed:
                         probes.recorrelate(sub)
                 self.stored += count

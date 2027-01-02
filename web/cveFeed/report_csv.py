@@ -14,7 +14,7 @@ from datetime import datetime, timezone as dt_timezone
 
 from agentapi import services as svc
 from agentapi.host_export import BOM, cell
-from cveFeed import feed_notice, report_data
+from cveFeed import feed_notice, openvas_scan, report_data
 from cveFeed import proof as rule
 from cveFeed.report_data import HEAT_NAMES, clean
 
@@ -48,7 +48,7 @@ def _entry(source, obj, base):
     """The CSV row (as a dict, so the host alias can be set after) of one finding."""
     if source == 'cve':
         cve, sub = obj.cve_entry, obj.subdomain
-        product = ' '.join(x for x in (obj.matched_product, obj.matched_version) if x)
+        product = ' '.join(x for x in (openvas_scan.product_of(obj), obj.matched_version) if x)
         project = sub.target_domain.project
         port, protocol, url = svc.match_location(obj)
         values = {'Port': f'{port}/{protocol}' if port else '', 'URL': url or '', 'Kind': 'CVE match', 'Title': f'{cve.cve_id} in {product}' if product else cve.cve_id, 'CVE': cve.cve_id, 'CVSS': cve.cvss if cve.cvss is not None else '',
