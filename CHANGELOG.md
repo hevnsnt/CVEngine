@@ -37,6 +37,7 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 
 ### Fixed
 
+- **A web host that answers nothing is no longer called read.** When every web request to a host timed out, was refused or found no address, a new CVE's decision said "1 host was read and none states it", and the host was left alone for 24 hours. The Sentinel now says that such a probe got no answer. The host is tried three times and then named as one that could not be read. A Sentinel older than this release cannot say so, and there the fault stays: update your own Sentinels first. ([docs](docs/CVE-INTAKE.md))
 - **A check draft is no longer lost while the AI cannot answer.** With no AI connected, or its budget spent, drafts expired after seven days and never came back. They wait now. A public source that does not answer is no longer stored as "nothing published".
 - **The startup warm-up test no longer depends on how fast the machine is.** It checks that the start returns while the work is still held, not that it took under 0.2 seconds.
 - **A host read this morning is read again for a CVE that arrives at noon.** The version read a new known exploited CVE asks for was limited to one per host and day whatever the CVE, and to 50 hosts; the rest were dropped. It is now one per CVE and host, CVEs that arrive together share it, and every host gets its turn. A host that hides its version no longer reads "a version read is next" for ever.

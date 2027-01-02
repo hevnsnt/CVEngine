@@ -907,7 +907,8 @@ def run_fact_probe(check):
             if found is None:
                 raise ScannerUnavailable('http_probe', 'no scanner returned a result for this probe')
             if isinstance(found, Exception):
-                return {'status': 'failed', 'error': str(found)[:200], 'summary': 'the scanner could not run the probe'}
+                silent = str(found).startswith('no answer')  # what a Sentinel says when no request of the probe got one (version_probes.run_batch)
+                return {'status': 'failed', 'error': str(found)[:200], 'summary': 'the host gave no answer to the probe' if silent else 'the scanner could not run the probe'}
             found = probes.apply_remote(params['project_id'], params['domain_id'], sub, entry, found)
     except ScannerUnavailable as exc:
         return _no_scanner(exc)
