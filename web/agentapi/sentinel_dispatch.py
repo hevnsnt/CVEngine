@@ -369,6 +369,7 @@ class _Dispatch:
     several chunks at once (``dispatch_many``) can wait for all of them in one loop. ``step`` is one look at a freshly read task row."""
 
     target_busy = False  # its target stayed busy with another scan until the wait was over
+    attempt = None  # the claim (``SentinelTask.attempts``) the completion clock belongs to: a task handed back and claimed again between two looks gets a new one
     plan, answered, reused, again, waiting = None, False, {}, (), ()  # what the once-a-day guard said (``agentapi.once_a_day``); a task that is waited for: nothing
 
     def __init__(self, project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, label=None, siblings=None,
@@ -442,7 +443,7 @@ class _Dispatch:
                 'scan_id': getattr(self.scan, 'pk', None), 'internal': bool(self.internal), 'busy': self.busy, 'timeout': self.timeout,
                 'label': self.label, 'entry': getattr(self.entry, 'pk', None), 'started': at(self.started), 'queue_budget': self.queue_budget,
                 'claim_deadline': at(self.claim_deadline), 'run_deadline': at(self.run_deadline), 'never_claimed': self.never_claimed,
-                'vanished': self.vanished, **({'target_busy': True} if self.target_busy else {}), 'stop_check': bool(getattr(self, 'stop_check', False)),
+                'vanished': self.vanished, **({'target_busy': True} if self.target_busy else {}), 'attempt': self.attempt, 'stop_check': bool(getattr(self, 'stop_check', False)),
                 'outage_credit': round(getattr(self, 'outage_credit', 0.0), 3),
                 **({'reused': [[pk, items] for pk, items in self.reused.items()], 'again': list(self.again)} if self.reused else {}),
                 **({'waiting': list(self.waiting)} if self.waiting else {})}
@@ -470,8 +471,10 @@ class _Dispatch:
         self.queue_budget = state.get('queue_budget') or _queue_timeout(task.kind)
         self.claim_deadline = back(state.get('claim_deadline')) or mono
         self.run_deadline = back(state.get('run_deadline'))
-        if self.run_deadline is None and task.status in ('claimed', 'running') and task.claimed_at is not None:
+        self.attempt = state.get('attempt')
+        if task.status in ('claimed', 'running') and task.claimed_at is not None and (self.run_deadline is None or self.attempt not in (None, task.attempts)):
             self.run_deadline = back(task.claimed_at.timestamp()) + self.timeout
+            self.attempt = task.attempts
         # The budgets are wall-clock time minus an update's outage: while the server was down no Sentinel could report, so that time is not the Sentinel's.
         # What was credited already is written into the state, so a wait restored again is never credited twice.
         from cveFeed import scan_control
@@ -506,8 +509,10 @@ class _Dispatch:
             self.never_claimed = self.vanished = True  # the last live Sentinel went away while the task waited: nothing will take it
             sentinel_broker.expire(task, f'no live Sentinel is left to take the task; {outcome_text(self.kind)}')
             return True
-        if task.status in ('claimed', 'running') and self.run_deadline is None:
+        if task.status in ('claimed', 'running') and (self.run_deadline is None or self.attempt not in (None, task.attempts)):
             self.run_deadline = now + self.timeout
+        if task.status in ('claimed', 'running'):
+            self.attempt = task.attempts
         if task.status == 'queued' and now >= self.claim_deadline:
             left = target_hold.seconds_left(task, time.time())
             if left is None and target_hold.busy_now(task):

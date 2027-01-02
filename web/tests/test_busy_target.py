@@ -245,6 +245,32 @@ class StoppedTests(BusyBase):
         task.refresh_from_db()
         self.assertEqual((task.status, task.attempts), ('expired', target_hold.MAX_STOPS + 1))
 
+    def test_a_task_started_again_has_the_whole_time_for_its_second_run(self):
+        """A waiting run is looked at once a minute, and a task is queued for half a minute after a stop: the stage may see only the second run."""
+        from agentapi.models import ScannerWork
+        from cveFeed.models import ServiceRun
+        for stop_after in (600, 615, 630, 645):
+            with self.subTest(stop_after=stop_after):
+                for model in (SentinelTask, StageRun, ServiceRun, ScannerWork):
+                    model.objects.all().delete()
+                self.node.takes, stopped = {**TAKES, 'nmap': 870}, False  # of the 900 seconds a port scan has
+                self.port_scan()
+                for _ in range(700):
+                    self.node.poll()
+                    task = SentinelTask.objects.get(kind='nmap')
+                    if not stopped and task.status == 'running' and (self.clock.now() - task.accepted_at).total_seconds() >= stop_after:
+                        self.node.stop()
+                        stopped = True
+                    for pk in StageRun.objects.filter(state='waiting', deadline__lte=self.clock.now()).values_list('pk', flat=True):
+                        stage_runs.drive(pk)
+                    for pk in StageRun.objects.filter(state='ready').values_list('pk', flat=True):
+                        stage_runs.resume(pk)
+                    if self.ended():
+                        break
+                    self.clock.at += timedelta(seconds=5)
+                task = SentinelTask.objects.get(kind='nmap')
+                self.assertEqual((task.status, task.attempts), ('done', 2), task.error)
+
     def test_a_discovery_whose_first_names_are_stored_is_not_run_from_the_start_again(self):
         for seq, status in ((0, 'queued'), (2, 'expired')):
             task = SentinelTask.objects.create(project=self.project, kind='bbot_discovery', target={'domain': 'example.test'}, agent=self.node.agent, status='running',
