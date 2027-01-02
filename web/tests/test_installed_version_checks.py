@@ -59,7 +59,7 @@ class EvidenceTests(SimpleTestCase):
     def test_a_hit_of_one_is_recorded_as_a_version_read(self):
         hit = [{'host': 'www.example.com', 'vulnerable': True, 'output': 'x', 'hit': {'response': 'HTTP/1.1 200 OK\r\n\r\nWelcome to this page'}}]
         for tags, evidence in (('cve,passive', VERSION), ('cve,kev', PRESENCE)):
-            with mock.patch.object(validation, 'installed_approval', return_value=({'sha256': 'a' * 64}, '')), \
+            with mock.patch.object(validation, 'installed_approval', return_value=({'sha256': 'a' * 64}, '')), mock.patch('cveFeed.refused_templates.refused', return_value=False), \
                     mock.patch('agentapi.sentinel_dispatch.try_installed_template_test', return_value=([dict(hit[0])], template(tags, matchers=WORD))):
                 out = templategen._run_on_scanner(templategen.INSTALLED_PREFIX + TOMCAT, ['www.example.com'], 1)[0]
             self.assertEqual((out['template_evidence'], templategen.is_confirmed(out)), (evidence, False))

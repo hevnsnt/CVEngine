@@ -7,8 +7,10 @@ from django.utils import timezone
 
 from cveFeed import correlation, cve_decision, proof, tasks, templategen, validation
 from cveFeed.models import CVEDecision, CVEDecisionRead, CVEEntry, CVEMatch
+from startScan.models import Vulnerability
 from tests.test_installed_version_checks import COMPARE, WORD, template
 from tests.test_proof_path import Base
+from tests.test_upstream_untested import Hosts, page
 
 FILES = Path(__file__).parent / 'fixtures' / 'version_checks'
 VEEAM = '{"vbrId":"5e1f","name":"vbr","buildVersion":"12.3.2.3617","patches":[],"databaseVendor":"PostgreSql","databaseContentVersion":"12.3.2.3617"}'
@@ -101,6 +103,38 @@ class InstalledTests(InstalledBase):
                 self.assertEqual(cve_decision._class_of(host, {'a.example.com': read})[0], kind)
                 read.check_result = 'version_only'  # what an earlier version kept of both
                 self.assertEqual(cve_decision._class_of(host, {'a.example.com': read})[0], 'open')
+
+
+class CopyTests(Hosts):
+    """A copy of an upstream file and the installed template of the same file say the same."""
+
+    def test_ranges_joined_with_or_read_the_same_in_both(self):
+        ranges = ("""          - 'compare_versions(version, "< 2026.1.7")'
+          - 'compare_versions(version, ">= 2026.2") && compare_versions(version, "< 2026.2.3")'
+        condition: or
+""", """          - 'compare_versions(version, "< 2026.1.7") || compare_versions(version, ">= 2026.2", "< 2026.2.3")'
+""")
+        for tags in ('auth-bypass,passive,kev', 'auth-bypass,kev'):
+            with self.subTest(tags), self.ours():
+                text = self.text(ranges, ('auth-bypass,passive,kev', tags)).decode()
+                self.assertEqual(templategen.installed_evidence(text), templategen.VERSION_EVIDENCE)
+                for by in ('installed', 'copy', 'untested'):
+                    outcome = hit_of('CVE-2026-136858', page('2026.1.2')['body'])
+                    templategen._read_outcome(text, outcome, templategen.installed_evidence(text), by)
+                    self.assertEqual((outcome['template_evidence'], outcome['version_compared'], 'unjudged' in outcome), ('version', True, False))
+        with self.ours():
+            self.file = self.text(ranges, ('auth-bypass,passive,kev', 'auth-bypass,kev'))
+            self.usable()
+            match = self.match(self.host('build.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+            self.pages['build.example.com'] = page('2026.1.2')
+            self.check('build.example.com')
+            row = cve_decision.evaluate(self.good, self.project.pk)
+        match.refresh_from_db()
+        self.assertEqual((match.template_result, row['outcome'], Vulnerability.objects.count()), ('version_only', cve_decision.AFFECTED, 0))
+
+    def test_an_or_with_a_side_that_compares_nothing_is_no_version_check(self):
+        text = template(matchers=COMPARE.replace("< 2.0')", "< 2.0') || contains(body, 'x')"))
+        self.assertEqual(templategen.installed_evidence(text), templategen.PRESENCE_EVIDENCE)
 
 
 class TextTests(SimpleTestCase):

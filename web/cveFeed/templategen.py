@@ -792,7 +792,7 @@ def version_compared(text):
     try:
         doc = load_template(text) if text else None
         blocks = _request_blocks({k: v for k, v in doc.items() if k != "flow"}) if isinstance(doc, dict) else None
-        names = {str(e["name"]) for _proto, block in blocks or [] for e in block.get("extractors") or [] if e.get("name")}
+        names = _extracted_names([block for _proto, block in blocks or []])
         live = 0
         for _proto, block in blocks or []:
             matchers = _live_matchers(block)
@@ -838,11 +838,17 @@ def hit_compared(text, outcome):
 def _compares_version(doc):
     """Whether no HTTP block of the template can match without a version it compared (``_needs_version``)."""
     blocks = doc.get("http") or doc.get("requests") or []
-    return bool(blocks) and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks))
+    return bool(blocks) and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) \
+        and all(_needs_version(block, _extracted_names(blocks)) for block in blocks)
 
 
-def _needs_version(block):
-    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version."""
+def _extracted_names(blocks):
+    return {str(e["name"]) for block in blocks for e in block.get("extractors") or [] if e.get("name")}
+
+
+def _needs_version(block, names=frozenset()):
+    """Whether one HTTP block only reads plain paths and has a matcher every hit needs that compares a version: also one that joins several ranges with ``||``,
+    when every side compares a version the template extracted (``names``)."""
     if str(block.get("method", "GET")).upper() not in ("GET", "HEAD") or block.get("headers") or block.get("body"):
         return False
     sent = [str(p) for p in block.get("path") or []]
@@ -859,7 +865,7 @@ def _needs_version(block):
         exprs = [str(e) for e in matcher.get("dsl") or []]
         held = ["compare_versions(" in e and "||" not in _COMPARE.sub("", e) for e in exprs]
         every = str(matcher.get("condition", "or")).lower() == "and"
-        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held))
+        return bool(held) and not matcher.get("negative") and (any(held) if every else all(held)) or _matcher_compares(matcher, names)
     needed = [compares(m) for m in block.get("matchers") or []]
     return bool(needed) and (any(needed) if str(block.get("matchers-condition", "or")).lower() == "and" else all(needed))
 
@@ -1395,6 +1401,7 @@ def generate_template(cve, project=None, candidate_only=True):
     if not candidate_only:
         raise ValueError('an AI template requires independently reviewed positive fixture evidence before installation')
     from django.core.cache import cache
+
     from agentapi import sentinel_dispatch
     from cveFeed import activity, ai_jobs, ai_value
     skip = skip_draft_reason(cve)  # every caller (auto fire, a validation request, a host action) is held to the same rule
