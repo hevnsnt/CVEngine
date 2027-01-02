@@ -106,6 +106,7 @@ RUNNING_GRACE = timedelta(seconds=120)  # a task accepted more recently than thi
 MAX_RUNNING_IDS = 100
 PREFER_DEFER_DEFAULT = 60  # seconds a task is held back from a Sentinel that does not prefer its kind while one that does is live and has room (CVENGINE_SENTINEL_PREFER_DEFER_SECONDS)
 BALANCE_DEFER_DEFAULT = 60  # seconds a task is held back from a Sentinel while a less loaded, eligible one has room for it (CVENGINE_SENTINEL_BALANCE_DEFER_SECONDS)
+STAGE_HOLD = 6  # the longest either hold above lasts for a kind a stage waits for, unless its setting was saved: a Sentinel that means to take a task does so within seconds
 BUILTIN_FALLBACK_DEFAULT = 120  # seconds a task waits for an external Sentinel before the built-in scanner may take it (CVENGINE_BUILTIN_FALLBACK_SECONDS)
 ENROLLMENT_KEEP = timedelta(days=7)  # an expired, never redeemed enrollment secret is deleted this long after it expired
 
@@ -451,22 +452,26 @@ def prefer_defer_seconds():
     return max(0, _env_int('CVENGINE_SENTINEL_PREFER_DEFER_SECONDS', PREFER_DEFER_DEFAULT))
 
 
-def _stage_window(defer, kind):
+def _stage_window(defer, kind, setting):
     """``defer`` seconds, held to what a stage can afford for ``kind``: all of it for ``openvas`` (no stage waits on it: it sits in the queue until a
     Sentinel takes it), and for every other kind at most the claim window a dispatching stage waits for a Sentinel to take its task
     (``sentinel_dispatch._claim_timeout()``) less two seconds. Holding a task back can only reorder who takes it, never cost the stage its Sentinel: were
     the hold longer than the stage waits, the stage would give up (and run the work here, or leave the targets due) before the other Sentinels were
-    allowed to take it."""
+    allowed to take it. Unless ``setting`` (the variable ``defer`` comes from) was saved it is ``STAGE_HOLD`` at most, however long the stage waits: the
+    Sentinel a task is held for may have a free slot on paper and not ask for it (its node is full, or it waits for an address or for memory). With a
+    claim window of 30 seconds such a task was kept for 28 of them from every Sentinel that did ask."""
     if kind == 'openvas':
         return defer
+    import os
     from agentapi import sentinel_dispatch
-    return min(defer, max(0, sentinel_dispatch._claim_timeout() - 2))
+    window = max(0, sentinel_dispatch._claim_timeout() - 2)
+    return min(defer, window if os.environ.get(setting, '').strip() else min(window, STAGE_HOLD))
 
 
 def prefer_defer_for(kind):
     """The seconds a queued task of ``kind`` is held back for a preferring Sentinel: ``prefer_defer_seconds()`` limited to the stage's claim window
     (``_stage_window``)."""
-    return _stage_window(prefer_defer_seconds(), kind)
+    return _stage_window(prefer_defer_seconds(), kind, 'CVENGINE_SENTINEL_PREFER_DEFER_SECONDS')
 
 
 def balance_enabled():
@@ -484,7 +489,7 @@ def balance_defer_seconds():
 def balance_defer_for(kind):
     """The seconds a queued task of ``kind`` is held back for a less loaded Sentinel: ``balance_defer_seconds()`` limited the way ``prefer_defer_for`` is
     (``_stage_window``), so balancing never costs a stage its Sentinel either."""
-    return _stage_window(balance_defer_seconds(), kind)
+    return _stage_window(balance_defer_seconds(), kind, 'CVENGINE_SENTINEL_BALANCE_DEFER_SECONDS')
 
 
 def builtin_fallback_seconds():
