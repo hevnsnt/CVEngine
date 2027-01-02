@@ -129,7 +129,7 @@ Findings these checks proved stay open and stay on the host page, with the day t
 
 Press the Update button: **Settings, Updates**, **Check now**, then **Approve** (or run `scripts/update.sh`, or let automatic deployment take it). Nothing has to be done by hand before or after. The update rebuilds the application and restarts it. It runs no migration, and external Sentinels need no update.
 
-**What changes for you after the update.** A check the AI wrote, a person revised or the check bank supplied now runs only if it sends GET or HEAD for one fixed plain page ([details](AI-REVIEWER.md)). Any other one waits, including one that was approved before, so some CVEs lose the check they had until its exact text has been judged. Checks that ship with cvENGINE and with Nuclei are not affected by this rule.
+**What changes for you after the update.** A check the AI wrote or a person revised now runs only if it sends GET or HEAD for one fixed plain page ([details](AI-REVIEWER.md#what-a-check-nobody-judged-may-send)). Any other one does not run, including one that was approved before, so some CVEs lose the check they had. Only the cvENGINE maintainers can allow such a check, in a release; your server has no setting for it. Checks that ship with cvENGINE and with Nuclei are not affected by this rule.
 
 ## Upgrading from 1.5.6 to 1.5.6.1
 

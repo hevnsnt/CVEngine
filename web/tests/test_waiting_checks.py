@@ -96,4 +96,6 @@ class WaitingCheckTests(DecisionBase):
         root = Path(__file__).resolve().parents[2]
         for name in ('CHANGELOG.md', 'docs/AI-REVIEWER.md', 'docs/CHECK-BANK.md', 'docs/PIPELINE.md', 'docs/UPGRADE.md'):
             text = (root / name).read_text(encoding='utf-8')
+            if name == 'CHANGELOG.md':
+                text = text.split('\n## ')[1]  # the version in work: what was published stays as it was published
             self.assertNotRegex(text, r'waits? until a person,? or a fixed reading|until a person or a fixed reading', name)

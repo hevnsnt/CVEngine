@@ -17,7 +17,7 @@ SHOWN = 4
 RELEASES = {
     '1.5.6.2': [
         # CHANGELOG v1.5.6.2, Security: "**A check that nobody judged sends one plain page and nothing else.**"
-        {'text': 'A check written by the AI now runs only if it reads one plain page. Anything more waits until it has been judged.', 'link': 'findings'},
+        {'text': 'A check written by the AI now runs only if it reads one plain page. Anything more does not run unless the cvENGINE maintainers allow it in a release.', 'link': 'findings'},
     ],
     '1.5.6.1': [
         # CHANGELOG v1.5.6.1, Security: "**Scans no longer run checks that change something on a host.**"
