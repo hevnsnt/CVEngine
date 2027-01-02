@@ -106,3 +106,54 @@ class AnotherProductOrAddressTests(ReviewBase):
             first.ports.add(port)
             self.read_now(port)
             self.assertEqual(cd.evaluate(cve, self.project.pk)['outcome'], cd.NOT_AFFECTED, tested)  # read there too
+
+
+class WhatIsCurrentAgainTests(ReviewBase):
+    """M1: a match that an earlier scan made already is news when its host was not in the inventory the decision was made from."""
+
+    def test_a_stopped_scan_then_a_good_one(self):
+        """Scan 1 reads a fixed version. Scan 2 reads an affected one and is stopped, or fails. Scan 3 reads the same and ends well."""
+        for n, status in enumerate((0, 3)):
+            name, cve = f'www{n}.example.com', self.new(9801 + n)
+            first = self.new_scan()
+            self.host(name, '1.24.0', f'192.0.2.{10 + n}')
+            self.end(first)
+            self.standing(cve, cd.NOT_AFFECTED)
+            second = self.new_scan()
+            self.correlate([self.host(name, '1.18.0', f'192.0.2.{20 + n}')], second)
+            self.end(second, status)
+            self.assertEqual(self.next_run(cve).outcome, cd.NOT_AFFECTED)  # its hosts are not the inventory
+            third = self.new_scan()
+            self.correlate([self.host(name, '1.18.0', f'192.0.2.{30 + n}')], third)
+            self.end(third)
+            self.assertEqual(self.next_run(cve).outcome, cd.AFFECTED)
+
+    def test_a_host_that_was_away_for_one_scan(self):
+        first = self.new_scan()
+        rows = [self.host('a.example.com', '1.24.0', '192.0.2.1'), self.host('b.example.com', '1.18.0', '192.0.2.2')]
+        cve = self.new(9805)
+        self.correlate(rows, first)
+        self.end(first)
+        self.standing(cve, cd.AFFECTED)
+        second = self.new_scan()
+        self.correlate([self.host('a.example.com', '1.24.0', '192.0.2.3')], second)
+        self.end(second)
+        self.assertEqual(self.next_run(cve).outcome, cd.NOT_AFFECTED)  # M4: the affected host is gone
+        third = self.new_scan()
+        self.correlate([self.host('a.example.com', '1.24.0', '192.0.2.4'), self.host('b.example.com', '1.18.0', '192.0.2.5')], third)
+        self.end(third)
+        self.assertEqual(self.next_run(cve).outcome, cd.AFFECTED)
+
+    def test_the_same_evidence_makes_nothing_due(self):
+        cve = self.new(9806)
+        for n in range(3):
+            scan = self.new_scan()
+            self.correlate([self.bare('www.example.com', '192.0.2.1', **({} if n else {'product': 'nginx', 'version': '1.18.0'}))], scan)
+            self.end(scan)
+            if not n:
+                self.standing(cve, cd.AFFECTED)
+        self.next_run(cve)
+        checked = self.row(cve).checked_at
+        for minutes in (10, 60 * 24 * 60):
+            self.assertEqual(self.next_run(cve, minutes).checked_at, checked)
+        self.assertNotIn('stands_on', str(cd.as_dict(self.row(cve))))

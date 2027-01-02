@@ -798,7 +798,7 @@ def _first_look(row):
 
 def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     """Work out these decisions, grouped by CVE, in the order given, until the time is up. Returns the counts."""
-    from cveFeed import ai_jobs, autofire, detection_author, named_findings, outside_checks, proof, templatevalidate
+    from cveFeed import ai_jobs, autofire, decision_marks, detection_author, named_findings, outside_checks, proof, templatevalidate
     from cveFeed.models import CVEDecision, CVEMatch
     now, deadline = now or timezone.now(), clock() + seconds
     by_cve = {}
@@ -807,7 +807,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     out = {'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
     if not by_cve:
         return out
-    cves = {c.pk: c for c in _cves(by_cve)}
+    cves, marks = {c.pk: c for c in _cves(by_cve)}, decision_marks.marks(by_cve)  # read before the answers: what changes meanwhile makes them due again
     named = proof.named_by(cves.values())
     matched = {}
     for cve_id, project_id in CVEMatch.objects.filter(cve_entry_id__in=list(by_cve)).order_by().values_list('cve_entry_id', 'subdomain__target_domain__project_id').distinct():
@@ -849,6 +849,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
                 else:
                     found = _absent(cve, told.get(row.project_id, nothing).left_out)
                 kept.append(keep(row, found, now))
+                decision_marks.keep(row, marks.get((row.project_id, cve_id), decision_marks.NONE))
                 if found['to_read']:
                     out['reads'] += ask_reads(row, found['to_read'], now)
             except Exception:  # noqa: BLE001 - one CVE in one project must not stop the rest; the row stays due and ``status`` counts it
@@ -910,11 +911,11 @@ def due(now, limit=BATCH):
 
 def run(now=None, seconds=SECONDS, limit=BATCH):
     """The five-minute task. Runs during a pause too: deciding reads the database, and the reads it asks for wait for the pause to end."""
-    from cveFeed import late_facts
+    from cveFeed import decision_marks, late_facts
     from cveFeed.models import CVEDecision
     now = now or timezone.now()
-    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
-    for key, look in (('late', late_facts.sweep), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported)):
+    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'moved': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    for key, look in (('late', late_facts.sweep), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported), ('moved', decision_marks.moved)):
         try:
             out[key] = look(now)
         except Exception:  # noqa: BLE001 - what is due already is worked out all the same, and the next run looks again
@@ -938,8 +939,9 @@ def run(now=None, seconds=SECONDS, limit=BATCH):
 
 def as_dict(row, reads=True):
     """A decision for the API, the CVE page and MCP."""
+    from cveFeed import decision_marks
     out = {'outcome': row.outcome or 'open', 'label': OUTCOMES.get(row.outcome, 'Being decided'), 'step': row.step, 'summary': row.summary or 'The CVE arrived and is being decided.',
-           'steps': row.steps or [], 'missing_fact': row.fact, 'trigger': row.trigger, 'known_exploited': row.kev,
+           'steps': [{k: v for k, v in step.items() if k != decision_marks.KEY} for step in row.steps or []], 'missing_fact': row.fact, 'trigger': row.trigger, 'known_exploited': row.kev,
            'hosts': {'run_it': row.hosts, 'affected': row.affected, 'not_affected': row.not_affected, 'unknown': row.unknown},
            'arrived_at': _iso(row.arrived_at), 'decided_at': _iso(row.decided_at), 'changed_at': _iso(row.changed_at), 'checked_at': _iso(row.checked_at),
            'minutes_to_decision': round((row.decided_at - row.arrived_at).total_seconds() / 60, 1) if row.decided_at else None,

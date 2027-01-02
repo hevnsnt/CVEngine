@@ -1385,16 +1385,22 @@ def _with_findings(cve, host, have, findings):
             'reported': told, 'also': apart, 'disagrees': ruled}
 
 
+def current_matches():
+    """The matches a decision counts: on a host of the current inventory that is not archived."""
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.counts import archived_host_q
+    from cveFeed.models import CVEMatch
+    return CVEMatch.objects.filter(latest_scan_q('subdomain__')).filter(~archived_host_q('subdomain__'))
+
+
 def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findings=None):
     """The whole path of ``cve`` in one project: when it was published, listed and matched, how long its hosts may wait, and one decision per host.
     ``named``: the CVE's entry of ``named_by``. ``limit``: how many hosts the answer lists, None for all of them. ``findings``: the CVE's entry of
     ``named_findings.of``, when the caller has it."""
     from cveFeed import named_findings, validation
-    from cveFeed.correlation import latest_scan_q
-    from cveFeed.models import CVEMatch
     now = now or timezone.now()
     template = validation.resolve_template(cve.cve_id, project_id)
-    matches = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id).filter(latest_scan_q('subdomain__'))
+    matches = current_matches().filter(cve_entry=cve, subdomain__target_domain__project_id=project_id)
     # the two costly rules are asked for the rows a check or a reading wrote on, not inside the statement: there they were worked out for every match of the install
     matches = (matches.annotate(proof_facet=facet_expr(known=known(matches)))
                .select_related('subdomain__target_domain', 'triage')
