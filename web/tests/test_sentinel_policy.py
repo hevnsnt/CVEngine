@@ -384,7 +384,7 @@ class CapacityQueueTests(DispatchBase):
         self.sentinel(1)
         clock = Clock()
         monotonic, sleep = clock.patches()
-        with monotonic, sleep:
+        with monotonic, sleep, mock.patch('agentapi.sentinel_dispatch._claim_timeout', return_value=8):
             with self.assertRaises(ScannerUnavailable):  # the work stays due; it is not run here
                 dispatch.dispatch_or_none(self.project, 'openvas', {'addresses': ['192.0.2.10']}, timeout=120)
         self.assertLess(clock.now - 1000, 30)  # its own queued task did not turn the wait into the 300 s queue wait
