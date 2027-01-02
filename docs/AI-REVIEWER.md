@@ -609,7 +609,7 @@ A list of bad words never ends. Before this list, a reviewer wrote 30 pages that
 
 Not on it are the pages that only a template for exposed files or wrong settings asks for, because such a page is likely to hold secrets, and 223 pages that were taken out one by one: they act, hand out passwords, people, logs or other stored data, or nobody could say what they do. The file names each of them with the reason, and 63 pages that stay although they show or do a little more on some product.
 
-A script of the Sentinel's repository makes the list (`scripts/generate_read_pages.py`), and both repositories ship the same file.
+A script of the Sentinel's repository makes the list (`scripts/generate_read_pages.py`), and both repositories ship the same file. A page that a later release of the templates adds goes on the list only after somebody read it. Until then it waits in a file that no gate uses, and the Sentinel's CI names it.
 
 **Only the host being checked.** A check may not give a value of its own to a name the scanner fills in from the target (`Host`, `Port` and the others), because a later step would then go to another host or port. That holds for an extractor, a variable, a constant and a payload, in any letter case, and no judgment of a text lifts it.
 
