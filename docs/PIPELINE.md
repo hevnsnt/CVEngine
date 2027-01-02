@@ -496,7 +496,7 @@ Censys and the retired BinaryEdge give nothing to read: bbot's `censys_dns` retu
 - the check that saw it ran again on the host and did not see it, or a person or the triage called its finding wrong. It stays gone when a later try of the check fails or finds no scanner, because the last good run is kept in the ledger beside the last try (`looked:<service>`);
 - the host left the address, or the port it was read on is closed. A run on a port that is closed now says nothing any more;
 - the row names the product already, in any version, because that reading is newer;
-- it is a version that nobody read again for 21 days. A product without a version has no such limit.
+- it is a version that nobody read again for 21 days. A product without a version, such as a login page, comes along for six rounds of the weekly deep pass (42 days, or six times `CVENGINE_TTL_NUCLEI_DEEP_TARGET`), so up to five missed passes in a row do not lose it. After either limit the host is not known for the CVEs of that product, and never called free of it.
 
 A result that a Sentinel held is as old as the moment the Sentinel took the task. It never replaces a port, a version or a technology that was read since, and it does not open a finding that a later pass looked for and did not see.
 

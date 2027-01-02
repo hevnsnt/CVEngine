@@ -423,3 +423,38 @@ class NotKnownEndsTests(CarryBase):
         self.light(scan, 1)
         cd.run(now=timezone.now() + timedelta(days=1, minutes=1))
         self.assertFalse(CVEDecision.objects.filter(pk=row.pk).exists())  # no host runs it, and the row of such an old CVE is not kept
+
+
+class AProductWithoutAVersionTests(CarryBase):
+    """M4: no check looked at it again. It stays for six weekly rounds of the deep pass, and then the host is not known, never absent."""
+
+    def test_five_missed_rounds_are_no_answer_and_six_are_not_known(self):
+        self.assertEqual(late_facts.known_for(), timedelta(days=42))
+        for source in (tech_links.NUCLEI, tech_links.BBOT, tech_links.PANEL):
+            for age, stays in ((41, True), (43, False)):
+                with self.subTest(f'{source} {age}'):
+                    for model in (Subdomain, Vulnerability, ProbeObservation):
+                        model.objects.all().delete()
+                    cve = self.kev[0] if source == tech_links.PANEL else self.cve
+                    _scan, row = self.day(age)
+                    if source == tech_links.PANEL:
+                        self.deep(row)
+                        SubdomainTechnology.objects.update(observed_at=self.ago(age))
+                        ProbeObservation.objects.update(observed_at=self.ago(age))
+                    else:
+                        self.tech(row, 'Jenkins', age, source)
+                        late_facts._match([row])
+                    for days in (30, 14, 1):  # copies of copies keep the time it was read
+                        ScanHistory.objects.filter(pk=row.scan_history_id).update(stop_scan_date=self.now)
+                        scan, row = self.day(days)
+                        with mock.patch.object(timezone, 'now', return_value=self.ago(days)):
+                            late_facts.for_scan(scan)
+                        late_facts._match([row])
+                        if days != 1:
+                            self.assertEqual(self.open_on(row) > 0, True)
+                    scan, row = self.day(0.1)
+                    self.end(scan)
+                    self.assertEqual(self.open_on(row) > 0, stays)
+                    found = cd.evaluate(cve, self.project.pk)
+                    self.assertEqual((found['hosts'], found['affected'], found['not_affected'], (found['fact'] or {}).get('key') == 'still_runs'), (1, 0, 0, not stays))
+                    self.assertEqual(bool(found['to_read']), stays)  # no version is asked of a page nobody has seen for that long

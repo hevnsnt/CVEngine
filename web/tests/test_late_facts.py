@@ -236,8 +236,8 @@ class TheNextScanTests(LateBase):
             ledger.record(nuclei_scan.LIGHT_SERVICE, [NAME], self.project.pk, b, status)
             self.assertEqual(self.again(new), brought, status)
 
-    def test_a_product_has_no_age_and_outlives_the_row_it_was_stored_on(self):
-        """It is gone when its check looked again, not when time went by. The kept reading is enough when the older scan was deleted."""
+    def test_a_product_outlives_the_row_it_was_stored_on(self):
+        """Also after missed rounds of its check. The kept reading is enough when the older scan was deleted."""
         old, _b, new = self.next_day()
         ProbeObservation.objects.update(observed_at=self.now - timedelta(days=40))
         Vulnerability.objects.update(subdomain=new, scan_history=new.scan_history)

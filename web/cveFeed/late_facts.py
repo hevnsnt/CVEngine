@@ -13,7 +13,7 @@ The matches, their alerts and a person's decisions follow the ordinary way (``co
 
 Three things are kept apart. **A check looked and did not see it:** the product is gone, and stays gone when a later try fails or finds no scanner
 (``_Facts.looked_again``, ``ledger.LOOKED``). A finding that a person or the triage called wrong is the same. **No check looked:** the product stays, with the time it
-was read, and a version older than ``FRESH`` does not come along, so the host is not known. **The port is closed:** what was read on it is gone, and a run on it
+was read, and a version older than ``FRESH``, or a product without one older than ``known_for``, does not come along, so the host is not known. **The port is closed:** what was read on it is gone, and a run on it
 says nothing any more (``_Facts.port_closed``). Besides that, a product does not come along when the host left the address it was read on, or when the row names it
 already, in whatever version, because what this scan read is newer.
 
@@ -31,6 +31,7 @@ from django.utils import timezone
 logger = logging.getLogger(__name__)
 
 FRESH = timedelta(days=21)  # how long a version counts that nobody read again: three weekly rounds (``last_versions.SEEN_FOR``)
+ROUNDS = 6  # how many rounds of the weekly deep pass a product without a version outlives unseen (``known_for``): a pass that waits, fails or is cut off is tried again
 LATE = timedelta(hours=26)  # how far back ``sweep`` looks for finished tasks: a result no stage came back for is filed within a day (``once_a_day.file_left``)
 CHUNK = 200                 # hosts one round reads at once, and how many of the whole inventory ``sweep`` looks at each time
 ROUND_KEY = 'cvengine:late-facts:round'
@@ -187,6 +188,13 @@ class _Facts:
         return not self.port_closed(link, project, sub)
 
 
+def known_for():
+    """How long a product without a version comes along when no check looked at it: ``ROUNDS`` times the window of the deep pass, the slowest check that names one, so 42
+    days by default. A login page that was once there is not asked for a version for ever. After that the host is not known (``left_behind``)."""
+    from cveFeed import ledger
+    return ROUNDS * timedelta(seconds=ledger.ttl('nuclei-deep-target'))
+
+
 def _links(subs, now):
     """The products known of the hosts ``subs`` besides what their own rows hold, each once: the technologies of their other rows, by their newest reading on the row
     that made it, and the products a panel template named, whose reading is kept by host and outlives the row."""
@@ -196,7 +204,7 @@ def _links(subs, now):
     sources = [*_services(), tech_links.BBOT, tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE]
     rows = (SubdomainTechnology.objects.filter(subdomain__target_domain_id__in={s.target_domain_id for s in subs}, subdomain__name__in={s.name for s in subs},
                                                source__in=sources, observed_at__isnull=False).exclude(subdomain_id__in=[s.pk for s in subs])
-            .exclude(~Q(technology__version=''), observed_at__lt=now - FRESH)
+            .exclude(~Q(technology__version=''), observed_at__lt=now - FRESH).exclude(observed_at__lt=now - known_for())
             .order_by('subdomain__target_domain_id', 'subdomain__name', 'technology_id', '-observed_at', 'subdomain_id')
             .distinct('subdomain__target_domain_id', 'subdomain__name', 'technology_id'))
     fields = ('subdomain_id', 'technology_id', 'source', 'cpe', 'observed_at', 'subdomain__target_domain_id', 'subdomain__name', 'technology__name')
@@ -206,7 +214,7 @@ def _links(subs, now):
     by_host = {}
     for sub in subs:
         by_host.setdefault((sub.target_domain.project_id, _host(sub.name)), []).append(sub)
-    kept = list(ProbeObservation.objects.filter(probe=tech_links.PANEL, outcome='hidden', version='', project_id__in={p for p, _n in by_host}, host__in={n for _p, n in by_host})
+    kept = list(ProbeObservation.objects.filter(probe=tech_links.PANEL, outcome='hidden', version='', observed_at__gte=now - known_for(), project_id__in={p for p, _n in by_host}, host__in={n for _p, n in by_host})
                 .exclude(address='').order_by('pk'))
     known = {t.name: t for t in Technology.objects.filter(name__in={row.product for row in kept})} if kept else {}
     for row in kept:
