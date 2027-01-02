@@ -220,7 +220,7 @@ def name_mapping(entry):
     '' when none does (one query)."""
     from cveFeed.alias_author import product_hash
     from cveFeed.models import ProductAlias
-    hashes = {product_hash(item.get('vendor'), item.get('product')) for item in (entry.affected or []) if isinstance(item, dict) and item.get('product')}
+    hashes = {product_hash(item.get('vendor'), item.get('product')) for item in (entry.affected if isinstance(entry.affected, list) else []) if isinstance(item, dict) and item.get('product')}
     if not hashes:
         return ''
     rows = list(ProductAlias.objects.filter(product_hash__in=sorted(hashes)[:500], status='accepted', enabled=True).values_list('product', 'aliases')[:5])

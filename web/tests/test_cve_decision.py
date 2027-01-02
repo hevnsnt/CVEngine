@@ -108,6 +108,49 @@ class WhatIsKnownTests(DecisionBase):
         row = self.row(cve)
         self.assertEqual((row.outcome, row.history[-1]['reason']), (cd.AFFECTED, 'the CVE names a product now'))
 
+    def test_a_placeholder_is_no_product(self):
+        """Every spelling found in the public CVE List, and the shapes a feed can send by mistake. None may read as "no host runs it"."""
+        self.host('runs.example.com', '1.18.0', '192.0.2.13')
+        names = ('n/a', 'N/A', 'na', 'Unknown', '[UNKNOWN]', 'unspecified', '-', '*', '?', ' ', '', None, 'none', 'None available', 'null', 'TBD', 'Not a product', 'Not public', 'not applicable',
+                 'see "References" section', 'See references', 'multiple', 'Multiple products', 'various', 'product', 'placeholder', 'all versions')
+        shapes = [[{'vendor': 'n/a', 'product': name, 'ranges': []}] for name in names]
+        shapes += [[{'vendor': 'x', 'package': 'N/A'}], [{'vendor': 'f5'}], [], {}, 'nginx', ['nginx', None], [[{'product': 'nginx'}]], 7]
+        for n, affected in enumerate(shapes):
+            with self.subTest(affected=affected):
+                cve = self.new(8100 + n, affected=affected, kev=True)
+                cd.arrived([cve.pk])
+                self.run_once()
+                for row in (self.row(cve), self.row(cve, self.other)):
+                    self.assertEqual(row.outcome, cd.NO_PRODUCT)
+                    self.assertIn('names no product', row.summary)
+                    self.assertNotIn('No current host', row.summary)
+
+    def test_a_name_beside_a_placeholder_is_a_name(self):
+        none = {'vendor': 'n/a', 'product': 'n/a'}
+        for n, affected in enumerate(([*[none] * 6, {'vendor': 'acme', 'product': 'Widget Server'}], [{**none, 'package': 'widgetlib'}])):
+            with self.subTest(affected=affected):
+                cve = self.new(8150 + n, affected=affected)
+                cd.arrived([cve.pk])
+                self.run_once()
+                self.assertEqual(self.row(cve).outcome, cd.NOT_PRESENT)
+
+    def test_a_malformed_record_stops_no_other_and_its_good_entries_count(self):
+        self.host('runs.example.com', '1.18.0', '192.0.2.13')
+        for n, (affected, outcomes) in enumerate((('a text', {cd.NO_PRODUCT}), ([*RANGE, 'a text', None], {cd.AFFECTED}), ([{**RANGE[0], 'ranges': 'all'}], set(cd.OUTCOMES) - {cd.NO_PRODUCT, cd.NOT_PRESENT}))):
+            with self.subTest(affected=affected):
+                bad, good = self.new(8160 + 2 * n, affected=affected), self.new(8161 + 2 * n)
+                cd.arrived([bad.pk, good.pk])
+                self.assertEqual(self.run_once()['failed'], 0)
+                self.assertEqual(self.row(good).outcome, cd.AFFECTED)
+                self.assertIn(self.row(bad).outcome, outcomes)
+
+    def test_a_product_in_another_script_is_not_called_absent(self):
+        cve = self.new(8170, affected=[{'vendor': 'x', 'product': '\u7b80\u6570\u91c7\u96c6\u5668'}])
+        cd.arrived([cve.pk])
+        self.run_once()
+        self.assertEqual(self.row(cve).outcome, cd.NO_PRODUCT)
+        self.assertIn('Look for it by hand', self.row(cve).summary)
+
     def test_a_survey_that_was_cut_never_says_not_affected(self):
         for n in range(3):
             self.host(f'fixed{n}.example.com', '1.24.0', f'192.0.2.{20 + n}')

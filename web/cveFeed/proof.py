@@ -1043,7 +1043,7 @@ def named_by(cves):
     from cveFeed import correlation
     from startScan.models import Technology
     correlation.load_ai_aliases()
-    cves = list(cves)
+    cves = [correlation.mend_affected(c) for c in cves]
     index, by_id, hits = correlation.build_product_index(cves), {c.id: c for c in cves}, {}
     out = {c.id: (set(), set()) for c in cves}
     if not index:
@@ -1092,7 +1092,7 @@ def survey(cve, project_id, named=None):
     ``named``: the CVE's entry of ``named_by``, when the caller has it."""
     from cveFeed import correlation, host_resolver
     from startScan.models import IpAddress, Port, Subdomain
-    index, by_id = correlation.build_product_index([cve]), {cve.id: cve}
+    index, by_id = correlation.build_product_index([correlation.mend_affected(cve)]), {cve.id: cve}
     out = Survey()
     if not index:
         return out

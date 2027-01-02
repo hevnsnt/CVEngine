@@ -323,9 +323,9 @@ def _n(count, noun):
 
 
 def _product_names(cve):
-    from cveFeed.correlation import clean_affected
-    names = [str(i.get('product') or i.get('package') or '') for i in clean_affected(cve.affected)[:5]]
-    return [n for n in names if n]
+    """The products the CVE names, at most five. "n/a", "Unknown" or "-" names none (``correlation.product_name``)."""
+    from cveFeed.correlation import clean_affected, product_name
+    return list(dict.fromkeys(filter(None, map(product_name, clean_affected(cve.affected)))))[:5]
 
 
 def _products(cve):
@@ -672,8 +672,9 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
 
 
 def _cves(pks):
+    from cveFeed.correlation import mend_affected
     from cveFeed.models import CVEEntry
-    return CVEEntry.objects.filter(pk__in=list(pks)).select_related('detection', 'evidence')
+    return [mend_affected(c) for c in CVEEntry.objects.filter(pk__in=list(pks)).select_related('detection', 'evidence')]
 
 
 def _absent(cve):
@@ -681,6 +682,9 @@ def _absent(cve):
     if not _product_names(cve):  # new CVEs often arrive so: it says nothing about the hosts
         return {**out, 'outcome': NO_PRODUCT, 'summary': 'The CVE names no product yet, so nothing says which hosts run it. It is decided again when its record changes.',
                 'steps': [_said('a', 'no', 'The CVE names no product yet, so no host can be looked for.')]}
+    if not any(re.search('[a-z0-9]', n, re.I) for n in _product_names(cve)):  # hosts are found by names in Latin letters, so a name in another script finds none
+        return {**out, 'outcome': NO_PRODUCT, 'summary': 'The CVE names its product in a script cvENGINE cannot search hosts by, so nothing says which hosts run it. Look for it by hand.',
+                'steps': [_said('a', 'no', 'Hosts are searched by names in Latin letters, and the CVE gives none.', [_products(cve)])]}
     return {**out, 'outcome': NOT_PRESENT, 'summary': 'No current host runs a product this CVE names. A host that shows one later reopens it.',
             'steps': [_said('a', 'no', 'No current host runs a product the CVE names.', [_products(cve)])]}
 
