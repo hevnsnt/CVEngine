@@ -670,12 +670,20 @@ def _version_order(text):
     return ([int(p) for p in re.findall(r'\d+', text)[:8]], text)
 
 
-def reuse_technologies(scan, project, hosts):
+def reuse_technologies(scan, project, hosts, here=False):
     """Carry the technologies the light pass's last run found on ``hosts`` (``{ledger target: host}``, or host names) onto this scan's rows for
-    them: what the rows lack, even when another source already gave them some (``tech_carry.carry``). Returns how many hosts got any."""
+    them: what the rows lack, even when another source already gave them some (``tech_carry.carry``, ``here`` too). Returns how many hosts got any."""
     from cveFeed import tech_carry
     assets = hosts if isinstance(hosts, dict) else {h: h for h in hosts}
-    return len(tech_carry.carry(scan, project, assets, LIGHT_SERVICE))
+    return len(tech_carry.carry(scan, project, assets, LIGHT_SERVICE, here=here))
+
+
+def keep_last_read(scan, targets=None):
+    """The light pass did not read ``targets`` of ``scan`` (all of them when None: no scanner takes the pass): the technologies its last run found at the same
+    address stay on the new rows, or their open matches would read as resolved although nobody looked."""
+    targets = build_targets(*scan_targets(scan)) if targets is None else list(targets)
+    if targets:
+        reuse_technologies(scan, scan.domain.project_id, {t: host_of({'host': t}) for t in targets}, here=True)
 
 
 def printer_targets(targets, ports):
@@ -735,6 +743,7 @@ def run_light_nuclei(scan_id, stream, force=False, printer_ports=None):
     found = links.found
     with ledger.claim_many(f'{service}@{project}', todo) as won:
         won_targets = [t for t in todo if t in set(won)]
+        keep_last_read(scan, set(todo) - set(won_targets))  # another scan reads them now, for its own rows
         if not won_targets:
             activity.log('run_check', f'Nuclei technology pass for {domain.name}: ' + (
                 f'all {len(targets)} targets were scanned in the last {ledger.ttl_label(service)}' + (' or only partly checked' if held else '') if not todo else
@@ -758,16 +767,20 @@ def run_light_nuclei(scan_id, stream, force=False, printer_ports=None):
                 finally:
                     os.unlink(path)
                     links.flush()  # what a killed chunk already saw is kept
+                elsewhere = getattr(stream, 'waiting', None)  # this part of the chunk is under way in another task, or rests
                 record_reached(service, chunk, project, scan, stream)
+                keep_last_read(scan, set(elsewhere) if isinstance(elsewhere, set) else ())
                 scanned += chunk
         except ScannerUnavailable as exc:  # no scanner could take it and this kind may not run here: not the targets' failure, they stay due
             logger.warning('nuclei technology pass for scan %s is waiting for a scanner: %s', scan_id, exc)
+            keep_last_read(scan, set(won_targets) - set(scanned))
             message = _waiting_message(exc, len([t for t in won_targets if t not in set(scanned)]))
             activity.settle(running, 'done', message=f'Nuclei technology pass for {domain.name} is waiting: {message}')
             return {'targets': len(targets), 'technologies': sum(len(v) for v in found.values()), 'hosts': len(found),
                     'techs': {h: sorted(v) for h, v in found.items()}, 'reused': reused, 'skipped': message}
         except Exception as exc:  # noqa: BLE001 - the pass is best effort, the pipeline carries on
             logger.exception('nuclei technology pass failed for scan %s', scan_id)
+            keep_last_read(scan, set(won_targets) - set(scanned))
             ledger.record(service, [t for t in won_targets if t not in set(scanned)], project, scan, 'failed')
             activity.settle(running, 'failed', message=f'Nuclei technology pass failed for {domain.name}: {exc}')
             return {'targets': len(targets), 'technologies': sum(len(v) for v in found.values()), 'hosts': len(found),

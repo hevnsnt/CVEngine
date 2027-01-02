@@ -129,7 +129,7 @@ def _read_addresses(rows, errored):
         try:
             answers = probe_dispatch.resolve_addresses(project, hosts)
         except ScannerUnavailable as exc:
-            errored.update({host: f'waiting for a scanner ({exc.why or "none is live"})'[:120] for host in hosts})
+            errored.update({host: f'waiting for a scanner ({exc.public})'[:120] for host in hosts})
             continue
         for name, (state, addresses) in answers.items():
             if state == 'resolved':

@@ -568,7 +568,7 @@ const duration = (from, to) => {
 // and stages run one after another, so a finished stage took from the end of the one before it (or the scan's start) to its own time.
 // Each step shows that length as text and as a bar against the longest, so where the time went reads at a glance; the running stage
 // has a live timer and a beam on its connector, a failed one its error. Returns {node, tick}: tick() repaints the live timer.
-const STAGE_STATE = { success: "done", running: "running", queued: "waiting", failed: "failed", aborted: "stopped" };
+const STAGE_STATE = { not_finished: "not finished", success: "done", running: "running", queued: "waiting", failed: "failed", aborted: "stopped" };
 function stagePipeline(stages, scan) {
   const steps = stages.slice().sort((a, b) => a.id - b.id);
   let prevEnd = scan.started;
@@ -585,10 +585,11 @@ function stagePipeline(stages, scan) {
   const done = steps.filter((st) => st.status === "success").length;
   const running = steps.filter((st) => st.status === "running").map((st) => st.title || st.name);
   const failed = steps.filter((st) => st.status === "failed").length;
+  const missed = steps.filter((st) => st.status === "not_finished").length;
   const total = `${steps.length} stage${steps.length === 1 ? "" : "s"}`;
   node.append(el("p", "pipe-sum", running.length || steps.some((st) => st.status === "queued")
     ? `${done} of ${total} done${running.length ? ` · now: ${running.join(", ")}` : ""}`
-    : `${total}${failed ? ` · ${failed} failed` : " · all done"}`));
+    : `${total}${failed ? ` · ${failed} failed` : ""}${missed ? ` · ${missed} not finished` : ""}${failed || missed ? "" : " · all done"}`));
   const list = el("ol", "pipe");
   const live = [];
   steps.forEach((st, i) => {
@@ -3243,8 +3244,10 @@ const pages = {
                     ? `queued, ${s.queue_position} ahead`
                     : s.note
                       ? idleWord(s)
-                      : SCAN_STATUS[s.status] || s.status,
-                s.stalled ? "failed" : s.note ? "queued" : SCAN_STATUS[s.status],
+                      : s.not_finished
+                        ? "not finished"
+                        : SCAN_STATUS[s.status] || s.status,
+                s.stalled ? "failed" : s.note || s.not_finished ? "queued" : SCAN_STATUS[s.status],
               );
               if (s.note) b.title = s.note;
               return b;
@@ -4045,6 +4048,7 @@ const pages = {
         if (job.error) assessBody.append(el("p", "note", job.error));
         (job.stages || []).forEach((stage) => {
           const state = { "-1": "queued", "0": "failed", "1": "running", "2": "completed", "3": "stopped" }[String(stage.status)] || "unknown";
+          if (stage.not_finished) return void assessBody.append(el("p", "note", `${stage.title || stage.name}: ${stage.not_finished.charAt(0).toLowerCase()}${stage.not_finished.slice(1)}`));
           assessBody.append(el("p", "note", `${stage.title || stage.name}: ${state}${stage.error_message ? `: ${stage.error_message}` : ""}`));
         });
         if (job.status === "queued" || job.status === "running") {
@@ -5349,7 +5353,7 @@ pages.scan = async function scanDetail(mount) {
       const top = el("div", "card-head");
       const title = el("h2");
       title.append(hostLink(s.target, slug));
-      top.append(title, s.note ? badge(idleWord(s), "queued") : badge(SCAN_STATUS[s.status] || s.status, SCAN_STATUS[s.status]));
+      top.append(title, s.note ? badge(idleWord(s), "queued") : s.not_finished ? badge("not finished", "queued") : badge(SCAN_STATUS[s.status] || s.status, SCAN_STATUS[s.status]));
       const meta = el("div", "scan-meta");
       const fact = (label, value) => {
         const box = el("span", "fact");
@@ -5385,7 +5389,7 @@ pages.scan = async function scanDetail(mount) {
         pipe = stagePipeline(stages, s);
         head.append(pipe.node);
       }
-      if (s.error) head.append(el("p", "msg err", s.error));
+      if (s.error) head.append(el("p", s.not_finished === s.error ? "msg warn" : "msg err", s.error));
       if (s.note) head.append(el("p", "msg", `${s.note} No scanner looked at a host in this run. Rescan host on a host's page runs every check again.`));
 
       const tiles = el("div", "tiles");

@@ -352,14 +352,14 @@ def run(pipeline=None):
     """One firing of the background sweep: up to CVENGINE_FULLSCAN_BATCH IPs, one at a time, under one Redis claim.
 
     Skips the whole firing, instance-wide, while any project (not bounty-blocked) still has a host missing core
-    first-pass coverage (see cveFeed.coverage_topup.backlog_exists): every host gets a first look before any one
+    first-pass coverage (see cveFeed.coverage_topup.backlog_exists, and sweep_turn for the share it keeps): every host gets a first look before any one
     address gets a full 65,535-port sweep. The next firing checks again.
     """
     from cveFeed import coverage_topup
     from cvengine import resources
     if not enabled():
         return {'skipped': 'CVENGINE_FULLSCAN is off'}
-    if coverage_topup.backlog_exists():
+    if coverage_topup.backlog_exists() and not coverage_topup.sweep_turn('full-port'):
         coverage_topup.log_deferral('Full-port scan')
         return {'skipped': 'coverage backlog: first-pass hosts are still outstanding'}
     if resources.global_pause_requested(fail_closed=True):  # a paused firing would claim an IP and fail a feed row for no work
