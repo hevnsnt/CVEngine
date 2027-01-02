@@ -586,8 +586,10 @@ This is on as shipped (see the setting above) and needs a connected AI provider.
 
 - **A fixture is still made when it can bring something.** The AI is asked when something besides upstream's file is published of the CVE, its detection record says that a check from outside can decide it, and the AI can be asked now. When nothing is published, the AI is not asked. Its answer that the data does not say, or no usable answer, ends the question: one request, where a check the AI wrote has up to three tries.
 - **A fixture that contradicts the file stops it**, as it stops any check: one the fixed release matches too, a second pass that disagrees, or an affected answer the file does not match after three tries.
-- **A hit of an untested one is never proof.** One that compared a version says affected by version, any other is a hit nobody judged ([the decision](CVE-INTAKE.md#4-the-decision-per-project)). A miss rules nothing out.
-- **The ones an earlier version closed** because the data does not say what an affected host shows get one new look each, at most ten in a pass, without an AI request. One that had used a try stays closed.
+- **A hit of an untested one is never proof.** One that compared a version says affected by version, one that only reads a page or a version says nothing of the host, and any other is a hit nobody judged ([the decision](CVE-INTAKE.md#4-the-decision-per-project)). A miss rules nothing out.
+- **The ones an earlier version closed** because the data does not say what an affected host shows get one new look each, at most ten in a pass, without an AI request. One that had used a try or had expired stays closed.
+- **One organization does not end it for the others.** On a server without the built-in scanner, the "no" of the only organization that has the product makes the file wait for a second one, within the usual window. After that it comes back once, when another organization has the product. Two organizations that say no close it, and so does the built-in scanner.
+- **It waits when upstream cannot be asked** for 14 days whether it still publishes the file.
 
 A check the AI wrote, a person revised or the check bank supplied needs the fixture as before.
 
