@@ -21,11 +21,13 @@ def _key(name):
 
 
 def carry_waiting(scan, project_id, hosts, service):
-    """``carry`` for the ``hosts`` a source could not read again now although they changed since its last run (``ledger.DUE``: no scanner took it): what that run
-    found stays on this scan's rows until the source has read them."""
+    """``carry`` for the ``hosts`` a source could not read again now although its turn came (the window of its last run is over, or the host changed since:
+    ``ledger.DUE``) because no scanner took it: what that run found stays on this scan's rows until the source has read them. A host it never read has nothing."""
     from cveFeed import ledger
-    due = ledger.still_due(service, hosts, project_id)
-    return carry(scan, project_id, {h: h for h in hosts if ledger._norm(h) in due}, service) if due else {}
+    from cveFeed.models import ServiceRun
+    read = set(ServiceRun.objects.filter(service=service, project_id=project_id, asset__in=[ledger._norm(h) for h in hosts],
+                                         status__in=('done', ledger.DUE)).values_list('asset', flat=True)) if hosts else set()
+    return carry(scan, project_id, {h: h for h in hosts if ledger._norm(h) in read}, service) if read else {}
 
 
 def carry(scan, project_id, assets, service):

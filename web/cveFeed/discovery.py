@@ -912,6 +912,7 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         try:
             light_kwargs = {'stream': light_stream or sentinel_dispatch.wrap_nuclei_stream(scan, 'nuclei_light')}
         except resources.ScannerUnavailable as exc:  # no scanner can take it and this kind may not run here: the stage waits, it does not fail
+            nuclei_scan.keep_last_read(scan)
             return _waiting_for_scanner(scan, 'Nuclei technology pass', exc, {'targets': 0, 'techs': {}})
         if force:
             light_kwargs['force'] = True

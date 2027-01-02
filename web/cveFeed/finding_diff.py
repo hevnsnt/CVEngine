@@ -15,11 +15,27 @@ key again clears the mark. Copies written before this release have ``diff_state`
 from django.db.models import Q
 
 CHANGED_FIELDS = ('matched_version', 'version_in_range', 'distro_status', 'template_result')
+PORT_SOURCES = ('port', 'product')  # matches that rest on what an open port said, or can (``product``: a name without a version)
 STATES = ('new', 'changed', 'unchanged', 'resolved')
 
 
 def _readings(row):
     return tuple(getattr(row, field) for field in CHANGED_FIELDS)
+
+
+def _ports_unread(host_ids):
+    """Those of the current host rows ``host_ids`` with an address whose ports nobody ever read in their project: the host moved there and its port scan did not
+    run. What an open port said at the old address is then not gone, only not looked for. One read, and none without such a match."""
+    if not host_ids:
+        return set()
+    from cveFeed import port_stage
+    from cveFeed.models import ServiceRun
+    from startScan.models import Subdomain
+    places = list(Subdomain.objects.filter(pk__in=host_ids, ip_addresses__address__isnull=False, ip_addresses__is_cdn=False, ip_addresses__ports__isnull=True).order_by()
+                  .values_list('pk', 'target_domain__project_id', 'ip_addresses__address'))
+    read = set(ServiceRun.objects.filter(service__in=port_stage.READ_SERVICES, status='done', asset__in={address.lower() for _pk, _project, address in places})
+               .values_list('project_id', 'asset'))
+    return {pk for pk, project, address in places if (project, address.lower()) not in read}
 
 
 def apply(fresh, covered=None):
@@ -53,7 +69,7 @@ def apply(fresh, covered=None):
         if cves:
             condition |= Q(cve_entry_id__in=cves)
         for row in CVEMatch.objects.filter(subdomain_id__in=prev_ids).filter(condition).order_by().only(
-                'id', 'subdomain_id', 'finding_key', 'cve_entry_id', 'matched_version', 'version_in_range', 'distro_status', 'template_result'):
+                'id', 'subdomain_id', 'finding_key', 'cve_entry_id', 'matched_version', 'version_in_range', 'distro_status', 'template_result', 'source'):
             copies[(row.subdomain_id, row.finding_key)] = row
     for m in fresh:
         host = hosts.get(m.subdomain_id)
@@ -74,6 +90,8 @@ def apply(fresh, covered=None):
         now = current.get(prev_host.get(prev_sub))
         if now is not None and (now, key) not in held:
             gone[row.pk] = now
+    unread = _ports_unread({gone[row.pk] for row in copies.values() if row.pk in gone and row.source in PORT_SOURCES})
+    gone = {row.pk: gone[row.pk] for row in copies.values() if row.pk in gone and not (row.source in PORT_SOURCES and gone[row.pk] in unread)}
     if gone:
         CVEMatch.objects.bulk_update([CVEMatch(pk=pk, resolved_in_host=sub) for pk, sub in gone.items()], ['resolved_in_host'], batch_size=1000)
     CVEMatch.objects.filter(resolved_in_host__in=covered_hosts).exclude(pk__in=list(gone)).update(resolved_in_host=None)
