@@ -835,6 +835,24 @@ def hit_compared(text, outcome):
     return True
 
 
+_PACKAGE_BUILD = re.compile(r"\d+(?:\.\d+)+[A-Za-z0-9.]{0,20}[-~+][A-Za-z0-9.~+-]{1,60}")  # a version with what a package adds to it: 3.0.3-1ubuntu1.2
+_BACKPORTS = re.compile(r"~bpo\d+")
+
+
+def answer_distro(outcome):
+    """The distribution whose build gave the answer of a version hit, or '': named in what the template extracted, in the packaged version the page shows, or in the
+    headers. It may have ported the fix back without a new version, as for a version the inventory read (``match_explain.family_of``)."""
+    from cveFeed.match_explain import family_of
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    headers, _, body = str(hit.get("response") or "").replace("\r\n", "\n").partition("\n\n")
+    builds = " ".join(_PACKAGE_BUILD.findall(body[:200_000])[:200])
+    for text in (" ".join(str(found)[:200] for found in (hit.get("extracted-results") or [])[:20]), builds, headers[:20_000]):
+        family = family_of(text) or ("debian" if _BACKPORTS.search(text) else "")
+        if family:
+            return family
+    return ""
+
+
 def _compares_version(doc):
     """Whether no HTTP block of the template can match without a version it compared (``_needs_version``)."""
     blocks = doc.get("http") or doc.get("requests") or []
@@ -1208,6 +1226,7 @@ def _read_outcome(text, outcome, static, by):
     outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
     if is_version_hit(outcome):
         outcome["version_compared"] = hit_compared(text, outcome)
+        outcome["version_distro"] = answer_distro(outcome)
     if by == "untested" and outcome["template_evidence"] == BEHAVIOR_EVIDENCE:
         outcome["template_evidence"] = PRESENCE_EVIDENCE
         if is_presence_hit(outcome):
@@ -1802,7 +1821,7 @@ VERSION_READING = "version_check"  # the key on a match's ``evidence``: what the
 def keep_version_reading(rows, template_id, outcome):
     """Note on the matches what a version hit says (``hit_compared``), for the page and the decision. The template's text is not here when they ask."""
     from cveFeed.models import CVEMatch
-    reading = {"check": template_id, "compared": bool(outcome.get("version_compared"))}
+    reading = {"check": template_id, "compared": bool(outcome.get("version_compared")), "distro": str(outcome.get("version_distro") or "")}
     for pk, evidence in rows.filter(template_result=VERSION_ONLY_RESULT, template_id=template_id).values_list("pk", "evidence"):
         evidence = evidence if isinstance(evidence, dict) else {}
         if evidence.get(VERSION_READING) != reading:

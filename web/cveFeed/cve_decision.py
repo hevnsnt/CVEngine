@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 NOT_PRESENT, NOT_AFFECTED, AFFECTED, READ_QUEUED = 'not_present', 'not_affected', 'affected', 'read_queued'
 INSTALLED_CHECK, UPSTREAM_CHECK, CHECK_WRITING, WAITS, HOST_ONLY = 'installed_check', 'upstream_check', 'check_writing', 'waits_for_setting', 'host_only'
 IN_RANGE = 'version_in_range'  # CVEDecisionRead.check_result: a check compared the version it read, and it is inside the affected range
+DISTRO_BUILD = 'distro_build'  # ... and a distribution built the service, which may have ported the fix back
 NO_PRODUCT, PARTLY_READ = 'no_product', 'partly_read'  # neither says anything about the hosts: the CVE names nothing to look for, or not every reading was looked at
 OUTCOMES = {NOT_PRESENT: 'Not in the inventory', NOT_AFFECTED: 'Not affected', AFFECTED: 'Affected by version', READ_QUEUED: 'Version read queued',
             INSTALLED_CHECK: 'An installed check can decide it', UPSTREAM_CHECK: 'A newer upstream template exists', CHECK_WRITING: 'A check is being written',
@@ -318,6 +319,8 @@ def _class_of(row, reads):
     asked = reads.get(row['host'])
     if row.get('match_id') is None and asked is not None and asked.check_result in ('vulnerable', IN_RANGE):
         return 'affected', None  # a check of the CVE answered on a host that has no match: the flaw, or a version in the affected range
+    if row.get('match_id') is None and asked is not None and asked.check_result == DISTRO_BUILD:
+        return 'open', {'key': 'distro_build', 'text': f"the package build of {row['product']}: a check read a version in the range, and the distribution may have ported the fix back", 'from_outside': False}
     key, text = fact.get('key') or 'version', fact.get('text') or f"the {row['product']} version"
     outside = key in VERSION_FACTS and (row.get('check') or {}).get('by') == 'cvengine'
     if outside and (asked is None or asked.done_at is None):
@@ -466,7 +469,7 @@ def evaluate(cve, project_id, now=None, named=None, reads=None, findings=None):
     if sorted_['read']:
         n = len(sorted_['read'])
         return end(READ_QUEUED, f"{said} Missing: {out['fact']['text']}. It can be read from outside, and the read of {_n(n, 'host')} is queued.")
-    untested = [r for r in unknown if r.get('tested') not in ('no_match', 'presence')]
+    untested = [r for r in unknown if r.get('tested') not in ('no_match', 'presence', DISTRO_BUILD)]
     answered = sum(r.get('tested') == 'presence' for r in unknown)
     lead = f"{said} Missing: {out['fact']['text']}."
     if shows and untested:
@@ -491,7 +494,7 @@ def _answers_of(copy, project_id, reads):
     """``{host: what it answered}`` of the check made from an upstream file, since it may run. What another check said before is no answer of this one."""
     from cveFeed.models import CVEMatch
     from cveFeed.templategen import PRESENCE_RESULT, VERSION_ONLY_RESULT
-    said, since = ('no_match', 'vulnerable', PRESENCE_RESULT, VERSION_ONLY_RESULT, IN_RANGE), copy.validated_at
+    said, since = ('no_match', 'vulnerable', PRESENCE_RESULT, VERSION_ONLY_RESULT, IN_RANGE, DISTRO_BUILD), copy.validated_at
     out = {host.lower(): r.check_result for host, r in reads.items() if r.check_result in said and r.check_at and r.check_at >= since}
     out.update((name.lower(), result) for name, result in CVEMatch.objects.filter(
         cve_entry=copy.cve_entry_id, subdomain__target_domain__project_id=project_id, template_id=copy.template_id, template_tested_at__gte=since, template_result__in=said)
@@ -615,7 +618,7 @@ def checked(cve, project_id, results, now=None):
     from cveFeed.models import CVEDecisionRead
     now = now or timezone.now()
     for outcome in results:
-        said = ('error' if outcome.get('error') else IN_RANGE if templategen.is_version_hit(outcome) and outcome.get('version_compared')
+        said = ('error' if outcome.get('error') else DISTRO_BUILD if templategen.is_version_hit(outcome) and outcome.get('version_compared') and outcome.get('version_distro') else IN_RANGE if templategen.is_version_hit(outcome) and outcome.get('version_compared')
                 else templategen.PRESENCE_RESULT if templategen.is_version_hit(outcome) or templategen.is_presence_hit(outcome)
                 else 'vulnerable' if outcome.get('vulnerable') else 'no_match')
         CVEDecisionRead.objects.filter(decision__cve_entry=cve, decision__project_id=project_id, host=outcome['host']).update(check_result=said, check_at=now)

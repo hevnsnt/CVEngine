@@ -105,6 +105,45 @@ class InstalledTests(InstalledBase):
                 self.assertEqual(cve_decision._class_of(host, {'a.example.com': read})[0], 'open')
 
 
+HAPROXY = '<h1>HAProxy version %s, released 2024/07/11</h1> Statistics Report for HAProxy'
+
+
+class DistributionTests(InstalledBase):
+    """A distribution ports fixes back without a new version, so a version in the range on its build says nothing."""
+
+    def test_the_answer_of_the_check_names_the_build(self):
+        for version, headers, known in (('3.0.3-1ubuntu1.2', 'Content-Type: text/html', False), ('3.0.3-1~bpo12+1', 'Content-Type: text/html', False),
+                                        ('3.0.3', 'Server: Apache/2.4.62 (Debian)\r\nContent-Type: text/html', False), ('3.0.3', 'Content-Type: text/html', True)):
+            with self.subTest(version=version, headers=headers):
+                cve, match = self.start('CVE-2024-45506', 'HAProxy', '3.0.4')
+                outcome, text = hit_of('CVE-2024-45506', HAPROXY % version, headers=headers, extracted=['3.0.3']), text_of('CVE-2024-45506')
+                templategen._read_outcome(text, outcome, templategen.installed_evidence(text), 'untested')  # no file of the installed release
+                templategen.record_outcomes(cve, [outcome], project=self.project.pk, template_id='cve-2024-45506')
+                match.refresh_from_db()
+                row, found = cve_decision.evaluate(cve, self.project.pk), self.decide(match, ('', ''))
+                self.assertEqual((match.template_result, row['affected'], row['unknown']), ('version_only', int(known), int(not known)))
+                if not known:
+                    self.assertEqual((found['fact']['key'], row['fact']['key']), ('distro_build', 'distro_build'))
+                match.subdomain.ip_addresses.all().delete()
+                match.subdomain.delete()
+                cve.delete()
+
+    def test_a_host_without_a_match_is_open_too(self):
+        outcome = hit_of('CVE-2024-45506', HAPROXY % '3.0.3-1ubuntu1.2', extracted=['3.0.3'])
+        text = text_of('CVE-2024-45506')
+        templategen._read_outcome(text, outcome, templategen.installed_evidence(text), 'installed')
+        row = CVEDecision.objects.create(cve_entry=self.cve, project=self.project, arrived_at=timezone.now())
+        read = CVEDecisionRead.objects.create(decision=row, host='a.example.com', subdomain_id=1, done_at=timezone.now())
+        cve_decision.checked(self.cve, self.project.pk, [outcome])
+        read.refresh_from_db()
+        host = {'state': proof.NEEDS_FACT, 'host': 'a.example.com', 'match_id': None, 'product': 'HAProxy', 'in_range': None, 'fact': {'key': 'version', 'text': 'x'}}
+        kind, fact = cve_decision._class_of(host, {'a.example.com': read})
+        self.assertEqual((kind, fact['key']), ('open', 'distro_build'))
+
+    def test_a_word_of_the_page_is_no_build(self):
+        self.assertEqual(templategen.answer_distro(hit_of('CVE-2024-45506', HAPROXY % '3.0.3' + ' Install it on Ubuntu 24.04 or Debian')), '')
+
+
 class CopyTests(Hosts):
     """A copy of an upstream file and the installed template of the same file say the same."""
 
