@@ -2,32 +2,36 @@
  "about": "Installed templates that sign in on a host (cveFeed.held_templates): with the name or the password of a real or built-in account, or by handing a made-up name and password to a sign-in. Read from the text of each template by the build (an AI model), not by a person. Held until the owner of the server sets CVENGINE_TEMPLATE_LOGINS=1.",
  "nuclei_templates": "v10.5.4",
  "templates": {
+  "http/cves/2026/CVE-2026-157914.yaml": {
+   "sha256": "da05fdf36b0855a86d3296294ff1cac7d5f80ff786cb946f80d7129d3644d339",
+   "why": "it calls an administration interface with a password value of its own"
+  },
   "code/cves/2023/CVE-2023-49105.yaml": {
-   "sha256": "55eef2d6b5e0bd7c269f3a76890322aaceff83f14452924363355cc4e5e35f8e",
+   "sha256": "69090c6c9aeaba07f5a91321c17c58d4ac253aefc4afd8527ff7a869df0e39e2",
    "why": "it signs in as the account admin with a signature made from an empty key"
   },
   "http/cves/2017/CVE-2017-9833.yaml": {
-   "sha256": "c9b589af34b7de2f278e46b93cdedd141508dca930ce3c80f5d24065f2bc6819",
+   "sha256": "6e76a5f83e25912c831bb33a5ac5223e3e35f608a11abb74eab25f3a9cab9035",
    "why": "it names the camera's admin account and its default password in the address"
   },
   "http/cves/2019/CVE-2019-10758.yaml": {
-   "sha256": "af76e9ca627f6fae69d1bb587d8d709744ad37c855957161dd9858e4fe806394",
+   "sha256": "3c83333027cf6df35c849a2ca31e69d0f638e772d1a07a64a0dfed7738371be3",
    "why": "it signs in with the default password of the product (admin)"
   },
   "http/cves/2019/CVE-2019-16057.yaml": {
-   "sha256": "a3a4959cb2713e8c9699c5bfaffb744c0343ea13ccaee51e9342461ddaf535ca",
+   "sha256": "a6b0977017b506210fb991cb686e14e45eb50dc9f675b190aea968c366d1bcb2",
    "why": "it hands a wrong password for the account admin to the sign-in"
   },
   "http/cves/2019/CVE-2019-5591.yaml": {
-   "sha256": "fd1687bf9705e84ba90a1a6ec41e1aa34f0c8edd71faa8f9c1ca89d6a1ef9f63",
+   "sha256": "d16fce08b4a3bc36e64af0fdcaab6d1b520cc405877095f3fdbffb1d77c547b7",
    "why": "it hands a made-up name to the sign-in"
   },
   "http/cves/2020/CVE-2020-29390.yaml": {
-   "sha256": "b6fd5affec9fef4a406d7ef060b01da47639afac681e39ac0edb88d34a46d5cc",
+   "sha256": "1706ba72fe9ae2f4d3a0b12d2099440055afdbf7d01fffdcc94f69491341fcd4",
    "why": "it hands a made-up name to the sign-in"
   },
   "http/cves/2020/CVE-2020-35338.yaml": {
-   "sha256": "eb721ec3a9b14f95ce18effdea52033a35a5dbd981dd26833f5befe9492d8002",
+   "sha256": "828bea0b59dc22345b470fb71a6a57a67ad1c59674f41272439552eaad77c8cd",
    "why": "it signs in with the password the vendor ships"
   },
   "http/cves/2020/CVE-2020-8515.yaml": {
@@ -35,31 +39,31 @@
    "why": "it hands a made-up name and password to the sign-in"
   },
   "http/cves/2020/CVE-2020-8644.yaml": {
-   "sha256": "f6e8708751c94fae9eab53f43291b6d2d4075ccb82c0174d79d979b77202c944",
+   "sha256": "8f7e55950ef255557d946e3e60dd170c8645614390213ca4bb66767bce274f49",
    "why": "it hands a made-up name to the sign-in"
   },
   "http/cves/2020/CVE-2020-8656.yaml": {
-   "sha256": "764ba91f2f63ce7f6e4b9614d6e5fb85998dcfe82ee34688cc73a9e0312e22e4",
+   "sha256": "6ee41bf84f92ebaf5f00f10d815f7c4e1d1f801e2b412f863c5343d6ef7ac109",
    "why": "it signs in as admin with a password of its own through the flaw"
   },
   "http/cves/2021/CVE-2021-35336.yaml": {
-   "sha256": "4e6e2fd359dad933f01ec7f23b1351d54e3e39616fe65d033435948b0e9e481a",
+   "sha256": "545bc0015564d6f9dab4bf88181dfaf3b34688892c0f90e6cf59ab9869992ee3",
    "why": "it signs in with the password the vendor ships (admin)"
   },
   "http/cves/2021/CVE-2021-42258.yaml": {
-   "sha256": "4f0ba9dc89210a0f94c3ecb29c7234c4e528aa8a12f7a01e0154c0b00a38d92c",
+   "sha256": "d6ac6772edddf2ce242384deaf75f1dab45945836cb2df1baa2b14b2312acaa2",
    "why": "it hands a made-up name and password to the sign-in"
   },
   "http/cves/2022/CVE-2022-1388.yaml": {
-   "sha256": "b5660280da8efd569b1740ceae3669c3276bcceaf424e258637133797dc3a681",
+   "sha256": "ef775932453b11ae36175bf07848da1695be89da1d87ad763fda840392e2e48c",
    "why": "it signs in as admin with no password, which a fixed device counts as a failed sign-in"
   },
   "http/cves/2022/CVE-2022-3236.yaml": {
-   "sha256": "fdc46f5b1c8898fcbbaf2df482120f9e2a1a96b2dcbc44e745d312f4521bc392",
+   "sha256": "a94a45e370518c7059b01f80a5cda51fcdaa81920cb38769928bfffd6d7b469b",
    "why": "it hands a wrong password for the account admin to two sign-in pages"
   },
   "http/cves/2022/CVE-2022-41678.yaml": {
-   "sha256": "7ea1c0b9bb44aa85e3cf797af35a71e59d5948594d77b3c91cdac42661a704ff",
+   "sha256": "c5c2612c13a8db53350497de9d5f46c7e6db28b7c0814d4ebb039d3fcc86494e",
    "why": "it signs in with the default password of the product (admin)"
   },
   "http/cves/2022/CVE-2022-44877.yaml": {
@@ -67,31 +71,31 @@
    "why": "it hands a common password for the account root to the sign-in"
   },
   "http/cves/2023/CVE-2023-23063.yaml": {
-   "sha256": "7bdb28142347e88907cad3f1da09013d22e0ccd42adbc01083539fca2f63af6a",
+   "sha256": "72d73601e4b307f4fc8a0023b120479be145c4604b7a4f06727cc34cc02704db",
    "why": "it names the camera's root account and a built-in password in the address"
   },
   "http/cves/2023/CVE-2023-25717.yaml": {
-   "sha256": "795008386388f248a96dfa4843e01cbe7d48b0385643399a5b14c8d415670e2a",
+   "sha256": "45f0ad621869808190156d9f00ef61ae57f68873255ebe7d4e1e22a1f2833755",
    "why": "it hands a password for the account admin to the sign-in"
   },
   "http/cves/2023/CVE-2023-27524.yaml": {
-   "sha256": "8b4fea1cd388e2e5992fc9db97561cb96fc5fa44f04af7fa191f272f5282b18e",
+   "sha256": "b51cc64ba986c5607a8bd20ed9fc16e1a0fe318bce9496a7109660a8b5743730",
    "why": "it is signed in with a session cookie made from the default keys of the product"
   },
   "http/cves/2023/CVE-2023-27584.yaml": {
-   "sha256": "2a6434706fd7d0dba20e77c4d7de1bb1c6bd6c510bd8b229d0fe79042f0569f1",
+   "sha256": "627b21dbbb7086f85ef59d806a0de0ab8c596de0bbbeb6afa2b605308606bf38",
    "why": "it is signed in with a token made from the default key of the product"
   },
   "http/cves/2024/CVE-2024-20439.yaml": {
-   "sha256": "938db8700d7fc2d10a411adb169d48b14cd9c52c0ae56cae8247e267daae8a8b",
+   "sha256": "7a888f6f02b7fe5b980db32876cc4d9b3c838ead4cdb2602c780528132f1790d",
    "why": "it signs in with a password built into the product"
   },
   "http/cves/2024/CVE-2024-28987.yaml": {
-   "sha256": "bce0f7ad9b22f1f943e3a5fb88a0471d5b15f1972682760d3d49957a08594d9b",
+   "sha256": "9d0967a4806a8ac7dd052caef4f026e5902a739d397f2cc6d519d5c3c4e278ed",
    "why": "it signs in with a password built into the product (helpdeskIntegrationUser)"
   },
   "http/cves/2024/CVE-2024-3272.yaml": {
-   "sha256": "707582c34d4d3ad5dac9ea7a8cfc3e5af080a5d23728a67ddba1faa9e2cc5e50",
+   "sha256": "b7c608d14b50971efd93e412a9ad32489f09d2daaf6566cd67ac5dd71aed3f6b",
    "why": "it signs in with an account built into the device (messagebus)"
   },
   "http/cves/2024/CVE-2024-3273.yaml": {
@@ -99,11 +103,11 @@
    "why": "it signs in with an account built into the device (mydlinkBRionyg)"
   },
   "http/cves/2025/CVE-2025-32814.yaml": {
-   "sha256": "6a9ceb3db2da4773c1d9b4bd022b0d86f5bea521476b58a9407721f3cef2b219",
+   "sha256": "b63ef5fc111b3fe569d27977c4d8d220ec24e597b39e316b74cecc8795fca0be",
    "why": "it hands a made-up name and password to the sign-in"
   },
   "http/cves/2025/CVE-2025-32815.yaml": {
-   "sha256": "3dcf3892d58bf1288c99640f1e33065aed9a2a20e9bb06c0750889ca61964611",
+   "sha256": "7bdebcb30a3b372f68e7b99525d38a6072f546ba4916b258ea1ec3307739c991",
    "why": "it signs in with a password built into the product"
   },
   "http/cves/2025/CVE-2025-61882.yaml": {
@@ -115,11 +119,11 @@
    "why": "it signs in with a made-up account name and no password"
   },
   "http/cves/2026/CVE-2026-26190.yaml": {
-   "sha256": "01907ebe8d0c14109d6f77a8edf1a9871c8bbebd75ab5e49e50959419aee8c0a",
+   "sha256": "28001ffe1bdaf750e517b80dcc7cb1d55e9fb39596ed72e44666eb619ad6963a",
    "why": "it is let in with the default token of the product, and has the server work out a product of two numbers"
   },
   "http/cves/2026/CVE-2026-73969.yaml": {
-   "sha256": "eab52f5d571175784ed30639889e1185349e06a05736656d38fd834c305dfc38",
+   "sha256": "9085e2dcb6ac394469163e3b3988424e66f0086385e8b08da75ae97c62ea1d54",
    "why": "it is signed in with a token made from the default key of the product"
   },
   "http/cves/2026/CVE-2026-8037.yaml": {
@@ -127,11 +131,11 @@
    "why": "it hands a made-up name and password to the sign-in"
   },
   "http/cves/2026/CVE-2026-9082.yaml": {
-   "sha256": "a19048999f45d6c4a57884d66e2999c510238ba288646ec887ad4462079f6015",
+   "sha256": "8eb88d9fa3e3d20d39b06d2bbeb4de5165d09543cf060e08a9c07dd8ee2ec77a",
    "why": "it hands a made-up name and password to the sign-in"
   },
   "http/cves/2026/CVE-2026-9103.yaml": {
-   "sha256": "9f3dc812b771d38182d54415a7cf446c195ee76bec433cb6b50b4a5778312a99",
+   "sha256": "ad1e758d89dc726d5bd9c28b213acefb61147e178e37dc45835bc60677630418",
    "why": "it asks for a signed-in session, which an affected server gives to anyone"
   },
   "http/default-logins/mantisbt/mantisbt-anonymous-login.yaml": {

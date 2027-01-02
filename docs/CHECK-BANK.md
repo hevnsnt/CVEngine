@@ -458,6 +458,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2023-48788 | It registers a made-up client with the server. Not certain, so it is held. |
 | CVE-2023-5203 | It opens a page with a database wait in its address, which the visit counter of the site may store. Not certain, so it is held. |
 | CVE-2023-52163 | It calls the command that sets the time server, which may store what it was sent. Not certain, so it is held. |
+| CVE-2023-54419 | It has the host run a command. |
 | CVE-2023-5991 | It calls the download that deletes the file it has sent, with the list of accounts of the server as that file. |
 | CVE-2023-6019 | It has a profile of a running process made, which may stay as a file. Not certain, so it is held. |
 | CVE-2023-6549 | It sends a very long host name to overrun a buffer, which can restart the appliance. Not certain, so it is held. |
@@ -553,6 +554,7 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2026-0770 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2026-100397 | It has the server issue a token and signs in with it. Not certain, so it is held. |
 | CVE-2026-100519 | It has the site make a document, which may stay as a file. Not certain, so it is held. |
+| CVE-2026-104798 | It has the host call a function that the request names. |
 | CVE-2026-105134 | It creates a receiver account and uploads a web shell. |
 | CVE-2026-109618 | It sends a request made to crash an affected server. Not certain, so it is held. |
 | CVE-2026-110447 | It asks for the state of the document server, which can start that server when it is not running. Not certain, so it is held. |
@@ -562,12 +564,16 @@ were judged, except the one for CVE-2019-2725, which the Sentinel refuses to run
 | CVE-2026-116207 | It has the database wait once for every record, which can hold it up for long. Not certain, so it is held. |
 | CVE-2026-116606 | It sets a new password for the administrator. |
 | CVE-2026-120597 | It calls the page that takes the result of a payment. Not certain, so it is held. |
+| CVE-2026-123349 | It calls an address that starts a workflow when one exists there. Not certain, so it is held. |
 | CVE-2026-123903 | It signs in to the directory of the server as an administrator without a password, which can open a session. Not certain, so it is held. |
 | CVE-2026-126752 | It creates and starts a job on the server. |
 | CVE-2026-1277 | It marks two notices of a plugin as read on the site. |
 | CVE-2026-129243 | It creates a stored query and drops it again. |
 | CVE-2026-13001 | It has the site fetch a file and store it in the cache folder. |
+| CVE-2026-132165 | It asks the product installer to continue with chosen settings. Not certain, so it is held. |
 | CVE-2026-133968 | It writes a text file onto the server. |
+| CVE-2026-147791 | It has the host evaluate an expression sent in the address. |
+| CVE-2026-157914 | It sends a password value to an administration interface. Not certain, so it is held. |
 | CVE-2026-1603 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2026-18072 | It opens a signed-in session on an affected server. Not certain, so it is held. |
 | CVE-2026-19490 | It picks a branch inside the appliance by the length of a value, and the template says that this can crash and reboot it. Not certain, so it is held. |
