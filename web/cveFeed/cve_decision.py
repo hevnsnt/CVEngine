@@ -60,6 +60,7 @@ RECHECK = {READ_QUEUED: timedelta(hours=1), CHECK_WRITING: timedelta(hours=1), I
            WAITS: timedelta(days=1), HOST_ONLY: timedelta(days=1), AFFECTED: timedelta(days=1), NOT_AFFECTED: timedelta(days=1), NOT_PRESENT: timedelta(days=1),
            NO_PRODUCT: timedelta(days=1), PARTLY_READ: timedelta(days=1)}
 SCANS_BACK = timedelta(hours=6)       # a scan that ended this recently and was not looked at yet (no worker was there) is looked at now
+RUNNING = (-1, 1)                     # the states of a scan that has not ended
 RECHECK_FOR = timedelta(days=30)      # ... and for this long after its arrival (a known exploited CVE, and one whose check is on its way: always)
 STANDS_FOR = timedelta(days=3)        # a decision nobody worked out again for this long says nothing about the hosts of today (``agentapi.ai_checks.cve_projects``)
 VERSION_FACTS = ('version', 'java_version', 'runtime_version', 'exact_build', 'bundled_version')
@@ -147,10 +148,11 @@ def touch(cve_pks, now=None):
     return CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks)).update(recheck_at=now or timezone.now())
 
 
-def shown(names_by_domain, index, by_id, now=None):
+def shown(names_by_domain, index, by_id, now=None, hidden=None):
     """Hosts show these products now: ``{target domain id: product names}``, from the walk that matched them. A decision that found no host for its CVE is due at
-    once when one of the names is a product the CVE names, also one the clock does not look at any more. ``due`` takes the known exploited ones first.
-    Three statements, whatever the number of hosts and decisions: the names pick the CVEs out of the matching's own index. Returns how many are due."""
+    once when one of the names is a product the CVE names, also one the clock does not look at any more. ``hidden``: the same for the names a host shows without
+    a version: such a host has no match, and it reopens "not affected" too. ``due`` takes the known exploited ones first. Three statements, whatever the number
+    of hosts and decisions: the names pick the CVEs out of the matching's own index. Returns how many are due."""
     from cveFeed.correlation import _MIN_TOKEN, _match_candidates, _norm, build_product_index, named_ids
     from cveFeed.models import CVEDecision
     from targetApp.models import Domain
@@ -162,19 +164,22 @@ def shown(names_by_domain, index, by_id, now=None):
             may[name] = found
     if not may:
         return 0
-    by_project = {}
+    by_project, hiding = {}, {}
     for domain, project in Domain.objects.filter(pk__in=list(names_by_domain), project__isnull=False).values_list('id', 'project_id'):
         by_project.setdefault(project, set()).update(may.keys() & names_by_domain[domain])
-    rows = list(CVEDecision.objects.filter(project_id__in=[p for p, names in by_project.items() if names], outcome__in=(NOT_PRESENT, NO_PRODUCT),
-                                           cve_entry_id__in=list(set().union(*may.values()))).values_list('id', 'project_id', 'cve_entry_id'))
+        hiding.setdefault(project, set()).update(may.keys() & (hidden or {}).get(domain, set()))
+    none_found = Q(project_id__in=[p for p, names in by_project.items() if names], outcome__in=(NOT_PRESENT, NO_PRODUCT))
+    ruled_out = Q(project_id__in=[p for p, names in hiding.items() if names], outcome=NOT_AFFECTED)
+    rows = list(CVEDecision.objects.filter(none_found | ruled_out, cve_entry_id__in=list(set().union(*may.values()))).values_list(
+        'id', 'project_id', 'cve_entry_id', 'outcome'))
     # the question the decision itself will ask (``proof.named_by``), for the few CVEs that are left: a name alone can be another vendor's product
-    cves = {pk: by_id[pk] for pk in {cve for _id, _project, cve in rows} if pk in by_id}
+    cves = {pk: by_id[pk] for pk in {cve for _id, _project, cve, _outcome in rows} if pk in by_id}
     small, runs = build_product_index(cves.values()), {}
     for name, ids in may.items():
         if not ids.isdisjoint(cves):
             for cve, _product, _in_range in _match_candidates(name, None, _norm(name), small, cves):
                 runs.setdefault(cve.id, set()).add(name)
-    found = [pk for pk, project, cve in rows if not runs.get(cve, set()).isdisjoint(by_project[project])]
+    found = [pk for pk, project, cve, outcome in rows if not runs.get(cve, set()).isdisjoint((hiding if outcome == NOT_AFFECTED else by_project)[project])]
     return CVEDecision.objects.filter(pk__in=found).update(recheck_at=now or timezone.now()) if found else 0
 
 
@@ -189,18 +194,44 @@ def scans_done(now=None):
     now = now or timezone.now()
     ended = {pk: domain for pk, domain in ScanHistory.objects.filter(scan_status=2, stop_scan_date__gt=now - SCANS_BACK).values_list('id', 'domain_id')
              if cache.add(f'cvengine:decision-scan:{pk}', 1, timeout=int(2 * SCANS_BACK.total_seconds()))}
-    if not ended or not CVEDecision.objects.filter(outcome__in=(NOT_PRESENT, NO_PRODUCT)).exists():
+    if not ended or not CVEDecision.objects.filter(outcome__in=(NOT_PRESENT, NO_PRODUCT, NOT_AFFECTED)).exists():
         return 0
-    hosts, names = Subdomain.objects.filter(scan_history_id__in=list(ended)).order_by(), {}
+    hosts, names, hidden = Subdomain.objects.filter(scan_history_id__in=list(ended)).order_by(), {}, {}
+
+    def note(scan, name, version):
+        names.setdefault(ended[scan], set()).add(name)
+        if not version:
+            hidden.setdefault(ended[scan], set()).add(name)
     for scan, tech in hosts.filter(technologies__isnull=False).values_list('scan_history_id', 'technologies__name').distinct():
-        names.setdefault(ended[scan], set()).add(read_technology(tech)[0])
+        note(scan, *read_technology(tech)[:2])
     ports = hosts.filter(ip_addresses__ports__state='open').exclude(ip_addresses__ports__product='')
-    for scan, product in ports.values_list('scan_history_id', 'ip_addresses__ports__product').distinct():
-        names.setdefault(ended[scan], set()).add(split_port_product(product)[0])
+    for scan, product, version in ports.values_list('scan_history_id', 'ip_addresses__ports__product', 'ip_addresses__ports__version').distinct():
+        note(scan, *split_port_product(product, version or '')[:2])
     if not names:
         return 0
     by_id, index = cve_pool()
-    return shown(names, index, by_id, now)
+    return shown(names, index, by_id, now, hidden)
+
+
+def matches_changed(now=None):
+    """A match of these CVEs was stored, changed, tested or worked by a person since the decision was worked out, or the scan that made it ended since: due at
+    once, whatever the decision says and however old it is. So is one whose match the scan of the host no longer found. Asked of what is stored, so it holds for
+    everything that writes a match. A copy that a scan only carried over is no change, and a scan that still runs is not the inventory yet. Two statements,
+    whatever the number of matches and decisions. Returns how many are due."""
+    from django.db.models import Exists, OuterRef
+
+    from cveFeed.models import CVEDecision, CVEMatch
+    from startScan.models import Subdomain
+    now, at = now or timezone.now(), OuterRef('checked_at')
+    mine = CVEMatch.objects.filter(cve_entry=OuterRef('cve_entry'), subdomain__target_domain__project=OuterRef('project')).order_by()
+    carried = Q(diff_state='unchanged', updated_at__lt=F('created_at') + timedelta(seconds=1))
+    running = Q(subdomain__scan_history__isnull=False, subdomain__scan_history__scan_status__in=RUNNING)
+    moved = mine.exclude(running).filter(Q(remediation_updated_at__gt=at) | Q(template_tested_at__gt=at) | (
+        ~carried & (Q(updated_at__gt=at) | Q(subdomain__scan_history__stop_scan_date__gt=at))))
+    ended = Subdomain.objects.filter(pk=OuterRef('resolved_in_host'), scan_history__stop_scan_date__gt=OuterRef(OuterRef('checked_at'))).exclude(
+        scan_history__scan_status__in=RUNNING)
+    gone = mine.filter(Exists(ended), resolved_in_host__isnull=False)
+    return sum(CVEDecision.objects.filter(Q(recheck_at__isnull=True) | Q(recheck_at__gt=now)).filter(Exists(rows)).update(recheck_at=now) for rows in (moved, gone))
 
 
 def reported(now=None):
@@ -845,7 +876,7 @@ def run(now=None, seconds=SECONDS, limit=BATCH):
     """The five-minute task. Runs during a pause too: deciding reads the database, and the reads it asks for wait for the pause to end."""
     from cveFeed.models import CVEDecision
     now = now or timezone.now()
-    out = {'opened': find_missed(now), 'shown': scans_done(now), 'reported': reported(now), 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    out = {'opened': find_missed(now), 'shown': scans_done(now), 'matched': matches_changed(now), 'reported': reported(now), 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
     clock = time.monotonic
     started, seen = clock(), set()
     while clock() - started < seconds:

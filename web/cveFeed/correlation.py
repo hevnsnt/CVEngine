@@ -2977,6 +2977,7 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
         load_ai_aliases()  # a caller that is not a pass (correlate_subdomains loads them once per pass)
     unversioned = {'pending': [], 'versioned': set(), 'decided': set(), 'undecided': set()}  # a vendor-built product seen without a version (``_unversioned_rows``)
     shown = subdomain._shown = set()  # the products the host shows, whatever their version (``cve_decision.shown``)
+    hides = subdomain._hides = set()  # ... and the ones it shows without a version
 
     # Technology fingerprints (httpx tech-detect). A version of a one-core product the evidence disproves (jQuery's number read as
     # WordPress's) is kept on the host as evidence and not matched.
@@ -3006,6 +3007,8 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
         if len(token) < _MIN_TOKEN:
             continue
         shown.add(name)
+        if not version:
+            hides.add(name)
         library, cap = {}, None
         if libraries is not None and version:
             skip, library, cap = libraries.judge(name, version)
@@ -3045,6 +3048,8 @@ def collect_subdomain_matches(subdomain, product_index, cve_by_id, min_confidenc
             if len(token) < _MIN_TOKEN:
                 continue
             shown.add(name)
+            if not version:
+                hides.add(name)
             info = port_distro(port)
             if host and info.get("distro") in distro_lib.RHEL_FAMILY and not info.get("release") and host.get("release"):
                 info["release"] = host["release"]  # the release another service or the host's OS states
@@ -3128,7 +3133,7 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     retriage = scan_history is None if retriage is None else retriage
     hosts = matches = 0
     rows, ids, undecided = [], set(), set()
-    shown = {}  # {target domain id: the products its hosts show}
+    shown, hides = {}, {}  # {target domain id: the products its hosts show}, and the ones a host shows without a version
     pool = set(cve_by_id)
     fix_lookup = fix_lookup or DbFixLookup()
     from itertools import islice
@@ -3152,13 +3157,14 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
             undecided |= getattr(sub, '_undecided', None) or set()
             if scan_history is None and sub.target_domain_id:  # the rows of a scan that runs are not the inventory yet: ``cve_decision.scans_done`` looks when it ends
                 shown.setdefault(sub.target_domain_id, set()).update(sub._shown)
+                hides.setdefault(sub.target_domain_id, set()).update(sub._hides)
             if hosts % batch == 0:
                 matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
                 rows, ids, undecided = [], set(), set()
     matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
     if shown:
         from cveFeed import cve_decision
-        cve_decision.shown(shown, product_index, cve_by_id)
+        cve_decision.shown(shown, product_index, cve_by_id, hidden=hides)
     return hosts, matches
 
 
