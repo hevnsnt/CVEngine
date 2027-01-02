@@ -50,8 +50,15 @@ class TurnsTests(DispatchBase):
         tries = self.day(1, size, 290, spread=0, hours=23)
         self.assertEqual(len(tries), size)
 
-    def test_a_host_that_waited_again_keeps_its_place_in_the_queue(self):
-        row = DeferredRetest.objects.create(project=self.project, domain=self.domain, scan=self.scan, host='a.example.test', signature=scanner_wait.SIGNATURE, attempts=1)
-        _finish_retest({'status': 2, 'error': '', 'scanner_waited': ['nmap'], 'scan_id': None}, self.domain.pk, [], [row.pk], [row.pk])
+    def test_a_host_that_waited_has_spent_no_attempt(self):
+        """Else a changed host whose first re-test never ran is taken for a second try, which forces none of its checks, and a real failure later has one try fewer."""
+        from cveFeed.discovery import NOT_RUN
+        row = DeferredRetest.objects.create(project=self.project, domain=self.domain, scan=self.scan, host='a.example.test', signature='changed', status='running', attempts=1)
+        _finish_retest({'status': NOT_RUN, 'error': '', 'scan_id': None}, self.domain.pk, [], [row.pk], [row.pk])
         row.refresh_from_db()
-        self.assertEqual((row.status, row.attempts), ('pending', 1))
+        self.assertEqual((row.status, row.attempts), ('pending', retest.HAD_A_TURN))
+        DeferredRetest.objects.filter(pk=row.pk).update(next_attempt_at=timezone.now())
+        with mock.patch('cveFeed.tasks.retest_hosts.delay'):
+            retest.sweep()
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.attempts), ('queued', 1))

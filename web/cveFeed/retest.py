@@ -64,6 +64,7 @@ def scanner_wait_max_age():
 
 MAX_WAIT_STEP = timedelta(hours=4)
 
+HAD_A_TURN = -1  # DeferredRetest.attempts of a host whose run found no scanner: no attempt is spent, and the hosts that had no turn yet go first
 READ_AGAIN = 'read-again'  # DeferredRetest.signature of a host that changed inside the 24 hours of its last read: read when they are over (``queue_read_again``)
 READ_AGAIN_MARGIN = timedelta(minutes=10)
 WITHOUT_CHANGE = ('scanner-wait', READ_AGAIN)  # signatures of hosts that did not change: their run does only what is still due (``scanner_wait.SIGNATURE``)
@@ -191,7 +192,7 @@ def dispatch_deferred_retests(limit=None):
     """Send one bounded batch: the least recently served project's due re-tests of one scan. A re-test pending longer than ``age_first()`` goes first,
     oldest first; otherwise the hottest hosts go first. Broker rejection leaves rows pending."""
     from django.db.models import OuterRef, Subquery, Value
-    from django.db.models.functions import Coalesce
+    from django.db.models.functions import Coalesce, Greatest
 
     from cveFeed.models import DeferredRetest, HostState
     from cveFeed.tasks import retest_hosts
@@ -216,7 +217,7 @@ def dispatch_deferred_retests(limit=None):
                                  .values('score')[:1]), Value(0))
         # a row that waited past age_first() goes first: heat alone let every newer, hotter row overtake a cold one for ever. Of those the ones never tried, then
         # the one whose turn came first. By age, the oldest hosts whose scanner was missing each time were tried all day long and the rest never
-        tried = models.Case(models.When(attempts__gt=0, then=1), default=0, output_field=models.IntegerField())
+        tried = models.Case(models.When(attempts=0, then=0), default=1, output_field=models.IntegerField())
         chosen = list(due.select_for_update(skip_locked=True).filter(project_id=project, created_at__lt=now - age_first())
                       .annotate(tried=tried).order_by('tried', 'next_attempt_at', 'id')[:1])
         if not chosen:
@@ -230,7 +231,7 @@ def dispatch_deferred_retests(limit=None):
                      .annotate(heat=heat, tried=tried).order_by('tried', '-heat', 'created_at', 'id')[:min(limit or max_hosts(), max_hosts())])
         ids, names = [r.id for r in batch], [r.host for r in batch]
         # Commit this claim before publishing: a fast worker must be able to see it.
-        DeferredRetest.objects.filter(pk__in=ids).update(status='dispatching', attempts=models.F('attempts') + 1,
+        DeferredRetest.objects.filter(pk__in=ids).update(status='dispatching', attempts=Greatest('attempts', 0) + 1,
                                                         updated_at=now)
     ledger.record(RETEST_SERVICE, names, first.project_id, first.scan_id, 'queued')
     try:

@@ -217,7 +217,7 @@ class RequeueTests(Env, SecretBase):
         delay.assert_called_once()
 
     def test_a_re_test_that_waited_again_stays_pending(self):
-        from cveFeed import tasks
+        from cveFeed import retest, tasks
         row = DeferredRetest.objects.create(project_id=self.scan.domain.project_id, domain=self.scan.domain, scan=self.scan, host='www.a.example',
                                             signature=scanner_wait.SIGNATURE, status='queued', attempts=1)
         from cveFeed.discovery import SUCCESS
@@ -225,7 +225,7 @@ class RequeueTests(Env, SecretBase):
         with mock.patch('cveFeed.discovery.run_host_pipeline', return_value=outcome), mock.patch('cveFeed.bounty_gate.Gate.project_blocked', return_value=False):
             tasks.retest_hosts.run(self.scan.domain_id, ['www.a.example'], self.scan.id, [row.pk])
         row.refresh_from_db()
-        self.assertEqual((row.status, row.attempts), ('pending', 0))
+        self.assertEqual((row.status, row.attempts), ('pending', retest.HAD_A_TURN))  # no attempt is spent: the next one counts as the first
         self.assertGreater(row.next_attempt_at, timezone.now())
 
 
