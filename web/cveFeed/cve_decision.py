@@ -60,6 +60,7 @@ RECHECK = {READ_QUEUED: timedelta(hours=1), CHECK_WRITING: timedelta(hours=1), I
            WAITS: timedelta(days=1), HOST_ONLY: timedelta(days=1), AFFECTED: timedelta(days=1), NOT_AFFECTED: timedelta(days=1), NOT_PRESENT: timedelta(days=1),
            NO_PRODUCT: timedelta(days=1), PARTLY_READ: timedelta(days=1)}
 SCANS_BACK = timedelta(hours=6)       # a scan that ended this recently and was not looked at yet (no worker was there) is looked at now
+OPEN_LISTED = 500                     # decisions one look at the shown products opens for known exploited CVEs that have none; the next run goes on
 RUNNING = (-1, 1)                     # the states of a scan that has not ended
 RECHECK_FOR = timedelta(days=30)      # ... and for this long after its arrival (a known exploited CVE, and one whose check is on its way: always)
 STANDS_FOR = timedelta(days=3)        # a decision nobody worked out again for this long says nothing about the hosts of today (``agentapi.ai_checks.cve_projects``)
@@ -148,11 +149,15 @@ def touch(cve_pks, now=None):
     return CVEDecision.objects.filter(cve_entry_id__in=list(cve_pks)).update(recheck_at=now or timezone.now())
 
 
-def shown(names_by_domain, index, by_id, now=None, hidden=None):
+def shown(names_by_domain, index, by_id, now=None, hidden=None, left=None):
     """Hosts show these products now: ``{target domain id: product names}``, from the walk that matched them. A decision that found no host for its CVE is due at
     once when one of the names is a product the CVE names, also one the clock does not look at any more. ``hidden``: the same for the names a host shows without
-    a version: such a host has no match, and it reopens "not affected" too. ``due`` takes the known exploited ones first. Three statements, whatever the number
-    of hosts and decisions: the names pick the CVEs out of the matching's own index. Returns how many are due."""
+    a version: such a host has no match, and it reopens "not affected" too. ``due`` takes the known exploited ones first.
+
+    A known exploited CVE of such a product that has no decision in the project (it was listed before decisions were recorded, or longer ago than
+    ``find_missed`` looks back) gets one now, at most ``OPEN_LISTED`` a call, the newest first; ``left`` (a list) is given the number that is still without.
+    A CVE of a product nobody runs gets none. Three statements and one insert, whatever the number of hosts, CVEs and decisions: the names pick the CVEs out of
+    the matching's own index. Returns how many are due."""
     from cveFeed.correlation import _MIN_TOKEN, _match_candidates, _norm, build_product_index, named_ids
     from cveFeed.models import CVEDecision
     from targetApp.models import Domain
@@ -170,17 +175,29 @@ def shown(names_by_domain, index, by_id, now=None, hidden=None):
         hiding.setdefault(project, set()).update(may.keys() & (hidden or {}).get(domain, set()))
     none_found = Q(project_id__in=[p for p, names in by_project.items() if names], outcome__in=(NOT_PRESENT, NO_PRODUCT))
     ruled_out = Q(project_id__in=[p for p, names in hiding.items() if names], outcome=NOT_AFFECTED)
-    rows = list(CVEDecision.objects.filter(none_found | ruled_out, cve_entry_id__in=list(set().union(*may.values()))).values_list(
-        'id', 'project_id', 'cve_entry_id', 'outcome'))
+    every = set().union(*may.values())
+    exploited = {pk for pk in every if pk in by_id and by_id[pk].kev}
+    listed_here = Q(project_id__in=[p for p, names in by_project.items() if names], cve_entry_id__in=list(exploited))
+    rows = list(CVEDecision.objects.filter((none_found | ruled_out) & Q(cve_entry_id__in=list(every)) | listed_here).values_list('id', 'project_id', 'cve_entry_id', 'outcome'))
+    have = {(project, cve) for _id, project, cve, _outcome in rows}
+    rows = [r for r in rows if r[3] in (NOT_PRESENT, NO_PRODUCT) or (r[3] == NOT_AFFECTED and hiding[r[1]])]
     # the question the decision itself will ask (``proof.named_by``), for the few CVEs that are left: a name alone can be another vendor's product
-    cves = {pk: by_id[pk] for pk in {cve for _id, _project, cve, _outcome in rows} if pk in by_id}
+    without = {cve for project, names in by_project.items() if names for cve in exploited if (project, cve) not in have}
+    cves = {pk: by_id[pk] for pk in {cve for _id, _project, cve, _outcome in rows} | without if pk in by_id}
     small, runs = build_product_index(cves.values()), {}
     for name, ids in may.items():
         if not ids.isdisjoint(cves):
             for cve, _product, _in_range in _match_candidates(name, None, _norm(name), small, cves):
                 runs.setdefault(cve.id, set()).add(name)
     found = [pk for pk, project, cve, outcome in rows if not runs.get(cve, set()).isdisjoint((hiding if outcome == NOT_AFFECTED else by_project)[project])]
-    return CVEDecision.objects.filter(pk__in=found).update(recheck_at=now or timezone.now()) if found else 0
+    now = now or timezone.now()
+    missing = sorted(((project, cve) for cve in without for project, names in by_project.items() if (project, cve) not in have and not runs.get(cve, set()).isdisjoint(names)),
+                     key=lambda key: (cves[key[1]].published_at is not None, cves[key[1]].published_at, key), reverse=True)
+    if left is not None:
+        left.append(max(0, len(missing) - OPEN_LISTED))
+    made = CVEDecision.objects.bulk_create([CVEDecision(cve_entry_id=cve, project_id=project, trigger=KEV, kev=True, arrived_at=now, recheck_at=now) for project, cve in missing[:OPEN_LISTED]],
+                                           ignore_conflicts=True) if missing else ()
+    return len(made) + (CVEDecision.objects.filter(pk__in=found).update(recheck_at=now) if found else 0)
 
 
 def scans_done(now=None):
@@ -194,7 +211,10 @@ def scans_done(now=None):
     ended = dict(ScanHistory.objects.exclude(scan_status__in=RUNNING).filter(stop_scan_date__gt=now - SCANS_BACK).values_list('id', 'domain_id'))
     looked = cache.get_many([_looked(pk) for pk in ended])
     ended = {pk: domain for pk, domain in ended.items() if _looked(pk) not in looked}
-    due_now = _shown_by(ended, now) if ended else 0
+    left = []
+    due_now = _shown_by(ended, now, left) if ended else 0
+    if any(left):  # known exploited CVEs still wait for their decision: the next run looks at these scans once more
+        return due_now
     cache.set_many({_looked(pk): 1 for pk in ended}, timeout=int(2 * SCANS_BACK.total_seconds()))  # after the work: an error leaves the scan for the next run
     return due_now
 
@@ -203,13 +223,10 @@ def _looked(scan_id):
     return f'cvengine:decision-scan:{scan_id}'
 
 
-def _shown_by(ended, now):
+def _shown_by(ended, now, left):
     """``shown`` for the hosts of these scans, ``{scan id: target domain id}``."""
     from cveFeed.correlation import cve_pool, read_technology, split_port_product
-    from cveFeed.models import CVEDecision
     from startScan.models import Subdomain
-    if not CVEDecision.objects.filter(outcome__in=(NOT_PRESENT, NO_PRODUCT, NOT_AFFECTED)).exists():
-        return 0
     hosts, names, hidden = Subdomain.objects.filter(scan_history_id__in=list(ended)).order_by(), {}, {}
 
     def note(scan, name, version):
@@ -224,7 +241,7 @@ def _shown_by(ended, now):
     if not names:
         return 0
     by_id, index = cve_pool()
-    return shown(names, index, by_id, now, hidden)
+    return shown(names, index, by_id, now, hidden, left)
 
 
 def matches_changed(now=None):

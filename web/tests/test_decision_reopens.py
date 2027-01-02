@@ -227,3 +227,84 @@ class CostTests(ReopenBase):
         few = cost()
         fill(10, 9990)
         self.assertEqual((few, cost()), ((5, 3), (4995, 3)))
+
+
+class AnOlderKnownExploitedCVETests(ReopenBase):
+    """A CVE that was on a known exploited list before decisions were recorded has none. It gets one when a host shows its product, and only then."""
+    TEAMCITY = [{'vendor': 'JetBrains', 'product': 'TeamCity', 'ranges': [{'introduced': '0', 'fixed': '2026.1.2'}]}]
+
+    def setUp(self):
+        super().setUp()
+        self.year = timezone.now() - timedelta(days=400)
+        self.first = self.old_listed(9700, affected=self.TEAMCITY)
+        CVEDecision.objects.create(cve_entry=self.new(9701), project=self.project, arrived_at=self.old, decided_at=self.old, checked_at=timezone.now(), outcome=cd.NOT_AFFECTED)
+        self.run_once()
+        self.assertFalse(CVEDecision.objects.filter(cve_entry=self.first).exists())  # neither the feed nor the sweep hands it over
+
+    def old_listed(self, number, **kw):
+        cve = self.new(number, **{'kev': True, 'published_at': self.year, **kw})
+        CVEEntry.objects.filter(pk=cve.pk).update(created_at=self.year, synced_at=self.year)
+        return cve
+
+    def teamcity(self, name='ci.example.com', address='192.0.2.60', version=''):
+        sub = self.host(name, version, address)
+        sub.ip_addresses.first().ports.update(product='JetBrains TeamCity', cpe='')
+        return sub
+
+    def decisions(self):
+        return sorted(CVEDecision.objects.filter(kev=True).values_list('cve_entry__cve_id', 'project__slug'))
+
+    def test_a_host_that_shows_the_product_opens_it_in_its_project_only(self):
+        others = [self.old_listed(9702, affected=[{'vendor': 'acme', 'product': 'Widget Server', 'ranges': []}]), self.new(9703, kev=False, published_at=self.year, affected=self.TEAMCITY)]
+        self.correlate([self.teamcity()])
+        self.assertEqual(self.decisions(), [(self.first.cve_id, 'proof')])
+        self.run_once(now=self.later)
+        row = self.row(self.first)
+        self.assertEqual((row.outcome, row.trigger, row.hosts, row.unknown, len(self.sent)), (cd.READ_QUEUED, cd.KEV, 1, 1, 1))  # the version is read for it now
+        self.assertFalse(CVEDecision.objects.filter(cve_entry__in=others).exists())
+        before = self.decisions()
+        self.correlate([self.teamcity('ci2.example.com', '192.0.2.61')])
+        self.assertEqual(self.decisions(), before)  # once
+
+    def test_a_scan_that_ends_opens_it_too(self):
+        self.teamcity(version='2025.11.1')
+        ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2, stop_scan_date=timezone.now())
+        cache.clear()
+        self.assertGreaterEqual(self.run_once(now=self.later)['shown'], 1)
+        self.assertEqual((self.decisions(), self.row(self.first).hosts), ([(self.first.cve_id, 'proof')], 1))
+
+    def test_two_thousand_without_a_decision(self):
+        """1,400 name other products and get none. 600 name the product: 500 in the first run, the others in the next, for the same number of statements as for one."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def fill(start, count, affected):
+            CVEEntry.objects.bulk_create([CVEEntry(cve_id=f'CVE-2097-{100000 + n}', kev=True, affected=affected(n), published_at=self.year) for n in range(start, start + count)], batch_size=1000)
+            CVEEntry.objects.filter(cve_id__startswith='CVE-2097-').update(created_at=self.year, synced_at=self.year)
+            correlation._INDEX_CACHE.update(key=None, value=None)
+
+        def cost():
+            by_id, index = correlation.cve_pool()
+            left = []
+            with CaptureQueriesContext(connection) as seen:
+                due = cd.shown({self.domain.pk: {'JetBrains TeamCity', 'nginx'}}, index, by_id, left=left)
+            return due, left[0], len(seen)
+        correlation._INDEX_CACHE.update(key=None, value=None)
+        due, left, statements = cost()
+        self.assertEqual((due, left), (1, 0))
+        fill(0, 1400, lambda n: [{'vendor': 'acme', 'product': f'Gadget {n} Controller', 'ranges': []}])
+        fill(1400, 600, lambda n: self.TEAMCITY)
+        self.assertEqual(cost(), (500, 100, statements))
+        self.assertEqual(cost(), (100, 0, statements))
+        self.assertEqual(cost()[:2], (0, 0))
+        self.assertEqual(CVEDecision.objects.filter(kev=True).count(), 601)
+        self.assertEqual(set(CVEDecision.objects.filter(kev=True).values_list('project__slug', flat=True)), {'proof'})
+
+    def test_a_scan_is_looked_at_until_every_one_has_its_decision(self):
+        self.old_listed(9704, affected=self.TEAMCITY)
+        self.teamcity()
+        ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2, stop_scan_date=timezone.now())
+        cache.clear()
+        with mock.patch.object(cd, 'OPEN_LISTED', 1):
+            self.assertEqual([cd.scans_done(self.later) for _ in range(3)], [1, 1, 0])
+        self.assertEqual(len(self.decisions()), 2)
