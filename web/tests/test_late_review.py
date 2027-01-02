@@ -561,3 +561,67 @@ class TheSweepIsBoundedTests(CarryBase):
         first, _second = self.late_scan()
         SentinelTask.objects.update(finished_at=self.ago(1) - timedelta(hours=1))
         self.assertEqual(self.looked(self.ago(1) + timedelta(hours=2)), [])
+
+
+class OneBadCVETests(ReviewBase):
+    """M7: a CVE that fails is left out, counted and tried again later. The others get their decision in the same run."""
+    NGINX = [{'vendor': 'nginx', 'product': 'nginx', 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}]
+
+    def setUp(self):
+        super().setUp()
+        self.host('www.example.com', '1.18.0', '192.0.2.2')
+
+    def pair(self, number, **kw):
+        bad, good = self.new(number, kev=True, **{'affected': self.NGINX, **kw}), [self.new(number + n, affected=self.NGINX) for n in range(1, 4)]
+        for cve in (bad, *good):
+            CVEDecision.objects.create(cve_entry=cve, project=self.project, arrived_at=self.now, recheck_at=self.now)
+        return bad, good
+
+    def undecided(self):
+        return set(CVEDecision.objects.filter(decided_at__isnull=True).values_list('cve_entry_id', flat=True))
+
+    def test_every_step_of_the_work(self):
+        """A step that always fails for one CVE, also one that reads for all of them at once."""
+        from cveFeed import decision_marks as marks
+        from cveFeed import detection_author, named_findings, proof, templatevalidate
+        steps = [(marks, 'marks', lambda a, bad: bad.pk in a[0]), (proof, 'named_by', lambda a, bad: bad.pk in {c.pk for c in a[0]}), (named_findings, 'of', lambda a, bad: bad.cve_id in a[0]),
+                 (detection_author, 'ensure_record', lambda a, bad: a[0].pk == bad.pk), (cd, 'evaluate', lambda a, bad: a[0].pk == bad.pk),
+                 (templatevalidate, 'target_found', lambda a, bad: a[0] == bad.pk), (cd, 'work', lambda a, bad: a[0].pk == bad.pk)]
+        for n, (module, name, is_bad) in enumerate(steps):
+            with self.subTest(name):
+                CVEDecision.objects.all().delete()
+                bad, _good = self.pair(9610 + 10 * n)
+                real = getattr(module, name)
+
+                def fails(*args, **kw):
+                    args_ = (list(args[0]), *args[1:]) if name in ('marks', 'named_by', 'of') and args and args[0] is not None else args
+                    if args_ and args_[0] is not None and is_bad(args_, bad):
+                        raise ValueError('one CVE')
+                    return real(*args_, **kw)
+                rows, now = list(CVEDecision.objects.select_related('cve_entry').order_by('id')), timezone.now()
+                with mock.patch.object(module, name, side_effect=fails), self.assertLogs('cveFeed.cve_decision', 'ERROR') as log:
+                    out = cd.decide(rows, now)
+                stored = name in ('target_found', 'work')  # what comes after the decision does not take it back
+                self.assertEqual((out['failed'], self.undecided()), (1, set() if stored else {bad.pk}))
+                self.assertTrue(any(bad.cve_id in line or str(bad.pk) in line for line in log.output))
+                if not stored:  # it waits for an hour, so it is not in the way of the next runs
+                    self.assertEqual([list(cd.due(now + timedelta(minutes=m), 10)) != [] for m in (5, 61)], [False, True])
+
+    def test_more_bad_ones_than_one_batch_holds(self):
+        cves = [self.new(9700 + n, kev=True, affected=self.NGINX) for n in range(5)]
+        good = self.new(9710, affected=self.NGINX)
+        for cve in (*cves, good):
+            CVEDecision.objects.create(cve_entry=cve, project=self.project, arrived_at=self.now, recheck_at=self.now)
+        real = cd.evaluate
+        with mock.patch.object(cd, 'evaluate', side_effect=lambda cve, *a, **k: real(cve, *a, **k) if cve.pk == good.pk else 1 / 0), self.assertLogs('cveFeed.cve_decision', 'ERROR'):
+            out = cd.run(limit=2)
+        self.assertEqual((out['failed'], self.undecided()), (5, {c.pk for c in cves}))  # the good one is behind them
+
+    def test_a_record_with_numbers_and_lists_for_names(self):
+        for n, entry in enumerate(({'vendor': 5, 'product': 'nginx'}, {'vendor': 'nginx', 'product': 7}, {'vendor': ['x'], 'product': {'a': 1}}, {'product': 'nginx', 'cpes': 5}, {'product': 'nginx', 'platforms': 7},
+                                   {'product': 'nginx', 'cpes': [None, 3]}, {'package': 4.5})):
+            with self.subTest(str(entry)):
+                CVEDecision.objects.all().delete()
+                correlation._INDEX_CACHE.update(key=None, value=None)
+                self.pair(9720 + 10 * n, affected=[{**entry, 'ranges': [{'introduced': '1.0.0', 'fixed': '1.20.0'}]}])
+                self.assertEqual((self.run_once()['failed'], self.undecided()), (0, set()))

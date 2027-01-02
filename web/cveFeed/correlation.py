@@ -706,6 +706,15 @@ MAX_AFFECTED_ITEMS = 500
 MAX_RANGES_PER_ITEM = 100
 
 
+_NAME_KEYS, _LIST_KEYS = ("vendor", "product", "package"), ("cpes", "platforms", "modules")
+
+
+def _sound_names(item):
+    """Whether the names of one affected entry are text, and its lists of names are lists of text."""
+    return (all(isinstance(item.get(k), (str, type(None))) for k in _NAME_KEYS)
+            and all(item.get(k) is None or (isinstance(item[k], list) and all(isinstance(v, str) for v in item[k])) for k in _LIST_KEYS))
+
+
 def clean_affected(value):
     """The dict entries of a CVE's ``affected`` list, each with a list of dict ranges. A third-party feed decides this shape, and one
     malformed entry (a string, a null, ranges that are not a list) must not stop correlation for every CVE after it."""
@@ -715,6 +724,9 @@ def clean_affected(value):
     for item in value[:MAX_AFFECTED_ITEMS]:
         if not isinstance(item, dict):
             continue
+        if not _sound_names(item):
+            item = {**item, **{k: str(item[k]) if isinstance(item[k], (int, float)) else "" for k in _NAME_KEYS if not isinstance(item.get(k), (str, type(None)))},
+                    **{k: [v for v in item[k] if isinstance(v, str)] if isinstance(item[k], list) else [] for k in _LIST_KEYS if item.get(k) is not None}}
         ranges = item.get("ranges")
         if ranges is not None:
             item = {**item, "ranges": [r for r in ranges[:MAX_RANGES_PER_ITEM] if isinstance(r, dict)] if isinstance(ranges, list) else []}
@@ -932,7 +944,7 @@ def mend_affected(cve):
     """Give ``cve`` a list of entries to read when its ``affected`` is anything else (a text, a mapping, a list with a text in it). A sound one is left as it
     is, because its text is part of what the AI was asked with."""
     value = cve.affected
-    sound = isinstance(value, list) and all(isinstance(i, dict) and (i.get("ranges") is None or (isinstance(i["ranges"], list) and all(isinstance(r, dict) for r in i["ranges"])))
+    sound = isinstance(value, list) and all(isinstance(i, dict) and _sound_names(i) and (i.get("ranges") is None or (isinstance(i["ranges"], list) and all(isinstance(r, dict) for r in i["ranges"])))
                                             for i in value)
     if not sound:
         cve.affected = clean_affected(value)
