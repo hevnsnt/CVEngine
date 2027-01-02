@@ -798,7 +798,7 @@ def _first_look(row):
 
 def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
     """Work out these decisions, grouped by CVE, in the order given, until the time is up. Returns the counts."""
-    from cveFeed import ai_jobs, autofire, detection_author, named_findings, outside_checks, proof
+    from cveFeed import ai_jobs, autofire, detection_author, named_findings, outside_checks, proof, templatevalidate
     from cveFeed.models import CVEDecision, CVEMatch
     now, deadline = now or timezone.now(), clock() + seconds
     by_cve = {}
@@ -829,7 +829,7 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
         here = matched.get(cve_id, set()) | (proof.projects_running(*named[cve_id]) if any(named[cve_id]) else set()) | {project for project, hosts in told.items() if hosts}
         if here:
             detection_author.ensure_record(cve)
-        kept, drafted = [], False
+        kept, drafted, had_none = [], False, any(not row.hosts for row in group)
         for row in group:
             try:
                 if row.project_id in here:
@@ -856,6 +856,8 @@ def decide(rows, now=None, seconds=SECONDS, clock=time.monotonic):
                 out['failed'] += 1
         CVEDecision.objects.bulk_update(kept, _KEPT, batch_size=500)
         out['decided'] += len(kept)
+        if had_none and any(row.hosts for row in kept):  # a check that waits for a host that runs the product has one now
+            templatevalidate.target_found(cve_id, now)
         for row in kept:
             did = work(cve, row, ai)
             out['asked'] += bool(did)
@@ -881,7 +883,7 @@ def _absent(cve, left_out=0):
 
 
 def _nobody(cve, left_out):
-    out = {'step': 'a', 'fact': None, 'hosts': 0, 'affected': 0, 'not_affected': 0, 'unknown': 0, 'to_read': [], 'unmatched': False}
+    out = {'step': 'a', 'fact': None, 'hosts': 0, 'affected': 0, 'not_affected': 0, 'unknown': 0, 'to_read': [], 'unmatched': False, 'answered': False}
     if not _product_names(cve):  # new CVEs often arrive so: it says nothing about the hosts
         return {**out, 'outcome': NO_PRODUCT, 'summary': 'The CVE names no product yet, so nothing says which hosts run it. It is decided again when its record changes.',
                 'steps': [_said('a', 'no', 'The CVE names no product yet, so no host can be looked for.')]}
@@ -908,10 +910,11 @@ def due(now, limit=BATCH):
 
 def run(now=None, seconds=SECONDS, limit=BATCH):
     """The five-minute task. Runs during a pause too: deciding reads the database, and the reads it asks for wait for the pause to end."""
+    from cveFeed import late_facts
     from cveFeed.models import CVEDecision
     now = now or timezone.now()
-    out = {'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
-    for key, look in (('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported)):
+    out = {'late': 0, 'opened': 0, 'shown': 0, 'matched': 0, 'reported': 0, 'decided': 0, 'reads': 0, 'asked': 0, 'failed': 0}
+    for key, look in (('late', late_facts.sweep), ('opened', find_missed), ('shown', scans_done), ('matched', matches_changed), ('reported', reported)):
         try:
             out[key] = look(now)
         except Exception:  # noqa: BLE001 - what is due already is worked out all the same, and the next run looks again

@@ -600,8 +600,9 @@ class TechLinks:
     states (``tech_cpe_from``, source ``nuclei``); a template that names products by matcher states none, and the CPE the server derives from the
     name (``tech_links.derived_cpe``) is written under ``nuclei:derived``, never over a stated one. ``found`` is ``{host name: {technology names}}``."""
 
-    def __init__(self, products=None):
+    def __init__(self, products=None, now=None):
         from cveFeed import nuclei_templates
+        self.now = now  # when the lines were read, for a result that is filed long after
         self.products = nuclei_templates.technology_products() if products is None else products
         self.rows, self.derived_of = {}, {}  # one Technology lookup and one derivation per name per pass
         self.stated, self.derived = {}, {}  # {(host id, technology id): cpe}, by source
@@ -637,9 +638,9 @@ class TechLinks:
 
     def flush(self):
         if self.stated:
-            tech_links.link(self.stated, tech_links.NUCLEI)
+            tech_links.link(self.stated, tech_links.NUCLEI, now=self.now)
         if self.derived:
-            tech_links.link(self.derived, tech_links.NUCLEI_DERIVED)
+            tech_links.link(self.derived, tech_links.NUCLEI_DERIVED, now=self.now)
         self.stated.clear()
         self.derived.clear()
         self.store_icons()

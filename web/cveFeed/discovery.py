@@ -1015,7 +1015,10 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         if stopped(scan_id):
             return gone
     from cveFeed.tasks import correlate_cves, run_hygiene_task
+    from cveFeed import late_facts
+
     def correlate():
+        late_facts.for_scan(scan)  # what an older row of a host holds and no check of this scan read again (a login page only the weekly deep pass asks for)
         result = correlate_cves(scan_history_id=scan.id)
         from cveFeed import tls_audit
         tls_audit.carry_forward(scan)  # the TLS vulnerabilities the background audit proved are evidence on this scan's host rows too
@@ -1085,6 +1088,7 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     if not ended:
         return gone
     scan.refresh_from_db(fields=['scan_status', 'stop_scan_date', 'error_message'])
+    late_facts.for_scan(scan, match=True)  # what an earlier pass stored on an older row after these hosts were matched
     snapshot_cache.bump_on_commit()  # the scan's hosts are now the target's current inventory: the live screen's counts move with it
     found['status'] = scan.scan_status
     found['error'] = nothing_due.error_of(scan) or ''

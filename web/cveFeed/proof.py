@@ -1315,6 +1315,14 @@ def _surveyed(cve, kind, product, version, inside=False):
                   {'by': 'cvengine', 'text': 'The feed is read again for a range.'})
 
 
+def _left_behind(old):
+    """The decision on a host whose match hangs on the row of an older scan (``late_facts.left_behind``): nothing says that the product is gone, and nothing has read it since."""
+    product = f"{old['product']} {old['version']}".strip()
+    return _state(NEEDS_FACT, f"{product} was last read on this host on {old['seen_at'].date().isoformat()}. No scan since has read it, and none says that it is gone.", [],
+                  {'key': 'still_runs', 'text': f"whether the host still runs {product}"},
+                  {'by': 'cvengine', 'text': 'The next deep scan of the host looks for it again.'})
+
+
 def _one_machine(names, project_id, spelled):
     """``[(address, name), ...]``: a host the inventory holds by its address and by a name that has this address now is one host, which keeps the name.
     ``names``: the hosts of one path. ``spelled``: how the path writes each name."""
@@ -1444,6 +1452,9 @@ def cve_path(cve, project_id, now=None, named=None, limit=MAX_PATH_HOSTS, findin
         rows = named_findings.speaking(rows, name in by_openvas)
         if rows:
             hosts[name] = _with_findings(cve, name, hosts.get(name), rows)
+    from cveFeed import late_facts
+    for host, old in late_facts.left_behind(cve, project_id, {name.lower() for name in hosts}).items():
+        hosts[host] = {**_left_behind(old), 'match_id': None, 'product': old['product'], 'version': '', 'in_range': None, 'distro': '', 'tested': '', 'reported': None}
     kind = urgency(cve)
     listed = listed_at(cve) if cve.kev else None
     since = max(filter(None, (cve.created_at, listed)))

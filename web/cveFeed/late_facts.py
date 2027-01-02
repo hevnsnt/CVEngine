@@ -1,0 +1,393 @@
+"""What is known of a host counts for the host that is current now, whichever scan's row it was stored on.
+
+Every scan makes new host rows, and the decisions, the lists, the score and the reports read the newest one. Two things leave a fact behind on an older row:
+
+* **Nobody asked again.** A product only the weekly deep pass sees (a login page that states no version), or another check that is not due, is not read by the next
+  ordinary scan. Its finding moves to the new row (``kept_findings``), and the product it shows has to go with it, or its matches and decisions end there.
+* **It comes late.** A template pass whose target was busy, a result a Sentinel held during an update, the weekly deep pass: each stores on the row of the scan it
+  was started for, and a newer scan of the host can have begun or ended by then.
+
+``bring`` copies such products onto the host's row with their source, CPE and the time they were read: before a scan matches its hosts (``for_scan``), once more
+when it has ended, and every five minutes before the decisions are worked out (``sweep``), for what came later and for hosts an earlier release left without.
+The matches, their alerts and a person's decisions follow the ordinary way (``correlation.save_matches``): no finding, match or message is made twice.
+
+A product is gone when the check that saw it ran again on the host and did not see it (``_Facts.looked_again``), when a person or the triage called its finding
+wrong, or when the host left the address or closed the port it was read on (``_Facts.same_place``). Besides that, a product does not come along when the row names
+it already, in whatever version, because what this scan read is newer, and a version older than ``FRESH`` does not, because nobody can trust it any more.
+
+``left_behind`` is the net under it for the decisions: an open match on an older row of a host that is current by name and address, which nothing has answered
+since. The host is then not known, and never "no host runs it".
+"""
+import logging
+from datetime import timedelta
+from types import SimpleNamespace
+
+from django.db.models import Exists, OuterRef, Q
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+FRESH = timedelta(days=21)  # how long a version counts that nobody read again: three weekly rounds (``last_versions.SEEN_FOR``)
+LATE = timedelta(hours=26)  # how far back ``sweep`` looks for finished tasks: a result no stage came back for is filed within a day (``once_a_day.file_left``)
+CHUNK = 200                 # hosts one round reads at once, and how many of the whole inventory ``sweep`` looks at each time
+ROUND_KEY = 'cvengine:late-facts:round'
+RUNNING = (-1, 1)
+STILL_RUNS = 'still_runs'   # the missing fact of a host whose match was left behind
+
+
+def _services():
+    """``{link source: the ledger service whose run on the host looks for its products again}``."""
+    from cveFeed import nuclei_scan, route_auth, tech_links, waf_fingerprint, wpscan_scan
+    return {tech_links.NUCLEI: nuclei_scan.LIGHT_SERVICE, tech_links.NUCLEI_DERIVED: nuclei_scan.LIGHT_SERVICE, tech_links.WAF: waf_fingerprint.SERVICE,
+            tech_links.WPSCAN: wpscan_scan.SERVICE, tech_links.ROUTE: route_auth.SERVICE}
+
+
+def _host(name):
+    return (name or '').lower().rstrip('.')
+
+
+def _addresses(sub):
+    return {ip.address for ip in sub.ip_addresses.all() if ip.address}
+
+
+def _port_there(sub, number):
+    """Whether the port is open on the host now. One of a host whose ports nobody read is not gone."""
+    ports = [p for ip in sub.ip_addresses.all() for p in ip.ports.all() if (p.protocol or 'tcp').startswith('tcp')]
+    return not number or not ports or any(p.number == number and p.state == 'open' for p in ports)
+
+
+def _names(sub):
+    """The products the row names now: its technologies and what its open ports say."""
+    from cveFeed.correlation import _norm, read_technology, split_port_product
+    from startScan.models import open_services
+    out = {_norm(read_technology(t.name or '')[0]) for t in sub.technologies.all()}
+    out |= {_norm(split_port_product(p.product, p.version)[0]) for ip in sub.ip_addresses.all() for p in open_services(ip) if p.product}
+    return out - {''}
+
+
+def _template(reading):
+    """The template a panel reading came from (``panel_versions``: "teamcity-login-panel: the panel names the product, no version")."""
+    return str((reading.evidence or {}).get('said') or '').partition(':')[0].strip() if isinstance(reading.evidence, dict) else ''
+
+
+class _Facts:
+    """What the rules ask about the products ``links`` (``_links``) of the hosts ``keys`` (``{(target id, name): project id}``), read at once: a fixed number of
+    statements whatever the number of hosts, products and scans. ``subs``: the current rows by key, with their addresses and ports."""
+
+    def __init__(self, keys, links, subs):
+        from cveFeed import counts, not_seen, tech_links
+        from cveFeed.models import ProbeObservation, ServiceRun
+        from startScan.models import Subdomain, Vulnerability
+        self.services, self.sources = _services(), {link.source for link in links}
+        projects, names = set(keys.values()), {name for _target, name in keys}
+        rows = Subdomain.ip_addresses.through.objects.filter(subdomain_id__in={link.subdomain_id for link in links if link.subdomain_id}, ipaddress__address__isnull=False)
+        self.then = {}  # {older row: the addresses it had}
+        for sub, address in rows.values_list('subdomain_id', 'ipaddress__address'):
+            self.then.setdefault(sub, set()).add(address)
+        self.stated = {}  # {(project, host, technology name): [reading]} of the sources that keep their readings by host
+        if self.sources & {tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE}:
+            for row in ProbeObservation.objects.filter(Q(kind='version', outcome='found') | Q(version='', probe=tech_links.PANEL), project_id__in=projects, host__in={_host(n) for n in names}):
+                label = f'{row.product}:{row.version}' if row.version else row.product
+                self.stated.setdefault((row.project_id, row.host, label.lower()), []).append(row)
+        self.runs = {}  # {(service, project, host): [(status, finished, scan)]}
+        asked = {self.services[s] for s in self.sources if s in self.services}
+        if asked:
+            hosts = {}
+            for (target, name), project in keys.items():
+                ports = {p.number for ip in subs[(target, name)].ip_addresses.all() for p in ip.ports.all()} if (target, name) in subs else ()
+                for asset in (_host(name), *(f'{_host(name)}:{number}' for number in ports)):
+                    hosts[asset] = _host(name)
+            for service, project, asset, *run in ServiceRun.objects.filter(service__in=asked, project_id__in=projects, asset__in=list(hosts)).values_list(
+                    'service', 'project_id', 'asset', 'status', 'finished_at', 'scan_id'):
+                self.runs.setdefault((service, project, hosts[asset]), []).append(run)
+        if tech_links.BBOT in self.sources:
+            from targetApp.models import Domain
+            self.targets = dict(Domain.objects.filter(pk__in={target for target, _name in keys}).values_list('pk', 'name'))
+            for project, asset, *run in ServiceRun.objects.filter(service='bbot', project_id__in=projects, asset__in={_host(n) for n in self.targets.values()}).values_list(
+                    'project_id', 'asset', 'status', 'finished_at', 'scan_id'):
+                self.runs.setdefault(('bbot', project, asset), []).append(run)
+        self.held = {}  # {(scan, host): the technologies its row holds}, for the scans those runs belong to
+        scans = {scan for runs in self.runs.values() for _status, _at, scan in runs if scan}
+        for scan, name, tech in Subdomain.objects.filter(scan_history_id__in=scans, name__in=names).values_list('scan_history_id', 'name', 'technologies'):
+            self.held.setdefault((scan, _host(name)), set()).add(tech)
+        templates = {_template(row) for rows in self.stated.values() for row in rows if row.probe == tech_links.PANEL} - {''}
+        self.found = {}  # {(project, host, template): whether one of its findings stands}
+        if templates:
+            findings = Vulnerability._base_manager.filter(target_domain__project_id__in=projects, subdomain__name__in=names, source='nuclei', template_id__in=templates)
+            # a person who accepts or fixes the finding does not say that the product is gone, one who calls it false does
+            stands = set(findings.filter(open_status=True).exclude(remediation_status='false_positive').exclude(counts.dismissed_q()).exclude(not_seen.q()).values_list('pk', flat=True))
+            for pk, project, name, template in findings.values_list('pk', 'target_domain__project_id', 'subdomain__name', 'template_id'):
+                key = (project, _host(name), template)
+                self.found[key] = self.found.get(key, False) or pk in stands
+
+    def readings(self, link, project):
+        return self.stated.get((project, _host(link.name), (link.tech or '').lower()), [])
+
+    def looked_again(self, link, project, target):
+        """Whether the check that saw the product read the host again since and did not see it, or its finding was called wrong. A pass that reached only some of the
+        host's ports, or failed, is no answer."""
+        from cveFeed import tech_links
+        host, rows = _host(link.name), self.readings(link, project)
+        if link.source in (tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE):
+            if not rows and link.source != tech_links.PANEL:
+                return True  # these keep the last answer by host: a version that is not stored any more was replaced
+            found = [self.found.get((project, host, _template(row))) for row in rows if row.probe == tech_links.PANEL]
+            return len(found) == len(rows) and False in found and True not in found
+        service, asset = ('bbot', _host(self.targets.get(target))) if link.source == tech_links.BBOT else (self.services.get(link.source), host)
+        runs = self.runs.get((service, project, asset), [])
+        if not runs or any(status != 'done' or at <= link.observed_at for status, at, _scan in runs):
+            return False
+        newest = max(runs, key=lambda run: run[1])[2]
+        return (newest, host) in self.held and link.technology_id not in self.held[(newest, host)]
+
+    def same_place(self, link, project, sub):
+        """Whether what was read then is about the server and the port the host has now."""
+        here, rows = _addresses(sub), self.readings(link, project)
+        then = {row.address for row in rows if row.address} or self.then.get(link.subdomain_id, set())
+        if not (then <= here if then else not here):
+            return False
+        return not rows or any(_port_there(sub, row.port) for row in rows)
+
+
+def _links(subs, now):
+    """The products known of the hosts ``subs`` besides what their own rows hold, each once: the technologies of their other rows, by their newest reading on the row
+    that made it, and the products a panel template named, whose reading is kept by host and outlives the row."""
+    from cveFeed import tech_links, tech_rows
+    from cveFeed.models import ProbeObservation
+    from startScan.models import SubdomainTechnology, Technology
+    sources = [*_services(), tech_links.BBOT, tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE]
+    rows = (SubdomainTechnology.objects.filter(subdomain__target_domain_id__in={s.target_domain_id for s in subs}, subdomain__name__in={s.name for s in subs},
+                                               source__in=sources, observed_at__isnull=False).exclude(subdomain_id__in=[s.pk for s in subs])
+            .exclude(~Q(technology__version=''), observed_at__lt=now - FRESH)
+            .order_by('subdomain__target_domain_id', 'subdomain__name', 'technology_id', '-observed_at', 'subdomain_id')
+            .distinct('subdomain__target_domain_id', 'subdomain__name', 'technology_id'))
+    fields = ('subdomain_id', 'technology_id', 'source', 'cpe', 'observed_at', 'subdomain__target_domain_id', 'subdomain__name', 'technology__name')
+    out = [SimpleNamespace(subdomain_id=sub, technology_id=tech, source=source, cpe=cpe, observed_at=at, target=target, name=name, tech=label)
+           for sub, tech, source, cpe, at, target, name, label in rows.values_list(*fields)]
+    have = {(link.target, link.name, (link.tech or '').lower()) for link in out}
+    by_host = {}
+    for sub in subs:
+        by_host.setdefault((sub.target_domain.project_id, _host(sub.name)), []).append(sub)
+    kept = list(ProbeObservation.objects.filter(probe=tech_links.PANEL, outcome='hidden', version='', project_id__in={p for p, _n in by_host}, host__in={n for _p, n in by_host})
+                .exclude(address='').order_by('pk'))
+    known = {t.name: t for t in Technology.objects.filter(name__in={row.product for row in kept})} if kept else {}
+    for row in kept:
+        for sub in by_host.get((row.project_id, row.host), ()):
+            if (sub.target_domain_id, sub.name, row.product.lower()) in have:
+                continue
+            have.add((sub.target_domain_id, sub.name, row.product.lower()))
+            tech = known.get(row.product) or tech_rows.technology(row.product)
+            out.append(SimpleNamespace(subdomain_id=None, technology_id=tech.pk, source=tech_links.PANEL, cpe=str((row.evidence or {}).get('cpe') or '')[:255],
+                                       observed_at=row.observed_at, target=sub.target_domain_id, name=sub.name, tech=tech.name))
+    return out
+
+
+def bring(subs, now=None):
+    """Copy onto the host rows ``subs`` the technologies an older row of the same host holds and that still count (see the module's words), with their source, CPE
+    and time. Returns ``{row id: [names]}``. A fixed number of statements."""
+    from cveFeed import tech_links
+    from cveFeed.correlation import _norm, parse_cpe, read_technology
+    from cveFeed.panel_versions import _same
+    from startScan.models import SubdomainTechnology
+    subs = {(s.target_domain_id, s.name): s for s in subs if s.target_domain_id}
+    links = _links(list(subs.values()), now or timezone.now()) if subs else []
+    links = [link for link in links if (link.target, link.name) in subs]
+    if not links:
+        return {}
+    have = {key: {t.pk for t in sub.technologies.all()} for key, sub in subs.items()}
+    links = [link for link in links if link.technology_id not in have[(link.target, link.name)]]
+    named, new = {}, []
+    for link in links:
+        key = (link.target, link.name)
+        named.setdefault(key, _names(subs[key]))
+        cpe = parse_cpe(link.cpe or '')
+        link.tokens = {_norm(read_technology(link.tech or '')[0]), cpe[1] if cpe else ''} - {''}
+        if link.tokens and not any(_same(token, link.tokens) for token in named[key]):
+            new.append(link)
+    if not new:
+        return {}
+    keys = {(link.target, link.name): subs[(link.target, link.name)].target_domain.project_id for link in new}
+    facts, out, rows = _Facts(keys, new, subs), {}, []
+    for link in new:
+        key = (link.target, link.name)
+        if facts.same_place(link, keys[key], subs[key]) and not facts.looked_again(link, keys[key], link.target):
+            rows.append(SubdomainTechnology(subdomain_id=subs[key].pk, technology_id=link.technology_id, source=link.source, cpe=link.cpe, observed_at=link.observed_at))
+            out.setdefault(subs[key].pk, []).append(link.tech)
+    SubdomainTechnology.objects.bulk_create(rows, ignore_conflicts=True)
+    tech_links.forget(*(sub for sub in subs.values() if sub.pk in out))
+    return out
+
+
+def _read(rows):
+    return rows.select_related('target_domain', 'scan_history__domain').prefetch_related('technologies', 'ip_addresses__ports').order_by('pk')
+
+
+def _chunks(rows):
+    """The rows of a queryset, ``CHUNK`` at a time, by primary key."""
+    last = 0
+    while True:
+        part = list(_read(rows).filter(pk__gt=last)[:CHUNK])
+        if not part:
+            return
+        yield part
+        last = part[-1].pk
+
+
+def _match(subs):
+    """Match these hosts again, as the scan did."""
+    from cveFeed import correlation
+    by_id, index = correlation.cve_pool()
+    return correlation.correlate_subdomains(list(_read(type(subs[0]).objects.filter(pk__in=[s.pk for s in subs]))), index, by_id, min_confidence=0.4)[1]
+
+
+def for_scan(scan, match=False):
+    """The hosts of ``scan``, before they are matched, or (``match``) once it has ended, for what came in between. Returns how many hosts got something. Never raises."""
+    from django.db import transaction
+
+    from startScan.models import Subdomain
+    count = 0
+    try:
+        for subs in _chunks(Subdomain.objects.filter(scan_history=scan)):
+            with transaction.atomic():
+                brought = bring(subs)
+                if brought and match:
+                    _match([s for s in subs if s.pk in brought])
+            count += len(brought)
+    except Exception:  # noqa: BLE001 - the scan stands without it, and ``sweep`` and the decisions look again
+        logger.exception('could not bring what is known of the hosts of scan %s onto it', getattr(scan, 'pk', None))
+    return count
+
+
+def sweep(now=None):
+    """The five-minute look (``cve_decision.run``): the hosts of which a task that finished lately stored its result on a row that is not the current one, and the
+    next ``CHUNK`` hosts of the whole inventory in turn, for what was left behind before. Returns how many hosts got a product, a finding or a match by it. A scan
+    that still runs brings its own along when it ends."""
+    from django.core.cache import cache
+
+    from agentapi.models import SentinelTask
+    from cveFeed import host_resolver
+    from dashboard.models import Project
+    from startScan.models import Subdomain
+    from targetApp.models import in_target_scope_q
+    now, moved = now or timezone.now(), 0
+    rows = host_resolver.current_rows(Project.objects.values_list('id', flat=True)).filter(in_target_scope_q(), scan_history__isnull=False).exclude(scan_history__scan_status__in=RUNNING)
+    scans = dict(SentinelTask._base_manager.filter(finished_at__gt=now - LATE, status='done', scan__isnull=False).order_by().values_list('scan_id', 'scan__domain_id').distinct())
+    if scans:
+        older = Subdomain.objects.filter(target_domain_id=OuterRef('target_domain_id'), name=OuterRef('name'), scan_history_id__in=list(scans), scan_history_id__lt=OuterRef('scan_history_id'))
+        for subs in _chunks(rows.filter(Exists(older), target_domain_id__in=set(scans.values()))):
+            moved += _settle(subs, now, scans)
+    subs = list(_read(rows).filter(pk__gt=cache.get(ROUND_KEY) or 0)[:CHUNK])
+    cache.set(ROUND_KEY, subs[-1].pk if len(subs) == CHUNK else 0, None)
+    return moved + (_settle(subs, now) if subs else 0)
+
+
+def _settle(subs, now, scans=()):
+    """Bring what is known onto these current rows and match the ones that got something. ``scans``: older scans whose late results are looked for as well."""
+    from django.db import transaction
+
+    from cveFeed import kept_findings, wp_correlation
+    try:
+        with transaction.atomic():
+            changed, plugins, carried = set(bring(subs, now)), set(), 0
+            if scans:
+                by_scan = {}
+                for sub in subs:
+                    by_scan.setdefault(sub.scan_history_id, []).append(sub)
+                carried = sum(kept_findings.carry(mine[0].scan_history, subs=mine) for mine in by_scan.values())
+                hosts, plugins = _matched_late(subs, scans)
+                changed |= hosts
+            if changed:
+                _match([s for s in subs if s.pk in changed])
+            for sub in subs:
+                if sub.pk in plugins:
+                    wp_correlation.run_for_host(sub)
+        return len(changed | plugins) or int(bool(carried))
+    except Exception:  # noqa: BLE001 - the other hosts go on, and the next run looks at these again
+        logger.exception('could not bring what is known of %d host(s) onto their current rows', len(subs))
+        return 0
+
+
+def _matched_late(subs, scans):
+    """``(hosts, hosts)`` of ``subs`` whose older row in one of ``scans`` got a match after the current row's scan ended: of a product, and of a WordPress plugin. A
+    reading that is kept by host (the version a page states, a plugin) was matched with the row it was stored with only. Each match counts once."""
+    from django.core.cache import cache
+    from django.db.models import Max
+
+    from cveFeed import correlation, wp_correlation
+    from cveFeed.models import CVEMatch
+    keys, hosts, plugins = {(s.target_domain_id, s.name): s for s in subs}, set(), set()
+    rows = CVEMatch.objects.filter(subdomain__scan_history_id__in=list(scans), subdomain__target_domain_id__in={t for t, _n in keys}, subdomain__name__in={n for _t, n in keys})
+    rows = rows.exclude(subdomain_id__in=[s.pk for s in subs]).exclude(ai_verdict='not_affected').order_by().values_list('subdomain__target_domain_id', 'subdomain__name', 'source')
+    for target, name, source, at in rows.annotate(at=Max('created_at')):
+        sub = keys.get((target, name))
+        ended = sub.scan_history.stop_scan_date if sub is not None else None
+        if ended and at > ended and cache.add(f'cvengine:late-match:{sub.pk}:{source}:{at.timestamp()}', 1, int(2 * LATE.total_seconds())):
+            if source == wp_correlation.SOURCE:
+                plugins.add(sub.pk)
+            elif source in correlation._CORRELATED_SOURCES:
+                hosts.add(sub.pk)
+    return hosts, plugins
+
+
+# ----------------------------------------------------------------------------- for the decisions
+
+def left_behind(cve, project_id, known=()):
+    """``{host: {'product', 'version', 'seen_at', 'source'}}``: the hosts of a project that are current by name and address, whose newest match of ``cve`` hangs on an
+    older row, is open, and was not answered since. ``known``: the lower case names of the hosts that have an answer already. Few statements, and two when there
+    is none."""
+    from cveFeed import counts, host_resolver
+    from cveFeed.closure import CLOSED
+    from cveFeed.correlation import latest_scan_q
+    from cveFeed.models import CVEMatch
+    from startScan.models import SubdomainTechnology
+    from targetApp.models import in_target_scope_q
+    mine = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id)
+    newest = mine.filter(~latest_scan_q('subdomain__')).order_by('subdomain__target_domain_id', 'subdomain__name', '-subdomain_id', '-pk').distinct('subdomain__target_domain_id', 'subdomain__name')
+    old = {(m.subdomain.target_domain_id, m.subdomain.name): m for m in newest.select_related('subdomain__scan_history').prefetch_related('subdomain__ip_addresses')
+           if _host(m.subdomain.name) not in known}
+    if not old:
+        return {}
+    closed = set(mine.filter(pk__in=[m.pk for m in old.values()]).filter(Q(ai_verdict='not_affected') | Q(remediation_status__in=CLOSED) | counts.dismissed_q()).values_list('pk', flat=True))
+    rows = host_resolver.current_rows([project_id]).filter(in_target_scope_q(), target_domain_id__in={t for t, _n in old}, name__in={n for _t, n in old})
+    subs = {(s.target_domain_id, s.name): s for s in _read(rows)}
+    pairs = [(key, m, subs[key]) for key, m in old.items() if key in subs and m.pk not in closed]
+    # what each of them was made from: a technology of the older row
+    techs = {(m.subdomain_id, (m.evidence or {}).get('source_id')) for _key, m, _sub in pairs if _seen_as(m) == 'tech'}
+    links = {(row.subdomain_id, row.technology_id): SimpleNamespace(subdomain_id=row.subdomain_id, technology_id=row.technology_id, source=row.source, observed_at=row.observed_at,
+                                                                    name=row.subdomain.name, tech=row.technology.name, target=row.subdomain.target_domain_id)
+             for row in SubdomainTechnology.objects.filter(subdomain_id__in={s for s, _t in techs}, technology_id__in={t for _s, t in techs if isinstance(t, int)}, observed_at__isnull=False)
+             .select_related('technology', 'subdomain')} if techs else {}
+    facts = _Facts({key: project_id for key, _m, _sub in pairs}, list(links.values()), subs) if links else None
+    out = {}
+    for key, match, sub in pairs:
+        evidence, here = match.evidence if isinstance(match.evidence, dict) else {}, _addresses(sub)
+        place = {evidence['ip']} if evidence.get('ip') else _addresses(match.subdomain)
+        if not (place <= here if place else not here):
+            continue  # the name points to another server now
+        kind, at = _seen_as(match), match.updated_at
+        if kind == 'port' and _port_answered(sub, evidence):
+            continue
+        link = links.get((match.subdomain_id, evidence.get('source_id'))) if kind == 'tech' else None
+        if link is not None:
+            if link.technology_id in {t.pk for t in sub.technologies.all()}:
+                continue  # the current row holds it and was matched with it: the CVE does not name it any more
+            if facts.looked_again(link, project_id, link.target) or not facts.same_place(link, project_id, sub):
+                continue
+            at = link.observed_at
+        elif kind not in ('port', 'tech') and match.resolved_in_host:
+            continue  # made from readings kept by host, which the scan after it read again and matched no more
+        out[sub.name] = {'product': match.matched_product, 'version': match.matched_version, 'seen_at': at}
+    return out
+
+
+def _seen_as(match):
+    from cveFeed import proof
+    return proof._seen_on(match)
+
+
+def _port_answered(sub, evidence):
+    """Whether the port the match was made on is closed now, or names what runs there. Ports are kept by address, so this is their newest reading, and a host whose
+    port names a product of the CVE has its answer from that."""
+    number = str(evidence.get('port') or '').partition('/')[0]
+    ports = [p for ip in sub.ip_addresses.all() if not evidence.get('ip') or ip.address == evidence['ip'] for p in ip.ports.all() if str(p.number) == number]
+    return bool(ports) and all(p.state != 'open' or p.product for p in ports)
