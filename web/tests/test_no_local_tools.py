@@ -51,6 +51,7 @@ ALLOWED = {
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'agentapi/services.py',
         'agentapi/system_status.py',
+        'agentapi/target_hold.py',  # the task kinds that hold an address, as data values: decides when a queued task is handed out, runs nothing
         'cveFeed/changes.py',
         'cveFeed/check_coverage.py',
         'cveFeed/cleartext.py',  # 1.3.2 cleartext hygiene (develop): reads stored nmap service rows, runs nothing
@@ -96,6 +97,7 @@ ALLOWED = {
         'cveFeed/route_auth.py',
         'cveFeed/runzero_sync.py',
         'cveFeed/safe_tools.py',  # the switches of the risky checks: task kind names and what each switch does, in words; runs nothing
+        'cveFeed/scanner_wait.py',  # the task kinds a host check cannot do without, as data values: writes down what was not done, runs nothing
         'cveFeed/service_intel.py',
         'cveFeed/service_records.py',  # names stored results' readers (row sources, probe ids) in the merged service record, runs nothing
         'cveFeed/service_signatures.py',  # signatures over text a port scan already stored (titles, greetings, fingerprints): names the scan as their source, runs nothing
@@ -137,6 +139,7 @@ ALLOWED = {
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'agentapi/services.py',
         'agentapi/system_status.py',
+        'agentapi/target_hold.py',  # the task kinds that hold an address, as data values: decides when a queued task is handed out, runs nothing
         'cveFeed/activity.py',  # the text of activity lines that are folded, runs nothing
         'cveFeed/ai_disclosure.py',  # AI and your data page: says in words which AI job picks nuclei templates and what it is sent; runs nothing
         'cveFeed/apps.py',
@@ -233,6 +236,7 @@ ALLOWED = {
         'agentapi/sentinel_broker.py',
         'agentapi/sentinel_dispatch.py',
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
+        'agentapi/target_hold.py',  # the task kinds that hold an address, as data values: decides when a queued task is handed out, runs nothing
         'cveFeed/check_coverage.py',
         'cveFeed/host_assessment.py',  # 1.3.2 assessment batches (develop): comments about the dispatched stages, runs nothing
         'cveFeed/ledger.py',
@@ -240,6 +244,7 @@ ALLOWED = {
         'cveFeed/port_stage.py',  # the ledger service and Port source of the discovery pass, and the discovery pass's own activity text: data values, runs nothing
         'cveFeed/report_data.py',
         'cveFeed/safe_tools.py',  # a task kind name whose ports are only looked at for being open; runs nothing
+        'cveFeed/scanner_wait.py',  # the task kinds a host check cannot do without, as data values: writes down what was not done, runs nothing
         'cveFeed/setup_flow.py',  # the setup wizard (1.4): scanner kind names such as nmap or nuclei as the toggles it offers (data values written to the Sentinel settings), runs nothing
         'cveFeed/software.py',  # the About page list of the tools of both images (names, versions, licenses), runs nothing
         'cveFeed/tunables.py',  # 1.3.2 tunables registry (develop): setting names and help text, runs nothing
@@ -288,6 +293,7 @@ ALLOWED = {
         'agentapi/sentinel_dispatch.py',
         'agentapi/sentinel_tools.py',  # 1.4 contract 5: the names of the tools whose versions a Sentinel reports, compared with the shipped ones; runs nothing
         'agentapi/services.py',  # a TLS audit finding's page: the tool's raw result is labelled "testssl.sh output" (an excerpt key and a label), runs nothing
+        'agentapi/target_hold.py',  # the task kinds that hold an address, as data values: decides when a queued task is handed out, runs nothing
         'cveFeed/check_coverage.py',
         'cveFeed/confirm_guide.py',  # 1.3.3 confirmation guide (develop): tells a person how to check a finding by hand, runs nothing
         'cveFeed/internal_scan.py',
