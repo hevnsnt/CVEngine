@@ -3164,7 +3164,11 @@ def correlate_subdomains(subdomains, product_index, cve_by_id, min_confidence=0.
     matches += save_matches(rows, covered=(ids, pool), retriage=retriage, undecided=undecided)
     if shown:
         from cveFeed import cve_decision
-        cve_decision.shown(shown, product_index, cve_by_id, hidden=hides)
+        for _round in range(20):  # a look opens a part of the known exploited CVEs without a decision: no later scan may come for the rest
+            left = []
+            cve_decision.shown(shown, product_index, cve_by_id, hidden=hides, left=left)
+            if not any(left):
+                break
     return hosts, matches
 
 

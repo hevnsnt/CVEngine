@@ -274,16 +274,18 @@ def matches_changed(now=None):
 def reported(now=None):
     """Scanner findings name these CVEs now: the decisions that found no host for one of them, or no product, are due at once (``shown`` for findings), and so is
     any other undecided one a finding has reached since it was worked out. Asked of what is stored and not of the scanners, so it holds for every source and
-    every change: a new finding, one that is open again, a host that is current again. A fixed number of statements, whatever the number of findings and
-    decisions (the scope of a host is read per project). Returns how many are due."""
+    every change: a new finding, one that is open again, a host that is current again. A known exploited CVE that has no decision gets one, as in ``shown``, at most
+    ``OPEN_LISTED`` a run. A fixed number of statements, whatever the number of findings and decisions (the scope of a host is read per project). Returns how
+    many are due."""
     from cveFeed import named_findings
     from cveFeed.models import CVEDecision
     from cveFeed.proof import _any_text
     now = now or timezone.now()
     waiting = CVEDecision.objects.exclude(outcome__in=('', AFFECTED)).exclude(recheck_at__lte=now)
-    newest = named_findings.newest() if waiting.exists() else {}
+    newest = named_findings.newest()
     if not newest:
         return 0
+    opened = _open_reported(newest, now)
     may = {}  # {decision: (project, CVE)}
     for pk, project, cve, outcome, at in waiting.filter(cve_entry__cve_id__in_array=_any_text({cve for _project, cve in newest})).values_list(
             'id', 'project_id', 'cve_entry__cve_id', 'outcome', 'checked_at'):
@@ -292,7 +294,20 @@ def reported(now=None):
             may[pk] = (project, cve)
     counted = named_findings.of({cve for _project, cve in may.values()}, {project for project, _cve in may.values()}, proofs=False) if may else {}
     found = [pk for pk, key in may.items() if counted.get(key)]  # the question the decision itself will ask
-    return CVEDecision.objects.filter(pk__in=found).update(recheck_at=now) if found else 0
+    return opened + (CVEDecision.objects.filter(pk__in=found).update(recheck_at=now) if found else 0)
+
+
+def _open_reported(newest, now):
+    """A decision for each known exploited CVE of ``newest`` (``named_findings.newest``) that has none in the project whose host the finding is on, newest first."""
+    from cveFeed import named_findings
+    from cveFeed.models import CVEDecision, CVEEntry
+    from cveFeed.proof import _any_text
+    listed_ = {c.cve_id.upper(): c for c in CVEEntry.objects.filter(kev=True, cve_id__in_array=_any_text({cve for _project, cve in newest})).only('cve_id', 'status', 'published_at') if not _dead(c)}
+    have = set(CVEDecision.objects.filter(cve_entry__in=[c.pk for c in listed_.values()]).values_list('project_id', 'cve_entry_id')) if listed_ else set()
+    wanted = sorted(((project, cve) for project, cve in newest if cve in listed_ and (project, listed_[cve].pk) not in have), key=lambda key: (key[1], key[0]), reverse=True)[:OPEN_LISTED]
+    counted = named_findings.of({cve for _project, cve in wanted}, {project for project, _cve in wanted}, proofs=False) if wanted else {}
+    return len(CVEDecision.objects.bulk_create([CVEDecision(cve_entry=listed_[cve], project_id=project, trigger=KEV, kev=True, arrived_at=now, recheck_at=now)
+                                                for project, cve in wanted if counted.get((project, cve))], ignore_conflicts=True))
 
 
 # ----------------------------------------------------------------------------- the decision
