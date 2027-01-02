@@ -1,0 +1,122 @@
+"""A check nobody judged sends one plain page and nothing else (``cveFeed.request_rule``): when it is written or taken in, when it is chosen, and again each
+time it is handed to a scanner. The cases are in the corpus both sides share (``fixtures/checks/corpus.json``, field ``unjudged``)."""
+import json
+import os
+import pathlib
+import tempfile
+from unittest import mock
+
+from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
+
+from agentapi import ai_checks
+from cveFeed import request_rule, templategen, validation
+from cveFeed.models import CVEEntry, GeneratedTemplate
+
+CASES = [c for c in json.loads((pathlib.Path(__file__).parent / 'fixtures' / 'checks' / 'corpus.json').read_text(encoding='utf-8'))['cases'] if 'unjudged' in c]
+HOSTILE = [c for c in CASES if not c['unjudged']]
+PLAIN = [c for c in CASES if c['unjudged']]
+CVE = 'CVE-2026-99999'
+
+
+def judged(text, by='person', why='Read: it only asks for the version.'):
+    return mock.patch.object(request_rule, '_entries', return_value={request_rule.digest(text): {'by': by, 'why': why}})
+
+
+class RuleTests(SimpleTestCase):
+    def test_every_case_of_the_shared_corpus(self):
+        self.assertGreaterEqual((len(HOSTILE), len(PLAIN)), (70, 15))
+        for case in CASES:
+            with self.subTest(case=case['name']):
+                self.assertEqual(request_rule.problem(case['template']) == '', case['unjudged'])
+
+    def test_the_gate_of_a_draft_says_the_same(self):
+        for case in HOSTILE:
+            with self.subTest(case=case['name']):
+                self.assertTrue(templategen.gate_problem(case['template'], CVE))
+        for case in (c for c in PLAIN if 'redirects' not in c['template']):  # the static check has its own word on a redirect key
+            with self.subTest(case=case['name']):
+                self.assertEqual(templategen.gate_problem(case['template'], CVE), '')
+
+    def test_no_case_goes_to_any_scanner_even_when_everything_else_approves_it(self):
+        flags = {'CVENGINE_ALLOW_OWNER_HELD_CHECKS': '1', 'CVENGINE_ALLOW_UNJUDGED_CHECKS': '1'}  # no switch of a server replaces the judgment of a text
+        with mock.patch.object(ai_checks, '_approved_generated', return_value=True), mock.patch.object(ai_checks, 'binding_problem', return_value=''), \
+                mock.patch.object(validation, 'all_templates_allowed', return_value=True), mock.patch.dict('os.environ', flags):
+            for case in HOSTILE:
+                for builtin in (True, False):
+                    for mode in ai_checks.MODES:
+                        with self.subTest(case=case['name'], builtin=builtin, mode=mode):
+                            self.assertTrue(ai_checks.approval_problem(mode, case['template'], builtin=builtin))
+
+    def test_a_judgment_holds_for_exactly_its_text_and_only_from_a_person_or_a_fixed_reading(self):
+        text = next(c['template'] for c in HOSTILE if c['name'] == 'unjudged_control_delete_first_word')
+        with judged(text):
+            self.assertEqual(request_rule.problem(text), '')
+            self.assertTrue(request_rule.problem(text + '\n'))
+            self.assertTrue(request_rule.problem(text.replace('id=1', 'id=2')))
+        for row, holds in (({'by': 'person', 'why': 'read'}, True), ({'by': 'reading', 'why': 'read'}, True), ({'by': 'ai', 'why': 'read'}, False), ({'by': 'person', 'why': ''}, False),
+                           ({'why': 'read'}, False), ('yes', False)):
+            with self.subTest(row=row), tempfile.TemporaryDirectory() as folder:
+                path = pathlib.Path(folder) / 'check_judgments.json'
+                path.write_text(json.dumps({'checks': {request_rule.digest(text): row}}), encoding='utf-8')
+                request_rule._entries.cache_clear()
+                self.addCleanup(request_rule._entries.cache_clear)
+                with mock.patch.object(request_rule, 'JUDGMENTS', path):
+                    self.assertEqual(request_rule.judged(text), holds)
+
+    def test_the_shipped_list_names_who_judged_each_text(self):
+        request_rule._entries.cache_clear()
+        rows = json.loads(request_rule.JUDGMENTS.read_text(encoding='utf-8'))['checks']
+        self.assertEqual(set(rows), set(request_rule._entries()))  # an entry without a person or a reading behind it would count for nothing
+
+    def test_it_refuses_and_never_raises(self):
+        for text in (None, '', 'id: [', '- a', 'id: x\nhttp: 1\n'):
+            with self.subTest(text=text):
+                self.assertTrue(request_rule.problem(text))
+
+    def test_the_sentinel_has_the_same_rule(self):
+        try:
+            from cvengine_scanner import request_rule as library
+        except ImportError:
+            self.skipTest('the pinned scanner library does not have the rule yet')
+        for name in ('request_rule.py', 'data/check_judgments.json'):
+            with self.subTest(file=name):
+                self.assertEqual(pathlib.Path(request_rule.__file__).parent.joinpath(name).read_bytes(), pathlib.Path(library.__file__).parent.joinpath(name).read_bytes())
+
+
+class ApprovedEarlierTests(TestCase):
+    """A check approved before the rule existed is stopped where it is chosen and where it is handed out."""
+
+    def approved(self, text):
+        cve = CVEEntry.objects.create(cve_id=CVE, title='t', original_description='x', affected=[], references=[])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, 'cve-2026-99999.yaml')
+        pathlib.Path(path).write_text(text, encoding='utf-8')
+        patch = mock.patch.object(templategen, 'GENERATED_DIR', folder.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        templategen.invalidate_template_index()
+        self.addCleanup(templategen.invalidate_template_index)
+        GeneratedTemplate.objects.create(cve_entry=cve, template_id='cve-2026-99999', yaml=text, path=path, status='valid', positive_fixture_source='review',
+                                         positive_fixture_verified_at=timezone.now())
+        return path
+
+    def test_it_is_not_chosen_and_not_handed_out(self):
+        text = next(c['template'] for c in HOSTILE if c['name'] == 'unjudged_stop_goform_formreboot')
+        path = self.approved(text)
+        self.assertEqual(validation.approved_template(path, CVE)[0], '')
+        self.assertIn('waits until a person', validation.approved_template(path, CVE)[1])
+        self.assertEqual(validation.resolve_template(CVE)[0], '')
+        self.assertTrue(ai_checks.approval_problem('test', text, builtin=True))
+        outcomes = templategen.run_template(path, ['www.example.com'], project=1)
+        self.assertIn('waits until a person', outcomes[0]['error'])
+        with judged(text):
+            self.assertEqual(validation.approved_template(path, CVE), (text, ''))
+            self.assertEqual(ai_checks.approval_problem('test', text, builtin=True), '')
+
+    def test_a_plain_page_is_chosen_and_handed_out_as_before(self):
+        text = next(c['template'] for c in PLAIN if c['name'] == 'unjudged_plain_version_page')
+        path = self.approved(text)
+        self.assertEqual(validation.resolve_template(CVE), (path, ''))
+        self.assertEqual(ai_checks.approval_problem('test', text, builtin=True), '')

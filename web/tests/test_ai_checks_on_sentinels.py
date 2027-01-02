@@ -186,10 +186,13 @@ class NeverSentTests(Base):
         self.assertNothingSent()
         self.assertTrue(all('not tested' in o['error'] and 'read-only' in o['error'] for o in out), out)
 
-    def test_the_builtin_scanner_still_runs_an_installed_template_the_setting_allows(self):
+    def test_the_builtin_scanner_runs_a_text_that_writes_only_when_it_was_judged(self):
         own = self.builtin(responders={'nuclei_validate': echo()})
         with mock.patch.object(validation, 'all_templates_allowed', return_value=True):
-            out = dispatch.try_template_test(NOT_READ_ONLY, HOSTS, self.project.id)
+            self.assertTrue(all(o['error'] for o in dispatch.try_template_test(NOT_READ_ONLY, HOSTS, self.project.id)))
+            self.assertEqual(own.served, [])  # an installed template is sent by its path, never as a text (contract 11)
+            with mock.patch('cveFeed.request_rule.judged', return_value=True):
+                out = dispatch.try_template_test(NOT_READ_ONLY, HOSTS, self.project.id)
         self.assertEqual(len(own.served), 1)
         self.assertEqual([o.get('error', '') for o in out], ['', ''])
 
@@ -717,7 +720,10 @@ class SameVerdictTests(SimpleTestCase):
 
     def test_the_corpus_copy_of_this_repo_is_the_librarys(self):
         from cvengine_scanner import contract as library
-        self.assertEqual(CORPUS_COPY.read_bytes(), (library.FIXTURES / "checks" / "corpus.json").read_bytes())
+        theirs, ours = (json.loads(path.read_text(encoding="utf-8"))["cases"] for path in (library.FIXTURES / "checks" / "corpus.json", CORPUS_COPY))
+        if not any("unjudged" in case for case in theirs):  # a pinned library from before cveFeed.request_rule: it lacks the cases of that rule, and nothing else
+            ours = [case for case in ours if "unjudged" not in case]
+        self.assertEqual(ours, theirs)
 
     def test_no_hostile_case_reaches_a_sentinel_from_the_server(self):
         from cvengine_scanner import contract as library
