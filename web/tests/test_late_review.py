@@ -458,3 +458,54 @@ class AProductWithoutAVersionTests(CarryBase):
                     found = cd.evaluate(cve, self.project.pk)
                     self.assertEqual((found['hosts'], found['affected'], found['not_affected'], (found['fact'] or {}).get('key') == 'still_runs'), (1, 0, 0, not stays))
                     self.assertEqual(bool(found['to_read']), stays)  # no version is asked of a page nobody has seen for that long
+
+
+class OneBadHostTests(CarryBase):
+    """M5: a host that cannot be read or matched is left out, named and counted. It holds up no other host."""
+
+    def hosts(self, scans=(3, 1)):
+        rows = []
+        for n in range(6):
+            ip = IpAddress.objects.create(address=f'198.51.100.{n}')
+            self.tech(self.day(scans[0], [ip], f'h{n}.example.com')[1], 'Jenkins:2.400', 3, tech_links.BBOT)
+            rows.append(ip)
+        scan, first = self.day(scans[1], [rows[0]], 'h0.example.com')
+        subs = [first]
+        for n in range(1, 6):
+            subs.append(Subdomain.objects.create(name=f'h{n}.example.com', target_domain=self.domain, scan_history=scan, discovered_date=self.now))
+            subs[-1].ip_addresses.add(rows[n])
+        return scan, subs
+
+    def left_out(self, look, subs):
+        with self.assertLogs('cveFeed.late_facts', 'ERROR') as log:
+            out = look()
+        self.assertIn('h3.example.com', str(log.output))
+        self.assertEqual([self.techs(s) for s in subs], [[] if s.name.startswith('h3') else ['Jenkins:2.400'] for s in subs])
+        return out
+
+    def odd_reading(self):
+        ProbeObservation.objects.create(project=self.project, domain=self.domain, host='h3.example.com', probe=tech_links.PANEL, kind='version', outcome='hidden', version='', product='TeamCity',
+                                        port=443, address='198.51.100.3', observed_at=self.now, evidence=['x'])
+
+    def test_a_reading_nobody_can_use(self):
+        scan, subs = self.hosts()
+        self.odd_reading()
+        out = self.left_out(cd.run, subs)
+        self.assertEqual((out['late'], out['failed']), (5, 1))
+
+    def test_at_the_end_of_a_scan(self):
+        scan, subs = self.hosts()
+        self.odd_reading()
+        self.assertEqual(self.left_out(lambda: late_facts.for_scan(scan, match=True), subs), 5)
+
+    def test_a_match_that_fails(self):
+        _scan, subs = self.hosts()
+        real = correlation.correlate_subdomains
+
+        def breaks(rows, *args, **kw):
+            if any(row.name.startswith('h3') for row in rows):
+                raise ValueError('one host')
+            return real(rows, *args, **kw)
+        with mock.patch('cveFeed.correlation.correlate_subdomains', side_effect=breaks):
+            self.assertEqual(self.left_out(cd.run, subs)['failed'], 1)
+        self.assertEqual([self.open_on(s) for s in subs], [1, 1, 1, 0, 1, 1])

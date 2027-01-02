@@ -311,27 +311,50 @@ def _match(subs):
     return correlation.correlate_subdomains(list(_read(type(subs[0]).objects.filter(pk__in=[s.pk for s in subs]))), index, by_id, min_confidence=0.4)[1]
 
 
+def _each(subs, work):
+    """``work(subs)`` in one transaction, which returns a number. When it fails, host by host, so that one host nobody can read or match does not hold up the others.
+    Returns ``(the sum, the hosts that failed)``, each of them named in the log."""
+    from django.db import transaction
+    try:
+        with transaction.atomic():
+            return work(subs), []
+    except Exception:  # noqa: BLE001 - one of them is the reason, and the others must not wait for it
+        logger.warning('bringing what is known onto %d host(s) failed, so each is done by itself', len(subs), exc_info=True)
+    done, bad = 0, []
+    for sub in subs:
+        try:
+            with transaction.atomic():
+                done += work([sub])
+        except Exception:  # noqa: BLE001 - what is known of this host stays where it is, and its next turn tries again
+            logger.exception('could not bring what is known of %s (row %s) onto its current row', sub.name, sub.pk)
+            bad.append(sub.name)
+    return done, bad
+
+
 def for_scan(scan, match=False):
     """The hosts of ``scan``, before they are matched, or (``match``) once it has ended, for what came in between. Returns how many hosts got something. Never raises."""
-    from django.db import transaction
-
     from startScan.models import Subdomain
-    count = 0
+
+    def work(subs):
+        changed = drop_gone(subs) if match else set()
+        brought = bring(subs)
+        changed |= set(brought)
+        if changed and match:
+            _match([s for s in subs if s.pk in changed])
+        return len(brought)
+    count, bad = 0, []
     try:
         for subs in _chunks(Subdomain.objects.filter(scan_history=scan)):
-            with transaction.atomic():
-                changed = drop_gone(subs) if match else set()
-                brought = bring(subs)
-                changed |= set(brought)
-                if changed and match:
-                    _match([s for s in subs if s.pk in changed])
-            count += len(brought)
+            done, failed = _each(subs, work)
+            count, bad = count + done, bad + failed
     except Exception:  # noqa: BLE001 - the scan stands without it, and ``sweep`` and the decisions look again
         logger.exception('could not bring what is known of the hosts of scan %s onto it', getattr(scan, 'pk', None))
+    if bad:
+        logger.error('scan %s: %d host(s) were left out when what is known of its hosts was brought onto it', getattr(scan, 'pk', None), len(bad))
     return count
 
 
-def sweep(now=None):
+def sweep(now=None, bad=None):
     """The five-minute look (``cve_decision.run``): the hosts of which a task that finished lately stored its result on a row that is not the current one, and the
     next ``CHUNK`` hosts of the whole inventory in turn, for what was left behind before. Returns how many hosts got a product, a finding or a match by it. A scan
     that still runs brings its own along when it ends."""
@@ -342,43 +365,41 @@ def sweep(now=None):
     from dashboard.models import Project
     from startScan.models import Subdomain
     from targetApp.models import in_target_scope_q
-    now, moved = now or timezone.now(), 0
+    now, moved, bad = now or timezone.now(), 0, [] if bad is None else bad
     rows = host_resolver.current_rows(Project.objects.values_list('id', flat=True)).filter(in_target_scope_q(), scan_history__isnull=False).exclude(scan_history__scan_status__in=RUNNING)
     scans = dict(SentinelTask._base_manager.filter(finished_at__gt=now - LATE, status='done', scan__isnull=False).order_by().values_list('scan_id', 'scan__domain_id').distinct())
     if scans:
         older = Subdomain.objects.filter(target_domain_id=OuterRef('target_domain_id'), name=OuterRef('name'), scan_history_id__in=list(scans), scan_history_id__lt=OuterRef('scan_history_id'))
         for subs in _chunks(rows.filter(Exists(older), target_domain_id__in=set(scans.values()))):
-            moved += _settle(subs, now, scans)
+            moved += _settle(subs, now, scans, bad)
     subs = list(_read(rows).filter(pk__gt=cache.get(ROUND_KEY) or 0)[:CHUNK])
     cache.set(ROUND_KEY, subs[-1].pk if len(subs) == CHUNK else 0, None)
-    return moved + (_settle(subs, now) if subs else 0)
+    return moved + (_settle(subs, now, (), bad) if subs else 0)
 
 
-def _settle(subs, now, scans=()):
+def _settle(subs, now, scans, bad):
     """Bring what is known onto these current rows and match the ones that got something. ``scans``: older scans whose late results are looked for as well."""
-    from django.db import transaction
-
     from cveFeed import kept_findings, wp_correlation
-    try:
-        with transaction.atomic():
-            changed, plugins, carried = drop_gone(subs), set(), 0  # first, so that another reading of the same product can take the place
-            changed |= set(bring(subs, now))
-            if scans:
-                by_scan = {}
-                for sub in subs:
-                    by_scan.setdefault(sub.scan_history_id, []).append(sub)
-                carried = sum(kept_findings.carry(mine[0].scan_history, subs=mine) for mine in by_scan.values())
-                hosts, plugins = _matched_late(subs, scans)
-                changed |= hosts
-            if changed:
-                _match([s for s in subs if s.pk in changed])
+
+    def work(subs):
+        changed, plugins, carried = drop_gone(subs), set(), 0  # first, so that another reading of the same product can take the place
+        changed |= set(bring(subs, now))
+        if scans:
+            by_scan = {}
             for sub in subs:
-                if sub.pk in plugins:
-                    wp_correlation.run_for_host(sub)
+                by_scan.setdefault(sub.scan_history_id, []).append(sub)
+            carried = sum(kept_findings.carry(mine[0].scan_history, subs=mine) for mine in by_scan.values())
+            hosts, plugins = _matched_late(subs, scans)
+            changed |= hosts
+        if changed:
+            _match([s for s in subs if s.pk in changed])
+        for sub in subs:
+            if sub.pk in plugins:
+                wp_correlation.run_for_host(sub)
         return len(changed | plugins) or int(bool(carried))
-    except Exception:  # noqa: BLE001 - the other hosts go on, and the next run looks at these again
-        logger.exception('could not bring what is known of %d host(s) onto their current rows', len(subs))
-        return 0
+    done, failed = _each(subs, work)
+    bad += failed
+    return done
 
 
 def _matched_late(subs, scans):
