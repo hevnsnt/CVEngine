@@ -1331,8 +1331,9 @@ def _surveyed(cve, kind, product, version, inside=False):
 def _left_behind(old):
     """The decision on a host whose match hangs on the row of an older scan (``late_facts.left_behind``): nothing says that the product is gone, and nothing has read it since."""
     product = f"{old['product']} {old['version']}".strip()
-    return _state(NEEDS_FACT, f"{product} was last read on this host on {old['seen_at'].date().isoformat()}. No scan since has read it, and none says that it is gone.", [],
-                  {'key': 'still_runs', 'text': f"whether the host still runs {product}"},
+    since = 'The host has another address since, and nothing says what runs there.' if old['moved'] else 'No scan since has read it, and none says that it is gone.'
+    return _state(NEEDS_FACT, f"{product} was last read on this host on {old['seen_at'].date().isoformat()}. {since}", [],
+                  {'key': 'still_runs', 'text': f"whether the host still runs {product}{', because it has another address since' if old['moved'] else ''}"},
                   {'by': 'cvengine', 'text': 'The next deep scan of the host looks for it again.'})
 
 

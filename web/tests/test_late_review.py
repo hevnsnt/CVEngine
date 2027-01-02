@@ -10,7 +10,7 @@ from cveFeed import cve_decision as cd
 from cveFeed.discovery import run_host_pipeline
 from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ProbeObservation, ServiceRun
 from cveFeed.tasks import correlate_cves
-from startScan.models import IpAddress, Port, ScanHistory, Subdomain, SubdomainTechnology, Technology
+from startScan.models import IpAddress, Port, ScanHistory, Subdomain, SubdomainTechnology, Technology, Vulnerability
 from tests.test_decision_review import ReviewBase
 from tests.test_late_facts import NAME, LateBase
 from tests.test_named_findings import PASSWD, WIDGET
@@ -274,3 +274,70 @@ class AnAddressThatChangedTests(ReviewBase):
         cve, _found, row = self.moves(9513, **PASSWD)
         row.ip_addresses.add(IpAddress.objects.get(address='192.0.2.13'))
         self.assertEqual(self.next_run(cve).outcome, cd.AFFECTED)
+
+
+class AHostThatChangesAnAddressTests(CarryBase):
+    """M1: its products are not brought along, and the decision does not say that no current host runs them."""
+
+    def server(self, address, **port):
+        ip = IpAddress.objects.create(address=address)
+        ip.ports.add(Port.objects.create(**{'number': 443, 'service_name': 'https', 'state': 'open', 'protocol': 'tcp', **port}))
+        return ip
+
+    def test_one_address_of_two_and_all_of_them(self):
+        a, b, c = self.address, self.server('192.0.2.11'), self.server('192.0.2.12')
+        for label, then, now in (('A, B to B, C', [a, b], [b, c]), ('A, B to B', [a, b], [b]), ('A to B', [a], [b])):
+            for kind in ('a login page', 'a version of the discovery'):
+                with self.subTest(f'{label}, {kind}'):
+                    for model in (Subdomain, Vulnerability, ProbeObservation):
+                        model.objects.all().delete()
+                    cve = self.kev[0] if kind == 'a login page' else self.cve
+                    _scan, old = self.day(2, then)
+                    if kind == 'a login page':
+                        self.deep(old)
+                        ProbeObservation.objects.update(address='')  # which of the addresses answered was not written down
+                    else:
+                        self.tech(old, 'Jenkins:2.400', 2, tech_links.BBOT)
+                        late_facts._match([old])
+                    scan, new = self.day(1, now)
+                    self.end(scan)
+                    found = cd.evaluate(cve, self.project.pk)
+                    self.assertEqual((self.has(new), found['hosts'], found['affected'], found['not_affected'], (found['fact'] or {}).get('key')), (([], 0), 1, 0, 0, 'still_runs'))
+                    self.assertIn('because it has another address since', found['summary'])
+
+    def test_the_new_address_was_read(self):
+        """By its port, which names something else, is closed, or is not there, and by the check that saw the product."""
+        _scan, old = self.day(3)
+        Port.objects.update(product='Jenkins', version='2.400')
+        late_facts._match([old])
+        for n, (port, known) in enumerate((({}, False), ({'product': 'Apache httpd'}, True), ({'state': 'closed'}, True), ({'number': 22}, True))):
+            scan, _new = self.day(2 - n / 10, [self.server(f'192.0.2.{20 + n}', **port)])
+            self.end(scan)
+            self.assertEqual((self.says()[0] == cd.NOT_PRESENT, *self.says()[1:]), (known, 0 if known else 1, 0, 0 if known else 1), port)
+        scan, _new = self.day(1, [IpAddress.objects.create(address='192.0.2.30')])  # no port of it was read yet
+        self.end(scan)
+        self.assertEqual(self.says()[1:], (1, 0, 1))
+        CVEMatch.objects.all().delete()
+        Port.objects.update(product='', version='')  # from here on only the technology pass names it
+        scan, seen = self.day(0.9)
+        self.tech(seen, 'Jenkins:2.400', 0.9)
+        late_facts._match([seen])
+        scan, _new = self.day(0.5, [self.server('192.0.2.31')])
+        self.end(scan)
+        self.assertEqual(self.says()[1:], (1, 0, 1))
+        self.light(scan, 0.5)
+        self.assertEqual(self.says()[:2], (cd.NOT_PRESENT, 0))
+
+    def test_every_match_of_the_older_row_is_asked(self):
+        """L1: nmap and the page both named the product. The port names a proxy now, and nobody read the page again."""
+        for n, kinds in enumerate((('tech', 'port'), ('port', 'tech'))):
+            Subdomain.objects.all().delete()
+            Port.objects.update(product='Apache httpd', version='2.4.62')
+            first, old = self.day(30)
+            self.tech(old, 'Jenkins:2.400', 40, tech_links.BBOT)
+            tech = Technology.objects.get(name='Jenkins:2.400')
+            for kind in kinds:
+                CVEMatch.objects.create(cve_entry=self.cve, subdomain=old, scan_history=first, source=kind, matched_product='Jenkins', matched_version='2.400', version_in_range=True, confidence=0.9,
+                                        evidence={'source': kind, **({'source_id': tech.pk} if kind == 'tech' else {'ip': '192.0.2.10', 'port': 443})})
+            self.end(self.day(1)[0])
+            self.assertEqual(self.says()[1:], (1, 0, 1), kinds)

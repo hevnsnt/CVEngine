@@ -17,8 +17,9 @@ was read, and a version older than ``FRESH`` does not come along, so the host is
 says nothing any more (``_Facts.port_closed``). Besides that, a product does not come along when the host left the address it was read on, or when the row names it
 already, in whatever version, because what this scan read is newer.
 
-``left_behind`` is the net under it for the decisions: an open match on an older row of a host that is current by name and address, which nothing has answered
-since. The host is then not known, and never "no host runs it".
+``left_behind`` is the net under it for the decisions: an open match on an older row of a host that is current, which nothing has answered since. The host is then
+not known, and never "no host runs it". That holds for a host that changed an address too: nothing is brought to the new one, and nobody knows what runs there until
+a port or a check of it has answered.
 """
 import logging
 from datetime import timedelta
@@ -172,10 +173,13 @@ class _Facts:
         rows = self.readings(link, project)
         return not any(_port_there(sub, row.port) for row in rows) if rows else link.source != tech_links.BBOT and _all_closed(sub)
 
+    def addresses(self, link, project):
+        """Where the product was read: the address its reading names, else every address its row had."""
+        return {row.address for row in self.readings(link, project) if row.address} or self.then.get(link.subdomain_id, set())
+
     def same_place(self, link, project, sub):
         """Whether what was read then is about the server and the port the host has now."""
-        here, rows = _addresses(sub), self.readings(link, project)
-        then = {row.address for row in rows if row.address} or self.then.get(link.subdomain_id, set())
+        here, then = _addresses(sub), self.addresses(link, project)
         if not (then <= here if then else not here):
             return False
         return not self.port_closed(link, project, sub)
@@ -368,9 +372,9 @@ def _matched_late(subs, scans):
 # ----------------------------------------------------------------------------- for the decisions
 
 def left_behind(cve, project_id, known=()):
-    """``{host: {'product', 'version', 'seen_at', 'source'}}``: the hosts of a project that are current by name and address, whose newest match of ``cve`` hangs on an
-    older row, is open, and was not answered since. ``known``: the lower case names of the hosts that have an answer already. Few statements, and two when there
-    is none."""
+    """``{host: {'product', 'version', 'seen_at', 'moved'}}``: the current hosts of a project whose newest row with a match of ``cve`` is an older one, and one of that
+    row's matches is open and was not answered since. ``moved``: the host has not every address it had then, so nobody knows whether the product runs where it
+    points to now. ``known``: the lower case names of the hosts that have an answer already. A fixed number of statements, and one when there is none."""
     from cveFeed import counts, host_resolver
     from cveFeed.closure import CLOSED
     from cveFeed.correlation import latest_scan_q
@@ -379,40 +383,44 @@ def left_behind(cve, project_id, known=()):
     from targetApp.models import in_target_scope_q
     mine = CVEMatch.objects.filter(cve_entry=cve, subdomain__target_domain__project_id=project_id)
     newest = mine.filter(~latest_scan_q('subdomain__')).order_by('subdomain__target_domain_id', 'subdomain__name', '-subdomain_id', '-pk').distinct('subdomain__target_domain_id', 'subdomain__name')
-    old = {(m.subdomain.target_domain_id, m.subdomain.name): m for m in newest.select_related('subdomain__scan_history').prefetch_related('subdomain__ip_addresses')
-           if _host(m.subdomain.name) not in known}
+    old = [(pk, (target, name)) for pk, target, name in newest.values_list('subdomain_id', 'subdomain__target_domain_id', 'subdomain__name') if _host(name) not in known]
     if not old:
         return {}
-    closed = set(mine.filter(pk__in=[m.pk for m in old.values()]).filter(Q(ai_verdict='not_affected') | Q(remediation_status__in=CLOSED) | counts.dismissed_q()).values_list('pk', flat=True))
-    rows = host_resolver.current_rows([project_id]).filter(in_target_scope_q(), target_domain_id__in={t for t, _n in old}, name__in={n for _t, n in old})
+    rows = host_resolver.current_rows([project_id]).filter(in_target_scope_q(), target_domain_id__in={t for _pk, (t, _n) in old}, name__in={n for _pk, (_t, n) in old})
     subs = {(s.target_domain_id, s.name): s for s in _read(rows)}
-    pairs = [(key, m, subs[key]) for key, m in old.items() if key in subs and m.pk not in closed]
+    # a person or the triage answered it, or the distribution lists the build as fixed: no claim that the host is affected
+    answered = Q(ai_verdict='not_affected') | Q(remediation_status__in=CLOSED) | Q(distro_status='patched') | counts.dismissed_q()
+    stands = mine.filter(subdomain_id__in=[pk for pk, key in old if key in subs])
+    stands = stands.exclude(pk__in=stands.filter(answered).values('pk')).order_by('-pk').select_related('subdomain').prefetch_related('subdomain__ip_addresses')
+    pairs = [(subs[(m.subdomain.target_domain_id, m.subdomain.name)], m, m.evidence if isinstance(m.evidence, dict) else {}) for m in stands]
     # what each of them was made from: a technology of the older row
-    techs = {(m.subdomain_id, (m.evidence or {}).get('source_id')) for _key, m, _sub in pairs if _seen_as(m) == 'tech'}
+    techs = {(m.subdomain_id, ev.get('source_id')) for _sub, m, ev in pairs if _seen_as(m) == 'tech' and isinstance(ev.get('source_id'), int)}
     links = {(row.subdomain_id, row.technology_id): SimpleNamespace(subdomain_id=row.subdomain_id, technology_id=row.technology_id, source=row.source, observed_at=row.observed_at,
                                                                     name=row.subdomain.name, tech=row.technology.name, target=row.subdomain.target_domain_id)
-             for row in SubdomainTechnology.objects.filter(subdomain_id__in={s for s, _t in techs}, technology_id__in={t for _s, t in techs if isinstance(t, int)}, observed_at__isnull=False)
+             for row in SubdomainTechnology.objects.filter(subdomain_id__in={s for s, _t in techs}, technology_id__in={t for _s, t in techs}, observed_at__isnull=False)
              .select_related('technology', 'subdomain')} if techs else {}
-    facts = _Facts({key: project_id for key, _m, _sub in pairs}, list(links.values()), subs) if links else None
+    held = {(s.target_domain_id, s.name): s for s, _m, _ev in pairs}
+    facts = _Facts({key: project_id for key in held}, list(links.values()), held) if links else None
     out = {}
-    for key, match, sub in pairs:
-        evidence, here = match.evidence if isinstance(match.evidence, dict) else {}, _addresses(sub)
-        place = {evidence['ip']} if evidence.get('ip') else _addresses(match.subdomain)
-        if not (place <= here if place else not here):
-            continue  # the name points to another server now
-        kind, at = _seen_as(match), match.updated_at
-        if kind == 'port' and _port_answered(sub, evidence):
-            continue
+    for sub, match, evidence in pairs:
+        if sub.name in out:
+            continue  # the newest open one of the host speaks for it
+        kind, at, here = _seen_as(match), match.updated_at, _addresses(sub)
+        then = {evidence['ip']} if evidence.get('ip') else _addresses(match.subdomain)
         link = links.get((match.subdomain_id, evidence.get('source_id'))) if kind == 'tech' else None
         if link is not None:
             if link.technology_id in {t.pk for t in sub.technologies.all()}:
                 continue  # the current row holds it and was matched with it: the CVE does not name it any more
-            if facts.looked_again(link, project_id, link.target) or not facts.same_place(link, project_id, sub):
+            if facts.looked_again(link, project_id, link.target) or facts.port_closed(link, project_id, sub):
                 continue
-            at = link.observed_at
+            then, at = facts.addresses(link, project_id), link.observed_at
         elif kind not in ('port', 'tech') and match.resolved_in_host:
             continue  # made from readings kept by host, which the scan after it read again and matched no more
-        out[sub.name] = {'product': match.matched_product, 'version': match.matched_version, 'seen_at': at}
+        # a host nobody knows an address of is taken to be where it was
+        moved = not then <= here if then else False
+        if kind == 'port' and _port_answered(sub, evidence, moved):
+            continue
+        out[sub.name] = {'product': match.matched_product, 'version': match.matched_version, 'seen_at': at, 'moved': moved}
     return out
 
 
@@ -421,9 +429,11 @@ def _seen_as(match):
     return proof._seen_on(match)
 
 
-def _port_answered(sub, evidence):
+def _port_answered(sub, evidence, moved=False):
     """Whether the port the match was made on is closed now, or names what runs there. Ports are kept by address, so this is their newest reading, and a host whose
-    port names a product of the CVE has its answer from that."""
+    port names a product of the CVE has its answer from that. ``moved``: the address is not the host's any more, so the same port of the ones it has now is asked:
+    when their ports were read and it is not among them, nothing answers there."""
     number = str(evidence.get('port') or '').partition('/')[0]
-    ports = [p for ip in sub.ip_addresses.all() if not evidence.get('ip') or ip.address == evidence['ip'] for p in ip.ports.all() if str(p.number) == number]
-    return bool(ports) and all(p.state != 'open' or p.product for p in ports)
+    read = [p for ip in sub.ip_addresses.all() if moved or not evidence.get('ip') or ip.address == evidence['ip'] for p in ip.ports.all()]
+    ports = [p for p in read if str(p.number) == number]
+    return bool(read if moved else ports) and all(p.state != 'open' or p.product for p in ports)

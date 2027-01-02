@@ -138,8 +138,10 @@ class ALateResultTests(LateBase):
         self.assertEqual((self.techs(new), self.open_on(new)), (['TeamCity'], 5))
 
     def test_a_host_that_moved_gets_nothing_from_the_old_address(self):
+        """No product and no match. Nobody has read the new address, so the decision does not know what runs there."""
         _old, new, _finding = self.late(address=IpAddress.objects.create(address='192.0.2.99'))
-        self.assertEqual({r.outcome for r in self.found()}, {cd.NOT_PRESENT})
+        for row in self.found():
+            self.assertEqual((row.hosts, row.affected, row.unknown, row.fact['key']), (1, 0, 1, 'still_runs'))
         self.assertEqual((self.techs(new), self.open_on(new)), ([], 0))
 
     def test_a_port_that_is_closed_now_gives_nothing(self):
@@ -278,14 +280,12 @@ class TheDecisionTests(LateBase):
         found = self.outcome()
         self.assertEqual((found['hosts'], found['unknown'], found['fact']['key']), (1, 1, 'still_runs'))
 
-    def test_a_closed_one_and_one_of_another_address_say_nothing(self):
-        old, match = self.standing()
-        for change in ({'ai_verdict': 'not_affected'}, {'remediation_status': 'fixed'}, {'remediation_status': 'false_positive'}):
+    def test_a_closed_one_says_nothing(self):
+        _old, match = self.standing()
+        for change in ({'ai_verdict': 'not_affected'}, {'remediation_status': 'fixed'}, {'remediation_status': 'false_positive'}, {'distro_status': 'patched'}):
             CVEMatch.objects.filter(pk=match.pk).update(**change)
             self.assertEqual(self.outcome()['outcome'], cd.NOT_PRESENT, change)
             CVEMatch.objects.filter(pk=match.pk).update(ai_verdict='', remediation_status='open')
-        old.ip_addresses.set([IpAddress.objects.create(address='192.0.2.98')])
-        self.assertEqual(self.outcome()['outcome'], cd.NOT_PRESENT)
 
     def test_a_port_that_names_something_else_now_has_answered(self):
         self.standing(source='port', evidence={'source': 'port', 'ip': ADDRESS, 'port': 443})
