@@ -633,30 +633,6 @@ def apply_known(scan):
     for sub in Subdomain.objects.filter(scan_history=scan, name__in=list(by_host)).prefetch_related('technologies'):
         for source, observations in sorted(by_host.get(sub.name.lower(), {}).items()):
             added += apply_to_subdomain(sub, observations, source)
-    return added + _apply_bare_panels(scan, project, cutoff)
-
-
-def _apply_bare_panels(scan, project, cutoff):
-    """The products a login page named without a version (``panel_versions.bare_technology``), on this scan's host rows: mostly the weekly deep pass
-    sees such a page, and an ordinary scan in between would drop the product and its matches. Only while the finding of the page is open, and with the
-    time it was seen; a host that already names the product, at any version, gets nothing. Returns how many were added."""
-    from cveFeed import panel_versions, source_versions
-    from cveFeed.models import ProbeObservation
-    from startScan.models import Subdomain, Vulnerability
-    rows = {}
-    for row in ProbeObservation.objects.filter(project_id=project, probe=source_versions.PANEL_PROBE, outcome='hidden', version='', observed_at__gte=cutoff).order_by('pk'):
-        rows.setdefault(row.host, []).append(row)
-    if not rows:
-        return 0
-    subs = list(Subdomain.objects.filter(scan_history=scan, name__in=list(rows)).select_related('target_domain').prefetch_related('technologies'))
-    shown = set(Vulnerability.objects.filter(target_domain__project_id=project, subdomain__name__in=[s.name for s in subs], open_status=True)
-                .exclude(template_id__isnull=True).values_list('subdomain__name', 'template_id'))
-    added = 0
-    for sub in subs:
-        for row in rows.get(sub.name.lower(), ()):
-            evidence = row.evidence or {}
-            if (sub.name, str(evidence.get('said') or '').split(':')[0]) in shown:  # "<template id>: the panel names the product, no version"
-                added += panel_versions.bare_technology(sub, {'label': row.product, 'cpe': evidence.get('cpe') or ''}, now=row.observed_at)
     return added
 
 
