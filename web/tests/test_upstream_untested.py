@@ -592,9 +592,22 @@ class LabelTests(Hosts):
             self.pages['hides.example.com'] = {**page('x'), 'body': '<title>Log in to TeamCity</title>'}
             self.check('hides.example.com')
         match.refresh_from_db()
-        self.assertEqual(match.template_result, 'presence')
+        self.assertEqual(match.template_result, 'version_only')  # as the installed template is kept: a hit of it is no proof and no finding
         row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertEqual((row['affected'], row['unknown']), (0, 1))
         self.assertNotIn('by version', row['summary'])
+
+    def test_a_version_that_is_printed_and_never_compared_says_nothing(self):
+        self.file = self.text(NO_COMPARISON)  # tagged passive: it matches every sign-in page, and prints the version
+        with self.ours():
+            self.usable()
+            self.assertIn('so a hit says that the host may be affected', ut.words(ut.for_cve(GOOD)))
+            match = self.match(self.host('fixed.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+            self.pages['fixed.example.com'] = page('2030.9.9')
+            self.check('fixed.example.com')
+            row = cve_decision.evaluate(self.good, self.project.pk)
+        match.refresh_from_db()
+        self.assertEqual((match.template_result, row['affected'], row['unknown']), ('version_only', 0, 1))
 
 
 class SecondLookTests(OneFile):

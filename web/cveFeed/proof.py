@@ -829,9 +829,13 @@ def _upstream_copy(template_id):
 
 
 def version_hit(match, read, told=None):
-    """Whether a version check matched on a host whose version nothing else states (``read``: ``version_read``, ``told``: ``reported``): what it read is inside the
-    affected range. A version another reading states is the one that counts, and a hit on an address the host left says nothing about it."""
-    return (match.template_result == 'version_only' and match.version_in_range is None and not read and not told
+    """Whether a check compared the version of a host whose version nothing else states (``read``: ``version_read``, ``told``: ``reported``), and it is inside the
+    affected range (``templategen.hit_compared``, kept on the match). A check that compared none leaves the version not known. A version another reading states is
+    the one that counts, and a hit on an address the host left says nothing about it."""
+    from cveFeed.templategen import VERSION_READING
+    reading = (match.evidence.get(VERSION_READING) if isinstance(match.evidence, dict) else None) or {}
+    return (match.template_result == 'version_only' and bool(reading.get('compared')) and reading.get('check') == match.template_id
+            and match.version_in_range is None and not read and not told
             and (not match.template_address or match.template_address in _addresses(match)))
 
 

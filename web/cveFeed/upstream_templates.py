@@ -420,7 +420,7 @@ def words(row):
             return f'Upstream published {name}. It is waiting: {stopped}.'
         if tested(draft):
             return f'Upstream published {name}. It passed every gate and may run on hosts.'
-        shows = 'the version is in the affected range' if templategen.installed_evidence(draft.yaml) == templategen.VERSION_EVIDENCE else 'the host may be affected'
+        shows = 'the version is in the affected range' if templategen.version_compared(draft.yaml) else 'the host may be affected'
         return (f'Upstream published {name}. It runs like a template of the installed release. It was not tested on the answer of an affected host, so a hit says that {shows}, '
                 'and is no proof of the flaw.')
     if draft.status != 'draft':

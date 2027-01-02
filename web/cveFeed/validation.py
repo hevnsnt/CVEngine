@@ -1869,7 +1869,8 @@ def _result_from_outcome(outcome):
                     'request': _trim(hit.get('request')), 'response': _trim(hit.get('response'))}
         if templategen.is_version_hit(outcome):
             return {'status': 'reaffirmed', 'summary': 'the template matched a version string only; that version is inside the affected '
-                                                       'range, and the flaw itself was not shown',
+                                                       'range, and the flaw itself was not shown' if outcome.get('version_compared', True) else
+                                                       'the template matched what names the product or its version, and compared no version: whether the host is affected is not known',
                     'output_excerpt': _trim(f'matched at {evidence["matched_at"]}', OUTPUT_CAP), 'outcome': outcome}
         if templategen.is_presence_hit(outcome):
             return {'status': 'observed', 'summary': 'the template matched, and a patched host can give the same answer: the flaw itself was not shown',

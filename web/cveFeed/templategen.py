@@ -743,6 +743,98 @@ def written_evidence(text, template_id=""):
     return BEHAVIOR_EVIDENCE if template_proof.rule_reason(text) or template_proof.is_bank_text(text) else PRESENCE_EVIDENCE
 
 
+def _split(expr, operator):
+    """The sides of ``operator`` (``||`` or ``&&``) in a DSL expression, outside quotes and parentheses."""
+    sides, depth, quote, start, at = [], 0, "", 0, 0
+    while at < len(expr):
+        char = expr[at]
+        if quote:
+            at += char == "\\"
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char in "()":
+            depth += 1 if char == "(" else -1
+        elif not depth and expr.startswith(operator, at):
+            sides.append(expr[start:at])
+            at = start = at + len(operator)
+            continue
+        at += 1
+    return [*sides, expr[start:]]
+
+
+def _compared(expr, names):
+    """Whether a DSL expression cannot be true without a comparison of a version the template extracted (``names``): every side of ``||`` holds one, and so does one
+    side of ``&&``. A negated comparison, or one of anything that was not read from the answer, is none."""
+    expr = str(expr).strip()
+    for operator, needs in (("||", all), ("&&", any)):
+        sides = _split(expr, operator)
+        if len(sides) > 1:
+            return needs(_compared(side, names) for side in sides)
+    if expr.startswith("(") and expr.endswith(")"):
+        return _compared(expr[1:-1], names)
+    call = _COMPARE_CALL.match(expr)
+    return bool(call) and bool(names & set(re.findall(r"[A-Za-z_]\w*", call.group(1))))
+
+
+_COMPARE_CALL = re.compile(r"compare_versions\(([^,'\"]{1,120}),[^()]*\)$")
+
+
+def _matcher_compares(matcher, names):
+    exprs = matcher.get("dsl") or []
+    held = [_compared(e, names) for e in exprs] if str(matcher.get("type", "")).lower() == "dsl" and not matcher.get("negative") else []
+    return bool(held) and (any(held) if str(matcher.get("condition", "or")).lower() == "and" else all(held))
+
+
+def version_compared(text):
+    """Whether no hit of the template ``text`` is possible unless its matchers compared a version that was extracted from the answer of the host. Only such a hit says
+    that the host runs an affected version. Upstream's tag ``passive`` says nothing of it, nor does a version the template prints, or a word that holds one."""
+    try:
+        doc = load_template(text) if text else None
+        blocks = _request_blocks({k: v for k, v in doc.items() if k != "flow"}) if isinstance(doc, dict) else None
+        names = {str(e["name"]) for _proto, block in blocks or [] for e in block.get("extractors") or [] if e.get("name")}
+        live = 0
+        for _proto, block in blocks or []:
+            matchers = _live_matchers(block)
+            if not matchers:
+                if not block.get("matchers") and any(not e.get("internal") for e in block.get("extractors") or []):
+                    return False  # what an extractor alone finds is reported as a match too
+                continue
+            needed = [_matcher_compares(m, names) for m in matchers]
+            every = str(block.get("matchers-condition", "or")).lower() == "and"
+            if not (any(needed) if every else all(needed)):
+                return False
+            live += 1
+        return bool(live)
+    except Exception:  # noqa: BLE001 - a shape this cannot read: not known to compare anything
+        return False
+
+
+def hit_compared(text, outcome):
+    """Whether this hit says that the host runs an affected version: the template compared one (``version_compared``), and the stored answer does not show that it
+    compared a part of it. A pattern that lists the affected releases reads 22.7R2 out of 22.7R2.5, which is the fixed one."""
+    if not version_compared(text):
+        return False
+    hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+    response = hit.get("response") if isinstance(hit.get("response"), str) else ""
+    try:
+        blocks = [block for _proto, block in _request_blocks({k: v for k, v in load_template(text).items() if k != "flow"})]
+        for block in blocks:
+            for extractor in block.get("extractors") or []:
+                name, patterns = str(extractor.get("name") or ""), extractor.get("regex") or []
+                bounds = [b for m in block.get("matchers") or [] for e in m.get("dsl") or [] for call in re.findall(r"compare_versions\(([^()]*)\)", str(e))
+                          if name and name in re.findall(r"[A-Za-z_]\w*", call.split(",")[0]) for b in re.findall(r"['\"]([^'\"]*)['\"]", call)]
+                longest = max((len(re.findall(r"\d+", b)) for b in bounds), default=0)
+                for pattern in patterns if longest else ():
+                    for found in re.finditer(str(pattern), response):
+                        group = int(extractor.get("group") or 0)
+                        if re.match(r"[.]?\d", response[found.end(group):]) and len(re.findall(r"\d+", found.group(group))) < longest:
+                            return False
+    except Exception:  # noqa: BLE001 - a pattern Python does not read as the scanner does: the template's own comparison stands
+        logger.debug("could not read a version hit again", exc_info=True)
+    return True
+
+
 def _compares_version(doc):
     """Whether no HTTP block of the template can match without a version it compared (``_needs_version``)."""
     blocks = doc.get("http") or doc.get("requests") or []
@@ -1105,13 +1197,11 @@ def _as_it_ran(path, text):
 
 
 def _read_outcome(text, outcome, static, by):
-    """Put what one outcome shows on it. A copy that upstream only tags as a version check is read as one when its matchers compare a version or its hit holds
-    the version: a page of a host that hides its version does not say "affected by version". No hit of an ``untested`` copy is proof, whatever its text asks."""
-    if static == VERSION_EVIDENCE and by in ("copy", "untested") and outcome.get("vulnerable"):
-        hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
-        if not (template_evidence(text) == VERSION_EVIDENCE or _compares_version(load_template(text)) or any(map(_HIT_VERSION.search, map(str, hit.get("extracted-results") or [])))):
-            static = PRESENCE_EVIDENCE
+    """Put what one outcome shows on it, and for a version hit whether a version was compared (``hit_compared``). No hit of an ``untested`` copy is proof, whatever
+    its text asks."""
     outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
+    if is_version_hit(outcome):
+        outcome["version_compared"] = hit_compared(text, outcome)
     if by == "untested" and outcome["template_evidence"] == BEHAVIOR_EVIDENCE:
         outcome["template_evidence"] = PRESENCE_EVIDENCE
         if is_presence_hit(outcome):
@@ -1654,6 +1744,8 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
             tested.extend(rows.values_list("pk", flat=True))  # what the result may close as not reproduced, or reopen (cveFeed.fp_rules)
         address = hit_address(outcome, latest_of(latest, name)) if result in ("vulnerable", VERSION_ONLY_RESULT) else ""
         rows.update(template_result=result, template_id=template_id, template_tested_at=now, template_address=address)
+        if result == VERSION_ONLY_RESULT:
+            keep_version_reading(rows, template_id, outcome)
         if result == "no_match" and template_id:
             # the check ran to the end on this host and did not match. Only a confirmation on the host's current scan stands against that: the match of an older
             # scan is the very hit this run answers
@@ -1695,6 +1787,19 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
         from cveFeed import fp_rules
         fp_rules.apply_after_commit(tested)
     return saved
+
+
+VERSION_READING = "version_check"  # the key on a match's ``evidence``: what the version check named in ``template_id`` read (``proof.version_hit``)
+
+
+def keep_version_reading(rows, template_id, outcome):
+    """Note on the matches what a version hit says (``hit_compared``), for the page and the decision. The template's text is not here when they ask."""
+    from cveFeed.models import CVEMatch
+    reading = {"check": template_id, "compared": bool(outcome.get("version_compared"))}
+    for pk, evidence in rows.filter(template_result=VERSION_ONLY_RESULT, template_id=template_id).values_list("pk", "evidence"):
+        evidence = evidence if isinstance(evidence, dict) else {}
+        if evidence.get(VERSION_READING) != reading:
+            CVEMatch.objects.filter(pk=pk).update(evidence={**evidence, VERSION_READING: reading})
 
 
 def latest_of(latest, name):
