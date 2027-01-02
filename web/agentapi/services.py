@@ -623,12 +623,13 @@ def _scan(s, detail=False, queued=None, stalled_before=None):
     """``queued`` is a callable returning the queued scan ids, so a page of scans looks the queue up at most once. ``stalled_before`` is the
     moment a running scan counts as stalled when it started earlier (``now - running_window()``): a list computes it once for the whole page,
     because running_window() reads the timing settings and would otherwise cost one query per row."""
+    from cveFeed import nothing_due
     if stalled_before is None:
         stalled_before = timezone.now() - running_window()
     out = {'id': s.id, 'target': s.domain.name, 'target_id': s.domain_id, 'engine': s.scan_type.engine_name,
            'status': s.scan_status, 'state': SCAN.key(s.scan_status),  # status: the stored code (kept); state: its name (cvengine.state_machines.SCAN)
            'started': _iso(s.start_scan_date), 'finished': _iso(s.stop_scan_date),
-           'error': s.error_message,
+           'error': nothing_due.error_of(s), 'nothing_due': nothing_due.is_idle(s), 'note': nothing_due.note_of(s),
            'stalled': s.scan_status == 1 and s.start_scan_date < stalled_before,  # marked running, but older than any scan can run
            'kind': 'retest' if 'retest' in (s.tasks or []) else 'hosts' if 'host_pipeline' in (s.tasks or []) else 'discovery'}
     if s.scan_status == -1:  # how many scans are ahead of this one in the queue
@@ -986,7 +987,8 @@ RESCAN_MAX_HOSTS = 200
 
 def rescan_hosts(ctx, slug, target_id, hosts):
     """Take specific hosts of a target through nmap, the exposure check, nuclei and correlation now, without a bbot run. The
-    hosts must be the target itself or under it; scanners still skip what they covered inside their window."""
+    hosts must be the target itself or under it; scanners still skip what they covered inside their window. ``last_scanned`` names the queued hosts a scanner
+    looked at before, with when; a run that then has nothing to do says so on its scan (``nothing_due``, ``note``)."""
     from cveFeed.tasks import host_pipeline
     from targetApp.models import Domain
     project, _ = get_project(ctx, slug, write=True)
@@ -1007,7 +1009,15 @@ def rescan_hosts(ctx, slug, target_id, hosts):
         raise ApiError(400, f'none of the hosts is {domain.name} or under it')
     inside = inside[:RESCAN_MAX_HOSTS]
     host_pipeline.delay(domain.id, inside, by_person=True)
-    return {'queued': len(inside), 'skipped': len(names) - len(inside), 'target_id': domain.id}
+    from cveFeed import host_resolver, nothing_due
+    addresses = {name: set() for name in inside}
+    for name, address in host_resolver.current_rows([project.id]).filter(target_domain=domain, name__in=inside, ip_addresses__address__isnull=False).values_list(
+            'name', 'ip_addresses__address'):
+        addresses[name].add(address)
+    return {'queued': len(inside), 'skipped': len(names) - len(inside), 'target_id': domain.id,
+            'last_scanned': {name: _iso(at) for name, at in sorted(nothing_due.last_scanned(project, addresses).items())},
+            'note': 'Checks done inside their window are skipped. When none is due, the scan says nothing_due and when the hosts were last scanned. '
+                    'assess_host by a person scans a host again whatever was done before.'}
 
 
 def _host_id(value):

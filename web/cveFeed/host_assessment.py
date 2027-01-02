@@ -39,6 +39,8 @@ def serialize(job):
             stage['time'] = stage['time'].isoformat() if stage['time'] else None
     return {'id': job.id, 'host': job.host, 'status': job.status, 'source': job.source,
             'scan_id': job.scan_id, 'front': job.front, 'stages': stages, 'result': job.result, 'error': job.error,
+            # the run looked at no host: why, with when it was last scanned, and whether that is because nothing was due
+            'note': str((job.result or {}).get('note') or ''), 'nothing_due': bool((job.result or {}).get('nothing_due')),
             'created_at': job.created_at.isoformat(),
             'started_at': job.started_at.isoformat() if job.started_at else None,
             'finished_at': job.finished_at.isoformat() if job.finished_at else None}

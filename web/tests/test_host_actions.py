@@ -209,9 +209,21 @@ class HostActionTests(Fixture):
         with mock.patch('cveFeed.tasks.host_pipeline.delay') as pipeline:
             self.assertEqual(self.act('rescan_host')['state'], 'started')
             pipeline.assert_called_once_with(self.domain.id, ['www.example.com'], by_person=False)
-        with mock.patch('cveFeed.tasks.host_pipeline.delay') as pipeline:
-            self.assertEqual(self.act('rescan_host', by=self.user)['state'], 'started')
-            pipeline.assert_called_once_with(self.domain.id, ['www.example.com'], by_person=True)
+        with mock.patch('cveFeed.tasks.host_pipeline.delay') as pipeline:  # an API key or an agent pressed Start: held to the windows like the review itself
+            self.assertEqual(self.act('rescan_host', by=self.user, agent=True)['state'], 'started')
+            pipeline.assert_called_once_with(self.domain.id, ['www.example.com'], by_person=False)
+
+    def test_a_persons_rescan_is_the_one_of_the_rescan_host_button(self):
+        """At the front of the queue and every stage (``host_assessment.execute`` forces a ``front`` row), not a run that skips what was scanned today."""
+        with mock.patch('cveFeed.tasks.host_pipeline.delay') as pipeline, mock.patch('cveFeed.tasks.assess_host.apply_async', return_value=mock.Mock(id='t')) as assess:
+            said = self.act('rescan_host', by=self.user)
+            self.assertEqual(said['state'], 'started', said)
+            job = HostAssessment.objects.get()
+            self.assertEqual((job.front, job.requested_by, job.host, job.source), (True, self.user, 'www.example.com', 'host_review'))
+            self.assertIs(assess.call_args.kwargs['kwargs']['front'], True)
+            HostAssessment.objects.filter(pk=job.pk).update(status='running')
+            self.assertEqual(self.act('rescan_host', by=self.user)['state'], 'refused')  # it is being scanned now
+        pipeline.assert_not_called()
 
     def test_a_target_set_to_manual_only_is_not_rescanned_unless_a_person_asks(self):
         Domain.objects.filter(pk=self.domain.pk).update(discovery_mode=Domain.DISCOVERY_MANUAL)
@@ -219,8 +231,9 @@ class HostActionTests(Fixture):
         self.assertNotIn('rescan_host', self.offered())
         with mock.patch('cveFeed.tasks.host_pipeline.delay') as pipeline:
             self.assertEqual(self.act('rescan_host')['state'], 'refused')
+            with mock.patch('cveFeed.tasks.assess_host.apply_async', return_value=mock.Mock(id='t')):
+                self.assertEqual(self.act('rescan_host', by=self.user)['state'], 'started')
             pipeline.assert_not_called()
-            self.assertEqual(self.act('rescan_host', by=self.user)['state'], 'started')
 
     def test_an_excluded_or_archived_host_is_refused_by_every_action_that_touches_it(self):
         HostExclusion.objects.create(org=self.org, host='www.example.com')

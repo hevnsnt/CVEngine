@@ -201,7 +201,7 @@ TOOLS = [
         {'project': SLUG, 'target_id': {'type': 'integer'}, 'discovery_mode': {'type': 'string', 'enum': ['standard', 'deep', 'passive', 'manual']}},
         ['project', 'target_id', 'discovery_mode']),
      lambda c, a: svc.set_target_discovery_mode(c, a.get('project'), int(a['target_id']), a.get('discovery_mode')), True),
-    ('rescan_hosts', 'Scan specific hosts of a target now (nmap, exposure check, nuclei, CVE correlation) without a bbot run. Hosts must be the target or under it; up to 200. Work done recently is skipped.', _schema(
+    ('rescan_hosts', 'Scan specific hosts of a target now (nmap, exposure check, nuclei, CVE correlation) without a bbot run. Hosts must be the target or under it; up to 200. Work done recently is skipped: last_scanned names the queued hosts that were scanned before, with when, and when nothing was due the scan says nothing_due with a note (list_scans, get_scan).', _schema(
         {'project': SLUG, 'target_id': {'type': 'integer'}, 'hosts': {'type': 'array', 'items': {'type': 'string'}}},
         ['project', 'target_id', 'hosts']),
      lambda c, a: svc.rescan_hosts(c, a.get('project'), int(a['target_id']), a.get('hosts')), True),
@@ -232,7 +232,7 @@ TOOLS = [
     ('stop_host_assessment', 'Stop one queued or running host assessment.',
      _schema({'project': SLUG, 'assessment_id': {'type': 'integer'}}, ['project', 'assessment_id']),
      lambda c, a: svc.stop_host_assessment(c, a.get('project'), int(a['assessment_id'])), True),
-    ('list_scans', 'Scans in a project.', _schema(_page_props({'project': SLUG_OR_ALL, 'target_id': {'type': 'integer'},
+    ('list_scans', 'Scans in a project. nothing_due is true for a finished run of named hosts in which every check was done recently, so no scanner looked at a host; note says so, or that what was due waits for a scanner, with when the hosts were last scanned.', _schema(_page_props({'project': SLUG_OR_ALL, 'target_id': {'type': 'integer'},
                                                              'status': {'type': ['string', 'integer'], 'description': 'running, active (running or queued), stalled, queued, failed, finished or aborted'}}), ['project']),
      lambda c, a: svc.list_scans(c, a.get('project'), a), False),
     ('get_scan', 'One scan with counts.', _schema({'project': SLUG, 'scan_id': {'type': 'integer'}}, ['project', 'scan_id']),

@@ -39,7 +39,7 @@ Paths are relative to `/api/v1/`. `{slug}` is a project slug.
 | expected private CA | `POST projects/{slug}/targets/{id}/private-ca` (`expect_private_ca`: `true` or `false`): an untrusted or self-signed chain on the target is rated info | `set_target_private_ca` |
 | scans | `GET/POST projects/{slug}/scans`, `GET .../scans/{id}` | `list_scans`, `get_scan`, `start_scan` |
 | discover | `POST projects/{slug}/targets/{id}/discover` (`mode`) | `discover_target` |
-| rescan | `POST projects/{slug}/targets/{id}/rescan-hosts` (`hosts`) | `rescan_hosts` |
+| rescan | `POST projects/{slug}/targets/{id}/rescan-hosts` (`hosts`): skips work done recently, see [a run that looked at no host](#a-run-that-looked-at-no-host) | `rescan_hosts` |
 | stop | `POST projects/{slug}/scans/{id}/stop`, `POST projects/{slug}/scans/stop` | `stop_scan`, `stop_all_scans` |
 | tokens | `GET/POST tokens`, `DELETE tokens/{id}` (session only; a token cannot create tokens), `GET assets` | none |
 | scan detail | `GET .../scans/{id}/subdomains`, `endpoints`, `vulnerabilities`, `inventory`, `activity` | `list_scan_subdomains`, `list_scan_endpoints`, `list_scan_vulnerabilities`, `list_scan_inventory`, `get_scan_activity` |
@@ -520,6 +520,10 @@ Each probe is independent: one that fails or times out comes back as `{"error": 
 - `POST tuning/release` (`release_tuning_pin`; a signed-in App Admin only, 403 for a token), `auto` only: `{"setting": "<key>"}` removes the saved value of a pinned setting and gives the same number to the tuner.
 
 
+
+### A run that looked at no host
+
+`rescan_hosts` is held to the scan windows and to [once a day](SENTINELS.md#once-a-day), also for a person's token. Its answer carries `last_scanned` (`{host: time}`, the queued hosts a scanner looked at before) and a `note`. A finished scan that sent no scanner to a host says so, by whatever road it was started: `nothing_due` is `true` when every check was done recently, and `note` says "Nothing was due: this host was scanned at 2027-01-02 06:10 UTC." When something was due and no scanner was there for it, `nothing_due` is `false` and the note starts "Nothing was scanned: what is due waits for a scanner." In both cases `status` stays 2 and `error` is `null`. For any other scan `note` is empty. `list_scans`, `get_scan` and the host assessments (`note`, `nothing_due`) carry them. To scan a host again whatever was done before, a person uses **Rescan host** (`POST projects/{slug}/host-assessments`, `assess_host`).
 
 ### Export secrets
 

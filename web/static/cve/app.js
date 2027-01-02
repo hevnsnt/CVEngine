@@ -69,6 +69,8 @@ const ALL = slug === "_all";
 const projectOf = (row) => (ALL ? (row && row.project) || null : slug);
 const baseOf = (project) => `/api/v1/projects/${encodeURIComponent(project)}`;
 const scanHref = (project, id) => `/cve/${encodeURIComponent(project)}/scans/${id}/`;
+// a finished run that looked at no host (cveFeed.nothing_due): its note says why, and it never reads as an ordinary finished scan
+const idleWord = (run) => (run.nothing_due ? "nothing was due" : "waits for a scanner");
 const SCAN_STATUS = {
   "-1": "queued",
   0: "failed",
@@ -3233,15 +3235,20 @@ const pages = {
           },
           {
             label: "Status",
-            render: (s) =>
-              badge(
+            render: (s) => {
+              const b = badge(
                 s.stalled
                   ? "stalled"
                   : s.status === -1 && s.queue_position != null
                     ? `queued, ${s.queue_position} ahead`
-                    : SCAN_STATUS[s.status] || s.status,
-                s.stalled ? "failed" : SCAN_STATUS[s.status],
-              ),
+                    : s.note
+                      ? idleWord(s)
+                      : SCAN_STATUS[s.status] || s.status,
+                s.stalled ? "failed" : s.note ? "queued" : SCAN_STATUS[s.status],
+              );
+              if (s.note) b.title = s.note;
+              return b;
+            },
           },
           { label: "Hosts", cls: "num", render: (s) => s.hosts ?? "-" },
           {
@@ -4032,7 +4039,8 @@ const pages = {
           return;
         }
         const labels = { queued: "Queued", running: "Running", completed: "Completed", inconclusive: "Inconclusive", failed: "Failed", stopped: "Stopped" };
-        assessBody.append(badge(labels[job.status] || job.status, job.status === "completed" ? "success" : job.status === "failed" ? "fire" : "queued"));
+        assessBody.append(badge(job.note ? idleWord(job) : labels[job.status] || job.status, job.status === "completed" && !job.note ? "success" : job.status === "failed" ? "fire" : "queued"));
+        if (job.note) assessBody.append(el("p", "note", job.note));
         if (job.scan_id) assessBody.append(el("a", "note", `Scan #${job.scan_id}`, { href: scanHref(projectOf(h), job.scan_id) }));
         if (job.error) assessBody.append(el("p", "note", job.error));
         (job.stages || []).forEach((stage) => {
@@ -5341,7 +5349,7 @@ pages.scan = async function scanDetail(mount) {
       const top = el("div", "card-head");
       const title = el("h2");
       title.append(hostLink(s.target, slug));
-      top.append(title, badge(SCAN_STATUS[s.status] || s.status, SCAN_STATUS[s.status]));
+      top.append(title, s.note ? badge(idleWord(s), "queued") : badge(SCAN_STATUS[s.status] || s.status, SCAN_STATUS[s.status]));
       const meta = el("div", "scan-meta");
       const fact = (label, value) => {
         const box = el("span", "fact");
@@ -5378,6 +5386,7 @@ pages.scan = async function scanDetail(mount) {
         head.append(pipe.node);
       }
       if (s.error) head.append(el("p", "msg err", s.error));
+      if (s.note) head.append(el("p", "msg", `${s.note} No scanner looked at a host in this run. Rescan host on a host's page runs every check again.`));
 
       const tiles = el("div", "tiles");
       const go = (name) => () => open(name);

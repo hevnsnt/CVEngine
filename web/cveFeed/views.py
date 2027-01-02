@@ -1663,11 +1663,12 @@ def api_discovery(request):
     events = (events.filter(id__gt=int(after)).order_by('-id')[:DISCOVERY_AFTER_MAX] if after.isdigit() and int(after)
               else events.order_by('-id')[:60])
     events = sorted(events, key=lambda e: e.id)
+    from cveFeed import nothing_due
     # The counts describe the same picture the graph above the ticker draws (every live host of the project, not only this
     # scan's own rows), so they read as a total of what's on screen rather than just this run's contribution.
     return snapshot_cache.respond_payload(request, {
         'scan': {'id': scan.id, 'target': scan.domain.name, 'project': scan.domain.project.slug if scan.domain.project else None,
-                 'status': scan.scan_status, 'started': scan.start_scan_date.isoformat(), 'error': _public_error(scan.error_message),
+                 'status': scan.scan_status, 'started': scan.start_scan_date.isoformat(), 'error': _public_error(nothing_due.error_of(scan)),
                  'queue_position': queue_position(scan.id) if scan.scan_status == -1 else None},
         'events': [{'id': e.id, 'type': e.type, 'label': e.label, 'host': e.host, 'module': e.module} for e in events],
         'counts': cached_discovery_counts((request.GET.get('project', ''), _live_org(request))),

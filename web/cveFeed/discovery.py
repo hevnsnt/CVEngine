@@ -1067,12 +1067,19 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     # ``failed_stages`` (assessments and re-tests read that); failing the whole scan would hide every host it found and keep
     # correlating the previous scan's ports and technologies.
     failed_names = list(ScanActivity.objects.filter(scan_of=scan, status=FAILED).values_list('name', flat=True))
+    idle = found.pop('nothing_due_text', '')  # only a run of named hosts has it: a full discovery always looked for hosts
+    doubles = (light_stream, targeted_stream, port_stage_run, db_exposure_checks, cve_runner, wpscan_runner, rdp_reader, screenshot_queuer)  # stages of a test, no Sentinel's
+    from cveFeed import nothing_due
+    lead = '' if not idle or failed_names or any(doubles) else nothing_due.of(
+        scan, (nmap_result, rdp_result, shot_result, db_result, light_result, netdetect_result, waf_result, route_result, secrets_result, ssh_result, probe_result, java_result,
+               versions_result, wpscan_result, node2shell_result, targeted_result, hygiene_result))
+    idle = lead + (idle if lead == nothing_due.PREFIX else idle[:1].upper() + idle[1:]) if lead else ''
     # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success. The findings that no
     # check looked for again move in the same transaction: the pages read finished scans, so nobody sees the host without them.
     from cveFeed import kept_findings
     with transaction.atomic():
         ended = SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
-                          error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else None)
+                          error_message=('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else idle[:290] or None)
         if ended:
             kept_findings.carry(scan)
     if not ended:
@@ -1080,8 +1087,13 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     scan.refresh_from_db(fields=['scan_status', 'stop_scan_date', 'error_message'])
     snapshot_cache.bump_on_commit()  # the scan's hosts are now the target's current inventory: the live screen's counts move with it
     found['status'] = scan.scan_status
-    found['error'] = scan.error_message or ''
+    found['error'] = nothing_due.error_of(scan) or ''
     found['failed_stages'] = failed_names
+    if idle:
+        found['note'], found['nothing_due'] = idle, lead == nothing_due.PREFIX
+        if by_person:  # an automatic run is a line of its own only when it did something
+            from cveFeed import activity
+            activity.log('discovery', f'{scan.domain.name}: {idle}', project=scan.domain.project_id, scan_id=scan.id)
     from cveFeed import retest as retests
     _once('read_again', lambda: retests.queue_read_again(scan))
     if hygiene and not hygiene_host:
@@ -1292,6 +1304,13 @@ def run_host_pipeline(domain_id, names, resolver=None, celery_id=None, retest=Fa
                 SCAN.move(ScanHistory.objects.filter(pk=scan.pk), FAILED, stop_scan_date=timezone.now(), error_message=message)
                 return {**found, 'status': 'inconclusive', 'error': message, **({'per_host': per_host} if per_host else {})}
             scanned = [n for n in wanted if n in resolved_names] if strict else wanted  # the hosts the stages have something to do for
+            addresses = {name: set() for name in scanned}
+            for name, address in pairs:
+                addresses.setdefault(name, set()).add(address)
+            from cveFeed import nothing_due
+            # read before the stages: they stamp what the guard answered from the store with the time of this run
+            found['nothing_due_text'] = (nothing_due.sentence(len(scanned), nothing_due.last_scanned(domain.project, addresses)) if resolved_names else
+                                         'no host of this run has an address to scan.')
             kwargs = dict(hygiene=hygiene, hygiene_host=scanned if assessment_ids else None, retest=retest, force=force, by_person=by_person,
                           **({'due_only': True} if due_only else {}), **({'changed_at': changed_at} if changed_at else {}),
                           **stage_kwargs)
