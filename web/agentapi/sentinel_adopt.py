@@ -21,6 +21,10 @@ What each kind lands through is the persistence the stage itself uses (never a s
 
 A kind with no adopter keeps its result on the task row and the ledger schedules the host again as usual. ``once_a_day.file_left`` files the result of a
 finished task no stage came back for (its pass failed, waited or was stopped) through the same adopters.
+
+Such a result can be hours old. What was read since stands: a reading, a technology and a version carry the time the Sentinel took the task (``measured``), an
+address whose ports were read again meanwhile keeps the newer ones (``not_read_since``), and a finding a later pass looked for and did not see stays as that pass
+left it. It is stored on the host rows of its own scan; ``cveFeed.late_facts`` brings what still counts onto the current ones.
 """
 import logging
 
@@ -35,6 +39,19 @@ def adopter(*kinds):
             ADOPTERS[kind] = fn
         return fn
     return register
+
+
+def measured(task):
+    """The earliest its result can have been read, or None when nobody stored it."""
+    return task.claimed_at
+
+
+def not_read_since(task, service, addresses):
+    """``addresses`` less the ones a later run of ``service`` has read: that run's ports stand."""
+    from cveFeed import ledger
+    at = measured(task)
+    later = {asset for asset, done in ledger.last_run(service, addresses, task.project_id).items() if at and done and done > at}
+    return [address for address in addresses if ledger._norm(address) not in later]
 
 
 def has_adopter(kind):
@@ -85,6 +102,9 @@ def adopt(task, result, agent=None):
     except Exception:  # noqa: BLE001 - one result that cannot be filed must not turn a Sentinel's report into an error
         logger.exception('adopting a %s result of task %s failed', task.kind, task.pk)
         return {'adopted': False, 'error': 'the result could not be filed'}
+    if task.scan_id:
+        from cveFeed import late_facts
+        late_facts.filed(task.scan_id)  # the scan may be over, and a newer one may hold the current rows
     return {'adopted': True, **filed}
 
 
@@ -94,7 +114,7 @@ def _nmap(task, result, agent):
     from cveFeed import ledger, port_stage
     from cveFeed.port_inventory import persist_inventory
     from startScan.ip_rows import org_id_of_project
-    chunk = {str(i) for i in (task.ips or (task.target or {}).get('addresses') or [])}
+    chunk = set(not_read_since(task, port_stage.FAST_SERVICE, [str(i) for i in (task.ips or (task.target or {}).get('addresses') or [])]))
     inventory = sentinel_dispatch.nmap_inventory(result, chunk)
     reliable = sentinel_dispatch.os_reliable(sentinel_dispatch.Result(result, agent_id=getattr(agent, 'pk', None)))
     done = persist_inventory(inventory, org_id=org_id_of_project(task.project_id), os_reliable=reliable) if inventory else {}
@@ -112,7 +132,7 @@ def _naabu(task, result, agent):
     from cveFeed import ledger, port_stage
     from startScan.ip_rows import org_id_of_project
     found = {ip: list(ports) for ip, ports in dict(result.get('ports') or {}).items()}
-    attempted = [str(i) for i in (task.ips or (task.target or {}).get('addresses') or [])]
+    attempted = not_read_since(task, port_stage.SERVICE, [str(i) for i in (task.ips or (task.target or {}).get('addresses') or [])])
     rejected = {ip for ip, ports in found.items() if len(ports) > port_stage.MAX_OPEN_PER_IP}  # a tarpit is not a result
     kept = {ip: ports for ip, ports in found.items() if ip not in rejected and ip in set(attempted)}
     port_stage.persist_open_ports(kept, org_id_of_project(task.project_id))
@@ -121,6 +141,15 @@ def _naabu(task, result, agent):
     if rejected or unfinished:
         ledger.record(port_stage.SERVICE, sorted(rejected | (unfinished & set(attempted))), task.project_id, task.scan, 'failed')
     return {'hosts': len(kept), 'ports': sum(len(p) for p in kept.values())}
+
+
+def _missed_since(task, at, names):
+    """``{(host, template, URL)}`` of the findings a check looked for after ``at`` and did not see (``cveFeed.not_seen``)."""
+    from startScan.models import Vulnerability
+    if at is None:
+        return set()
+    rows = Vulnerability._base_manager.filter(target_domain__project_id=task.project_id, subdomain__name__in=list(names), source='nuclei', not_seen_at__gt=at)
+    return set(rows.values_list('subdomain__name', 'template_id', 'http_url'))
 
 
 @adopter('nuclei_light', 'nuclei_targeted', 'nuclei_deep')
@@ -148,12 +177,13 @@ def _nuclei(task, result, agent):
         for ip in sub.ip_addresses.all():
             by_ip.setdefault(ip.address, sub)
     from cveFeed.panel_versions import Collector
-    panels = Collector()  # a panel hit names its product, and its version when it extracted one, as the template pass reads it (cveFeed.panel_versions)
+    at = measured(task)
+    panels = Collector(now=at)  # a panel hit names its product, and its version when it extracted one, as the template pass reads it (cveFeed.panel_versions)
     from cveFeed import stored_pages
-    seen_pages = stored_pages.Collector(at=task.claimed_at)  # when the page of each finding was read
+    seen_pages = stored_pages.Collector(at=at)  # when the page of each finding was read
     from cveFeed.nuclei_scan import TechLinks
-    techs = TechLinks() if task.kind == 'nuclei_light' else None  # the light pass is the technology fingerprint: its lines are linked as the stage links them
-    named = set()
+    techs = TechLinks(now=at) if task.kind == 'nuclei_light' else None  # the light pass is the technology fingerprint: its lines are linked as the stage links them
+    named, missed = set(), _missed_since(task, at, by_name)
     filed = 0
     for finding in result.get('findings', []):
         line = sentinel_dispatch._finding_to_nuclei_line(finding)
@@ -166,6 +196,8 @@ def _nuclei(task, result, agent):
         sub = by_name.get(host) or by_ip.get(host)
         if template_gates.held_back(line, sub):
             continue  # as the stage does: a template that matches patched releases too, on a host whose release is patched
+        if sub is not None and (sub.name, line.get('template-id') or '', line.get('matched-at') or line.get('host') or host) in missed:
+            continue  # a pass that ran after this one looked for it and did not see it
         vuln, _created = save_vulnerability(target_domain=domain, scan_history=scan, subdomain=sub, http_url=line.get('matched-at') or line.get('host') or host, **data)
         panels.offer(line, sub)
         seen_pages.offer(line, sub, vuln)
@@ -179,6 +211,10 @@ def _nuclei(task, result, agent):
         out['panel_readings'] = panels.stored
     if techs is not None:
         techs.flush()
+        from cveFeed import ledger, nuclei_scan
+        answered = {str(t).strip().lower() for t in result.get('answered') or ()}  # the targets that answered every request: what is not named on them is not there
+        if at is not None and answered:
+            ledger.looked(nuclei_scan.LIGHT_SERVICE, [t for t in (task.target or {}).get('targets') or () if str(t).strip().lower() in answered], task.project_id, scan, at)
         out['technologies'] = sum(len(v) for v in techs.found.values())
         from cveFeed import probes
         for sub in named:

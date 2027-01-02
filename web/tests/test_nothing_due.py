@@ -5,6 +5,7 @@ from unittest import mock
 from django.utils import timezone
 
 from agentapi import services
+from agentapi.models import SentinelTask
 from cveFeed import host_assessment, ledger, nothing_due
 from cveFeed.discovery import run_host_pipeline
 from cveFeed.models import AgentActivity, HostAssessment, ServiceRun
@@ -111,6 +112,18 @@ class NothingDueTests(Base):
             self.assertEqual(nothing_due.of(scan, (result,)), lead, result)
         AgentActivity.objects.create(kind='run_check', message='left out', detail={'scan_id': scan.pk, 'address_excluded': True, 'hosts': [NAME]})
         self.assertEqual(nothing_due.of(scan, ()), '')  # the scan page says why the host was not scanned
+
+    def test_a_pause_and_a_scanner_that_did_not_finish_have_words_of_their_own(self):
+        scan = self.scan()
+        self.assertEqual(nothing_due.of(scan, ({'skipped': 'scanning is paused'},)), nothing_due.PAUSED)
+        task = SentinelTask.objects.create(scan=scan, project=self.project, kind='nmap', target={}, status='failed')
+        self.assertEqual(nothing_due.of(scan, ({},)), nothing_due.FAILED)
+        for lead in (nothing_due.PAUSED, nothing_due.FAILED):
+            row = ScanHistory(scan_status=2, error_message=lead + 'This host was scanned yesterday.')
+            self.assertEqual((nothing_due.is_idle(row), nothing_due.error_of(row), nothing_due.note_of(row)), (False, None, row.error_message))
+        for status in ('queued', 'running', 'done'):
+            SentinelTask.objects.filter(pk=task.pk).update(status=status)
+            self.assertEqual(nothing_due.of(scan, ({},)), '', status)
 
     def test_the_time_is_this_organizations_own(self):
         org = Org.objects.create(name='Foreign', slug='foreign')

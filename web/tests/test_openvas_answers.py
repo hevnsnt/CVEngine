@@ -60,14 +60,12 @@ class WhatOpenVASStoredTests(DecisionBase):
         self.assertNotIn('Missing', self.texts)
         self.nothing_started()
 
-    def test_an_observed_condition_is_reported_by_openvas_and_not_called_affected(self):
+    def test_a_condition_whose_test_only_lists_the_cve_leaves_the_host_not_known(self):
         self.openvas(self.bare('www.example.com', '192.0.2.40'), self.beast, TLS)
         row = self.decided(self.beast)
-        self.assertEqual((row.outcome, row.unknown, row.fact), (cd.AFFECTED, 0, None))
-        self.assertIn('0 affected, 1 reported by OpenVAS, 0 not affected, 0 not known.', row.summary)
+        self.assertEqual((row.outcome, row.affected, row.unknown, row.fact['key']), (cd.HOST_ONLY, 0, 1, 'flaw'))
         self.assertIn('Deprecated TLSv1.0 and TLSv1.1 Protocol Detection" on 443/tcp (quality of detection 98%). It saw that condition, and its test lists this CVE as a '
-                      'reference.', row.summary)
-        self.assertNotIn('Missing', self.texts)
+                      'reference.', str(row.steps))
         self.nothing_started()
 
     def test_neither_is_proven_and_the_finding_says_the_same(self):
@@ -96,7 +94,7 @@ class WhatOpenVASStoredTests(DecisionBase):
         self.assertEqual((row.affected, row.unknown, row.fact['key']), (0, 1, 'distro_build'))
         self.assertIn('OpenVAS reported the host, and the distribution may have ported the fix back', row.summary)
         self.openvas(self.bare('tls.example.com', '192.0.2.41', product='nginx', version='1.18.0', service_extra='Ubuntu'), self.beast, {**TLS, 'port': '8443/tcp'})
-        self.assertEqual(self.decided(self.beast).affected, 1)  # a protocol a server still speaks is no matter of a package build
+        self.assertEqual(self.decided(self.beast).fact['key'], 'flaw')  # a protocol a server still speaks is no matter of a package build
 
     def test_a_text_that_names_a_fixed_release_per_line_is_read_by_the_line(self):
         for n, (installed, affected) in enumerate((('8.0.3', 1), ('7.4.3', 1), ('8.0.9', 0))):

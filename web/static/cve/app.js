@@ -70,7 +70,7 @@ const projectOf = (row) => (ALL ? (row && row.project) || null : slug);
 const baseOf = (project) => `/api/v1/projects/${encodeURIComponent(project)}`;
 const scanHref = (project, id) => `/cve/${encodeURIComponent(project)}/scans/${id}/`;
 // a finished run that looked at no host (cveFeed.nothing_due): its note says why, and it never reads as an ordinary finished scan
-const idleWord = (run) => (run.nothing_due ? "nothing was due" : "waits for a scanner");
+const idleWord = (run) => (run.nothing_due ? "nothing was due" : "nothing was scanned");
 const SCAN_STATUS = {
   "-1": "queued",
   0: "failed",
@@ -3242,14 +3242,14 @@ const pages = {
                   ? "stalled"
                   : s.status === -1 && s.queue_position != null
                     ? `queued, ${s.queue_position} ahead`
-                    : s.note
-                      ? idleWord(s)
-                      : s.not_finished
-                        ? "not finished"
+                    : s.not_finished
+                      ? "not finished"
+                      : s.note
+                        ? idleWord(s)
                         : SCAN_STATUS[s.status] || s.status,
-                s.stalled ? "failed" : s.note || s.not_finished ? "queued" : SCAN_STATUS[s.status],
+                s.stalled ? "failed" : s.not_finished || s.note ? "queued" : SCAN_STATUS[s.status],
               );
-              if (s.note) b.title = s.note;
+              if (s.not_finished || s.note) b.title = s.not_finished || s.note;
               return b;
             },
           },
@@ -5353,7 +5353,7 @@ pages.scan = async function scanDetail(mount) {
       const top = el("div", "card-head");
       const title = el("h2");
       title.append(hostLink(s.target, slug));
-      top.append(title, s.note ? badge(idleWord(s), "queued") : s.not_finished ? badge("not finished", "queued") : badge(SCAN_STATUS[s.status] || s.status, SCAN_STATUS[s.status]));
+      top.append(title, s.not_finished ? badge("not finished", "queued") : s.note ? badge(idleWord(s), "queued") : badge(SCAN_STATUS[s.status] || s.status, SCAN_STATUS[s.status]));
       const meta = el("div", "scan-meta");
       const fact = (label, value) => {
         const box = el("span", "fact");

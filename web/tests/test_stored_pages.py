@@ -54,13 +54,13 @@ class Live(Hosts):
     def ago(self, minutes):
         return self.now - datetime.timedelta(minutes=minutes)
 
-    def scan_host(self, body, ago, person=False, path='/login.html', headers='', template='teamcity-login-panel', address=ADDRESS, port=443, request=None, at=None):
+    def scan_host(self, body, ago, person=False, path='/login.html', headers='', template='teamcity-login-panel', address=ADDRESS, lives=ADDRESS, port=443, request=None, at=None):
         """One scan of the host through the result road of a Sentinel: the panel template found the product on ``path`` and brought ``body``."""
         took = self.ago(ago)
         scan = ScanHistory.objects.create(domain=self.domain, scan_type=self.scan.scan_type, start_scan_date=took, stop_scan_date=took + datetime.timedelta(minutes=4), scan_status=2,
                                           initiated_by=self.person if person else None, tasks=[])
         sub = Subdomain.objects.create(name=HOST, target_domain=self.domain, scan_history=scan, discovered_date=took)
-        ip, made = IpAddress.objects.get_or_create(address=ADDRESS)
+        ip, made = IpAddress.objects.get_or_create(address=lives)
         if made:
             ip.ports.add(Port.objects.create(number=443, service_name='https', state='open', protocol='tcp'))
         sub.ip_addresses.add(ip)
@@ -145,6 +145,27 @@ class OrderTests(Live):
         self.assertEqual((row.outcome, row.affected, row.not_affected), (cve_decision.NOT_AFFECTED, 0, 1), row.summary)
         self.assertIn('/login.html states', row.summary)
         self.assertNotRegex(row.summary.lower(), r'\bsafe\b|secure')
+
+    def test_a_version_read_on_an_address_the_host_has_left_says_nothing(self):
+        self.test_the_version_on_a_stored_page_decides()
+        self.scan_host('<title>Welcome</title>', 10, path='/', template='missing-header', address='192.0.2.44', lives='192.0.2.44')
+        row = self.decision()
+        self.assertEqual((row.affected, row.not_affected), (0, 0), row.summary)
+        self.assertNotEqual(row.outcome, cve_decision.NOT_PRESENT)
+        self.assertNotIn('/login.html states', row.summary)
+
+    def test_an_ordinary_scan_after_it_changes_nothing(self):
+        """The product without a version that older rows of the host still hold does not come back beside the version."""
+        for version, want in (('2026.1.5', cve_decision.AFFECTED), ('2026.2.3', cve_decision.NOT_AFFECTED)):
+            with self.subTest(version=version):
+                cache.clear()
+                if version == '2026.1.5':
+                    self.first_hours()
+                self.scan_host(login(version), 20 if version == '2026.1.5' else 12)
+                self.assertEqual(self.decision().outcome, want)
+                self.scan_host('<title>Welcome</title>', 15 if version == '2026.1.5' else 8, path='/', template='missing-header')
+                row = self.decision()
+                self.assertEqual((row.outcome, row.unknown), (want, 0), row.summary)
 
     def test_a_fixed_release_is_read_as_well(self):
         self.first_hours()

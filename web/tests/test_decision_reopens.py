@@ -9,7 +9,7 @@ from cveFeed import correlation
 from cveFeed import cve_decision as cd
 from cveFeed.models import CVEDecision, CVEDecisionRead, CVEEntry, CVEMatch
 from dashboard.models import Org, Project
-from startScan.models import ScanHistory, Subdomain
+from startScan.models import CveId, ScanHistory, Subdomain, Vulnerability
 from targetApp.models import Domain
 from tests.test_cve_decision import DecisionBase
 
@@ -186,7 +186,8 @@ class AScanThatIsNotCompleteTests(ReopenBase):
         ScanHistory.objects.filter(pk=self.scan.pk).update(scan_status=2, stop_scan_date=timezone.now())
         other = self.new(9681)
         cd.arrived([other.pk])
-        with mock.patch.object(cd, 'shown', side_effect=RuntimeError('database away')), self.assertLogs('cveFeed.cve_decision', 'ERROR'):
+        # the look at the inventory would find the host too: this is about the one that failed
+        with mock.patch.object(cd, 'shown', side_effect=RuntimeError('database away')), mock.patch('cveFeed.decision_marks.inventory', return_value=0), self.assertLogs('cveFeed.cve_decision', 'ERROR'):
             out = self.run_once(now=self.later)
         self.assertEqual((out['failed'], out['shown']), (1, 0))
         self.assertEqual((self.row(self.cve).outcome, self.row(other).outcome), (cd.NOT_PRESENT, cd.READ_QUEUED))  # what was due is decided all the same
@@ -253,6 +254,27 @@ class AnOlderKnownExploitedCVETests(ReopenBase):
 
     def decisions(self):
         return sorted(CVEDecision.objects.filter(kev=True).values_list('cve_entry__cve_id', 'project__slug'))
+
+    def test_more_than_one_look_opens_when_no_later_scan_comes(self):
+        """The matching of a host by a probe or a version read, which no scan ends."""
+        CVEEntry.objects.bulk_create([CVEEntry(cve_id=f'CVE-2097-{100000 + n}', kev=True, affected=self.TEAMCITY, published_at=self.year) for n in range(cd.OPEN_LISTED + 200)])
+        CVEEntry.objects.filter(cve_id__startswith='CVE-2097-').update(created_at=self.year, synced_at=self.year)
+        correlation._INDEX_CACHE.update(key=None, value=None)
+        self.correlate([self.teamcity()])
+        self.assertEqual(CVEDecision.objects.filter(kev=True).count(), cd.OPEN_LISTED + 201)
+
+    def test_a_scanner_finding_opens_it_too(self):
+        """On a host that shows no product of it, in its project only, and not for a finding that does not count or a CVE that is not listed."""
+        plain = self.new(9711, kev=False, published_at=self.year, affected=self.TEAMCITY)
+        closed = self.old_listed(9712, affected=self.TEAMCITY)
+        sub = Subdomain.objects.create(name='www.example.com', target_domain=self.domain, scan_history=self.scan, discovered_date=timezone.now())
+        for cve, is_open in ((self.first, True), (plain, True), (closed, False)):
+            found = Vulnerability.objects.create(target_domain=self.domain, scan_history=self.scan, subdomain=sub, name='TeamCity flaw', severity=4, source='nuclei', template_id=cve.cve_id,
+                                                 http_url='https://www.example.com/', open_status=is_open, discovered_date=timezone.now())
+            found.cve_ids.add(CveId.objects.get_or_create(name=cve.cve_id)[0])
+        self.run_once(now=self.later)
+        self.assertEqual(self.decisions(), [(self.first.cve_id, 'proof')])
+        self.assertEqual(self.row(self.first).outcome, cd.AFFECTED)
 
     def test_a_host_that_shows_the_product_opens_it_in_its_project_only(self):
         others = [self.old_listed(9702, affected=[{'vendor': 'acme', 'product': 'Widget Server', 'ranges': []}]), self.new(9703, kev=False, published_at=self.year, affected=self.TEAMCITY)]

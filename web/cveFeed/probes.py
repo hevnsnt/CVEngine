@@ -714,7 +714,8 @@ def apply_to_subdomain(sub, observations, source=None):
 
 def apply_known(scan):
     """Give this scan's host rows the technologies earlier probes found: hosts are stored once per scan, so a fresh row starts without
-    what an earlier probe added. Only observations seen inside the TTL; returns the number of technologies added."""
+    what an earlier probe added. Only observations seen inside the TTL, and a version read from a stored page (``cveFeed.stored_pages``) only while the host
+    still has the address of that page. Returns the number of technologies added."""
     from cveFeed import ledger
     from cveFeed.models import ProbeObservation
     from startScan.models import Subdomain
@@ -729,10 +730,14 @@ def apply_known(scan):
     for row in ProbeObservation.objects.filter(read, project_id=project, outcome='found', observed_at__gte=cutoff):
         source = tech_links.VERSION_SOURCE if row.probe.startswith('vsrc:') else tech_links.PROBE
         by_host.setdefault(row.host, {}).setdefault(source, []).append({
-            'kind': row.kind, 'product': row.product, 'version': row.version, 'variant': row.variant, 'outcome': row.outcome, 'evidence': row.evidence or {}})
+            'kind': row.kind, 'product': row.product, 'version': row.version, 'variant': row.variant, 'outcome': row.outcome, 'evidence': row.evidence or {},
+            'read_on': row.address if isinstance(row.evidence, dict) and row.evidence.get('page') else ''})
     added = 0
     for sub in Subdomain.objects.filter(scan_history=scan, name__in=list(by_host)).prefetch_related('technologies'):
         for source, observations in sorted(by_host.get(sub.name.lower(), {}).items()):
+            if any(o['read_on'] for o in observations):
+                here = {ip.address for ip in sub.ip_addresses.all()}
+                observations = [o for o in observations if not o['read_on'] or not here or o['read_on'] in here]
             added += apply_to_subdomain(sub, observations, source)
     return added
 

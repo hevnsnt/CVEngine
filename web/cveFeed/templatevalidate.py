@@ -157,6 +157,15 @@ def _wait(tmpl, reason, now=None):
     return 'waiting'
 
 
+def target_found(cve_pk, now=None):
+    """A host runs the product of this CVE now: its drafts that wait for one are due. Returns how many. One statement."""
+    from agentapi.sentinel_dispatch import NO_TARGET
+    from cveFeed.models import GeneratedTemplate
+    now = now or timezone.now()
+    return GeneratedTemplate.objects.filter(cve_entry_id=cve_pk, status=GeneratedTemplate.STATUS_DRAFT, validation_reason__contains=NO_TARGET, validation_next_at__gt=now).update(
+        validation_next_at=now)
+
+
 def _control_did_not_run(tmpl, now=None):
     """A Sentinel answered, and its harmless page test did not run. That judges nothing, and it may never run with this check: a few tries, then one a day."""
     now = now or timezone.now()

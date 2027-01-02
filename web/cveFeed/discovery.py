@@ -912,7 +912,6 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         try:
             light_kwargs = {'stream': light_stream or sentinel_dispatch.wrap_nuclei_stream(scan, 'nuclei_light')}
         except resources.ScannerUnavailable as exc:  # no scanner can take it and this kind may not run here: the stage waits, it does not fail
-            nuclei_scan.keep_last_read(scan)
             return _waiting_for_scanner(scan, 'Nuclei technology pass', exc, {'targets': 0, 'techs': {}})
         if force:
             light_kwargs['force'] = True
@@ -1021,7 +1020,10 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
         if stopped(scan_id):
             return gone
     from cveFeed.tasks import correlate_cves, run_hygiene_task
+    from cveFeed import late_facts
+
     def correlate():
+        late_facts.for_scan(scan)  # what an older row of a host holds and no check of this scan read again (a login page only the weekly deep pass asks for)
         result = correlate_cves(scan_history_id=scan.id)
         from cveFeed import tls_audit
         tls_audit.carry_forward(scan)  # the TLS vulnerabilities the background audit proved are evidence on this scan's host rows too
@@ -1077,25 +1079,27 @@ def _stages(scan_id, found, light_stream=None, targeted_stream=None, port_stage_
     idle = found.pop('nothing_due_text', '')  # only a run of named hosts has it: a full discovery always looked for hosts
     doubles = (light_stream, targeted_stream, port_stage_run, db_exposure_checks, cve_runner, wpscan_runner, rdp_reader, screenshot_queuer)  # stages of a test, no Sentinel's
     from cveFeed import nothing_due
+    # what was due and not done comes first: a run with a stage nobody did never says that nothing was due
     lead = '' if not idle or failed_names or unfinished or any(doubles) else nothing_due.of(
         scan, (nmap_result, rdp_result, shot_result, db_result, light_result, netdetect_result, waf_result, route_result, secrets_result, ssh_result, probe_result, java_result,
                versions_result, wpscan_result, node2shell_result, targeted_result, hygiene_result))
     idle = lead + (idle if lead == nothing_due.PREFIX else idle[:1].upper() + idle[1:]) if lead else ''
-    said = '. '.join(filter(None, ['Failed stages: ' + ', '.join(failed_names) if failed_names else '', unfinished]))
+    said = '. '.join(filter(None, ['Failed stages: ' + ', '.join(failed_names) if failed_names else '', unfinished])) or idle
     # One conditional write: a Stop that lands after the check above leaves the scan stopped instead of being overwritten with a success. The findings that no
     # check looked for again move in the same transaction: the pages read finished scans, so nobody sees the host without them.
     from cveFeed import kept_findings
     with transaction.atomic():
         ended = SCAN.move(ScanHistory.objects.filter(pk=scan.pk), SUCCESS, stop_scan_date=timezone.now(),
-                          error_message=said[:290] or idle[:290] or None)
+                          error_message=said[:290] or None)
         if ended:
             kept_findings.carry(scan)
     if not ended:
         return gone
     scan.refresh_from_db(fields=['scan_status', 'stop_scan_date', 'error_message'])
+    late_facts.for_scan(scan, match=True)  # what an earlier pass stored on an older row after these hosts were matched
     snapshot_cache.bump_on_commit()  # the scan's hosts are now the target's current inventory: the live screen's counts move with it
     found['status'] = scan.scan_status
-    found['error'] = ('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else ''  # a stage that only waited is no error (``not_finished``), and neither is a run with nothing due (``note``)
+    found['error'] = ('Failed stages: ' + ', '.join(failed_names))[:290] if failed_names else ''  # a stage that only waited is no error (``not_finished``), nor is an idle run
     found['failed_stages'] = failed_names
     if idle:
         found['note'], found['nothing_due'] = idle, lead == nothing_due.PREFIX

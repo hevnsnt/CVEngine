@@ -3,7 +3,7 @@ never runs on this server, ``NEVER_LOCAL``; ``CVENGINE_LOCAL_FALLBACK`` is ignor
 it, the stage waits (``resources.ScannerUnavailable``) and its targets stay due.
 
 For each stage the pipeline asks here: is there a live, eligible Sentinel for this project with free capacity and the right capability? If so a
-``SentinelTask`` is created and this module waits for it to finish, under three budgets: a short claim timeout (``_claim_timeout``) for any Sentinel to
+``SentinelTask`` is created and this module waits for it to finish, under three budgets: a claim timeout (``_claim_timeout``) for any Sentinel to
 pick the task up, a queue budget (``_queue_timeout``) while every live, eligible Sentinel is at its concurrency limit (a busy Sentinel is not a missing
 one), and, once one has claimed it, the much longer completion timeout (``_dispatch_timeout``) counted from the claim. On success its typed, clipped
 result is parsed into the shape the persistence functions read (``cveFeed.port_inventory.persist_inventory``, ``cveFeed.port_stage.persist_open_ports``,
@@ -53,6 +53,10 @@ PER_TARGET_SECONDS = {'nmap': 90, 'naabu': 150, 'nuclei_light': 20, 'nuclei_targ
 CEILING_CAP = {'nmap': 3600 + 300, 'naabu': 3600 + 120}
 NAABU_CHUNK = 8  # a full-port scan of one address takes about 70 s at the default rate: 8 addresses fit well inside the Sentinel's limit (at most flags.hosts_per_task), 64 never could
 DEFAULT_QUEUE_SECONDS = 300  # how long a stage waits for a free Sentinel slot when every live, eligible Sentinel is at its limit
+DEFAULT_CLAIM_SECONDS = 120  # how long a stage waits for a Sentinel with a free slot to claim its task (CVENGINE_SENTINEL_CLAIM_TIMEOUT)
+HOSTED_CLAIM_SECONDS = 30  # what the hosted setup wrote into that setting (``_saved_claim_timeout``)
+WORKER_CLAIM_SECONDS = 8  # the same wait where the caller keeps its worker meanwhile (``_worker_claim_timeout``); ``HOSTED_CLAIM_SECONDS`` on a hosted server
+CLAIM_RESERVE = 8  # seconds of a stage's wait kept for the Sentinels a task was held back from (``_claim_reserve``)
 REAP_EVERY = 10  # seconds between checks for a Sentinel whose lease ran out while a stage waits
 
 
@@ -215,19 +219,56 @@ def _run_lease_seconds():
     return sentinel_broker.RUN_LEASE.total_seconds()
 
 
-def _claim_timeout():
-    """CVENGINE_SENTINEL_CLAIM_TIMEOUT: seconds a stage waits for *any* Sentinel to even claim a dispatched task before
-    giving up on it (the targets stay due), separate from (and much shorter than) the full completion
-    timeout above. A Sentinel that polls ``next_task`` at all almost always claims new work within its own poll
-    interval, so a task that is still ``queued`` after this short window is one no eligible Sentinel is going to pick
-    up right now (it went offline, hit its concurrency cap, or was never really eligible) - there is no reason to make
-    every scan stage eat the full completion timeout just to find that out. Once a Sentinel has claimed the task, this
-    no longer applies: the work has already left this process, so the stage keeps waiting up to the completion timeout
-    regardless of how long the Sentinel takes to run it. Default 8s."""
+def _hosted():
+    return os.environ.get('CVENGINE_HOSTED', '').strip().lower() not in ('', '0', 'false', 'no', 'off')
+
+
+def _saved_claim_timeout():
+    """The seconds an owner saved as CVENGINE_SENTINEL_CLAIM_TIMEOUT, or None. ``HOSTED_CLAIM_SECONDS`` on a hosted server (``CVENGINE_HOSTED``) is nobody's
+    choice: the Compose file of the hosted setup writes that number over whatever ``.env`` says. Any other number counts there too."""
     try:
-        return max(1, int(os.environ.get('CVENGINE_SENTINEL_CLAIM_TIMEOUT', '8')))
+        seconds = max(1, int(os.environ.get('CVENGINE_SENTINEL_CLAIM_TIMEOUT', '')))
     except ValueError:
-        return 8
+        return None
+    return None if _hosted() and seconds == HOSTED_CLAIM_SECONDS else seconds
+
+
+def _claim_timeout():
+    """Seconds a stage waits for *any* Sentinel to claim a dispatched task before giving up on it (the targets stay due), separate from the completion
+    timeout above, which counts from the claim: CVENGINE_SENTINEL_CLAIM_TIMEOUT, default 120. Most tasks are claimed within seconds. The rest wait for a
+    Sentinel that has a free slot on paper and does not ask for the kind for a while: its node is full, it holds tasks back until their address is free
+    (up to 90 seconds), or the kind does not fit in its memory now. At 8 and at 30 seconds such tasks were given up by the thousand. With no live Sentinel
+    nothing waits at all, and when the last one goes away the wait ends at the next look (``REAP_EVERY``)."""
+    return _saved_claim_timeout() or DEFAULT_CLAIM_SECONDS
+
+
+def _worker_claim_timeout():
+    """``_claim_timeout`` for work that waits outside a stage run (``stage_runs.current()`` is None): the name lookups before a scan's stages, the sweeps and single
+    checks between scans, and every stage when ``CVENGINE_ASYNC_STAGES`` is 0. Their Celery worker waits with them, and the workers that continue the scans are the
+    same ones, so they wait as long as they did before the stages' wait grew: 8 seconds, 30 on a hosted server, and never longer than a stage. A number an owner
+    saved counts here too."""
+    window = _claim_timeout()
+    return window if _saved_claim_timeout() else min(window, HOSTED_CLAIM_SECONDS if _hosted() else WORKER_CLAIM_SECONDS)
+
+
+def _stop_of_this_scan():
+    """A callable that says whether a person stopped the scan this work runs in (``resources.scan_context``) since now. Not the scan a task only names: a check of a
+    finding names the scan that found it, and that one may have been stopped long ago. None outside a scan."""
+    from cvengine import resources
+    scan_id = resources.current_scan()
+    if scan_id is None:
+        return None
+    from startScan.models import ScanHistory
+    from cveFeed.discovery import ABORTED
+    row = ScanHistory.objects.filter(pk=scan_id, scan_status=ABORTED)
+    before = row.exists()
+    return lambda: resources.abort_requested(scan_id) or (not before and row.exists())
+
+
+def _claim_reserve():
+    """The seconds the two rules on who may take a task first leave for the others (``sentinel_broker._stage_window`` and ``builtin_fallback_for``): the
+    window an owner saved, else ``CLAIM_RESERVE``, so that the longer default window neither stretches a hold nor shortens the built-in scanner's."""
+    return _saved_claim_timeout() or CLAIM_RESERVE
 
 
 def any_scanner_for(project, kind, internal=False):
@@ -411,7 +452,9 @@ class _Dispatch:
         # While an external Sentinel is there for the kind the built-in scanner (the last resort) leaves the task alone for ``fallback_seconds``: the claim window then
         # covers that wait and one more claim window for the built-in one, never more than the queue budget (``sentinel_broker.builtin_fallback_for`` keeps it inside)
         hold = int(capacity.get('fallback_seconds') or 0)
-        self.claim_deadline = self.started + (self.queue_budget if self.busy else min(self.queue_budget, hold + _claim_timeout()) if hold else min(_claim_timeout(), self.timeout))
+        from agentapi import stage_runs
+        window = _worker_claim_timeout() if stage_runs.current() is None else _claim_timeout()  # a caller that keeps its worker waits for the short one
+        self.claim_deadline = self.started + (self.queue_budget if self.busy else min(self.queue_budget, hold + window) if hold else min(window, self.timeout))
         self.run_deadline = None  # set once a Sentinel holds the task: the completion budget counts from the claim, not from the queueing
         self.never_claimed = False
         self.vanished = False  # the last live Sentinel went away while the task waited
@@ -719,6 +762,9 @@ def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeou
     was there, or the last one went away while the task queued (the serial loop of ``dispatch_many`` records the chunks it then never sends
     by it).
 
+    Outside a StageRun the caller's worker waits here: ``_worker_claim_timeout`` for a claim, and a stop of the scan this runs in cancels the task and
+    raises ``ScanAborted``, also while every slot is taken or the Sentinel works.
+
     ``secret_ref`` makes it signed-in work (``sentinel_broker.secret_ref_for``: a reference to a stored credential, never its value): only the built-in
     scanner, and only one whose image reads stored sign-ins, can take it; it reads the credential once (``sentinel_broker.read_secret``)."""
     from agentapi import sentinel_broker
@@ -735,6 +781,10 @@ def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeou
     if run is not None:  # inside a StageRun: the task is created and the worker given back, or the task made on an earlier pass is read
         return _dispatch_async(run, project, kind, target, host, ips, scan, timeout, created_by, priority, redact_target, internal, outcome,
                                secret_ref=secret_ref)
+    from cvengine import resources
+    stopped = _stop_of_this_scan()
+    if stopped is not None and stopped():
+        raise resources.ScanAborted(f'{kind} dispatch was stopped with its scan')
     flags = capacity_flags(secret_ref)  # signed-in work: only the slots of the Sentinels that may read its secret count
     capacity = sentinel_broker.capacity_state(project, kind, internal, why=True, **flags)  # why: a ``none`` carries the reason, for the message below
     if capacity['state'] == 'none':
@@ -744,12 +794,17 @@ def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeou
             _no_scanner(kind, project, capacity=capacity)
         return None
     work = _Dispatch(project, kind, target, host, ips, scan, timeout, created_by, priority, internal, capacity, secret_ref=secret_ref)
-    last_reap = work.started
+    last_reap = last_stop = work.started
     while not work.answered:
         work.task.refresh_from_db()
         if work.finished:
             break
         now = time.monotonic()
+        if stopped is not None and now - last_stop >= STOP_CHECK_EVERY:
+            last_stop = now
+            if stopped():
+                work.cancel('the scan was stopped')
+                raise resources.ScanAborted(f'{kind} dispatch was stopped with its scan')
         none_left = False
         if now - last_reap >= REAP_EVERY:  # a Sentinel that stopped heartbeating loses its lease here, not only when something else asks
             sentinel_broker.reap_expired()
@@ -757,7 +812,8 @@ def dispatch_or_none(project, kind, target, host='', ips=None, scan=None, timeou
             none_left = work.task.status == 'queued' and sentinel_broker.capacity_state(project, kind, internal, **flags)['state'] == 'none'
         if work.step(now, none_left):
             break
-        _wait([work.task.pk], min(work.pause(now, _poll_interval()), max(0.0, last_reap + REAP_EVERY - now) or REAP_EVERY))
+        bound = max(0.0, last_reap + REAP_EVERY - now) or REAP_EVERY
+        _wait([work.task.pk], min(work.pause(now, _poll_interval()), bound if stopped is None else min(bound, STOP_CHECK_EVERY)))
     work.settle()
     if outcome is not None:
         outcome['no_scanner'] = work.vanished
