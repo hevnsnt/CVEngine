@@ -1,0 +1,179 @@
+"""The wrong answers the review of the late results found (January 2, 2027), each as the review proved it."""
+from datetime import timedelta
+from unittest import mock
+
+from django.utils import timezone
+
+from agentapi.models import ScannerWork
+from cveFeed import correlation, kept_findings, late_facts, ledger, nuclei_scan, tech_links
+from cveFeed import cve_decision as cd
+from cveFeed.discovery import run_host_pipeline
+from cveFeed.models import CVEDecision, CVEEntry, CVEMatch, ServiceRun
+from cveFeed.tasks import correlate_cves
+from startScan.models import Port, ScanHistory, Subdomain, SubdomainTechnology, Technology
+from tests.test_late_facts import NAME, LateBase
+from tests.test_once_a_day import RESPONDERS, Base, open_port
+
+JENKINS = [{'vendor': 'Jenkins', 'product': 'Jenkins', 'ranges': [{'introduced': '0', 'fixed': '2.500'}]}]
+
+
+class CarryBase(LateBase):
+    def setUp(self):
+        super().setUp()
+        self.cve = self.new(9700, affected=JENKINS, cvss=9.8, title='Jenkins flaw', published_at=self.now - timedelta(days=90))
+
+    def ago(self, days):
+        return self.now - timedelta(days=days)
+
+    def day(self, days, addresses=None, name=NAME, **kw):
+        """A scan of the host that many days ago, which has ended."""
+        scan = ScanHistory.objects.create(**{'domain': self.domain, 'scan_type': self.engine, 'start_scan_date': self.ago(days), 'stop_scan_date': self.ago(days) + timedelta(minutes=5),
+                                             'scan_status': 2, 'tasks': ['host_pipeline'], **kw})
+        sub = Subdomain.objects.create(name=name, target_domain=self.domain, scan_history=scan, discovered_date=self.ago(days))
+        sub.ip_addresses.add(*(addresses or [self.address]))
+        return scan, sub
+
+    def tech(self, sub, name, days, source=tech_links.NUCLEI):
+        tech_links.link_host(sub, [Technology.objects.get_or_create(name=name)[0]], source, now=self.ago(days))
+
+    def light(self, scan, days, status='done', asset=NAME):
+        ledger.record(nuclei_scan.LIGHT_SERVICE, [asset], self.project.pk, scan, status, at=self.ago(days) + timedelta(minutes=1))
+
+    def end(self, scan):
+        """What the end of a scan does with its hosts."""
+        late_facts.for_scan(scan)
+        correlate_cves(scan_history_id=scan.pk)
+        kept_findings.carry(scan)
+        late_facts.for_scan(scan, match=True)
+
+    def has(self, sub):
+        return sorted(sub.technologies.values_list('name', flat=True)), self.open_on(sub)
+
+    def says(self, cve=None):
+        found = cd.evaluate(cve or self.cve, self.project.pk)
+        return found['outcome'], found['hosts'], found['affected'], found['unknown']
+
+
+class WhatIsGoneStaysGoneTests(CarryBase):
+    """H1: a check looked and did not see it, no check looked, and a port that is closed are three things."""
+
+    def gone(self, name='Jenkins:2.400'):
+        first, a = self.day(4)
+        self.tech(a, name, 4)
+        self.light(first, 4)
+        late_facts._match([a])
+        second, b = self.day(3)
+        self.light(second, 3)
+        self.end(second)
+        self.assertEqual((self.open_on(a), self.has(b)), (1, ([], 0)))
+        return b
+
+    def test_the_next_pass_fails_or_finds_no_scanner(self):
+        for n, status in enumerate(('failed', 'due')):
+            with self.subTest(status):
+                Subdomain.objects.all().delete()
+                ServiceRun.objects.all().delete()
+                self.gone()
+                scan, c = self.day(2)
+                if status == 'failed':
+                    self.light(scan, 2, 'failed')
+                else:  # a person's rescan: the row is opened again, and no scanner takes the pass
+                    self.assertTrue(ledger.reopen(scan, self.ago(2), everything=True))
+                self.assertEqual(ServiceRun.objects.get(service=nuclei_scan.LIGHT_SERVICE).status, status)
+                self.end(scan)
+                self.assertEqual((self.has(c), self.says()[0]), (([], 0), cd.NOT_PRESENT))
+                late_facts.sweep()
+                self.assertEqual(self.has(c), ([], 0))
+
+    def test_the_sweep_does_not_bring_it_back_onto_the_same_row(self):
+        row = self.gone()
+        ServiceRun.objects.filter(service=nuclei_scan.LIGHT_SERVICE).update(status='due')
+        late_facts.sweep()
+        self.assertEqual(self.has(row), ([], 0))
+
+    def test_runs_recorded_before_the_good_ones_were_kept(self):
+        row = self.gone()
+        ServiceRun.objects.filter(service__startswith=ledger.LOOKED).delete()
+        for status in ('done', 'due'):
+            ServiceRun.objects.update(status=status)
+            self.assertEqual(self.again(row), {}, status)
+
+    def test_a_closed_port_whose_last_run_is_old(self):
+        for name in ('Jenkins:2.400', 'Jenkins'):
+            with self.subTest(name):
+                Subdomain.objects.all().delete()
+                ServiceRun.objects.all().delete()
+                self.address.ports.add(Port.objects.create(number=8080, state='closed', protocol='tcp'))
+                self.light(None, 30, asset=f'{NAME}:8080')
+                self.gone(name)
+
+    def test_no_check_looked(self):
+        """It stays, with the time it was read, also when the first pass after it failed, and when only another port was looked at."""
+        self.address.ports.add(Port.objects.create(number=8080, state='open', protocol='tcp'))
+        first, a = self.day(4)
+        self.tech(a, 'Jenkins:2.400', 4)
+        self.light(first, 4)
+        self.light(first, 4, asset=f'{NAME}:8080')
+        for days, status, asset in ((3, 'failed', NAME), (2, 'done', f'{NAME}:8080')):
+            scan, row = self.day(days)
+            self.light(scan, days, status, asset)
+            self.end(scan)
+            self.assertEqual(self.has(row), (['Jenkins:2.400'], 1), status)
+            self.assertEqual(SubdomainTechnology.objects.get(subdomain=row).observed_at, self.ago(4))
+
+    def test_no_port_is_open_any_more(self):
+        _scan, a = self.day(4)
+        self.tech(a, 'Jenkins', 4)
+        scan, row = self.day(1)
+        Port.objects.update(state='closed')
+        self.end(scan)
+        self.assertEqual((self.has(row), self.says()[0]), (([], 0), cd.NOT_PRESENT))
+
+    def test_the_older_of_two_versions_does_not_come_back(self):
+        """The discovery read 2.400, then the technology pass read 2.600, which replaced it. Neither check ran again."""
+        _scan, a = self.day(6)
+        self.tech(a, 'Jenkins:2.400', 6, tech_links.BBOT)
+        second, b = self.day(4)
+        self.tech(b, 'Jenkins:2.600', 4)
+        self.end(second)
+        third, c = self.day(1)
+        self.end(third)
+        self.assertEqual((self.has(b), self.has(c)), ((['Jenkins:2.600'], 0), (['Jenkins:2.600'], 0)))
+
+
+class ThroughThePipelineTests(Base):
+    """The same through every stage, with a simulated Sentinel."""
+
+    def setUp(self):
+        super().setUp()
+        correlation._INDEX_CACHE.update(key=None, value=None)
+        self.cve = CVEEntry.objects.create(cve_id='CVE-2099-9700', cvss=9.8, kev=True, affected=JENKINS, published_at=self.now - timedelta(days=20), title='Jenkins flaw',
+                                           original_description='A remote attacker runs code.')
+        self.start(mock.patch('cveFeed.tasks.read_for_decisions.delay'))
+
+    def go(self, names, ports=(443,), light=True):
+        seen = [{'template_id': 'tech-detect', 'name': 'Tech detect', 'severity': 'info', 'matcher_name': n} for n in names]
+        responders = {**RESPONDERS,
+                      'nuclei_light': lambda task: {'outcome': 'done', 'findings': [{**f, 'host': t, 'matched_at': f'https://{t}/'} for t in task['target']['targets'] for f in seen]},
+                      'nmap': lambda task: {'outcome': 'done', 'hosts': [{'ip': ip, 'os_guess': '', 'ports': [open_port(n) for n in ports], 'status': 'up', 'extraports': {'closed': 900},
+                                                                          'scanned_ranges': [[1, 10000]]} for ip in task['target']['addresses']]},
+                      'naabu': lambda task: {'outcome': 'done', 'ports': {ip: list(ports) for ip in task['target']['addresses']}}}
+        with self.fake(kinds=sorted(k for k in responders if light or k != 'nuclei_light'), responders=responders):
+            out = run_host_pipeline(self.domain.pk, ['h1.example.com'], by_person=True, force=True)
+        ScannerWork.objects.update(finished_at=timezone.now() - timedelta(hours=25))  # a day went by for the once-a-day guard
+        cd.arrived([self.cve.pk])
+        CVEDecision.objects.update(recheck_at=timezone.now())
+        cd.run()
+        sub = Subdomain.objects.get(scan_history_id=out['scan_id'])
+        return ('jenkins' in [n.lower() for n in sub.technologies.values_list('name', flat=True)], CVEMatch.objects.filter(subdomain=sub).exclude(ai_verdict='not_affected').count(),
+                CVEDecision.objects.get(cve_entry=self.cve, project=self.project).outcome == cd.NOT_PRESENT)
+
+    def test_a_rescan_without_a_scanner_for_the_technology_pass(self):
+        self.assertEqual(self.go(['nginx', 'jenkins']), (True, 1, False))
+        self.assertEqual(self.go(['nginx']), (False, 0, True))
+        self.assertEqual(self.go(['nginx'], light=False), (False, 0, True))
+
+    def test_a_port_that_closed(self):
+        self.go(['nginx'], ports=(443, 8080))
+        self.assertEqual(self.go(['nginx', 'jenkins']), (True, 1, False))
+        self.assertEqual(self.go(['nginx']), (False, 0, True))

@@ -11,9 +11,11 @@ Every scan makes new host rows, and the decisions, the lists, the score and the 
 when it has ended, and every five minutes before the decisions are worked out (``sweep``), for what came later and for hosts an earlier release left without.
 The matches, their alerts and a person's decisions follow the ordinary way (``correlation.save_matches``): no finding, match or message is made twice.
 
-A product is gone when the check that saw it ran again on the host and did not see it (``_Facts.looked_again``), when a person or the triage called its finding
-wrong, or when the host left the address or closed the port it was read on (``_Facts.same_place``). Besides that, a product does not come along when the row names
-it already, in whatever version, because what this scan read is newer, and a version older than ``FRESH`` does not, because nobody can trust it any more.
+Three things are kept apart. **A check looked and did not see it:** the product is gone, and stays gone when a later try fails or finds no scanner
+(``_Facts.looked_again``, ``ledger.LOOKED``). A finding that a person or the triage called wrong is the same. **No check looked:** the product stays, with the time it
+was read, and a version older than ``FRESH`` does not come along, so the host is not known. **The port is closed:** what was read on it is gone, and a run on it
+says nothing any more (``_Facts.port_closed``). Besides that, a product does not come along when the host left the address it was read on, or when the row names it
+already, in whatever version, because what this scan read is newer.
 
 ``left_behind`` is the net under it for the decisions: an open match on an older row of a host that is current by name and address, which nothing has answered
 since. The host is then not known, and never "no host runs it".
@@ -56,6 +58,25 @@ def _port_there(sub, number):
     return not number or not ports or any(p.number == number and p.state == 'open' for p in ports)
 
 
+def _all_closed(sub):
+    """Whether the ports of the host were read and none of them is open."""
+    ports = [p for ip in sub.ip_addresses.all() for p in ip.ports.all()]
+    return bool(ports) and not any(p.state == 'open' for p in ports)
+
+
+def _targets(sub, service):
+    """The ledger's names of what ``service`` looks at on the host now. A port that is closed is not looked at any more, so its last run says nothing."""
+    from cveFeed import route_auth
+    name = _host(sub.name)
+    ports = [p for ip in sub.ip_addresses.all() for p in ip.ports.all()]
+    numbers = {p.number for p in ports if p.state == 'open'}
+    if service != route_auth.SERVICE:
+        return [name, *(f'{name}:{n}' for n in numbers)]
+    urls = [f'{scheme}://{name}' for scheme, n in (('https', 443), ('http', 80)) if not ports or n in numbers]
+    urls += [f'{scheme}://{name}:{n}' for scheme in ('https', 'http') for n in numbers]
+    return [url + end for url in urls for end in ('', '/')]
+
+
 def _names(sub):
     """The products the row names now: its technologies and what its open ports say."""
     from cveFeed.correlation import _norm, read_technology, split_port_product
@@ -75,9 +96,9 @@ class _Facts:
     statements whatever the number of hosts, products and scans. ``subs``: the current rows by key, with their addresses and ports."""
 
     def __init__(self, keys, links, subs):
-        from cveFeed import counts, not_seen, tech_links
+        from cveFeed import counts, ledger, not_seen, tech_links
         from cveFeed.models import ProbeObservation, ServiceRun
-        from startScan.models import Subdomain, Vulnerability
+        from startScan.models import ScanHistory, Subdomain, Vulnerability
         self.services, self.sources = _services(), {link.source for link in links}
         projects, names = set(keys.values()), {name for _target, name in keys}
         rows = Subdomain.ip_addresses.through.objects.filter(subdomain_id__in={link.subdomain_id for link in links if link.subdomain_id}, ipaddress__address__isnull=False)
@@ -89,27 +110,34 @@ class _Facts:
             for row in ProbeObservation.objects.filter(Q(kind='version', outcome='found') | Q(version='', probe=tech_links.PANEL), project_id__in=projects, host__in={_host(n) for n in names}):
                 label = f'{row.product}:{row.version}' if row.version else row.product
                 self.stated.setdefault((row.project_id, row.host, label.lower()), []).append(row)
-        self.runs = {}  # {(service, project, host): [(status, finished, scan)]}
-        asked = {self.services[s] for s in self.sources if s in self.services}
-        if asked:
-            hosts = {}
-            for (target, name), project in keys.items():
-                ports = {p.number for ip in subs[(target, name)].ip_addresses.all() for p in ip.ports.all()} if (target, name) in subs else ()
-                for asset in (_host(name), *(f'{_host(name)}:{number}' for number in ports)):
-                    hosts[asset] = _host(name)
-            for service, project, asset, *run in ServiceRun.objects.filter(service__in=asked, project_id__in=projects, asset__in=list(hosts)).values_list(
-                    'service', 'project_id', 'asset', 'status', 'finished_at', 'scan_id'):
-                self.runs.setdefault((service, project, hosts[asset]), []).append(run)
+        assets = {}  # {(service, asset): host or target}
+        for (target, name), sub in subs.items():
+            for service in {self.services[s] for s in self.sources if s in self.services}:
+                assets.update({(service, asset): _host(name) for asset in _targets(sub, service)})
         if tech_links.BBOT in self.sources:
             from targetApp.models import Domain
             self.targets = dict(Domain.objects.filter(pk__in={target for target, _name in keys}).values_list('pk', 'name'))
-            for project, asset, *run in ServiceRun.objects.filter(service='bbot', project_id__in=projects, asset__in={_host(n) for n in self.targets.values()}).values_list(
-                    'project_id', 'asset', 'status', 'finished_at', 'scan_id'):
-                self.runs.setdefault(('bbot', project, asset), []).append(run)
-        self.held = {}  # {(scan, host): the technologies its row holds}, for the scans those runs belong to
-        scans = {scan for runs in self.runs.values() for _status, _at, scan in runs if scan}
-        for scan, name, tech in Subdomain.objects.filter(scan_history_id__in=scans, name__in=names).values_list('scan_history_id', 'name', 'technologies'):
-            self.held.setdefault((scan, _host(name)), set()).add(tech)
+            assets.update({('bbot', _host(name)): _host(name) for name in self.targets.values()})
+        last, good = {}, {}  # {(service, project, asset): (status, finished, scan)}: the last state, and the last good run beside it
+        services = {service for service, _asset in assets}
+        if assets:
+            for service, project, asset, *run in ServiceRun.objects.filter(service__in=[name for s in services for name in (s, ledger.LOOKED + s)], project_id__in=projects,
+                                                                           asset__in={asset for _service, asset in assets}).values_list(
+                    'service', 'project_id', 'asset', 'status', 'finished_at', 'scan_id'):
+                (good if service.startswith(ledger.LOOKED) else last)[(service.removeprefix(ledger.LOOKED), project, asset)] = run
+        scans = {scan for _status, _at, scan in (*last.values(), *good.values()) if scan}
+        began = dict(ScanHistory.objects.filter(pk__in=scans).values_list('pk', 'start_scan_date')) if scans else {}
+        there = {(scan, _host(name)) for scan, name in Subdomain.objects.filter(scan_history_id__in=scans, name__in=names).values_list('scan_history_id', 'name')} if scans else set()
+        self.runs = {}  # {(service, project, host or target): [(from when on what it saw was read, scan)]}, one for each thing the service looks at there
+        for key in last.keys() | good.keys():
+            service, project, asset = key
+            if (service, asset) not in assets:
+                continue
+            status, at, scan = good.get(key) or last[key]
+            # a run made before the good ones were kept: its time and scan are those of the last real run while it is done or due again
+            since = None if key not in good and status not in ('done', ledger.DUE) else min(at, began[scan]) if scan in began else at - LATE
+            self.runs.setdefault((service, project, assets[(service, asset)]), []).append((since, scan))
+        self.there = there
         templates = {_template(row) for rows in self.stated.values() for row in rows if row.probe == tech_links.PANEL} - {''}
         self.found = {}  # {(project, host, template): whether one of its findings stands}
         if templates:
@@ -124,8 +152,9 @@ class _Facts:
         return self.stated.get((project, _host(link.name), (link.tech or '').lower()), [])
 
     def looked_again(self, link, project, target):
-        """Whether the check that saw the product read the host again since and did not see it, or its finding was called wrong. A pass that reached only some of the
-        host's ports, or failed, is no answer."""
+        """Whether the check that saw the product read the host again since and did not see it, or its finding was called wrong. Seen again means read since the scan of
+        that run began: a copy from an older row keeps its old time. A pass that reached only some of the host's ports is no answer, and neither is one that failed,
+        but it does not undo the good one before it."""
         from cveFeed import tech_links
         host, rows = _host(link.name), self.readings(link, project)
         if link.source in (tech_links.PANEL, tech_links.VERSION_SOURCE, tech_links.PROBE):
@@ -135,10 +164,13 @@ class _Facts:
             return len(found) == len(rows) and False in found and True not in found
         service, asset = ('bbot', _host(self.targets.get(target))) if link.source == tech_links.BBOT else (self.services.get(link.source), host)
         runs = self.runs.get((service, project, asset), [])
-        if not runs or any(status != 'done' or at <= link.observed_at for status, at, _scan in runs):
-            return False
-        newest = max(runs, key=lambda run: run[1])[2]
-        return (newest, host) in self.held and link.technology_id not in self.held[(newest, host)]
+        return bool(runs) and all(since is not None and link.observed_at < since and (scan is None or (scan, host) in self.there) for since, scan in runs)
+
+    def port_closed(self, link, project, sub):
+        """Whether the port the product was read on is closed now. A source that does not say which one read it from a web port: all of them are closed then."""
+        from cveFeed import tech_links
+        rows = self.readings(link, project)
+        return not any(_port_there(sub, row.port) for row in rows) if rows else link.source != tech_links.BBOT and _all_closed(sub)
 
     def same_place(self, link, project, sub):
         """Whether what was read then is about the server and the port the host has now."""
@@ -146,7 +178,7 @@ class _Facts:
         then = {row.address for row in rows if row.address} or self.then.get(link.subdomain_id, set())
         if not (then <= here if then else not here):
             return False
-        return not rows or any(_port_there(sub, row.port) for row in rows)
+        return not self.port_closed(link, project, sub)
 
 
 def _links(subs, now):
@@ -207,10 +239,14 @@ def bring(subs, now=None):
     if not new:
         return {}
     keys = {(link.target, link.name): subs[(link.target, link.name)].target_domain.project_id for link in new}
-    facts, out, rows = _Facts(keys, new, subs), {}, []
-    for link in new:
+    facts, out, rows, taken = _Facts(keys, new, {key: subs[key] for key in keys}), {}, [], {}
+    for link in sorted(new, key=lambda link: link.observed_at, reverse=True):
         key = (link.target, link.name)
+        # two versions of one product on two older rows: the older row's was replaced when the newer one was read
+        if any(row != link.subdomain_id and not tokens.isdisjoint(link.tokens) for row, tokens in taken.get(key, ())):
+            continue
         if facts.same_place(link, keys[key], subs[key]) and not facts.looked_again(link, keys[key], link.target):
+            taken.setdefault(key, []).append((link.subdomain_id, link.tokens))
             rows.append(SubdomainTechnology(subdomain_id=subs[key].pk, technology_id=link.technology_id, source=link.source, cpe=link.cpe, observed_at=link.observed_at))
             out.setdefault(subs[key].pk, []).append(link.tech)
     SubdomainTechnology.objects.bulk_create(rows, ignore_conflicts=True)

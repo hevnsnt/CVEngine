@@ -129,11 +129,16 @@ NOT_READ_AGAIN = {
     'source-scan': 'about a source repository, not about a host', 'supplier': 'about a supplier, not about a host', 'supplier-failed': 'as supplier',
     'bbot': _BY_NAME, 'bbot-deep': _BY_NAME, 'ct-watch': _BY_NAME, 'ct-watch-failed': _BY_NAME, 'archive-urls': _BY_NAME,
     'buckets': _BY_NAME, 'buckets-failed': _BY_NAME,
+    'looked': 'the last good run of another service (``LOOKED``): what it saw and did not see stays true when a later try fails or is still due',
     'hygiene': 'recorded for a whole target; the hygiene checks of one host do not ask the ledger',
     'retest': 'the re-test itself: its row keeps one change from being tested twice',
     'validate': 'a validation is keyed by the evidence of its finding, so changed evidence is another row',
     'secrets-validate': 'whether a stored credential still works, asked by its own window; the read of the host itself is secrets-scan',
 }
+# The services whose run names the products of a host. Their own row keeps the last state only: a try that failed, or a host that is due again, takes the place of the
+# run before it. What that run did not see is still gone, so its last good run is kept beside it, under ``looked:<service>`` (``late_facts``).
+NAMES_PRODUCTS = ('nuclei-light', 'wafw00f', 'wpscan', 'route-auth', 'bbot')
+LOOKED = 'looked:'
 GUARDED = ('wafw00f', 'probe', 'wpscan', 'wpscan-partial', 'wpscan-redirected', 'wpscan-not-scannable', 'node2shell', 'nuclei-netdetect')  # of those, the ones
 # the once-a-day guard may answer from an earlier run (a CVE check's own window is a day already)
 # and what a person's own Rescan does besides (``everything``)
@@ -309,17 +314,23 @@ def record(service, assets, project=None, scan=None, status='done', at=None):
             ServiceRun.objects.bulk_create([ServiceRun(service=service, asset=a, project_id=_pk(project), scan_id=_pk(scan), status=DUE, finished_at=read_at)
                                             for a in part if a not in known], ignore_conflicts=True)
             rows.filter(asset__in=known).update(scan_id=_pk(scan), status=DUE)
-        for part in _chunks(names):
-            existing = set(ServiceRun.objects.filter(service=service, project_id=_pk(project), asset__in=part)
-                           .values_list('asset', flat=True))
-            ServiceRun.objects.bulk_create([
-                ServiceRun(service=service, asset=a, project_id=_pk(project), scan_id=_pk(scan), status=status, finished_at=now)
-                for a in part if a not in existing], ignore_conflicts=True)
-            ServiceRun.objects.filter(service=service, project_id=_pk(project), asset__in=part).update(
-                scan_id=_pk(scan), status=status, finished_at=now)
+        _write(service, names, project, scan, status, now)
+        if status == 'done' and service in NAMES_PRODUCTS:
+            _write(LOOKED + service, names, project, scan, status, now)
     except Exception:  # noqa: BLE001
         logger.exception('ledger: could not record %s', service)
     return not_read
+
+
+def _write(service, names, project, scan, status, now):
+    """One row per asset of ``names``."""
+    from cveFeed.models import ServiceRun
+    for part in _chunks(names):
+        mine = ServiceRun.objects.filter(service=service, project_id=_pk(project), asset__in=part)
+        existing = set(mine.values_list('asset', flat=True))
+        ServiceRun.objects.bulk_create([ServiceRun(service=service, asset=a, project_id=_pk(project), scan_id=_pk(scan), status=status, finished_at=now)
+                                        for a in part if a not in existing], ignore_conflicts=True)
+        mine.update(scan_id=_pk(scan), status=status, finished_at=now)
 
 
 def stale_first(service, domains):

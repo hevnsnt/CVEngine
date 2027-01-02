@@ -12,7 +12,7 @@ from agentapi import sentinel_adopt
 from agentapi.models import SentinelTask
 from cveFeed import correlation, discovery, kept_findings, late_facts, ledger, not_seen, nuclei_scan, panel_versions, tech_links, threat
 from cveFeed import cve_decision as cd
-from cveFeed.models import CVEDecision, CVEMatch, GeneratedTemplate, HostState, ProbeObservation, ServiceRun
+from cveFeed.models import CVEDecision, CVEMatch, GeneratedTemplate, HostState, ProbeObservation
 from cveFeed.tasks import correlate_cves
 from cvengine.tasks import parse_nuclei_result, save_vulnerability
 from dashboard.models import Org, Project
@@ -229,11 +229,10 @@ class TheNextScanTests(LateBase):
         tech_links.link_host(old, [Technology.objects.create(name='Jenkins')], tech_links.NUCLEI, now=self.now - timedelta(days=1))
         b, new = self.scan_at('08:31')
         self.assertEqual(self.again(new), {new.pk: ['Jenkins']})  # nobody asked again
-        SubdomainTechnology.objects.filter(subdomain=new).delete()
-        ledger.record(nuclei_scan.LIGHT_SERVICE, [NAME], self.project.pk, b)
-        self.assertEqual(self.again(new), {})
-        ServiceRun.objects.update(status='failed')  # a pass that did not reach the host is no answer
-        self.assertEqual(self.again(new), {new.pk: ['Jenkins']})
+        for status, brought in (('failed', {new.pk: ['Jenkins']}), ('done', {}), ('failed', {})):  # a pass that did not reach the host is no answer, and takes none back
+            SubdomainTechnology.objects.filter(subdomain=new).delete()
+            ledger.record(nuclei_scan.LIGHT_SERVICE, [NAME], self.project.pk, b, status)
+            self.assertEqual(self.again(new), brought, status)
 
     def test_a_product_has_no_age_and_outlives_the_row_it_was_stored_on(self):
         """It is gone when its check looked again, not when time went by. The kept reading is enough when the older scan was deleted."""

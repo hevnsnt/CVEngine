@@ -493,8 +493,8 @@ Censys and the retired BinaryEdge give nothing to read: bbot's `censys_dns` retu
 
 **What only another pass sees stays too.** The weekly deep pass, a discovery and a version probe are no part of an ordinary scan, and a result can come in after a newer scan of the host has begun. `cveFeed/late_facts.py` brings such a product onto the host's current row with its source, its CPE and the time it was read: before the scan matches its hosts, when it ends, and every five minutes (the hosts a finished Sentinel task belongs to, and 200 hosts of the inventory in turn). It does not come along when:
 
-- the check that saw it ran again on the host and did not see it, or a person or the triage called its finding wrong;
-- the host left the address, or the port it was read on is closed;
+- the check that saw it ran again on the host and did not see it, or a person or the triage called its finding wrong. It stays gone when a later try of the check fails or finds no scanner, because the last good run is kept in the ledger beside the last try (`looked:<service>`);
+- the host left the address, or the port it was read on is closed. A run on a port that is closed now says nothing any more;
 - the row names the product already, in any version, because that reading is newer;
 - it is a version that nobody read again for 21 days. A product without a version has no such limit.
 
