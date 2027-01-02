@@ -2164,9 +2164,17 @@ ONE_NO = 'a Sentinel of one organization did not accept this check, and one of a
 DRAFT_NO_SECONDS = 24 * 3600  # one organization's "no" on a draft is kept this long, so its Sentinel is not asked again while another's is waited for
 
 
+def _signed_by_upstream(text):
+    """Whether a draft is, to the letter, a file upstream signed. It is the check of every organization, so the "no" of the only one that has the product today
+    does not end it: a second organization's, or none for a while, says more."""
+    from agentapi import ai_checks
+    from cveFeed import upstream_templates
+    return any(row.upstream_path and not upstream_templates.official_problem(row) for row in ai_checks.draft_rows(text))
+
+
 def _ask_organizations(carrier, text):
     """The answer on a draft from the Sentinels of the organizations whose projects own a target of its CVE, ``carrier``'s first: the first "yes", or the "no"
-    of two organizations, or of every one there is. One "no" while another organization could not be asked settles nothing: ``ScannerUnavailable``, the draft
+    of two organizations, or of every one there is (``_signed_by_upstream``: of two). One "no" while another organization could not be asked settles nothing: ``ScannerUnavailable``, the draft
     waits. Projects without an organization are the server owner's and count as one. A Sentinel that takes the check and does not report costs minutes, so a
     pass asks one of them at most, and its organization is left alone for an hour."""
     from django.core.cache import cache
@@ -2177,7 +2185,7 @@ def _ask_organizations(carrier, text):
     groups = {carrier.org_id: [carrier]}
     for project in Project.objects.filter(pk__in=ai_checks.draft_projects(text)[:200]).select_related('org').order_by('id'):
         groups.setdefault(project.org_id, []).append(project)
-    if len(groups) == 1 or Org.objects.count() < 2:
+    if Org.objects.count() < 2 or (len(groups) == 1 and not _signed_by_upstream(text)):
         return _ask_draft(carrier, text)
     key, said, away, began = f'cvengine:draft-no:{ai_checks.digest(text)}:', {}, None, draft_clock()
     rests = f'cvengine:draft-control:{ai_checks.digest(text)}:'

@@ -401,7 +401,6 @@ def reopen_upstream(now=None, limit=10):
     """The upstream drafts an earlier version closed because nothing says what an affected host shows get one new look, at most ``limit`` a call and each one
     once (``REOPENED`` in its record): the Sentinel's check again, and no AI request. Only a file that is still, to the letter, the one upstream signed, for a
     CVE without another check. One that had used a try stays closed: its record does not say whether an affected answer contradicted it. Returns how many."""
-    from cveFeed import upstream_templates
     from cveFeed.models import GeneratedTemplate as G
     now, done = now or timezone.now(), 0
     rows = (G.objects.filter(status=G.STATUS_INVALID, validation_reason=templategen.FIXTURE_UNKNOWN_REASON, validation_attempts=0, supersedes__isnull=True)
@@ -409,15 +408,44 @@ def reopen_upstream(now=None, limit=10):
     for row in rows[:5 * limit]:
         if done >= limit:
             break
-        if (upstream_templates.official_problem(row) or upstream_templates.hold(row)
-                or G.objects.filter(cve_entry=row.cve_entry_id, status__in=(G.STATUS_DRAFT, G.STATUS_VALID)).exists()):
-            continue
-        _save(row, status=row.STATUS_DRAFT, validation_stage='', validation_started_at=None, validation_next_at=None, validated_at=None,
-              validation_reason=f'back in validation: {REOPENED}', validation_output=f'{REOPENED}\n{row.validation_output}'[:6000])
-        _say(row, f'{_named(row)} is {REOPENED}')
-        _decide_again(row)
-        done += 1
+        done += _reopen(row, REOPENED)
     return done
+
+
+ASKED_SECOND = 'looked at again, because another organization has the product now'
+
+
+def reopen_for_second(now=None, limit=10):
+    """The files upstream signed that expired on the "no" of one organization's Sentinel (``sentinel_dispatch.ONE_NO``) go back to validation once another organization
+    has the product, at most ``limit`` a call and each one once. Returns how many."""
+    from agentapi import ai_checks, sentinel_dispatch
+    from cveFeed.models import GeneratedTemplate as G
+    from dashboard.models import Project
+    now, done = now or timezone.now(), 0
+    rows = (G.objects.filter(status=G.STATUS_EXPIRED, validation_reason__contains=sentinel_dispatch.ONE_NO, supersedes__isnull=True)
+            .exclude(upstream_path='').exclude(validation_output__contains=ASKED_SECOND).select_related('cve_entry').order_by('-cve_entry__kev', '-id'))
+    for row in rows[:200]:
+        if done >= limit:
+            break
+        if Project.objects.filter(pk__in=ai_checks.cve_projects([row.cve_entry_id])).values('org_id').distinct().count() < 2:
+            continue
+        done += _reopen(row, ASKED_SECOND)
+    return done
+
+
+def _reopen(row, why):
+    """Put a closed file of upstream back at the start of validation, with ``why`` in its record. Not one that is no longer the file upstream signed, that is held,
+    or whose CVE has another check."""
+    from cveFeed import upstream_templates
+    from cveFeed.models import GeneratedTemplate as G
+    if (upstream_templates.official_problem(row) or upstream_templates.hold(row)
+            or G.objects.filter(cve_entry=row.cve_entry_id, status__in=(G.STATUS_DRAFT, G.STATUS_VALID)).exists()):
+        return False
+    _save(row, status=row.STATUS_DRAFT, validation_stage='', validation_started_at=None, validation_next_at=None, validated_at=None,
+          validation_reason=f'back in validation: {why}', validation_output=f'{why}\n{row.validation_output}'[:6000])
+    _say(row, f'{_named(row)} is {why}')
+    _decide_again(row)
+    return True
 
 
 def _no_answer(tmpl, reason, now=None):
@@ -604,6 +632,7 @@ def run_pending(now=None, limit=BATCH):
         drafts.filter(validation_reason=SWITCHED_OFF).update(validation_started_at=None, validation_reason='')  # the time it was off does not count
         out['expired'] = expire_stale(now)
         reopen_upstream(now)
+        reopen_for_second(now)
         due = drafts.exclude(validation_next_at__gt=now).select_related('cve_entry__detection', 'cve_entry__evidence') \
             .order_by('-cve_entry__kev', F('validation_started_at').asc(nulls_last=True), F('cve_entry__cvss').desc(nulls_last=True), 'id')[:limit * 10]
         for tmpl in due:
