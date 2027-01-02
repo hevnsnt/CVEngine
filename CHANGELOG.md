@@ -87,7 +87,17 @@ cvENGINE is a fork of [reNgine](https://github.com/yogeshojha/rengine) 2.x. The 
 - **An update no longer holds up a running server or itself.** A migration that needs a table asks for it 2 seconds at a time instead of blocking every query behind a long one. An update step that ends its worker is given up after three starts instead of being started for ever with the later steps waiting. ([docs](docs/UPGRADE.md#unreleased))
 - **The invitation page works in Firefox.** Choosing a password from an invitation or reset email failed with "Could not verify this request" in Firefox, because the page told the browser to send no origin with its form.
 
-## v1.5.6.1 (unreleased)
+## v1.5.6.2 (2027-01-02)
+
+### Highlights
+
+- **A check the AI wrote now runs only if it reads one plain page.** Anything more waits until its exact text has been judged, including checks approved before this update.
+
+### Security
+
+- **A check that nobody judged sends one plain page and nothing else.** The rule covers the checks the AI writes and the ones a person revises. They may ask for a fixed page with GET or HEAD, with no query, no encoded character, no header but `Accept` and no redirect, and no word of the path may name an action or stored data. Everything else waits until a person, or a fixed reading by code, has judged its exact text by sha256. An AI's yes never counts, and a check approved earlier is stopped too. Fewer checks run as a result.
+
+## v1.5.6.1 (2026-12-31)
 
 ### Highlights
 
