@@ -15,6 +15,12 @@ import re
 SHOWN = 4
 
 RELEASES = {
+    '1.5.6.4': [
+        # CHANGELOG v1.5.6.4, Fixed: "**An open CVE match stays open when the technology pass did not run.**"
+        {'text': 'An open CVE match stays open when a scan could not look at the host. It was sometimes listed as resolved.', 'link': 'findings'},
+        # CHANGELOG v1.5.6.4, Fixed: "**Scan work waits two minutes for a scanner.**"
+        {'text': 'Scans wait longer for a busy scanner, so fewer checks are left out.'},
+    ],
     '1.5.6.3': [
         # CHANGELOG v1.5.6.3, Security: "**A check may not name its own host or port.**"
         {'text': 'Every step of a check now goes to the host being checked. A check that names another host or port is refused.', 'link': 'findings'},
