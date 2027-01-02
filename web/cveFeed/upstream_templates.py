@@ -335,6 +335,15 @@ def tested_or_official(rows):
     return next((row for row in rows if tested(row) or not official_problem(row)), None)
 
 
+def copy_at(path):
+    """The ``valid`` check at ``path`` when it is the copy of an upstream file, or None. Its hit is read as the hit of an installed template is."""
+    from cveFeed import templategen
+    from cveFeed.models import GeneratedTemplate
+    if not path or templategen.installed_relative(path) is not None:
+        return None
+    return GeneratedTemplate.objects.filter(path=str(path), status=GeneratedTemplate.STATUS_VALID, supersedes__isnull=True).exclude(upstream_path='').select_related('cve_entry').first()
+
+
 def hold(check):
     """Why a check made from an upstream file may not run now, or ''. Asked at every run, with the path and the sha256 of the ORIGINAL file, because the copy has
     other bytes. Once the installed release has the file, the installed one decides; before that, what was judged of the file does."""

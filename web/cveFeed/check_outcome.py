@@ -66,7 +66,7 @@ def _written(cve, template, ai):
         weak = templategen.installed_shows_no_flaw(path)
         if weak:
             why = found['why'] if found and not outside_checks.can_prove(found) else 'A version in range is not proof.'
-            return _out(CANNOT, f'The installed check {name} cannot prove the flaw. {weak} {why}', why, name)
+            return _out(CANNOT, f'The {templategen.publisher(path)} check {name} cannot prove the flaw. {weak} {why}', why, name)
         return _out(EXISTS, f'The check {name} runs on a Sentinel.', template=name)
     on = templatevalidate.enabled()
     written = list(GeneratedTemplate.objects.filter(cve_entry=cve).order_by('-created_at', '-id')[:10])

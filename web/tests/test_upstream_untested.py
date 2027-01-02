@@ -3,16 +3,43 @@ shows: no fixture, no AI call, and never called proven for it. Every other check
 import datetime
 import hashlib
 import json
+import re
 from unittest import mock
 
 from django.utils import timezone
 
 from agentapi import ai_checks
-from cveFeed import check_evidence, templatefixture, templategen, templatevalidate, validation
+from cveFeed import (
+    check_evidence,
+    cve_decision,
+    proof,
+    tasks,
+    templatefixture,
+    templategen,
+    templatevalidate,
+    threat,
+    validation,
+)
 from cveFeed import upstream_templates as ut
-from cveFeed.models import AgentActivity, AIJob, CVEDetection, CVEEntry, CVEEvidence, GeneratedTemplate, UpstreamTemplate
+from cveFeed.models import (
+    AgentActivity,
+    AIJob,
+    CVEDetection,
+    CVEEntry,
+    CVEEvidence,
+    CVEMatch,
+    GeneratedTemplate,
+    UpstreamTemplate,
+)
+from dashboard.models import Org, Project
+from scanEngine.models import EngineType
+from startScan.models import IpAddress, ScanHistory, Vulnerability
+from targetApp.models import Domain
+from tests import test_proof_path
 from tests.test_new_cve_review import PATH, PEM, signed
-from tests.test_template_validation import AGREE, GOOD as WRITTEN
+from tests.test_proof_path import RANGE
+from tests.test_template_validation import AGREE
+from tests.test_template_validation import GOOD as WRITTEN
 from tests.test_upstream_templates import FILES, GOOD, UpstreamBase, line
 
 REMOTE = {'remote_checks': [], 'local_checks': [], 'validation': {'remote_determinable': 'yes', 'attack_vector': 'network'}}
@@ -221,6 +248,17 @@ class GateTests(OneFile):
         with mock.patch('cveFeed.ai_jobs.ai_on', return_value=False):
             self.run_validator(now=timezone.now() + datetime.timedelta(hours=2))
         self.assertEqual(self.row().status, 'draft')
+        self.run_validator(now=timezone.now() + datetime.timedelta(hours=8))
+        self.answer('fixture', NO_ANSWER)  # nor when the next answer says nothing
+        self.assertEqual((self.row().status, self.row().validation_reason), ('invalid', templatevalidate.CONTRADICTED))
+
+    def test_a_harmless_page_test_that_did_not_run_at_first_is_no_contradiction(self):
+        self.sync()
+        now = timezone.now()
+        self.run_validator(sentinel=(True, 'ok', None, ''), now=now)
+        self.assertEqual((self.row().status, self.row().validation_attempts), ('draft', 1))
+        self.run_validator(now=now + datetime.timedelta(hours=8))
+        self.used(self.row(), 'NO_ANSWER_KNOWN')
 
     def test_a_second_reading_that_disagrees_stops_it(self):
         self.facts()
@@ -368,3 +406,170 @@ class OtherChecksTests(OneFile):
                 self.assertTrue(ut.official_problem(row))
                 self.assertIsNone(ut.tested_or_official([row]))
                 row.delete()
+
+
+class Hosts(OneFile):
+    """A project whose hosts run the product, and a Sentinel that answers as nuclei would: the pages of ``self.pages`` against the text it is sent."""
+
+    def setUp(self):
+        super().setUp()
+        now = timezone.now()
+        CVEEntry.objects.filter(pk=self.good.pk).update(affected=RANGE)
+        self.good = CVEEntry.objects.get(pk=self.good.pk)
+        self.org = Org.objects.create(name='Up', slug='up')
+        self.project = Project.objects.create(name='Up', slug='up', org=self.org, insert_date=now)
+        self.domain = Domain.objects.create(name='example.com', project=self.project, insert_date=now)
+        self.scan = ScanHistory.objects.create(domain=self.domain, scan_type=EngineType.objects.create(engine_name='full', yaml_configuration='x'), start_scan_date=now, scan_status=2, stop_scan_date=now)
+        self.pages, self.ran = {}, []
+        for patched in (mock.patch('targetApp.target_types.is_scannable_ip', return_value=True), mock.patch('cveFeed.notify._send', return_value=False),
+                        mock.patch('cveFeed.validation_gate.scanner_ready', return_value=True), mock.patch('cveFeed.tasks.read_for_decisions.delay'),
+                        mock.patch('agentapi.sentinel_dispatch.try_template_test', side_effect=self.scan_with)):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    host, match, decide = (getattr(test_proof_path.Base, name) for name in ('host', 'match', 'decide'))
+
+    def scan_with(self, text, hosts, _project):
+        self.ran.append(list(hosts))
+        out = []
+        for host in hosts:
+            answer = self.pages[host]
+            hit = templatefixture.matches_whole(text, answer)
+            seen = re.findall(r'Version</span> ([0-9.]+)', answer['body']) if 'extractors' in text else []
+            out.append({'host': host, 'vulnerable': hit, 'output': '', **({'hit': {
+                'host': host, 'ip': '192.0.2.10', 'matched-at': f'https://{host}/login.html', 'template-id': GOOD.lower(), 'info': {'name': GOOD, 'severity': 'critical'}, 'extracted-results': seen,
+                'request': f'GET /login.html HTTP/1.1\r\nHost: {host}\r\n\r\n', 'response': 'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n' + answer['body']}} if hit else {})})
+        return out
+
+    def usable(self):
+        """Upstream's file, through the validator, without a fixture."""
+        self.sync()
+        self.run_validator()
+        row = self.row()
+        self.assertEqual(row.status, 'valid', row.validation_reason)
+        return row
+
+    def check(self, *hosts):
+        return tasks.template_test_for_cve(self.good.pk, list(hosts), self.project.pk)
+
+
+NO_COMPARISON = ("""      - type: dsl
+        dsl:
+          - 'compare_versions(version, "< 2026.1.7")'
+          - 'compare_versions(version, ">= 2026.2") && compare_versions(version, "< 2026.2.3")'
+        condition: or
+
+""", '')
+
+
+class LabelTests(Hosts):
+    """What a hit and a miss of an untested upstream check say."""
+
+    def test_a_check_that_compares_a_version_says_affected_by_version_and_no_proof(self):
+        self.usable()
+        match = self.match(self.host('build.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+        self.pages['build.example.com'] = page('2026.1.2')
+        self.assertEqual(self.check('build.example.com')['vulnerable'], [])
+        match.refresh_from_db()
+        self.assertEqual((match.template_result, match.ai_verdict or ''), ('version_only', ''))
+        self.assertFalse(Vulnerability.objects.exists())
+        found = self.decide(match, validation.resolve_template(GOOD))
+        self.assertNotEqual(found['state'], proof.PROVEN)
+        self.assertIn('read a nginx version inside the affected range. That is not proof.', found['summary'])
+        self.assertIn(f'The upstream check {GOOD.lower()}.yaml cannot prove the flaw.', found['summary'])
+        self.assertEqual(proof.facet_of(match), 'might_be_affected')
+        row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertEqual((row['outcome'], row['affected'], row['unknown']), (cve_decision.AFFECTED, 1, 0))
+        self.assertIn('1 affected by version', row['summary'])
+        self.assertIn('no proof of the flaw itself', row['summary'])
+
+    def test_a_host_that_hides_its_version_stays_not_known(self):
+        self.usable()
+        match = self.match(self.host('hides.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+        self.pages['hides.example.com'] = {**page('x'), 'body': '<title>Log in to TeamCity</title>'}
+        self.check('hides.example.com')
+        match.refresh_from_db()
+        self.assertEqual((match.template_result, match.remediation_status, match.ai_verdict or ''), ('no_match', 'open', ''))
+        found = self.decide(match, validation.resolve_template(GOOD))
+        self.assertEqual((found['state'] == proof.RULED_OUT, found['fact']['key']), (False, 'version'))
+        row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertEqual((row['not_affected'], row['affected'], row['unknown']), (0, 0, 1))
+
+    def test_a_fixed_version_it_read_is_a_miss_and_rules_nothing_out(self):
+        self.usable()
+        self.match(self.host('fixed.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+        self.pages['fixed.example.com'] = page('2026.3.1')
+        self.check('fixed.example.com')
+        row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertEqual((row['not_affected'], row['unknown']), (0, 1))
+
+    def test_a_version_another_reading_states_counts_before_the_check(self):
+        self.usable()
+        match = self.match(self.host('build.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+        self.pages['build.example.com'] = page('2026.1.2')
+        self.check('build.example.com')
+        match.refresh_from_db()
+        self.assertTrue(proof.version_hit(match, None))
+        self.assertFalse(proof.version_hit(match, {'version': '9.9', 'verdict': proof.OUTSIDE}))
+
+    def test_a_version_read_on_an_address_the_host_left_says_nothing(self):
+        self.usable()
+        match = self.match(self.host('build.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+        self.pages['build.example.com'] = page('2026.1.2')
+        self.check('build.example.com')
+        match.refresh_from_db()
+        self.assertEqual(match.template_address, '192.0.2.10')
+        match.subdomain.ip_addresses.set([IpAddress.objects.create(address='198.51.100.7')])
+        self.assertFalse(proof.version_hit(CVEMatch.objects.get(pk=match.pk), None))
+        row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertEqual((row['affected'], row['unknown']), (0, 1))
+
+    def test_a_distribution_build_is_not_called_affected_on_the_version_the_check_read(self):
+        self.usable()
+        match = self.match(self.host('build.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good, evidence={'distro': {'distro': 'ubuntu'}})
+        self.pages['build.example.com'] = page('2026.1.2')
+        self.check('build.example.com')
+        match.refresh_from_db()
+        self.assertEqual(self.decide(match, validation.resolve_template(GOOD))['fact']['key'], 'distro_build')
+        row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertEqual((row['affected'], row['unknown'], row['fact']['key']), (0, 1, 'distro_build'))
+
+    def test_a_hit_that_shows_a_page_reads_like_the_hit_of_an_installed_template_nobody_judged(self):
+        self.file = self.text(NO_COMPARISON, ('auth-bypass,passive,kev', 'auth-bypass,kev'))
+        with self.ours():
+            self.usable()
+            copy = self.match(self.host('copy.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+            self.pages['copy.example.com'] = page('2026.1.2')
+            self.assertEqual(self.check('copy.example.com')['vulnerable'], [])
+            found = self.decide(copy, validation.resolve_template(GOOD))
+        copy.refresh_from_db()
+        self.assertEqual((found['state'], found['fact']['key']), (proof.NEEDS_FACT, 'check_unjudged'))
+        finding = Vulnerability.objects.get()
+        self.assertFalse(proof.finding_shown(finding))
+
+        # the same text as a template of the release, which carries no verdict either
+        other = self.match(self.host('installed.example.com', '', '192.0.2.11'), version='', in_range=None, cve=self.good)
+        self.pages['installed.example.com'] = page('2026.1.2')
+        text, path = ut._SIGNATURE.sub('\n', self.file.decode()), templategen.INSTALLED_PREFIX + PATH
+        with mock.patch('cveFeed.validation.installed_approval', return_value=({'sha256': 'a' * 64}, '')), mock.patch('cveFeed.validation.resolve_template', return_value=(path, '')), \
+                mock.patch('agentapi.sentinel_dispatch.try_installed_template_test', side_effect=lambda _r, _s, hosts, project: (self.scan_with(text, hosts, project), text)):
+            self.check('installed.example.com')
+        other.refresh_from_db()
+        twin = Vulnerability.objects.exclude(pk=finding.pk).get()
+        self.assertEqual((copy.template_result, proof.facet_of(copy)), (other.template_result, proof.facet_of(other)))
+        self.assertEqual((copy.template_result, proof.facet_of(copy)), ('presence', 'might_be_affected'))
+        for name in ('source', 'severity', 'open_status', 'remediation_status'):
+            self.assertEqual(getattr(finding, name), getattr(twin, name), name)
+        self.assertEqual((proof.finding_shown(twin), threat.finding_heat(finding)), (False, threat.finding_heat(twin)))
+
+    def test_a_tag_alone_does_not_say_affected_by_version_on_a_page_without_one(self):
+        self.file = self.text(NO_COMPARISON, ("          - 'contains(body, \"Version</span>\")'\n", ''))  # "passive", and it matches every sign-in page
+        with self.ours():
+            self.usable()
+            match = self.match(self.host('hides.example.com', '', '192.0.2.10'), version='', in_range=None, cve=self.good)
+            self.pages['hides.example.com'] = {**page('x'), 'body': '<title>Log in to TeamCity</title>'}
+            self.check('hides.example.com')
+        match.refresh_from_db()
+        self.assertEqual(match.template_result, 'presence')
+        row = cve_decision.evaluate(self.good, self.project.pk)
+        self.assertNotIn('by version', row['summary'])

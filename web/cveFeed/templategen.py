@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+from functools import lru_cache
 
 import yaml
 from django.utils import timezone
@@ -679,12 +680,30 @@ def installed_shows_no_flaw(path):
     from cveFeed import template_proof
     relative = installed_relative(path)
     if relative is None:
-        return ""
+        return template_proof.READS_VERSION if path and _copy_reads_version(path) else ""
     known = template_proof.installed(relative)
     if known is not None:
         return "" if known["proof"] else known["why"]
     entry = template_index.entry_for(relative)
     return template_proof.READS_VERSION if entry and VERSION_TAGS & set(entry.get("tags") or []) else ""
+
+
+def _copy_reads_version(path):
+    """Whether the check at ``path`` is the copy of an upstream file that decides by a version."""
+    from cveFeed import upstream_templates
+    copy = upstream_templates.copy_at(path)
+    return copy is not None and _text_reads_version(copy.yaml)
+
+
+@lru_cache(maxsize=256)
+def _text_reads_version(text):
+    return installed_evidence(text) == VERSION_EVIDENCE
+
+
+def publisher(path):
+    """How a person reads which check that is, for one that ``installed_shows_no_flaw`` names: ``installed`` for a template of the release, ``upstream`` for the
+    copy of a file upstream published since."""
+    return "installed" if installed_relative(path) is not None else "upstream"
 
 
 def installed_version_only(path):
@@ -706,8 +725,7 @@ def installed_evidence(text):
         tags = (doc.get("info") or {}).get("tags") or ""
         if VERSION_TAGS & {t.strip().lower() for t in (tags if isinstance(tags, list) else str(tags).split(","))}:
             return VERSION_EVIDENCE  # upstream itself calls it a version check
-        blocks = doc.get("http") or doc.get("requests") or []
-        if blocks and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks)):
+        if _compares_version(doc):
             return VERSION_EVIDENCE
     except Exception:  # noqa: BLE001 - a field of an unexpected shape: what it reads is not known
         logger.debug("could not read an installed template", exc_info=True)
@@ -723,6 +741,12 @@ def written_evidence(text, template_id=""):
     if static == VERSION_EVIDENCE:
         return VERSION_EVIDENCE
     return BEHAVIOR_EVIDENCE if template_proof.rule_reason(text) or template_proof.is_bank_text(text) else PRESENCE_EVIDENCE
+
+
+def _compares_version(doc):
+    """Whether no HTTP block of the template can match without a version it compared (``_needs_version``)."""
+    blocks = doc.get("http") or doc.get("requests") or []
+    return bool(blocks) and not set(map(str, doc)) - _TEMPLATE_KEYS and not (doc.get("tcp") or doc.get("network")) and all(map(_needs_version, blocks))
 
 
 def _needs_version(block):
@@ -933,7 +957,8 @@ def is_unjudged(outcome):
 
 
 def _mark_unjudged(text, outcome, installed):
-    """Put ``unjudged`` on a presence hit that is not known to be no proof: ``installed`` for a template of the release, ``written`` for an AI-written one."""
+    """Put ``unjudged`` on a presence hit that is not known to be no proof: ``installed`` for a template of the release or the copy of an upstream file, ``written``
+    for an AI-written one."""
     from cveFeed import template_proof
     hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
     if is_presence_hit(outcome) and template_proof.unjudged(text, hit.get("response")):
@@ -1067,6 +1092,28 @@ def _not_tested(hosts, why):
     return [{"host": host, "vulnerable": False, "output": "", "error": why} for host in hosts]
 
 
+def _as_it_ran(path, text):
+    """``(what a hit shows before it is looked at, whether the template is one of upstream's)`` for the ``text`` that ran: an installed one, or the copy of a file
+    upstream published since (``upstream_templates.copy_at``), which is read in the same way. Any other was written here."""
+    from cveFeed import upstream_templates
+    upstreams = installed_relative(path) is not None or upstream_templates.copy_at(path) is not None
+    try:
+        return ((installed_evidence(text) if upstreams else written_evidence(text)) if text else PRESENCE_EVIDENCE), upstreams
+    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
+        return PRESENCE_EVIDENCE, upstreams
+
+
+def _read_outcome(path, text, outcome, static, upstreams):
+    """Put what one outcome shows on it. A copy that upstream only tags as a version check is read as one when its matchers compare a version or its hit holds
+    the version: a page of a host that hides its version does not say "affected by version"."""
+    if static == VERSION_EVIDENCE and installed_relative(path) is None and upstreams and outcome.get("vulnerable"):
+        hit = outcome.get("hit") if isinstance(outcome.get("hit"), dict) else {}
+        if not (template_evidence(text) == VERSION_EVIDENCE or _compares_version(load_template(text)) or any(map(_HIT_VERSION.search, map(str, hit.get("extracted-results") or [])))):
+            static = PRESENCE_EVIDENCE
+    outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
+    _mark_unjudged(text, outcome, upstreams)
+
+
 def _run_on_scanner(path, hosts, project):
     """The outcomes of the template at ``path`` over ``hosts``, from a scanner (``sentinel_dispatch.try_template_test``, or
     ``try_installed_template_test`` for an installed template), one per host, each with what it shows (``template_evidence``: ``outcome_evidence`` of
@@ -1093,14 +1140,10 @@ def _run_on_scanner(path, hosts, project):
         if problem:
             return _not_tested(hosts, problem)
         outcomes = sentinel_dispatch.try_template_test(text, hosts, project)
-    try:
-        static = (installed_evidence(text) if relative is not None else written_evidence(text)) if text else PRESENCE_EVIDENCE
-    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
-        static = PRESENCE_EVIDENCE
+    static, upstreams = _as_it_ran(path, text)
     for outcome in outcomes:
-        outcome["template_evidence"] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
         outcome["template_static"] = static
-        _mark_unjudged(text, outcome, relative is not None)
+        _read_outcome(path, text, outcome, static, upstreams)
     return outcomes
 
 
@@ -1110,15 +1153,11 @@ def with_evidence(path, outcomes):
     if all('template_evidence' in o for o in outcomes):
         return outcomes
     text = approved_text(path)
-    try:
-        static = written_evidence(text) if text else PRESENCE_EVIDENCE
-    except Exception:  # noqa: BLE001 - a template this cannot read is not known to show the flaw
-        static = PRESENCE_EVIDENCE
+    static, upstreams = _as_it_ran(path, text)
     for outcome in outcomes:
         if 'template_evidence' not in outcome:
-            outcome['template_evidence'] = outcome_evidence(text, outcome, static) if text else PRESENCE_EVIDENCE
             outcome.setdefault('template_static', static)
-            _mark_unjudged(text, outcome, False)
+            _read_outcome(path, text, outcome, static, upstreams)
     return outcomes
 
 
@@ -1607,7 +1646,7 @@ def record_outcomes(cve, outcomes, project=None, template_id=""):
                     if result == VERSION_ONLY_RESULT and threat.heat_policy() != threat.LEGACY_POLICY else set())
         if result in ("no_match", "vulnerable"):
             tested.extend(rows.values_list("pk", flat=True))  # what the result may close as not reproduced, or reopen (cveFeed.fp_rules)
-        address = hit_address(outcome, latest_of(latest, name)) if result == "vulnerable" else ""
+        address = hit_address(outcome, latest_of(latest, name)) if result in ("vulnerable", VERSION_ONLY_RESULT) else ""
         rows.update(template_result=result, template_id=template_id, template_tested_at=now, template_address=address)
         if result == "no_match" and template_id:
             # the check ran to the end on this host and did not match. Only a confirmation on the host's current scan stands against that: the match of an older
