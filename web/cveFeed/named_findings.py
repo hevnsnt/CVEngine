@@ -99,6 +99,25 @@ def of(names, project_ids, proofs=True):
     return out
 
 
+def stored(names=None):
+    """``{(project id, CVE id): {text, ...}}``: what a decision makes of the open findings that name a CVE on a host that counts, one text per finding, for the mark
+    of a decision (``decision_marks``). Of ``names`` only, when given. A fixed number of statements, and a few small ones per project."""
+    from cveFeed import counts, host_resolver, not_seen
+    rows = list(_naming(names).filter(counts.open_finding_q()).exclude(not_seen.q()).values_list(
+        'target_domain__project_id', 'cve', 'subdomain__name', 'source', 'template_id', 'http_url', 'port', 'ip_address', 'severity', 'not_seen_at', 'triage__validated_at').distinct())
+    current = _current({(row[0], row[2]) for row in rows}) if rows else set()
+    if not current:
+        return {}
+    here, out = {}, {}
+    places = host_resolver.current_rows({project for project, _name in current}).filter(name__in={row[2] for row in rows} | {name for _project, name in current}, ip_addresses__address__isnull=False)
+    for project, name, address in places.values_list('target_domain__project_id', 'name', 'ip_addresses__address').distinct():
+        here.setdefault((project, name.lower()), set()).add(address)  # a proof is about the server that answered
+    for project, cve, host, *said in rows:
+        if (project, host.lower()) in current:
+            out.setdefault((project, cve), set()).add(f'{host.lower()}|{said}|{sorted(here.get((project, host.lower()), ()))}')
+    return out
+
+
 def _left(rows):
     """The pks of the findings of ``rows`` (none names an address) that were made on a host row with an address the host does not have now: a proof is about the server
     that answered, and it may have been that one (the rule of ``kept_findings``). Two statements, and none for no row."""

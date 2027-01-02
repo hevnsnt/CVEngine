@@ -42,9 +42,21 @@ def _of_matches(cves):
     return {(project, cve): str(mark) for project, cve, mark in rows.values_list('subdomain__target_domain__project_id', 'cve_entry_id').annotate(mark=_Sum(what))}
 
 
+def _of_findings(cves):
+    """The open scanner findings that name a CVE, on the hosts that count (``named_findings.stored``)."""
+    from cveFeed import named_findings
+    from cveFeed.models import CVEEntry
+    from cveFeed.proof import _any_text
+    names = None if cves is None else list(CVEEntry.objects.filter(pk__in=list(cves)).values_list('cve_id', flat=True))
+    found = named_findings.stored(names)
+    pks = dict(CVEEntry.objects.filter(cve_id__in_array=_any_text({cve for _project, cve in found})).values_list('cve_id', 'pk')) if found else {}
+    return {(project, pks[cve]): '\n'.join(sorted(said)) for (project, cve), said in found.items() if cve in pks}
+
+
 def marks(cves=None):
     """``{(project id, CVE pk): mark}`` of every CVE something names on a current host, or of ``cves`` (pks) only."""
-    return {key: hashlib.md5(mark.encode(), usedforsecurity=False).hexdigest()[:16] for key, mark in _of_matches(cves).items()}
+    matches, findings = _of_matches(cves), _of_findings(cves)
+    return {key: hashlib.md5(f'{matches.get(key, "")}|{findings.get(key, "")}'.encode(), usedforsecurity=False).hexdigest()[:16] for key in matches.keys() | findings.keys()}
 
 
 def keep(row, mark):
@@ -54,7 +66,8 @@ def keep(row, mark):
 
 
 def moved(now):
-    """The decisions that were worked out from other evidence than what is stored now are due. Three statements. Returns how many."""
+    """The decisions that were worked out from other evidence than what is stored now are due. A fixed number of statements (the scope of a host is read per project).
+    Returns how many."""
     from cveFeed.models import CVEDecision
     waiting = CVEDecision.objects.exclude(outcome='').exclude(recheck_at__lte=now).filter(**{f'steps__0__{KEY}__isnull': False})
     rows = list(waiting.values_list('id', 'project_id', 'cve_entry_id', F(f'steps__0__{KEY}')))

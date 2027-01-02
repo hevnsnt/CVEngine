@@ -1,14 +1,16 @@
 """The wrong answers the sixth review of the decisions found, each as the review proved it."""
 from datetime import timedelta
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from cveFeed import correlation, proof
+from cveFeed import correlation, decision_marks, proof
 from cveFeed import cve_decision as cd
-from cveFeed.models import CVEDecision, CVEMatch
+from cveFeed.models import CVEDecision, CVEEntry, CVEMatch
 from cvengine.tasks import save_vulnerability
-from startScan.models import IpAddress, Port, ScanHistory
-from tests.test_named_findings import NamedBase
+from startScan.models import CveId, IpAddress, Port, ScanHistory, Vulnerability
+from tests.test_named_findings import WIDGET, NamedBase
 
 HTTPD = [{'vendor': 'Apache Software Foundation', 'product': 'Apache HTTP Server', 'ranges': [{'introduced': '2.4.0', 'fixed': '2.4.51'}]}]
 
@@ -157,3 +159,72 @@ class WhatIsCurrentAgainTests(ReviewBase):
         for minutes in (10, 60 * 24 * 60):
             self.assertEqual(self.next_run(cve, minutes).checked_at, checked)
         self.assertNotIn('stands_on', str(cd.as_dict(self.row(cve))))
+
+
+class AFindingOpensAndClosesTests(ReviewBase):
+    """M2 and M4: a finding that is open again, closed, or comes from a scan that ends later, without anybody asking for the decision."""
+
+    def test_one_that_is_open_again(self):
+        """Reported again by the scanner, and opened again by a person. Its first sighting stays the old one."""
+        cve = self.new(9810)
+        self.host('fixed.example.com', '1.24.0', '192.0.2.1')
+        sub = self.bare('www.example.com', '192.0.2.2')
+        found = self.report(sub, cve)
+        Vulnerability.objects.filter(pk=found.pk).update(open_status=False, discovered_date=self.old)
+        self.standing(cve, cd.NOT_AFFECTED)
+        self.report(sub, cve)
+        self.assertEqual((self.next_run(cve).outcome, Vulnerability.objects.get(pk=found.pk).discovered_date), (cd.AFFECTED, self.old))
+        for status, outcome in (('false_positive', cd.NOT_AFFECTED), ('open', cd.AFFECTED), ('fixed', cd.NOT_AFFECTED), ('open', cd.AFFECTED)):
+            Vulnerability.objects.filter(pk=found.pk).update(remediation_status=status, remediation_updated_at=timezone.now())
+            self.assertEqual(self.next_run(cve).outcome, outcome, status)
+
+    def test_one_of_a_scan_that_ends_after_the_decision_was_worked_out(self):
+        self.host('fixed.example.com', '1.24.0', '192.0.2.1')
+        cve = self.new(9820)
+        self.standing(cve, cd.NOT_AFFECTED)
+        scan = self.new_scan()
+        self.report(self.bare('new.example.com', '192.0.2.2', scan=scan), cve)
+        cd.touch([cve.pk])  # another fact has it worked out while the scan runs
+        self.assertEqual(self.next_run(cve).outcome, cd.NOT_AFFECTED)
+        self.end(scan)
+        ScanHistory.objects.filter(pk=scan.pk).update(tasks=['host_pipeline'])
+        row = self.next_run(cve)
+        self.assertEqual((row.outcome, row.affected), (cd.AFFECTED, 1))
+
+    def test_a_closed_one_of_any_age_and_listing(self):
+        for n, kev in enumerate((False, True)):
+            cve = self.new(9880 + n, affected=WIDGET, kev=kev)
+            found = self.finding(self.bare(f'i{n}.example.com', f'192.0.2.{70 + n}'), cve)
+            self.standing(cve, cd.AFFECTED)
+            Vulnerability.objects.filter(pk=found.pk).update(remediation_status='false_positive', remediation_updated_at=timezone.now())
+            self.assertEqual(self.next_run(cve).outcome, cd.NOT_PRESENT)
+
+    def test_a_second_host_of_an_affected_cve(self):
+        cve = self.new(9830)
+        self.correlate([self.host('a.example.com', '1.18.0', '192.0.2.1')])
+        self.standing(cve, cd.AFFECTED)
+        self.report(self.bare('b.example.com', '192.0.2.2'), cve)
+        self.assertEqual(self.next_run(cve).hosts, 2)
+
+    def test_many_decisions_and_findings_take_a_fixed_number_of_statements(self):
+        cve, costs = self.new(9840), []
+        for start, count in ((0, 1), (10, 60)):
+            for n in range(start, start + count):
+                self.finding(self.bare(f'h{n}.example.com', f'198.51.100.{n + 1}'), cve)
+            with CaptureQueriesContext(connection) as seen:
+                decision_marks.marks()
+            costs.append(len(seen))
+        self.assertEqual(costs[0], costs[1])
+        others = [CVEEntry(cve_id=f'CVE-2097-{100000 + n}', affected=WIDGET) for n in range(10000)]
+        CVEEntry.objects.bulk_create(others, batch_size=5000)
+        sub = self.bare('many.example.com', '192.0.2.9')
+        rows = Vulnerability.objects.bulk_create([Vulnerability(target_domain=self.domain, scan_history=self.scan, subdomain=sub, name='Widget flaw', severity=4, source='nuclei', template_id=c.cve_id,
+                                                                http_url='https://many.example.com/', open_status=True, discovered_date=self.old) for c in others], batch_size=5000)
+        ids = CveId.objects.bulk_create([CveId(name=c.cve_id) for c in others], batch_size=5000)
+        through = Vulnerability.cve_ids.through
+        through.objects.bulk_create([through(vulnerability_id=v.pk, cveid_id=i.pk) for v, i in zip(rows, ids)], batch_size=5000)
+        CVEDecision.objects.bulk_create([CVEDecision(cve_entry=c, project=self.project, arrived_at=self.old, decided_at=self.old, checked_at=timezone.now(), outcome=cd.NOT_AFFECTED,
+                                                     steps=[{'step': 'a', decision_marks.KEY: ''}]) for c in others], batch_size=5000)
+        with CaptureQueriesContext(connection) as seen:
+            self.assertEqual(decision_marks.moved(timezone.now()), 10000)
+        self.assertLessEqual(len(seen), costs[0] + 4)
