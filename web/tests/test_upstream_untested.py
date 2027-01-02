@@ -573,3 +573,60 @@ class LabelTests(Hosts):
         self.assertEqual(match.template_result, 'presence')
         row = cve_decision.evaluate(self.good, self.project.pk)
         self.assertNotIn('by version', row['summary'])
+
+
+class SecondLookTests(OneFile):
+    """The upstream checks an earlier version closed for want of an affected host's answer."""
+
+    def closed(self, **fields):
+        """The draft as the version before left it: asked, answered with nothing, closed."""
+        self.sync()
+        row = self.row()
+        reason = templategen.FIXTURE_UNKNOWN_REASON
+        GeneratedTemplate.objects.filter(pk=row.pk).update(**{'status': 'invalid', 'validation_reason': reason, 'validation_stage': '', 'validated_at': self.now,
+                                                             'validation_output': f'{row.validation_output}\nautomatic validation: {reason}', **fields})
+        return self.row()
+
+    def test_it_gets_one_new_look_without_an_ai_request(self):
+        self.facts()  # also when something is published: the AI read it, and it said nothing
+        self.closed()
+        self.run_validator()
+        self.used(self.row(), 'ASKED_BEFORE')
+        self.sentinel.assert_called_once()
+        self.assertFalse(AIJob.objects.exists())
+        self.assertEqual(AgentActivity.objects.filter(cve_id=GOOD, message__contains=templatevalidate.REOPENED).count(), 1)
+
+    def test_it_is_one_look(self):
+        self.closed()
+        self.assertEqual(templatevalidate.reopen_upstream(self.now), 1)
+        row = self.row()
+        GeneratedTemplate.objects.filter(pk=row.pk).update(status='invalid', validation_reason=templategen.FIXTURE_UNKNOWN_REASON)
+        self.assertEqual(templatevalidate.reopen_upstream(self.now), 0)
+
+    def test_it_is_bounded(self):
+        self.closed()
+        self.assertEqual(templatevalidate.reopen_upstream(self.now, limit=0), 0)
+        self.assertEqual(self.row().status, 'invalid')
+
+    def test_what_stays_closed(self):
+        row = self.closed()
+        for why, fields in (('another reason', {'validation_reason': 'the AI second pass disagreed: x'}), ('a try was used', {'validation_attempts': 1}),
+                            ('a text that was touched', {'yaml': row.yaml + '\n# x'}), ('no upstream file', {'upstream_path': '', 'upstream_sha256': ''}),
+                            ('a file upstream changed', {'upstream_sha256': '0' * 64})):
+            with self.subTest(why):
+                before = {key: getattr(row, key) for key in fields}
+                GeneratedTemplate.objects.filter(pk=row.pk).update(**fields)
+                self.assertEqual(templatevalidate.reopen_upstream(self.now), 0)
+                GeneratedTemplate.objects.filter(pk=row.pk).update(**before)
+        other = GeneratedTemplate.objects.create(cve_entry=self.good, template_id='x', yaml='x', status='draft')
+        self.assertEqual(templatevalidate.reopen_upstream(self.now), 0)  # another check of the CVE is on its way
+        other.delete()
+        with mock.patch.object(ut, 'hold', return_value='held'):
+            self.assertEqual(templatevalidate.reopen_upstream(self.now), 0)
+        self.assertEqual(templatevalidate.reopen_upstream(self.now), 1)
+
+    def test_nothing_is_reopened_while_validation_is_off(self):
+        self.closed()
+        with mock.patch.object(templatevalidate, 'enabled', return_value=False):
+            self.run_validator()
+        self.assertEqual(self.row().status, 'invalid')

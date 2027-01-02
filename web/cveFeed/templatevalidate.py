@@ -394,6 +394,32 @@ def _use_official(tmpl, why, now):
     return promote(tmpl, None, now, untested=why)
 
 
+REOPENED = 'looked at again, because a file upstream signed needs no answer of an affected host any more'
+
+
+def reopen_upstream(now=None, limit=10):
+    """The upstream drafts an earlier version closed because nothing says what an affected host shows get one new look, at most ``limit`` a call and each one
+    once (``REOPENED`` in its record): the Sentinel's check again, and no AI request. Only a file that is still, to the letter, the one upstream signed, for a
+    CVE without another check. One that had used a try stays closed: its record does not say whether an affected answer contradicted it. Returns how many."""
+    from cveFeed import upstream_templates
+    from cveFeed.models import GeneratedTemplate as G
+    now, done = now or timezone.now(), 0
+    rows = (G.objects.filter(status=G.STATUS_INVALID, validation_reason=templategen.FIXTURE_UNKNOWN_REASON, validation_attempts=0, supersedes__isnull=True)
+            .exclude(upstream_path='').exclude(validation_output__contains=REOPENED).select_related('cve_entry').order_by('-cve_entry__kev', '-id'))
+    for row in rows[:5 * limit]:
+        if done >= limit:
+            break
+        if (upstream_templates.official_problem(row) or upstream_templates.hold(row)
+                or G.objects.filter(cve_entry=row.cve_entry_id, status__in=(G.STATUS_DRAFT, G.STATUS_VALID)).exists()):
+            continue
+        _save(row, status=row.STATUS_DRAFT, validation_stage='', validation_started_at=None, validation_next_at=None, validated_at=None,
+              validation_reason=f'back in validation: {REOPENED}', validation_output=f'{REOPENED}\n{row.validation_output}'[:6000])
+        _say(row, f'{_named(row)} is {REOPENED}')
+        _decide_again(row)
+        done += 1
+    return done
+
+
 def _no_answer(tmpl, reason, now=None):
     """The AI gave nothing that can be used, which says nothing about the check: one try, or the end of the question for a file upstream signed."""
     return _use_official(tmpl, NO_ANSWER_GIVEN, now or timezone.now()) if _official(tmpl) else _retry(tmpl, reason, now)
@@ -577,6 +603,7 @@ def run_pending(now=None, limit=BATCH):
     try:
         drafts.filter(validation_reason=SWITCHED_OFF).update(validation_started_at=None, validation_reason='')  # the time it was off does not count
         out['expired'] = expire_stale(now)
+        reopen_upstream(now)
         due = drafts.exclude(validation_next_at__gt=now).select_related('cve_entry__detection', 'cve_entry__evidence') \
             .order_by('-cve_entry__kev', F('validation_started_at').asc(nulls_last=True), F('cve_entry__cvss').desc(nulls_last=True), 'id')[:limit * 10]
         for tmpl in due:
