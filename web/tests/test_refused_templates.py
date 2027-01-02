@@ -147,6 +147,10 @@ class OneOrganizationTests(DecisionBase):
         refused_templates.forget()
         with using_index({RELATIVE: GET_TEMPLATE}):
             self.assertEqual(validation.resolve_template('CVE-2099-1')[1], refused_templates.SKIP_REASON)
+            found = cve_decision.evaluate(self.cve_1, self.project.pk)
+        step = next(s for s in found['steps'] if s['step'] == 'c')['text']  # the same facts on a server with one organization: the check is there, and it was refused
+        self.assertNotIn('No installed template', step)
+        self.assertIn('does not run: the Sentinels refused this template', step)
 
 
 class PauseTests(SentinelBase):

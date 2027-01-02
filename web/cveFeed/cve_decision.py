@@ -269,7 +269,7 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
     shows = check['code'] == check_outcome.EXISTS
     refused_here = template[1] == refused_templates.ORG_REASON  # a check that runs for the other organizations: none is written for this one
     says_why = shows or refused_here or check['code'] in (check_outcome.HELD, check_outcome.STOPPED) or template[0]
-    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why else 'No installed template covers this CVE.',
+    out['steps'].append(_said('c', 'yes' if shows else 'no', check['text'] if says_why else _no_check(template[1]),
                               [check['template'] if shows else '', template[1] if not template[0] else '']))
     upstream = None if shows else upstream_templates.for_cve(cve.cve_id)
     if not shows:
@@ -304,6 +304,15 @@ def evaluate(cve, project_id, now=None, named=None, reads=None):
         f" The installed check {check['template']} answered on {_n(answered, 'host')} as an affected host would, and its answer alone is not known to prove the flaw." if answered else
         f" The installed check {check['template']} ran on every one of them and the flaw did not answer, which rules nothing out.")
     return end(HOST_ONLY, f'{lead}{ran} Nothing from outside settles it. On the host: {text}')
+
+
+def _no_check(reason):
+    """Why step c has no check. There is none, or there is one that may not run (its Sentinels refused it, it is not read-only, a rule stops it)."""
+    from cveFeed import validation
+    if reason in ('', validation.NO_TEMPLATE):
+        return 'No installed template covers this CVE.'
+    why = re.sub(r'^template (?:skipped|not validated): ', '', reason).rstrip('.')
+    return f'The check for this CVE does not run: {why}.'
 
 
 def text_of(out, step):

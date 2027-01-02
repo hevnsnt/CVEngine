@@ -20,7 +20,7 @@ PLAIN = [c for c in CASES if c['unjudged']]
 CVE = 'CVE-2026-99999'
 # The sha256 of the five files both repositories ship, in this order. The Sentinel's ``test_request_rule`` holds the same line: change both together.
 SHARED = ('request_rule.py', 'check_allowlist.py', 'data/read_pages.json', 'data/check_judgments.json', 'corpus.json')
-SHARED_SHA256 = '7205769c914b62ea5c444839b508ec3da5d036243a69ec11c61405d8faf4f30b'
+SHARED_SHA256 = 'cd092205fd789f2c01177b95e0ff018609e70ab76b466bb25415b7e2fb19f291'
 DATA = pathlib.Path(request_rule.__file__).parent / 'data'
 
 
@@ -123,7 +123,8 @@ class RuleTests(SimpleTestCase):
             for builtin in (True, False):
                 with self.subTest(builtin=builtin):
                     self.assertEqual(ai_checks.approval_problem('test', text, builtin=builtin, targets=['www.example.com', 'https://www.example.com:8443/']), '')
-                    self.assertIn('target', ai_checks.approval_problem('test', text, builtin=builtin, targets=['https://www.example.com/reboot']))
+                    for target in ('https://www.example.com/reboot', 'gopher://www.example.com', 'www.example.com,192.0.2.9', '192.0.2.1-192.0.2.254', '192.0.2.0/24'):
+                        self.assertIn('target', ai_checks.approval_problem('test', text, builtin=builtin, targets=['www.example.com', target]), target)
 
 
 class NamesOfTheTargetTests(SimpleTestCase):

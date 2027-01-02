@@ -892,6 +892,18 @@ _NO_PRODUCT = _NO_VENDOR | frozenset({
     "variousproducts", "severalproducts", "multiplevendors", "variousvendors", "seereferences", "seereferencessection", "seeadvisory", "seedescription"})
 
 
+# Words that say "not named" when a name holds nothing else ("Not yet known", "none specified", "n/a, n/a"): at least one of the first, the rest of either kind.
+_SAYS_NOTHING = frozenset({"no", "not", "non", "none", "na", "nan", "nil", "null", "unknown", "unknow", "unkown", "unspecified", "undisclosed", "undefined", "undetermined", "tbc", "tbd", "tba", "other",
+                           "others", "various", "multiple"})
+_BESIDE_IT = frozenset({"a", "n", "the", "to", "be", "is", "yet", "currently", "known", "assigned", "specified", "provided", "available", "applicable", "disclosed", "defined", "determined", "confirmed",
+                        "announced", "given", "named", "stated", "listed", "public", "name", "names", "product", "products", "vendor", "vendors", "version", "versions"})
+
+
+def _says_nothing(name):
+    words = re.findall(r"[^\W_]+", re.sub(r"\bn/a\b", "na", name.lower()))
+    return any(w in _SAYS_NOTHING for w in words) and all(w in _SAYS_NOTHING or w in _BESIDE_IT for w in words)
+
+
 _SOME = re.compile(r"(?:multiple|various|several|unspecified|unknown|undisclosed|certain)\s.*s\Z", re.I | re.S)
 
 
@@ -902,7 +914,7 @@ def product_name(item):
         name = str(item.get(key) or "").strip()
         said = re.sub(r"\([^()]*\)", " ", name).strip() or name  # what stands in brackets explains the name
         bare = re.sub(r"[\W_]+", "", said.lower())  # letters of any script: a name written in Chinese is a name
-        if bare and bare not in _NO_PRODUCT and not _SOME.match(said):
+        if bare and bare not in _NO_PRODUCT and not _SOME.match(said) and not _says_nothing(said):
             return name
     return ""
 

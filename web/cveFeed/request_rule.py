@@ -57,7 +57,8 @@ _BASE = re.compile(r'\{\{(?:BaseURL|RootURL)\}\}')
 _PATH = re.compile(r'(?:/[A-Za-z0-9._~-]*)*')
 _ACCEPT = re.compile(r'(?:[A-Za-z0-9.+-]{1,60}|\*)/(?:[A-Za-z0-9.+-]{1,60}|\*)(?:; ?q=[01](?:\.[0-9]{1,3})?)?')
 _RAW_LINE = re.compile(r'(GET|HEAD) (\S+) HTTP/1\.[01]')
-_HOST = re.compile(r'[^/?#\\@%\s]+/?')
+_TARGET = re.compile(r'(?:https?://)?([^/?#\\@%,;\s]+)/?', re.I)
+_RANGE = re.compile(r'[0-9.]+-[0-9.]+(?::[0-9]+)?')
 _ADDRESS = re.compile(r'(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?![0-9.])')
 _CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 # A file that holds settings, a log, a key or a copy of data, told by its ending. ``openapi.yaml`` and the like describe an interface. The last line is the source
@@ -177,12 +178,12 @@ def path_problem(value):
 
 
 def target_problem(targets):
-    """Why a check nobody judged may not be sent to these targets, or ''. Each is a host, with a scheme and a port or without: the path of a target would be
-    put in front of the page."""
+    """Why a check nobody judged may not be sent to these targets, or ''. Each is one host, with ``http://`` or ``https://`` and a port or without: the path of a
+    target would be put in front of the page, another scheme would be spoken to the host, and a list or a range of addresses is more than one host."""
     for target in targets or []:
-        rest = target.strip() if isinstance(target, str) else ''
-        if not _HOST.fullmatch(rest.partition('://')[2] if '://' in rest else rest):
-            return 'its target holds more than a host and a port'
+        host = _TARGET.fullmatch(target.strip()) if isinstance(target, str) else None
+        if host is None or _RANGE.fullmatch(host.group(1)):
+            return 'its target holds more or something else than one host and a port'
     return ''
 
 

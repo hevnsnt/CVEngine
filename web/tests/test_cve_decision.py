@@ -112,7 +112,8 @@ class WhatIsKnownTests(DecisionBase):
         """Every spelling found in the public CVE List, and the shapes a feed can send by mistake. None may read as "no host runs it"."""
         self.host('runs.example.com', '1.18.0', '192.0.2.13')
         names = ('n/a', 'N/A', 'na', 'Unknown', '[UNKNOWN]', 'unspecified', '-', '*', '?', ' ', '', None, 'none', 'None available', 'null', 'TBD', 'Not a product', 'Not public', 'not applicable',
-                 'see "References" section', 'See references', 'multiple', 'Multiple products', 'various', 'product', 'placeholder', 'all versions')
+                 'see "References" section', 'See references', 'multiple', 'Multiple products', 'various', 'product', 'placeholder', 'all versions',
+                 'unknown unknown', 'N/A - not assigned yet', 'NaN', 'TBC', 'other products', 'Not yet known', 'unknow', 'No product name', 'n/a, n/a', 'none specified')
         shapes = [[{'vendor': 'n/a', 'product': name, 'ranges': []}] for name in names]
         shapes += [[{'vendor': 'x', 'package': 'N/A'}], [{'vendor': 'f5'}], [], {}, 'nginx', ['nginx', None], [[{'product': 'nginx'}]], 7]
         for n, affected in enumerate(shapes):
@@ -128,7 +129,7 @@ class WhatIsKnownTests(DecisionBase):
     def test_a_description_is_no_product_and_a_name_without_a_search_word_was_not_searched(self):
         described = ('Multiple Routers', 'Unspecified robots', 'Multiple MFPs (multifunction printers)', 'n/a (see description)', 'To be determined', 'version')
         blind = ('qs', 'os', 'Service', 'AWS', 'WAF', '1С-Битрикс', '用友U8')
-        names = ('Multiple Page Generator Plugin', 'Various Tool', 'Widget (see advisory)', 'Citroën App')
+        names = ('Other Half Player', 'None Shall Pass', 'NanoCMS', 'Product Designer', 'Multiple Page Generator Plugin', 'Various Tool', 'Widget (see advisory)', 'Citroën App')
         n = 8600
         for group, outcome, said in ((described, cd.NO_PRODUCT, 'names no product'), (blind, cd.NO_PRODUCT, 'too short or too general'), (names, cd.NOT_PRESENT, 'No current host runs')):
             for name in group:
