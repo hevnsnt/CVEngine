@@ -198,7 +198,7 @@ class ClaimWindowTests(WaitBase):
                 except ScannerUnavailable:
                     pass
         self.assertLess(clock.passed, 195)
-        self.assertEqual(SentinelTask.objects.count(), 2)
+        self.assertEqual(SentinelTask.objects.count(), 1)  # the same work rests after its first miss, so the later stages do not ask again
 
 
 class LastResortTests(BalanceBase):
