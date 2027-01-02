@@ -1077,7 +1077,7 @@ def _run_on_scanner(path, hosts, project):
         if problem:
             return _not_tested(hosts, problem)
         from cveFeed import refused_templates
-        if refused_templates.refused(entry.get("sha256")):  # the Sentinels refuse this file for its content: another host is refused the same way
+        if refused_templates.refused(entry.get("sha256"), project):  # its Sentinels refuse this file for its content: another host is refused the same way
             return _not_tested(hosts, "not tested: " + refused_templates.SKIP_REASON)
         outcomes, text = sentinel_dispatch.try_installed_template_test(relative, entry["sha256"], hosts, project)
         if not text:  # a hit cannot be read without the text that ran (a version check is not a confirmation): not tested, it stays due

@@ -2498,9 +2498,9 @@ def _claim(agent, kinds, now):
                 continue  # (the query already left it out) an older client would ignore the field: left for one that runs the pass
             if reviewed_task(task) and not eff.reviewed_sets:
                 continue  # (the query already left it out)
-            if task.kind == AI_CHECK and not eff.builtin:
+            if task.kind == AI_CHECK:  # the built-in scanner too: the task may be from before an update, by a server that did not know the rule yet
                 from agentapi import ai_checks
-                why = ai_checks.task_problem(task, builtin=False)
+                why = ai_checks.task_problem(task, builtin=eff.builtin)
                 if why:  # changed after it was made, or no longer approved: never run anywhere, and the stage hears it now (agentapi.ai_checks)
                     expire(task, reason=f'cancelled: {why}'[:300])
                     audit.record(agent.token.user, 'sentinel.check.refused', _target(task), org=task.project.org_id, task_id=task.pk, agent_id=agent.pk,

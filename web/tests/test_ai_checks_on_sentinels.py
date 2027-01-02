@@ -418,6 +418,19 @@ class AllowlistNeverSentTests(Base):
 class ApprovalBindingTests(Base):
     """D3: for a Sentinel other than the built-in scanner a check is sent and handed out only while an approval record holds exactly its text, for
     the task's own tenant and hosts; arbitrary read-only text and a withdrawn approval never are."""
+    def test_a_task_queued_before_the_rule_is_not_handed_to_the_builtin_scanner(self):
+        from cveFeed.models import GeneratedTemplate
+        fake = self.builtin()
+        text = TEMPLATE.replace('{{BaseURL}}', '{{BaseURL}}/reboot', 1)
+        self.assertIn('names an action', ai_checks.approval_problem('test', text))
+        GeneratedTemplate.objects.filter(pk=self.promoted.pk).update(yaml=text)
+        for mode, body, served in (('test', text, False), ('validate', TEMPLATE, True)):
+            task = self.queued(ai_checks.target(mode, body, HOSTS))
+            got = self.claim(fake)
+            self.assertEqual(got and got['id'], task.pk if served else None)
+            task.refresh_from_db()
+            self.assertEqual(task.status == 'expired', not served)
+
     ROGUE = TEMPLATE.replace('example-banner', 'rogue-banner')  # read-only, own target, on the allowlist: but no row or file approves it
 
     def test_read_only_text_no_record_approves_is_never_sent_or_handed_out(self):
@@ -536,6 +549,61 @@ class TenantRoutingTests(Base):
         out = dispatch.try_template_test(TEMPLATE, HOSTS, self.project.id)
         self.assertTrue(all(o.get('error') for o in out), out)  # nobody could take it: not tested, stays due
         self.assertEqual(theirs.served, [])
+
+
+class SharedDraftTests(Base):
+    """A draft is one row for every project, and without the built-in scanner a tenant's own machine answers. The "no" of one organization settles nothing for the
+    others (second review, M5)."""
+    NO = {'valid': False, 'output': 'could not parse', 'fixture_ok': None}
+
+    def setUp(self):
+        super().setUp()
+        from cveFeed.models import CVEMatch
+        from dashboard.models import Org, Project
+        from startScan.models import Subdomain
+        from targetApp.models import Domain
+        from django.core.cache import cache
+        cache.clear()
+        self.other = Project.objects.create(name='Other', slug='zzz-other', insert_date=timezone.now(), org=Org.objects.create(name='Other', slug='other-org'))
+        domain = Domain.objects.create(name='other.test', project=self.other)
+        CVEMatch.objects.create(cve_entry=self.cve, subdomain=Subdomain.objects.create(name='www.other.test', target_domain=domain))
+
+    def sentinel(self, project, name, **answer):
+        def reply(task):
+            return {**echo()(task), **answer}
+        return self.external(name=name, responders={'nuclei_validate': reply}, scope={'orgs': [], 'projects': [project.slug], 'hosts': []})
+
+    def test_one_no_makes_the_draft_wait_and_the_sentinel_is_not_asked_again(self):
+        from cveFeed import templatevalidate
+        mine = self.sentinel(self.project, 'mine', **self.NO)
+        for _ in range(3):
+            self.assertEqual(templatevalidate._sentinel_gate(self.draft, timezone.now()), 'waiting')
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.status, 'draft')
+        self.assertEqual(len(mine.served), 1)
+
+    def test_a_yes_of_a_second_organization_passes_on(self):
+        self.sentinel(self.project, 'mine', fixture_ok=False, fixture_note='matched')
+        theirs = self.sentinel(self.other, 'theirs')
+        self.assertEqual(dispatch.try_nuclei_validate(TEMPLATE, None)[:3], (True, 'ok', True))
+        self.assertEqual(len(theirs.served), 1)
+
+    def test_two_noes_settle_it(self):
+        from cveFeed import templatevalidate
+        self.sentinel(self.project, 'mine', **self.NO)
+        self.sentinel(self.other, 'theirs', **self.NO)
+        self.assertEqual(templatevalidate._sentinel_gate(self.draft, timezone.now()), 'invalid')
+
+    def test_the_only_organization_the_cve_concerns_settles_it_alone(self):
+        from cveFeed.models import CVEMatch
+        CVEMatch.objects.filter(subdomain__target_domain__project=self.other).delete()
+        self.sentinel(self.project, 'mine', **self.NO)
+        self.assertEqual(dispatch.try_nuclei_validate(TEMPLATE, None)[:2], (False, 'could not parse'))
+
+    def test_the_builtin_scanner_settles_it_alone(self):
+        self.arm('nuclei_validate')
+        self.builtin(responders={'nuclei_validate': lambda task: {**echo()(task), **self.NO}})
+        self.assertEqual(dispatch.try_nuclei_validate(TEMPLATE, None)[:2], (False, 'could not parse'))
 
 
 class DraftRowTests(Base):

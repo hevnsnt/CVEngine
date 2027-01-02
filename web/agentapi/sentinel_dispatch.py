@@ -2093,7 +2093,10 @@ def try_nuclei_validate(text, project=None):
     """``(valid, output, fixture_ok, fixture_note)`` for a draft's syntax check and benign-fixture run on a scanner (``ai_checks``: the built-in
     scanner while the install has one, else a Sentinel of a project that owns a target of the draft's CVE). A draft the server's gate refuses is
     answered here as not valid and never sent. Raises ``ScannerUnavailable`` when no scanner can take it: the check never runs on this server, and
-    never on another tenant's Sentinel (it waits)."""
+    never on another tenant's Sentinel (it waits).
+
+    A draft is shared by every project of the server, and without the built-in scanner it is a tenant's own machine that answers. So a "no" counts only when the
+    Sentinels of two organizations say it, or of the only one the CVE concerns (``_ask_organizations``). A "yes" passes on to the other gates."""
     from agentapi import ai_checks
     from cvengine.resources import ScannerUnavailable
     if not ai_checks.builtin_in_use():
@@ -2108,6 +2111,13 @@ def try_nuclei_validate(text, project=None):
             if problem and not ai_checks.draft_rows(text).exists():
                 return False, problem, None, ''  # no draft holds this text: it never will, so it is refused rather than left waiting
         raise ScannerUnavailable('nuclei_validate', 'no Sentinel of a project that owns a target of this CVE can check the template now')
+    return _ask_draft(carrier, text) if ai_checks.builtin_in_use() else _ask_organizations(carrier, text)
+
+
+def _ask_draft(carrier, text):
+    """One scanner's answer on a draft, asked for the project ``carrier``."""
+    from agentapi import ai_checks
+    from cvengine.resources import ScannerUnavailable
     problem = _gate('validate', text, project=carrier)
     if problem:
         return False, problem, None, ''
@@ -2116,6 +2126,50 @@ def try_nuclei_validate(text, project=None):
     if result is None:
         raise ScannerUnavailable('nuclei_validate', 'the scanner returned no result for the template check')
     return result.get('valid') is True, result.get('output') or '', result.get('fixture_ok'), result.get('fixture_note') or ''
+
+
+DRAFT_NO_SECONDS = 24 * 3600  # one organization's "no" on a draft is kept this long, so its Sentinel is not asked again while another's is waited for
+
+
+def _ask_organizations(carrier, text):
+    """The answer on a draft from the Sentinels of the organizations whose projects own a target of its CVE, ``carrier``'s first: the first "yes", or the "no"
+    of two organizations, or of every one there is. One "no" while another organization could not be asked settles nothing: ``ScannerUnavailable``, the draft
+    waits. Projects without an organization are the server owner's and count as one."""
+    from django.core.cache import cache
+
+    from agentapi import ai_checks
+    from cvengine.resources import ScannerUnavailable
+    from dashboard.models import Org, Project
+    groups = {carrier.org_id: [carrier]}
+    for project in Project.objects.filter(pk__in=ai_checks.draft_projects(text)[:200]).select_related('org').order_by('id'):
+        groups.setdefault(project.org_id, []).append(project)
+    if len(groups) == 1 or Org.objects.count() < 2:
+        return _ask_draft(carrier, text)
+    key, said, away = f'cvengine:draft-no:{ai_checks.digest(text)}:', {}, None
+    for org in groups:
+        kept = cache.get(f'{key}{org}')
+        if kept:
+            said[org] = tuple(kept)
+    for org, projects in groups.items():
+        if len(said) >= 2:
+            break
+        project = None if org in said else next((p for p in projects if any_scanner_for(p, 'nuclei_validate')), None)
+        if project is None:
+            continue
+        try:
+            answer = _ask_draft(project, text)
+        except ScannerUnavailable as exc:
+            away = exc
+            continue
+        if answer[0] and answer[2] is True:
+            return answer
+        said[org] = answer
+        cache.set(f'{key}{org}', answer, DRAFT_NO_SECONDS)
+    if len(said) >= 2:
+        return next(iter(said.values()))
+    if said:
+        raise ScannerUnavailable('nuclei_validate', 'a Sentinel of one organization did not accept this check, and one of a second organization must say so too')
+    raise away or ScannerUnavailable('nuclei_validate', 'no Sentinel of a project that owns a target of this CVE can check the template now')
 
 
 NOT_REPORTED = 'not tested: the scanner reported no result for this host'

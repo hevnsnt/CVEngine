@@ -7,6 +7,9 @@ the same template to the next host is refused the same way: one server sent one 
 template hashes refused that way in the last ``WINDOW_DAYS``; ``validation.resolve_template`` and ``templategen._run_on_scanner`` skip them. The
 memory ends by itself: a refusal older than the window is not counted, so a newer template release or a newer Sentinel is tried again.
 
+A Sentinel belongs to one customer, so its refusal counts for its own organization. For the whole server it takes the built-in scanner, the Sentinels of two
+organizations, or a server that has only one organization.
+
 One query over the finished task index (``sentineltask_finished_idx``) per ``CACHE_SECONDS``, shared by every process through the cache.
 """
 import logging
@@ -16,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 WINDOW_DAYS = 7
 CACHE_SECONDS = 300
-CACHE_KEY = 'cvengine:refused-templates:v1'
+CACHE_KEY = 'cvengine:refused-templates:v2'
 CONTENT_PREFIX = 'refused: template not validated'
 KIND = 'nuclei_validate'
 SKIP_REASON = (f'template skipped: the Sentinels refused this template in the last {WINDOW_DAYS} days because their content rules do not allow it, '
@@ -24,18 +27,34 @@ SKIP_REASON = (f'template skipped: the Sentinels refused this template in the la
 
 
 def _read(now=None):
+    """``{'all': [sha], 'orgs': {organization id as text: [sha]}}``: what counts for the whole server, and what for one organization."""
     from django.db.models.fields.json import KT
     from django.utils import timezone
 
+    from agentapi import sentinel_broker
     from agentapi.models import SentinelTask
+    from dashboard.models import Org
     since = (now or timezone.now()) - timedelta(days=WINDOW_DAYS)
     rows = (SentinelTask.objects.filter(kind=KIND, status='failed', finished_at__gte=since, error__startswith=CONTENT_PREFIX)
-            .annotate(sha=KT('target__template_sha256')).values_list('sha', flat=True).distinct())
-    return sorted({str(sha).lower() for sha in rows if sha})
+            .annotate(sha=KT('target__template_sha256')).values_list('sha', 'project__org_id', 'agent_id').distinct())
+    by, server, orgs = {}, set(), {}
+    for sha, org, agent in rows:
+        if sha:
+            by.setdefault(str(sha).lower(), set()).add((org, agent))
+    if by:
+        builtin, one = sentinel_broker.builtin_pk(), Org.objects.count() < 2
+        for sha, sources in by.items():
+            by_org = {org for org, _agent in sources}
+            if one or len(by_org) > 1 or any(builtin is not None and agent == builtin for _org, agent in sources):
+                server.add(sha)
+            for org in by_org:
+                orgs.setdefault(str(org), set()).add(sha)
+    return {'all': sorted(server), 'orgs': {org: sorted(found) for org, found in orgs.items()}}
 
 
-def hashes(now=None):
-    """The sha256 values (lowercase hex) of the templates a Sentinel refused for their content in the last ``WINDOW_DAYS``, as a frozenset."""
+def hashes(now=None, project=None):
+    """The sha256 values (lowercase hex) of the templates a Sentinel refused for their content in the last ``WINDOW_DAYS``, as a frozenset: those that count for
+    the whole server, and with ``project`` also those the Sentinels of its own organization refused."""
     from django.core.cache import cache
     try:
         cached = cache.get(CACHE_KEY)
@@ -51,12 +70,20 @@ def hashes(now=None):
             cache.set(CACHE_KEY, cached, CACHE_SECONDS)
         except Exception:  # noqa: BLE001 - the next call reads again
             pass
-    return frozenset(cached)
+    return frozenset([*cached['all'], *(cached['orgs'].get(str(_org_of(project)), []) if project is not None else [])])
 
 
-def refused(sha256):
-    """Whether the template with ``sha256`` was refused for its content in the last ``WINDOW_DAYS``."""
-    return bool(sha256) and str(sha256).lower() in hashes()
+def _org_of(project):
+    """The id of the organization of ``project`` (a ``Project`` or its id), or None."""
+    if not isinstance(project, int):
+        return project.org_id
+    from dashboard.models import Project
+    return Project.objects.filter(pk=project).values_list('org_id', flat=True).first()
+
+
+def refused(sha256, project=None):
+    """Whether the template with ``sha256`` was refused for its content in the last ``WINDOW_DAYS``, for the whole server or for the organization of ``project``."""
+    return bool(sha256) and str(sha256).lower() in hashes(project=project)
 
 
 def forget():
