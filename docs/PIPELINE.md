@@ -914,7 +914,7 @@ Some vendors name the fixed release of each release line in one field of the CVE
 
 The list does not say what a release line is, and vendors differ. The narrowest line the list allows is taken: all numbers of the longest fix but the last, and for a hotfix (11.1.4-h33) the release it patches. A line read too narrow only costs certainty: 18.20.0 is "not known" with `18.19.1, 20.11.1, 21.6.2`. One read too wide would call an affected release fixed.
 
-The order, spaces, "and", "or", a semicolon or a slash between the versions change nothing. When one part is not exactly one version ("2.45.2, revision 8539", "8.2.x, 9.0.0.x"), the list gives no range, and every version is "not known". Juniper's lists of service releases ("22.3R2-S2, 22.3R3-S1") are read as Juniper writes them. A list of last affected releases gives no range either.
+The order, spaces, "and", "or" or a semicolon between the versions change nothing. A slash is different: it often stands between two things, such as a BIOS and its controller ("1.39 / 1.15"). Only the newest version of such a list counts as the fix, and everything older is affected. When one part is not exactly one version ("2.45.2, revision 8539", "8.2.x, 9.0.0.x"), the list gives no range, and every version is "not known". Juniper's lists of service releases ("22.3R2-S2, 22.3R3-S1") are read as Juniper writes them. A list of last affected releases gives no range either.
 
 A "not known" version is a match that needs validation, and it names the listed fixes. The stored ranges are one per line, with the whole list as `fixes` on the first, so matching, the WordPress matcher, versions read as a range, the fix text and the decisions give the same answer.
 

@@ -29,6 +29,7 @@ _SEPARATOR = re.compile(r'\s*[,;]\s*(?:(?:and|or)\s+)?|\s+(?:and|or|&|/)\s+', re
 _WORD_LIST = re.compile(r'\d.*\s(?:and|or|&|/)\s+(?:v|version\s+)?\d', re.I)
 _ONLY_VERSIONS = re.compile(r'^v?\d+(?:\.\d+)+\S*(?:\s+v?\d+(?:\.\d+)+\S*)+$', re.I)  # "1.42.7 1.43.2": a separator was left out
 _DECIMAL_COMMA = re.compile(r'(?:^|[\s,;])\d+,\d')  # "2,24.1" is Git 2.24.1 and "1,06" is 1.06: one version, or two that cannot be told from it
+_SLASH = re.compile(r'\s/\s')
 _NOT_ONE_RELEASE = re.compile(r'(?:^|\.)[x*](?:\.|$)|\+$|^\d+-', re.I)  # "8.2.x", "6.0+", "16-2"
 
 
@@ -39,14 +40,17 @@ def is_list(text):
 
 
 def parse(text):
-    """The fixes the list ``text`` names, oldest first and each once, or [] when one part of it is not exactly one version: then nothing is read from it."""
+    """The fixes the list ``text`` names, oldest first and each once, or [] when one part of it is not exactly one version: then nothing is read from it.
+    A slash often stands between two things, not two release lines: a BIOS and its controller ("1.39 / 1.15", Lenovo), two products ("4.1.5 / 4.6", Dell BSAFE), or
+    releases of which the first ones are affected ("9.0.0 / 9.1.0 / 9.2.0", PowerScale OneFS). Only the newest is kept of such a list, so none of the others clears
+    a version."""
     text = re.sub(r'\s+', ' ', str(text or '')).strip()
     if not is_list(text) or _DECIMAL_COMMA.search(text):
         return []
     parts = []
     for part in filter(None, (p.strip() for p in _SEPARATOR.split(text))):
         parts += part.split(' ') if _ONLY_VERSIONS.match(part) else [part]
-    return read(parts)
+    return read(parts)[-1:] if _SLASH.search(text) else read(parts)
 
 
 def of_changes(entry):

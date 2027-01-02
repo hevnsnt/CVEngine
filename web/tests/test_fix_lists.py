@@ -88,11 +88,19 @@ class TheRule(SimpleTestCase):
     def test_the_order_and_the_way_it_is_written_change_nothing(self):
         wanted = ranges('2026.1.3, 2025.11.7')
         for text in ('2025.11.7, 2026.1.3', '2026.1.3,2025.11.7', ' 2026.1.3 ,  2025.11.7 ', '2026.1.3 and 2025.11.7', '2026.1.3, and 2025.11.7', '2026.1.3; 2025.11.7',
-                     '2026.1.3 / 2025.11.7', '2026.1.3 or 2025.11.7', '2026.1.3 2025.11.7, 2025.11.7', 'v2026.1.3, v2025.11.7'):
+                     '2026.1.3 or 2025.11.7', '2026.1.3 2025.11.7, 2025.11.7', 'v2026.1.3, v2025.11.7'):
             self.assertEqual(ranges(text), wanted, text)
         three = ranges('2026.3, 2026.2.3, 2026.1.7')
         for text in ('2026.1.7, 2026.3, 2026.2.3', '2026.2.3, 2026.1.7 and 2026.3', '2026.1.7 2026.2.3, 2026.3'):
             self.assertEqual(ranges(text), three, text)
+
+    def test_a_slash_clears_only_from_the_newest_version_on(self):
+        # the real slash lists: a BIOS and its controller (CVE-2025-10237), releases the text calls affected (CVE-2021-21527), two products (CVE-2020-29508)
+        self.check('1.39 / 1.15', {'1.10': True, '1.15': True, '1.38': True, '1.39': False, '1.40': False})
+        self.check('9.0.0 / 9.1.0 / 9.2.0', {'8.2.2': True, '9.0.0': True, '9.1.0': True, '9.2.0': False})
+        self.check('4.1.5 / 4.6', {'4.1.4': True, '4.1.5': True, '4.5.2': True, '4.6': False})
+        self.assertEqual(ranges('1.39 / 1.15'), [{'type': 'SEMVER', 'fixed': '1.39'}])
+        self.assertEqual(ranges('6.7.3954 / 14.3.1299', start='SaaS'), [])
 
     def test_one_fix_only_is_read_as_before(self):
         self.assertEqual(ranges('2025.11.7'), [{'type': 'SEMVER', 'fixed': '2025.11.7'}])
