@@ -2307,6 +2307,7 @@ def _claimable(eff, kinds, now):
     queued = eff.secret_filter(queued)  # a task that needs a stored credential goes only to a built-in scanner image that reads one; a discovery's keys also to a Sentinel the gate allows
     queued = queued.exclude(avoid_agent=eff.agent.pk)  # a confirming lookup is never offered to the Sentinel whose answer it checks (agentapi.dns_crosscheck)
     queued = queued.filter(Q(not_before__isnull=True) | Q(not_before__lte=now))  # handed back a moment ago (``target_hold.send_back``)
+    queued = target_hold.not_held(queued, eff.agent.pk, now)  # they wait for a task that is still active
     if eff.internal_only:  # inside a private network: only a project that declared an internal range can have work for it (``internal_work_refusal`` checks each task)
         from cveFeed.models import InternalRange
         queued = queued.filter(Exists(InternalRange.objects.filter(project_id=OuterRef('project_id'))))
@@ -2460,6 +2461,23 @@ def _try_claim(agent, kinds, now):
 _hint = threading.local()  # what the last ``_claim`` of this thread was waiting for: ``wake`` seconds until the earliest task left to the externals may be taken, ``other`` for any other hold
 
 
+PAGES = 5  # how often one claim reads ``CANDIDATES`` more tasks, while some of those it read wait for their address
+
+
+def _pages(queue, holds, waiting):
+    """The tasks of ``queue`` in order, ``CANDIDATES`` at a time. The next page is read only when the claim put a task of this one in ``waiting``: those of one busy
+    address may fill a page and must not hide the work behind them. (From then on ``target_hold.not_held`` leaves them out of the query.)"""
+    seen = []
+    for _page in range(PAGES):
+        before = len(waiting)
+        page = list((queue.exclude(pk__in=seen) if seen else queue)[:CANDIDATES])
+        holds.add(page)
+        yield from page
+        if len(page) < CANDIDATES or len(waiting) == before:
+            return
+        seen += [task.pk for task in page]
+
+
 def _claim(agent, kinds, now):
     _hint.wake, _hint.other = None, False
     eff = effective(agent, now)
@@ -2486,9 +2504,8 @@ def _claim(agent, kinds, now):
         defers = {}  # kind -> how long a task of it is held back (``prefer_defer_for``)
         balances = {}  # kind -> how long a task of it is held back for a less loaded Sentinel (``balance_defer_for``)
         # the order of the policy: deny (``eff.caps`` already leaves a denied kind out of ``_claimable``), then the per-kind cap, then prefer, then the least loaded
-        candidates = list(_claimable(eff, kinds, now)[:CANDIDATES])
-        holds = target_hold.Holds(agent.pk, now, candidates)
-        for task in candidates:
+        holds, waiting = target_hold.Holds(agent.pk, now, ()), []  # waiting: [(task, why, the task that holds its address)]
+        for task in _pages(_claimable(eff, kinds, now), holds, waiting):
             if not eff._in_hosts(task):
                 continue
             if eff.external_refusal(task):
@@ -2505,6 +2522,10 @@ def _claim(agent, kinds, now):
                 continue  # (the query already left it out) an older client would ignore the field: left for one that runs the pass
             if reviewed_task(task) and not eff.reviewed_sets:
                 continue  # (the query already left it out)
+            busy = holds.why(task)  # asked before the checks below, which read the database for each task
+            if busy:  # another heavy scan of this server holds its address, or a run of its host goes first: it waits here, where the order of the queue decides who is next
+                waiting.append((task, busy, holds.by.get(task.pk)))
+                continue
             if task.kind == AI_CHECK:  # the built-in scanner too: the task may be from before an update, by a server that did not know the rule yet
                 from agentapi import ai_checks
                 why = ai_checks.task_problem(task, builtin=eff.builtin)
@@ -2552,12 +2573,6 @@ def _claim(agent, kinds, now):
                         _hint.other = True
                         held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} is held for a less loaded Sentinel for up to {balance_for} seconds')
                         continue
-            busy = holds.why(task)
-            if busy:  # another heavy scan of this server holds its address, or a run of its host goes first: it waits here, where the order of the queue decides who is next
-                target_hold.note_waiting(task, busy, now)
-                _hint.wake = min(getattr(_hint, 'wake', None) or 1e9, target_hold.LOOK_EVERY)
-                held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} waits until the ' + ('run of its host' if busy == target_hold.AFTER_RUN else 'scan that holds its target') + ' is over')
-                continue
             from agentapi import address_guard
             refusal = address_guard.task_refusal(task)  # an address excluded after this task was queued: it is never leased
             if refusal:
@@ -2576,7 +2591,13 @@ def _claim(agent, kinds, now):
                 sentinel_notify.task_changed(task)  # the stage waiting for it starts its completion clock at once
                 audit.record(agent.token.user, 'sentinel.task.claim', _target(task), org=task.project.org_id, task_id=task.pk,
                              trace_id=task.trace_id, agent_id=agent.pk, agent=agent.name)
+                target_hold.note_waiting(waiting, now)
                 return task, ''
+        if waiting:
+            target_hold.note_waiting(waiting, now)
+            _hint.wake = min(getattr(_hint, 'wake', None) or 1e9, target_hold.LOOK_EVERY)
+            for task, busy, _by in waiting:
+                held_back.setdefault(task.kind, f'{sentinel_policy.label(task.kind)} waits until the ' + ('run of its host' if busy == target_hold.AFTER_RUN else 'scan that holds its target') + ' is over')
         if held_back:
             return None, 'no eligible work is queued right now (' + '; '.join(held_back.values()) + ')'
         if not eff.credential_filter and kinds & eff.caps & set(CREDENTIAL_KINDS) and credential_work('nuclei_deep') \

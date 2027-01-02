@@ -150,7 +150,7 @@ class BoundsTests(BusyBase):
 
     def test_the_reaper_leaves_a_task_that_waits_for_its_target_and_takes_it_when_its_time_is_over(self):
         sweep = sweep_task(self.project, 'nuclei_deep', scan=self.scan)
-        target_hold.note_waiting(sweep, target_hold.TARGET, self.clock.now())
+        target_hold.note_waiting([(sweep, target_hold.TARGET, None)], self.clock.now())
         self.clock.at += timedelta(seconds=target_hold.DEFAULT_LIMIT - 60)
         self.assertEqual(sentinel_broker.reap_expired(), 0)
         self.clock.at += timedelta(seconds=200)

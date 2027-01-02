@@ -12,13 +12,15 @@ scan held the host. Two rules replace that:
   its host, and while a stage of any scan is queued for its host: the stages of a run come first, whichever was queued earlier.
 
 The wait is kept in the task itself (``SentinelTask.result['target_wait']``, a field a task without a result leaves empty): ``since`` and ``until`` (seconds
-since the epoch), ``returns`` (how often it was handed back) and ``why``. A report replaces it.
+since the epoch), ``returns`` (how often it was handed back), ``why``, and ``by``, the task that holds the target. While that one is active a claim does not even
+read the waiting task (``not_held``), so a host with hundreds of waiting tasks costs little and hides nobody else's work. A report replaces it.
 """
 import logging
 import os
 import re
 from datetime import timedelta
 
+from django.db.models import Q
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -182,11 +184,30 @@ def _named(tasks):
     return out
 
 
+FIELDS = ('pk', 'kind', 'target', 'host', 'ips', 'scan_id', 'project_id')
+
+
+def _active(now):
+    """The heavy tasks Sentinels hold now: each keeps its addresses."""
+    from agentapi.models import SentinelTask
+    return SentinelTask._base_manager.filter(status__in=('claimed', 'running'), kind__in=HEAVY, lease_expires_at__gt=now)
+
+
+def not_held(queued, agent_id, now):
+    """``queued`` without the tasks that wait for a task still active (``by`` of their mark), for a Sentinel that keeps the rule."""
+    if not keeps_rule(agent_id):
+        return queued
+    path, active = f'result__{KEY}__by', list(_active(now).values_list('pk', flat=True))
+    # most tasks have no mark: the path is NULL then, and NULL is not "not in the list" in SQL
+    return queued.filter(Q(**{f'{path}__isnull': True}) | ~Q(**{f'{path}__in': active})) if active else queued
+
+
 class Holds:
     """What keeps the heavy tasks among ``tasks`` in the queue when Sentinel ``agent_id`` asks for work. Nothing is read before a task needs it."""
 
     def __init__(self, agent_id, now, tasks):
         self.agent_id, self.now, self.tasks = agent_id, now, list(tasks)
+        self.by = {}  # {task id: the task that holds its target}, for those ``why`` answered ``TARGET``
         self._rule = self._busy = self._names = self._asked = None
 
     def _applies(self):
@@ -195,12 +216,16 @@ class Holds:
         return self._rule
 
     def _load(self):
-        from agentapi.models import SentinelTask
-        held = list(SentinelTask._base_manager.filter(status__in=('claimed', 'running'), kind__in=HEAVY, lease_expires_at__gt=self.now)
-                    .only('pk', 'kind', 'target', 'host', 'ips', 'scan_id', 'project_id'))
-        heavy = [t for t in self.tasks if t.kind in HEAVY]
-        self._names = _named([*held, *heavy])
+        held = list(_active(self.now).only(*FIELDS))
+        self._names = _named([*held, *(t for t in self.tasks if t.kind in HEAVY)])
         self._busy = {t.pk: self._names[t.pk] for t in held}
+
+    def add(self, tasks):
+        """The next page of the queue, judged against the same busy targets."""
+        self.tasks += tasks
+        if self._busy is not None:
+            self._names.update(_named([t for t in tasks if t.kind in HEAVY]))
+
 
     def _after_run(self, task, mine):
         """Whether the sweep's ``task`` lets the stages of a run go first: a person's run is open on its host, or a stage of a scan is queued for it."""
@@ -220,7 +245,9 @@ class Holds:
         if self._busy is None:
             self._load()
         mine = self._names.get(task.pk) or set()
-        if self._applies() and any(mine & theirs for pk, theirs in self._busy.items() if pk != task.pk):
+        holder = next((pk for pk, theirs in self._busy.items() if pk != task.pk and mine & theirs), None) if self._applies() else None
+        if holder is not None:
+            self.by[task.pk] = holder
             return TARGET
         return AFTER_RUN if self._after_run(task, mine) else ''
 
@@ -231,7 +258,6 @@ def _asked_hosts(now):
     from agentapi import once_a_day, sentinel_broker
     from cveFeed.discovery import HOST_PIPELINE_TASK
     from cveFeed.models import HostAssessment
-    from django.db.models import Q
     from startScan.models import ScanHistory, Subdomain
     out = {}
     for project, host in HostAssessment._base_manager.filter(front=True, status__in=('queued', 'running'), created_at__gt=now - ASKED_FOR).values_list('project_id', 'host'):
@@ -245,16 +271,29 @@ def _asked_hosts(now):
     return out
 
 
-def note_waiting(task, why, now):
-    """Write down, once, that the queued ``task`` waits for its target, so its stage and the reaper give it that time. Returns whether it is written."""
+def note_waiting(tasks, now):
+    """Write down that the queued ``tasks`` (``[(task, why, by)]``) wait for their target, and for which task, so their stages and the reaper give them that time
+    and the next claims pass them over. One statement for all of them, none when it is all written already."""
+    import json
+
+    from django.db import connection
+
     from agentapi.models import SentinelTask
-    if mark_of(task):
-        return True
-    result = _marked(task, why, now)
-    if SentinelTask._base_manager.filter(pk=task.pk, status='queued').update(result=result):
+    new = []
+    for task, why, by in tasks:
+        mark = mark_of(task)
+        if mark is None or (by and mark.get('by') != by):
+            result = _marked(task, why, now) if mark is None else {**task.result, KEY: {**mark, 'why': why}}
+            if by:
+                result[KEY]['by'] = by
+            new.append((task, result))
+    if not new:
+        return
+    with connection.cursor() as cursor:
+        cursor.execute(f'UPDATE "{SentinelTask._meta.db_table}" AS t SET "result" = v.result::jsonb FROM unnest(%s::bigint[], %s::text[]) AS v(id, result) '
+                       'WHERE t."id" = v.id AND t."status" = %s', [[t.pk for t, _r in new], [json.dumps(r) for _t, r in new], 'queued'])
+    for task, result in new:
         task.result = result
-        return True
-    return False
 
 
 def busy_now(task, now=None):
@@ -268,7 +307,9 @@ def busy_now(task, now=None):
         holds = Holds(None, now, [task])
         holds._rule = True
         why = holds.why(task)
-        return bool(why) and note_waiting(task, why, now)
+        if why:
+            note_waiting([(task, why, holds.by.get(task.pk))], now)
+        return bool(why)
     except Exception:  # noqa: BLE001 - the stage gives the task up as it did before
         logger.exception('could not tell whether the target of sentinel task %s is busy', task.pk)
     return False
