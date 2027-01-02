@@ -65,9 +65,9 @@ def sentinel_rules():
 
 
 # ``cveFeed.request_rule`` in words, for the writer: a request it refuses is paid for and runs nowhere
-ONE_PAGE = (f"Every request is a GET or HEAD of one fixed page: at most {request_rule.MAX_PATH} characters of letters, digits and . _ ~ - /, with no query, encoding, .. or placeholder "
-            "but {{BaseURL}}; no header but Accept; no redirect is followed, so name the final page. No word of the path names an action, secret or stored data "
-            "(reset, setup, cron, export, env); no settings, log or key file (.yml, .log). ")
+ONE_PAGE = (f"Every request is a GET or HEAD of a page known to be read: /, /robots.txt, /version, /readme.txt, /wp-content/plugins/NAME/readme.txt, or a sign-in, about, health "
+            "or version page that an installed Nuclei template asks for. No other path runs. "
+            f"At most {request_rule.MAX_REQUESTS} requests, no query, encoding, .. or placeholder but {{{{BaseURL}}}}; no header but Accept; no redirect, so name the final page. ")
 
 SYSTEM_PROMPT = ai_prompts.compose('template_generation',
     "Write it as nuclei v3 YAML. Output ONLY one YAML document, "
@@ -1313,7 +1313,7 @@ def _repair_room():
 
 
 def _then_plain_read(gate):
-    """The last step of the gate: a text nobody judged sends one plain page and nothing else (``cveFeed.request_rule``)."""
+    """The last step of the gate: a text nobody judged asks only for pages known to be read (``cveFeed.request_rule``)."""
     def judged(text, cve_id):
         from cveFeed import request_rule
         return gate(text, cve_id) or request_rule.problem(text)

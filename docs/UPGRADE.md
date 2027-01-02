@@ -29,6 +29,8 @@ This server asks for a Sentinel that can leave the risky checks out (contract 16
 
 What is written here about 1.5.6.1 holds for 1.5.6.2 as well, which added no migration and the rule for checks nobody judged.
 
+**From 1.5.6.2: fewer AI-written checks run.** 1.5.6.2 let such a check ask for any plain page whose name held no bad word. This version lets it ask only for a page that is [known to be read](AI-REVIEWER.md#the-pages-known-to-be-read). A check that asks for another page stops with the update, and the CVE page says that it waits and why. Its findings stay.
+
 The update runs the same migrations as from 1.5.6, since 1.5.6.1 added none. What is written below about this version holds for you too, with these differences:
 
 - **The rule for templates is a finer one.** 1.5.6.1 ran only read-only templates. This version decides for each template: one that sends more than a plain read runs again when it was judged, from its text, to change nothing. As shipped, with nuclei-templates v10.5.4, 2,459 templates that 1.5.6.1 held run again: 972 that were judged to change nothing, and 1,487 that were not read one by one and name only reads. The 32 read requests that 1.5.6.1 named are all still held.

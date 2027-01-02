@@ -586,10 +586,12 @@ This is on as shipped (see the setting above) and needs a connected AI provider.
 
 A method says little about what a request does: a GET can restart a device, delete a user, sign in or run a command. So a check that the AI wrote, that a person revised or that upstream published may send only this (`cveFeed/request_rule.py`, and the same file in the Sentinel):
 
-- GET or HEAD of a fixed page on the host being checked. The path has at most 200 characters out of letters, digits, dot, underscore, tilde, dash and slash. A query, an encoded character, a parameter, `..`, a hidden file and the address of another machine are refused.
+- GET or HEAD of a page that is **known to be read**. The list is `cveFeed/data/read_pages.json`, and a page is compared letter by letter: `/Login` is not `/login`, `/about/` is not `/about`, and `/shop/login` is not `/login`. See [below](#the-pages-known-to-be-read).
+- The path has at most 200 characters out of letters, digits, dot, underscore, tilde, dash and slash. A query, an encoded character, a parameter, `..`, a hidden file and the address of another machine are refused.
+- The target is a host, with a port or without. A target with a path of its own would be put in front of the page, so it is refused.
 - No header of its own but `Accept`, with media types only.
 - No redirect is followed, because the host would then choose what is asked next.
-- No word of the path may name an action (`formReboot`, `userDelete.do`, `setup`, `wp-cron.php`, `/goform/telnet`, `/v1/agent/leave`), a secret (`/actuator/env`, `token`) or a copy of data (`export`, `backup`), and the page may be no file of settings, logs, keys or data (`wp-config.php~`, `database.yml`, `app.log`, `users.json`).
+- On top of the list, no word of the path may be one we know as an action (`formReboot`, `userDelete.do`, `setup`, `wp-cron.php`, `/goform/telnet`, `/v1/agent/leave`), a secret (`/actuator/env`, `token`) or a copy of data (`export`, `backup`), and the page may be no file of settings, logs, keys or data (`wp-config.php~`, `database.yml`, `app.log`, `users.json`).
 - Six requests at most. Each read of a banner keeps the connection open, so it counts as one.
 - No `!include` comment: nuclei would put another file in its place before it reads the check.
 
@@ -597,7 +599,21 @@ Anything else does not run, unless **its exact text was judged**, by the sha256,
 
 The rule is asked when a draft is made, before each gate, when a check is chosen for a host, at every hand-out to a scanner, and again on the Sentinel. A check that was approved before the rule existed is stopped as well. Its finding stays as it was. The CVE page, the finding, the API (`may_run` and `waits_for` of a template, `waits_for_release` of a CVE) and MCP say that the check is waiting and why, and never that it covers the CVE.
 
-**What the rule cannot see.** A page whose name says nothing (`/api/v1/x7`) and that acts on a plain GET passes. The other gates, the rate limit and the limit to hosts of your own project bound that, and nothing excludes it. If that matters for your hosts, switch **Validate AI-written checks automatically** off.
+#### The pages known to be read
+
+A list of bad words never ends. Before this list, a reviewer wrote 30 pages that act or hand out secrets (`/outlet/3/cycle`, `/service/bounce`, `/cluster/node1/fence`, `/rom-0`), and 27 of them passed, most with names that say what they do. So the rule no longer asks whether a page looks bad. It asks whether the page is known to be read. The list holds:
+
+- the pages that installed Nuclei templates ask for with a plain GET or HEAD, when the template was judged to only read, sends no credential and is not held by this server (925 pages with nuclei-templates v10.5.4);
+- 22 pages that exist only to be read, such as `/`, `/robots.txt`, `/favicon.ico`, `/.well-known/security.txt`, `/version` and `/readme.txt`;
+- `readme.txt` of any WordPress plugin and `style.css` of any theme. The web server sends these files and runs nothing.
+
+Not on it are the pages that only a template for exposed files or wrong settings asks for, because such a page is likely to hold secrets, and 180 pages that were taken out one by one: they act, hand out passwords, people, logs or other stored data, or nobody could say what they do. The file names each of them with the reason.
+
+A script of the Sentinel's repository makes the list (`scripts/generate_read_pages.py`), and both repositories ship the same file.
+
+**What the rule cannot do.** It knows a page by its name, not by what your host does with it. A page that only reads on the product its template was written for can act on another one, and then the check acts on your host. The judgments behind the list come from code and an AI model. An AI agent read the list once, page by page. No person has read it, and no page was tried on a product. A page can also show more than its name says. The other gates, the rate limit and the limit to hosts of your own project bound this. Nothing excludes it. If that matters for your hosts, switch **Validate AI-written checks automatically** off.
+
+The price is that few checks run. Of 20 recent known exploited CVEs in our offline test, 8 got a check that passes every other gate. This rule lets 1 of them run.
 
 ### AI-written checks on your own Sentinels
 

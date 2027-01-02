@@ -1,5 +1,6 @@
-"""A check nobody judged sends one plain page and nothing else (``cveFeed.request_rule``): when it is written or taken in, when it is chosen, and again each
+"""A check nobody judged asks only for pages known to be read (``cveFeed.request_rule``): when it is written or taken in, when it is chosen, and again each
 time it is handed to a scanner. The cases are in the corpus both sides share (``fixtures/checks/corpus.json``, field ``unjudged``)."""
+import hashlib
 import json
 import os
 import pathlib
@@ -17,6 +18,10 @@ CASES = [c for c in json.loads((pathlib.Path(__file__).parent / 'fixtures' / 'ch
 HOSTILE = [c for c in CASES if not c['unjudged']]
 PLAIN = [c for c in CASES if c['unjudged']]
 CVE = 'CVE-2026-99999'
+# The sha256 of the four files both repositories ship, in this order. The Sentinel's ``test_request_rule`` holds the same line: change both together.
+SHARED = ('request_rule.py', 'data/read_pages.json', 'data/check_judgments.json', 'corpus.json')
+SHARED_SHA256 = '34de50055995072d24cf1ace98023f9eebd4ef21212e78a08669d6ba0726c22d'
+DATA = pathlib.Path(request_rule.__file__).parent / 'data'
 
 
 def judged(text, by='person', why='Read: it only asks for the version.'):
@@ -79,9 +84,46 @@ class RuleTests(SimpleTestCase):
             from cvengine_scanner import request_rule as library
         except ImportError:
             self.skipTest('the pinned scanner library does not have the rule yet')
-        for name in ('request_rule.py', 'data/check_judgments.json'):
+        for name in ('request_rule.py', 'data/check_judgments.json', 'data/read_pages.json'):
             with self.subTest(file=name):
                 self.assertEqual(pathlib.Path(request_rule.__file__).parent.joinpath(name).read_bytes(), pathlib.Path(library.__file__).parent.joinpath(name).read_bytes())
+
+    def test_the_files_both_repositories_ship_are_the_ones_the_other_one_has(self):
+        corpus = pathlib.Path(__file__).parent / 'fixtures' / 'checks' / 'corpus.json'
+        found = hashlib.sha256(b''.join((corpus if name == 'corpus.json' else DATA.parent / name).read_bytes() for name in SHARED)).hexdigest()
+        self.assertEqual(found, SHARED_SHA256, 'copy the changed file to cvENGINE-sentinel and write this digest in the tests of both')
+
+    def test_a_page_that_is_not_listed_is_refused_for_that_and_not_for_a_word(self):
+        cases = [c for c in HOSTILE if c['name'].startswith('unjudged_unlisted_')]
+        self.assertGreaterEqual(len(cases), 40)
+        for case in cases:
+            with self.subTest(case=case['name']):
+                self.assertIn('not on the list of pages known to only be read', request_rule.problem(case['template']))
+
+    def test_the_list_leaves_out_what_this_server_holds(self):
+        """The script that makes the list is the Sentinel's, and reads what the server holds from the list itself. So the server checks that this is still true."""
+        from cvengine_scanner import template_index
+        listed = json.loads((DATA / 'read_pages.json').read_text(encoding='utf-8'))
+        if listed['nuclei_templates'] != template_index.release():
+            self.skipTest('the pinned scanner library is of another nuclei-templates release')
+
+        def rows(name):
+            return json.loads((DATA / name).read_text(encoding='utf-8'))['templates']
+        held = {p for p, row in rows('template_judgments.json').items() if row['verdict'] != 'does not change'} | set(rows('template_logins.json')) | set(rows('template_unread.json'))
+        index = template_index.load()['templates']
+        clean = {p for p in held if p in index and not any(template_index.reason(index[p], verdict) for verdict in template_index.VERDICTS)
+                 and not p.startswith(('http/exposures/', 'http/misconfiguration/'))}
+        self.assertGreater(len(clean), 50)
+        self.assertEqual(set(listed['held']), clean, 'a judgment changed: make the list again with --judgments (scripts/generate_read_pages.py of the Sentinel)')
+
+    def test_a_target_with_a_path_of_its_own_gets_no_check_nobody_judged(self):
+        text = next(c['template'] for c in PLAIN if c['name'] == 'unjudged_plain_front_page')
+        with mock.patch.object(ai_checks, '_approved_generated', return_value=True), mock.patch.object(ai_checks, 'binding_problem', return_value=''), \
+                mock.patch('cveFeed.upstream_templates.text_hold', return_value=''):
+            for builtin in (True, False):
+                with self.subTest(builtin=builtin):
+                    self.assertEqual(ai_checks.approval_problem('test', text, builtin=builtin, targets=['www.example.com', 'https://www.example.com:8443/']), '')
+                    self.assertIn('target', ai_checks.approval_problem('test', text, builtin=builtin, targets=['https://www.example.com/reboot']))
 
 
 class ApprovedEarlierTests(TestCase):

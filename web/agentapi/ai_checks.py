@@ -123,13 +123,13 @@ def _approved_generated(text):
 
 
 def _plain_read_only(approval):
-    """What the approval of a check's text never lifts: a text that was not judged sends one plain page and nothing else (``cveFeed.request_rule``). Asked at
+    """What the approval of a check's text never lifts: a text that was not judged asks only for pages known to be read (``cveFeed.request_rule``). Asked at
     every dispatch, every hand-out and every answer to a Sentinel, so a check that was approved before this rule existed is stopped as well. So is the copy of an
     upstream file that is held, or that the installed release has by now (``upstream_templates.hold``)."""
     @functools.wraps(approval)
     def approved(mode, text, *args, **kwargs):
         from cveFeed import request_rule, upstream_templates
-        return approval(mode, text, *args, **kwargs) or request_rule.problem(text) or upstream_templates.text_hold(text)
+        return approval(mode, text, *args, **kwargs) or request_rule.problem(text, kwargs.get('targets')) or upstream_templates.text_hold(text)
     return approved
 
 

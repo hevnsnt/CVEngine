@@ -65,7 +65,7 @@ def system_prompts():
 # autotune_advisor grew by about 330 characters for the AI pipeline levers (ai:bulk_share and ai:cap:<limit>, cveFeed/ai_levers.py).
 # cve_detection, template_generation and template_validation grew for the published texts of a CVE (cveFeed.check_evidence): where to look for an answer that
 # tells an affected release from a fixed one, and how to say that there is none. Without them every check was refused for want of that answer.
-# template_generation grew by about 300 characters for the rule that a check nobody judged sends one plain page (templategen.ONE_PAGE): a draft that breaks it
+# template_generation grew by about 300 characters for the rule that a check nobody judged asks only for pages known to be read (templategen.ONE_PAGE): a draft that breaks it
 # is paid for and runs nowhere.
 SYSTEM_BUDGET = {
     'finding_triage': 4900, 'local_check_suggestion': 2190, 'validation_plan': 2950, 'cve_detection': 8150,

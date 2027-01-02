@@ -2086,7 +2086,7 @@ def _gate(mode, text, project=None, targets=None):
     exactly this text, bound to ``project`` and ``targets`` (review D3). Nothing that fails is ever put in a task."""
     from agentapi import ai_checks
     builtin = ai_checks.builtin_in_use()
-    return ai_checks.approval_problem(mode, text, builtin=builtin, project=project, targets=None if builtin else targets)
+    return ai_checks.approval_problem(mode, text, builtin=builtin, project=project, targets=targets)
 
 
 def try_nuclei_validate(text, project=None):

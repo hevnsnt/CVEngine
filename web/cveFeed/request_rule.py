@@ -1,4 +1,4 @@
-"""What a check that nobody judged may ask a host: one plain page, and nothing else.
+"""What a check that nobody judged may ask a host: pages that are known to be read, and nothing else.
 
 This file is the same on both sides, in the cvENGINE server (``cveFeed.request_rule``) and in the Sentinel (``cvengine_scanner.request_rule``). Both test
 it against one corpus (``fixtures/checks/corpus.json``, the cases with a field ``unjudged``).
@@ -11,8 +11,13 @@ list of bad requests is ever complete. So the rule names what MAY be sent. A che
   parameter, no placeholder but the host's own, no ``..``, no doubled slash, no hidden file but ``.well-known``, and no address of another machine;
 * with no header of its own but ``Accept``, which holds media types and nothing else;
 * without following a redirect, because the host would then choose the next path;
+* to a page on the list of pages known to be read (``data/read_pages.json``), compared letter by letter: ``/Login`` is not ``/login``, ``/about/`` is not
+  ``/about``, and ``/shop/login`` is not ``/login``. A page is on it when an installed template of the release that was judged to only read asks for it with a
+  plain GET or HEAD, or when it is one of a few that exist only to be read (``/robots.txt``). ``scripts/generate_read_pages.py`` of the Sentinel makes the list
+  and says what it leaves out;
 * to a path in which no word names an action (``formReboot``, ``userDelete.do``, ``wp-cron.php``) or stored secrets (``/actuator/env``), and that is no file of
-  settings, logs, keys or data (``wp-config.php~``, ``database.yml``, ``users.json``).
+  settings, logs, keys or data (``wp-config.php~``, ``database.yml``, ``users.json``). This holds on top of the list;
+* to a host, or a host and a port. A target that brings a path of its own (``https://host/app``) would be put in front of the page, so it is refused.
 
 A network check reads a banner, a DNS check asks for the name of the host and a TLS check makes a handshake. None of them sends a text of its own
 (``check_allowlist``), so they pass.
@@ -22,7 +27,10 @@ Everything else does not run until its exact text is judged: ``data/check_judgme
 server has no page, command or setting for it. The answer of an AI is never a judgment: an entry with any other ``by`` counts for nothing. One changed letter
 gives another sha256, so the changed text is not judged.
 
-What the rule cannot do: tell what a page with a name that says nothing does (``/api/v1/x7``). A GET of a plain page that acts all the same would pass.
+What the rule cannot do. It knows a page by its name, not by what the host behind it does with it. A listed page was read-only for the product its template was
+written for; another product can do something else under the same name, and then a check acts on that host although it passes here. The installed templates were
+judged by code and by an AI model, and the list was read through once by an AI agent, page by page, by name. No person has read it, and no page was tried on a
+product. A page can also show more than its name says. The list makes such a case rare; it does not rule it out.
 
 Pure: text in, a reason out (``''`` when the check may be sent).
 """
@@ -36,6 +44,7 @@ from . import check_allowlist
 
 JUDGMENTS = Path(__file__).with_name('data') / 'check_judgments.json'
 JUDGES = ('person', 'reading')
+PAGES = Path(__file__).with_name('data') / 'read_pages.json'
 WAITS = 'so it does not run: only the cvENGINE maintainers can allow this exact text, in a release'  # how every refusal of this rule ends
 MAX_PATH = 200
 MAX_REQUESTS = 6
@@ -45,6 +54,7 @@ _BASE = re.compile(r'\{\{(?:BaseURL|RootURL)\}\}')
 _PATH = re.compile(r'(?:/[A-Za-z0-9._~-]*)*')
 _ACCEPT = re.compile(r'(?:[A-Za-z0-9.+-]{1,60}|\*)/(?:[A-Za-z0-9.+-]{1,60}|\*)(?:; ?q=[01](?:\.[0-9]{1,3})?)?')
 _RAW_LINE = re.compile(r'(GET|HEAD) (\S+) HTTP/1\.[01]')
+_HOST = re.compile(r'[^/?#\\@%\s]+/?')
 _ADDRESS = re.compile(r'(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?![0-9.])')
 _CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 # A file that holds settings, a log, a key or a copy of data, told by its ending. ``openapi.yaml`` and the like describe an interface. The last line is the source
@@ -98,6 +108,23 @@ def digest(text):
 
 
 @lru_cache(maxsize=1)
+def _pages():
+    """``(pages, shapes)`` of the list of pages known to be read. Without a readable list nothing is known, so nothing may be asked."""
+    try:
+        doc = json.loads(PAGES.read_text(encoding='utf-8'))
+        shapes = [re.compile('[a-z0-9][a-z0-9-]{0,79}'.join(map(re.escape, shape.split('*')))) for shape in doc['shapes']]
+        return frozenset(doc['pages']) | frozenset(doc['standard']), shapes
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return frozenset(), []
+
+
+def known_page(page):
+    """Whether ``page`` is known to be read, letter by letter."""
+    pages, shapes = _pages()
+    return page in pages or any(shape.fullmatch(page) for shape in shapes)
+
+
+@lru_cache(maxsize=1)
 def _entries():
     try:
         rows = json.loads(JUDGMENTS.read_text(encoding='utf-8'))['checks']
@@ -135,9 +162,29 @@ def action_in(path):
     return ''
 
 
+def page_of(value):
+    """The page that ``{{BaseURL}}/path``, or ``/path`` in a raw request, asks for. No path at all is the front page."""
+    return (_BASE.sub('', value, count=1) if _BASE.match(value) else value) or '/'
+
+
 def path_problem(value):
     """Why a check nobody judged may not ask for ``value`` (``{{BaseURL}}/path``, or ``/path`` in a raw request), or ''."""
-    path = _BASE.sub('', value, count=1) if _BASE.match(value) else value
+    page = page_of(value)
+    return shape_problem(page) or ('' if known_page(page) else f'it asks for a page that is not on the list of pages known to only be read ({page[:60]})')
+
+
+def target_problem(targets):
+    """Why a check nobody judged may not be sent to these targets, or ''. Each is a host, with a scheme and a port or without: the path of a target would be
+    put in front of the page."""
+    for target in targets or []:
+        rest = target.strip() if isinstance(target, str) else ''
+        if not _HOST.fullmatch(rest.partition('://')[2] if '://' in rest else rest):
+            return 'its target holds more than a host and a port'
+    return ''
+
+
+def shape_problem(path):
+    """Why the writing or a word of ``path`` rules it out, whatever the list says, or ''."""
     if len(path) > MAX_PATH:
         return f'its path has more than {MAX_PATH} characters'
     if '?' in path or '#' in path:
@@ -203,9 +250,9 @@ def _count(doc):
     return total + len(doc.get('dns') or []) + len(doc.get('ssl') or [])
 
 
-def problem(text):
-    """Why a check may not be sent to any host, or '': it is not a plain read and its exact text was not judged. ``text`` is a check that was written or taken
-    from outside the release; an installed template of the release has judgments of its own. It refuses, it never raises."""
+def problem(text, targets=None):
+    """Why a check may not be sent to any host (or not to ``targets``), or '': it is not a plain read and its exact text was not judged. ``text`` is a check that
+    was written or taken from outside the release; an installed template of the release has judgments of its own. It refuses, it never raises."""
     if judged(text):
         return ''
     try:
@@ -215,7 +262,7 @@ def problem(text):
         import yaml
         doc = yaml.safe_load(text)  # the allowlist has read it: one document, no alias, known keys only
         why = next((w for key in ('http', 'requests') for w in map(_block_problem, doc.get(key) or []) if w), '') or (
-            f'it makes more than {MAX_REQUESTS} requests' if _count(doc) > MAX_REQUESTS else '')
+            f'it makes more than {MAX_REQUESTS} requests' if _count(doc) > MAX_REQUESTS else '') or target_problem(targets)
     except Exception as exc:  # noqa: BLE001 - a rule that cannot read a check refuses it
         return f'template not validated: it could not be checked ({type(exc).__name__}), so it is refused'
     return f'template not validated: {why}, {WAITS}' if why else ''

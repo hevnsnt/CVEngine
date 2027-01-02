@@ -428,7 +428,7 @@ def template_fingerprint(path):
 
 
 def _then_plain_read(approve):
-    """Whatever approved a generated check, and whenever: a text nobody judged sends one plain page and nothing else, or it is not used
+    """Whatever approved a generated check, and whenever: a text nobody judged asks only for pages known to be read, or it is not used
     (``cveFeed.request_rule``). Asked each time the check is chosen or run."""
     def approved(path, cve_id=None):
         from cveFeed import request_rule
