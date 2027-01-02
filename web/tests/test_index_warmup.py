@@ -129,7 +129,8 @@ class WarmupStartTests(SimpleTestCase):
         self.addCleanup(warmup._started.update, pid=None)
 
     def test_start_returns_at_once_and_runs_in_a_daemon_thread_once_per_process(self):
-        ran = threading.Event()
+        release, ran = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
         threads = []
         real_thread = threading.Thread
 
@@ -137,13 +138,13 @@ class WarmupStartTests(SimpleTestCase):
             t = real_thread(*args, **kwargs)
             threads.append(t)
             return t
-        with mock.patch.object(warmup, 'run', side_effect=lambda role: (time.sleep(0.3), ran.set())), mock.patch.object(warmup.threading, 'Thread', spy), \
+        with mock.patch.object(warmup, 'run', side_effect=lambda role: (release.wait(5), ran.set())), mock.patch.object(warmup.threading, 'Thread', spy), \
                 mock.patch.dict(os.environ, {'CVENGINE_WARMUP': '1'}):
-            t0 = time.monotonic()
             self.assertTrue(warmup.start('web', delay=0))
-            self.assertLess(time.monotonic() - t0, 0.2)  # it never blocks the process that starts it
+            self.assertFalse(ran.is_set())  # it returned while the work was still held, so it never blocks the process that starts it
             self.assertFalse(warmup.start('web', delay=0))  # once per process
             self.assertFalse(warmup.start('celery', delay=0))
+            release.set()
             self.assertTrue(ran.wait(5))
         self.assertEqual(len(threads), 1)
         self.assertTrue(threads[0].daemon)
