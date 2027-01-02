@@ -116,8 +116,7 @@ class NothingStaysForEverTests(LostPassBase):
         self.assertEqual(self.scan_now(sees(tech('Nginx', '1.18.0', port=':8443'))), OLD)
         Port.objects.filter(pk=port.pk).update(state='closed')
         for stream in (lost, lost, lost, sees(), lost):
-            row = self.scan_now(stream)
-        self.assertEqual(row, ([], []))
+            self.assertEqual(self.scan_now(stream), ([], []))
 
     def test_a_closed_port_after_one_lost_pass(self):
         """The ports of the host are all closed, so nothing of its web server is left."""
