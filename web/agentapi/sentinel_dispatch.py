@@ -487,7 +487,7 @@ class _Dispatch:
         from agentapi import target_hold
         if task.status == 'queued' and self.run_deadline is not None and target_hold.mark_of(task):
             self.run_deadline = None  # it was handed back and is queued again: the completion clock starts with the next claim
-        if no_sentinel_left and task.status == 'queued':
+        if no_sentinel_left and task.status == 'queued' and not target_hold.restarting(task, time.time()):
             self.never_claimed = self.vanished = True  # the last live Sentinel went away while the task waited: nothing will take it
             sentinel_broker.expire(task, f'no live Sentinel is left to take the task; {outcome_text(self.kind)}')
             return True

@@ -4,7 +4,7 @@ The hosted scanners run one heavy scan per address at a time. A task whose addre
 ``refused (per_target)``. The server used to end a task that was handed back, so the port scan and the nuclei passes of a host never ran while a longer
 scan held the host. Two rules replace that:
 
-* ``send_back``: a task handed back because its target was busy is queued again. It waits at most ``limit`` seconds
+* ``send_back``: a task handed back because its target was busy, or because the Sentinel stopped, is queued again. It waits at most ``limit`` seconds
   and is handed out at most ``MAX_RETURNS`` times more.
 * ``Holds``: a heavy task whose address one of this server's own tasks holds stays in the queue, and with it the order: when the address is free the
   work of the highest priority is next. Only for a Sentinel that keeps the rule (it said so with a ``per_target`` refusal), so a Sentinel that runs two
@@ -28,11 +28,14 @@ HEAVY = frozenset(('nmap', 'nmap_full', 'nmap_udp', 'naabu', 'nuclei_light', 'nu
                    'secrets_scan', 'web_screenshot', 'node2shell', 'source_scan'))
 DEFAULT_LIMIT = 2700  # seconds: a full port scan, the longest ordinary one, has 30 minutes to finish, and its report and the next poll need some more
 MAX_RETURNS = 10
-BACKOFF = 30  # seconds before a task is offered again when no task of this server explains why its target was busy
+MAX_STOPS = 3  # a task whose Sentinel stopped under it is started again this often: a fourth stop may be the task's own doing
+RESTART = 600  # seconds a task waits for a Sentinel to come back after one stopped, while none is live
+BACKOFF = 30  # seconds before a task is offered again when no task of this server explains why its target was busy, or when a Sentinel stopped
 LOOK_EVERY = 5  # seconds between two looks of a Sentinel's long poll while a task waits for its target
 KNOWN_FOR = 30 * 24 * 3600
-TARGET, NET, DISCOVERY = 'per_target', 'per_net', 'discovery_busy'
+TARGET, NET, DISCOVERY, STOPPED = 'per_target', 'per_net', 'discovery_busy', 'stopped'
 _REFUSED = re.compile(r'refused \((per_target|per_net|discovery_busy)\)')
+_STOPPED = re.compile(r'worker[ _]stopped|shutting down|is draining|node_draining|worker_not_ready|lease left by a restart|not running the task', re.I)
 GAVE_UP = 'the target stayed busy with another scan'  # how the error of a task starts whose wait ended without a turn (``sentinel_broker.WAITING_ERRORS``)
 
 
@@ -58,16 +61,20 @@ def _marked(task, why, now, returns=None, afresh=False):
     """``task.result`` with its wait written down. The clock starts at the first wait; ``afresh`` starts it again (the task ran since)."""
     old = None if afresh else mark_of(task)
     since = old['since'] if old else round(now.timestamp(), 3)
-    before = (mark_of(task) or {}).get('returns', 0)
-    return {**(task.result if isinstance(task.result, dict) else {}),
-            KEY: {'since': since, 'until': since + limit(task), 'returns': before if returns is None else returns, 'why': why}}
+    last = mark_of(task) or {}
+    mark = {'since': since, 'until': since + limit(task), 'returns': last.get('returns', 0) if returns is None else returns, 'why': why}
+    if why == STOPPED:
+        mark.update(stops=last.get('stops', 0) + 1, stopped_at=round(now.timestamp(), 3))
+    elif last.get('stops'):
+        mark.update(stops=last['stops'], stopped_at=last.get('stopped_at'))
+    return {**(task.result if isinstance(task.result, dict) else {}), KEY: mark}
 
 
 def code_of(reason):
-    """Why a Sentinel handed a task back, when that says nothing about the task or its target: one of ``TARGET``, ``NET``, ``DISCOVERY``, or ''."""
+    """Why a Sentinel handed a task back, when that says nothing about the task or its target: one of ``TARGET``, ``NET``, ``DISCOVERY``, ``STOPPED``, or ''."""
     text = str(reason or '')
     found = _REFUSED.search(text)
-    return found.group(1) if found else ''
+    return found.group(1) if found else STOPPED if _STOPPED.search(text) else ''
 
 
 def _repeatable(task):
@@ -91,7 +98,7 @@ def send_back(task, reason, actor=None):
         learn(task.agent_id)
     now = timezone.now()
     result = _marked(task, code, now, returns=(mark_of(task) or {}).get('returns', 0) + 1, afresh=task.status == 'running')
-    if result[KEY]['returns'] > MAX_RETURNS or result[KEY]['until'] <= now.timestamp() or not _repeatable(task):
+    if result[KEY]['returns'] > MAX_RETURNS or result[KEY].get('stops', 0) > MAX_STOPS or result[KEY]['until'] <= now.timestamp() or not _repeatable(task):
         return False
     agent_id, error = task.agent_id, sentinel_broker.release_reason(reason)[:300]
     wait = None if code == TARGET and Holds(agent_id, now, [task]).why(task) else now + timedelta(seconds=BACKOFF)
@@ -228,3 +235,9 @@ def seconds_left(task, wall):
     """Seconds a queued task may go on waiting for its target at the wall clock time ``wall``: 0 when its time is over, None when it does not wait for it."""
     mark = mark_of(task)
     return None if mark is None or task.status != 'queued' else max(0.0, mark['until'] - wall)
+
+
+def restarting(task, wall):
+    """Whether the Sentinel that held the queued ``task`` stopped less than ``RESTART`` seconds ago: with no Sentinel live, its restart is waited for."""
+    stopped = (mark_of(task) or {}).get('stopped_at')
+    return bool(stopped) and wall - stopped < RESTART

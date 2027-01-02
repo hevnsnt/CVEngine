@@ -177,3 +177,76 @@ class BoundsTests(BusyBase):
             except ScannerUnavailable as exc:
                 self.fail(f'{exc} {self.node.log}')
         self.assertEqual(self.node.ran, ['nmap_full', 'nmap'])
+
+
+class StoppedTests(BusyBase):
+    """A Sentinel that stops hands back what it runs, and its gateway what waits there for a target: both are queued again."""
+
+    def stop_at_0826(self):
+        """08:26:10 of the staging run: the full port scan runs and the port scan waits for its address."""
+        sweep_task(self.project, 'nmap_full')
+        self.node.poll()
+        self.clock.at += timedelta(seconds=41)
+        self.port_scan()
+        run_until(self.node, 30)
+        self.assertEqual([p['task']['kind'] for p in self.node.parked], ['nmap'])
+        self.node.stop()
+
+    def test_what_a_stopped_worker_held_runs_after_its_restart(self):
+        self.stop_at_0826()
+        self.assertEqual(set(SentinelTask.objects.values_list('kind', 'status')), {('nmap_full', 'queued'), ('nmap', 'queued')})
+        run_until(self.node, 1200, lambda: self.ended() and not SentinelTask.objects.exclude(status='done').exists())
+        self.assertEqual(dict(SentinelTask.objects.values_list('kind', 'status')), {'nmap_full': 'done', 'nmap': 'done'}, self.node.log)
+        self.assertTrue(ledger.fresh('nmap-fast', [IP], self.project.id))
+
+    def test_a_restart_that_takes_longer_than_the_live_window_loses_nothing(self):
+        self.stop_at_0826()
+        run_until(self.node, 300, polls=False)
+        self.assertEqual(SentinelTask.objects.get(kind='nmap').status, 'queued')
+        run_until(self.node, 1200, self.ended)
+        self.assertEqual(SentinelTask.objects.get(kind='nmap').status, 'done', self.node.log)
+
+    def test_a_sentinel_that_never_comes_back_is_not_waited_for_all_day(self):
+        self.stop_at_0826()
+        result = run_until(self.node, 1200, self.ended, polls=False)[-1]
+        task = SentinelTask.objects.get(kind='nmap')
+        self.assertEqual(task.status, 'expired')
+        self.assertLess((task.finished_at - task.created_at).total_seconds(), target_hold.RESTART + 120)
+        self.assertIn('the targets stay due', result['skipped'])
+
+    def claimed(self, kind, running=False):
+        sweep_task(self.project, kind)
+        task = sentinel_broker.next_task(self.node.ctx, {})['task']
+        if running:
+            sentinel_broker.accept_task(self.node.ctx, task['id'])
+        return SentinelTask.objects.get(pk=task['id'])
+
+    def test_every_way_a_sentinel_says_it_stopped_queues_the_task_again(self):
+        for reason in ('Sentinel shutting down', 'Sentinel is draining', 'cvENGINE fleet: worker stopped', 'cvENGINE fleet: refused (node_draining)',
+                       'this Sentinel is not running the task (a lease left by a restart)'):
+            with self.subTest(reason=reason):
+                task = self.claimed('nmap_udp', running=True)
+                sentinel_broker.release_task(self.node.ctx, task.pk, reason)
+                task.refresh_from_db()
+                self.assertEqual((task.status, task.agent_id, task.lease_expires_at, task.accepted_at), ('queued', None, None, None))
+                self.assertIsNone(sentinel_broker.next_task(self.node.ctx, {})['task'])  # not at once to the one that is going away
+                SentinelTask.objects.all().delete()
+
+    def test_a_task_that_stops_its_sentinel_each_time_is_not_started_for_ever(self):
+        task = self.claimed('nmap_udp', running=True)
+        for turn in range(target_hold.MAX_STOPS + 1):
+            self.assertEqual(SentinelTask.objects.get(pk=task.pk).status, 'running', turn)
+            sentinel_broker.release_task(self.node.ctx, task.pk, 'Sentinel shutting down')
+            self.clock.at += timedelta(seconds=target_hold.BACKOFF + 1)
+            again = sentinel_broker.next_task(self.node.ctx, {})['task']
+            if again:
+                sentinel_broker.accept_task(self.node.ctx, again['id'])
+        task.refresh_from_db()
+        self.assertEqual((task.status, task.attempts), ('expired', target_hold.MAX_STOPS + 1))
+
+    def test_a_discovery_whose_first_names_are_stored_is_not_run_from_the_start_again(self):
+        for seq, status in ((0, 'queued'), (2, 'expired')):
+            task = SentinelTask.objects.create(project=self.project, kind='bbot_discovery', target={'domain': 'example.test'}, agent=self.node.agent, status='running',
+                                               lease_expires_at=self.clock.now() + timedelta(hours=1), partial_seq=seq)
+            sentinel_broker.release_task(self.node.ctx, task.pk, 'Sentinel shutting down')
+            self.assertEqual(SentinelTask.objects.get(pk=task.pk).status, status, seq)
